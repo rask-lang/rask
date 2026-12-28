@@ -129,7 +129,7 @@ pub(crate) fn fold_on_ast(
         let DeclKind::Const(c) = &decl.kind else { continue };
         if is_comptime_init(&c.init, &comptime_fns, typed) {
             let quota = quota_of(c, decl.span, &mut fold.diags);
-            let declared = c.ty.as_ref().map(|t| fold.ctx.resolve_type_expr(t));
+            let declared = c.ty.as_ref().and_then(|_| fold.ctx.const_type(decl.id));
             if let Some(v) = fold.fold(&c.init, quota, declared) {
                 fold.folded.consts.insert(rask_mir::lower::const_key(&typed.link_symbols, decl, c), c.init.id);
                 fold.interp.define_global(c.name.clone(), v);

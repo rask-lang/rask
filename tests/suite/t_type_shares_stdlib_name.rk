@@ -8,8 +8,8 @@
 // same `ParseError_message` symbol, and its body answered for a tag it had
 // never seen. With a payload, lowering gave up instead. The checker always
 // knew the two apart; everything after it keyed types by name. Now the
-// program's type goes by a symbol of its own once checking is done, and the
-// stdlib's keeps the name.
+// backends read the checker's types by declaration, and the program's type
+// links under a symbol of its own.
 //
 // The other direction too: `"x".parse<i64>()` fails with the stdlib's
 // `ParseError`, and its `message()` has to be the stdlib's even while the

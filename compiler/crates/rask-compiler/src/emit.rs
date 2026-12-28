@@ -562,19 +562,21 @@ fn emit_inner(
     let mut extern_sigs: Vec<_> = input.decls.iter().filter_map(|d| match &d.kind {
         // A C macro is no symbol; its calls are routed below (PP4).
         DeclKind::Extern(e) if rask_ast::attr::c_macro(&e.attrs).is_some() => None,
-        DeclKind::Extern(e) => Some(rask_codegen::ExternFuncSig {
-            name: e.name.clone(),
-            link_name: Some(match crate::c_import::inline_header(e) {
-                Some(_) => rask_c_parse::shim::wrapper_symbol(&e.c_symbol()),
-                None => e.c_symbol(),
-            }),
-            // The parser rejects an extern parameter without a type.
-            param_types: e.params.iter().filter_map(|p| p.ty.as_ref()).map(|t| checked_extern_type(t, &input.typed.types)).collect(),
-            ret_ty: e.ret_ty.as_ref().map(|t| checked_extern_type(t, &input.typed.types)),
-        }),
+        DeclKind::Extern(e) => {
+            let (param_types, ret_ty) = extern_sig(d, input.typed);
+            Some(rask_codegen::ExternFuncSig {
+                name: e.name.clone(),
+                link_name: Some(match crate::c_import::inline_header(e) {
+                    Some(_) => rask_c_parse::shim::wrapper_symbol(&e.c_symbol()),
+                    None => e.c_symbol(),
+                }),
+                param_types,
+                ret_ty,
+            })
+        }
         _ => None,
     }).collect();
-    let variadic = crate::variadic::route_calls(&mut functions, input.decls, &input.typed.types)?;
+    let variadic = crate::variadic::route_calls(&mut functions, input.decls, input.typed)?;
     extern_sigs.extend(variadic.iter().map(|w| w.sig.clone()));
     let macros = crate::c_macros::route_calls(&mut functions, &input.typed.types)?;
     extern_sigs.extend(macros.plain.iter().map(|w| w.sig.clone()));
@@ -816,18 +818,22 @@ pub(crate) fn nominal_underlying(typed: &TypedProgram) -> HashMap<String, rask_t
         .collect()
 }
 
-/// The checker's type for a type written in an extern's signature: what the
-/// C ABI classifier finds a struct argument's layout by, and what codegen
-/// declares a scalar with. The checker resolved the same spelling when it
-/// checked calls to the extern; one it couldn't is `Error`, which crosses as
-/// a word.
-///
+/// An extern's parameter types and result (`None` for none) as C sees them,
+/// from the checker's signature: what the C ABI classifier finds a struct
+/// argument's layout by, and what codegen declares a scalar with. A type the
+/// checker couldn't resolve is `Error`, which crosses as a word.
+pub(crate) fn extern_sig(decl: &Decl, typed: &TypedProgram) -> (Vec<rask_types::Type>, Option<rask_types::Type>) {
+    let sig = typed.extern_sigs.get(&decl.id).expect("the checker records every extern's signature");
+    let params = sig.params.iter().map(|(_, t)| c_abi_type(t.clone(), &typed.types)).collect();
+    let ret = (sig.ret != rask_types::Type::Unit).then(|| c_abi_type(sig.ret.clone(), &typed.types));
+    (params, ret)
+}
+
 /// A nominal `type Meters = f64` is `Meters` to the checker and a `double` to
 /// C, so it's handed down as what it wraps: codegen has no type table to look
 /// through it with, and sent it across as an integer, which put a `double`
 /// result in the wrong register (#1858).
-pub(crate) fn checked_extern_type(ty: &rask_ast::ty::TypeExpr, types: &rask_check::TypeTable) -> rask_types::Type {
-    let mut ty = rask_check::resolve_type_expr(ty, types).unwrap_or(rask_types::Type::Error);
+pub(crate) fn c_abi_type(mut ty: rask_types::Type, types: &rask_check::TypeTable) -> rask_types::Type {
     // A newtype may wrap another newtype; a declaration can't wrap itself.
     for _ in 0..32 {
         let rask_types::Type::Named(id) = &ty else { break };

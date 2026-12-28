@@ -44,7 +44,7 @@ enum Job<'a> {
     /// error; any other runs only so compile-time code can read it, and a
     /// failure leaves it to run time (`const S = Shared.new(…)`).
     /// `key` is the name it goes by in MIR (`rask_mir::lower::const_key`).
-    Const { key: String, decl: &'a ConstDecl, span: Span, comptime: bool },
+    Const { key: String, decl: &'a ConstDecl, id: NodeId, span: Span, comptime: bool },
     /// A `comptime` value inside a body, as the const `name`.
     Value { name: String, expr: &'a Expr },
     /// A `comptime if`'s condition, as the const `name`.
@@ -163,7 +163,7 @@ fn jobs<'a>(decls: &'a [Decl], typed: &'a TypedProgram, run_tests: bool) -> Vec<
         if let DeclKind::Const(c) = &decl.kind {
             let key = const_key(&typed.link_symbols, decl, c);
             if seen.insert(key.clone()) {
-                jobs.push(Job::Const { key, decl: c, span: decl.span, comptime: is_comptime_init(&c.init, &comptime_fns, typed) });
+                jobs.push(Job::Const { key, decl: c, id: decl.id, span: decl.span, comptime: is_comptime_init(&c.init, &comptime_fns, typed) });
             }
         }
     }
@@ -275,9 +275,9 @@ impl Run<'_, '_> {
                     let _ = call(self.program, &const_init_fn_name(key), DEFAULT_BRANCH_QUOTA);
                 }
             }
-            Job::Const { key, decl, span, comptime: true } => {
+            Job::Const { key, decl, id, span, comptime: true } => {
                 let quota = quota_of(decl, *span, &mut self.diags);
-                let declared = decl.ty.as_ref().map(|t| self.prog.ctx.resolve_type_expr(t));
+                let declared = decl.ty.as_ref().and_then(|_| self.prog.ctx.const_type(*id));
                 if self.value(key, &decl.init, quota, declared) {
                     self.folded.consts.insert(key.clone(), decl.init.id);
                 }

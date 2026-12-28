@@ -118,7 +118,7 @@ impl ScalarKind {
 ///
 /// Handles primitive types and raw pointers used in FFI declarations. A C
 /// scalar name (`c_int`) and a nominal newtype over one have been resolved to
-/// the primitive before the signature gets here (`checked_extern_type`).
+/// the primitive before the signature gets here (`c_abi_type` in rask-compiler).
 /// Anything else crosses as a word.
 pub fn extern_mir_type(ty: &rask_types::Type) -> crate::MirType {
     use crate::MirType as M;

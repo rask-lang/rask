@@ -3922,8 +3922,10 @@ impl TypeChecker {
                         init_ty,
                         decl.span,
                     ));
+                    self.const_types.insert(decl.id, declared.clone());
                     self.define_local_module_const(c.name.clone(), declared);
                 } else {
+                    self.const_types.insert(decl.id, init_ty.clone());
                     self.define_local_module_const(c.name.clone(), init_ty);
                 }
                 if let Some(value) = self.constant_initializer_value(&c.init) {
@@ -4003,18 +4005,26 @@ impl TypeChecker {
             // the boundary as a word: `-> c_uchar` returned 4294967240 where C
             // returned 200.
             DeclKind::Extern(e) => {
+                let mut params = Vec::with_capacity(e.params.len());
                 for p in &e.params {
-                    if let Some(ty) = &p.ty {
-                        if let Some(ty) = self.resolve_written(ty, p.name_span) {
-                            self.refuse_closure_crossing_to_c(&ty, p.name_span);
+                    let Some(ty) = &p.ty else { continue };
+                    let ty = self.resolve_written(ty, p.name_span);
+                    if let Some(ty) = &ty {
+                        self.refuse_closure_crossing_to_c(ty, p.name_span);
+                    }
+                    params.push((p.name.clone(), ty.unwrap_or(Type::Error)));
+                }
+                let ret = match &e.ret_ty {
+                    Some(ret) => {
+                        let ty = self.resolve_written(ret, decl.span);
+                        if let Some(ty) = &ty {
+                            self.refuse_closure_crossing_to_c(ty, decl.span);
                         }
+                        ty.unwrap_or(Type::Error)
                     }
-                }
-                if let Some(ret) = &e.ret_ty {
-                    if let Some(ty) = self.resolve_written(ret, decl.span) {
-                        self.refuse_closure_crossing_to_c(&ty, decl.span);
-                    }
-                }
+                    None => Type::Unit,
+                };
+                self.extern_sigs.insert(decl.id, rask_types::FnSignature { params, ret });
             }
             DeclKind::TypeAlias(a) => {
                 let params = a.type_params.iter().map(|p| p.name.clone()).collect();
