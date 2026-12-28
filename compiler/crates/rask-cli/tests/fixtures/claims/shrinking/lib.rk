@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+func main() {}
+
+public struct Node {
+    public kids: Vec<Node>
+    public v: u8
+}
+
+public func count(n: Node) -> i64 {
+    mut c = 1
+    for k in n.kids {
+        c += count(k)
+    }
+    return c
+}
+
+public struct Alpha {
+    public bs: Vec<Beta>
+    public n: u8
+}
+
+public struct Beta {
+    public as_: Map<string, Alpha>
+}
+
+/// Map entries one level down, not counting deeper ones.
+public func entries(a: Alpha) -> usize {
+    mut c = 0
+    for b in a.bs {
+        c += b.as_.len()
+    }
+    return c
+}
