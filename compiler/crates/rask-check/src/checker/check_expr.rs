@@ -4362,6 +4362,73 @@ impl TypeChecker {
         self.check_arg_markers(&callee_name, args, &params);
     }
 
+    /// What a write through `arg` would land in, read in the caller's scope:
+    /// the binding at its root, and the field and index steps on the way.
+    fn mutate_target_of(&self, arg: &Expr) -> Option<super::PendingMutation> {
+        let root = Self::root_ident_name(arg)?;
+        if !matches!(arg.kind, ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Index { .. }) {
+            return None;
+        }
+        let kind = self.lookup_binding_kind(&root)?;
+        let mut steps = Vec::new();
+        let mut place: &Expr = arg;
+        while let ExprKind::Field { object, .. } | ExprKind::Index { object, .. } = &place.kind {
+            steps.push(object.id);
+            place = object;
+        }
+        Some(super::PendingMutation {
+            ty: self.lookup_local(&root).unwrap_or(Type::Error),
+            root,
+            kind,
+            span: arg.span,
+            steps,
+            call: None,
+        })
+    }
+
+    /// A method call's arguments against the method it resolved to: the
+    /// same marker and writable-place checks a free function's call gets.
+    /// Only a call that resolved to a declared method has parameters to read;
+    /// one that didn't has its own diagnostic.
+    pub(super) fn validate_method_arg_markers(&mut self) {
+        let pending = std::mem::take(&mut self.pending_method_args);
+        for call in pending {
+            let Some(declared) = self.method_call_params.get(&call.call).cloned() else { continue };
+            // A labelled or defaulted call placed its arguments: parameter
+            // `j` came from written argument `i`.
+            let mut params: Vec<Option<CallParam>> = vec![None; call.args.len()];
+            match self.arg_places.get(&call.call) {
+                Some(placed) => {
+                    for (j, place) in placed.iter().enumerate() {
+                        if let (super::arg_labels::Placement::Written(i), Some(p)) = (place, declared.get(j)) {
+                            if let Some(slot) = params.get_mut(*i) {
+                                *slot = Some(p.clone());
+                            }
+                        }
+                    }
+                }
+                None => {
+                    for (slot, p) in params.iter_mut().zip(declared.iter()) {
+                        *slot = Some(p.clone());
+                    }
+                }
+            }
+            for (target, param) in call.targets.iter().zip(params.iter()) {
+                let (Some(target), Some(param)) = (target, param) else { continue };
+                if !param.is_mutate || param.is_take {
+                    continue;
+                }
+                // A link argument is exempt from the `let` half, as for a
+                // free function (see `check_arg_markers`).
+                if param.is_link && matches!(target.kind, super::BindingKind::Let) {
+                    continue;
+                }
+                self.pending_mutations.push(target.clone());
+            }
+            self.check_arg_modes(&call.callee, &call.args, &params);
+        }
+    }
+
     /// What a name handed to a `mutate` parameter must be: a place the caller
     /// may write. A `let`, a `with` read binding, a read-only parameter and a
     /// name an `as` binding copied out are all refused, whatever the callee is.
@@ -4425,33 +4492,42 @@ impl TypeChecker {
     /// `params` has `None` for a parameter whose symbol didn't resolve:
     /// nothing to check that argument against.
     fn check_arg_markers(&mut self, callee_name: &str, args: &[CallArg], params: &[Option<CallParam>]) {
+        // Deep const: passing a const binding to a `mutate` parameter is
+        // rejected. `take` (ownership transfer) is still allowed — moving
+        // a value is not mutation.
+        //
+        // A link argument is exempt from the *`let`* half of this, and only
+        // that half. `mutate n: Link<T>` writes the node the link points at;
+        // the link itself is a pointer that stays exactly as it was, so
+        // demanding `mut` on a `let` binding asks permission to change the one
+        // thing that isn't changing — and that demand is what would drag `mut`
+        // into a link's type position, which the box family doesn't do.
+        //
+        // A read-only *parameter* is a different question and stays rejected:
+        // there the caller never granted write access, so passing it on as
+        // `mutate` would launder a view into a writer in one hop. That's the
+        // guarantee that makes `n: Link<T>` a usable read-only view.
+        for (arg, param) in args.iter().zip(params.iter()) {
+            let Some(param) = param else { continue };
+            if param.is_mutate && !param.is_take {
+                self.check_mutate_target(&arg.expr, param.is_link);
+            }
+        }
+        self.check_arg_modes(callee_name, args, params);
+    }
+
+    /// Each argument's marker against its parameter's mode, then the
+    /// arguments against each other. Whether a `mutate` argument names a
+    /// place the caller may write is asked separately: a free function asks
+    /// it in the caller's scope, a method after it resolves.
+    fn check_arg_modes(&mut self, callee_name: &str, args: &[CallArg], params: &[Option<CallParam>]) {
         use rask_ast::expr::ArgMode;
         let callee_name = callee_name.to_string();
 
-        // Validate each argument annotation
         for (i, (arg, param)) in args.iter().zip(params.iter()).enumerate() {
             let Some(param) = param else { continue };
-            let CallParam { is_take, is_mutate, is_deleting, is_link: arg_is_link, .. } = *param;
+            let CallParam { is_take, is_mutate, is_deleting, .. } = *param;
             let param_name = &param.name;
-
-            // Deep const: passing a const binding to a `mutate` parameter is
-            // rejected. `take` (ownership transfer) is still allowed — moving
-            // a value is not mutation.
-            //
-            // A link argument is exempt from the *`let`* half of this, and only
-            // that half. `mutate n: Link<T>` writes the node the link points at;
-            // the link itself is a pointer that stays exactly as it was, so
-            // demanding `mut` on a `let` binding asks permission to change the one
-            // thing that isn't changing — and that demand is what would drag `mut`
-            // into a link's type position, which the box family doesn't do.
-            //
-            // A read-only *parameter* is a different question and stays rejected:
-            // there the caller never granted write access, so passing it on as
-            // `mutate` would launder a view into a writer in one hop. That's the
-            // guarantee that makes `n: Link<T>` a usable read-only view.
-            if is_mutate && !is_take {
-                self.check_mutate_target(&arg.expr, arg_is_link);
-            }
 
             match (&arg.mode, is_take, is_mutate) {
                 // PM4: an argument going into a `mutate` parameter is written
@@ -5232,6 +5308,12 @@ impl TypeChecker {
             None => method.to_string(),
         };
         self.check_argument_lending(&written, Some(object), args);
+        self.pending_method_args.push(PendingMethodArgs {
+            call: call_id,
+            callee: written.clone(),
+            args: args.to_vec(),
+            targets: args.iter().map(|a| self.mutate_target_of(&a.expr)).collect(),
+        });
         self.note_arg_labels(call_id, written, args, span);
         // A module (`os.args()`, `cli.Parser.new(…)`) is bound like a local
         // but names a namespace, not a value.
@@ -9278,14 +9360,27 @@ fn contains_assoc(ty: &Type) -> bool {
 }
 
 /// What a call's argument check needs to know about one parameter.
-struct CallParam {
+#[derive(Clone)]
+pub(super) struct CallParam {
     /// The parameter's name, or its type when it has none (a function value).
-    name: String,
-    is_take: bool,
-    is_mutate: bool,
-    is_deleting: bool,
+    pub(super) name: String,
+    pub(super) is_take: bool,
+    pub(super) is_mutate: bool,
+    pub(super) is_deleting: bool,
     /// A `Link<T>` parameter: `mutate` writes the node, not the link.
-    is_link: bool,
+    pub(super) is_link: bool,
+}
+
+/// A method call's arguments as written, with what each names, read in the
+/// caller's scope. Which ones the method writes is known only once it
+/// resolves.
+pub(super) struct PendingMethodArgs {
+    pub(super) call: NodeId,
+    pub(super) callee: String,
+    pub(super) args: Vec<CallArg>,
+    /// What a write through each argument would land in, `None` for an
+    /// argument that names no binding.
+    pub(super) targets: Vec<Option<super::PendingMutation>>,
 }
 
 impl TypeChecker {
