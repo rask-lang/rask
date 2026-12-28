@@ -36,6 +36,9 @@ pub(super) struct BoundObligation {
     /// The type parameters in scope where the obligation arose. It's checked
     /// after every declaration, when that scope has closed.
     pub scope: Vec<super::type_table::ScopedTypeParam>,
+    /// The bounds those parameters were declared with, for an obligation that
+    /// lands on one of them.
+    pub param_bounds: std::collections::HashMap<String, Vec<rask_ast::ty::TypeExpr>>,
 }
 
 /// Gather every `T or E` node in a type as an `(ok, err)` pair.
@@ -108,10 +111,22 @@ impl TypeChecker {
     }
 
     fn check_bound_obligation(&mut self, ob: BoundObligation, reported: &mut Vec<(String, String, Span)>) {
-        let BoundObligation { ty: var, bounds, args, on_type, span, scope: _ } = ob;
+        let BoundObligation { ty: var, bounds, args, on_type, span, scope: _, param_bounds } = ob;
         // Resolve `UnresolvedNamed("Foo")` to `Named(id)` so `check_satisfies`
         // can find the type's methods (an unresolved name reports none).
         let ty = self.resolve_named(&self.ctx.apply(&var));
+        // A type parameter of the body the obligation arose in is one fixed,
+        // unknown type: it meets a bound only through the bounds it was
+        // declared with. `func g<T>(a: Bx<T>, b: Bx<T>) { a == b }` reaches
+        // `Bx`'s `eq`, which needs `T: Equal`, and nothing says `T` has it.
+        // Skipped, every instance compiled, and `g` at `Bx<f64>.hash` failed
+        // in codegen or compared two closures.
+        if let Type::UnresolvedNamed(name) = &ty {
+            if let Some(declared) = param_bounds.get(name) {
+                self.check_param_meets(name, declared, &bounds, &args, span, reported);
+                return;
+            }
+        }
         // Only check concrete, registered types — skip vars, errors, and
         // bare type parameters (unresolved names with no registered type).
         // A `Vec`, `Map` or `Set` still in its written spelling is checked
@@ -210,6 +225,43 @@ impl TypeChecker {
                 }
                 self.errors.push(err);
             }
+        }
+    }
+
+    /// Every method `bounds` require of `param`, the parameters they name
+    /// read through `args`, is one some bound in `declared` gives it.
+    fn check_param_meets(
+        &mut self,
+        param: &str,
+        declared: &[rask_ast::ty::TypeExpr],
+        bounds: &[rask_ast::ty::TypeExpr],
+        args: &[(String, Type)],
+        span: Span,
+        reported: &mut Vec<(String, String, Span)>,
+    ) {
+        let checker = crate::interfaces::InterfaceChecker::new(&self.types);
+        let has: Vec<String> = declared
+            .iter()
+            .flat_map(|b| checker.interface_methods_written(b))
+            .map(|m| m.name)
+            .collect();
+        let missing: Vec<String> = bounds
+            .iter()
+            .filter(|b| !args.iter().any(|(p, t)| t.has_unsolved_var() && b.mentions(&|n| n == p)))
+            .map(|b| b.substitute(&|n| args.iter().find(|(p, _)| p == n).map(|(_, t)| self.types.written(t))))
+            .filter(|b| checker.names_an_interface(b))
+            .filter(|b| checker.interface_methods_written(b).iter().any(|m| !has.contains(&m.name)))
+            .map(|b| self.types.interface_name(&b))
+            .collect();
+        for interface_name in missing {
+            let key = (param.to_string(), interface_name.clone(), span);
+            if reported.contains(&key) {
+                continue;
+            }
+            reported.push(key);
+            let ty = Type::UnresolvedNamed(param.to_string());
+            let err = self.bound_error(&ty, param.to_string(), interface_name, span);
+            self.errors.push(err);
         }
     }
 

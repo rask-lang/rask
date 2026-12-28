@@ -475,6 +475,9 @@ pub struct TypeChecker {
     /// Whether we're inferring an expression in statement position (value discarded).
     /// Suppresses branch-type agreement for if/else and match.
     pub(super) in_stmt_expr: bool,
+    /// The type the next expression's value fills, handed to an `if`/`match`
+    /// /block/`??` by `infer_expr_expecting` and taken like `in_stmt_expr`.
+    pub(super) slot_type: Option<Type>,
     /// Where the next expression's `is`/`? as` bindings can be read. Set by
     /// the parent just before inferring a condition operand; every other
     /// expression starts at "nowhere".
@@ -924,6 +927,7 @@ impl TypeChecker {
             gradual: gradual::Gradual::default(),
             in_assign_target: false,
             in_stmt_expr: false,
+            slot_type: None,
             binding_reach: BindingReach::Nowhere(DeadBinding::NotACondition),
             interface_coercions: HashMap::new(),
             interface_casts: HashMap::new(),

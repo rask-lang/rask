@@ -1877,6 +1877,28 @@ impl TypeTable {
         }
     }
 
+    /// Does some `extend` block on `id`, for whichever instances, declare
+    /// `method`?
+    pub fn declares_method_in_any_block(&self, id: TypeId, method: &str) -> bool {
+        match self.get(id) {
+            Some(TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. } | TypeDef::NominalAlias { methods, .. }) => {
+                methods
+                .iter()
+                .any(|m| rask_stdlib::operators::method_display(self.written_method_name(id, &m.name)) == method)
+            }
+            _ => false,
+        }
+    }
+
+    /// The name a method was written under, when it's one a later block's
+    /// clashing declaration was filed under (`to_string__…` → `to_string`). Anything else comes back as it is.
+    pub fn written_method_name<'n>(&'n self, id: TypeId, name: &'n str) -> &'n str {
+        self.filed_methods
+            .iter()
+            .find(|((t, _), filed)| *t == id && filed.iter().any(|f| f == name))
+            .map_or(name, |((_, plain), _)| plain.as_str())
+    }
+
     /// The method named `name` on `recv` whose block's header the receiver
     /// fits. Two blocks with different headers can each declare `name`; the
     /// later one is filed under a name of its own, and a call picks by header
@@ -2518,22 +2540,53 @@ impl TypeTable {
     }
 
     /// Whether the receiver arguments `args` (names resolved) fit the header
-    /// of the `extend` block that declared `sig`. A concrete leaf has to be
+    /// of the `extend` block that declared `sig`. A concrete part has to be
     /// the argument; a parameter binds anything.
     pub fn header_fits(&self, sig: &MethodSig, base: TypeId, args: &[GenericArg]) -> bool {
         if sig.owner_patterns.is_empty() {
             return true;
         }
-        let Some(bound) = super::bind_header_patterns(self, &sig.owner_patterns, args) else {
+        if sig.owner_patterns.len() != args.len() {
             return false;
-        };
+        }
         let params = self.get(base).map(|d| d.type_params().to_vec()).unwrap_or_default();
-        bound.iter().all(|(leaf, actual)| {
-            sig.header_params.iter().any(|p| p == leaf)
-                || params.iter().any(|p| p == leaf)
-                || super::parse_type::resolve_type_expr(&TypeExpr::named(leaf), self)
-                    .is_ok_and(|t| self.resolve_type_names(&t) == self.resolve_type_names(actual))
-        })
+        let is_param = |n: &str| sig.header_params.iter().any(|p| p == n) || params.iter().any(|p| p == n);
+        sig.owner_patterns
+            .iter()
+            .zip(args)
+            .all(|(pattern, GenericArg::Type(actual))| self.pattern_fits(pattern, actual, &is_param))
+    }
+
+    /// One header argument against the receiver's. Compared as written
+    /// types, not as their text: `Wrap<[i64; 2]>` and `Wrap<i64?>` used to
+    /// look their leaf up as a type *named* `[i64; 2]`, find none, and refuse
+    /// every receiver, so the block's methods existed for no instance at all.
+    fn pattern_fits(&self, pattern: &TypeExpr, actual: &Type, is_param: &dyn Fn(&str) -> bool) -> bool {
+        match pattern {
+            TypeExpr::Tuple(parts) => {
+                let Type::Tuple(elems) = actual else { return false };
+                parts.len() == elems.len()
+                    && parts.iter().zip(elems).all(|(p, a)| self.pattern_fits(p, a, is_param))
+            }
+            TypeExpr::Named { path, args } if !args.is_empty() => {
+                let (head, actual_args) = match actual {
+                    Type::Generic { base, args } => (self.type_name(*base), args),
+                    Type::UnresolvedGeneric { name, args } => (name.clone(), args),
+                    _ => return false,
+                };
+                head.trim() == path.join(".")
+                    && args.len() == actual_args.len()
+                    && args
+                        .iter()
+                        .zip(actual_args)
+                        .all(|(p, GenericArg::Type(a))| self.pattern_fits(p, a, is_param))
+            }
+            // A part that names a parameter (`T`, `[T; 2]`, `T?`) binds
+            // whatever is there.
+            _ if pattern.mentions(is_param) => true,
+            _ => super::parse_type::resolve_type_expr(pattern, self)
+                .is_ok_and(|t| self.resolve_type_names(&t) == self.resolve_type_names(actual)),
+        }
     }
 
     /// A `take self` method on `ty` is what consumes it, so its body owes
@@ -2867,12 +2920,7 @@ impl TypeTable {
         seen: &mut Vec<(TypeId, Vec<GenericArg>)>,
         depth: usize,
     ) -> Option<Type> {
-        let nodes = std::cell::Cell::new(0usize);
-        ty.contains(&|_| {
-            nodes.set(nodes.get() + 1);
-            false
-        });
-        if depth > rask_types::INSTANTIATION_LIMIT || nodes.get() > rask_types::INSTANTIATION_SIZE_LIMIT {
+        if depth > rask_types::INSTANTIATION_LIMIT || rask_types::past_size_limit(ty) {
             return None;
         }
         let (id, args): (TypeId, &[GenericArg]) = match ty {
