@@ -4240,15 +4240,19 @@ impl<'a> MirLowerer<'a> {
     /// side matches.
     pub(crate) fn align_optional_compare(
         &mut self,
+        op: crate::operand::BinOp,
         left: MirOperand,
         left_ty: &MirType,
         right: MirOperand,
         right_ty: &MirType,
-    ) -> (MirOperand, MirOperand) {
+    ) -> OptionalCompare {
         let payload_of = |ty: &MirType| match ty {
             MirType::Option(inner) => Some((**inner).clone()),
             _ => None,
         };
+        if payload_of(left_ty).is_none() && payload_of(right_ty).is_none() {
+            return OptionalCompare::Operands(left, right);
+        }
         // An equality operand is an argument position — `a == v` is `a.eq(v)`
         // after desugaring, and `v` is the argument.
         let site = rask_ast::coercion::CoercionSite::Argument;
@@ -4261,46 +4265,94 @@ impl<'a> MirLowerer<'a> {
         let (lc, rc) = (core(left_ty), core(right_ty));
         let shared = if lc == rc {
             lc
+        } else if lc.is_int_like() && rc.is_int_like() && lc.is_unsigned() != rc.is_unsigned() {
+            return OptionalCompare::Answered(self.compare_optional_by_parts(op, left, left_ty, right, right_ty));
         } else if Self::same_number_family(&lc, &rc) {
-            self.meeting_number(lc, rc)
+            let target = self.ctx.target();
+            if rask_layout::size_of(&rc, target) > rask_layout::size_of(&lc, target) { rc } else { lc }
         } else {
-            return (left, right);
+            return OptionalCompare::Operands(left, right);
         };
-        if payload_of(left_ty).is_none() && payload_of(right_ty).is_none() {
-            return (left, right);
-        }
         let wrapper = MirType::Option(Box::new(shared));
         // Comparing only reads: the wrapper lends the bare side (#2147).
         let left = self.wrap_into(site, left, left_ty, &wrapper, true);
         let right = self.wrap_into(site, right, right_ty, &wrapper, true);
-        (left, right)
+        OptionalCompare::Operands(left, right)
     }
 
-    /// The number type two of one family compare in: the wider, or for a
-    /// signed and an unsigned integer, a signed type holding every value of
-    /// both. Widened to the larger alone, `-1i32 == u64?(u64::MAX)` read the
-    /// `-1` as `u64::MAX` and answered true, where the bare compare answers
-    /// by value and says false.
+    /// `==`/`!=` between a signed and an unsigned integer, at least one side
+    /// optional, answered as tags then payloads. No one type holds both
+    /// payloads' values (none at all over `u128`), and widening both into the
+    /// larger read `-1i32` as `u64::MAX`, so `u64?(u64::MAX) == -1i32` said
+    /// true. The payload compare is the bare mixed-sign one, which codegen
+    /// answers by value (#2419).
     ///
-    /// Over `u128` no signed type holds both, so that pair still meets at the
-    /// wider (#2419).
-    fn meeting_number(&self, a: MirType, b: MirType) -> MirType {
-        let target = self.ctx.target();
-        let size = |t: &MirType| rask_layout::size_of(t, target);
-        if a.is_int_like() && a.is_unsigned() != b.is_unsigned() {
-            let (signed, unsigned) = if a.is_unsigned() { (b, a) } else { (a, b) };
-            if size(&signed) > size(&unsigned) {
-                return signed;
+    /// A `none`'s payload bytes are compared too; the tag test masks out
+    /// what that says.
+    fn compare_optional_by_parts(
+        &mut self,
+        op: crate::operand::BinOp,
+        left: MirOperand,
+        left_ty: &MirType,
+        right: MirOperand,
+        right_ty: &MirType,
+    ) -> MirOperand {
+        use crate::operand::BinOp as B;
+        let (left_tag, left_val) = self.optional_parts(left, left_ty);
+        let (right_tag, right_val) = self.optional_parts(right, right_ty);
+        let payloads_equal = self.emit_bool_op(B::Eq, left_val, right_val);
+        let zero = || MirOperand::Constant(MirConst::Int(0));
+        let equal = match (left_tag, right_tag) {
+            (Some(lt), Some(rt)) => {
+                let same_tag = self.emit_bool_op(B::Eq, lt.clone(), rt);
+                let both_none = self.emit_bool_op(B::Ne, lt, zero());
+                let parts_agree = self.emit_bool_op(B::Or, both_none, payloads_equal);
+                self.emit_bool_op(B::And, same_tag, parts_agree)
             }
-            match size(&unsigned) {
-                1 => return MirType::I16,
-                2 => return MirType::I32,
-                4 => return MirType::I64,
-                8 => return MirType::I128,
-                _ => return unsigned,
+            (Some(tag), None) | (None, Some(tag)) => {
+                let present = self.emit_bool_op(B::Eq, tag, zero());
+                self.emit_bool_op(B::And, present, payloads_equal)
             }
+            (None, None) => payloads_equal,
+        };
+        if !matches!(op, B::Ne) {
+            return equal;
         }
-        if size(&b) > size(&a) { b } else { a }
+        let dst = self.builder.alloc_temp(MirType::Bool);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst,
+            rvalue: MirRValue::UnaryOp { op: crate::operand::UnaryOp::Not, operand: equal },
+        }));
+        MirOperand::Local(dst)
+    }
+
+    /// The tag (0 is present) and payload of a tagged optional; a bare value
+    /// has no tag and is its own payload.
+    fn optional_parts(&mut self, val: MirOperand, ty: &MirType) -> (Option<MirOperand>, MirOperand) {
+        let MirType::Option(inner) = ty else { return (None, val) };
+        let val = match val {
+            MirOperand::Local(_) => val,
+            other => {
+                let tmp = self.builder.alloc_temp(ty.clone());
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst: tmp,
+                    rvalue: MirRValue::Use(other),
+                }));
+                MirOperand::Local(tmp)
+            }
+        };
+        let tag = self.emit_option_tag(&val, None);
+        let payload = self.emit_option_payload(val, (**inner).clone(), false);
+        (Some(MirOperand::Local(tag)), MirOperand::Local(payload))
+    }
+
+    fn emit_bool_op(&mut self, op: crate::operand::BinOp, left: MirOperand, right: MirOperand) -> MirOperand {
+        let dst = self.builder.alloc_temp(MirType::Bool);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst,
+            rvalue: MirRValue::BinaryOp { op, left, right },
+        }));
+        MirOperand::Local(dst)
     }
 
     /// Both integers or both floats: a pair where the narrower widens into
@@ -7741,6 +7793,18 @@ pub(crate) fn type_pat_name(ty: &TypeExpr) -> String {
 fn is_widening_arithmetic(op: &crate::operand::BinOp) -> bool {
     use crate::operand::BinOp as B;
     matches!(op, B::Add | B::Sub | B::Mul | B::Div | B::Mod | B::BitAnd | B::BitOr | B::BitXor)
+}
+
+fn is_comparison(op: &crate::operand::BinOp) -> bool {
+    use crate::operand::BinOp as B;
+    matches!(op, B::Eq | B::Ne | B::Lt | B::Gt | B::Le | B::Ge)
+}
+
+/// What `align_optional_compare` leaves for the caller: two operands to
+/// compare, or the finished answer.
+pub(crate) enum OptionalCompare {
+    Operands(MirOperand, MirOperand),
+    Answered(MirOperand),
 }
 
 fn binop_result_type(op: &crate::operand::BinOp, operand_ty: &MirType) -> MirType {

@@ -518,6 +518,12 @@ int64_t rask_channel_send(RaskSender *tx, const void *data) {
     chan_refuse(ch, data);
     int64_t r = ch->capacity > 0 ? buffered_send(ch, data) : unbuffered_send(ch, data);
     RASK_SIM_TRACE(r == RASK_CHAN_OK ? "send" : "send failed", "channel", ch);
+    // The caller gave the value to the send. Closed or cancelled, the channel
+    // kept none of it, and `SendError` carries nothing back (unlike
+    // `TrySendError<T>`), so this is the last place that holds it (#2413).
+    if (r != RASK_CHAN_OK && ch->owned && ch->n_owned > 0) {
+        rask_owned_release_all((char *)data, ch->owned, ch->n_owned);
+    }
     return r;
 }
 
