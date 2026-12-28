@@ -52,11 +52,13 @@ const KIND_HEAP: i32 = runtime_abi::RASK_OWNED_HEAP as i32;
 /// The value at this offset is described by the list being walked, from its
 /// start — how a type that reaches itself is described at all (#1202).
 const KIND_SELF: i32 = runtime_abi::RASK_OWNED_SELF as i32;
-/// A link inside the element, for the rack rather than for the free.
+/// An optional link inside the element, for the rack rather than for the free.
 const KIND_LINK: i32 = runtime_abi::RASK_OWNED_LINK as i32;
 /// The element is a link, for the rack: a cloned `Vec<Link<T>>` records its
 /// own edges from this.
 const KIND_ELEM_LINK: i32 = runtime_abi::RASK_OWNED_ELEM_LINK as i32;
+/// A plain link inside the element: the rack removes the entry holding it.
+const KIND_REQUIRED_LINK: i32 = runtime_abi::RASK_OWNED_REQUIRED_LINK as i32;
 /// A handle that frees itself through its type's `@handle(release: …)`. The
 /// offset bits carry the release's index above the byte offset.
 const KIND_HANDLE: i32 = runtime_abi::RASK_OWNED_HANDLE as i32;
@@ -174,7 +176,7 @@ pub fn env_owned_offsets(captures: &[rask_mir::ClosureCapture], shapes: Shapes<'
 
 /// Whether an owned-entry list names a link slot anywhere, guarded or not.
 pub fn names_links(entries: &[i32]) -> bool {
-    entries.iter().any(|e| ((*e as u32) >> KIND_SHIFT) as i32 == KIND_LINK)
+    entries.iter().any(|e| matches!(((*e as u32) >> KIND_SHIFT) as i32, KIND_LINK | KIND_REQUIRED_LINK))
 }
 
 /// What a value of type `ty` at offset `base` owns, appended to `out`.
@@ -194,10 +196,12 @@ fn describe(
     }
     match ty {
         MirType::Buffer => out.push(entry(base, KIND_STRING)),
-        // A link inside an element is the rack's business: delete nulls it in
-        // place (#1804). An element that *is* a link is the container's to
-        // say (`container_elem_offsets`): the rack removes those entries.
-        MirType::Link(_) if depth > 0 => out.push(entry(base, KIND_LINK)),
+        // A link inside an element is the rack's business. Delete nulls an
+        // optional one in place (#1804); a plain one has no none, so the
+        // container loses the entry holding it (#2333). An element that *is*
+        // a link is the container's to say (`container_elem_offsets`): the
+        // rack removes those entries too.
+        MirType::Link(_) if depth > 0 => out.push(entry(base, KIND_REQUIRED_LINK)),
         MirType::Option(inner) if matches!(**inner, MirType::Link(_)) && depth > 0 => {
             out.push(entry(base, KIND_LINK))
         }

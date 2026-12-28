@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A container entry that holds a plain `Link<T>` inside a tuple.
+//
+// Delete wrote none into the link, as it does into a `Link<T>?`. A plain link
+// has no none, so reading it afterwards followed a null pointer and crashed
+// (#2333). The entry goes instead, the way an entry that is itself a link
+// does; an entry whose link is optional stays and loses the link.
+
+import memory.Link
+import memory.Rack
+
+struct Nd {
+    id: i64
+}
+
+struct Maybe {
+    name: string
+    to: Link<Nd>?
+}
+
+test "a tuple entry holding a plain link goes" {
+    mut g: Rack<Nd> = Rack.new()
+    let a = g.insert(Nd(id: 1))
+    let b = g.insert(Nd(id: 2))
+    mut t: Vec<(i64, Link<Nd>)> = Vec.new()
+    t.push((10, a))
+    t.push((20, b))
+    t.push((30, a))
+    g.delete(a)
+    assert t.len() == 1
+    assert t[0].0 == 20
+    assert t[0].1.id == 2
+    let c = g.insert(Nd(id: 99))
+    assert t[0].1.id == 2
+    assert c.id == 99
+}
+
+test "an entry that owns a string goes with it" {
+    mut g: Rack<Nd> = Rack.new()
+    let a = g.insert(Nd(id: 1))
+    let b = g.insert(Nd(id: 2))
+    mut es: Vec<(string, Link<Nd>)> = Vec.new()
+    es.push(("to a", a))
+    es.push(("to b", b))
+    g.delete(a)
+    assert es.len() == 1
+    assert es[0].0 == "to b"
+    g.delete(b)
+    assert es.len() == 0
+}
+
+test "a struct entry with an optional link stays" {
+    mut g: Rack<Nd> = Rack.new()
+    let a = g.insert(Nd(id: 1))
+    mut ms: Vec<Maybe> = Vec.new()
+    ms.push(Maybe(name: "a", to: a))
+    g.delete(a)
+    assert ms.len() == 1
+    assert ms[0].to == none
+}
+
+test "a map value holding a plain link goes, key and all" {
+    mut g: Rack<Nd> = Rack.new()
+    let a = g.insert(Nd(id: 1))
+    let b = g.insert(Nd(id: 2))
+    mut m: Map<string, (string, Link<Nd>)> = Map.new()
+    m.insert("x", ("to a", a))
+    m.insert("y", ("to b", b))
+    g.delete(a)
+    assert m.len() == 1
+    assert m.contains("x") == false
+    assert m["y"].1.id == 2
+}
