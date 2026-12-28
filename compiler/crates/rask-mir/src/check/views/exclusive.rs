@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 use super::{tasks, Frame, Program};
 use crate::analysis::{cfg, uses};
 use super::limits::can_hold;
-use crate::check::{Finding, Modes};
+use crate::check::{keeps_arg, Finding, Modes};
 use crate::{BlockId, LocalId, MirOperand, MirRValue, MirStmtKind};
 use rask_ast::ty::ParamMode;
 
@@ -64,7 +64,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         if held.is_empty() {
             continue;
         }
-        let holders = copies_of(frame, closure);
+        let holders = copies_of(frame, modes, closure);
         let live_out = live_out.get_or_insert_with(|| live_out_of(frame));
         let holder = holders
             .iter()
@@ -81,7 +81,10 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 let used = uses::stmt_uses(stmt);
                 let holding = def.map_or(true, |d| !holders.contains(&d))
                     && (holders.iter().any(|h| live.contains(h)) || used.iter().any(|u| holders.contains(u)));
-                if holding {
+                // What the lending call runs itself, such as handing back the
+                // loan on `mutate v[1]`'s element, isn't a second name.
+                let own = stmt.span.start >= captured_at.start && stmt.span.end <= captured_at.end;
+                if holding && !own {
                     let touched = used.iter().copied().chain(def).find(|l| held.contains(l));
                     if let Some(var) = touched {
                         let second_closure = match &stmt.kind {
@@ -108,16 +111,29 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     found
 }
 
-/// `closure` and every local a plain copy of it reaches.
-fn copies_of(frame: &Frame, closure: LocalId) -> HashSet<LocalId> {
+/// `closure` and every local a plain copy of it reaches, and every closure
+/// a call built keeping one of those: `upto(mutate c).filter(…)` runs the
+/// sequence it kept each time it runs.
+fn copies_of(frame: &Frame, modes: &Modes, closure: LocalId) -> HashSet<LocalId> {
+    let func = frame.func;
+    let ty_of = |l: LocalId| func.locals.iter().chain(&func.params).find(|x| x.id == l).map(|x| &x.ty);
     let mut out = HashSet::from([closure]);
     loop {
         let before = out.len();
-        for stmt in frame.func.blocks.iter().flat_map(|b| &b.statements) {
-            if let MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(s)) } = &stmt.kind {
-                if out.contains(s) {
+        for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+            match &stmt.kind {
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(s)) } if out.contains(s) => {
                     out.insert(*dst);
                 }
+                MirStmtKind::Call { dst: Some(dst), func: callee, args }
+                    if ty_of(*dst).and_then(can_hold) == Some(false)
+                        && args.iter().enumerate().any(|(j, a)| {
+                            matches!(a, MirOperand::Local(l) if out.contains(l)) && keeps_arg(modes, callee, j)
+                        }) =>
+                {
+                    out.insert(*dst);
+                }
+                _ => {}
             }
         }
         if out.len() == before {

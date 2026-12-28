@@ -52,4 +52,13 @@ func main() {
     for v in t {
         println("got {v}")
     }
+
+    // An adapter over the Sequence runs it too, so it holds `e` as well.
+    mut e = Counter(n: 0, log: Vec.new())
+    let evens = e.upto(6).filter(|x| x % 2 == 0)
+    // ERROR: `e` read while `evens` still writes it [E0878]
+    println("{e.n}")
+    for v in evens {
+        println("got {v}")
+    }
 }
