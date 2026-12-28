@@ -78,7 +78,7 @@ pub enum MirStmtKind {
     /// capture occupies an 8-byte env slot holding the local's value — for an
     /// aggregate that value is its address, so the hook sees the live resource.
     EnsureHookRegister {
-        thunk: String,
+        thunk: crate::FuncId,
         captures: Vec<ClosureCapture>,
     },
     /// Deregister the most recent ensure hook. Emitted at the top of the inline
@@ -113,7 +113,7 @@ pub enum MirStmtKind {
     /// `heap` controls allocation strategy: true = heap (escaping), false = stack (local-only).
     ClosureCreate {
         dst: LocalId,
-        func_name: String,
+        func: crate::FuncId,
         captures: Vec<ClosureCapture>,
         heap: bool,
         /// It captured a link or a `Local` box, so it may not reach another

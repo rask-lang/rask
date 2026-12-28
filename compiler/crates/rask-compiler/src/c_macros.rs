@@ -143,8 +143,7 @@ pub fn route_calls(functions: &mut [MirFunction], types: &rask_check::TypeTable)
                     errors.push(format!("`{}` is a C macro whose types have no C spelling here", call.name));
                     continue;
                 };
-                func.name = w.sig.name.clone();
-                func.is_extern = true;
+                func.callee = rask_mir::Callee::Extern(w.sig.name.clone());
                 match &call.header {
                     Some(h) => {
                         let mut headers: Vec<String> =

@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use rask_ast::decl::{Decl, DeclKind};
 use rask_ast::Span;
 use rask_diagnostics::{Diagnostic, Severity};
-use rask_mir::{Folded, MirFunction, MirType};
+use rask_mir::{FuncId, Folded, MirFunction, MirType};
 use rask_mono::MonoProgram;
 use rask_check::TypedProgram;
 
@@ -69,10 +69,19 @@ impl Entry<'_> {
 /// MIR as codegen sees it, after every pass.
 pub struct Lowered {
     pub functions: Vec<MirFunction>,
+    /// What the entry's runner calls, in the entry's order: each test,
+    /// bench or claim case function. Empty for `main` and comptime.
+    pub entries: Vec<FuncId>,
     /// What each function referred to before the passes ran: inlining
     /// folds a callee into its caller, and a walk of the result alone
     /// would lose that the caller depended on it.
-    pub calls_as_lowered: HashMap<String, Vec<String>>,
+    pub calls_as_lowered: HashMap<FuncId, Vec<FuncId>>,
+    /// Each function's symbol as lowering made it, the ones the passes
+    /// then dropped included.
+    pub names: HashMap<FuncId, String>,
+    /// The module consts' init thunks, in declaration order: a runner
+    /// replacing `main` calls them first.
+    pub const_inits: Vec<FuncId>,
     pub pipeline: rask_mir::PipelineResult,
     /// Every layout's field types as MIR types, for codegen.
     pub field_types: rask_mir::FieldTypes,
@@ -140,25 +149,16 @@ fn lower_then<R>(
         }
     }
 
+    let main = input.mono.entries.get("main");
     for mono_fn in &input.mono.functions {
-        if entry.replaces_main() && mono_fn.name == "main" {
+        if entry.replaces_main() && main == Some(&mono_fn.id) {
             continue;
         }
         if mono_fn.stand_in && !stand_ins {
             continue;
         }
-        // An empty-body stdlib stub (e.g. fs_write_bytes) is answered by the C
-        // runtime dispatch table. Lowering it produces a no-op the inliner
-        // substitutes for the call, silently dropping the operation.
-        if let DeclKind::Fn(f) = &mono_fn.body.kind {
-            if f.body.is_empty() && rask_stdlib::mir_metadata::lookup(&mono_fn.name).is_some() {
-                continue;
-            }
-        }
         ctx.enter_instance(mono_fn);
-        match rask_mir::lower::MirLowerer::lower_function_named(
-            &mono_fn.body, &all_mono_decls, &ctx, Some(&mono_fn.name),
-        ) {
+        match rask_mir::lower::MirLowerer::lower_instance(mono_fn, &all_mono_decls, &ctx) {
             Ok(fns) => functions.extend(fns),
             // WORKAROUND (#2165): lowering can't yet build every generic
             // body at an abstract `T` (`comptime for`, reflection, a value
@@ -192,7 +192,7 @@ fn run_passes(
     let mut vtable_bodies = rask_mir::vtable_layout::VtableBodies::default();
     for ((_, boxed), vtable) in &input.mono.vtables {
         for slot in &vtable.slots {
-            vtable_bodies.insert(&boxed.interface, &slot.method, slot.symbol.clone());
+            vtable_bodies.insert(&boxed.interface, &slot.method, slot.func);
         }
     }
     rask_mir::transform::addr_taken::run_all(&mut functions, target, &vtable_bodies);
@@ -203,23 +203,25 @@ fn run_passes(
     rask_mir::dispatch_trace::report();
     rask_mir::fallback::report_coverage();
 
-    let calls_as_lowered = functions.iter().map(|f| (f.name.clone(), referred_to(f, input))).collect();
+    let calls_as_lowered = functions.iter().map(|f| (f.id, referred_to(f, input))).collect();
+    let names = functions.iter().map(|f| (f.id, f.name.clone())).collect();
     let field_types = ctx.field_types();
     let rack_holders = rask_mir::rack_holding_structs(&field_types);
     let copy_layouts = ctx.copy_layouts(&field_types);
-    let const_init_thunks: std::collections::HashSet<String> = ctx
+    let const_init_thunks: HashSet<FuncId> = ctx
         .const_slot_types
         .borrow()
         .keys()
-        .map(|name| rask_mir::lower::const_init_fn_name(name))
+        .map(|name| ctx.const_init_fn(name))
         .collect();
-    let outside_roots = outside_roots(&input.mono, &const_init_thunks, entry);
+    let entries = entry_fns(input.mono, entry)?;
+    let outside_roots = outside_roots(input.mono, &const_init_thunks, &entries);
     // Monomorphization made each instance for a call. Lowering can fuse that
     // call away (`rows.skip(1).min_by_key(f)` becomes an index loop), and an
     // instance nobody names then isn't a root: alive, `Vec_skip`'s loop body
     // shared the `as_sequence` yield with a live `map` body and made it take
     // rows it was only lent.
-    let made_for_calls = input.mono.functions.iter().map(|f| f.name.clone()).collect();
+    let made_for_calls = input.mono.functions.iter().map(|f| f.id).collect();
     let pipeline = rask_mir::PassManager::default_pipeline().run_with(
         &mut functions,
         rask_mir::transform::pass::PassContext {
@@ -231,6 +233,7 @@ fn run_passes(
             vtable_bodies,
             outside_roots,
             made_for_calls,
+            next_func: ctx.fresh_func(),
             ..Default::default()
         },
     );
@@ -275,7 +278,12 @@ fn run_passes(
             .collect());
     }
 
-    Ok(Lowered { functions, calls_as_lowered, pipeline, field_types: ctx.field_types(), const_slots: ctx.const_slot_types.borrow().clone() })
+    let const_inits = module_const_names(input.decls)
+        .iter()
+        .filter(|name| ctx.const_slot_types.borrow().contains_key(*name))
+        .map(|name| ctx.const_init_fn(name))
+        .collect();
+    Ok(Lowered { functions, entries, calls_as_lowered, names, const_inits, pipeline, field_types: ctx.field_types(), const_slots: ctx.const_slot_types.borrow().clone() })
 }
 
 /// What `emit` produced besides the object file.
@@ -325,39 +333,52 @@ pub fn emit_lowered(
     Emitted { diagnostics, errors }
 }
 
+/// The functions the entry's runner calls, in its order. A test, bench or
+/// claim case function is a root package top-level function monomorphization
+/// seeded by name.
+fn entry_fns(mono: &MonoProgram, entry: &Entry) -> Result<Vec<FuncId>, Vec<String>> {
+    let names: Vec<&str> = match entry {
+        Entry::Main | Entry::Comptime => Vec::new(),
+        Entry::Tests(runs) | Entry::Benches(runs) => runs.iter().map(|(_, f)| f.as_str()).collect(),
+        Entry::Claims(runs) => runs.iter().map(|c| c.fn_name.as_str()).collect(),
+    };
+    names
+        .into_iter()
+        .map(|name| {
+            mono.entries.get(name).copied().ok_or_else(|| {
+                vec![format!("the runner's entry `{name}` was never instantiated — this is a compiler bug")]
+            })
+        })
+        .collect()
+}
+
 /// The functions something other than the program's own calls runs: the
 /// entry points monomorphization started from, what the runner replacing
-/// `main` calls by name, const init thunks, and every symbol codegen or the
-/// runtime reaches through a table rather than a call (vtable slots, handle
-/// releases, map key and codec functions).
+/// `main` calls, const init thunks, and every function codegen or the
+/// runtime reaches through a table rather than a call (vtable slots, map key
+/// and codec functions).
 fn outside_roots(
-    mono: &rask_mono::MonoProgram,
-    const_init_thunks: &std::collections::HashSet<String>,
-    entry: &Entry,
-) -> std::collections::HashSet<String> {
-    let mut roots: std::collections::HashSet<String> = mono.roots.iter().cloned().collect();
-    match entry {
-        Entry::Main | Entry::Comptime => {}
-        Entry::Tests(runs) | Entry::Benches(runs) => roots.extend(runs.iter().map(|(_, f)| f.clone())),
-        Entry::Claims(runs) => roots.extend(runs.iter().map(|c| c.fn_name.clone())),
-    }
-    roots.extend(const_init_thunks.iter().cloned());
-    roots.extend(mono.vtables.values().flat_map(|vt| vt.slots.iter().map(|s| s.symbol.clone())));
-    roots.extend(mono.handle_releases.values().cloned());
-    roots.extend(mono.map_key_fns.values().flat_map(|k| [k.hash.clone(), k.eq.clone()]));
-    roots.extend(mono.decode_defaults.values().cloned());
-    roots.extend(mono.claim_generators.values().cloned());
-    roots.extend(mono.custom_decodes.values().map(|d| d.adapter.clone()));
-    roots.extend(mono.custom_encodes.values().cloned());
+    mono: &MonoProgram,
+    const_init_thunks: &HashSet<FuncId>,
+    entries: &[FuncId],
+) -> HashSet<FuncId> {
+    let mut roots: HashSet<FuncId> = mono.roots.iter().copied().collect();
+    roots.extend(entries.iter().copied());
+    roots.extend(const_init_thunks.iter().copied());
+    roots.extend(mono.vtables.values().flat_map(|vt| vt.slots.iter().filter_map(|s| s.func)));
+    roots.extend(mono.map_key_fns.values().flat_map(|k| [k.hash, k.eq]));
+    roots.extend(mono.decode_defaults.values().copied());
+    roots.extend(mono.claim_generators.values().copied());
+    roots.extend(mono.custom_decodes.values().map(|d| d.adapter));
+    roots.extend(mono.custom_encodes.values().copied());
     roots
 }
 
-/// Every function `root` can reach, by name, in name order: what it calls,
-/// takes the address of, or builds a closure or ensure hook from, before
-/// the passes or after; the methods of any interface object it boxes; and
-/// the helpers lowering synthesized for it (named `<fn>__…`). A claim's
-/// verdict depends on these and on nothing else the program holds
-/// (type.claims/D4).
+/// Every function `root` can reach, by symbol, in symbol order: what it
+/// calls, takes the address of, or builds a closure or ensure hook from,
+/// before the passes or after; and the methods of any interface object it
+/// boxes. A claim's verdict depends on these and on nothing else the program
+/// holds (type.claims/D4).
 ///
 /// Each comes with its body as codegen sees it, or `None` for one inlining
 /// folded into its callers and the passes then dropped: its code is in a
@@ -365,53 +386,51 @@ fn outside_roots(
 pub fn reached_from<'f>(
     lowered: &'f Lowered,
     input: &BackEnd,
-    root: &str,
-) -> std::collections::BTreeMap<String, Option<&'f MirFunction>> {
-    let by_name: HashMap<&str, &MirFunction> =
-        lowered.functions.iter().map(|f| (f.name.as_str(), f)).collect();
-    let mut reached = std::collections::BTreeMap::new();
-    let mut queue = vec![root.to_string()];
-    while let Some(name) = queue.pop() {
-        if reached.contains_key(&name) {
+    root: FuncId,
+) -> BTreeMap<String, Option<&'f MirFunction>> {
+    let by_id: HashMap<FuncId, &MirFunction> = lowered.functions.iter().map(|f| (f.id, f)).collect();
+    let mut seen = HashSet::new();
+    let mut reached = BTreeMap::new();
+    let mut queue = vec![root];
+    while let Some(id) = queue.pop() {
+        if !seen.insert(id) {
             continue;
         }
-        let f = by_name.get(name.as_str()).copied();
-        let Some(as_lowered) = lowered.calls_as_lowered.get(&name) else {
-            if let Some(f) = f {
-                queue.extend(referred_to(f, input));
-                reached.insert(name, Some(f));
-            }
+        let f = by_id.get(&id).copied();
+        if let Some(as_lowered) = lowered.calls_as_lowered.get(&id) {
+            queue.extend(as_lowered.iter().copied());
+        } else if f.is_none() {
             continue;
-        };
-        queue.extend(as_lowered.iter().cloned());
+        }
         if let Some(f) = f {
-            let helpers = format!("{}__", f.name);
-            queue.extend(lowered.functions.iter().filter(|g| g.name.starts_with(&helpers)).map(|g| g.name.clone()));
             queue.extend(referred_to(f, input));
+            queue.extend(f.unwind_glue);
         }
-        reached.insert(name, f);
+        if let Some(name) = lowered.names.get(&id) {
+            reached.insert(name.clone(), f);
+        }
     }
     reached
 }
 
-/// The functions `f` names: calls, addresses taken, closures and ensure
-/// hooks built, and the vtable methods of interface objects it boxes.
-fn referred_to(f: &MirFunction, input: &BackEnd) -> Vec<String> {
+/// The program functions `f` names: calls, addresses taken, closures and
+/// ensure hooks built, and the vtable methods of interface objects it boxes.
+fn referred_to(f: &MirFunction, input: &BackEnd) -> Vec<FuncId> {
     use rask_mir::{MirRValue, MirStmtKind};
     let mut out = Vec::new();
     let mut vtables_by_name: Option<HashMap<&str, &rask_mono::VTable>> = None;
     for stmt in f.blocks.iter().flat_map(|b| &b.statements) {
         match &stmt.kind {
-            MirStmtKind::Call { func, .. } => out.push(func.name.clone()),
-            MirStmtKind::Assign { rvalue: MirRValue::FuncAddr(n), .. } => out.push(n.clone()),
-            MirStmtKind::ClosureCreate { func_name, .. } => out.push(func_name.clone()),
-            MirStmtKind::EnsureHookRegister { thunk, .. } => out.push(thunk.clone()),
+            MirStmtKind::Call { func, .. } => out.extend(func.func_id()),
+            MirStmtKind::Assign { rvalue: MirRValue::FuncAddr(callee), .. } => out.extend(callee.func()),
+            MirStmtKind::ClosureCreate { func, .. } => out.push(*func),
+            MirStmtKind::EnsureHookRegister { thunk, .. } => out.push(*thunk),
             MirStmtKind::InterfaceBox { vtable_name, .. } | MirStmtKind::InterfaceLend { vtable_name, .. } => {
                 let vtables = vtables_by_name.get_or_insert_with(|| {
                     input.mono.vtables.values().map(|vt| (vt.name.as_str(), vt)).collect::<HashMap<_, _>>()
                 });
                 if let Some(vt) = vtables.get(vtable_name.as_str()) {
-                    out.extend(vt.slots.iter().map(|slot| slot.symbol.clone()));
+                    out.extend(vt.slots.iter().filter_map(|slot| slot.func));
                 }
             }
             _ => {}
@@ -466,7 +485,7 @@ fn emit_inner(
     sink: Sink,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(), Vec<String>> {
-    let Lowered { mut functions, pipeline, field_types, const_slots, .. } = lowered;
+    let Lowered { mut functions, entries, const_inits, pipeline, field_types, const_slots, .. } = lowered;
     let has_errors = pipeline.diagnostics.iter().any(|d| d.severity == Severity::Error);
     diagnostics.extend(pipeline.diagnostics);
     if has_errors {
@@ -549,18 +568,23 @@ fn emit_inner(
         return Err(errors);
     }
 
-    let const_names = module_const_names(input.decls);
+    let named = |runs: &[(String, String)]| -> Vec<(String, FuncId)> {
+        runs.iter().zip(&entries).map(|((display, _), id)| (display.clone(), *id)).collect()
+    };
     match entry {
         Entry::Main | Entry::Comptime => {}
         Entry::Tests(tests) => codegen
-            .gen_test_runner(tests, &const_names)
+            .gen_test_runner(&named(tests), &const_inits)
             .map_err(|e| vec![format!("test runner: {}", e)])?,
         Entry::Benches(benches) => codegen
-            .gen_benchmark_runner(benches, &const_names)
+            .gen_benchmark_runner(&named(benches), &const_inits)
             .map_err(|e| vec![format!("benchmark runner: {}", e)])?,
-        Entry::Claims(claims) => codegen
-            .gen_claim_runner(claims, &const_names)
-            .map_err(|e| vec![format!("claim runner: {}", e)])?,
+        Entry::Claims(claims) => {
+            let claims: Vec<_> = claims.iter().zip(&entries).map(|(c, id)| (c, *id)).collect();
+            codegen
+                .gen_claim_runner(&claims, &const_inits)
+                .map_err(|e| vec![format!("claim runner: {}", e)])?
+        }
     }
 
     match sink {
@@ -674,7 +698,7 @@ pub fn companion_sources(obj: &std::path::Path) -> Vec<std::path::PathBuf> {
     found
 }
 
-/// Every function name a call or a function address in `functions` names.
+/// Every C symbol a call or a function address in `functions` names.
 fn reached_symbols(functions: &[MirFunction]) -> HashSet<String> {
     let mut names = HashSet::new();
     for f in functions {
@@ -682,10 +706,10 @@ fn reached_symbols(functions: &[MirFunction]) -> HashSet<String> {
             for stmt in &block.statements {
                 match &stmt.kind {
                     rask_mir::MirStmtKind::Call { func, .. } => {
-                        names.insert(func.name.clone());
+                        names.extend(func.callee.symbol().map(str::to_string));
                     }
-                    rask_mir::MirStmtKind::Assign { rvalue: rask_mir::MirRValue::FuncAddr(n), .. } => {
-                        names.insert(n.clone());
+                    rask_mir::MirStmtKind::Assign { rvalue: rask_mir::MirRValue::FuncAddr(callee), .. } => {
+                        names.extend(callee.symbol().map(str::to_string));
                     }
                     _ => {}
                 }
@@ -765,7 +789,7 @@ pub(crate) fn checked_extern_type(ty: &rask_ast::ty::TypeExpr, types: &rask_chec
 fn collect_vtables(functions: &[MirFunction], mono: &MonoProgram) -> Vec<rask_codegen::vtable::VTableInfo> {
     let by_name: HashMap<&str, &rask_mono::VTable> =
         mono.vtables.values().map(|vt| (vt.name.as_str(), vt)).collect();
-    let by_name_fn: HashMap<&str, &MirFunction> = functions.iter().map(|f| (f.name.as_str(), f)).collect();
+    let by_id: HashMap<FuncId, &MirFunction> = functions.iter().map(|f| (f.id, f)).collect();
     let mut seen = HashSet::new();
     let mut vtables = Vec::new();
     for mir_fn in functions {
@@ -812,10 +836,9 @@ fn collect_vtables(functions: &[MirFunction], mono: &MonoProgram) -> Vec<rask_co
                 let vt_methods = table.slots.iter().enumerate()
                     .map(|(i, slot)| rask_codegen::vtable::VTableMethod {
                         name: slot.method.clone(),
-                        func_name: slot.symbol.clone(),
+                        func: slot.func,
                         vtable_offset: rask_codegen::vtable::method_offset(i),
-                        self_by_value: by_name_fn
-                            .get(slot.symbol.as_str())
+                        self_by_value: slot.func.and_then(|id| by_id.get(&id))
                             .and_then(|f| f.params.first())
                             .is_some_and(|p| self_travels_by_value(&p.ty)),
                     })
@@ -1379,11 +1402,11 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
     // only goes wrong at this copy's types (all of it, when a type argument
     // must be consumed) is reported at the call that chose them, pointing
     // into the body (type.generics/G6).
-    let index: HashMap<&str, usize> = functions.iter().enumerate().map(|(i, f)| (f.name.as_str(), i)).collect();
+    let index: HashMap<FuncId, usize> = functions.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
     let calls = |i: usize| {
         functions[i].blocks.iter().flat_map(|b| &b.statements).filter_map(|st| match &st.kind {
-            rask_mir::MirStmtKind::Call { func, .. } => index
-                .get(func.name.as_str())
+            rask_mir::MirStmtKind::Call { func, .. } => func.func_id()
+                .and_then(|id| index.get(&id))
                 .copied()
                 .filter(|&j| functions[j].instance.is_some())
                 .map(|j| (j, st.span)),

@@ -30,7 +30,7 @@ use rask_ast::ty::ParamMode;
 use crate::analysis::ownership::{self, Event, Facts, Release};
 use crate::analysis::uses;
 use crate::{
-    BlockId, CopyLayouts, FieldAccess, FieldTypes, FunctionRef, LocalId, MirBlock, MirFunction, MirOperand, MirRValue, MirStmt,
+    BlockId, FuncId, CopyLayouts, FieldAccess, FieldTypes, FunctionRef, LocalId, MirBlock, MirFunction, MirOperand, MirRValue, MirStmt,
     MirStmtKind, MirTerminatorKind, MirType,
 };
 
@@ -39,16 +39,16 @@ struct Program<'a> {
     fields: &'a FieldTypes,
     copy: &'a CopyLayouts,
     /// Each function's declared parameter modes, by name.
-    modes: HashMap<String, Vec<ParamMode>>,
+    modes: HashMap<FuncId, Vec<ParamMode>>,
     vtables: &'a crate::vtable_layout::VtableBodies,
     /// Which bodies a call through a function value may reach.
     targets: crate::closure_targets::ClosureTargets,
     reach: crate::closure_reach::ClosureReach,
-    kept: HashMap<String, Vec<bool>>,
+    kept: HashMap<FuncId, Vec<bool>>,
     /// The `mutate` parameters each body with code can write through: store
     /// to, or forward to a callee that does. One it only reads or indexes
     /// leaves the caller's copies of the value current.
-    writes: HashMap<String, std::collections::HashSet<usize>>,
+    writes: HashMap<FuncId, std::collections::HashSet<usize>>,
 }
 
 pub fn insert_frees(
@@ -59,21 +59,21 @@ pub fn insert_frees(
 ) {
     // A `for` body over a sequence takes its item when it keeps it (SEQ47);
     // which ones do is read off the bodies before anything asks.
-    crate::callee_keeps::settle_loop_item_modes(fns);
+    crate::callee_keeps::settle_loop_item_modes(fns, vtables);
     // A heap environment owns the closures it points at: the ones it would
     // only borrow are carried in or cloned first, so the plan sees an owned
     // capture rather than one that outlives its frame.
     for func in fns.iter_mut() {
         crate::closures::carry_closures_heap_environments_point_at(func);
     }
-    let modes = fns.iter().map(|f| (f.name.clone(), f.param_modes.clone())).collect();
+    let modes = fns.iter().map(|f| (f.id, f.param_modes.clone())).collect();
     let targets = crate::closure_targets::ClosureTargets::build(fns);
-    let reach = crate::closure_reach::ClosureReach::build(fns);
+    let reach = crate::closure_reach::ClosureReach::build(fns, vtables);
     let kept = crate::callee_keeps::params_a_callee_keeps(fns);
     let mut writes = crate::transform::inline::params_written_through(fns);
     for f in fns.iter() {
         if f.blocks.is_empty() {
-            writes.remove(&f.name);
+            writes.remove(&f.id);
         }
     }
     let program = Program { fields, copy, modes, vtables, targets, reach, kept, writes };
@@ -97,7 +97,7 @@ pub fn insert_frees(
 /// environment's drop glue must not free it again. A capture the body never
 /// loads stays the environment's.
 fn leave_task_captures_to_the_body(fns: &mut [MirFunction]) {
-    let taken: HashMap<String, HashSet<u32>> = fns
+    let taken: HashMap<FuncId, HashSet<u32>> = fns
         .iter()
         .map(|f| {
             let offsets: HashSet<u32> = f
@@ -109,7 +109,7 @@ fn leave_task_captures_to_the_body(fns: &mut [MirFunction]) {
                     _ => None,
                 })
                 .collect();
-            (f.name.clone(), offsets)
+            (f.id, offsets)
         })
         .filter(|(_, o)| !o.is_empty())
         .collect();
@@ -117,8 +117,8 @@ fn leave_task_captures_to_the_body(fns: &mut [MirFunction]) {
         return;
     }
     for stmt in fns.iter_mut().flat_map(|f| f.blocks.iter_mut()).flat_map(|b| b.statements.iter_mut()) {
-        let MirStmtKind::ClosureCreate { func_name, captures, .. } = &mut stmt.kind else { continue };
-        let Some(offsets) = taken.get(func_name.as_str()) else { continue };
+        let MirStmtKind::ClosureCreate { func, captures, .. } = &mut stmt.kind else { continue };
+        let Some(offsets) = taken.get(func) else { continue };
         for c in captures.iter_mut().filter(|c| offsets.contains(&c.offset)) {
             c.owns = None;
         }
@@ -198,7 +198,7 @@ impl Frame<'_> {
             }
             return fref.gives(i);
         }
-        match self.program.modes.get(&fref.name) {
+        match fref.func_id().and_then(|id| self.program.modes.get(&id)) {
             Some(modes) if !modes.is_empty() => modes.get(i) == Some(&ParamMode::Take),
             // A body MIR made for itself with no declaration: whatever it
             // does with an argument isn't written anywhere.
@@ -218,18 +218,20 @@ impl Frame<'_> {
     /// never released.
     fn mutates(&self, fref: &FunctionRef, i: usize) -> bool {
         fref.shape.is_none()
-            && self.program.modes.get(&fref.name).is_some_and(|m| m.get(i) == Some(&ParamMode::Mutate))
-            && self.program.writes.get(&fref.name).is_none_or(|s| s.contains(&i))
+            && fref.func_id().is_some_and(|id| {
+                self.program.modes.get(&id).is_some_and(|m| m.get(i) == Some(&ParamMode::Mutate))
+                    && self.program.writes.get(&id).is_none_or(|s| s.contains(&i))
+            })
     }
 
     /// Whether a body the closure call can reach takes argument `i` as
     /// `mutate`. Closure bodies list their environment first.
-    fn closure_mutates(&self, func: &str, closure: LocalId, i: usize, arg_count: usize) -> bool {
-        let mutates = |b: &str| {
-            self.program.modes.get(b).is_some_and(|m| m.len() == arg_count + 1 && m.get(i + 1) == Some(&ParamMode::Mutate))
+    fn closure_mutates(&self, func: FuncId, closure: LocalId, i: usize, arg_count: usize) -> bool {
+        let mutates = |b: FuncId| {
+            self.program.modes.get(&b).is_some_and(|m| m.len() == arg_count + 1 && m.get(i + 1) == Some(&ParamMode::Mutate))
         };
         match self.program.targets.known(func, closure) {
-            Some(bodies) => bodies.iter().any(|b| mutates(b)),
+            Some(bodies) => bodies.iter().any(|b| mutates(*b)),
             None => self.program.reach.may_hold(func, closure).into_iter().any(mutates),
         }
     }
@@ -239,7 +241,7 @@ impl Frame<'_> {
     fn interface_gives(&self, object: &LocalId, method: &str, i: usize) -> bool {
         let Some(MirType::InterfaceObject { interface_name }) = self.ty_of.get(object) else { return true };
         let Some(bodies) = self.program.vtables.bodies(interface_name, method) else { return true };
-        bodies.iter().any(|b| match self.program.modes.get(b) {
+        bodies.iter().any(|b| match b.and_then(|b| self.program.modes.get(&b)) {
             Some(modes) if !modes.is_empty() => modes.get(i + 1) == Some(&ParamMode::Take),
             _ => true,
         })
@@ -282,7 +284,7 @@ fn retain(local: LocalId, span: crate::Span) -> MirStmt {
 }
 
 fn insert_for_function(func: &mut MirFunction, program: &Program) {
-    let name = func.name.clone();
+    let name = func.id;
     let ty_of: HashMap<LocalId, MirType> =
         func.locals.iter().chain(func.params.iter()).map(|l| (l.id, l.ty.clone())).collect();
     let mut kinds: HashMap<LocalId, Kind> = HashMap::new();
@@ -712,13 +714,13 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                             &program.targets,
                             &program.reach,
                             &program.kept,
-                            &name,
+                            name,
                             *closure,
                             i,
                             args.len(),
                         ) {
                             give(arg, &mut ev, &mut before);
-                        } else if frame.closure_mutates(&name, *closure, i, args.len()) {
+                        } else if frame.closure_mutates(name, *closure, i, args.len()) {
                             // The body may write a new value through the
                             // argument's address.
                             mutated_through(arg, &ref_of, &frame, &mut ev);
@@ -1365,7 +1367,7 @@ fn bytes_read_after(
         .collect();
     let consumed_flag: HashSet<LocalId> = stmts()
         .filter_map(|st| match &st.kind {
-            MirStmtKind::Call { dst: Some(dst), func: f, args } if f.name == crate::RESOURCE_IS_CONSUMED => {
+            MirStmtKind::Call { dst: Some(dst), func: f, args } if f.is_native(crate::RESOURCE_IS_CONSUMED) => {
                 args.first().and_then(uses::operand_local).filter(|t| tokens.contains(t)).map(|_| *dst)
             }
             _ => None,
@@ -1467,7 +1469,7 @@ fn takes_from_parts(
     for (bi, block) in func.blocks.iter().enumerate() {
         for (si, stmt) in block.statements.iter().enumerate() {
             let MirStmtKind::Call { func: callee, args, .. } = &stmt.kind else { continue };
-            if callee.name != crate::runtime_ops::FIELD_TAKE {
+            if !callee.is_native(crate::runtime_ops::FIELD_TAKE) {
                 continue;
             }
             let addr = args.first().and_then(uses::operand_local);

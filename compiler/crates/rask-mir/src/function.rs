@@ -416,6 +416,9 @@ pub struct Owed {
 /// MIR function
 #[derive(Debug, Clone)]
 pub struct MirFunction {
+    /// What calls, closures and function addresses name this function by.
+    pub id: crate::FuncId,
+    /// The symbol it is linked under, and how messages name it.
     pub name: String,
     /// The variables whose values move rather than copy: their type isn't
     /// Copy, so handing one on leaves the name empty. Filled where lowering
@@ -423,6 +426,9 @@ pub struct MirFunction {
     /// The ownership check reads it (v0.8 part B), with why each type
     /// moves for the message.
     pub moving_locals: std::collections::BTreeMap<LocalId, rask_check::MoveCause>,
+    /// The function that runs this one's armed cleanups when a panic unwinds
+    /// through it; set by `build_unwind_records`.
+    pub unwind_glue: Option<crate::FuncId>,
     /// The parameters written in the source, with where each is declared.
     /// A parameter lowering adds itself (a closure's environment, a
     /// wrapper's forwarded argument) isn't listed; the ownership check

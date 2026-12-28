@@ -19,6 +19,7 @@
 //! - PT4: a write through a pointer into a place a `with` block or a
 //!   `for mutate` loop holds.
 
+use crate::FuncId;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rask_ast::ty::ParamMode;
@@ -31,18 +32,18 @@ use crate::{BlockId, LocalId, MirOperand, MirRValue, MirStmt, MirStmtKind, MirTe
 
 /// For each function with a body, the parameters (by position, the
 /// receiver first) that what it returns can point into.
-pub type PointerReturns = HashMap<String, BTreeSet<usize>>;
+pub type PointerReturns = HashMap<FuncId, BTreeSet<usize>>;
 
 /// For each function with a body, the parameters whose raw pointer it
 /// stores a new one over (`self.base = realloc(…)`).
-pub type PointerStores = HashMap<String, BTreeSet<usize>>;
+pub type PointerStores = HashMap<FuncId, BTreeSet<usize>>;
 
 /// What the pointer check knows of the functions a body calls.
 #[derive(Clone, Copy)]
 pub(super) struct Known<'a> {
     pub replaces: &'a Replaces,
     pub stores: &'a PointerStores,
-    pub bodies: &'a HashSet<String>,
+    pub bodies: &'a HashSet<FuncId>,
     pub returns: &'a PointerReturns,
     pub modes: &'a Modes,
 }
@@ -191,11 +192,11 @@ impl<'f, 'a> Walk<'f, 'a> {
                 vec![(self.frame.place(*addr).root, None)]
             }
             MirStmtKind::Call { func: callee, args, .. } => {
-                let Some(params) = self.known.stores.get(&callee.name) else { return Vec::new() };
+                let Some(params) = callee.func_id().and_then(|id| self.known.stores.get(&id)) else { return Vec::new() };
                 params
                     .iter()
                     .filter_map(|i| uses::operand_local(args.get(*i)?))
-                    .map(|a| (self.frame.place(a).root, Some(callee.name.clone())))
+                    .map(|a| (self.frame.place(a).root, Some(self.known.modes.written(callee))))
                     .collect()
             }
             _ => Vec::new(),
@@ -224,11 +225,11 @@ impl<'f, 'a> Walk<'f, 'a> {
     /// What the pointer a call answers can point into.
     fn answered(&self, state: &State, callee: &crate::FunctionRef, args: &[MirOperand]) -> BTreeSet<LocalId> {
         let locals = args.iter().enumerate().filter_map(|(j, a)| Some((j, uses::operand_local(a)?)));
-        if self.known.bodies.contains(&callee.name) {
-            let Some(from) = self.known.returns.get(&callee.name) else { return BTreeSet::new() };
+        if callee.func_id().is_some_and(|id| self.known.bodies.contains(&id)) {
+            let Some(from) = callee.func_id().and_then(|id| self.known.returns.get(&id)) else { return BTreeSet::new() };
             return locals.filter(|(j, _)| from.contains(j)).flat_map(|(_, a)| self.through_arg(state, a)).collect();
         }
-        if callee.is_extern || !callee.points_into_args {
+        if callee.is_extern() || !callee.points_into_args {
             return BTreeSet::new();
         }
         locals
@@ -279,7 +280,7 @@ impl<'f, 'a> Walk<'f, 'a> {
 
         // What changes or ends a variable a pointer points into.
         for (r, word, via) in frame.resizes(stmt, self.known.replaces) {
-            self.kill(state, r.root, PointerLoss::Resized { operation: word, via }, stmt.span);
+            self.kill(state, r.root, PointerLoss::Resized { operation: word, via: via.map(|v| v.name(self.known.modes)) }, stmt.span);
         }
         // A resource handed a new block (`a.grow()` reallocating `a.base`)
         // freed or moved the old one.
@@ -442,8 +443,8 @@ pub(super) fn stores_of(frames: &[Frame], known: &Known) -> PointerStores {
                 .flat_map(|s| walk.stores_pointer(s))
                 .filter_map(|(r, _)| frame.func.params.iter().position(|p| p.id == r))
                 .collect();
-            if !params.is_empty() && stores.get(&frame.func.name) != Some(&params) {
-                stores.insert(frame.func.name.clone(), params);
+            if !params.is_empty() && stores.get(&frame.func.id) != Some(&params) {
+                stores.insert(frame.func.id, params);
                 changed = true;
             }
         }
@@ -478,8 +479,8 @@ pub(super) fn returns_of(frames: &[Frame], known: &Known) -> PointerReturns {
                 .filter(|(_, p)| from.contains(&p.id))
                 .map(|(i, _)| i)
                 .collect();
-            if !params.is_empty() && returns.get(&frame.func.name) != Some(&params) {
-                returns.insert(frame.func.name.clone(), params);
+            if !params.is_empty() && returns.get(&frame.func.id) != Some(&params) {
+                returns.insert(frame.func.id, params);
                 changed = true;
             }
         }
@@ -489,7 +490,7 @@ pub(super) fn returns_of(frames: &[Frame], known: &Known) -> PointerReturns {
     }
 }
 
-pub(super) fn check(frame: &Frame, known: &Known, capture_uses: &HashMap<String, HashMap<u32, Span>>) -> Vec<Finding> {
+pub(super) fn check(frame: &Frame, known: &Known, capture_uses: &HashMap<FuncId, HashMap<u32, Span>>) -> Vec<Finding> {
     let func = frame.func;
     let walk = Walk::new(frame, known);
     let captured: HashSet<LocalId> = func
@@ -629,12 +630,12 @@ impl<'f, 'a> Walk<'f, 'a> {
 
     /// The closure created into `closure`: its body's name, its captures and
     /// the state where it was made.
-    fn closure_at(&self, closure: LocalId) -> Option<(String, Vec<crate::ClosureCapture>, State)> {
+    fn closure_at(&self, closure: LocalId) -> Option<(FuncId, Vec<crate::ClosureCapture>, State)> {
         let mut out = None;
         self.with_states(&mut |state, stmt| {
-            if let MirStmtKind::ClosureCreate { dst, func_name, captures, .. } = &stmt.kind {
+            if let MirStmtKind::ClosureCreate { dst, func, captures, .. } = &stmt.kind {
                 if *dst == closure && out.is_none() {
-                    out = Some((func_name.clone(), captures.clone(), state.clone()));
+                    out = Some((*func, captures.clone(), state.clone()));
                 }
             }
         });

@@ -48,7 +48,7 @@ fn forget_in(func: &mut MirFunction, target: rask_ast::Target) {
             .iter()
             .flat_map(|b| b.statements.iter())
             .filter_map(|st| match &st.kind {
-                MirStmtKind::Call { func: f, args, .. } if f.name == name => match args.first() {
+                MirStmtKind::Call { func: f, args, .. } if f.is_native(name) => match args.first() {
                     Some(MirOperand::Local(id)) if !elsewhere.contains(id) => Some(*id),
                     _ => None,
                 },
@@ -64,7 +64,7 @@ fn forget_in(func: &mut MirFunction, target: rask_ast::Target) {
         .iter()
         .flat_map(|b| b.statements.iter())
         .filter_map(|st| match &st.kind {
-            MirStmtKind::Call { func: f, args, .. } if f.name == GUARDED => match (args.first(), args.get(1)) {
+            MirStmtKind::Call { func: f, args, .. } if f.is_native(GUARDED) => match (args.first(), args.get(1)) {
                 (Some(MirOperand::Local(a)), Some(MirOperand::Local(v))) if a == v && !elsewhere.contains(a) => Some(*a),
                 _ => None,
             },

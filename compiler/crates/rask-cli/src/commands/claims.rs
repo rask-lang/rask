@@ -124,7 +124,7 @@ fn package_claims_into(path: &str, format: Format, mode: ClaimsMode, results: &m
 
     // A claim nothing it reaches changed in keeps its verdict (D4).
     let keys: Vec<u64> = plan.claims.iter().enumerate()
-        .map(|(i, c)| verdict_key(c, &rask_compiler::emit::reached_from(&lowered, &input, &case_fn(i))))
+        .map(|(i, c)| verdict_key(c, &rask_compiler::emit::reached_from(&lowered, &input, lowered.entries[i])))
         .collect();
     let cache_path = root.join("build").join(".cache").join("claims");
     let mut cache = VerdictCache::load(&cache_path);
@@ -1532,7 +1532,7 @@ pub(super) fn reach(path: &str) -> Option<(PathBuf, Vec<ReachedClaim>)> {
     };
     let mut out = Vec::new();
     for (i, claim) in plan.claims.iter().enumerate() {
-        let reached = rask_compiler::emit::reached_from(&lowered, &input, &case_fn(i));
+        let reached = rask_compiler::emit::reached_from(&lowered, &input, lowered.entries[i]);
         let mut fns: Vec<SourceFn> = compiled
             .result
             .mono

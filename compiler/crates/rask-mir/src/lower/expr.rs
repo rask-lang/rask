@@ -356,7 +356,7 @@ impl<'a> MirLowerer<'a> {
         if stub_says_t {
             return None;
         }
-        self.signature(name).map(|s| s.ret_ty.clone())
+        self.signature_named(name).map(|s| s.ret_ty.clone())
     }
 
     /// The return type of a call once the declared signatures have had their
@@ -493,13 +493,13 @@ impl<'a> MirLowerer<'a> {
     /// aggregates ask this question — a scalar or a string is sorted by the
     /// type-specific runtime comparator, which is the same order its `compare`
     /// would give and cheaper to reach.
-    fn vec_elem_compare_fn(&self, object: &Expr) -> Option<String> {
+    fn vec_elem_compare_fn(&self, object: &Expr) -> Option<crate::Callee> {
         let elem = self.collection_elem_of_expr(object)?;
         if !matches!(elem, MirType::Struct(_) | MirType::Enum(_)) {
             return None;
         }
-        let name = format!("{}_compare", self.mir_type_name(&elem)?);
-        self.signature(&name).is_some().then_some(name)
+        let callee = self.ctx.by_symbol(&format!("{}_compare", self.mir_type_name(&elem)?));
+        self.signature(&callee).is_some().then_some(callee)
     }
 
 
@@ -852,7 +852,7 @@ impl<'a> MirLowerer<'a> {
             rask_mono::MessageCall::Direct(call) => {
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: Some(text),
-                    func: FunctionRef::internal(call.symbol.clone()),
+                    func: self.ctx.call_ref(super::resolved_callee(call.clone())),
                     args: vec![MirOperand::Local(error)],
                 }));
             }
@@ -2282,7 +2282,7 @@ impl<'a> MirLowerer<'a> {
                 let (text, _) = self.lower_expr(message)?;
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: None,
-                    func: FunctionRef::internal("panic".to_string()),
+                    func: FunctionRef::native("panic".to_string()),
                     args: vec![text],
                 }));
             } else if !self.lower_forced_error_panic(inner, &val)? {
@@ -2660,7 +2660,7 @@ impl<'a> MirLowerer<'a> {
             .types
             .method_body(&rask_types::Type::Named(conv.ty), &conv.method, None)
             .and_then(|decl| self.ctx.symbols.of_decl(decl))
-            .map(str::to_string)
+            .map(|s| self.ctx.by_symbol(s))
             .ok_or_else(|| {
                 LoweringError::InvalidConstruct(format!(
                     "`{}.{}` has no body to run while compiling",
@@ -2676,10 +2676,11 @@ impl<'a> MirLowerer<'a> {
             .signature(&symbol)
             .map(|s| s.ret_ty.clone())
             .ok_or_else(|| LoweringError::InvalidConstruct(format!("no signature for `{symbol}`")))?;
+        let func = self.ctx.call_ref(symbol);
         let result = self.builder.alloc_temp(ret_ty.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(result),
-            func: FunctionRef::rask_body(symbol),
+            func,
             args: vec![arg],
         }));
         Ok((MirOperand::Local(result), ret_ty))
@@ -3119,13 +3120,13 @@ impl<'a> MirLowerer<'a> {
             // and `expect_fail` aren't reserved, so a program's own function
             // can take the name, and then it's that function that runs.
             let mut builtin = false;
-            let func_name = match named_function {
+            let callee = match named_function {
                 Some(name) => {
                     // What the checker resolved, at this instance; the written
                     // name only for what has no body in Rask (a builtin).
-                    self.ctx.call_symbol(expr.id).unwrap_or_else(|| {
+                    self.ctx.call_target(expr.id).unwrap_or_else(|| {
                         builtin = true;
-                        name.to_string()
+                        crate::Callee::Native(name.to_string())
                     })
                 }
                 _ => {
@@ -3176,6 +3177,7 @@ impl<'a> MirLowerer<'a> {
                 return Ok((MirOperand::Local(result_local), ret_ty));
             }
 
+            let func_name = callee.native().unwrap_or_default();
             if builtin && func_name == "transmute" {
                 let (Some(value), Some(from)) = (arg_operands.into_iter().next(), arg_mir_types.into_iter().next()) else {
                     return Err(LoweringError::InvalidConstruct("`transmute` takes one value".to_string()));
@@ -3207,7 +3209,7 @@ impl<'a> MirLowerer<'a> {
                 let result_local = self.builder.alloc_temp(MirType::I64);
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: Some(result_local),
-                    func: FunctionRef::internal("panic".to_string()),
+                    func: FunctionRef::native("panic".to_string()),
                     args: vec![msg_op],
                 }));
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Unreachable));
@@ -3343,7 +3345,7 @@ impl<'a> MirLowerer<'a> {
             }
 
             // Built-in variant constructors: Ok(v), Err(v), Some(v)
-            match func_name.as_str() {
+            match func_name {
                 "Some" if self.is_niche_option_expr(expr) => {
                     // Niche: `Some(link)` is just the link value.
                     let val = arg_operands.into_iter().next()
@@ -3353,7 +3355,7 @@ impl<'a> MirLowerer<'a> {
                     return Ok((val, ty));
                 }
                 "Ok" | "Some" | "Err" => {
-                    let tag = rask_stdlib::wrappers::wrapper_tag(&func_name).unwrap_or(0) as i64;
+                    let tag = rask_stdlib::wrappers::wrapper_tag(func_name).unwrap_or(0) as i64;
                     // Derive the result MirType from type checker info if available.
                     // Fallback uses the payload's actual type so aggregate payloads
                     // get a correctly-sized stack slot.
@@ -3402,7 +3404,7 @@ impl<'a> MirLowerer<'a> {
             let ret_ty = match &c_macro {
                 Some(call) => c_macro_result(call, self.ctx.target()),
                 None => self
-                    .signature(&func_name)
+                    .signature(&callee)
                     .or(stand_in_sig.as_ref())
                     .map(|s| s.ret_ty.clone())
                     .unwrap_or_else(|| crate::fallback::unknown_type("lower/expr:1156")),
@@ -3410,17 +3412,15 @@ impl<'a> MirLowerer<'a> {
 
             let result_local = self.builder.alloc_temp(ret_ty.clone());
 
-            let arg_operands = match self.ctx.c_contexts.get(&func_name) {
-                Some(cc) => self.thread_context(&func_name, cc, arg_operands),
+            let c_context = match &callee {
+                crate::Callee::Extern(name) => self.ctx.c_contexts.get(name).map(|cc| (name.clone(), cc)),
+                _ => None,
+            };
+            let arg_operands = match c_context {
+                Some((name, cc)) => self.thread_context(&name, cc, arg_operands),
                 None => arg_operands,
             };
-            let mut func_ref = if self.ctx.calls_extern(expr.id) {
-                FunctionRef::extern_c(func_name)
-            } else if self.ctx.calls_rask_body(expr.id) {
-                FunctionRef::rask_body(func_name)
-            } else {
-                FunctionRef::internal(func_name)
-            };
+            let mut func_ref = self.ctx.call_ref(callee);
             if let Some(sig) = stand_in_sig {
                 func_ref.shape = Some(rask_stdlib::mir_metadata::CallShape::of_modes(
                     rask_stdlib::mir_metadata::Receiver::Absent,
@@ -3455,9 +3455,10 @@ impl<'a> MirLowerer<'a> {
         let closure = args[cc.spec.callback].clone();
         let tramp_name = format!("{}__ctx_{}_{}", self.parent_name, extern_name, self.closure_counter);
         self.closure_counter += 1;
+        let tramp_id = self.ctx.fresh_func();
 
         let ret_ty = self.ctx.type_to_mir(&cc.ret);
-        let mut tb = crate::BlockBuilder::new(tramp_name.clone(), ret_ty.clone());
+        let mut tb = crate::BlockBuilder::new(tramp_id, tramp_name, ret_ty.clone());
         let params: Vec<crate::LocalId> = cc
             .c_params
             .iter()
@@ -3480,7 +3481,7 @@ impl<'a> MirLowerer<'a> {
         let addr = self.builder.alloc_temp(MirType::Ptr);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
             dst: addr,
-            rvalue: MirRValue::FuncAddr(tramp_name),
+            rvalue: MirRValue::FuncAddr(crate::Callee::Func(tramp_id)),
         }));
         args[cc.spec.callback] = MirOperand::Local(addr);
         args.insert(cc.spec.context, closure);
@@ -4199,7 +4200,7 @@ impl<'a> MirLowerer<'a> {
         let len = self.builder.alloc_temp(MirType::I64);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(len),
-            func: FunctionRef::internal("Vec_len".to_string()),
+            func: FunctionRef::native("Vec_len".to_string()),
             args: vec![vec.clone()],
         }));
         let bin = |this: &mut Self, op: Op, left: MirOperand, right: MirOperand, ty: MirType| {
@@ -4225,7 +4226,7 @@ impl<'a> MirLowerer<'a> {
         self.builder.switch_to_block(fail);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: None,
-            func: FunctionRef::internal("panic".to_string()),
+            func: FunctionRef::native("panic".to_string()),
             args: vec![MirOperand::Constant(MirConst::String("index out of bounds in `&v[i]`".to_string()))],
         }));
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Unreachable));
@@ -4234,7 +4235,7 @@ impl<'a> MirLowerer<'a> {
         let data = self.builder.alloc_temp(MirType::Ptr);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(data),
-            func: FunctionRef::internal("Vec_as_mut_ptr".to_string()),
+            func: FunctionRef::native("Vec_as_mut_ptr".to_string()),
             args: vec![vec],
         }));
         let offset = bin(self, Op::Mul, idx, MirOperand::Constant(MirConst::Int(elem_size)), MirType::I64);
@@ -4304,7 +4305,7 @@ impl<'a> MirLowerer<'a> {
                 Some("Vec") => crate::runtime_ops::vec_index(),
                 // One byte read out of the text; nothing is kept.
                 Some("string") => FunctionRef::borrowing("rask_string_index"),
-                Some(base) => FunctionRef::internal(format!("{base}_index")),
+                Some(base) => self.ctx.call_named(format!("{base}_index")),
                 None => {
                     return Err(LoweringError::InvalidConstruct(
                         "indexing a value whose type couldn't be worked out".into(),
@@ -5940,7 +5941,7 @@ impl<'a> MirLowerer<'a> {
                 self.builder.switch_to_block(alias_block);
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: None,
-                    func: FunctionRef::internal("panic".to_string()),
+                    func: FunctionRef::native("panic".to_string()),
                     args: vec![MirOperand::Constant(MirConst::String(WITH_ALIAS_PANIC.to_string()))],
                 }));
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Unreachable));
@@ -6801,19 +6802,23 @@ impl<'a> MirLowerer<'a> {
                             // The function the checker resolved: a package's
                             // declarations are renamed apart when they collide
                             // (`shout_liba`), so the written name may be none.
-                            let func_name = self.ctx.call_symbol(expr.id).unwrap_or_else(|| method.clone());
+                            let callee = self
+                                .ctx
+                                .call_target(expr.id)
+                                .unwrap_or_else(|| crate::Callee::Native(method.clone()));
                             let mut arg_operands = Vec::new();
                             for arg in args {
                                 let (op, _) = self.lower_expr(&arg.expr)?;
                                 arg_operands.push(op);
                             }
                             let ret_ty = self
-                                .sig_ret_ty(&func_name)
-                                .unwrap_or_else(|| self.call_ret_ty(&func_name, expr.id));
+                                .signature(&callee)
+                                .map(|s| s.ret_ty.clone())
+                                .unwrap_or_else(|| self.call_ret_ty(callee.native().unwrap_or_default(), expr.id));
                             let result_local = self.builder.alloc_temp(ret_ty.clone());
                             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                                 dst: Some(result_local),
-                                func: FunctionRef::internal(func_name),
+                                func: self.ctx.call_ref(callee),
                                 args: arg_operands,
                             }));
                             return Ok(Some((MirOperand::Local(result_local), ret_ty)));
@@ -6922,7 +6927,7 @@ impl<'a> MirLowerer<'a> {
                                     }));
                                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                                         dst: None,
-                                        func: FunctionRef::internal("Vec_push".to_string()),
+                                        func: FunctionRef::native("Vec_push".to_string()),
                                         args: vec![MirOperand::Local(vec_local), MirOperand::Local(value)],
                                     }));
                                 }
@@ -6950,7 +6955,7 @@ impl<'a> MirLowerer<'a> {
                                     let vec_local = self.builder.alloc_temp(MirType::Ptr);
                                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                                         dst: Some(vec_local),
-                                        func: FunctionRef::internal("Vec_clone".to_string()),
+                                        func: FunctionRef::native("Vec_clone".to_string()),
                                         args: vec![view],
                                     }));
                                     return Ok(Some((MirOperand::Local(vec_local), MirType::Ptr)));
@@ -7090,7 +7095,7 @@ impl<'a> MirLowerer<'a> {
                             // calls `GBox$T_swallow`, which no lowered function
                             // carries, so its modes come from the checker (#2194).
                             let shape = shape.or_else(|| {
-                                if !self.ctx.stand_in || self.signature(&func_name).is_some() {
+                                if !self.ctx.stand_in || self.signature_named(&func_name).is_some() {
                                     return None;
                                 }
                                 let modes = self.ctx.typed.and_then(|t| t.call_modes.get(&expr.id))?;
@@ -7102,7 +7107,13 @@ impl<'a> MirLowerer<'a> {
                             let result_local = self.builder.alloc_temp(ret_ty.clone());
                             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                                 dst: Some(result_local),
-                                func: { let mut f = crate::elem_strs::map_ctor_ref(func_name).with_abi(abi); f.shape = shape.or(f.shape); f },
+                                func: {
+                                    let f = crate::elem_strs::map_ctor_ref(&func_name)
+                                        .unwrap_or_else(|| self.ctx.call_named(func_name));
+                                    let mut f = f.with_abi(abi);
+                                    f.shape = shape.or(f.shape);
+                                    f
+                                },
                                 args: arg_operands,
                             }));
                             self.flush_elem_writebacks(wb_mark);
@@ -7134,7 +7145,7 @@ impl<'a> MirLowerer<'a> {
         // else's type is emitted under its package; everything else keeps the
         // plain name, and the calling package asking for a version nobody
         // emitted just means it wanted the only one there is.
-        if self.signature(&format!("{}_{}", prefix, suffixed)).is_some() {
+        if self.signature_named(&format!("{}_{}", prefix, suffixed)).is_some() {
             suffixed
         } else {
             method.to_string()
@@ -7666,7 +7677,7 @@ impl<'a> MirLowerer<'a> {
         };
         let sort_comparator = if qualified_name == "Vec_sort" && sort_scalar.is_none() {
             self.vec_elem_compare_fn(object)
-                .and_then(|name| self.lower_compare_as_comparator(&name))
+                .and_then(|callee| self.lower_compare_as_comparator(callee))
                 .map(|(op, _)| op)
         } else {
             None
@@ -7758,14 +7769,14 @@ impl<'a> MirLowerer<'a> {
 
         let result_local = self.builder.alloc_temp(ret_ty.clone());
         let container_edge = self.container_edge_call(&final_name, &final_args);
-        let mut func = FunctionRef::internal(final_name.clone()).with_abi(abi);
+        let mut func = self.ctx.call_named(final_name.clone()).with_abi(abi);
         func.shape = shape.or(func.shape);
         // A method the compiler provides for every type (`clone`, `hash`, `eq`,
         // `compare`, `to_string`, `debug`) on a receiver no declaration covers
         // — a channel end, a task handle, a link — reads it and hands back
         // something fresh, as the interface it comes from says.
         if func.shape.is_none()
-            && self.signature(&final_name).is_none()
+            && self.signature_named(&final_name).is_none()
             && EVERY_TYPE_INTERFACES.iter().any(|i| rask_check::interface_requires(i, &method))
         {
             func.shape = Some(rask_stdlib::mir_metadata::CallShape::borrows_receiver());
@@ -7776,7 +7787,7 @@ impl<'a> MirLowerer<'a> {
         // says what it does with what it's handed. Without it,
         // `ensure self.done()` in `extend GBox<T>` read `self` instead of
         // consuming it, and giving `self` away was refused (#2188).
-        if func.shape.is_none() && self.ctx.stand_in && self.signature(&final_name).is_none() {
+        if func.shape.is_none() && self.ctx.stand_in && self.signature_named(&final_name).is_none() {
             if let Some(modes) = self.ctx.typed.and_then(|t| t.call_modes.get(&expr.id)) {
                 use rask_stdlib::mir_metadata::{CallShape, Receiver};
                 let receiver = if modes.takes_self { Receiver::Consumed } else { Receiver::Borrowed };
@@ -8338,7 +8349,7 @@ impl<'a> MirLowerer<'a> {
                 let result_local = self.builder.alloc_temp(ret_ty.clone());
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: Some(result_local),
-                    func: FunctionRef::internal(func_name),
+                    func: self.ctx.call_named(func_name),
                     args: arg_operands,
                 }));
                 return Ok(Some((MirOperand::Local(result_local), ret_ty)));
@@ -9002,7 +9013,7 @@ impl<'a> MirLowerer<'a> {
                 Ok(Some((all_args[0].clone(), ty)))
             }
             Some(rask_check::WrapperMethod::Runs(_)) => {
-                let symbol = self.ctx.call_symbol(expr.id).ok_or_else(|| {
+                let callee = self.ctx.call_target(expr.id).ok_or_else(|| {
                     LoweringError::InvalidConstruct(format!(
                         "`.{method}()` on a `{recv}` names no function at this instance"
                     ))
@@ -9013,7 +9024,10 @@ impl<'a> MirLowerer<'a> {
                 let out = self.builder.alloc_temp(ret_ty.clone());
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: Some(out),
-                    func: FunctionRef::borrowing(&symbol),
+                    func: self
+                        .ctx
+                        .call_ref(callee)
+                        .with_shape(rask_stdlib::mir_metadata::CallShape::borrows_receiver()),
                     args: all_args.to_vec(),
                 }));
                 Ok(Some((MirOperand::Local(out), ret_ty)))
@@ -9740,7 +9754,7 @@ impl<'a> MirLowerer<'a> {
             args.extend(all_args.iter().skip(1).cloned());
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: Some(result),
-                func: crate::operand::FunctionRef::internal(name.clone()),
+                func: self.ctx.call_ref(name.clone()),
                 args,
             }));
             self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
@@ -10462,7 +10476,7 @@ impl<'a> MirLowerer<'a> {
         let len = self.builder.alloc_temp(MirType::I64);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(len),
-            func: FunctionRef::internal("Vec_len".to_string()),
+            func: FunctionRef::native("Vec_len".to_string()),
             args: vec![vec_op.clone()],
         }));
 
@@ -10743,7 +10757,7 @@ impl<'a> MirLowerer<'a> {
         let len = self.builder.alloc_temp(MirType::I64);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(len),
-            func: FunctionRef::internal("Vec_len".to_string()),
+            func: FunctionRef::native("Vec_len".to_string()),
             args: vec![MirOperand::Local(entries)],
         }));
 
@@ -10833,7 +10847,7 @@ impl<'a> MirLowerer<'a> {
         ]);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: None,
-            func: FunctionRef::internal("Vec_push".to_string()),
+            func: FunctionRef::native("Vec_push".to_string()),
             args: vec![MirOperand::Local(rendered), entry],
         }));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
@@ -10857,7 +10871,7 @@ impl<'a> MirLowerer<'a> {
         let joined = self.builder.alloc_temp(MirType::Buffer);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(joined),
-            func: FunctionRef::internal("Vec_join".to_string()),
+            func: FunctionRef::native("Vec_join".to_string()),
             args: vec![
                 MirOperand::Local(rendered),
                 MirOperand::Constant(MirConst::String(", ".to_string())),

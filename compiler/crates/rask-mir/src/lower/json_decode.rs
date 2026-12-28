@@ -70,7 +70,7 @@ impl<'a> MirLowerer<'a> {
             let out = self.builder.alloc_temp(result_ty.clone());
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: Some(out),
-                func: FunctionRef::internal("json_parse".to_string()),
+                func: self.ctx.call_named("json_parse"),
                 args: vec![input],
             }));
             return Ok((MirOperand::Local(out), result_ty));
@@ -469,12 +469,13 @@ impl<'a> MirLowerer<'a> {
         let name = format!("{}__decode_fill_{}", self.parent_name, self.closure_counter);
         self.closure_counter += 1;
         let field_ty = self.ctx.type_to_mir(&field.ty);
-        let mut wb = crate::builder::BlockBuilder::new(name.clone(), MirType::Void);
+        let fill = self.ctx.fresh_func();
+        let mut wb = crate::builder::BlockBuilder::new(fill, name, MirType::Void);
         let slot = wb.add_param("__slot".to_string(), MirType::Ptr, rask_ast::ty::ParamMode::Borrow);
         let value = wb.alloc_temp(field_ty.clone());
         wb.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(value),
-            func: FunctionRef::internal(method),
+            func: self.ctx.call_func(method),
             args: vec![],
         }));
         wb.push_stmt(MirStmt::dummy(MirStmtKind::Store {
@@ -489,7 +490,7 @@ impl<'a> MirLowerer<'a> {
         let addr = self.builder.alloc_temp(MirType::I64);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
             dst: addr,
-            rvalue: MirRValue::FuncAddr(name),
+            rvalue: MirRValue::FuncAddr(crate::Callee::Func(fill)),
         }));
         Some(MirOperand::Local(addr))
     }
@@ -541,7 +542,7 @@ impl<'a> MirLowerer<'a> {
                 ]);
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: None,
-                    func: FunctionRef::internal("json_shape_map_key".to_string()),
+                    func: FunctionRef::native("json_shape_map_key".to_string()),
                     args: vec![MirOperand::Local(map), MirOperand::Local(key_shape)],
                 }));
                 return Some(map);
@@ -563,16 +564,16 @@ impl<'a> MirLowerer<'a> {
         None
     }
 
-    /// The symbol of the `__encode_json` of a type that writes itself out
+    /// The `__encode_json` of a type that writes itself out
     /// through its own `encode` (std.encoding/E12b), for a type as the checker
     /// spells it. `None` for any other type.
-    fn custom_encode_adapter(&self, ty: &Type) -> Option<String> {
+    fn custom_encode_adapter(&self, ty: &Type) -> Option<crate::FuncId> {
         let name = match ty {
             Type::Named(id) => self.ctx.type_names.get(id)?,
             Type::UnresolvedNamed(name) => name,
             _ => return None,
         };
-        self.ctx.custom_encodes.get(name).cloned()
+        self.ctx.custom_encodes.get(name).copied()
     }
 
     /// The JSON text of `value`, a `ty` with its own `encode`: its adapter's
@@ -583,7 +584,7 @@ impl<'a> MirLowerer<'a> {
         let text = self.builder.alloc_temp(MirType::Buffer);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(text),
-            func: FunctionRef::internal(adapter),
+            func: self.ctx.call_func(adapter),
             args: vec![value],
         }));
         Some(text)
@@ -612,7 +613,8 @@ impl<'a> MirLowerer<'a> {
         // message. 0 is made, 1 is refused.
         let fn_name = format!("{}__decode_custom_{}", self.parent_name, self.closure_counter);
         self.closure_counter += 1;
-        let mut wb = crate::builder::BlockBuilder::new(fn_name.clone(), MirType::I64);
+        let fn_id = self.ctx.fresh_func();
+        let mut wb = crate::builder::BlockBuilder::new(fn_id, fn_name, MirType::I64);
         // Both parameters first: a parameter's local id is its position, so a
         // temp allocated between them would take the second parameter's slot
         // and hand `__dst` a local of the wire's type.
@@ -647,7 +649,7 @@ impl<'a> MirLowerer<'a> {
         let result = wb.alloc_temp(result_mir.clone());
         wb.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(result),
-            func: FunctionRef::internal(custom.adapter.clone()),
+            func: self.ctx.call_func(custom.adapter),
             args: vec![MirOperand::Local(wire)],
         }));
         let tag = wb.alloc_temp(MirType::U8);
@@ -691,7 +693,7 @@ impl<'a> MirLowerer<'a> {
         let message = payload(&mut wb, &string_mir);
         wb.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: None,
-            func: FunctionRef::internal("json_custom_reject".to_string()),
+            func: FunctionRef::native("json_custom_reject".to_string()),
             args: vec![MirOperand::Local(message)],
         }));
         wb.terminate(MirTerminator::dummy(MirTerminatorKind::Return {
@@ -702,7 +704,7 @@ impl<'a> MirLowerer<'a> {
         let addr = self.builder.alloc_temp(MirType::I64);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
             dst: addr,
-            rvalue: MirRValue::FuncAddr(fn_name),
+            rvalue: MirRValue::FuncAddr(crate::Callee::Func(fn_id)),
         }));
         let int = |v: i64| MirOperand::Constant(MirConst::Int(v));
         Some(Some(self.emit_shape_call("rask_json_shape_custom", vec![
@@ -725,13 +727,14 @@ impl<'a> MirLowerer<'a> {
         let choices_mir = self.ctx.type_to_mir(&Type::Named(choices));
         let name = format!("{}__claim_generate_{}", self.parent_name, self.closure_counter);
         self.closure_counter += 1;
-        let mut wb = crate::builder::BlockBuilder::new(name.clone(), MirType::Void);
+        let generate = self.ctx.fresh_func();
+        let mut wb = crate::builder::BlockBuilder::new(generate, name, MirType::Void);
         let slot = wb.add_param("__slot".to_string(), MirType::Ptr, rask_ast::ty::ParamMode::Borrow);
         let from = wb.alloc_temp(choices_mir);
         let value = wb.alloc_temp(ty_mir.clone());
         wb.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(value),
-            func: FunctionRef::internal(method),
+            func: self.ctx.call_func(method),
             args: vec![MirOperand::Local(from)],
         }));
         wb.push_stmt(MirStmt::dummy(MirStmtKind::Store {
@@ -746,7 +749,7 @@ impl<'a> MirLowerer<'a> {
         let addr = self.builder.alloc_temp(MirType::I64);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
             dst: addr,
-            rvalue: MirRValue::FuncAddr(name),
+            rvalue: MirRValue::FuncAddr(crate::Callee::Func(generate)),
         }));
         Some(self.emit_shape_call("json_shape_generated", vec![
             MirOperand::Constant(MirConst::Int(rask_layout::size_of(&ty_mir, self.ctx.target()) as i64)),
@@ -788,7 +791,7 @@ impl<'a> MirLowerer<'a> {
         ]);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: None,
-            func: FunctionRef::internal("claims_note_input".to_string()),
+            func: FunctionRef::native("claims_note_input".to_string()),
             args: vec![text],
         }));
         Ok((MirOperand::Local(value), target_mir))
@@ -845,7 +848,7 @@ impl<'a> MirLowerer<'a> {
         ] {
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: None,
-                func: FunctionRef::internal(func.to_string()),
+                func: FunctionRef::native(func),
                 args,
             }));
         }

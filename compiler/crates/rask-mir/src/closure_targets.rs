@@ -43,13 +43,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::{FieldSlot, LocalId, MirFunction, MirOperand, MirRValue, MirStmtKind, MirType};
+use crate::{FieldSlot, FuncId, LocalId, MirFunction, MirOperand, MirRValue, MirStmtKind, MirType};
 
 /// What a value might be, as far as this walk can tell.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Flow {
     /// Every closure body that can reach here.
-    Known(HashSet<String>),
+    Known(HashSet<FuncId>),
     /// A flow this walk doesn't model reached here.
     Unknown,
 }
@@ -73,7 +73,7 @@ impl Flow {
 
 /// The closure bodies each `ClosureCall` in the program can reach.
 pub struct ClosureTargets {
-    locals: HashMap<(String, LocalId), Flow>,
+    locals: HashMap<(FuncId, LocalId), Flow>,
 }
 
 impl ClosureTargets {
@@ -94,32 +94,32 @@ impl ClosureTargets {
     }
 
     fn walk(fns: &[MirFunction], follow_returns: bool) -> Self {
-        let with_body: HashSet<&str> = fns.iter().map(|f| f.name.as_str()).collect();
-        let mut returns: HashMap<String, Flow> = HashMap::new();
+        let with_body: HashSet<FuncId> = fns.iter().map(|f| f.id).collect();
+        let mut returns: HashMap<FuncId, Flow> = HashMap::new();
         // A function named by a `ClosureCreate` is reached through a pointer, so
         // its arguments come from call sites this walk can't name. Its own
         // parameters are unknown for good.
-        let mut is_closure_body: HashSet<&str> = HashSet::new();
+        let mut is_closure_body: HashSet<FuncId> = HashSet::new();
         for func in fns {
             for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
-                if let MirStmtKind::ClosureCreate { func_name, .. } = &stmt.kind {
-                    is_closure_body.insert(func_name.as_str());
+                if let MirStmtKind::ClosureCreate { func, .. } = &stmt.kind {
+                    is_closure_body.insert(*func);
                 }
             }
         }
 
-        let mut locals: HashMap<(String, LocalId), Flow> = HashMap::new();
-        let mut params: HashMap<(String, usize), Flow> = HashMap::new();
-        let mut captures: HashMap<(String, u32), Flow> = HashMap::new();
+        let mut locals: HashMap<(FuncId, LocalId), Flow> = HashMap::new();
+        let mut params: HashMap<(FuncId, usize), Flow> = HashMap::new();
+        let mut captures: HashMap<(FuncId, u32), Flow> = HashMap::new();
         // What each struct field may hold, by layout and field index.
         let mut fields: HashMap<FieldSlot, Flow> = HashMap::new();
         // Closures stored where no field was named, which any field may hold.
         let mut unattributed = Flow::Known(HashSet::new());
 
         for func in fns {
-            if is_closure_body.contains(func.name.as_str()) {
+            if is_closure_body.contains(&func.id) {
                 for (i, _) in func.params.iter().enumerate() {
-                    params.insert((func.name.clone(), i), Flow::Unknown);
+                    params.insert((func.id, i), Flow::Unknown);
                 }
             }
             // A local whose definition this walk doesn't model can hold
@@ -128,9 +128,9 @@ impl ClosureTargets {
             for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
                 let Some(dst) = crate::analysis::uses::stmt_def(stmt) else { continue };
                 let followed_return = follow_returns
-                    && matches!(&stmt.kind, MirStmtKind::Call { func: f, .. } if with_body.contains(f.name.as_str()));
+                    && matches!(&stmt.kind, MirStmtKind::Call { func: f, .. } if f.func_id().is_some_and(|id| with_body.contains(&id)));
                 if !modelled_def(func, stmt) && !followed_return {
-                    locals.insert((func.name.clone(), dst), Flow::Unknown);
+                    locals.insert((func.id, dst), Flow::Unknown);
                 }
             }
         }
@@ -141,79 +141,79 @@ impl ClosureTargets {
         // function and parameter index. Read as still holding what it held,
         // `s(mutate g, 3)` after `swap` put another function in `s` was taken
         // for a call of the old one.
-        let mut param_stores: HashMap<(String, usize), Flow> = HashMap::new();
-        let lending: HashMap<&str, Lending> = fns.iter().map(|f| (f.name.as_str(), Lending::of(f))).collect();
+        let mut param_stores: HashMap<(FuncId, usize), Flow> = HashMap::new();
+        let lending: HashMap<FuncId, Lending> = fns.iter().map(|f| (f.id, Lending::of(f))).collect();
         // Calls through a closure whose target isn't known yet. Once the walk
         // settles, any still unknown could have stored anything.
-        let mut settled_unknown: HashSet<(String, LocalId, usize)> = HashSet::new();
+        let mut settled_unknown: HashSet<(FuncId, LocalId, usize)> = HashSet::new();
 
         loop {
             let mut grew = false;
             for func in fns {
-                let name = &func.name;
-                let lend = &lending[name.as_str()];
+                let name = func.id;
+                let lend = &lending[&name];
                 // Writes a call made through argument `a` land where `a`
                 // points: the caller's variable, or the caller's own pointer
                 // parameter, which passes them on to its caller.
-                let land = |locals: &mut HashMap<(String, LocalId), Flow>,
-                                param_stores: &mut HashMap<(String, usize), Flow>,
+                let land = |locals: &mut HashMap<(FuncId, LocalId), Flow>,
+                                param_stores: &mut HashMap<(FuncId, usize), Flow>,
                                 a: LocalId,
                                 written: &Flow|
                  -> bool {
                     let mut grew = false;
                     if let Some(src) = lend.refs.get(&a).filter(|src| is_closure(func, **src)) {
-                        grew |= merge_into(locals, (name.clone(), *src), written);
+                        grew |= merge_into(locals, (name, *src), written);
                     }
                     if let Some(i) = lend.ptr_params.get(&a) {
-                        grew |= merge_into(param_stores, (name.clone(), *i), written);
+                        grew |= merge_into(param_stores, (name, *i), written);
                     }
                     grew
                 };
                 // Parameters seed their locals.
                 for (i, p) in func.params.iter().enumerate() {
-                    if let Some(flow) = params.get(&(name.clone(), i)).cloned() {
-                        grew |= merge_into(&mut locals, (name.clone(), p.id), &flow);
+                    if let Some(flow) = params.get(&(name, i)).cloned() {
+                        grew |= merge_into(&mut locals, (name, p.id), &flow);
                     }
                 }
                 for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
                     match &stmt.kind {
-                        MirStmtKind::ClosureCreate { dst, func_name, captures: caps, .. } => {
-                            let mine = Flow::Known([func_name.clone()].into_iter().collect());
-                            grew |= merge_into(&mut locals, (name.clone(), *dst), &mine);
+                        MirStmtKind::ClosureCreate { dst, func: body, captures: caps, .. } => {
+                            let mine = Flow::Known([*body].into_iter().collect());
+                            grew |= merge_into(&mut locals, (name, *dst), &mine);
                             for cap in caps {
                                 let Some(flow) =
-                                    locals.get(&(name.clone(), cap.local_id)).cloned()
+                                    locals.get(&(name, cap.local_id)).cloned()
                                 else {
                                     continue;
                                 };
                                 grew |= merge_into(
                                     &mut captures,
-                                    (func_name.clone(), cap.offset),
+                                    (*body, cap.offset),
                                     &flow,
                                 );
                             }
                         }
                         MirStmtKind::LoadCapture { dst, offset, .. } => {
-                            if let Some(flow) = captures.get(&(name.clone(), *offset)).cloned() {
-                                grew |= merge_into(&mut locals, (name.clone(), *dst), &flow);
+                            if let Some(flow) = captures.get(&(name, *offset)).cloned() {
+                                grew |= merge_into(&mut locals, (name, *dst), &flow);
                             }
                         }
                         MirStmtKind::Assign { dst, rvalue } if is_closure(func, *dst) => {
                             if let Some(slot) = struct_field_read(func, rvalue) {
                                 let mut flow = fields.get(&slot).cloned().unwrap_or(Flow::Known(HashSet::new()));
                                 flow.merge(&unattributed);
-                                grew |= merge_into(&mut locals, (name.clone(), *dst), &flow);
+                                grew |= merge_into(&mut locals, (name, *dst), &flow);
                                 continue;
                             }
                             let Some(src) = copied_from(rvalue) else { continue };
-                            if let Some(flow) = locals.get(&(name.clone(), src)).cloned() {
-                                grew |= merge_into(&mut locals, (name.clone(), *dst), &flow);
+                            if let Some(flow) = locals.get(&(name, src)).cloned() {
+                                grew |= merge_into(&mut locals, (name, *dst), &flow);
                             }
                         }
                         MirStmtKind::Store { addr, value: MirOperand::Local(v), field, .. }
                             if is_closure(func, *v) =>
                         {
-                            let Some(flow) = locals.get(&(name.clone(), *v)).cloned() else { continue };
+                            let Some(flow) = locals.get(&(name, *v)).cloned() else { continue };
                             grew |= land(&mut locals, &mut param_stores, *addr, &flow);
                             match field {
                                 Some(slot) => grew |= merge_into(&mut fields, *slot, &flow),
@@ -223,54 +223,54 @@ impl ClosureTargets {
                         }
                         MirStmtKind::Assign { dst, rvalue } => {
                             let Some(src) = copied_from(rvalue) else { continue };
-                            if let Some(flow) = locals.get(&(name.clone(), src)).cloned() {
-                                grew |= merge_into(&mut locals, (name.clone(), *dst), &flow);
+                            if let Some(flow) = locals.get(&(name, src)).cloned() {
+                                grew |= merge_into(&mut locals, (name, *dst), &flow);
                             }
                         }
                         MirStmtKind::Phi { dst, args } => {
                             for (_, arg) in args {
                                 let MirOperand::Local(src) = arg else { continue };
-                                let Some(flow) = locals.get(&(name.clone(), *src)).cloned()
+                                let Some(flow) = locals.get(&(name, *src)).cloned()
                                 else {
                                     continue;
                                 };
-                                grew |= merge_into(&mut locals, (name.clone(), *dst), &flow);
+                                grew |= merge_into(&mut locals, (name, *dst), &flow);
                             }
                         }
                         MirStmtKind::Call { func: fref, args, dst } => {
                             if let Some((d, src)) = clone_of(stmt) {
-                                if let Some(flow) = locals.get(&(name.clone(), src)).cloned() {
-                                    grew |= merge_into(&mut locals, (name.clone(), d), &flow);
+                                if let Some(flow) = locals.get(&(name, src)).cloned() {
+                                    grew |= merge_into(&mut locals, (name, d), &flow);
                                 }
                             }
                             if follow_returns {
-                                if let (Some(d), Some(flow)) = (dst, returns.get(&fref.name).cloned()) {
-                                    grew |= merge_into(&mut locals, (name.clone(), *d), &flow);
+                                if let (Some(d), Some(flow)) = (dst, fref.func_id().and_then(|id| returns.get(&id).cloned())) {
+                                    grew |= merge_into(&mut locals, (name, *d), &flow);
                                 }
                             }
                             for (i, arg) in args.iter().enumerate() {
                                 let MirOperand::Local(a) = arg else { continue };
                                 if lend.lends(*a) {
-                                    let written = if with_body.contains(fref.name.as_str()) {
-                                        param_stores.get(&(fref.name.clone(), i)).cloned()
-                                    } else {
-                                        Some(Flow::Unknown)
+                                    let written = match fref.func_id().filter(|id| with_body.contains(id)) {
+                                        Some(id) => param_stores.get(&(id, i)).cloned(),
+                                        None => Some(Flow::Unknown),
                                     };
                                     if let Some(w) = written {
                                         grew |= land(&mut locals, &mut param_stores, *a, &w);
                                     }
                                 }
-                                let Some(flow) = locals.get(&(name.clone(), *a)).cloned() else {
+                                let Some(flow) = locals.get(&(name, *a)).cloned() else {
                                     continue;
                                 };
-                                grew |=
-                                    merge_into(&mut params, (fref.name.clone(), i), &flow);
+                                if let Some(id) = fref.func_id() {
+                                    grew |= merge_into(&mut params, (id, i), &flow);
+                                }
                             }
                         }
                         // Through a closure: argument `i` is parameter `i + 1`
                         // of each body it reaches, after the environment.
                         MirStmtKind::ClosureCall { closure, args, .. } => {
-                            let bodies = match locals.get(&(name.clone(), *closure)) {
+                            let bodies = match locals.get(&(name, *closure)) {
                                 Some(Flow::Known(set)) if !set.is_empty() => Some(set.clone()),
                                 _ => None,
                             };
@@ -283,13 +283,13 @@ impl ClosureTargets {
                                     Some(set) => {
                                         let mut w = Flow::Known(HashSet::new());
                                         for b in set {
-                                            if let Some(f) = param_stores.get(&(b.clone(), i + 1)) {
+                                            if let Some(f) = param_stores.get(&(*b, i + 1)) {
                                                 w.merge(f);
                                             }
                                         }
                                         w
                                     }
-                                    None if settled_unknown.contains(&(name.clone(), *closure, i)) => Flow::Unknown,
+                                    None if settled_unknown.contains(&(name, *closure, i)) => Flow::Unknown,
                                     None => continue,
                                 };
                                 grew |= land(&mut locals, &mut param_stores, *a, &written);
@@ -311,8 +311,8 @@ impl ClosureTargets {
                         // Not a closure, or not one this walk can follow: the
                         // caller's result is unknown, the same as before.
                         let flow =
-                            locals.get(&(name.clone(), returned)).cloned().unwrap_or(Flow::Unknown);
-                        grew |= merge_into(&mut returns, name.clone(), &flow);
+                            locals.get(&(name, returned)).cloned().unwrap_or(Flow::Unknown);
+                        grew |= merge_into(&mut returns, name, &flow);
                     }
                 }
             }
@@ -322,15 +322,15 @@ impl ClosureTargets {
                 // that.
                 let before = settled_unknown.len();
                 for func in fns {
-                    let lend = &lending[func.name.as_str()];
+                    let lend = &lending[&func.id];
                     for st in func.blocks.iter().flat_map(|b| b.statements.iter()) {
                         let MirStmtKind::ClosureCall { closure, args, .. } = &st.kind else { continue };
-                        if matches!(locals.get(&(func.name.clone(), *closure)), Some(Flow::Known(set)) if !set.is_empty()) {
+                        if matches!(locals.get(&(func.id, *closure)), Some(Flow::Known(set)) if !set.is_empty()) {
                             continue;
                         }
                         for (i, arg) in args.iter().enumerate() {
                             if matches!(arg, MirOperand::Local(a) if lend.lends(*a)) {
-                                settled_unknown.insert((func.name.clone(), *closure, i));
+                                settled_unknown.insert((func.id, *closure, i));
                             }
                         }
                     }
@@ -347,8 +347,8 @@ impl ClosureTargets {
     /// The bodies `local` in `func` may hold, when that is fully known and not
     /// empty. `None` is the answer for everything else, and the caller's cue to
     /// leave the value alone.
-    pub fn known(&self, func: &str, local: LocalId) -> Option<&HashSet<String>> {
-        match self.locals.get(&(func.to_string(), local)) {
+    pub fn known(&self, func: FuncId, local: LocalId) -> Option<&HashSet<FuncId>> {
+        match self.locals.get(&(func, local)) {
             Some(Flow::Known(set)) if !set.is_empty() => Some(set),
             _ => None,
         }
@@ -442,7 +442,7 @@ fn modelled_def(func: &MirFunction, stmt: &crate::MirStmt) -> bool {
 /// `src()` called, so its result had no owner.
 fn clone_of(stmt: &crate::MirStmt) -> Option<(LocalId, LocalId)> {
     match &stmt.kind {
-        MirStmtKind::Call { dst: Some(d), func, args } if func.name == "rask_closure_clone" => {
+        MirStmtKind::Call { dst: Some(d), func, args } if func.is_native("rask_closure_clone") => {
             match args.first() {
                 Some(MirOperand::Local(src)) => Some((*d, *src)),
                 _ => None,

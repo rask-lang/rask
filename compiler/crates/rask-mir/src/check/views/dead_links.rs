@@ -19,6 +19,7 @@
 //! println("{b.name}")     // E0328: `b` names a deleted node
 //! ```
 
+use crate::FuncId;
 use std::collections::HashMap;
 
 use super::deleting::Links;
@@ -162,7 +163,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     let kills = |stmt: &MirStmt| -> Vec<(LocalId, LinkLoss)> {
         if let MirStmtKind::ClosureCall { closure, .. } = &stmt.kind {
             let Some((body, captures)) = frame.closure_fn.get(closure) else { return Vec::new() };
-            return match program.link_kills.get(*body) {
+            return match program.link_kills.get(body) {
                 Some(Kill::Every) => every(LinkLoss::Revoked),
                 Some(Kill::Unnamed) => unnamed(),
                 Some(Kill::Captures(offsets)) => captures
@@ -357,13 +358,13 @@ enum Deletes {
 /// What this program's functions do with a rack handed to them.
 pub(super) struct Racks<'a> {
     /// Which parameters' declared types hold a rack.
-    pub params: &'a HashMap<String, Vec<bool>>,
+    pub params: &'a HashMap<FuncId, Vec<bool>>,
     pub flow: &'a RackFlow,
 }
 
 fn deletes(
     stmt: &MirStmt,
-    deleting: &HashMap<String, Vec<bool>>,
+    deleting: &HashMap<FuncId, Vec<bool>>,
     racks: &Racks,
     modes: &Modes,
     is_link: &dyn Fn(LocalId) -> bool,
@@ -387,20 +388,20 @@ fn deletes(
     // before the caller's links die. One the callee stores or hands back
     // lives on. Storing one in a container only moves it, so a stdlib call
     // kills links only when it consumes its receiver.
-    let rack_param = |i: usize| racks.params.get(&f.name).is_some_and(|p| p.get(i) == Some(&true));
+    let rack_param = |i: usize| f.func_id().and_then(|id| racks.params.get(&id)).is_some_and(|p| p.get(i) == Some(&true));
     let gives_rack = |i: usize| {
         arg(i).is_some_and(|l| holds_rack(l) || rack_param(i))
             && keeps_arg(modes, f, i)
             && match f.shape {
                 Some(_) => i == 0,
-                None => racks.flow.frees(&f.name, i).unwrap_or(true),
+                None => f.func_id().and_then(|id| racks.flow.frees(id, i)).unwrap_or(true),
             }
     };
     let given: Vec<LocalId> = (0..args.len()).filter(|&i| gives_rack(i)).filter_map(arg).collect();
     if !given.is_empty() {
         return Some(Deletes::Gave(given));
     }
-    if deleting.get(&f.name).is_some_and(|d| d.iter().enumerate().any(|(i, &del)| del && arg(i).is_some())) {
+    if f.func_id().and_then(|id| deleting.get(&id)).is_some_and(|d| d.iter().enumerate().any(|(i, &del)| del && arg(i).is_some())) {
         return Some(Deletes::Unnamed);
     }
     if !f.shape.is_some_and(|s| s.shrinks()) {
@@ -425,7 +426,7 @@ pub enum Kill {
 /// function with no captures, or one that deletes only nodes it inserted.
 pub(super) fn closure_kills(
     frame: &Frame,
-    deleting: &HashMap<String, Vec<bool>>,
+    deleting: &HashMap<FuncId, Vec<bool>>,
     racks: &Racks,
     modes: &Modes,
     edges: &Edges,

@@ -204,17 +204,53 @@ pub(crate) const OVERFLOW_FALLBACKS: &[&str] = &[
     "shift amount exceeds bit width",
 ];
 
+/// What a call site needs of a program function's declaration: it passes
+/// aggregates by pointer even when the caller's own local is a scalar, and
+/// the caller of a function that answers through a destination pointer
+/// needs the result's size before the call (#1109).
+pub(crate) struct ProgramFn {
+    pub params: Vec<MirType>,
+    pub ret: MirType,
+}
+
+/// Every declared function, imported into the function being built: one
+/// table per kind of callee (`rask_mir::Callee`), so a program function
+/// never shares a namespace with a runtime entry or a C import.
+pub(crate) struct FuncRefs {
+    /// Runtime and stdlib entries, by the name lowering or codegen calls
+    /// them by.
+    pub natives: HashMap<String, FuncRef>,
+    pub funcs: HashMap<rask_mir::FuncId, FuncRef>,
+    pub externs: HashMap<String, FuncRef>,
+    /// C-convention thunks, by the program function they enter.
+    pub c_entries: HashMap<rask_mir::FuncId, FuncRef>,
+}
+
+impl FuncRefs {
+    /// The runtime or stdlib entry `name`.
+    pub fn get(&self, name: &str) -> Option<&FuncRef> {
+        self.natives.get(name)
+    }
+
+    /// What a call to `callee` calls.
+    pub fn callee(&self, callee: &rask_mir::Callee) -> Option<FuncRef> {
+        match callee {
+            rask_mir::Callee::Func(id) => self.funcs.get(id),
+            rask_mir::Callee::Native(name) => self.natives.get(name),
+            rask_mir::Callee::Extern(name) => self.externs.get(name),
+        }
+        .copied()
+    }
+}
+
 /// Read-only context bundling parameters for lowering functions.
 struct CodegenCtx<'a> {
     var_map: &'a HashMap<LocalId, Variable>,
     locals: &'a [rask_mir::MirLocal],
     /// Parameters live in their own list, so `locals` alone never resolves one.
     params: &'a [rask_mir::MirLocal],
-    /// Declared param types of every Rask function, by MIR name
-    fn_param_types: &'a HashMap<String, Vec<MirType>>,
-    /// Return types of every Rask function, by MIR name (#1109).
-    fn_ret_types: &'a HashMap<String, MirType>,
-    func_refs: &'a HashMap<String, FuncRef>,
+    program_fns: &'a HashMap<rask_mir::FuncId, ProgramFn>,
+    func_refs: &'a FuncRefs,
     struct_layouts: &'a [StructLayout],
     enum_layouts: &'a [EnumLayout],
     /// The checker's name for each type id, so a resolved type's head can be
@@ -228,7 +264,6 @@ struct CodegenCtx<'a> {
     comptime_globals: &'a HashMap<String, GlobalValue>,
     vtable_globals: &'a HashMap<String, GlobalValue>,
     panicking_fns: &'a HashSet<String>,
-    internal_fns: &'a HashSet<String>,
     stack_slot_map: &'a HashMap<LocalId, (LocalSlot, u32)>,
     /// Locals that hold an address rather than a value — see
     /// `rask_mir::transform::addr_taken`.
@@ -377,8 +412,7 @@ pub struct FunctionBuilder<'a> {
     mir_fn: &'a MirFunction,
     /// Where each instruction's `SourceLoc` points: a file and an offset in it.
     srclocs: crate::debug_info::SrcLocTable,
-    /// Pre-imported function references (MIR name → Cranelift FuncRef)
-    func_refs: &'a HashMap<String, FuncRef>,
+    func_refs: &'a FuncRefs,
     /// Struct layouts from monomorphization
     struct_layouts: &'a [StructLayout],
     /// Enum layouts from monomorphization
@@ -395,12 +429,7 @@ pub struct FunctionBuilder<'a> {
     vtable_globals: &'a HashMap<String, GlobalValue>,
     /// MIR names of stdlib functions that can panic at runtime
     panicking_fns: &'a HashSet<String>,
-    /// Names of functions compiled as Rask code (vs C stdlib)
-    internal_fns: &'a HashSet<String>,
-    /// Declared param types of every Rask function, by MIR name
-    fn_param_types: &'a HashMap<String, Vec<MirType>>,
-    /// Declared return types, same keying (#1109).
-    fn_ret_types: &'a HashMap<String, MirType>,
+    program_fns: &'a HashMap<rask_mir::FuncId, ProgramFn>,
 
     /// Map MIR block IDs to Cranelift blocks
     block_map: HashMap<BlockId, Block>,
@@ -489,7 +518,7 @@ impl<'a> FunctionBuilder<'a> {
     pub fn new(
         func: &'a mut Function,
         mir_fn: &'a MirFunction,
-        func_refs: &'a HashMap<String, FuncRef>,
+        func_refs: &'a FuncRefs,
         struct_layouts: &'a [StructLayout],
         enum_layouts: &'a [EnumLayout],
         type_names: &'a HashMap<rask_types::TypeId, String>,
@@ -500,9 +529,7 @@ impl<'a> FunctionBuilder<'a> {
         comptime_globals: &'a HashMap<String, GlobalValue>,
         vtable_globals: &'a HashMap<String, GlobalValue>,
         panicking_fns: &'a HashSet<String>,
-        internal_fns: &'a HashSet<String>,
-        fn_param_types: &'a HashMap<String, Vec<MirType>>,
-        fn_ret_types: &'a HashMap<String, MirType>,
+        program_fns: &'a HashMap<rask_mir::FuncId, ProgramFn>,
     ) -> CodegenResult<Self> {
         Ok(FunctionBuilder {
             func,
@@ -520,9 +547,7 @@ impl<'a> FunctionBuilder<'a> {
             comptime_globals,
             vtable_globals,
             panicking_fns,
-            internal_fns,
-            fn_param_types,
-            fn_ret_types,
+            program_fns,
             block_map: HashMap::new(),
             var_map: HashMap::new(),
             stack_slot_map: HashMap::new(),
@@ -848,8 +873,7 @@ impl<'a> FunctionBuilder<'a> {
             var_map: &self.var_map,
             locals: &self.mir_fn.locals,
             params: &self.mir_fn.params,
-            fn_param_types: self.fn_param_types,
-            fn_ret_types: self.fn_ret_types,
+            program_fns: self.program_fns,
             func_refs: self.func_refs,
             struct_layouts: self.struct_layouts,
             enum_layouts: self.enum_layouts,
@@ -861,7 +885,6 @@ impl<'a> FunctionBuilder<'a> {
             comptime_globals: self.comptime_globals,
             vtable_globals: self.vtable_globals,
             panicking_fns: self.panicking_fns,
-            internal_fns: self.internal_fns,
             stack_slot_map: &self.stack_slot_map,
             addr_taken: &addr_taken,
             block_map: &self.block_map,
@@ -1249,8 +1272,8 @@ impl<'a> FunctionBuilder<'a> {
                     env_ss.store(builder, val, c.offset as i32);
                 }
                 let env_addr = env_ss.addr(builder, 0);
-                let thunk_ref = ctx.func_refs.get(thunk)
-                    .ok_or_else(|| CodegenError::FunctionNotFound(thunk.clone()))?;
+                let thunk_ref = ctx.func_refs.funcs.get(thunk)
+                    .ok_or_else(|| CodegenError::FunctionNotFound(thunk.to_string()))?;
                 let thunk_ptr = builder.ins().func_addr(types::I64, *thunk_ref);
                 let push_ref = ctx.func_refs.get("rask_ensure_push")
                     .ok_or_else(|| CodegenError::FunctionNotFound("rask_ensure_push".to_string()))?;
@@ -1329,7 +1352,7 @@ impl<'a> FunctionBuilder<'a> {
 
             // ── Closure support ──────────────────────────────────────────
 
-            MirStmtKind::ClosureCreate { dst, func_name, captures, heap, task_bound } => Self::lower_closure_create(builder, dst, func_name, captures, *heap, *task_bound, ctx)?,
+            MirStmtKind::ClosureCreate { dst, func, captures, heap, task_bound } => Self::lower_closure_create(builder, dst, *func, captures, *heap, *task_bound, ctx)?,
 
             MirStmtKind::ClosureCall { dst, closure, args, .. } => Self::lower_closure_call(builder, dst, closure, args, ctx)?,
 
@@ -1562,7 +1585,7 @@ impl<'a> FunctionBuilder<'a> {
         if Self::try_lower_builtin_call(builder, dst, func, args, ctx)? {
             return Ok(());
         }
-        if func.is_extern {
+        if func.is_extern() {
             Self::lower_extern_call(builder, dst, func, args, ctx)
         } else {
             Self::lower_ordinary_call(builder, dst, func, args, ctx)
@@ -2404,14 +2427,14 @@ impl<'a> FunctionBuilder<'a> {
             // Address-of: return the pointer that the local already holds (for aggregates
             // and address-taken scalars) or spill a scalar to a stack slot and return
             // its address.
-            MirRValue::FuncAddr(name) => {
+            MirRValue::FuncAddr(callee) => {
                 // A function C will call: its C-convention entry when it has
                 // one, since the body expects Rask's (struct.c-interop/SR2).
-                let func_ref = ctx.func_refs.get(&crate::c_entry::c_entry_key(name))
-                    .or_else(|| ctx.func_refs.get(name.as_str()))
-                    .or_else(|| ctx.func_refs.get(&crate::c_entry::extern_key(name)))
-                    .ok_or_else(|| CodegenError::FunctionNotFound(name.clone()))?;
-                Ok(builder.ins().func_addr(types::I64, *func_ref))
+                let c_entry = callee.func().and_then(|id| ctx.func_refs.c_entries.get(&id).copied());
+                let func_ref = c_entry
+                    .or_else(|| ctx.func_refs.callee(callee))
+                    .ok_or_else(|| CodegenError::FunctionNotFound(callee.to_string()))?;
+                Ok(builder.ins().func_addr(types::I64, func_ref))
             }
             MirRValue::Ref(local_id) => {
                 let var = ctx.var_map.get(local_id)
@@ -2812,12 +2835,12 @@ impl<'a> FunctionBuilder<'a> {
     /// cure; this makes the boundary safe either way.
     fn spill_scalars_for_aggregate_params(
         builder: &mut ClifFunctionBuilder,
-        callee: &str,
+        callee: &crate::builder::ProgramFn,
         arg_vals: &mut [Value],
         mir_args: &[MirOperand],
         ctx: &CodegenCtx,
     ) {
-        let Some(param_tys) = ctx.fn_param_types.get(callee) else { return };
+        let param_tys = &callee.params;
         for (i, param_ty) in param_tys.iter().enumerate() {
             if i >= arg_vals.len() {
                 break;
@@ -2925,7 +2948,7 @@ impl<'a> FunctionBuilder<'a> {
     fn lower_closure_create(
         builder: &mut ClifFunctionBuilder,
         dst: &LocalId,
-        func_name: &String,
+        body: rask_mir::FuncId,
         captures: &[rask_mir::ClosureCapture],
         heap: bool,
         task_bound: bool,
@@ -2945,7 +2968,7 @@ impl<'a> FunctionBuilder<'a> {
             if let Some(size) = alloc_size.filter(|_| is_aggregate) {
                 if size != c.size {
                     return Err(CodegenError::UnsupportedFeature(format!(
-                        "capture {:?} in `{func_name}` is {size} bytes, but MIR laid out {}",
+                        "capture {:?} in `{body}` is {size} bytes, but MIR laid out {}",
                         c.local_id, c.size
                     )));
                 }
@@ -2959,8 +2982,8 @@ impl<'a> FunctionBuilder<'a> {
         }
 
         // Get function pointer for the closure function
-        let func_ref = ctx.func_refs.get(func_name)
-            .ok_or_else(|| CodegenError::FunctionNotFound(func_name.clone()))?;
+        let func_ref = ctx.func_refs.funcs.get(&body)
+            .ok_or_else(|| CodegenError::FunctionNotFound(body.to_string()))?;
         let func_ptr = builder.ins().func_addr(types::I64, *func_ref);
 
         // What the environment owns, as the header's entry list: the closure
@@ -2972,7 +2995,7 @@ impl<'a> FunctionBuilder<'a> {
             Some(offs) => {
                 let list = Self::element_offsets_global(builder, &offs, ctx).ok_or_else(|| {
                     CodegenError::UnsupportedFeature(format!(
-                        "the owned-entry list of `{func_name}`'s environment was never registered"
+                        "the owned-entry list of `{body}`'s environment was never registered"
                     ))
                 })?;
                 (list, builder.ins().iconst(types::I64, offs.len() as i64))
@@ -4663,10 +4686,11 @@ impl<'a> FunctionBuilder<'a> {
         args: &[MirOperand],
         ctx: &CodegenCtx,
     ) -> CodegenResult<bool> {
+        let Some(name) = func.native_name() else { return Ok(false) };
         // Builtin print/println/eprint/eprintln — dispatch per-arg to typed
         // runtime functions. The stderr pair differs only in symbol prefix.
-        if matches!(func.name.as_str(), "print" | "println" | "eprint" | "eprintln") {
-            let to_stderr = func.name.starts_with('e');
+        if matches!(name, "print" | "println" | "eprint" | "eprintln") {
+            let to_stderr = name.starts_with('e');
             let sep_fn = if to_stderr { "rask_eprint_string" } else { "rask_print_string" };
             // One call emits several writes — a separator per extra argument,
             // one per argument, and the newline. Bracket the lot so two threads
@@ -4711,7 +4735,7 @@ impl<'a> FunctionBuilder<'a> {
                 }
                 builder.ins().call(*fr, &[val]);
             }
-            if func.name == "println" || func.name == "eprintln" {
+            if name == "println" || name == "eprintln" {
                 let nl_fn = if to_stderr { "rask_eprint_newline" } else { "rask_print_newline" };
                 let nl = ctx.func_refs.get(nl_fn)
                     .ok_or_else(|| CodegenError::FunctionNotFound(nl_fn.into()))?;
@@ -4727,7 +4751,7 @@ impl<'a> FunctionBuilder<'a> {
                     builder.def_var(*var, zero);
                 }
             }
-        } else if func.name == "ptr_check" {
+        } else if name == "ptr_check" {
             // mem.unsafe: a debug build checks every raw-pointer access for
             // null; `@checked_unsafe` asks for it in release too.
             let flag = |i: usize| matches!(args.get(i), Some(MirOperand::Constant(MirConst::Bool(true))));
@@ -4775,14 +4799,14 @@ impl<'a> FunctionBuilder<'a> {
                 }
             }
             return Ok(true);
-        } else if func.name == "panic" || func.name == "todo" || func.name == "unreachable" {
+        } else if name == "panic" || name == "todo" || name == "unreachable" {
             // User-level diverging builtin: emit rask_panic_at with the
             // message string and trap. todo/unreachable map to fixed
             // messages when called without args.
             let msg_ptr = if let Some(arg) = args.first() {
                 Self::lower_operand_as_cstr(builder, arg, ctx)?
             } else {
-                let label = match func.name.as_str() {
+                let label = match name {
                     "todo" => rask_mir::TODO_PANIC,
                     "unreachable" => rask_mir::UNREACHABLE_PANIC,
                     _ => "panic",
@@ -4806,7 +4830,7 @@ impl<'a> FunctionBuilder<'a> {
             builder.switch_to_block(unreach_block);
             builder.seal_block(unreach_block);
             return Ok(true);
-        } else if func.name == "assert_fail" {
+        } else if name == "assert_fail" {
             // MIR already handled branching; this is the fail path.
             // If a message arg is provided, pass it as raw C string pointer.
             if !args.is_empty() {
@@ -4849,7 +4873,7 @@ impl<'a> FunctionBuilder<'a> {
                     .ok_or_else(|| CodegenError::FunctionNotFound("assert_fail".into()))?;
                 builder.ins().call(*assert_fn, &[]);
             }
-        } else if matches!(func.name.as_str(),
+        } else if matches!(name,
             "assert_fail_cmp_i64" | "assert_fail_cmp_char" | "assert_fail_cmp_bool"
             | "assert_fail_cmp_i128" | "assert_fail_cmp_u128"
             | "check_fail_cmp_i64" | "check_fail_cmp_char" | "check_fail_cmp_bool"
@@ -4857,13 +4881,13 @@ impl<'a> FunctionBuilder<'a> {
             // Comparison assert/check failure with scalar values: args = [left, right, op_str].
             // The two prefixes share this lowering — same operands, same
             // signature; only the runtime symbol differs, and that comes from
-            // `func.name`. `check` records instead of unwinding.
+            // `name`. `check` records instead of unwinding.
             // Same shape for all of them; the char helper formats the codepoints
             // as characters, and the 128-bit pair takes its operands at their
             // own width so the reported numbers are the real ones.
             if args.len() >= 3 {
-                let func_ref = ctx.func_refs.get(func.name.as_str())
-                    .ok_or_else(|| CodegenError::FunctionNotFound(func.name.clone()))?;
+                let func_ref = ctx.func_refs.get(name)
+                    .ok_or_else(|| CodegenError::FunctionNotFound(name.to_string()))?;
                 // The operands go over at the width the helper was declared
                 // with in `module.rs`.
                 let arg_ty = Self::declared_param_type(builder, *func_ref, 0);
@@ -4873,7 +4897,7 @@ impl<'a> FunctionBuilder<'a> {
                 let [file_ptr, line_val, col_val] = Self::location_args(builder, ctx);
                 builder.ins().call(*func_ref, &[left_val, right_val, op_val, file_ptr, line_val, col_val]);
             }
-        } else if matches!(func.name.as_str(),
+        } else if matches!(name,
             "assert_fail_cmp_str" | "check_fail_cmp_str"
             | "assert_fail_cmp_debug" | "check_fail_cmp_debug") {
             // Comparison assert/check failure with string values: args = [left, right, op_str].
@@ -4884,12 +4908,12 @@ impl<'a> FunctionBuilder<'a> {
                 let left_val = Self::lower_operand(builder, &args[0], ctx)?;
                 let right_val = Self::lower_operand(builder, &args[1], ctx)?;
                 let op_val = Self::lower_operand_as_cstr(builder, &args[2], ctx)?;
-                let func_ref = ctx.func_refs.get(func.name.as_str())
-                    .ok_or_else(|| CodegenError::FunctionNotFound(func.name.clone()))?;
+                let func_ref = ctx.func_refs.get(name)
+                    .ok_or_else(|| CodegenError::FunctionNotFound(name.to_string()))?;
                 let [file_ptr, line_val, col_val] = Self::location_args(builder, ctx);
                 builder.ins().call(*func_ref, &[left_val, right_val, op_val, file_ptr, line_val, col_val]);
             }
-        } else if matches!(func.name.as_str(),
+        } else if matches!(name,
             "assert_fail_cmp_f64" | "assert_fail_cmp_f32"
             | "check_fail_cmp_f64" | "check_fail_cmp_f32") {
             // Comparison assert/check failure with float values: args = [left, right, op_str].
@@ -4897,8 +4921,8 @@ impl<'a> FunctionBuilder<'a> {
             // double round-trips against the wrong width and prints its exact
             // binary expansion rather than the digits `println` shows.
             if args.len() >= 3 {
-                let func_ref = ctx.func_refs.get(func.name.as_str())
-                    .ok_or_else(|| CodegenError::FunctionNotFound(func.name.clone()))?;
+                let func_ref = ctx.func_refs.get(name)
+                    .ok_or_else(|| CodegenError::FunctionNotFound(name.to_string()))?;
                 // The operands go over at the width the helper was declared
                 // with in `module.rs`.
                 let arg_ty = Self::declared_param_type(builder, *func_ref, 0);
@@ -4908,7 +4932,7 @@ impl<'a> FunctionBuilder<'a> {
                 let [file_ptr, line_val, col_val] = Self::location_args(builder, ctx);
                 builder.ins().call(*func_ref, &[left_val, right_val, op_val, file_ptr, line_val, col_val]);
             }
-        } else if func.name == "check_fail" {
+        } else if name == "check_fail" {
             // check failed — record failure, don't unwind.
             //
             // With a message, through `_msg_at` so the recorded text carries
@@ -4941,7 +4965,7 @@ impl<'a> FunctionBuilder<'a> {
                     .ok_or_else(|| CodegenError::FunctionNotFound("rask_check_fail".into()))?;
                 builder.ins().call(*func_ref, &[msg]);
             }
-        } else if func.name == "rask_test_skip" {
+        } else if name == "rask_test_skip" {
             // skip("reason") — pass reason as C string, calls rask_test_skip
             let reason = if !args.is_empty() {
                 Self::lower_operand_as_cstr(builder, &args[0], ctx)?
@@ -4951,7 +4975,7 @@ impl<'a> FunctionBuilder<'a> {
             let func_ref = ctx.func_refs.get("rask_test_skip")
                 .ok_or_else(|| CodegenError::FunctionNotFound("rask_test_skip".into()))?;
             builder.ins().call(*func_ref, &[reason]);
-        } else if func.name == "rask_test_expect_fail" {
+        } else if name == "rask_test_expect_fail" {
             // expect_fail() — set thread-local flag
             let func_ref = ctx.func_refs.get("rask_test_expect_fail")
                 .ok_or_else(|| CodegenError::FunctionNotFound("rask_test_expect_fail".into()))?;
@@ -4962,7 +4986,7 @@ impl<'a> FunctionBuilder<'a> {
                     builder.def_var(*var, zero);
                 }
             }
-        } else if func.name == "panic_str" {
+        } else if name == "panic_str" {
             // A message the program built at run time, so it arrives as a Rask
             // string rather than a C literal — `panic` takes the latter, which
             // is why a `try` reporting an error's `message()` printed the
@@ -4988,7 +5012,7 @@ impl<'a> FunctionBuilder<'a> {
                     .ok_or_else(|| CodegenError::FunctionNotFound("panic_str".into()))?;
                 builder.ins().call(*plain, &[msg]);
             }
-        } else if func.name == "panic_forced_error" {
+        } else if name == "panic_forced_error" {
             // `r!` on the error branch, with the error's `message()` already
             // rendered into the one argument (#1009). Same shape as
             // `panic_unwrap` below, including the `_at` variant that carries
@@ -5016,7 +5040,7 @@ impl<'a> FunctionBuilder<'a> {
                 })?;
                 builder.ins().call(*plain, &[msg]);
             }
-        } else if func.name == "panic_unwrap" {
+        } else if name == "panic_unwrap" {
             // MIR already handled branching; this is the panic path. The single
             // argument says which mistake it was — an absent optional or a
             // thrown-away error — since only the `!`'s operand type knows.
@@ -5043,7 +5067,7 @@ impl<'a> FunctionBuilder<'a> {
                     .ok_or_else(|| CodegenError::FunctionNotFound("panic_unwrap".into()))?;
                 builder.ins().call(*unwrap_fn, &[was_error]);
             }
-        } else if func.name == "Ptr_add" || func.name == "Ptr_sub" || func.name == "Ptr_offset" {
+        } else if name == "Ptr_add" || name == "Ptr_sub" || name == "Ptr_offset" {
             // Pointer arithmetic: ptr.add(n) → ptr + n*elem_size
             // Element size is passed as the third arg by MIR lowering.
             let ptr_val = Self::lower_operand(builder, &args[0], ctx)?;
@@ -5054,7 +5078,7 @@ impl<'a> FunctionBuilder<'a> {
                 builder.ins().iconst(types::I64, 8)
             };
             let byte_offset = builder.ins().imul(n_val, elem_size);
-            let result = if func.name == "Ptr_sub" {
+            let result = if name == "Ptr_sub" {
                 builder.ins().isub(ptr_val, byte_offset)
             } else {
                 builder.ins().iadd(ptr_val, byte_offset)
@@ -5064,7 +5088,7 @@ impl<'a> FunctionBuilder<'a> {
                     builder.def_var(*var, result);
                 }
             }
-        } else if func.name == "Ptr_cast" {
+        } else if name == "Ptr_cast" {
             // ptr.cast<U>() → identity (pointer is always i64)
             let ptr_val = Self::lower_operand(builder, &args[0], ctx)?;
             if let Some(dst_id) = dst {
@@ -5091,9 +5115,10 @@ impl<'a> FunctionBuilder<'a> {
         // EXCEPT for string-out-param functions where the C ABI uses an out-param
         // that the Rask source doesn't expose.
         // A declared extern, else a runtime symbol MIR calls the C way.
-        let func_ref = ctx.func_refs.get(&crate::c_entry::extern_key(&func.name))
-            .or_else(|| ctx.func_refs.get(&func.name))
-            .ok_or_else(|| CodegenError::FunctionNotFound(func.name.clone()))?;
+        let name = func.callee.symbol().unwrap_or_default();
+        let func_ref = ctx.func_refs.externs.get(name)
+            .or_else(|| ctx.func_refs.get(name))
+            .ok_or_else(|| CodegenError::FunctionNotFound(name.to_string()))?;
 
         // Read declared signature to get expected param types
         let ext_func = &builder.func.dfg.ext_funcs[*func_ref];
@@ -5113,14 +5138,14 @@ impl<'a> FunctionBuilder<'a> {
         // `rask_mir::c_call` decided for the target. The declared signature
         // can't say which, so the plan is looked up by name (#948). A struct
         // coming back is planned the same way.
-        let call_plan = ctx.c_abi_plans.get(func.name.as_str());
+        let call_plan = ctx.c_abi_plans.get(name);
         let abi_plan = call_plan.map(|p| &p.args);
         let ret_plan = call_plan.map(|p| &p.ret);
         if let Some(rask_mir::c_call::CRet::Unsupported) = ret_plan {
             return Err(CodegenError::UnsupportedFeature(format!(
                 "`{}` returns a C struct by value, and how one comes back isn't \
                  worked out for this target yet",
-                func.name,
+                name,
             )));
         }
         // Where the struct the call returns ends up: the destination's own
@@ -5165,7 +5190,7 @@ impl<'a> FunctionBuilder<'a> {
                     return Err(CodegenError::UnsupportedFeature(format!(
                         "`{}` takes a C struct by value, and how one is passed isn't \
                          worked out for this target yet",
-                        func.name,
+                        name,
                     )));
                 }
                 Some(rask_mir::c_call::CArg::StackCopy(_)) => {
@@ -5309,8 +5334,11 @@ impl<'a> FunctionBuilder<'a> {
         args: &[MirOperand],
         ctx: &CodegenCtx,
     ) -> CodegenResult<()> {
-        let func_ref = ctx.func_refs.get(&func.name)
-            .ok_or_else(|| CodegenError::FunctionNotFound(func.name.clone()))?;
+        let func_ref = ctx.func_refs.callee(&func.callee)
+            .ok_or_else(|| CodegenError::FunctionNotFound(func.callee.to_string()))?;
+        let func_ref = &func_ref;
+        let native = func.native_name();
+        let program_fn = func.func_id().and_then(|id| ctx.program_fns.get(&id));
 
         // Lower MIR args to Cranelift values
         let mut arg_vals = Vec::with_capacity(args.len());
@@ -5325,7 +5353,7 @@ impl<'a> FunctionBuilder<'a> {
             } else {
                 types::I64
             };
-            let val = if func.name == "rask_string_append_cstr" && arg_idx == 1 {
+            let val = if native == Some("rask_string_append_cstr") && arg_idx == 1 {
                 Self::lower_string_const_as_cstr(builder, a, ctx)?
             } else {
                 Self::lower_operand_typed(builder, a, Some(want), ctx)?
@@ -5339,7 +5367,9 @@ impl<'a> FunctionBuilder<'a> {
             arg_vals.push(converted);
         }
 
-        Self::spill_scalars_for_aggregate_params(builder, &func.name, &mut arg_vals, args, ctx);
+        if let Some(callee) = program_fn {
+            Self::spill_scalars_for_aggregate_params(builder, callee, &mut arg_vals, args, ctx);
+        }
 
         // Adapt args for typed runtime API
         let adapt = Self::adapt_stdlib_call(builder, func, &mut arg_vals, args, dst, ctx);
@@ -5356,7 +5386,7 @@ impl<'a> FunctionBuilder<'a> {
             .first()
             .is_some_and(|p| p.purpose == cranelift_codegen::ir::ArgumentPurpose::StructReturn);
         let dst_ptr = if wants_dst {
-            let ret_ty = ctx.fn_ret_types.get(&func.name).cloned().unwrap_or(MirType::Void);
+            let ret_ty = program_fn.map_or(MirType::Void, |f| f.ret.clone());
             let addr = Self::call_dst_ptr(builder, dst, &ret_ty, ctx);
             arg_vals.insert(0, addr);
             Some(addr)
@@ -5375,7 +5405,7 @@ impl<'a> FunctionBuilder<'a> {
         }
 
         // Store source location before calling panicking functions
-        if ctx.panicking_fns.contains(&func.name) {
+        if native.is_some_and(|n| ctx.panicking_fns.contains(n)) {
             if let Some(file_str) = ctx.source_file {
                 if let (Some(set_loc_fn), Some(gv)) = (
                     ctx.func_refs.get("set_panic_location"),
@@ -5392,7 +5422,7 @@ impl<'a> FunctionBuilder<'a> {
         // An index the bounds pass already proved in range needs no call:
         // the element is `data + index * elem_size`, read straight off the
         // vector's header.
-        let call_results: Vec<Value> = if func.name == rask_mir::runtime_ops::VEC_GET_UNCHECKED {
+        let call_results: Vec<Value> = if native == Some(rask_mir::runtime_ops::VEC_GET_UNCHECKED) {
             vec![Self::vec_elem_addr(builder, arg_vals[0], arg_vals[1])]
         } else {
             let call_inst = builder.ins().call(*func_ref, &arg_vals);
@@ -5899,7 +5929,7 @@ impl<'a> FunctionBuilder<'a> {
             if slot_already_written {
                 // Nothing to do — DerefOption already populated the slot
             } else if let Some((ss, size)) = ctx.stack_slot_map.get(dst_id) {
-                if ctx.internal_fns.contains(&func.name) {
+                if func.func_id().is_some() {
                     // Internal function returns aggregate data loaded from its stack.
                     // Store directly into our stack slot (value, not pointer).
                     Self::land_aggregate_result(builder, final_val, *ss, *size, dst_ptr.is_some());
@@ -6582,8 +6612,7 @@ impl<'a> FunctionBuilder<'a> {
                 _ => None,
             })
             .max()?;
-        let glue = format!("{}{}", mir_fn.name, rask_mir::transform::unwind::UNWIND_SUFFIX);
-        let run = func_refs.get(&glue)?;
+        let run = func_refs.funcs.get(&mir_fn.unwind_glue?)?;
         let push = func_refs.get("rask_unwind_push")?;
         let size = rask_mir::transform::unwind::slot_offset(slots, ctx.target());
         let rec = LocalSlot::plain(builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, size, 3)));
@@ -8049,7 +8078,7 @@ impl<'a> FunctionBuilder<'a> {
         if func.runtime {
             return Some((func.abi.args, func.abi.ret));
         }
-        ctx.adapt_table.get(func.name.as_str()).copied()
+        ctx.adapt_table.get(func.callee.symbol()?).copied()
     }
 
     /// Adapt stdlib call args for the typed runtime API.
@@ -8063,26 +8092,8 @@ impl<'a> FunctionBuilder<'a> {
         dst: Option<&LocalId>,
         ctx: &CodegenCtx,
     ) -> CallAdapt {
-        let func_name = func.name.as_str();
-        // A name the program declares is its own function, never a stdlib one.
-        //
-        // MIR mints `<Type>_<method>` for a stdlib method and codegen resolves
-        // the name, so a user's `func string_pad(s: string)` lands in the same
-        // flat namespace as `string.pad`. The *call* already goes to the right
-        // place — a user function is declared after the stdlib and shadows it —
-        // but the adaptation is keyed on the bare name, so the call site was
-        // built for one signature and adapted for the other:
-        //
-        //     mismatched argument count for `call fn295(v7, v6, v5)`:
-        //     got 3, expected 2
-        //
-        // Cranelift's verifier caught that one because the arities differ. A
-        // same-arity collision would have called through quietly with the
-        // stdlib's argument shape (#1227). A language shouldn't reserve
-        // `string_pad`, so the answer is to ask which namespace the name is in.
-        if ctx.internal_fns.contains(func_name) {
-            return CallAdapt::None;
-        }
+        // A program function takes its arguments as declared.
+        let Some(func_name) = func.callee.symbol() else { return CallAdapt::None };
         Self::expand_elem_descs(builder, func_name, args, mir_args, ctx);
         if let Some(how) = hand_adaptation(func_name) {
             return Self::adapt_by_hand(builder, how, func_name, args, mir_args, dst, ctx);

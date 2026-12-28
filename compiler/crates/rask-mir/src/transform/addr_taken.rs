@@ -239,12 +239,12 @@ pub fn run_all(fns: &mut [MirFunction], target: rask_ast::Target, vtables: &crat
 }
 
 /// Turn the named closures' captures back into copies, on both sides.
-fn withdraw_borrows(fns: &mut [MirFunction], by_value: &HashSet<String>, target: rask_ast::Target) {
+fn withdraw_borrows(fns: &mut [MirFunction], by_value: &HashSet<crate::FuncId>, target: rask_ast::Target) {
     // The environment layout changes with the flag — a by-ref slot is a word,
     // a by-value one is as wide as the type — so the offsets have to be rebuilt
     // to match on both sides. Rebuilding from the local's own MIR type is what
     // lowering did.
-    let mut layouts: Vec<(String, Vec<u32>)> = Vec::new();
+    let mut layouts: Vec<(crate::FuncId, Vec<u32>)> = Vec::new();
 
     for func in fns.iter_mut() {
         let types: Vec<(LocalId, MirType)> = func
@@ -255,10 +255,10 @@ fn withdraw_borrows(fns: &mut [MirFunction], by_value: &HashSet<String>, target:
             .collect();
         for block in &mut func.blocks {
             for stmt in &mut block.statements {
-                let MirStmtKind::ClosureCreate { func_name, captures, .. } = &mut stmt.kind else {
+                let MirStmtKind::ClosureCreate { func: body, captures, .. } = &mut stmt.kind else {
                     continue;
                 };
-                if !by_value.contains(func_name) {
+                if !by_value.contains(body) {
                     continue;
                 }
                 let tys: Vec<MirType> = captures
@@ -284,13 +284,13 @@ fn withdraw_borrows(fns: &mut [MirFunction], by_value: &HashSet<String>, target:
                     c.offset = l.offset;
                     offsets.push(l.offset);
                 }
-                layouts.push((func_name.clone(), offsets));
+                layouts.push((*body, offsets));
             }
         }
     }
 
     for func in fns.iter_mut() {
-        let Some((_, offsets)) = layouts.iter().find(|(n, _)| *n == func.name) else {
+        let Some((_, offsets)) = layouts.iter().find(|(n, _)| *n == func.id) else {
             continue;
         };
         // The body emits one `LoadCapture` per capture, in capture order, at the

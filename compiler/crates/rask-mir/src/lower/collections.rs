@@ -420,17 +420,17 @@ impl<'a> MirLowerer<'a> {
         if !matches!(mir, MirType::Struct(_) | MirType::Enum(_)) {
             return Ok(None);
         }
-        let known = self.json_encoders.iter().find(|(t, _)| t == mir).map(|(_, f)| f.clone());
+        let known = self.json_encoders.iter().find(|(t, _)| t == mir).map(|(_, f)| *f);
         let encoder = match known {
-            Some(name) => Some(name),
+            Some(id) => Some(id),
             None if self.json_encoding.contains(mir) => Some(self.json_encoder_function(mir)?),
             None => None,
         };
-        if let Some(name) = encoder {
+        if let Some(id) = encoder {
             let text = self.builder.alloc_temp(MirType::Buffer);
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: Some(text),
-                func: FunctionRef::internal(name),
+                func: FunctionRef::func(id),
                 args: vec![MirOperand::Local(value)],
             }));
             return Ok(Some(MirOperand::Local(text)));
@@ -461,11 +461,12 @@ impl<'a> MirLowerer<'a> {
 
     /// `func(value: borrow T) -> string`, writing `T`'s JSON text. Registered
     /// before its body is lowered, so the body's own `T`s call it.
-    fn json_encoder_function(&mut self, mir: &MirType) -> Result<String, LoweringError> {
+    fn json_encoder_function(&mut self, mir: &MirType) -> Result<crate::FuncId, LoweringError> {
         let name = format!("{}__json_encode_{}", self.parent_name, self.closure_counter);
         self.closure_counter += 1;
-        self.json_encoders.push((mir.clone(), name.clone()));
-        let mut wb = crate::builder::BlockBuilder::new(name.clone(), MirType::Buffer);
+        let id = self.ctx.fresh_func();
+        self.json_encoders.push((mir.clone(), id));
+        let mut wb = crate::builder::BlockBuilder::new(id, name, MirType::Buffer);
         let param = wb.add_param("__value".to_string(), mir.clone(), rask_ast::ty::ParamMode::Borrow);
         let saved = std::mem::replace(&mut self.builder, wb);
         let text = self.json_encode_aggregate_inline(MirOperand::Local(param), mir);
@@ -475,7 +476,7 @@ impl<'a> MirLowerer<'a> {
         })?;
         wb.terminate(MirTerminator::dummy(MirTerminatorKind::Return { value: Some(text) }));
         self.synthesized_functions.push(wb.finish());
-        Ok(name)
+        Ok(id)
     }
 
     /// `emit_json_value` for a value whose checked type isn't known.
@@ -507,7 +508,7 @@ impl<'a> MirLowerer<'a> {
             .ctx
             .symbols
             .json_value_encoder(pretty, self.ctx.type_defs)
-            .map(|c| c.symbol)
+            .map(super::resolved_callee)
             .ok_or_else(|| {
                 LoweringError::InvalidConstruct(
                     "json.encode on a JsonValue, but JsonValue has no encoder in Rask".to_string(),
@@ -516,7 +517,7 @@ impl<'a> MirLowerer<'a> {
         let text = self.builder.alloc_temp(MirType::Buffer);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(text),
-            func: FunctionRef::internal(body),
+            func: self.ctx.call_ref(body),
             args: vec![value],
         }));
         Ok(text)
@@ -856,7 +857,7 @@ impl<'a> MirLowerer<'a> {
         let len = self.builder.alloc_temp(MirType::I64);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(len),
-            func: FunctionRef::internal("Vec_len".to_string()),
+            func: FunctionRef::native("Vec_len".to_string()),
             args: vec![MirOperand::Local(entries)],
         }));
         self.emit_json_count_loop(MirOperand::Local(len), |this, idx| {
@@ -990,7 +991,7 @@ impl<'a> MirLowerer<'a> {
         let len_local = self.builder.alloc_temp(MirType::I64);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(len_local),
-            func: FunctionRef::internal("Vec_len".to_string()),
+            func: FunctionRef::native("Vec_len".to_string()),
             args: vec![MirOperand::Local(collection)],
         }));
 

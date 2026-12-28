@@ -22,6 +22,20 @@ use rask_stdlib::is_stdlib_span;
 pub use instance::Instance;
 pub use symbols::{MessageCall, ResolvedCall, Symbols};
 
+/// A function the program compiles, by identity rather than by name: a
+/// monomorphized instance, or a function MIR lowering makes for itself (a
+/// closure body, a wrapper, a thunk). Two functions spelled alike in two
+/// packages have two ids. The symbol a function is linked under is only for
+/// the linker and for messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub struct FuncId(pub u32);
+
+impl std::fmt::Display for FuncId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "fn#{}", self.0)
+    }
+}
+
 /// The synthetic attribute on a function a test or benchmark runner calls.
 /// Each one is a root: nothing in the program calls it.
 pub const RUNNER_ENTRY: &str = "runner_entry";
@@ -40,16 +54,16 @@ use std::collections::{HashMap, HashSet, VecDeque};
 pub struct CustomDecodeFn {
     /// What `decode` reads. Decoded the normal way first.
     pub wire: Type,
-    /// The symbol of the type's `__decode_checked`.
-    pub adapter: String,
+    /// The type's `__decode_checked`.
+    pub adapter: FuncId,
 }
 
 /// Monomorphized program with all generics eliminated
-/// The symbols a map calls to hash and compare its keys.
+/// The functions a map calls to hash and compare its keys.
 #[derive(Debug, Clone)]
 pub struct MapKeyFns {
-    pub hash: String,
-    pub eq: String,
+    pub hash: FuncId,
+    pub eq: FuncId,
 }
 
 /// What boxing one concrete type as `any I` points at.
@@ -63,12 +77,16 @@ pub struct VTable {
 #[derive(Debug, Clone)]
 pub struct VTableSlot {
     pub method: String,
-    /// The body the slot calls.
-    pub symbol: String,
+    /// The body the slot calls. `None` when the type has none for it, which
+    /// codegen reports by the method's name.
+    pub func: Option<FuncId>,
 }
 
 pub struct MonoProgram {
     pub functions: Vec<MonoFunction>,
+    /// How many function ids monomorphization gave out. Ids from here up are
+    /// free for functions made later (lowering's closures and wrappers).
+    pub ids_given: u32,
     pub struct_layouts: Vec<StructLayout>,
     pub enum_layouts: Vec<EnumLayout>,
     /// The checker's name for each type id. A resolved type carries an id, and
@@ -82,14 +100,14 @@ pub struct MonoProgram {
     pub map_key_fns: HashMap<NodeId, MapKeyFns>,
     /// (struct, field) → the method a `json.decode` calls for that field's
     /// default when the input leaves it out (std.encoding/E20).
-    pub decode_defaults: HashMap<(rask_layout::LayoutKey, String), String>,
+    pub decode_defaults: HashMap<(rask_layout::LayoutKey, String), FuncId>,
     /// Type → the `generate` that builds it as a claim input (type.claims/IN2).
-    pub claim_generators: HashMap<String, String>,
+    pub claim_generators: HashMap<String, FuncId>,
     /// Type -> how it decodes through its own `decode` (std.encoding/E12b).
     pub custom_decodes: HashMap<String, CustomDecodeFn>,
-    /// Type -> the symbol of its `__encode_json`, for a type that writes itself
-    /// out through its own `encode` (std.encoding/E12b).
-    pub custom_encodes: HashMap<String, String>,
+    /// Type -> its `__encode_json`, for a type that writes itself out
+    /// through its own `encode` (std.encoding/E12b).
+    pub custom_encodes: HashMap<String, FuncId>,
     /// Every vtable the program boxes into, by (concrete type, interface).
     /// The one place a vtable's name and slots are decided; lowering points a
     /// box at an entry and codegen builds the data from it.
@@ -98,7 +116,10 @@ pub struct MonoProgram {
     pub symbols: Symbols,
     /// The functions run from outside the program's own calls
     /// (`Monomorphizer::roots`).
-    pub roots: Vec<String>,
+    pub roots: Vec<FuncId>,
+    /// The program's entry points by name: `main` and the functions a test,
+    /// bench or claim runner calls.
+    pub entries: HashMap<String, FuncId>,
     /// Stdlib consts nothing reachable reads, whose initializers don't run
     /// before `main` (`Monomorphizer::unreached_consts`, #1622).
     pub unreached_consts: std::collections::HashSet<String>,
@@ -174,6 +195,8 @@ pub struct InstanceCalls {
 
 /// Monomorphized function instance
 pub struct MonoFunction {
+    pub id: FuncId,
+    /// The symbol it is linked under, and how messages name it.
     pub name: String,
     /// The declaration's own symbol, before type arguments: `Vec_max_by_key`
     /// for `Vec_max_by_key$Row_usize`.
@@ -195,6 +218,15 @@ pub struct MonoFunction {
     /// For a method of a generic type, the bounds its owner puts on the
     /// owner's parameters (`extend Ring<U> where U: Copy`).
     pub owner_bounds: Vec<rask_ast::decl::TypeParam>,
+}
+
+impl MonoFunction {
+    /// A stdlib declaration with no body, answered by the C runtime: nothing
+    /// compiles it, and a call to it is a call of the native by its symbol.
+    pub fn runs_in_runtime(&self) -> bool {
+        matches!(&self.body.kind, rask_ast::decl::DeclKind::Fn(f)
+            if f.body.is_empty() && rask_stdlib::mir_metadata::lookup(&self.name).is_some())
+    }
 }
 
 /// Ends a stand-in's symbol, so it never meets a real instance's.
@@ -1025,7 +1057,15 @@ pub fn monomorphize(
     }
 
     let unreached_consts = mono.unreached_consts();
+    mono.symbols.instances = mono
+        .results
+        .iter()
+        .filter(|f| !f.runs_in_runtime())
+        .map(|f| (f.name.clone(), f.id))
+        .collect();
+    let ids_given = mono.ids_given();
     Ok(MonoProgram {
+        ids_given,
         functions: mono.results,
         struct_layouts,
         enum_layouts,
@@ -1039,6 +1079,7 @@ pub fn monomorphize(
         vtables: mono.vtables,
         symbols: mono.symbols,
         roots: mono.roots,
+        entries: mono.entries,
         unreached_consts,
     })
 }

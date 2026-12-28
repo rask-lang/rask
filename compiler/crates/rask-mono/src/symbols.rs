@@ -44,6 +44,9 @@ pub struct Symbols {
     /// function generic in its signature but backed by one C entry point
     /// isn't one: mangling a call to it names a symbol nothing emits.
     pub(crate) instantiable: std::collections::HashSet<NodeId>,
+    /// Every instance monomorphization made, by the symbol it is emitted
+    /// under → its id. Filled once reachability is done.
+    pub(crate) instances: HashMap<String, crate::FuncId>,
 }
 
 /// A call that runs a body in Rask, a method's or a free function's.
@@ -55,6 +58,9 @@ pub struct ResolvedCall {
     pub type_args: Vec<TypeBinding>,
     /// What the call names: `qualified` with `type_args` mangled in.
     pub symbol: String,
+    /// The instance the call runs. `None` while reachability is still
+    /// finding instances.
+    pub func: Option<crate::FuncId>,
 }
 
 /// How an error's `message()` is reached (`Symbols::error_messages`).
@@ -98,7 +104,8 @@ impl Symbols {
         } else {
             mangle_name(&qualified, &type_args, Some(types))
         };
-        Some(ResolvedCall { qualified, type_args, symbol })
+        let func = self.instances.get(&symbol).copied();
+        Some(ResolvedCall { qualified, type_args, symbol, func })
     }
 
     /// What a call to a free function runs: `callee` is the checker's target,
@@ -134,7 +141,8 @@ impl Symbols {
         } else {
             mangle_name(&qualified, &type_args, Some(&typed.types))
         };
-        Some(ResolvedCall { qualified, type_args, symbol })
+        let func = self.instances.get(&symbol).copied();
+        Some(ResolvedCall { qualified, type_args, symbol, func })
     }
 
     /// A function named as a value (`http.serve(addr, handle)`, `let f =
@@ -234,6 +242,12 @@ impl Symbols {
             return None;
         }
         self.member_method(range, "as_sequence", None, types)
+    }
+
+    /// The instance linked under `symbol`. A bridge for lowering that still
+    /// builds a callee's symbol from its receiver type and method name (#2282).
+    pub fn instance(&self, symbol: &str) -> Option<crate::FuncId> {
+        self.instances.get(symbol).copied()
     }
 
     /// The runtime entry point a native method or module function is called

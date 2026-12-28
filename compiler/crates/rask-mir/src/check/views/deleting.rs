@@ -27,7 +27,7 @@ use crate::{ContainerKind, LocalId, MirOperand, MirRValue, MirStmtKind, MirType}
 
 pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
     let func = frame.func;
-    let deleting = program.deleting.get(&func.name);
+    let deleting = program.deleting.get(&func.id);
     // A `mutate` rack parameter is passed by pointer: its type is what the
     // program wrote, not the `Ptr` its local holds.
     let ty = |l: LocalId| {
@@ -68,7 +68,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             }
             continue;
         }
-        if let Some(callee) = program.deleting.get(&f.name) {
+        if let Some(callee) = f.func_id().and_then(|id| program.deleting.get(&id)) {
             for (i, _) in callee.iter().enumerate().filter(|(_, d)| **d) {
                 if let Some(param) = arg(i).and_then(undeclared) {
                     let rack = arg(i).and_then(|l| frame.name_of(l)).unwrap_or_else(|| param.clone());
@@ -87,7 +87,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         } else {
             UnnamedDelete::Consumed(frame.name_of(link).unwrap_or_else(|| "the link".to_string()))
         };
-        let rack_param = |i: usize| program.rack_params.get(&f.name).is_some_and(|p| p.get(i) == Some(&true));
+        let rack_param = |i: usize| f.func_id().and_then(|id| program.rack_params.get(&id)).is_some_and(|p| p.get(i) == Some(&true));
         for (i, r) in (0..args.len()).filter_map(|i| arg(i).map(|r| (i, r))) {
             if ty(r).is_some_and(|t| program.edges.holds_rack(t)) || rack_param(i) {
                 if let Some(param) = undeclared(r) {
@@ -289,9 +289,9 @@ pub(super) fn held_nodes(frame: &Frame, program: &Program, modes: &Modes) -> Vec
                     && arg(0).is_some_and(|r| matches!(func.local_ty(r), Some(MirType::Container(ContainerKind::Rack(_)))));
             let deletes = shape.is_some_and(|s| s.shrinks())
                 && (0..args.len()).any(|i| arg(i).is_some_and(|l| is_link(l) && keeps_arg(modes, f, i) && links.may_alias(l, node)));
-            let forwards = program
-                .deleting
-                .get(&f.name)
+            let forwards = f
+                .func_id()
+                .and_then(|id| program.deleting.get(&id))
                 .is_some_and(|d| d.iter().enumerate().any(|(i, &del)| del && arg(i).is_some()));
             if clears || deletes || forwards {
                 found.push(Finding::HeldNodeDeleted {

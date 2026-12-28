@@ -18,21 +18,13 @@ pub struct PassContext {
     /// The machine the program is for.
     pub target: rask_ast::Target,
     /// DI5: inline region metadata per caller function name.
-    pub inline_regions: HashMap<String, Vec<InlineRegion>>,
+    pub inline_regions: HashMap<crate::FuncId, Vec<InlineRegion>>,
     /// Accumulated diagnostics from analysis passes (typestate errors, etc.).
     pub diagnostics: Vec<Diagnostic>,
     /// BE1: Number of bounds checks proven unnecessary by interval analysis.
     pub bounds_checks_eliminated: u32,
     /// BE2: Number of bounds checks retained (couldn't prove in-bounds).
     pub bounds_checks_retained: u32,
-    /// Every function name in the program, refreshed before each pass.
-    ///
-    /// A call to one of these is the program's own, never a spelling MIR
-    /// minted for itself — which is the only thing that tells the two apart
-    /// once they are both just a name (see `crate::own_names`). Refreshed
-    /// rather than computed once because passes add functions: the closure
-    /// environment glue arrives mid-pipeline.
-    pub own_functions: HashSet<String>,
     /// Struct layouts that hold a `Rack` somewhere inside (`rack_holding_structs`).
     /// A value of one lives until its function exits, however early its name
     /// is last read: links elsewhere point into the rack, and those don't show
@@ -46,19 +38,32 @@ pub struct PassContext {
     /// The init thunk of every module-level const that has a slot, by the
     /// function's name. Lowering made them from the const declarations, so
     /// it says which they are; `const_free` reads them.
-    pub const_init_thunks: HashSet<String>,
+    pub const_init_thunks: HashSet<crate::FuncId>,
     /// What each vtable slot calls, from monomorphization's vtables.
     pub vtable_bodies: crate::vtable_layout::VtableBodies,
     /// Functions run from outside the program's own calls: the entry, test
     /// runners, C exports, vtable slots, what codegen calls by name. Liveness
     /// starts here (`dead_fns`).
-    pub outside_roots: HashSet<String>,
+    pub outside_roots: HashSet<crate::FuncId>,
     /// Functions that exist to be called: every instance monomorphization
     /// made (a call asked for it) and every one some body named before
     /// inlining. Anything else
     /// lowering made for its own reasons, so liveness starts there too
     /// (`dead_fns`).
-    pub made_for_calls: HashSet<String>,
+    pub made_for_calls: HashSet<crate::FuncId>,
+    /// The next id no function has: lowering's counter, raised past every
+    /// function's id when the passes start. A pass that builds a function
+    /// takes its id from `fresh_func`.
+    pub next_func: crate::FuncId,
+}
+
+impl PassContext {
+    /// An id for a function a pass builds.
+    pub fn fresh_func(&mut self) -> crate::FuncId {
+        let id = self.next_func;
+        self.next_func = crate::FuncId(id.0 + 1);
+        id
+    }
 }
 
 /// Convenience alias.
@@ -112,8 +117,10 @@ impl PassManager {
     pub fn run_with(&self, fns: &mut Vec<MirFunction>, mut ctx: PassContext) -> PipelineResult {
         let dump_after = std::env::var("RASK_DUMP_PASS").ok();
         let dump_fn = std::env::var("RASK_DUMP_FN").ok();
+        if let Some(top) = fns.iter().map(|f| f.id).max() {
+            ctx.next_func = ctx.next_func.max(crate::FuncId(top.0 + 1));
+        }
         for pass in &self.passes {
-            ctx.own_functions = fns.iter().map(|f| f.name.clone()).collect();
             pass.run(fns, &mut ctx);
             if dump_after.as_deref().is_some_and(|w| w == "all" || w == pass.name()) {
                 eprintln!("──── after {} ────", pass.name());
@@ -191,7 +198,7 @@ pub struct UnmappedSpellingReportPass;
 impl MirPass for UnmappedSpellingReportPass {
     fn name(&self) -> &str { "unmapped_spelling_report" }
     fn run(&self, fns: &mut Vec<MirFunction>, ctx: &mut PassContext) {
-        crate::own_names::report_unshaped_calls(fns, &ctx.own_functions);
+        crate::own_names::report_unshaped_calls(fns);
     }
 }
 
@@ -203,7 +210,8 @@ pub struct ConstFreePass;
 impl MirPass for ConstFreePass {
     fn name(&self) -> &str { "const_free" }
     fn run(&self, fns: &mut Vec<MirFunction>, ctx: &mut PassContext) {
-        crate::add_const_free(fns, &ctx.const_init_thunks);
+        let id = ctx.fresh_func();
+        crate::add_const_free(fns, &ctx.const_init_thunks, id);
     }
 }
 
@@ -214,7 +222,7 @@ pub struct UnwindRecordPass;
 impl MirPass for UnwindRecordPass {
     fn name(&self) -> &str { "unwind_records" }
     fn run(&self, fns: &mut Vec<MirFunction>, ctx: &mut PassContext) {
-        crate::transform::unwind::build_unwind_records(fns, ctx.target);
+        crate::transform::unwind::build_unwind_records(fns, ctx);
     }
 }
 
@@ -269,7 +277,7 @@ pub struct CloneElisionPass;
 impl MirPass for CloneElisionPass {
     fn name(&self) -> &str { "clone_elision" }
     fn run(&self, fns: &mut Vec<MirFunction>, ctx: &mut PassContext) {
-        crate::elide_clones(fns, &ctx.own_functions);
+        crate::elide_clones(fns);
     }
 }
 

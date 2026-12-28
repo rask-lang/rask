@@ -35,29 +35,29 @@ impl<'a> MirLowerer<'a> {
     pub(super) fn lower_named_fn_value(&mut self, expr: &Expr) -> Option<TypedOperand> {
         let modes = self.param_modes_of(expr);
         if let Some(copy) = self.ctx.function_value(expr.id) {
-            return self.lower_fn_as_value(&copy, modes);
+            return self.lower_fn_as_value(copy, modes);
         }
         let native = self.ctx.native_function_value(expr.id)?;
         let fn_ty = self.ctx.lookup_raw_type(expr.id)?.into_owned();
         let rask_types::Type::Fn { params, ret } = fn_ty else { return None };
         let mut sig = super::FuncSig::returning(self.ctx.type_to_mir(&ret));
         sig.param_tys = params.into_iter().map(|p| Some(p.ty)).collect();
-        self.wrap_fn_value(&native, sig, modes)
+        self.wrap_fn_value(crate::Callee::Native(native), sig, modes)
     }
 
     pub(super) fn lower_fn_as_value(
         &mut self,
-        name: &str,
+        callee: crate::Callee,
         modes: Vec<rask_ast::ty::ParamMode>,
     ) -> Option<TypedOperand> {
-        let sig = self.signature(name)?.clone();
-        self.wrap_fn_value(name, sig, modes)
+        let sig = self.signature(&callee)?.clone();
+        self.wrap_fn_value(callee, sig, modes)
     }
 
-    /// The closure `lower_fn_as_value` hands back, calling `name` with `sig`.
+    /// The closure `lower_fn_as_value` hands back, calling `callee` with `sig`.
     fn wrap_fn_value(
         &mut self,
-        name: &str,
+        callee: crate::Callee,
         sig: super::FuncSig,
         modes: Vec<rask_ast::ty::ParamMode>,
     ) -> Option<TypedOperand> {
@@ -70,6 +70,7 @@ impl<'a> MirLowerer<'a> {
         // the wrapper twice and Cranelift rejected the duplicate definition.
         let wrapper_name = format!("{}__fnval_{}", self.parent_name, self.closure_counter);
         self.closure_counter += 1;
+        let wrapper_id = self.ctx.fresh_func();
         // A closure returning `Ordering` answers with its tag, which is what a
         // closure written in place does (#729); calls through a closure value
         // turn it back. A function value has to agree, or `sort_by(cmp)` reads
@@ -77,7 +78,7 @@ impl<'a> MirLowerer<'a> {
         let returns_ordering = self.is_ordering_ty(&ret_ty);
         {
             let wrapper_ret = if returns_ordering { MirType::I64 } else { ret_ty.clone() };
-            let mut wb = BlockBuilder::new(wrapper_name.clone(), wrapper_ret);
+            let mut wb = BlockBuilder::new(wrapper_id, wrapper_name, wrapper_ret);
             wb.add_param("__env".to_string(), MirType::Ptr, rask_ast::ty::ParamMode::Borrow);
 
             let mut args = Vec::new();
@@ -103,7 +104,7 @@ impl<'a> MirLowerer<'a> {
             };
             wb.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: call_dst,
-                func: FunctionRef::internal(name.to_string()),
+                func: self.ctx.call_ref(callee),
                 args,
             }));
             let value = match call_dst {
@@ -123,7 +124,7 @@ impl<'a> MirLowerer<'a> {
         let result_local = self.builder.alloc_temp(MirType::FuncPtr(crate::types::SignatureId(0)));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ClosureCreate {
             dst: result_local,
-            func_name: wrapper_name,
+            func: wrapper_id,
             captures: Vec::new(),
             heap: false,
             task_bound: false,
@@ -144,8 +145,8 @@ impl<'a> MirLowerer<'a> {
     /// answer with an `Ordering`, leaving the caller on the byte-comparing
     /// default. Bailing out sorts by the wrong key; guessing at an unknown
     /// return shape reads a tag out of whatever it is, which crashes.
-    pub(super) fn lower_compare_as_comparator(&mut self, name: &str) -> Option<TypedOperand> {
-        let sig = self.signature(name)?;
+    pub(super) fn lower_compare_as_comparator(&mut self, callee: crate::Callee) -> Option<TypedOperand> {
+        let sig = self.signature(&callee)?;
         let param_tys = sig.param_tys.clone();
         let ret_ty = sig.ret_ty.clone();
         if param_tys.len() != 2 || !self.is_ordering_ty(&ret_ty) {
@@ -154,8 +155,9 @@ impl<'a> MirLowerer<'a> {
 
         let wrapper_name = format!("{}__cmpval_{}", self.parent_name, self.closure_counter);
         self.closure_counter += 1;
+        let wrapper_id = self.ctx.fresh_func();
         {
-            let mut wb = BlockBuilder::new(wrapper_name.clone(), MirType::I64);
+            let mut wb = BlockBuilder::new(wrapper_id, wrapper_name, MirType::I64);
             wb.add_param("__env".to_string(), MirType::Ptr, rask_ast::ty::ParamMode::Borrow);
 
             let mut args = Vec::new();
@@ -171,7 +173,7 @@ impl<'a> MirLowerer<'a> {
             let result = wb.alloc_temp(ret_ty.clone());
             wb.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: Some(result),
-                func: FunctionRef::internal(name.to_string()),
+                func: self.ctx.call_ref(callee),
                 args,
             }));
 
@@ -191,7 +193,7 @@ impl<'a> MirLowerer<'a> {
         let result_local = self.builder.alloc_temp(MirType::FuncPtr(crate::types::SignatureId(0)));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ClosureCreate {
             dst: result_local,
-            func_name: wrapper_name,
+            func: wrapper_id,
             captures: Vec::new(),
             heap: false,
             task_bound: false,
@@ -214,13 +216,13 @@ impl<'a> MirLowerer<'a> {
         key_ty: &MirType,
     ) -> Option<(MirOperand, MirOperand)> {
         let fns = self.ctx.map_key_fns.get(&node)?.clone();
-        let hash = self.key_callback(&fns.hash, key_ty, false);
-        let eq = self.key_callback(&fns.eq, key_ty, true);
-        let addr = |this: &mut Self, name: String| {
+        let hash = self.key_callback(fns.hash, key_ty, false);
+        let eq = self.key_callback(fns.eq, key_ty, true);
+        let addr = |this: &mut Self, id: crate::FuncId| {
             let local = this.builder.alloc_temp(MirType::I64);
             this.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                 dst: local,
-                rvalue: MirRValue::FuncAddr(name),
+                rvalue: MirRValue::FuncAddr(crate::Callee::Func(id)),
             }));
             MirOperand::Local(local)
         };
@@ -230,7 +232,7 @@ impl<'a> MirLowerer<'a> {
     /// `uint64_t (*)(const void *key, int64_t size)` around `target(key)`, or
     /// `int (*)(const void *a, const void *b, int64_t size)` around
     /// `target(a, b)` when `is_eq`.
-    fn key_callback(&mut self, target: &str, key_ty: &MirType, is_eq: bool) -> String {
+    fn key_callback(&mut self, target: crate::FuncId, key_ty: &MirType, is_eq: bool) -> crate::FuncId {
         let name = format!(
             "{}__key_{}_{}",
             self.parent_name,
@@ -245,7 +247,8 @@ impl<'a> MirLowerer<'a> {
             MirType::Struct(_) | MirType::Enum(_) | MirType::Tuple(_) | MirType::Option(_) | MirType::Result { .. }
         );
         let ret_ty = if is_eq { MirType::I32 } else { MirType::U64 };
-        let mut wb = BlockBuilder::new(name.clone(), ret_ty.clone());
+        let id = self.ctx.fresh_func();
+        let mut wb = BlockBuilder::new(id, name, ret_ty.clone());
         let mut args = Vec::new();
         for i in 0..(if is_eq { 2 } else { 1 }) {
             if by_address {
@@ -264,7 +267,7 @@ impl<'a> MirLowerer<'a> {
         let answer = wb.alloc_temp(if is_eq { MirType::Bool } else { MirType::U64 });
         wb.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(answer),
-            func: FunctionRef::internal(target.to_string()),
+            func: self.ctx.call_func(target),
             args,
         }));
         let value = if is_eq {
@@ -281,7 +284,7 @@ impl<'a> MirLowerer<'a> {
             value: Some(MirOperand::Local(value)),
         }));
         self.synthesized_functions.push(wb.finish());
-        name
+        id
     }
 
     /// Closure lowering: synthesize a separate MIR function for the body,
@@ -315,7 +318,7 @@ impl<'a> MirLowerer<'a> {
                 let addr = self.builder.alloc_temp(MirType::Ptr);
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                     dst: addr,
-                    rvalue: crate::MirRValue::FuncAddr(name.clone()),
+                    rvalue: crate::MirRValue::FuncAddr(crate::Callee::Extern(name.clone())),
                 }));
                 Ok((MirOperand::Local(addr), MirType::Ptr))
             }
@@ -401,6 +404,7 @@ impl<'a> MirLowerer<'a> {
         // 2. Generate unique name for the closure function
         let closure_name = self.next_closure_name();
         self.closure_counter += 1;
+        let body_id = self.ctx.fresh_func();
 
         // 3. Build the closure environment layout.
         //
@@ -512,7 +516,7 @@ impl<'a> MirLowerer<'a> {
         // Returning an aggregate would return its address instead (#729).
         let returns_ordering = self.is_ordering_ty(&closure_ret);
         let closure_ret = if returns_ordering { MirType::I64 } else { closure_ret };
-        let mut closure_builder = BlockBuilder::new(closure_name.clone(), closure_ret.clone());
+        let mut closure_builder = BlockBuilder::new(body_id, closure_name.clone(), closure_ret.clone());
 
         // A C callback is called with exactly the C arguments, and captured
         // nothing that would need an environment (CB2).
@@ -755,10 +759,10 @@ impl<'a> MirLowerer<'a> {
         // register — a stale pointer for a task returning `2.5f64`, which read
         // back as 3.3e-310, and nothing at all for a string.
         let boxes_result = for_spawn && crate::types::spawn_payload_is_boxed(&closure_ret, self.ctx.target());
-        let entry_name = if boxes_result {
-            self.synthesize_spawn_box_thunk(&closure_name, &closure_ret)
+        let entry = if boxes_result {
+            self.synthesize_spawn_box_thunk(body_id, &closure_name, &closure_ret)
         } else {
-            closure_name
+            body_id
         };
         // Handed straight to the spawn call being lowered, which is the next
         // thing that happens. The runtime has to know whether the word the task
@@ -772,7 +776,7 @@ impl<'a> MirLowerer<'a> {
             let addr = self.builder.alloc_temp(MirType::Ptr);
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                 dst: addr,
-                rvalue: crate::MirRValue::FuncAddr(entry_name),
+                rvalue: crate::MirRValue::FuncAddr(crate::Callee::Func(entry)),
             }));
             return Ok((MirOperand::Local(addr), MirType::Ptr));
         }
@@ -829,7 +833,7 @@ impl<'a> MirLowerer<'a> {
         let result_local = self.builder.alloc_temp(MirType::FuncPtr(crate::types::SignatureId(0)));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ClosureCreate {
             dst: result_local,
-            func_name: entry_name,
+            func: entry,
             captures,
             heap: carries,
             task_bound: closure_id.is_some_and(|id| self.ctx.task_bound_closures.contains(&id)),
@@ -972,6 +976,7 @@ impl<'a> MirLowerer<'a> {
         };
 
         let closure_name = format!("{}__yield_{}", self.parent_name, self.closure_counter);
+        let yield_id = self.ctx.fresh_func();
         self.closure_counter += 1;
 
         // The yield takes one parameter: the item. A tuple binding unpacks it
@@ -1016,7 +1021,7 @@ impl<'a> MirLowerer<'a> {
             self.ctx.target(),
         );
 
-        let mut yb = BlockBuilder::new(closure_name.clone(), MirType::Bool);
+        let mut yb = BlockBuilder::new(yield_id, closure_name.clone(), MirType::Bool);
         let env_param = yb.add_param("__env".to_string(), MirType::Ptr, rask_ast::ty::ParamMode::Borrow);
         // A yield lends its item (type.sequence/SEQ34): the sequence that
         // called it releases what it made once the call returns, as `map`'s
@@ -1240,7 +1245,7 @@ impl<'a> MirLowerer<'a> {
         let closure_local = self.builder.alloc_temp(MirType::FuncPtr(crate::types::SignatureId(0)));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ClosureCreate {
             dst: closure_local,
-            func_name: closure_name,
+            func: yield_id,
             captures,
             heap: false,
             task_bound: false,
@@ -1453,15 +1458,16 @@ impl<'a> MirLowerer<'a> {
     ///
     /// Same environment pointer, forwarded untouched — the captures the caller
     /// already built are still the ones the real closure reads.
-    fn synthesize_spawn_box_thunk(&mut self, closure_name: &str, ret: &MirType) -> String {
+    fn synthesize_spawn_box_thunk(&mut self, closure: crate::FuncId, closure_name: &str, ret: &MirType) -> crate::FuncId {
         let thunk_name = format!("{closure_name}__spawn_box");
-        let mut b = BlockBuilder::new(thunk_name.clone(), MirType::I64);
+        let thunk = self.ctx.fresh_func();
+        let mut b = BlockBuilder::new(thunk, thunk_name, MirType::I64);
         let env = b.add_param("__env".to_string(), MirType::Ptr, rask_ast::ty::ParamMode::Borrow);
 
         let value = b.alloc_local("__value".to_string(), ret.clone());
         b.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(value),
-            func: FunctionRef::internal(closure_name.to_string()),
+            func: FunctionRef::func(closure),
             args: vec![MirOperand::Local(env)],
         }));
 
@@ -1479,7 +1485,7 @@ impl<'a> MirLowerer<'a> {
         }));
 
         self.synthesized_functions.push(b.finish());
-        thunk_name
+        thunk
     }
 
     /// Collect free variables from a block of statements (no params to bind).

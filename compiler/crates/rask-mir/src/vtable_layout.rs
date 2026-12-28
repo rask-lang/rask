@@ -52,21 +52,27 @@ pub fn method_offset(index: usize) -> u32 {
 /// `InterfaceCall` hands back asks the same question of each of them that it
 /// asks of a named callee.
 #[derive(Debug, Default, Clone)]
-pub struct VtableBodies(std::collections::HashMap<(String, String), Vec<String>>);
+pub struct VtableBodies(std::collections::HashMap<(String, String), Vec<Option<crate::FuncId>>>);
 
 impl VtableBodies {
-    /// `symbol` is empty for a slot no body answers; recorded as is, so a
+    /// `body` is `None` for a slot no body answers; recorded as is, so a
     /// question about that method can't be answered "every body does".
-    pub fn insert(&mut self, interface: &str, method: &str, symbol: String) {
-        self.0.entry((interface.to_string(), method.to_string())).or_default().push(symbol);
+    pub fn insert(&mut self, interface: &str, method: &str, body: Option<crate::FuncId>) {
+        self.0.entry((interface.to_string(), method.to_string())).or_default().push(body);
     }
 
     /// Every body `interface.method` may dispatch to, or `None` when no
-    /// vtable for the interface is known.
-    pub fn bodies(&self, interface: &str, method: &str) -> Option<&[String]> {
+    /// vtable for the interface is known. A slot no body answers is `None`.
+    pub fn bodies(&self, interface: &str, method: &str) -> Option<&[Option<crate::FuncId>]> {
         self.0
             .get(&(interface.to_string(), method.to_string()))
             .map(Vec::as_slice)
             .filter(|b| !b.is_empty())
+    }
+
+    /// Every function some vtable slot points at. They are called from
+    /// places no call site shows.
+    pub fn all(&self) -> impl Iterator<Item = crate::FuncId> + '_ {
+        self.0.values().flatten().flatten().copied()
     }
 }
