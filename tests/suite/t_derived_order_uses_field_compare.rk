@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A struct's derived `<` asks each field its own order. A field type that
+// writes `compare` is ordered by it, not by its fields (#2492).
+
+struct Rev { n: i64 }
+extend Rev {
+    public func compare(self, other: Rev) -> Ordering {
+        return other.n.compare(self.n)
+    }
+}
+
+struct Kx { r: Rev }
+
+// Holds a Vec, so it has no in-place order at all: only its `compare`.
+struct Tg { tags: Vec<i64> }
+extend Tg {
+    public func compare(self, other: Tg) -> Ordering {
+        return self.tags.len().compare(other.tags.len())
+    }
+}
+
+struct Key { t: Tg, n: i64 }
+
+enum Shape {
+    Dot(Rev)
+    Pair(Rev, i64)
+}
+
+struct Outer { k: Kx, tail: i64 }
+
+func tg(n: i64) -> Tg {
+    mut v = Vec<i64>.new()
+    for i in 0..n {
+        v.push(i)
+    }
+    return Tg(tags: v)
+}
+
+test "derived < follows a field's own compare" {
+    check Kx(r: Rev(n: 1)) > Kx(r: Rev(n: 2))
+    check !(Kx(r: Rev(n: 1)) < Kx(r: Rev(n: 2)))
+    check Kx(r: Rev(n: 1)) >= Kx(r: Rev(n: 2))
+    check Kx(r: Rev(n: 2)) <= Kx(r: Rev(n: 1))
+    check Kx(r: Rev(n: 3)) <= Kx(r: Rev(n: 3))
+    check Kx(r: Rev(n: 1)).compare(Kx(r: Rev(n: 2))) == Ordering.Greater
+}
+
+test "derived < through a nested derived struct" {
+    check Outer(k: Kx(r: Rev(n: 1)), tail: 0) > Outer(k: Kx(r: Rev(n: 2)), tail: 9)
+    check Outer(k: Kx(r: Rev(n: 2)), tail: 1) < Outer(k: Kx(r: Rev(n: 2)), tail: 2)
+}
+
+test "derived < on a struct whose field holds a Vec" {
+    check Key(t: tg(1), n: 9) < Key(t: tg(2), n: 0)
+    check Key(t: tg(2), n: 1) < Key(t: tg(2), n: 2)
+    check Key(t: tg(3), n: 0) >= Key(t: tg(2), n: 5)
+}
+
+test "derived < on an enum with payloads" {
+    check Shape.Dot(Rev(n: 1)) > Shape.Dot(Rev(n: 2))
+    check Shape.Dot(Rev(n: 9)) < Shape.Pair(Rev(n: 0), 0)
+    check Shape.Pair(Rev(n: 5), 1) < Shape.Pair(Rev(n: 5), 2)
+}
+
+test "sort agrees with <" {
+    mut v = Vec<Kx>.new()
+    v.push(Kx(r: Rev(n: 1)))
+    v.push(Kx(r: Rev(n: 3)))
+    v.push(Kx(r: Rev(n: 2)))
+    v.sort()
+    check v[0].r.n == 3
+    check v[1].r.n == 2
+    check v[2].r.n == 1
+    check v[0] < v[1]
+}
