@@ -446,6 +446,10 @@ pub struct TypeChecker {
     /// Call-site bound obligations, verified after constraint solving resolves
     /// the type args to concrete types.
     pub(super) pending_bound_checks: Vec<validate::BoundObligation>,
+    /// A value boxed into `any I` while its type arguments were still open
+    /// (`Wrap(v: 7)`): (value, interface, decl, interface args, span). Checked
+    /// again once literals take their defaults.
+    pub(super) pending_box_checks: Vec<(Type, String, Option<rask_types::TypeId>, Vec<Type>, rask_ast::Span)>,
     /// ER3a: call-site disjointness obligations read off the callee's signature.
     /// Verified after constraint solving resolves the type-arg vars.
     pub(super) pending_disjointness: Vec<validate::DisjointObligation>,
@@ -470,6 +474,9 @@ pub struct TypeChecker {
     /// Whether we're inferring an expression in statement position (value discarded).
     /// Suppresses branch-type agreement for if/else and match.
     pub(super) in_stmt_expr: bool,
+    /// The type the next expression's value fills, handed to an `if`/`match`
+    /// /block/`??` by `infer_expr_expecting` and taken like `in_stmt_expr`.
+    pub(super) slot_type: Option<Type>,
     /// Where the next expression's `is`/`? as` bindings can be read. Set by
     /// the parent just before inferring a condition operand; every other
     /// expression starts at "nowhere".
@@ -911,6 +918,7 @@ impl TypeChecker {
             fn_defaults: HashMap::new(),
             fn_type_param_bounds: HashMap::new(),
             pending_bound_checks: Vec::new(),
+            pending_box_checks: Vec::new(),
             pending_disjointness: Vec::new(),
             in_unsafe: false,
             unsafe_ops: Vec::new(),
@@ -919,6 +927,7 @@ impl TypeChecker {
             inferred_fn_types: HashMap::new(),
             in_assign_target: false,
             in_stmt_expr: false,
+            slot_type: None,
             binding_reach: BindingReach::Nowhere(DeadBinding::NotACondition),
             interface_coercions: HashMap::new(),
             interface_casts: HashMap::new(),
@@ -1181,6 +1190,7 @@ impl TypeChecker {
         // literal defaults, so `Holder { item: 5 }` is checked as the `i64` it
         // became rather than skipped as an open variable (#1462).
         self.validate_pending_bound_checks();
+        self.validate_pending_box_checks();
 
         // Every callee is known now, so every label has something to name.
         self.validate_arg_labels();
