@@ -63,3 +63,29 @@ test "a lane literal payload takes N from the annotation" {
         Packed.Empty => assert false
     }
 }
+
+enum Kept<comptime N: usize> {
+    Empty
+    Small(i64)
+    Full([i64; N])
+}
+
+// The derived methods (`clone`, `==`, `message`) are checked once over the
+// enum's own parameters, `Kept<N>`. Checked over bare `Kept`, an instance had
+// no `N` to fill and lowering panicked on the payload's length.
+test "derived clone, equality and printing take N from the instance" {
+    let a: Kept<4> = Kept.Full([10, 20, 30, 40])
+    let b: Kept<4> = a.clone()
+    match b {
+        Kept.Full(v) => assert v[3] == 40
+        _ => assert false
+    }
+    let c: Kept<4> = Kept.Full([10, 20, 30, 41])
+    assert !(a == c)
+    let d: Kept<4> = Kept.Full([10, 20, 30, 40])
+    assert a == d
+    assert "{a}" == "full: [10, 20, 30, 40]"
+    let s: Kept<4> = Kept.Small(7)
+    let e: Kept<2> = Kept.Empty
+    assert "{s}|{e}" == "small: 7|empty"
+}

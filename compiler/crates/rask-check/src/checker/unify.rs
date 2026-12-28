@@ -2360,9 +2360,7 @@ impl TypeChecker {
                 }
                 let mut progress = false;
                 for (arg1, arg2) in a1.iter().zip(a2.iter()) {
-                    if self.unify_generic_arg(arg1, arg2, span)? {
-                        progress = true;
-                    }
+                    progress |= self.unify_generic_arg(arg1, arg2, span).map_err(|e| lengths_as_whole(e, &t1, &t2))?;
                 }
                 Ok(progress)
             }
@@ -2379,9 +2377,7 @@ impl TypeChecker {
             {
                 let mut progress = false;
                 for (arg1, arg2) in ga.iter().zip(ua.iter()) {
-                    if self.unify_generic_arg(arg1, arg2, span)? {
-                        progress = true;
-                    }
+                    progress |= self.unify_generic_arg(arg1, arg2, span).map_err(|e| lengths_as_whole(e, &t1, &t2))?;
                 }
                 Ok(progress)
             }
@@ -3131,5 +3127,19 @@ impl TypeChecker {
             // Signed into unsigned: negatives have nowhere to go.
             (true, false) => false,
         }
+    }
+}
+
+/// Two lengths that differ are reported as the types that hold them, as
+/// arrays are: "expected `4`, found `3`" named neither `Buf<4>` nor `Buf<3>`.
+fn lengths_as_whole(e: TypeError, whole1: &Type, whole2: &Type) -> TypeError {
+    match e {
+        TypeError::Mismatch { expected: Type::Len(_), found: Type::Len(_), span, .. } => TypeError::Mismatch {
+            expected: whole1.clone(),
+            found: whole2.clone(),
+            span,
+            convert: Default::default(),
+        },
+        e => e,
     }
 }

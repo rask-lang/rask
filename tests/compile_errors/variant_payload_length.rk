@@ -3,7 +3,8 @@
 // `comptime N` (E0308).
 //
 // `Shape<4>` makes the payload `[f32; 4]`, so three values don't fit. The
-// message used to read "expected `4`, found `3`", naming no type at all.
+// message names both types, `Shape<4>` and `Shape<3>`; it used to read
+// "expected `4`, found `3`", naming no type at all.
 
 enum Shape<comptime N: usize> {
     Empty
@@ -11,7 +12,7 @@ enum Shape<comptime N: usize> {
 }
 
 func main() {
-    // ERROR: lengths don't match [E0308]
+    // ERROR: expected `Shape<4>`, found `Shape<3>` [E0308]
     let s: Shape<4> = Shape.Full([1.0, 2.0, 3.0])
     match s {
         Shape.Full(v) => println("{v[0]}")

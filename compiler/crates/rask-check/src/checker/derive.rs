@@ -590,14 +590,16 @@ impl TypeChecker {
                         // the stdlib does: `Color.Red` in `terminal.Color`'s
                         // `eq` is the stdlib's `Color`, whatever the program
                         // calls `Color`.
-                        let outer = self.current_self_type.replace(Type::Named(id));
                         let outer_mode = self.types.stdlib_mode;
                         self.types.stdlib_mode = matches!(self.types.declared_by(id), TypeOwner::Stdlib);
                         let params = super::declarations::header_type_params(&imp, &self.types);
-                        self.with_type_params(params, |this| {
+                        let outer = self.with_type_params(params, |this| {
+                            let me = this.own_self_type(id);
+                            let outer = this.current_self_type.replace(me);
                             for m in &imp.methods {
                                 this.check_fn(m);
                             }
+                            outer
                         });
                         self.types.stdlib_mode = outer_mode;
                         self.current_self_type = outer;

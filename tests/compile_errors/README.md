@@ -394,6 +394,7 @@ go down.
 | [simd_generic_move.rk](simd_generic_move.rk) | A vector used twice in a body generic over its lane count or lane type (E0800). The vector moves there whatever count a call fills in, so `dupl<2>` fails like `dupl<16>` |
 | [simd_lane_type_numeric.rk](simd_lane_type_numeric.rk) | A generic call that makes a vector of a program's own `Numeric` type (E1007). `T: Numeric` admits more than a lane holds; it typechecked and segfaulted |
 | [variant_payload_length.rk](variant_payload_length.rk) | A variant payload whose length disagrees with the enum's `comptime N` (E0308). The message said "expected `4`, found `3`" and named no type |
+| [comptime_length_argument.rk](comptime_length_argument.rk) | A `Buf<3>` passed where a `Buf<4>` goes (E0308). The message suggested giving the argument more values |
 | [simd_lane_index.rk](simd_lane_index.rk) | A lane index known at compile time past the last lane: a literal, a const, a sum, read, written or `+=` (E1006). It compiled and panicked at run time |
 | [simd_operands.rk](simd_operands.rk) | A scalar on either side of a vector operator that isn't the lane type, a wider integer included (E0401, E0308), a scalar compared with a vector (E0382), and `"{v}"` without `:debug` (E0826) |
 | [simd_lane_type_unbounded.rk](simd_lane_type_unbounded.rk) | `Lanes<T, N>` with `T` unbounded: a lane type has to be a number (E0319) |

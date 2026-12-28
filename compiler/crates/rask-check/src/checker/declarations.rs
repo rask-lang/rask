@@ -3809,7 +3809,7 @@ impl TypeChecker {
                         self.reject_non_optional_link(&ty, span);
                     }
                 }
-                self.current_self_type = self.types.get_type_id(&s.name).map(Type::Named);
+                self.current_self_type = self.types.get_type_id(&s.name).map(|id| self.own_self_type(id));
                 for method in &s.methods {
                     self.check_fn(method);
                 }
@@ -3826,7 +3826,7 @@ impl TypeChecker {
                 for (ty, span) in payloads {
                     self.reject_non_optional_link(&ty, span);
                 }
-                self.current_self_type = self.types.get_type_id(&e.name).map(Type::Named);
+                self.current_self_type = self.types.get_type_id(&e.name).map(|id| self.own_self_type(id));
                 for method in &e.methods {
                     self.check_fn(method);
                 }
