@@ -4397,8 +4397,8 @@ impl ToDiagnostic for crate::TypeError {
                             .to_string(),
                     )
                     .with_fix(format!(
-                        "hold them in a `Vec<{}>` and take each one out to consume it: \
-                         `while v.pop()? as x {{ … }}`",
+                        "hold them in a `Vec<{0}>`, which says how each one is consumed: \
+                         `let v: Vec<{0}> = […]` then `ensure v.consume(|take x| …)`",
                         elem
                     ))
             }

@@ -170,9 +170,6 @@ impl TypeChecker {
                         (self.infer_expr(init), None)
                     }
                 } else {
-                    // RC6: a value whose type came from somewhere else, a
-                    // generic's return (`pair(a, b)` making `[Conn; 2]`).
-                    self.pending_array_values.push((init.id, init.span));
                     (self.infer_expr(init), None)
                 };
                 let binding_ty = if let Some(declared) = declared_ty {
@@ -224,9 +221,6 @@ impl TypeChecker {
                         (self.infer_expr(init), None)
                     }
                 } else {
-                    // RC6: a value whose type came from somewhere else, a
-                    // generic's return (`pair(a, b)` making `[Conn; 2]`).
-                    self.pending_array_values.push((init.id, init.span));
                     (self.infer_expr(init), None)
                 };
                 // type.enums/PM8: a capital never binds, so `let Dot = s` on a

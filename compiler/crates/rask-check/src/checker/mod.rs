@@ -261,11 +261,13 @@ pub struct TypeChecker {
     /// was written: `Buf<N>` inside `Buf`'s own methods has no size, and read
     /// after the scope closed, `N` looked like a length nobody had settled.
     pub(super) pending_value_sizes: Vec<(Type, rask_ast::Span, Vec<String>)>,
-    /// Collection literals and the values of untyped bindings, read once
-    /// inference has settled whether each is a fixed array and of what (RC6).
+    /// Every value made (not a read of a binding, field or element), read
+    /// once inference has settled whether each is a fixed array and of what
+    /// (RC6).
     pub(super) pending_array_values: Vec<(rask_ast::NodeId, rask_ast::Span)>,
     /// Collection literals filling a slot whose written type was refused.
-    pub(super) refused_slot_literals: std::collections::HashSet<rask_ast::NodeId>,
+    /// RC6: values filling a slot whose written type was refused.
+    pub(super) refused_slots: Vec<rask_ast::Span>,
     /// Function types whose parameter modes differ where the parameter's
     /// type was still open (an unsuffixed literal's): borrowed and `take`
     /// match once it settles to a type that copies (type.functions/FT3).
@@ -834,7 +836,7 @@ impl TypeChecker {
             inferred_receiver: None,
             pending_value_sizes: Vec::new(),
             pending_array_values: Vec::new(),
-            refused_slot_literals: std::collections::HashSet::new(),
+            refused_slots: Vec::new(),
             pending_fn_modes: Vec::new(),
             current_self_type: None,
             current_type_param_bounds: HashMap::new(),
