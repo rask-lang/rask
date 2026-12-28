@@ -749,10 +749,11 @@ impl TypeChecker {
         // obligations for one file, and a `Shared` holding one handed out a
         // second owner (conc.sync/SH9). A `Heap`'s clone is a block of its
         // own, a new obligation rather than a second one for the same block.
-        let heap_clones = ty.heap_payload().is_some_and(|p| self.types.heap_payload_clones(p));
-        if method == "clone" && args.is_empty() && self.types.is_linear_value(&ty) && !heap_clones {
+        let refusing = if method == "clone" && args.is_empty() { self.types.clone_refusing_part(&ty) } else { None };
+        if let Some(part) = refusing {
             self.errors.push(TypeError::CloneLinear {
                 ty: self.types.display_type(&ty),
+                part: (part != ty).then(|| self.types.display_type(&part)),
                 payload: self
                     .types
                     .shared_payload(&ty)

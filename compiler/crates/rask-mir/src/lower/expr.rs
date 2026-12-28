@@ -3860,7 +3860,11 @@ impl<'a> MirLowerer<'a> {
                 // The payload is what's read: a `string` out of a `string?`
                 // field is Copy, a `Vec` out of a `Vec?` still views it.
                 let Some(ty) = self.ctx.lookup_raw_type(expr.id) else { return };
-                if self.ctx.is_copy(&ty) || self.ctx.type_defs.is_linear_value(&ty) || self.ctx.is_link_type(&ty) {
+                // A box the container's release covers is lent like any
+                // element (see below): `c[0]!` of a `[Heap<T>?; N]`.
+                let defs = &self.ctx.type_defs;
+                let owes_own = defs.is_linear_value(&ty) && defs.release_loses(&ty);
+                if self.ctx.is_copy(&ty) || owes_own || self.ctx.is_link_type(&ty) {
                     return;
                 }
                 if let Some(mut view) = self.viewing_local(inner).and_then(|v| self.builder.view(v)).cloned() {

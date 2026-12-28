@@ -3460,13 +3460,17 @@ impl ToDiagnostic for crate::TypeError {
                     .with_fix("assign to a variable (`x = v`), a field (`p.x = v`), an index (`items[i] = v`), or through a pointer (`*p = v`)")
                     .with_why("an assignment stores into a place that already exists; a call or a literal produces a value, and a new one has nowhere to go")
             }
-            CloneLinear { ty, payload, span } => {
-                let (label, fix) = match payload {
-                    Some(inner) => (
+            CloneLinear { ty, part, payload, span } => {
+                let (label, fix) = match (payload, part) {
+                    (None, Some(part)) => (
+                        format!("a `{}` holds a `{}`, which is consumed exactly once, so copying it would copy that too", ty, part),
+                        "pass it on (`take` it), or borrow it where a copy was wanted".to_string(),
+                    ),
+                    (Some(inner), _) => (
                         format!("this `Shared` holds a `{}`, so it has exactly one owner", inner),
                         "pass the `Shared` itself, or `take()` the value out when you're done with it".to_string(),
                     ),
-                    None => (
+                    (None, None) => (
                         format!("a `{}` is consumed exactly once, and a copy would be a second obligation", ty),
                         "pass it on (`take` it), or borrow it where a copy was wanted".to_string(),
                     ),

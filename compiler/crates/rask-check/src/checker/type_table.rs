@@ -2467,6 +2467,58 @@ impl TypeTable {
         !self.is_linear_value(payload) && self.uncloneable_handle(payload).is_none()
     }
 
+    /// Is `clone` on a `ty` refused (mem.linear/L8)? A value consumed
+    /// exactly once has no copy, except a `Heap` whose payload clones: its
+    /// clone is a block of its own. So is a value with such a part anywhere
+    /// inside: a struct holding a `Vec<Heap<T>>` owes nothing itself, but
+    /// copying it field by field would clone the vector. Deriving asks the
+    /// same question, so that struct gets no `clone` whose body fails at
+    /// its declaration, and `bag.clone()` is refused where it's written.
+    pub fn clone_refused(&self, ty: &Type) -> bool {
+        self.clone_refusing_part(ty).is_some()
+    }
+
+    /// The part of `ty` whose clone is refused: `ty` itself when it is
+    /// consumed exactly once, else the one found inside (`Vec<Heap<Item>>`
+    /// in a `Bag`).
+    pub fn clone_refusing_part(&self, ty: &Type) -> Option<Type> {
+        self.clone_refused_in(ty, &mut HashSet::new())
+    }
+
+    fn clone_refused_in(&self, ty: &Type, seen: &mut HashSet<TypeId>) -> Option<Type> {
+        if self.is_linear_value(ty) {
+            let heap_clones = ty.heap_payload().is_some_and(|p| self.heap_payload_clones(p));
+            return (!heap_clones).then(|| ty.clone());
+        }
+        if ty.heap_payload().is_some() || self.is_nonlinear_wrapper(ty) {
+            return None;
+        }
+        let parts = |id: TypeId, seen: &mut HashSet<TypeId>| {
+            if !seen.insert(id) {
+                return None;
+            }
+            match self.types.get(id.0 as usize) {
+                Some(TypeDef::Struct { fields, .. }) => fields.iter().find_map(|(_, t)| self.clone_refused_in(t, seen)),
+                Some(TypeDef::Enum { variants, .. }) => {
+                    variants.iter().flat_map(|(_, f)| f).find_map(|t| self.clone_refused_in(t, seen))
+                }
+                _ => None,
+            }
+        };
+        match ty {
+            Type::Named(id) => parts(*id, seen),
+            Type::Generic { base, args } => parts(*base, seen).or_else(|| {
+                args.iter().find_map(|a| match a {
+                    GenericArg::Type(t) => self.clone_refused_in(t, seen),
+                })
+            }),
+            Type::Tuple(elems) | Type::Union(elems) => elems.iter().find_map(|t| self.clone_refused_in(t, seen)),
+            Type::Array { elem, .. } => self.clone_refused_in(elem, seen),
+            Type::Result { ok, err } => self.clone_refused_in(ok, seen).or_else(|| self.clone_refused_in(err, seen)),
+            _ => None,
+        }
+    }
+
     /// A `@copies_elements` method whose copies outlive the call: they land in
     /// a new container (`chunks`, `snapshot`) or in `self` (`push_all`).
     /// `get`, `first`, `values` and `sum` hand out a view of an element, which
