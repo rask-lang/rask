@@ -9,7 +9,9 @@
 // values and tasks joined in their block are fine. In a generic body it
 // depends on `T`, so the call that makes `T` a `Vec` is the one reported.
 // A part a pattern binds out of a lent value is as lent as the value: a task
-// that closed `c` out of a borrowed `s` closed it twice (#2238).
+// that closed `c` out of a borrowed `s` closed it twice (#2238). A method
+// lent `mutate self` lends its fields the same way: a detached task that
+// wrote `self.n` wrote into the caller's frame after it returned.
 
 import async.JoinError
 
@@ -102,6 +104,17 @@ func closes_lent_part(s: Spare) {
         // ERROR: part of `s`, which the caller lent [E0982]
         let h = spawn { c.close() }
         h.join()!
+    }
+}
+
+struct Counter { n: i64, m: i64, k: i64 }
+
+extend Counter {
+    func bump_later(mutate self) {
+        spawn {
+            // ERROR: only borrowed [E0982]
+            self.n += 1000
+        }.detach()
     }
 }
 

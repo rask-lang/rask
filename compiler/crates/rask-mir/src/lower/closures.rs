@@ -509,8 +509,11 @@ impl<'a> MirLowerer<'a> {
         // made to the copy: `self.bump()` inside a `Sequence` left the
         // caller's counter at 0 (#2337). A scalar `mutate` parameter is a
         // pointer value already, so copying it carries the address too.
+        // A task is no such closure: it may outlive the call, so it gets a
+        // copy of its own and the check of what it carries (`task_sources`)
+        // refuses one that outlives the block.
         let holds_address = |name: &str, id: LocalId, ty: &MirType| {
-            !by_ref && is_lent(name) && ty.needs_slot() && self.builder.mutate_param(id)
+            !by_ref && !for_spawn && is_lent(name) && ty.needs_slot() && self.builder.mutate_param(id)
         };
         let mut captures = crate::stmt::lay_out_captures(
             free_vars.iter().map(|(name, id, ty, moves)| {
