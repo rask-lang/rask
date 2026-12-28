@@ -13,7 +13,8 @@ use rask_mir::{MirConst, MirFunction, MirOperand, MirStmtKind};
 use rask_layout::{EnumLayout, StructLayout};
 use rask_mono::{MonoProgram};
 use crate::builder::FunctionBuilder;
-use crate::types::{mir_to_cranelift_type, extern_type_to_mir};
+use crate::types::mir_to_cranelift_type;
+use rask_mir::c_call::extern_mir_type;
 use crate::{BuildMode, CodegenError, CodegenResult};
 
 /// Runtime symbols codegen calls itself rather than through a MIR call: a
@@ -1446,7 +1447,7 @@ impl CodeGenerator {
                 };
                 match &plan[i] {
                     CArg::Scalar(_) => {
-                        let mir_ty = extern_type_to_mir(&decl.param_types[i]);
+                        let mir_ty = extern_mir_type(&decl.param_types[i]);
                         sig.params.push(AbiParam::new(mir_to_cranelift_type(&mir_ty)?));
                     }
                     CArg::Registers(pieces) => {
@@ -1482,7 +1483,7 @@ impl CodeGenerator {
                 // Refused at the call, with the function's name.
                 (CRet::Unsupported, _) => {}
                 (CRet::Scalar, Some(ret)) => {
-                    let mir_ty = extern_type_to_mir(ret);
+                    let mir_ty = extern_mir_type(ret);
                     if !matches!(mir_ty, rask_mir::MirType::Void) {
                         let cl_ty = mir_to_cranelift_type(&mir_ty)?;
                         sig.returns.push(AbiParam::new(cl_ty));
