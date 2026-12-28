@@ -2110,27 +2110,41 @@ impl<'a> MirLowerer<'a> {
             let shown = format!("{name}.{}", names.join("."));
             let ty = self.ctx.type_defs.display_type_names(&t).to_string();
             let empty_tags = self.empty_tags(&t);
-            let payload = self.owing_payloads(&t);
-            self.builder.note_field_debt(crate::FieldDebt { owner, path, shown, ty, empty_tags, payload });
+            let payloads = self.owing_payloads(&t);
+            let one = |payload| crate::FieldDebt {
+                owner,
+                path: path.clone(),
+                shown: shown.clone(),
+                ty: ty.clone(),
+                empty_tags: empty_tags.clone(),
+                payload,
+            };
+            if payloads.is_empty() {
+                self.builder.note_field_debt(one(None));
+            }
+            for p in payloads {
+                self.builder.note_field_debt(one(Some(p)));
+            }
         }
     }
 
-    /// The payloads of a `ty` that, taken, take all it owes: an optional's
-    /// or a result's payload is all it holds, and so is an enum variant's
-    /// owed field when no variant owes through more than one.
-    fn owing_payloads(&self, ty: &Type) -> Vec<MirType> {
+    /// The payloads of a `ty` that hold what it owes, each under its tag:
+    /// an optional's `some`, a result's ok and err, an enum variant's
+    /// resource fields.
+    fn owing_payloads(&self, ty: &Type) -> Vec<crate::OwedPayload> {
+        let payload = |tag, at, ty| crate::OwedPayload { tag, at, ty };
         match self.ctx.type_to_mir(ty) {
-            MirType::Option(inner) => vec![*inner],
-            MirType::Result { ok, err } => vec![*ok, *err],
+            MirType::Option(inner) => vec![payload(0, 0, *inner)],
+            MirType::Result { ok, err } => vec![payload(0, 0, *ok), payload(1, 0, *err)],
             MirType::Enum(_) => {
                 let Some((_, layout)) = self.ctx.enum_of(ty) else { return Vec::new() };
                 let mut out = Vec::new();
                 for v in &layout.variants {
-                    let owed: Vec<_> = v.fields.iter().filter(|f| self.ctx.type_defs.is_linear_value(&f.ty)).collect();
-                    if owed.len() > 1 {
-                        return Vec::new();
+                    for (at, f) in v.fields.iter().enumerate() {
+                        if self.ctx.type_defs.is_linear_value(&f.ty) {
+                            out.push(payload(v.tag, at as u32, self.ctx.type_to_mir(&f.ty)));
+                        }
                     }
-                    out.extend(owed.iter().map(|f| self.ctx.type_to_mir(&f.ty)));
                 }
                 out
             }

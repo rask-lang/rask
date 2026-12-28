@@ -378,6 +378,7 @@ go down.
 | [result_match_by_variant.rk](result_match_by_variant.rk) | A `T or E` match covers `E` with an arm per variant; a fieldless variant arm is not a catch-all |
 | [optional_resource.rk](optional_resource.rk) | A `@resource` inside an optional is still linear — the binding, the `? as` payload, and a `none` that gets filled (E0805, mem.linear/L1, #827) |
 | [resource_field_debts.rk](resource_field_debts.rk) | A holder owes each resource field separately — closing one leaves the others, reported by field path (E0805, mem.linear/L1, #828) |
+| [resource_variant_payloads.rk](resource_variant_payloads.rk) | A field holding an enum whose variant carries two resources owes each payload once: binding both then handing the field on closes them twice (E0800), and a payload left to `_` is still owed (E0816, E0805, #2330) |
 | [context_missing.rk](context_missing.rk) | Missing pool context clause |
 | [context_ambiguous.rk](context_ambiguous.rk) | Ambiguous pool context |
 | [context_unavailable.rk](context_unavailable.rk) | Pool context not in scope |

@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a variant's resource payloads are each owed once
+// Rejects: paid twice, or one left
+//
+// Spec: mem.linear (L1)
+//
+// A field holding an enum whose variant carries two resources owes one debt
+// per payload (#2330). Binding both pays the field, so handing the field on
+// afterwards closes them a second time. A payload left to `_` is still owed.
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+}
+
+enum Ev {
+    Both(Conn, Conn)
+    Idle
+}
+
+extend Ev {
+    func shut(take self) -> i64 {
+        match self {
+            Ev.Both(a, b) => { return a.close() + b.close() }
+            Ev.Idle => { return 0 }
+        }
+    }
+}
+
+struct Station {
+    n: i64
+    e: Ev
+}
+
+func twice(take st: Station) -> i64 {
+    match st.e {
+        Ev.Both(a, b) => { println("{a.close() + b.close()}") }
+        Ev.Idle => {}
+    }
+    // ERROR: use of moved value: `st.e` [E0800]
+    return st.e.shut()
+}
+
+func one_left(take st: Station) -> i64 {
+    match st.e {
+        // ERROR: wildcard would silently drop linear value of type `Conn` [E0816]
+        // ERROR: and `st.e` is still owed when the arm returns [E0805]
+        Ev.Both(a, _) => { return a.close() }
+        Ev.Idle => { return st.n }
+    }
+}
+
+func main() {
+    println("{twice(Station(n: 0, e: Ev.Idle))}")
+    println("{one_left(Station(n: 0, e: Ev.Idle))}")
+}

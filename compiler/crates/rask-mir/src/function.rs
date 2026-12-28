@@ -141,12 +141,23 @@ pub struct FieldDebt {
     /// The tags under which the part, an optional or an enum, holds
     /// nothing: the `none` arm of `match p.c` owes nothing.
     pub empty_tags: Vec<u64>,
-    /// The types of the payloads that hold all the part owes: `Conn` for
-    /// `p.c: Conn?`, so `Conn as c` in `match p.c` pays it. A binding of
-    /// any other payload (`n` in `Ev.Open(n, c)`) pays nothing. Empty when
-    /// taking one payload can't take everything (two resources in one
-    /// variant).
-    pub payload: Vec<crate::MirType>,
+    /// The one payload this debt is, when the part is an optional, a
+    /// result or an enum: `p.c: Conn?` owes its `Conn`, and `Conn as c`
+    /// in `match p.c` pays it. A variant holding two resources owes two
+    /// debts, one per payload, and binding both pays the part. `None` for
+    /// a part owed as one value.
+    pub payload: Option<OwedPayload>,
+}
+
+/// A payload of an optional, result or enum that holds a resource.
+#[derive(Debug, Clone)]
+pub struct OwedPayload {
+    /// The tag under which the part holds this payload; under any other
+    /// tag the debt holds nothing.
+    pub tag: u64,
+    /// The payload's field index within its variant.
+    pub at: u32,
+    pub ty: crate::MirType,
 }
 
 /// `place = value` where `place` may still hold a value that must be
