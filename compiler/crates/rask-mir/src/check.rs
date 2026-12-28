@@ -217,6 +217,9 @@ pub enum LinkLoss {
     RackFreed,
     /// Its rack was freed when the variable holding it went out of scope.
     RackOutOfScope,
+    /// Its rack was moved into a container, and an element taken out of
+    /// that container at an index or key not provably another was freed.
+    ElementFreed,
 }
 
 /// One thing the check found wrong.

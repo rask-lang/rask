@@ -1361,6 +1361,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         LinkLoss::RackLeft => MoveReason::LinkRackLeft,
                         LinkLoss::RackFreed => MoveReason::LinkRackFreed,
                         LinkLoss::RackOutOfScope => MoveReason::LinkRackOutOfScope,
+                        LinkLoss::ElementFreed => MoveReason::LinkElementFreed,
                     };
                     let kind = if let Some(reader) = reader {
                         K::LinkReaderDead { reader, link: name, deleted_at, maybe, reason }

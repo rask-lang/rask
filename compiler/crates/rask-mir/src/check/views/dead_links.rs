@@ -672,50 +672,122 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             .collect()
     };
 
+    // Which blocks each block reaches after leaving it.
+    let after_entry: Vec<HashSet<BlockId>> = func
+        .blocks
+        .iter()
+        .map(|b| cfg::successors(&b.terminator).into_iter().flat_map(|s| cfg::reachable_from(func, s)).collect())
+        .collect();
+    // Does the statement at `a` run before the one at `b`, and never again
+    // after it? A statement both reach again (both in one loop) may come
+    // next, not before.
+    let comes_before = |a: (usize, usize), b: (usize, usize)| {
+        (a.0 == b.0 && a.1 < b.1)
+            || a.0 != b.0 && after_entry[a.0].contains(&func.blocks[b.0].id) && !after_entry[b.0].contains(&func.blocks[a.0].id)
+    };
+
     // The element a call took out of a container (`v[0] = r2` hands back
-    // the old `v[0]`), with the index or key it was taken at. Freeing it
-    // kills links into a rack read out at the same index or key; one read
-    // elsewhere, or at an index not provably the same, is left alone.
-    let mut taken_out: HashMap<LocalId, (LocalId, &MirOperand)> = HashMap::new();
+    // the old `v[0]`), with the index or key it was taken at and where.
+    // Freeing it kills links into a rack read out at the same index or key,
+    // and into a rack moved into that container before, unless it went in
+    // at an index or key provably different.
+    let mut taken_out: HashMap<LocalId, (LocalId, &MirOperand, (usize, usize))> = HashMap::new();
     let mut read_at: HashMap<LocalId, (LocalId, &MirOperand)> = HashMap::new();
+    // What a call moved into a container: the value's root, the
+    // container's, where, and the index or key when the call names one
+    // (`v[0] = r`, `m.insert(1, r)`; a push names none).
+    let mut put_in: Vec<(LocalId, LocalId, (usize, usize), Option<&MirOperand>)> = Vec::new();
     let mut used: HashSet<LocalId> = HashSet::new();
-    for b in &func.blocks {
-        for s in &b.statements {
+    for (bi, b) in func.blocks.iter().enumerate() {
+        for (si, s) in b.statements.iter().enumerate() {
             used.extend(uses::stmt_uses(s));
-            let MirStmtKind::Call { dst: Some(d), func: f, args } = &s.kind else { continue };
-            let (Some(recv), Some(at)) = (args.first().and_then(uses::operand_local), args.get(1)) else { continue };
+            let MirStmtKind::Call { dst, func: f, args } = &s.kind else { continue };
+            let Some(recv) = args.first().and_then(uses::operand_local) else { continue };
+            if f.borrows_receiver() && matches!(func.local_ty(frame.place(recv).root), Some(MirType::Container(_))) {
+                let index = args.get(1).filter(|_| f.moves_out());
+                for (i, a) in args.iter().enumerate().skip(if index.is_some() { 2 } else { 1 }) {
+                    if let (true, Some(v)) = (f.gives(i), uses::operand_local(a)) {
+                        put_in.push((known.root(v), known.root(recv), (bi, si), index));
+                    }
+                }
+            }
+            let (Some(d), Some(at)) = (dst, args.get(1)) else { continue };
             if f.moves_out() {
-                taken_out.insert(*d, (known.root(recv), at));
+                taken_out.insert(*d, (known.root(recv), at, (bi, si)));
             } else if f.returns_a_view() && f.viewed_argument() == Some(0) {
                 read_at.insert(*d, (known.root(recv), at));
             }
         }
         uses::visit_terminator_operands(&b.terminator, &mut |op| used.extend(uses::operand_local(op)));
     }
+    // The constant an index is: written in place, or held by a local
+    // written once (`m.insert(1, r)` passes `1` through one).
+    let constant = |op: &MirOperand| -> Option<MirConst> {
+        match op {
+            MirOperand::Constant(c) => Some(c.clone()),
+            MirOperand::Local(l) => match defs_of.get(l).map(Vec::as_slice) {
+                Some(&[(bi, si)]) => match &func.blocks[bi].statements[si].kind {
+                    MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Constant(c)), .. } => Some(c.clone()),
+                    _ => None,
+                },
+                _ => None,
+            },
+        }
+    };
+    let same_constant = |x: &MirConst, y: &MirConst| match (x, y) {
+        (MirConst::Int(x), MirConst::Int(y)) => Some(x == y),
+        (MirConst::Bool(x), MirConst::Bool(y)) => Some(x == y),
+        (MirConst::Char(x), MirConst::Char(y)) => Some(x == y),
+        (MirConst::String(x), MirConst::String(y)) => Some(x == y),
+        _ => None,
+    };
     let same_index = |a: &MirOperand, b: &MirOperand| match (a, b) {
-        (MirOperand::Constant(x), MirOperand::Constant(y)) => match (x, y) {
-            (MirConst::Int(x), MirConst::Int(y)) => x == y,
-            (MirConst::Bool(x), MirConst::Bool(y)) => x == y,
-            (MirConst::Char(x), MirConst::Char(y)) => x == y,
-            (MirConst::String(x), MirConst::String(y)) => x == y,
-            _ => false,
-        },
         // One index variable is one index only when nothing writes it again
         // (`mut i`; `i = 1` between the read and the write).
-        (MirOperand::Local(x), MirOperand::Local(y)) => {
+        (MirOperand::Local(x), MirOperand::Local(y)) if known.root(*x) == known.root(*y) => {
             let once = |l: LocalId| defs_of.get(&l).map_or(0, Vec::len) <= 1;
-            known.root(*x) == known.root(*y) && [*x, *y, known.root(*x)].into_iter().all(once)
+            [*x, *y, known.root(*x)].into_iter().all(once)
         }
-        _ => false,
+        _ => matches!((constant(a), constant(b)), (Some(x), Some(y)) if same_constant(&x, &y) == Some(true)),
+    };
+    let differs = |a: &MirOperand, b: &MirOperand| {
+        matches!((constant(a), constant(b)), (Some(x), Some(y)) if same_constant(&x, &y) == Some(false))
     };
     let element_freed = |d: LocalId| -> Vec<(LocalId, LinkLoss)> {
-        let Some(&(recv, at)) = taken_out.get(&d) else { return Vec::new() };
+        let Some(&(recv, at, taken)) = taken_out.get(&d) else { return Vec::new() };
+        // How the rack `r` sits in `recv` while the element is taken: at
+        // this index or key for sure, or maybe. Through holders too:
+        // `inner.push(r)` then `outer.push(inner)`.
+        let sits = |r: LocalId| -> Option<LinkLoss> {
+            let mut holders = vec![r];
+            let mut todo = vec![r];
+            while let Some(v) = todo.pop() {
+                for (_, h) in known.kept_from(v) {
+                    if !holders.contains(&h) {
+                        holders.push(h);
+                        todo.push(h);
+                    }
+                }
+            }
+            put_in
+                .iter()
+                .filter(|&&(v, c, put, _)| c == recv && holders.contains(&v) && comes_before(put, taken))
+                .filter_map(|&(_, _, _, index)| match index {
+                    Some(i) if same_index(i, at) => Some(LinkLoss::RackFreed),
+                    Some(i) if differs(i, at) => None,
+                    _ => Some(LinkLoss::ElementFreed),
+                })
+                .min_by_key(|how| *how != LinkLoss::RackFreed)
+        };
         links
             .iter()
-            .filter(|&&l| {
-                known.inserted_into(l).and_then(|r| read_at.get(&r)).is_some_and(|&(c, i)| c == recv && same_index(i, at))
+            .filter_map(|&l| {
+                let rack = known.inserted_into(l)?;
+                if read_at.get(&rack).is_some_and(|&(c, i)| c == recv && same_index(i, at)) {
+                    return Some((l, LinkLoss::RackFreed));
+                }
+                sits(rack).map(|how| (l, how))
             })
-            .map(|&l| (l, LinkLoss::RackFreed))
             .collect()
     };
 
@@ -732,23 +804,12 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         let lo = place.off.saturating_add(offset);
         let hi = lo.saturating_add(rask_layout::size_of(ty, frame.target));
         let overlaps = |off: u32, len: u32| off < hi && lo < off.saturating_add(len);
-        let after_entry: Vec<HashSet<BlockId>> = func
-            .blocks
-            .iter()
-            .map(|b| cfg::successors(&b.terminator).into_iter().flat_map(|s| cfg::reachable_from(func, s)).collect())
-            .collect();
-        // Strictly before: a store the write can also reach again (both in
-        // one loop) may be the value written next, not the one it frees.
-        let comes_before = |(bi, si): (usize, usize)| {
-            (bi == at.0 && si < at.1)
-                || bi != at.0 && after_entry[bi].contains(&func.blocks[at.0].id) && !after_entry[at.0].contains(&func.blocks[bi].id)
-        };
         let mut held: HashSet<LocalId> = HashSet::new();
         for (bi, b) in func.blocks.iter().enumerate() {
             for (si, s) in b.statements.iter().enumerate() {
                 let MirStmtKind::Store { addr: a, offset: o, value: MirOperand::Local(v), store_size, .. } = &s.kind else { continue };
                 let p = frame.place(*a);
-                if known.root(p.root) == holder && !p.dynamic && !p.through && overlaps(p.off.saturating_add(*o), *store_size) && comes_before((bi, si)) {
+                if known.root(p.root) == holder && !p.dynamic && !p.through && overlaps(p.off.saturating_add(*o), *store_size) && comes_before((bi, si), at) {
                     held.insert(known.root(*v));
                 }
             }
@@ -808,8 +869,10 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             return locals
                 .iter()
                 .filter(|&&l| ends_here(l))
-                .flat_map(|&l| freed(l).into_iter().chain(element_freed(l)))
-                .map(|(l, _)| (l, LinkLoss::RackOutOfScope))
+                .flat_map(|&l| {
+                    let gone = freed(l).into_iter().chain(element_freed(l));
+                    gone.map(|(k, how)| (k, if how == LinkLoss::ElementFreed { how } else { LinkLoss::RackOutOfScope })).collect::<Vec<_>>()
+                })
                 .collect();
         }
         let racks = Racks { params: &program.rack_params, flow: &program.rack_flow };
