@@ -517,6 +517,11 @@ pub struct MirFunction {
     /// of. A mistake found in a copy whose type arguments must be consumed
     /// is reported at the call that chose them.
     pub instance: Option<InstanceOf>,
+    /// A function lowering made up inside a declaration (a closure, a
+    /// `spawn` body, a thunk): that declaration's function. What a closure
+    /// in a generic copy does is that copy's doing, and the call that chose
+    /// its types answers for it.
+    pub made_for: Option<String>,
     /// Block scopes, by id. Scope 0 is the body.
     pub scopes: Vec<Scope>,
     /// The scope each named variable was declared in. A variable ends with

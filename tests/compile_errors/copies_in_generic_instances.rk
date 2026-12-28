@@ -27,6 +27,16 @@ func cl<T>(v: Vec<T>) -> Vec<T> { return v.clone() }
 func pa<T>(mutate w: Vec<T>, v: Vec<T>) { w.push_all(v.as_sequence()) }
 func one<T>(x: T) -> T { return x.clone() }
 func outer<T>(v: Vec<T>) -> i64 { return dup(v).len().to<i64>()! }
+// A closure is lowered as a function of its own; its copies are still the
+// generic's.
+func in_closure<T>(v: Vec<T>) -> Vec<Vec<T>> {
+    let f = || { return v.chunks(1) }
+    return f()
+}
+func closure_calls<T>(x: T) -> T {
+    let f = || { return one(x) }
+    return f()
+}
 
 func boxes() {
     mut v: Vec<any Grows> = Vec.new()
@@ -42,6 +52,10 @@ func boxes() {
     let c = one(v[0])
     // ERROR: one generic deeper [E1000]
     let n = outer(v)
+    // ERROR: inside a closure in the body [E1000]
+    let d = in_closure(v)
+    // ERROR: a generic the closure calls [E1000]
+    let e = closure_calls(v[0])
 }
 
 func handles() {
@@ -59,6 +73,8 @@ func plain() {
     pa(mutate w, v)
     let c = one(v[0])
     let n = outer(v)
+    let d = in_closure(v)
+    let e = closure_calls(v[0])
 }
 
 func main() {

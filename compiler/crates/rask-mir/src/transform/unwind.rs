@@ -388,6 +388,7 @@ fn unwind_glue(func: &MirFunction, target: rask_ast::Target) -> Option<MirFuncti
         linear_writes: Default::default(),
         field_debts: Default::default(),
         instance: None,
+        made_for: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),

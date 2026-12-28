@@ -6266,7 +6266,7 @@ impl<'a> MirLowerer<'a> {
     /// passed where `T` is no resource. Freeing can't consume what this copy
     /// puts inside.
     pub(super) fn note_carrier_loss(&mut self, ty: &rask_types::Type, method: &str, at: rask_ast::Span) {
-        if !self.builder.instance_is_linear() {
+        if !self.instance_is_linear() {
             return;
         }
         use crate::LossHolder as H;
@@ -6285,7 +6285,7 @@ impl<'a> MirLowerer<'a> {
             defs.is_linear_value(ty).then_some(H::Itself)
         };
         if let Some(holder) = holder {
-            self.builder.note_element_loss(crate::ElementLoss {
+            self.note_element_loss_record(crate::ElementLoss {
                 method: method.to_string(),
                 kind: rask_ast::decl::ElementLoss::Drops,
                 holder,
@@ -6295,7 +6295,7 @@ impl<'a> MirLowerer<'a> {
     }
 
     fn note_element_loss(&mut self, expr: &Expr, method: &str) {
-        if !self.builder.instance_is_linear() {
+        if !self.instance_is_linear() {
             return;
         }
         let Some(typed) = self.ctx.typed else { return };
@@ -6307,7 +6307,7 @@ impl<'a> MirLowerer<'a> {
         }
         let holds = |a: &rask_types::GenericArg| matches!(a, rask_types::GenericArg::Type(t) if self.ctx.type_defs.holds_linear_value(t));
         if args.iter().any(holds) {
-            self.builder.note_element_loss(crate::ElementLoss {
+            self.note_element_loss_record(crate::ElementLoss {
                 method: method.to_string(),
                 kind,
                 holder: crate::LossHolder::Container,
@@ -6376,7 +6376,7 @@ impl<'a> MirLowerer<'a> {
         let handle = if cloned {
             defs.uncloneable_handle(&recv)?
         } else {
-            if !self.builder.in_instance() {
+            if !self.in_instance() {
                 return None;
             }
             let Type::Generic { base, args } = &*recv else { return None };
@@ -6390,7 +6390,7 @@ impl<'a> MirLowerer<'a> {
             })?
         };
         let shown = defs.display_type_names(&handle).to_string();
-        self.builder.note_handle_copy(crate::HandleCopy {
+        self.note_handle_copy_record(crate::HandleCopy {
             method: method.to_string(),
             ty: defs.display_type_names(&recv).to_string(),
             handle: shown.clone(),
@@ -6431,7 +6431,7 @@ impl<'a> MirLowerer<'a> {
             return Ok((MirOperand::Local(dst), ty));
         }
         if let Some(param) = self.ctx.typed.and_then(|t| t.generic_shared_takes.get(&expr.id)) {
-            self.builder.note_generic_take(param, expr.span);
+            self.note_generic_take(param, expr.span);
         }
 
         // `x == none` is a tag test, decided before any other dispatch gets to

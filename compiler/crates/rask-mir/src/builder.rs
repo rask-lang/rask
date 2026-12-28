@@ -62,6 +62,7 @@ impl BlockBuilder {
             linear_writes: Default::default(),
             field_debts: Default::default(),
             instance: None,
+            made_for: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
@@ -267,53 +268,6 @@ impl BlockBuilder {
         self.function.param_modes.push(mode);
         self.function.locals.push(local);
         id
-    }
-
-    /// This function is a copy of a generic body at some type arguments.
-    pub fn note_instance(&mut self, instance: crate::InstanceOf) {
-        self.function.instance = Some(instance);
-    }
-
-    /// This function is a copy of a generic body at a type that must be
-    /// consumed.
-    pub fn instance_is_linear(&self) -> bool {
-        self.function.instance.as_ref().is_some_and(|i| i.linear)
-    }
-
-    pub fn note_element_loss(&mut self, loss: crate::ElementLoss) {
-        if let Some(instance) = self.function.instance.as_mut() {
-            instance.element_losses.push(loss);
-        }
-    }
-
-    /// A `take` on a `Shared` of type parameter `param`, wrong in this
-    /// instance when `param` is no value consumed exactly once here.
-    pub fn note_generic_take(&mut self, param: &str, at: rask_ast::Span) {
-        let Some(instance) = self.function.instance.as_mut() else { return };
-        if let Some((_, ty)) = instance.plain_params.iter().find(|(p, _)| p == param) {
-            let take = crate::PlainTake { param: param.to_string(), type_arg: ty.clone(), at };
-            instance.plain_takes.push(take);
-        }
-    }
-
-    /// `param = v` on a `mutate` parameter that is an `any I` in this
-    /// instance. Outside an instance the type checker already refused it.
-    pub fn note_lent_replacement(&mut self, replacement: crate::LentReplacement) {
-        if let Some(instance) = self.function.instance.as_mut() {
-            instance.lent_replacements.push(replacement);
-        }
-    }
-
-    /// A copy this instance can't make: see `InstanceOf::handle_copies`.
-    pub fn note_handle_copy(&mut self, copy: crate::HandleCopy) {
-        if let Some(instance) = self.function.instance.as_mut() {
-            instance.handle_copies.push(copy);
-        }
-    }
-
-    /// This function is a copy of a generic body.
-    pub fn in_instance(&self) -> bool {
-        self.function.instance.is_some()
     }
 
     /// `local` holds a value that has to be consumed exactly once.
