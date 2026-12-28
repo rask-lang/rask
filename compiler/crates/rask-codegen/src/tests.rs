@@ -4424,6 +4424,7 @@ mod tests {
     fn dummy_mono() -> rask_mono::MonoProgram {
         rask_mono::MonoProgram {
         vtables: Default::default(),
+        render_thunks: Vec::new(),
         symbols: Default::default(),
         roots: Vec::new(),
         entries: Default::default(),
@@ -4446,6 +4447,7 @@ mod tests {
     fn mono_with_point_struct() -> rask_mono::MonoProgram {
         rask_mono::MonoProgram {
         vtables: Default::default(),
+        render_thunks: Vec::new(),
         symbols: Default::default(),
         roots: Vec::new(),
         entries: Default::default(),
@@ -4510,6 +4512,7 @@ mod tests {
             type_names: Default::default(),
             handle_releases: Default::default(),
         vtables: Default::default(),
+        render_thunks: Vec::new(),
         symbols: Default::default(),
         roots: Vec::new(),
         entries: Default::default(),

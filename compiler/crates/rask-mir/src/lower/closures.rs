@@ -61,7 +61,8 @@ impl<'a> MirLowerer<'a> {
 
         let wrapper_name = format!("{}__variant_{}", self.parent_name, self.closure_counter);
         self.closure_counter += 1;
-        let mut wb = BlockBuilder::new(wrapper_name.clone(), enum_ty.clone());
+        let wrapper_id = self.ctx.fresh_func();
+        let mut wb = BlockBuilder::new(wrapper_id, wrapper_name, enum_ty.clone());
         wb.add_param("__env".to_string(), MirType::Ptr, rask_ast::ty::ParamMode::Borrow);
         let args: Vec<(MirOperand, MirType)> = params
             .iter()
@@ -92,7 +93,7 @@ impl<'a> MirLowerer<'a> {
         let closure = self.builder.alloc_temp(MirType::FuncPtr(crate::types::SignatureId(0)));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ClosureCreate {
             dst: closure,
-            func_name: wrapper_name,
+            func: wrapper_id,
             captures: Vec::new(),
             heap: false,
             task_bound: false,
