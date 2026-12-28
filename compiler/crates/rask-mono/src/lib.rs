@@ -65,10 +65,11 @@ pub struct VTableSlot {
     pub method: String,
     /// The body the slot calls.
     pub symbol: String,
-    /// A built-in type's `to_string`, which has no Rask body: lowering
-    /// makes `symbol` itself, rendering this type the way a direct
-    /// `x.to_string()` does (#2312).
-    pub rendered: Option<Type>,
+    /// The boxed type, when the method has no Rask body and the compiler
+    /// writes `symbol` itself, the way a direct call on the type lowers: a
+    /// built-in's `to_string`, `hash` or `eq`, or a derived `debug`
+    /// (`MirLowerer::lower_written_slot`, #2312, #2407).
+    pub written: Option<Type>,
 }
 
 pub struct MonoProgram {

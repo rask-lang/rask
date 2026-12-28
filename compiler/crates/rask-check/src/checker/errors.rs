@@ -866,10 +866,14 @@ pub enum TypeError {
         from: Type,
         span: Span,
     },
-    #[error("method `{method}` returns Self and cannot be called through `any {interface_name}`")]
-    InterfaceObjectSelfReturn {
+    #[error("method `{method}` has Self in its signature and cannot be called through `any {interface_name}`")]
+    InterfaceObjectSelfMethod {
         interface_name: String,
         method: String,
+        /// `Self` is the return type; otherwise it's a parameter's.
+        returns: bool,
+        /// Written as an operator (`x == y`), not as a method call.
+        operator: bool,
         span: Span,
     },
     #[error("generic method `{method}` cannot be called through `any {interface_name}`")]
@@ -2534,7 +2538,7 @@ impl TypeError {
             | UnsafeRequired { .. }
             | UnsafeWithoutContract { .. }
             | LayoutAttribute { .. }
-            | InterfaceObjectSelfReturn { .. }
+            | InterfaceObjectSelfMethod { .. }
             | InterfaceObjectGenericMethod { .. }
             | ErrorInterfaceMember { .. }
             | InterfaceCalled { .. }

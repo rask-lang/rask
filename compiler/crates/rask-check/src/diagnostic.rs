@@ -2306,11 +2306,26 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("transmute keeps the bits and changes the type, so the type has to be one you wrote — inference falling back to a default would pick it for you")
             }
 
-            InterfaceObjectSelfReturn { interface_name, method, span } => {
-                Diagnostic::error(format!("method `{}` returns Self — cannot be called through `any {}`", method, interface_name))
-                    .with_code("E0332")
-                    .with_primary(*span, "Self-returning method")
-                    .with_help("Self-returning methods are incompatible with interface objects because the concrete type is erased (TR2)")
+            InterfaceObjectSelfMethod { interface_name, method, returns, operator, span } => {
+                let d = Diagnostic::error(if *operator {
+                    format!("two `any {}` values can't be compared with an operator", interface_name)
+                } else {
+                    format!("`{}` can't be called through `any {}`", method, interface_name)
+                })
+                .with_code("E0332");
+                if *returns {
+                    d.with_primary(*span, "returns `Self`, which `any` has erased")
+                        .with_why("the box has forgotten its concrete type, so there is no type to give the result")
+                        .with_fix(format!("call `{}` on the concrete value before boxing it, or take a generic `T: {}` instead of `any {}`", method, interface_name, interface_name))
+                } else {
+                    d.with_primary(*span, "takes a `Self`, which `any` has erased")
+                        .with_why("the two sides could hold different types, and nothing can check the argument is the same type as the boxed value")
+                        .with_fix(if *operator {
+                            format!("compare the concrete values before boxing them, or take a generic `T: {}` for both sides", interface_name)
+                        } else {
+                            format!("call `{}` on the concrete values, or take a generic `T: {}` instead of `any {}`", method, interface_name, interface_name)
+                        })
+                }
             }
 
             ErrorInterfaceMember { member, span } => {

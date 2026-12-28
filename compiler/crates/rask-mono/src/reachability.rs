@@ -560,20 +560,30 @@ impl<'a> Monomorphizer<'a> {
         let ty = &key.0;
         let interface_name = boxed.interface.as_str();
         let Some(methods) = self.interface_methods.get(interface_name).cloned() else { return };
+        let name = format!(".vtable.{}.{}", self.vtables.len(), interface_name);
         let mut slots = Vec::with_capacity(methods.len());
         for method in methods {
-            // No body is left empty, and codegen reports the slot by name.
             let Some(qualified) = typed
                 .types
                 .boxed_method_body(ty, &method, boxed)
                 .and_then(|decl| self.symbols.by_decl.get(&decl).cloned())
             else {
-                if method == "to_string" && renders_builtin(ty) {
-                    let symbol = format!("{ty}_to_string$render");
-                    slots.push(crate::VTableSlot { method, symbol, rendered: Some(ty.clone()) });
+                // A method the compiler answers for this type, as it does a
+                // direct call, gets a body written for the slot. Anything
+                // else is left empty, and codegen reports the slot by name.
+                let written = match method.as_str() {
+                    "debug" => true,
+                    "to_string" => renders_builtin(ty),
+                    "hash" => renders_builtin(ty) && !matches!(ty, Type::F32 | Type::F64),
+                    _ => false,
+                };
+                let slot = if written {
+                    let symbol = format!("{name}.{method}");
+                    crate::VTableSlot { method, symbol, written: Some(ty.clone()) }
                 } else {
-                    slots.push(crate::VTableSlot { method, symbol: String::new(), rendered: None });
-                }
+                    crate::VTableSlot { method, symbol: String::new(), written: None }
+                };
+                slots.push(slot);
                 continue;
             };
             // The same copy a direct call on this receiver runs, so a body
@@ -585,10 +595,9 @@ impl<'a> Monomorphizer<'a> {
             } else {
                 mangle_name(&qualified, &bindings, Some(&typed.types))
             };
-            slots.push(crate::VTableSlot { method, symbol, rendered: None });
+            slots.push(crate::VTableSlot { method, symbol, written: None });
             self.enqueue(qualified, bindings);
         }
-        let name = format!(".vtable.{}.{}", self.vtables.len(), interface_name);
         self.vtables.insert(key, crate::VTable { name, slots });
     }
 
@@ -2014,7 +2023,7 @@ pub(crate) fn body_nodes_with_spans(decl: &Decl) -> Vec<(NodeId, rask_ast::Span)
     c.0
 }
 
-/// A built-in type whose `to_string` the compiler renders, with no Rask
+/// A built-in type whose `to_string`, `eq` and `hash` the compiler writes, with no Rask
 /// body to put in a vtable: the numbers, `bool`, `char` and `string`.
 fn renders_builtin(ty: &Type) -> bool {
     matches!(

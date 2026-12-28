@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: `==` on two `any Equal` values
+//
+// `eq` takes a `Self`, and a box has erased what `Self` is. The two sides
+// could hold a `Point` and a `string`, so nothing can check the argument is
+// the same type as the receiver. The concrete values compare fine, and a
+// generic `T: Equal` keeps both sides one type.
+
+struct Point {
+    x: i64
+}
+
+func same<T: Equal>(a: T, b: T) -> bool {
+    return a == b
+}
+
+func main() {
+    println(Point(x: 1) == Point(x: 1))
+    println(same(Point(x: 1), Point(x: 2)))
+    let a: any Equal = Point(x: 1)
+    let b: any Equal = "one"
+    // ERROR: `b` may not be the same type as `a` [E0332]
+    println(a == b)
+}

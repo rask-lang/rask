@@ -417,6 +417,7 @@ go down.
 | [call_site_markers_and_strategies.rk](call_site_markers_and_strategies.rk) | A `deleting` parameter called with `mutate` (E0330), a `Local` `Shared` where `Readers` is expected (E0381), and `using` an unknown context (E0342) |
 | [optional_operators.rk](optional_operators.rk) | `!x` on a `bool?` (E0830), and `else as e` after an enum variant test, which leaves no error to bind (E0397) |
 | [interface_object_self.rk](interface_object_self.rk) | A `Self`-returning method called through `any Shape` (E0332); the same call on the concrete type is fine |
+| [interface_object_self_param.rk](interface_object_self_param.rk) | `==` on two `any Equal` values (E0332): `eq` takes a `Self`, which the box has erased; the concrete values and a generic `T: Equal` compare fine |
 | [union_rules.rk](union_rules.rk) | A `union` member that owns memory (E0934), and a union built from two members at once (E0938) |
 | [literal_operand_ambiguous.rk](literal_operand_ambiguous.rk) | `3 * tick` when both `i64` and `i32` multiply a `Tick` (E0895); a suffix picks one |
 | [enum_discriminants.rk](enum_discriminants.rk) | Explicit discriminants: some variants state one and some don't (E0391), a payload variant claims a number (E0393), two variants share one (E0394) |
