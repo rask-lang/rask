@@ -781,6 +781,22 @@ impl TypeTable {
         }
     }
 
+    /// `written` with each name of a package's type or interface replaced by
+    /// that declaration (`TypeExpr::Declared`), as the code being checked
+    /// means it, so a reader in another package means the same one.
+    /// `params` are the type parameters in scope, which stay names.
+    pub(super) fn pin_declared(&self, written: &TypeExpr, params: &[String]) -> TypeExpr {
+        written.replace_named(&|path, args| {
+            let written = path.join(".");
+            if params.contains(&written) {
+                return None;
+            }
+            let id = self.resolve_name(&written).filter(|id| self.type_package.contains_key(id))?;
+            let name = self.get(id)?.name().to_string();
+            Some(TypeExpr::Declared { id: id.0, name, args: args.to_vec() })
+        })
+    }
+
     /// `pkg.Name`: the type package `pkg` declares under that name.
     pub(super) fn package_type(&self, pkg: PackageId, name: &str) -> Option<TypeId> {
         self.package_types.get(&pkg).and_then(|t| t.get(name)).copied()
@@ -972,15 +988,7 @@ impl TypeTable {
                 let alias = &self.package_aliases[&pkg][&name];
                 let params = alias.params.clone();
                 let expanded = self.expand_aliases(&alias.target);
-                let pinned = expanded.replace_named(&|path, args| {
-                    let written = path.join(".");
-                    if params.contains(&written) {
-                        return None;
-                    }
-                    let id = self.resolve_name(&written).filter(|id| self.type_package.contains_key(id))?;
-                    let name = self.get(id)?.name().to_string();
-                    Some(TypeExpr::Declared { id: id.0, name, args: args.to_vec() })
-                });
+                let pinned = self.pin_declared(&expanded, &params);
                 self.package_aliases.get_mut(&pkg).unwrap().get_mut(&name).unwrap().target = pinned;
             }
         }
@@ -1160,6 +1168,19 @@ impl TypeTable {
             Some(id) => self.type_name(id),
             None => self.written_member_name(written),
         }
+    }
+
+    /// An interface reference for a message: the interface by the name the
+    /// program reaches it by (`libpkg.Show`), with its arguments as written.
+    pub(crate) fn shown_interface(&self, written: &TypeExpr) -> String {
+        let Some(id) = self.interface_decl(written) else { return written.to_string() };
+        let args = written.args();
+        let shown = self.shown_name(id);
+        if args.is_empty() {
+            return shown;
+        }
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        format!("{shown}<{}>", args.join(", "))
     }
 
     /// `Writer` for `io.Writer` and for `i.Writer` under `import io as i`: the
@@ -1344,7 +1365,9 @@ impl TypeTable {
     /// `any name`, as the code being checked means it: the interface it
     /// declares or imports under that name, or one the compiler provides.
     pub fn interface_object(&self, name: &str) -> Type {
-        Type::InterfaceObject { interface_name: name.to_string(), decl: self.interface_named(name), args: Vec::new() }
+        let decl = self.interface_named(name);
+        let interface_name = decl.map_or_else(|| name.to_string(), |id| self.type_name(id));
+        Type::InterfaceObject { interface_name, decl, args: Vec::new() }
     }
 
     fn interface_named(&self, name: &str) -> Option<TypeId> {
@@ -1369,8 +1392,10 @@ impl TypeTable {
             Some(id) => (self.type_name(id), Some(id)),
             None => {
                 let name = self.interface_name_written(written);
-                let decl = self.interface_named(&name);
-                (name, decl)
+                match self.interface_named(&name) {
+                    Some(id) => (self.type_name(id), Some(id)),
+                    None => (name, None),
+                }
             }
         };
         // GT4: an argument left off is the parameter's default. Without it
@@ -3918,7 +3943,7 @@ impl TypeTable {
         self.named(ty, Spelling::Declared)
     }
 
-    pub(super) fn shown_name(&self, id: TypeId) -> String {
+    pub(crate) fn shown_name(&self, id: TypeId) -> String {
         self.name_of(id, Spelling::Shown)
     }
 

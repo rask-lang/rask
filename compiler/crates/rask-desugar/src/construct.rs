@@ -438,10 +438,17 @@ impl Rewrite for Construct<'_> {
                 };
                 Some((path.join("."), type_args, args.clone(), fields))
             }),
-            ExprKind::MethodCall { object, method, type_args: None, args } => {
-                callee_path(object).and_then(|(mut path, type_args)| {
+            // `libpkg.Box<i64>(item: 3)` parses as the method `Box` on
+            // `libpkg`, with the struct's type arguments on the method.
+            ExprKind::MethodCall { object, method, type_args: method_args, args } => {
+                callee_path(object).and_then(|(mut path, object_args)| {
                     path.push(method.clone());
                     let fields = self.shapes.built_fields(self.package, &path, labelled(args), true)?;
+                    let type_args = match method_args {
+                        Some(written) if object_args.is_empty() => written.clone(),
+                        Some(_) => return None,
+                        None => object_args,
+                    };
                     Some((path.join("."), type_args, args.clone(), fields))
                 })
             }

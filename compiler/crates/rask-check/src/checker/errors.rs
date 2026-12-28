@@ -1869,8 +1869,9 @@ pub enum TypeError {
         pattern: String,
         scrutinee: Type,
         variants: Vec<String>,
-        /// The pattern's qualifier is another type of the scrutinee's name.
-        namesake: bool,
+        /// The pattern's qualifier is another type of the scrutinee's
+        /// name; its shown name (`Mood` against a `libpkg.Mood`).
+        namesake: Option<String>,
         span: Span,
     },
 

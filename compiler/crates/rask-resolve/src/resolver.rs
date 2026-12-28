@@ -75,6 +75,9 @@ pub struct Resolver {
     /// See `ResolvedProgram::patterns_hiding_constants`.
     patterns_hiding_constants: HashSet<NodeId>,
     current_package: Option<PackageId>,
+    /// The package whose code is being resolved (`None` outside one); unset
+    /// in a template's copy, which belongs to whoever reached it.
+    code_package: Option<Option<PackageId>>,
     /// `PackageBuild::instances`.
     instances: HashSet<NodeId>,
     /// Each extern's C symbol, against the first declaration of it. Two
@@ -213,6 +216,7 @@ impl Resolver {
             errors: Vec::new(),
             field_type_pattern_names: HashMap::new(),
             current_package: None,
+            code_package: None,
             instances: HashSet::new(),
             import_index: crate::ImportIndex::default(),
             written_uses: HashMap::new(),
@@ -2265,6 +2269,7 @@ impl Resolver {
     /// Resolve the declaration at `span` with what its package can see: a
     /// dependency's can't see the root package's names.
     fn see_from(&mut self, decl: &Decl) {
+        self.code_package = if self.instances.contains(&decl.id) { None } else { Some(self.package_of(decl.span)) };
         let dependency = self.current_package.is_some()
             && !self.instances.contains(&decl.id)
             && self.package_of(decl.span).is_some_and(|p| Some(p) != self.current_package);
@@ -2272,6 +2277,36 @@ impl Resolver {
         self.scopes.set_hidden(hidden);
         let scope = self.top_level_scope(decl);
         self.scopes.enter(scope);
+    }
+
+    /// Resolve `expr` with the names of the package that wrote it. Desugar
+    /// copies a field's default out of its struct declaration into each
+    /// literal that leaves the field out, so `libpkg.Cfg()` in the program
+    /// holds `Mode.Slow` written in libpkg; read with the program's names it
+    /// meant the program's `Mode`, or the program's `seed()`.
+    fn resolve_as_written(&mut self, expr: &Expr) {
+        let written = self.package_of(expr.span);
+        let foreign = !self.stdlib_mode
+            && written.is_some()
+            && self.code_package.is_some_and(|code| code != written);
+        if !foreign {
+            return self.resolve_expr(expr);
+        }
+        let outer_scope = self.scopes.current();
+        let outer_code = self.code_package;
+        let dependency = written != self.current_package;
+        let hidden = if dependency { self.root_globals.clone() } else { HashSet::new() };
+        let outer_hidden = self.scopes.set_hidden(hidden);
+        let scope = match written.filter(|_| dependency) {
+            Some(pkg) => *self.package_scopes.entry(pkg).or_insert_with(|| self.scopes.package_scope()),
+            None => ScopeId(0),
+        };
+        self.scopes.enter(scope);
+        self.code_package = Some(written);
+        self.resolve_expr(expr);
+        self.code_package = outer_code;
+        self.scopes.set_hidden(outer_hidden);
+        self.scopes.enter(outer_scope);
     }
 
     /// Whether `decl` belongs to a package other than the one being built.
@@ -3374,7 +3409,7 @@ impl Resolver {
                     self.errors.push(ResolveError::undefined(name.clone(), expr.span));
                 }
                 for field in fields {
-                    self.resolve_expr(&field.value);
+                    self.resolve_as_written(&field.value);
                 }
                 if let Some(s) = spread {
                     self.resolve_expr(s);

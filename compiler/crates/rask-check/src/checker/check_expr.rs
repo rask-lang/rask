@@ -1675,7 +1675,7 @@ impl TypeChecker {
             self.pop_scope();
             if type_args.is_empty() && self.types.is_type_param_in_scope(name) {
                 for f in fields {
-                    self.infer_expr(&f.value);
+                    self.in_code_at(f.value.span, |c| c.infer_expr(&f.value));
                 }
                 let ty = self.resolve_written(&TypeExpr::named(name.clone()), expr.span).unwrap_or(Type::Error);
                 return self.settle_expr_kind(expr, ty);
@@ -1752,7 +1752,7 @@ impl TypeChecker {
                                 has_new,
                                 span: expr.span,
                             });
-                            for f in fields { self.infer_expr(&f.value); }
+                            for f in fields { self.in_code_at(f.value.span, |c| c.infer_expr(&f.value)); }
                             return Type::Error;
                         }
                     }
@@ -1773,11 +1773,11 @@ impl TypeChecker {
                         for field_init in fields {
                             match members.iter().find(|(n, _)| n == &field_init.name) {
                                 Some((_, want)) => {
-                                    let got = self.infer_expr_expecting(&field_init.value, want);
+                                    let got = self.in_code_at(field_init.value.span, |c| c.infer_expr_expecting(&field_init.value, want));
                                     self.coerce_into(CoercionSite::StructField, got, want.clone(), Some(field_init.value.id), field_init.value.span);
                                 }
                                 None => {
-                                    self.infer_expr(&field_init.value);
+                                    self.in_code_at(field_init.value.span, |c| c.infer_expr(&field_init.value));
                                     self.errors.push(TypeError::NoSuchField {
                                         ty: ty.clone(),
                                         field: field_init.name.clone(),
@@ -1866,9 +1866,9 @@ impl TypeChecker {
                                 .find(|(n, _)| n == &field_init.name)
                                 .map(|(_, t)| t.clone());
                             let field_ty = if let Some(ref exp) = expected_field {
-                                self.infer_expr_expecting(&field_init.value, exp)
+                                self.in_code_at(field_init.value.span, |c| c.infer_expr_expecting(&field_init.value, exp))
                             } else {
-                                self.infer_expr(&field_init.value)
+                                self.in_code_at(field_init.value.span, |c| c.infer_expr(&field_init.value))
                             };
                             if let Some(expected) = expected_field {
                                 // OPT6: optional fields widen bare values at
@@ -1905,9 +1905,9 @@ impl TypeChecker {
                                 .find(|(n, _)| n == &field_init.name)
                                 .map(|(_, t)| Self::substitute_type_params(t, &subst));
                             let field_ty = if let Some(ref sub) = substituted {
-                                self.infer_expr_expecting(&field_init.value, sub)
+                                self.in_code_at(field_init.value.span, |c| c.infer_expr_expecting(&field_init.value, sub))
                             } else {
-                                self.infer_expr(&field_init.value)
+                                self.in_code_at(field_init.value.span, |c| c.infer_expr(&field_init.value))
                             };
                             if let Some(sub) = substituted {
                                 self.coerce_into(
@@ -2003,7 +2003,7 @@ impl TypeChecker {
                                 .and_then(|i| declared.get(i).cloned());
                             match want {
                                 Some(want) => {
-                                    let got = self.infer_expr_expecting(&field_init.value, &want);
+                                    let got = self.in_code_at(field_init.value.span, |c| c.infer_expr_expecting(&field_init.value, &want));
                                     self.coerce_into(
                                         CoercionSite::StructField,
                                         got,
@@ -2013,7 +2013,7 @@ impl TypeChecker {
                                     );
                                 }
                                 None => {
-                                    self.infer_expr(&field_init.value);
+                                    self.in_code_at(field_init.value.span, |c| c.infer_expr(&field_init.value));
                                     // Counting fields alone let a misspelt
                                     // name stand in for the real one (#1476).
                                     self.errors.push(TypeError::NoSuchField {
@@ -2047,7 +2047,7 @@ impl TypeChecker {
                 // far as lowering and failed there with an internal error.
                 self.errors.push(TypeError::UndefinedName { name: name.clone(), span: expr.span });
                 for field_init in fields {
-                    self.infer_expr(&field_init.value);
+                    self.in_code_at(field_init.value.span, |c| c.infer_expr(&field_init.value));
                 }
                 Type::Error
             }
@@ -5408,10 +5408,17 @@ impl TypeChecker {
             targets: args.iter().map(|a| self.mutate_target_of(&a.expr)).collect(),
         });
         self.note_arg_labels(call_id, written, args, span);
-        // A module (`os.args()`, `cli.Parser.new(…)`) is bound like a local
-        // but names a namespace, not a value.
-        let on_value = Self::root_ident_name(object).is_some_and(|root| {
-            self.lookup_local(&root).is_some() && self.types.module_named(&root).is_none()
+        // A module (`os.args()`, `cli.Parser.new(…)`) or a package
+        // (`libpkg.Cat.named(…)`) is bound like a local but names a
+        // namespace, not a value.
+        let mut root = object;
+        while let ExprKind::Field { object, .. } | ExprKind::Index { object, .. } = &root.kind {
+            root = object;
+        }
+        let on_value = Self::root_ident_name(object).is_some_and(|name| {
+            self.lookup_local(&name).is_some()
+                && self.types.module_named(&name).is_none()
+                && self.package_named_by(root).is_none()
         }) || !matches!(
             object.kind,
             ExprKind::Ident(_) | ExprKind::GenericName { .. } | ExprKind::Field { .. } | ExprKind::Type(_)
@@ -7233,7 +7240,7 @@ impl TypeChecker {
             pattern: name,
             scrutinee: ty,
             variants,
-            namesake: false,
+            namesake: None,
             span,
         });
     }

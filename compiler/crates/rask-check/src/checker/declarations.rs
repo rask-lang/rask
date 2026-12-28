@@ -293,6 +293,7 @@ impl TypeChecker {
             self.in_code_at(decl.span, |this| {
                 let params = owner_type_params(&decl.kind, &this.types);
                 this.with_type_params(params, |this| this.resolve_forward_field_types(decl));
+                this.record_fn_bounds(decl);
             });
         }
         // Before anything is measured: a size walked through a type that
@@ -356,6 +357,20 @@ impl TypeChecker {
     /// type is registered. Only a type that resolves now replaces what was
     /// recorded.
     fn resolve_forward_field_types(&mut self, decl: &Decl) {
+        // A type's own methods were read before the type was in the table,
+        // so `Cat.named(…) -> Cat` kept the bare name `Cat`, which a caller
+        // in another package would then read as its own `Cat`.
+        match &decl.kind {
+            DeclKind::Struct(s) => {
+                let params: Vec<String> = s.type_params.iter().map(|p| p.name.clone()).collect();
+                self.reread_forward_methods(&s.name, &s.methods, &params);
+            }
+            DeclKind::Enum(e) => {
+                let params: Vec<String> = e.type_params.iter().map(|p| p.name.clone()).collect();
+                self.reread_forward_methods(&e.name, &e.methods, &params);
+            }
+            _ => {}
+        }
         let resolve = |types: &crate::TypeTable, fields: &[rask_ast::decl::Field]| -> Vec<Option<Type>> {
             fields.iter().map(|f| resolve_type_expr(&f.ty, types).ok()).collect()
         };
@@ -455,6 +470,70 @@ impl TypeChecker {
         }
         if let Some(id) = sizeless {
             self.types.sizeless.insert(id);
+        }
+    }
+
+    /// Replace each parameter and return type of a struct's or enum's own
+    /// methods that was recorded as a name now declared.
+    fn reread_forward_methods(&mut self, name: &str, decls: &[FnDecl], params: &[String]) {
+        let Some(id) = self.types.get_type_id(name) else { return };
+        let fresh: Vec<MethodSig> = decls
+            .iter()
+            .map(|m| self.method_signature(m, params, &Self::named_all(params), params))
+            .collect();
+        let types = &self.types;
+        let was_forward = |old: &Type| {
+            old.contains(&|t| match t {
+                Type::UnresolvedNamed(n) | Type::UnresolvedGeneric { name: n, .. } => {
+                    !types.is_type_param_in_scope(n) && types.get_type_id(n).is_some()
+                }
+                _ => false,
+            })
+        };
+        let Some(TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. }) = types.get(id) else { return };
+        let updates: Vec<(Vec<Option<Type>>, Option<Type>)> = methods
+            .iter()
+            .zip(&fresh)
+            .map(|(old, new)| {
+                let params = old
+                    .params
+                    .iter()
+                    .zip(&new.params)
+                    .map(|((o, _), (n, _))| was_forward(o).then(|| n.clone()))
+                    .collect();
+                (params, was_forward(&old.ret).then(|| new.ret.clone()))
+            })
+            .collect();
+        let Some(TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. }) = self.types.get_mut(id) else { return };
+        for (m, (params, ret)) in methods.iter_mut().zip(updates) {
+            for ((ty, _), new) in m.params.iter_mut().zip(params) {
+                if let Some(new) = new {
+                    *ty = new;
+                }
+            }
+            if let Some(ret) = ret {
+                m.ret = ret;
+            }
+        }
+    }
+
+    /// #314: a generic function's bounds, for its call sites to check each
+    /// type argument against. Each interface is pinned to the declaration
+    /// its own package means: a call from a package with an interface of
+    /// the same name must not read `T: Show` as its own `Show`. Run once
+    /// every type is registered, so a bound may name one declared below.
+    fn record_fn_bounds(&mut self, decl: &Decl) {
+        let DeclKind::Fn(f) = &decl.kind else { return };
+        let Some(&sym_id) = self.resolved.decl_symbols.get(&decl.id) else { return };
+        let params = signature_type_param_names(f);
+        let bounds: std::collections::HashMap<String, Vec<TypeExpr>> = f
+            .type_params
+            .iter()
+            .filter(|tp| !tp.bounds.is_empty())
+            .map(|tp| (tp.name.clone(), tp.bound_types().iter().map(|b| self.types.pin_declared(b, &params)).collect()))
+            .collect();
+        if !bounds.is_empty() {
+            self.fn_type_param_bounds.insert(sym_id, bounds);
         }
     }
 
@@ -560,15 +639,6 @@ impl TypeChecker {
                             f.type_params.iter().filter(|p| p.is_comptime).map(|p| p.name.clone()).collect();
                         if !comptime.is_empty() {
                             self.fn_comptime_params.insert(sym_id, comptime);
-                        }
-                        // #314: record bounds so call sites can verify the
-                        // type arg satisfies the declared interface bounds.
-                        let bounds: std::collections::HashMap<String, Vec<TypeExpr>> = f.type_params.iter()
-                            .filter(|tp| !tp.bounds.is_empty())
-                            .map(|tp| (tp.name.clone(), tp.bound_types()))
-                            .collect();
-                        if !bounds.is_empty() {
-                            self.fn_type_param_bounds.insert(sym_id, bounds);
                         }
                     }
                 }
@@ -3971,7 +4041,7 @@ impl TypeChecker {
                                     .unwrap_or(decl.span);
                                 self.errors.push(TypeError::ConformanceSignatureMismatch {
                                     ty: i.target_ty.to_string(),
-                                    interface_name: interface_name.to_string(),
+                                    interface_name: self.types.shown_interface(&interface_name),
                                     method: method.clone(),
                                     expected: expected.clone(),
                                     found: found.clone(),
@@ -3987,7 +4057,7 @@ impl TypeChecker {
                             };
                             self.errors.push(TypeError::InterfaceNotSatisfied {
                                 ty: i.target_ty.to_string(),
-                                interface_name: interface_name.to_string(),
+                                interface_name: self.types.shown_interface(&interface_name),
                                 context: super::InterfaceBoundContext::ConformanceHeader,
                                 missing,
                                 namesake: false,

@@ -115,7 +115,7 @@ pub struct MonoProgram {
     /// default when the input leaves it out (std.encoding/E20).
     pub decode_defaults: HashMap<(rask_layout::LayoutKey, String), FuncId>,
     /// Type → the `generate` that builds it as a claim input (type.claims/IN2).
-    pub claim_generators: HashMap<String, FuncId>,
+    pub claim_generators: HashMap<rask_types::TypeId, FuncId>,
     /// Type -> how it decodes through its own `decode` (std.encoding/E12b).
     pub custom_decodes: HashMap<String, CustomDecodeFn>,
     /// Type -> its `__encode_json`, for a type that writes itself out

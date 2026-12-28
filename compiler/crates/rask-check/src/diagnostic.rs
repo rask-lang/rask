@@ -3934,7 +3934,15 @@ impl ToDiagnostic for crate::TypeError {
                 let diag = Diagnostic::error(format!("pattern `{}` can't match a `{}`", pattern, scrutinee))
                     .with_code("E0954")
                     .with_why("a pattern is checked against the type of the value it matches; one naming another type's variant, or a variant that doesn't exist, would never match");
-                if *namesake {
+                if let Some(named) = namesake {
+                    let scrutinee_shown = scrutinee.to_string();
+                    if *named != scrutinee_shown {
+                        // Two packages' types: the shown names already differ.
+                        let variant = pattern.rsplit('.').next().unwrap_or(pattern);
+                        return diag
+                            .with_primary(*span, format!("this is `{}`, not `{}`", named, scrutinee_shown))
+                            .with_fix(format!("name the matched type's variant: `{}.{}`", scrutinee_shown, variant));
+                    }
                     return diag
                         .with_primary(*span, format!("this names a different type that is also called `{}`", scrutinee))
                         .with_fix(format!(

@@ -137,7 +137,7 @@ pub struct Monomorphizer<'a> {
     /// The field defaults each decoded struct calls (`note_decode_defaults`).
     pub decode_defaults: HashMap<(rask_layout::LayoutKey, String), crate::FuncId>,
     /// Type → the `generate` that builds it as a claim input (type.claims/IN2).
-    pub claim_generators: HashMap<String, crate::FuncId>,
+    pub claim_generators: HashMap<rask_types::TypeId, crate::FuncId>,
     /// Type -> how it decodes through its own `decode` (`queue_decode_defaults`).
     pub custom_decodes: HashMap<String, crate::CustomDecodeFn>,
     /// Each generic instance a decode builds (`queue_decode_defaults`). The
@@ -1246,11 +1246,13 @@ impl<'a> Monomorphizer<'a> {
                 // A type that builds itself is built by its `generate`, and
                 // its fields are that function's business.
                 if typed.types.builds_claim_inputs(*id) {
-                    let name = typed.types.type_name(*id);
-                    let method = format!("{name}_generate");
-                    if self.method_table.contains_key(&method) {
-                        if let Some(id) = self.enqueue(method, Vec::new()) {
-                            self.claim_generators.insert(name, id);
+                    let symbol = typed
+                        .types
+                        .method_body(ty, "generate", None)
+                        .and_then(|decl| self.bound_symbols.get(&decl).cloned());
+                    if let Some(symbol) = symbol {
+                        if let Some(func) = self.enqueue(symbol, Vec::new()) {
+                            self.claim_generators.insert(*id, func);
                         }
                     }
                     return;

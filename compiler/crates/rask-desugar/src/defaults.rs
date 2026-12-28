@@ -445,7 +445,12 @@ impl DefaultDesugarer<'_> {
                 &mut fields[i].value,
                 Expr { id: NodeId(0), kind: ExprKind::Bool(false), span: rask_ast::Span::new(0, 0) },
             );
+            // Read where the default was written: libpkg's `inner: Inner =
+            // Inner()` is libpkg's `Inner`, whoever builds the struct.
+            let outer = self.package;
+            self.package = self.scope.packages.at(value.span).or(outer);
             self.desugar_expr(&mut value);
+            self.package = outer;
             fields[i].value = value;
         }
     }
