@@ -9708,7 +9708,7 @@ impl TypeChecker {
         let pointee = match &*inner {
             CType::Char | CType::SignedChar | CType::UnsignedChar => Type::U8,
             CType::Void => Type::Unit,
-            CType::Named(n) => Type::Named(self.types.get_type_id(n)?),
+            CType::Named(n) => Type::Named(self.types.by_def_name(n)?),
             other => scalar_type(rask_c_parse::cexpr::rask_scalar(other, self.types.target())?),
         };
         Some(Type::option(Type::RawPtr(Box::new(pointee))))
@@ -9724,8 +9724,9 @@ impl TypeChecker {
             CType::Void => "void".to_string(),
             CType::Char => "char".to_string(),
             CType::Named(n) => {
-                let short = n.rsplit('.').next().unwrap_or(n);
-                match self.c_names.get(short) {
+                let id = self.types.by_def_name(n);
+                let short = id.map_or_else(|| n.clone(), |id| self.types.shown_name(id));
+                match id.and_then(|id| self.c_names.get(&id)) {
                     Some((CName::Spelled(c), header)) => {
                         if let Some(h) = header {
                             if !headers.contains(h) {
@@ -9768,7 +9769,7 @@ struct CHeader<'a> {
 impl rask_c_parse::cexpr::Header for CHeader<'_> {
     fn field(&self, record: &rask_c_parse::CType, field: &str) -> Option<rask_c_parse::CType> {
         let rask_c_parse::CType::Named(name) = record else { return None };
-        let id = self.checker.types.get_type_id(name)?;
+        let id = self.checker.types.by_def_name(name)?;
         let fields = match self.checker.types.get(id)? {
             rask_types::TypeDef::Struct { fields, .. } | rask_types::TypeDef::Union { fields, .. } => fields,
             _ => return None,

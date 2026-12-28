@@ -76,6 +76,14 @@ impl<'a> Scope<'a> {
         if has(&own) {
             return Some(own);
         }
+        // A translated C header is in no package: its names are already
+        // unique (`Pt_c_pa`), so any package's code reaches them.
+        if at.is_some() {
+            let headers = (Owner::Program(None), path[ty].clone());
+            if has(&headers) {
+                return Some(headers);
+            }
+        }
         if self.functions.contains(&own) {
             return None;
         }

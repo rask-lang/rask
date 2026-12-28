@@ -802,6 +802,12 @@ impl TypeTable {
         self.package_types.get(&pkg).and_then(|t| t.get(name)).copied()
     }
 
+    /// The type a def name (`type_name`) names, wherever it was declared:
+    /// for a name the table minted, read back, never for one source wrote.
+    pub(crate) fn by_def_name(&self, name: &str) -> Option<TypeId> {
+        self.type_names.get(name).copied()
+    }
+
     /// Resolve a type name from the current scope.
     pub(crate) fn resolve_name(&self, name: &str) -> Option<TypeId> {
         if let (false, Some(pkg)) = (self.stdlib_mode, self.package) {
