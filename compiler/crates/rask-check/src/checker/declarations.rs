@@ -2997,6 +2997,7 @@ impl TypeChecker {
         owner_patterns: &[TypeExpr],
         header_params: &[String],
     ) -> MethodSig {
+        self.method_spans.insert(m.id, m.span);
         let outer = self.types.push_type_params(signature_type_param_names(m));
         // A stdlib interface's default copied into a program type reads its
         // types the way the stdlib wrote them: `IoError` is io's (#1624).
@@ -3231,6 +3232,9 @@ impl TypeChecker {
                 if m == "clone" && self.frees_itself(id) {
                     continue;
                 }
+                if self.eq_cancels(id, &shape, m) {
+                    continue;
+                }
                 candidates.push((id, m, shape.clone()));
             }
         }
@@ -3301,6 +3305,21 @@ impl TypeChecker {
         all(method) && (method != "hash" || all("eq")) && copies()
     }
 
+    /// OC1: the program's type writes its own `eq` and not `method`, so
+    /// deriving `method` from the fields could break `a == b` ⇒
+    /// `hash(a) == hash(b)` or `compare` agreeing with `==`.
+    ///
+    /// Not the stdlib's types: what a `Vec` or `Map` conforms to is the
+    /// language's to say (type.generics/XC1, CO1), and those rules have
+    /// messages of their own.
+    fn eq_cancels(&self, id: rask_types::TypeId, shape: &DeriveShape, method: &str) -> bool {
+        let written = |name: &str| shape.methods.iter().any(|m| m.name == name);
+        matches!(method, "hash" | "compare")
+            && written("eq")
+            && !written(method)
+            && !matches!(self.types.declared_by(id), super::type_table::TypeOwner::Stdlib)
+    }
+
     fn auto_derive_interfaces(&mut self) {
         use rask_types::TypeId;
 
@@ -3338,6 +3357,24 @@ impl TypeChecker {
             let hash_ok = !reads && self.parts_derive(&shape, "hash");
             let clone_ok = !self.frees_itself(id) && self.parts_derive(&shape, "clone");
             let cmp_ok = !reads && self.parts_derive(&shape, "compare");
+
+            // OC1: a written `eq` takes away the derived `hash` and
+            // `compare`, which would still read every field and so could
+            // disagree with it. Remembered so a use can say why (OC2).
+            let cancel_hash = hash_ok && self.eq_cancels(id, &shape, "hash");
+            let cancel_cmp = cmp_ok && self.eq_cancels(id, &shape, "compare");
+            if cancel_hash || cancel_cmp {
+                let eq_at = methods
+                    .iter()
+                    .find(|m| m.name == "eq")
+                    .and_then(|m| m.decl)
+                    .and_then(|d| self.method_spans.get(&d).copied())
+                    .or_else(|| self.types.declared_at(id))
+                    .unwrap_or(rask_ast::Span::new(0, 0));
+                self.types.eq_cancels.insert(id, super::type_table::EqCancels { eq_at, hash: cancel_hash, compare: cancel_cmp });
+            }
+            let hash_ok = hash_ok && !cancel_hash;
+            let cmp_ok = cmp_ok && !cancel_cmp;
 
             // A derived `eq` reads each field's `eq`, so a field typed by a
             // parameter makes it conditional, like a written `extend Bx<T>

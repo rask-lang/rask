@@ -392,6 +392,19 @@ pub struct TypeTable {
     /// Deliberately not `type_names`: a name that resolves there becomes
     /// `Type::Named(id)` in a signature, and `f64` has to stay `Type::F64`.
     pub(super) primitive_ids: HashMap<String, TypeId>,
+    /// OC1: the types whose written `eq` cancelled a derived `hash` or
+    /// `compare`, so a use of the missing one can say why (OC2).
+    pub(super) eq_cancels: HashMap<TypeId, EqCancels>,
+}
+
+/// OC1: what a type's written `eq` took away. Each flag is set only where the
+/// fields would have given the type that method.
+#[derive(Debug, Clone, Copy)]
+pub struct EqCancels {
+    /// The written `eq`.
+    pub eq_at: rask_ast::Span,
+    pub hash: bool,
+    pub compare: bool,
 }
 
 impl TypeTable {
@@ -448,6 +461,7 @@ impl TypeTable {
             conformance_methods: HashMap::new(),
             builtin_methods: std::collections::HashSet::new(),
             conformers_by_pair: HashMap::new(),
+            eq_cancels: HashMap::new(),
         };
         table.register_builtins();
         table
@@ -3700,6 +3714,72 @@ impl TypeTable {
             | Type::UnresolvedGeneric { .. } => None,
             settled if crate::interfaces::implements_interface(self, settled, "Hashable") => None,
             settled => Some((settled.clone(), self.map_key_fix(settled))),
+        }
+    }
+
+    /// OC1: where `ty`'s written `eq` is, when it cancelled the derived
+    /// `method` (`hash`, or `compare` and the operators read from it).
+    pub fn eq_cancelled(&self, ty: &Type, method: &str) -> Option<Span> {
+        let id = match ty {
+            Type::Named(id) | Type::Generic { base: id, .. } => *id,
+            _ => return None,
+        };
+        let c = self.eq_cancels.get(&id)?;
+        let cancelled = match method {
+            "hash" => c.hash,
+            "compare" | "lt" | "le" | "gt" | "ge" => c.compare,
+            _ => false,
+        };
+        cancelled.then_some(c.eq_at)
+    }
+
+    /// OC1 through a field: the type, `ty` itself or one it holds, whose
+    /// written `eq` cancelled `method`, and where that `eq` is. A struct
+    /// holding a `Pt` derives `hash` from `Pt`'s, so it lost one too.
+    pub fn eq_cancel_cause(&self, ty: &Type, method: &str) -> Option<(Type, Span)> {
+        let mut seen = HashSet::new();
+        self.eq_cancel_cause_in(ty, method, &mut seen)
+    }
+
+    fn eq_cancel_cause_in(&self, ty: &Type, method: &str, seen: &mut HashSet<TypeId>) -> Option<(Type, Span)> {
+        if let Some(at) = self.eq_cancelled(ty, method) {
+            return Some((ty.clone(), at));
+        }
+        let id = match ty {
+            Type::Named(id) | Type::Generic { base: id, .. } => *id,
+            _ => return None,
+        };
+        if !seen.insert(id) {
+            return None;
+        }
+        let def = self.get(id)?;
+        if !matches!(def, TypeDef::Struct { .. } | TypeDef::Enum { .. }) {
+            return None;
+        }
+        def.held_types().into_iter().find_map(|t| self.eq_cancel_cause_in(t, method, seen))
+    }
+
+    /// OC2: a missing `hash` or `compare` that the type's own `eq` cancelled
+    /// says so, and where that `eq` is. Checked once over the finished error
+    /// list, since a method can come up missing on many paths.
+    pub fn explain_cancelled(&self, error: TypeError) -> TypeError {
+        match error {
+            TypeError::NoSuchMethod { ty, method, span } => match self.eq_cancelled(&ty, &method) {
+                Some(eq_at) => TypeError::EqCancelled {
+                    wanted_by: if method == "hash" || method == "compare" {
+                        format!("`{}` is called here", method)
+                    } else {
+                        let op = match method.as_str() { "lt" => "<", "le" => "<=", "gt" => ">", _ => ">=" };
+                        format!("`{}` needs `compare`", op)
+                    },
+                    method: if method == "hash" { "hash" } else { "compare" },
+                    ty,
+                    eq_at,
+                    span,
+                },
+                None => TypeError::NoSuchMethod { ty, method, span },
+            },
+            other => other,
         }
     }
 

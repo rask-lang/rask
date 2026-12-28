@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a written `eq` takes away the derived `hash` and `compare`
+// Rejects: every use of the `hash` or `compare` that `Pt`'s own `eq` cancelled
+//
+// `Pt`'s `eq` looks at `x` only. A `hash` or `compare` derived from both
+// fields would call two equal points different: a Map would keep both as
+// separate keys. So writing `eq` cancels them (type.generics/OC1), and each
+// use is an error that names the `eq` and the fix (OC2).
+
+struct Pt {
+    x: i64
+    tag: string
+}
+
+extend Pt {
+    func eq(self, other: Pt) -> bool {
+        return self.x == other.x
+    }
+}
+
+// Its derived `hash` would read `p.hash()`, which is gone.
+struct Labelled {
+    p: Pt
+    n: i64
+}
+
+func key_of<T: Hashable>(v: T) -> u64 {
+    return v.hash()
+}
+
+func least<T: Comparable>(a: T, b: T) -> bool {
+    return a < b
+}
+
+func main() {
+    let a = Pt(x: 1, tag: "a")
+    let b = Pt(x: 1, tag: "b")
+// ERROR: the derived hash is gone [E1008]
+    let h = a.hash()
+// ERROR: so is compare [E1008]
+    let c = a.compare(b)
+// ERROR: and the operators that read it [E1008]
+    let lt = a < b
+// ERROR: a Map key is hashed [E1008]
+    mut m: Map<Pt, i64> = Map.new()
+// ERROR: a bound that needs Hashable [E1008]
+    let k = key_of(a)
+// ERROR: a bound that needs Comparable [E1008]
+    let l = least(a, b)
+// ERROR: a key that holds a `Pt` lost its hash too [E1008]
+    let s: Set<Labelled> = Set.new()
+    mut v: Vec<Pt> = Vec.new()
+// ERROR: and sort, which needs the order [E1008]
+    v.sort()
+    println("{h} {c} {lt} {m.len()} {s.len()} {k} {l}")
+}

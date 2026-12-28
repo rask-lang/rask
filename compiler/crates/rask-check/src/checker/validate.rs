@@ -515,7 +515,27 @@ impl TypeChecker {
             if let Some((container, key, fix)) = self.types.find_unhashable_key(&ty) {
                 if !bad_key_reported.contains(&span) {
                     bad_key_reported.push(span);
-                    self.errors.push(TypeError::UnhashableKey { key, container, fix, span });
+                    let what = if container == "Set" { "a Set value" } else { "a Map key" };
+                    let err = match self.types.eq_cancel_cause(&key, "hash") {
+                        Some((cause, eq_at)) => TypeError::EqCancelled {
+                            wanted_by: if cause == key {
+                                format!("{} is hashed", what)
+                            } else {
+                                format!(
+                                    "{} is hashed, and `{}` holds a `{}`",
+                                    what,
+                                    self.types.display_type(&key),
+                                    self.types.display_type(&cause)
+                                )
+                            },
+                            ty: cause,
+                            method: "hash",
+                            eq_at,
+                            span,
+                        },
+                        None => TypeError::UnhashableKey { key, container, fix, span },
+                    };
+                    self.errors.push(err);
                 }
             }
         }
@@ -748,6 +768,30 @@ impl TypeChecker {
         interface_name: String,
         span: Span,
     ) -> TypeError {
+        let method = match interface_name.as_str() {
+            "Hashable" => Some("hash"),
+            "Comparable" => Some("compare"),
+            _ => None,
+        };
+        if let Some((cause, eq_at)) = method.and_then(|m| self.types.eq_cancel_cause(ty, m)) {
+            let wanted_by = if cause == *ty {
+                format!("this needs `{}` to be `{}`", ty_name, interface_name)
+            } else {
+                format!(
+                    "this needs `{}` to be `{}`, and it holds a `{}`",
+                    ty_name,
+                    interface_name,
+                    self.types.display_type(&cause)
+                )
+            };
+            return TypeError::EqCancelled {
+                ty: cause,
+                method: method.unwrap_or_default(),
+                wanted_by,
+                eq_at,
+                span,
+            };
+        }
         // A collection's missing order has its own message: the generic one
         // offers `Vec<i64> implements Comparable`, which XC1 forbids and CO1
         // says has no right answer anyway.

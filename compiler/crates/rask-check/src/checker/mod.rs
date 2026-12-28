@@ -593,6 +593,9 @@ pub struct TypeChecker {
     /// Each checked function's signature, by `FnDecl::id`, with inference
     /// variables still in it until the program is finished.
     pub(super) fn_sigs: HashMap<NodeId, rask_types::FnSignature>,
+    /// Each method's declaration span, by `FnDecl::id`, so a message can
+    /// point at a method found through its `MethodSig::decl`.
+    pub(super) method_spans: HashMap<NodeId, rask_ast::Span>,
     /// Each module const's type and each extern's signature, by `Decl` id,
     /// with inference variables still in them until the program is finished.
     pub(super) const_types: HashMap<NodeId, Type>,
@@ -965,6 +968,7 @@ impl TypeChecker {
             span_types: HashMap::new(),
             mutate_self_fns: std::collections::HashSet::new(),
             fn_sigs: HashMap::new(),
+            method_spans: HashMap::new(),
             const_types: HashMap::new(),
             extern_sigs: HashMap::new(),
             accumulate_errors: false,
@@ -1525,6 +1529,7 @@ impl TypeChecker {
             self.errors.into_iter()
                 .map(|e| Self::apply_error_substitutions_with_ctx(e, ctx))
                 .map(|e| types.with_conversions(e))
+                .map(|e| types.explain_cancelled(e))
                 .map(|e| types.resolve_error_types(e))
                 // Filter out cascading errors where either side resolved to <error>.
                 // These are always consequences of an earlier failure, not root causes.
