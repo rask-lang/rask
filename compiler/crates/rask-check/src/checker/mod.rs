@@ -630,6 +630,11 @@ pub struct TypeChecker {
     /// is checked, so an unannotated parameter has its type while the body is
     /// checked rather than only after.
     pub(super) closure_param_expectations: HashMap<NodeId, Vec<FnParam>>,
+    /// The slot a generic struct literal fills, keyed by the literal. Its
+    /// type arguments come from there when none are written: `Gen(v: one)`
+    /// into `Gen<*func()>` is a `Gen<*func()>`, so `one` is coerced to the
+    /// pointer instead of fixing `T` as `func()` first (#2429).
+    pub(super) struct_lit_expectations: HashMap<NodeId, Type>,
     /// A closure parameter with neither a mode nor a type written, checked
     /// before its slot was known (`v.take_all().reduce(|a, b| …)`: the method
     /// resolves after its arguments). Keyed by the parameter's type variable,
@@ -946,6 +951,7 @@ impl TypeChecker {
             labeled_calls: Vec::new(),
             method_calls: Vec::new(),
             closure_param_expectations: HashMap::new(),
+            struct_lit_expectations: HashMap::new(),
             open_closure_params: HashMap::new(),
             slot_closures: HashSet::new(),
             closure_params_taken: HashSet::new(),

@@ -7715,6 +7715,28 @@ filtered to_map: 2
 // type.sequence SEQ48: a collection filling a `Sequence<T>` struct field, array
 // element or variant payload becomes a sequence, the same as an argument does.
 // Fields and elements skipped the coercion and were refused with E0308 (#2427).
+/// A value filling a tuple element, a repeat array or a generic struct's
+/// field gains its optional layer, widens or starts a sequence there, as it
+/// does in a listed array element (#2429).
+#[test]
+fn a_value_fills_tuple_repeat_and_generic_slots_on_both_backends() {
+    let expected = "\
+optional sequence: 6
+tuple sequence: 6 4
+boxed sequence: 6
+tuple optional: 5 3
+repeat optional: 7
+repeat widened: 400
+tuple widened: 200 7
+boxed optional: 9
+";
+    for mode in ["--interp", "--native"] {
+        let (stdout, stderr, code) = run_capture(mode, "values_fill_tuple_and_repeat_slots.rk");
+        assert_eq!(code, 0, "{}: {}", mode, stderr);
+        assert_eq!(stdout, expected, "{}", mode);
+    }
+}
+
 #[test]
 fn a_collection_fills_a_sequence_field_element_or_payload_on_both_backends() {
     let expected = "\
@@ -9621,6 +9643,7 @@ fn callbacks_and_variadics_reach_c() {
         "variadic 42 12 1.5",
         "consts 3004",
         "stored 17 7",
+        "slots 9 8 7 6",
     ] {
         assert!(text.contains(expected), "expected `{expected}` in:\n{text}");
     }

@@ -123,7 +123,14 @@ impl TypeChecker {
         // elements — `expected Vec<i64>, found [i32; 2]` (#1233). The layer it
         // skipped is added back by the ordinary optional widening at the
         // binding.
-        if matches!(expr.kind, ExprKind::Int(..) | ExprKind::Float(..) | ExprKind::Array(..)) {
+        // A tuple or struct literal is the same again: `Boxed(v: 10)` into
+        // `Boxed<i64?>?` reads its type arguments from the `Boxed<i64?>`
+        // (#2429).
+        if matches!(
+            expr.kind,
+            ExprKind::Int(..) | ExprKind::Float(..) | ExprKind::Array(..) | ExprKind::ArrayRepeat { .. }
+                | ExprKind::Tuple(..) | ExprKind::StructLit { .. }
+        ) {
             if let Some(inner) = expected.as_option() {
                 let inner = inner.clone();
                 return self.infer_expr_expecting(expr, &inner);
@@ -181,33 +188,16 @@ impl TypeChecker {
             ExprKind::Tuple(elements) => {
                 if let Type::Tuple(expected_elems) = expected {
                     if expected_elems.len() == elements.len() && !elements.is_empty() {
-                        let elem_types: Vec<_> = elements
-                            .iter()
-                            .zip(expected_elems.iter())
-                            .map(|(e, want)| self.infer_expr_expecting(e, want))
-                            .collect();
-                        // The expectation only wins where the element actually
-                        // coerced to it; anything else keeps its own type so a
-                        // genuine mismatch is still reported downstream.
-                        // Any lossless scalar widening, not just integers. The
-                        // float case can't type-check yet, so it changes nothing
-                        // today — it's here so `(f64, f32)` doesn't go back to
-                        // being laid out at its elements' widths the moment #624
-                        // makes `f32` → `f64` implicit (#660).
-                        let ty = Type::Tuple(
-                            elem_types
-                                .iter()
-                                .zip(expected_elems.iter())
-                                .map(|(got, want)| {
-                                    let got_r = self.ctx.apply(got);
-                                    if Self::is_lossless_scalar_widening(&got_r, want) {
-                                        want.clone()
-                                    } else {
-                                        got.clone()
-                                    }
-                                })
-                                .collect(),
-                        );
+                        // An element fills its slot as a collection element
+                        // does: `(one, 3)` into `(*func(), i64)` passes `one`'s
+                        // code address (struct.c-interop/CB1), `(v, 3)` into
+                        // `(Sequence<i64>, i64)` starts a sequence (SEQ48), and
+                        // `(5, 3)` into `(i64?, i64)` gains the layer (#2429).
+                        for (e, want) in elements.iter().zip(expected_elems.iter()) {
+                            let got = self.infer_expr_expecting(e, want);
+                            self.coerce_into(CoercionSite::CollectionElement, got, want.clone(), Some(e.id), e.span);
+                        }
+                        let ty = expected.clone();
                         self.node_types.insert(expr.id, ty.clone());
                         return ty;
                     }
@@ -282,6 +272,21 @@ impl TypeChecker {
                     }
                     let ty = expected.clone();
                     self.node_types.insert(expr.id, ty.clone());
+                    return ty;
+                }
+            }
+            ExprKind::StructLit { .. } => {
+                self.struct_lit_expectations.insert(expr.id, self.ctx.apply(expected));
+            }
+            // `[one; 2]` into `[*func(); 2]`: the repeated value fills an
+            // element slot like any listed element does, so it is coerced to
+            // it (struct.c-interop/CB1, SEQ48). Typed on its own it came out
+            // `func()` and the array was refused (#2429).
+            ExprKind::ArrayRepeat { .. } => {
+                if let Type::Array { elem, .. } = self.ctx.apply(expected) {
+                    let ty = self.infer_array_repeat(expr, Some(&elem));
+                    self.node_types.insert(expr.id, ty.clone());
+                    self.note_node_origin(expr);
                     return ty;
                 }
             }
@@ -855,7 +860,7 @@ impl TypeChecker {
 
             ExprKind::WithAs { .. } => return self.infer_with_as_expr(expr),
 
-            ExprKind::ArrayRepeat { .. } => return self.infer_array_repeat_expr(expr),
+            ExprKind::ArrayRepeat { .. } => return self.infer_array_repeat(expr, None),
 
 
             ExprKind::NullCoalesce { .. } => return self.infer_null_coalesce_expr(expr),
@@ -1868,8 +1873,13 @@ impl TypeChecker {
                     } else {
                         // Generic struct: use explicit args if written
                         // (`Ring<i64> { }`), else fresh inference vars.
-                        let fresh_args: Vec<GenericArg> = match &explicit_args {
-                            Some(args) if args.len() == type_params.len() => args.clone(),
+                        let from_slot = match self.struct_lit_expectations.remove(&expr.id) {
+                            Some(Type::Generic { base, args }) if base == *type_id && args.len() == type_params.len() => Some(args),
+                            _ => None,
+                        };
+                        let fresh_args: Vec<GenericArg> = match (&explicit_args, from_slot) {
+                            (Some(args), _) if args.len() == type_params.len() => args.clone(),
+                            (_, Some(args)) => args,
                             _ => type_params.iter()
                                 .map(|_| GenericArg::Type(Box::new(self.ctx.fresh_var())))
                                 .collect(),
@@ -3235,10 +3245,17 @@ impl TypeChecker {
     }
 
     #[inline(never)]
-    fn infer_array_repeat_expr(&mut self, expr: &Expr) -> Type {
+    fn infer_array_repeat(&mut self, expr: &Expr, want_elem: Option<&Type>) -> Type {
         let ExprKind::ArrayRepeat { value, count } = &expr.kind else { unreachable!("dispatched on this variant") };
         let ty = {
-            let elem_ty = self.infer_expr(value);
+            let elem_ty = match want_elem {
+                Some(want) => {
+                    let got = self.infer_expr_expecting(value, want);
+                    self.coerce_into(CoercionSite::CollectionElement, got, want.clone(), Some(value.id), value.span);
+                    want.clone()
+                }
+                None => self.infer_expr(value),
+            };
             // A length is a `usize`: `[0; -1]` asked the interpreter for
             // a capacity that overflowed and got native killed for memory.
             let count_ty = self.infer_expr_expecting(count, &Type::Usize);
@@ -5310,7 +5327,9 @@ impl TypeChecker {
             .iter()
             .enumerate()
             .map(|(i, a)| match (&a.expr.kind, slots.get(i).cloned().flatten()) {
-                (ExprKind::Array(_), Some(want)) => self.infer_expr_expecting(&a.expr, &want),
+                (ExprKind::Array(_) | ExprKind::ArrayRepeat { .. } | ExprKind::Tuple(_) | ExprKind::StructLit { .. }, Some(want)) => {
+                        self.infer_expr_expecting(&a.expr, &want)
+                    }
                 _ => self.infer_expr(&a.expr),
             })
             .collect();
@@ -5526,6 +5545,9 @@ impl TypeChecker {
         // `Map<string, Vec<i64>>` (#1388) and `sink.feed([1, 2])` on a plain
         // struct each typed the literal from its own elements and then failed
         // against the parameter: "expected `Vec<i64>`, found `[i32; 2]`".
+        // A tuple, repeat or struct literal takes its slot the same way, so
+        // `v.push((add, s))` into `Vec<(*func(), string)>` passes `add`'s
+        // address (#2429).
         //
         // A slot that still has unknowns in it, on a receiver whose element type
         // hasn't been pinned yet, says nothing, and the literal types itself.
@@ -5548,7 +5570,9 @@ impl TypeChecker {
                     }
                 }
                 match (&a.expr.kind, slot) {
-                    (ExprKind::Array(_), Some(want)) => self.infer_expr_expecting(&a.expr, &want),
+                    (ExprKind::Array(_) | ExprKind::ArrayRepeat { .. } | ExprKind::Tuple(_) | ExprKind::StructLit { .. }, Some(want)) => {
+                        self.infer_expr_expecting(&a.expr, &want)
+                    }
                     // No declaration to read yet: the receiver is still a
                     // variable, as on `Bytes.new().add([7, 8])`. The literal
                     // waits for the call to resolve instead of typing itself
@@ -5961,7 +5985,9 @@ impl TypeChecker {
             .iter()
             .enumerate()
             .map(|(i, a)| match (&a.expr.kind, slots.get(i).cloned().flatten()) {
-                (ExprKind::Array(_), Some(want)) => self.infer_expr_expecting(&a.expr, &want),
+                (ExprKind::Array(_) | ExprKind::ArrayRepeat { .. } | ExprKind::Tuple(_) | ExprKind::StructLit { .. }, Some(want)) => {
+                        self.infer_expr_expecting(&a.expr, &want)
+                    }
                 _ => self.infer_expr(&a.expr),
             })
             .collect();

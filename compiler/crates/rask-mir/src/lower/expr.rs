@@ -554,6 +554,27 @@ impl<'a> MirLowerer<'a> {
     /// Same job `wrap_sum_field_value` does for a struct field — a `T` going
     /// into a `T?` slot acquires the tag — with the niche `Handle<T>?` carved out
     /// the same way, because there the handle *is* the value.
+    /// A scalar operand at a slot of another word-sized scalar type, moved
+    /// through an Assign so it is widened (or zero-extended, #326) once
+    /// before it is stored.
+    fn widen_scalar_into(&mut self, op: MirOperand, target_ty: &MirType) -> MirOperand {
+        let src_ty = match &op {
+            MirOperand::Local(id) => self.builder.local_type(*id),
+            MirOperand::Constant(_) => None,
+        };
+        let coerces = src_ty.as_ref().is_some_and(|s| {
+            s != target_ty
+                && rask_layout::size_of(s, self.ctx.target()) <= 8
+                && rask_layout::size_of(target_ty, self.ctx.target()) <= 8
+        });
+        if !coerces {
+            return op;
+        }
+        let widened = self.builder.alloc_temp(target_ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: widened, rvalue: MirRValue::Use(op) }));
+        MirOperand::Local(widened)
+    }
+
     pub(super) fn wrap_collection_element(
         &mut self,
         elem_ty: &MirType,
@@ -2099,7 +2120,7 @@ impl<'a> MirLowerer<'a> {
             }
 
             // Array repeat ([value; count])
-            ExprKind::ArrayRepeat { value, count } => self.lower_array_repeat(value, count),
+            ExprKind::ArrayRepeat { value, count } => self.lower_array_repeat(expr, value, count),
 
             // Optional chaining (a?.b)
             ExprKind::OptionalField { object, field } => {
@@ -2573,10 +2594,20 @@ impl<'a> MirLowerer<'a> {
         (MirOperand::Local(result), ty)
     }
 
-    fn lower_array_repeat(&mut self, value: &Expr, count: &Expr) -> Result<TypedOperand, LoweringError> {
+    fn lower_array_repeat(&mut self, expr: &Expr, value: &Expr, count: &Expr) -> Result<TypedOperand, LoweringError> {
             // Expand to a fixed-size array, the same as a literal.
             if let Some(len) = self.constant_array_length(count) {
-                let (val, elem_ty) = self.lower_expr(value)?;
+                let (val, val_ty) = self.lower_expr(value)?;
+                // Built at the checker's element type, as a literal is: the
+                // value was coerced to the slot, so `[7; 3]` into `[i64?; 3]`
+                // stores `7` with its tag and `[b; 2]` into `[i64; 2]` a
+                // widened `b` (#2429).
+                let elem_ty = match self.ctx.node_types.get(&expr.id).map(std::borrow::Cow::into_owned) {
+                    Some(rask_types::Type::Array { elem, .. }) => self.ctx.type_to_mir(&elem),
+                    _ => val_ty.clone(),
+                };
+                let val = self.wrap_collection_element(&elem_ty, &val_ty, val);
+                let val = self.widen_scalar_into(val, &elem_ty);
                 // An element that moves (a tuple or array of strings, plain
                 // data under VS11) can't be stored n times as itself: n slots
                 // would share its one reference and the array's release would
@@ -4524,8 +4555,11 @@ impl<'a> MirLowerer<'a> {
     /// value, as it would in a struct literal.
     pub(super) fn lower_literal_part(&mut self, elem: &Expr, last: bool) -> Result<TypedOperand, LoweringError> {
         let (op, ty) = self.lower_expr(elem)?;
+        // A function handed on as its code address is a plain word, not the
+        // function value moving (struct.c-interop/CB1).
         let moves = !last
             && matches!(elem.kind, ExprKind::Ident(_))
+            && !self.ctx.c_fn_pointers.contains(&elem.id)
             && self.ctx.lookup_raw_type(elem.id).is_some_and(|t| !self.ctx.is_copy(&t));
         match op {
             MirOperand::Local(l) if moves => {
@@ -4566,12 +4600,18 @@ impl<'a> MirLowerer<'a> {
                 Some(MirType::Tuple(target)) if target.len() == elem_types.len() => Some(target),
                 _ => None,
             };
+            let got_types = elem_types.clone();
             let elem_types: Vec<MirType> = match target_elems {
                 None => elem_types,
                 Some(target) => elem_types
                     .into_iter()
                     .zip(target.into_iter())
                     .map(|(got, want)| {
+                        // A bare value filling an optional or result slot
+                        // gains its layer: `(5, 3)` into `(i64?, i64)` (#2429).
+                        if want != got && matches!(want, MirType::Option(_) | MirType::Result { .. }) {
+                            return want;
+                        }
                         // A part the checker knows is a container keeps that
                         // kind where lowering only had an address, or the
                         // temporary's release reads `Vec` as a plain word and
@@ -4594,24 +4634,13 @@ impl<'a> MirLowerer<'a> {
             // knows unsigned widening zero-extends (#326) instead of two.
             let lowered_elems: Vec<MirOperand> = lowered_elems
                 .into_iter()
+                .zip(got_types.iter())
                 .zip(elem_types.iter())
-                .map(|(op, target_ty)| {
-                    let src_ty = match &op {
-                        MirOperand::Local(id) => self.builder.local_type(*id),
-                        MirOperand::Constant(_) => None,
-                    };
-                    let coerces = src_ty.as_ref().is_some_and(|s| {
-                        s != target_ty && rask_layout::size_of(s, self.ctx.target()) <= 8 && rask_layout::size_of(target_ty, self.ctx.target()) <= 8
-                    });
-                    if !coerces {
-                        return op;
+                .map(|((op, got_ty), target_ty)| {
+                    if got_ty != target_ty && matches!(target_ty, MirType::Option(_) | MirType::Result { .. }) {
+                        return self.wrap_collection_element(target_ty, got_ty, op);
                     }
-                    let widened = self.builder.alloc_temp(target_ty.clone());
-                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                        dst: widened,
-                        rvalue: MirRValue::Use(op),
-                    }));
-                    MirOperand::Local(widened)
+                    self.widen_scalar_into(op, target_ty)
                 })
                 .collect();
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: result_local }));
