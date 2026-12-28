@@ -73,7 +73,7 @@ Tally implements io.Writer {
     }
 }
 
-func send<W: Writer>(mutate w: W, data: string) -> bool {
+func send<W: io.Writer>(mutate w: W, data: string) -> bool {
     w.write_text(data) catch _ => { return false }
     return true
 }
