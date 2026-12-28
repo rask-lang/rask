@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A blocking `send` takes its value, and a send that fails releases it
+// (#2413). `SendError` carries nothing back, unlike `TrySendError<T>`, so
+// the channel is the last thing holding the value when it turns it away.
+//
+// Before, a send refused as `Closed` or `Cancelled` dropped nothing: the
+// string, the vector, each struct's fields leaked one block per failed send.
+// The leak gate (RASK_LEAK_CHECK=1) is what sees it; the answers were right.
+
+import async.{Handle, JoinError, SendError, Sender}
+import time
+import time.Duration
+
+struct Note {
+    public title: string
+    public lines: Vec<string>
+}
+
+func say(r: void or SendError) -> string {
+    match r {
+        SendError.Closed => { return "closed" }
+        SendError.Cancelled => { return "cancelled" }
+        _ => { return "sent" }
+    }
+}
+
+test "a string sent to a closed unbuffered channel" {
+    using Multitasking {
+        let n = 3
+        mut (tx, rx) = Channel<string>.unbuffered()
+        rx.close()!
+        assert say(tx.send("a string long enough to allocate {n}")) == "closed"
+    }
+}
+
+test "a vector sent to a closed buffered channel" {
+    using Multitasking {
+        mut (tx, rx) = Channel<Vec<string>>.buffered(2)
+        rx.close()!
+        let n = 1
+        mut v = Vec.new()
+        v.push("one {n}")
+        v.push("two {n}")
+        assert say(tx.send(v)) == "closed"
+    }
+}
+
+test "a struct sent to a closed channel" {
+    using Multitasking {
+        mut (tx, rx) = Channel<Note>.buffered(1)
+        rx.close()!
+        let n = 7
+        mut lines = Vec.new()
+        lines.push("line {n}")
+        assert say(tx.send(Note(title: "note {n}", lines: lines))) == "closed"
+    }
+}
+
+test "a send that went through is still the receiver's" {
+    using Multitasking {
+        mut (tx, rx) = Channel<string>.buffered(1)
+        let n = 5
+        assert say(tx.send("kept {n}")) == "sent"
+        assert rx.receive()! == "kept 5"
+    }
+}
+
+// Give the body time to reach its wait, then cancel it.
+func cancel_later(take h: Handle<string>) -> string {
+    ensure h.detach()
+    time.sleep(Duration.millis(20))!
+    match h.cancel() {
+        string as s => { return s }
+        JoinError.Panicked(m) => { return "panicked {m}" }
+    }
+}
+
+func send_twice(tx: Sender<string>) -> string {
+    let n = 9
+    tx.send("first {n}")!
+    return say(tx.send("second, parked until cancelled {n}"))
+}
+
+test "a task cancelled while it waits in send" {
+    using Multitasking(workers: 2) {
+        mut (tx, rx) = Channel<string>.buffered(1)
+        assert cancel_later(spawn { return send_twice(tx) }) == "cancelled"
+        assert rx.receive()! == "first 9"
+    }
+}
+
+func offer_once(tx: Sender<string>) -> string {
+    let n = 4
+    return say(tx.send("offered, never taken {n}"))
+}
+
+test "a task cancelled while it offers to an unbuffered channel" {
+    using Multitasking(workers: 2) {
+        mut (tx, rx) = Channel<string>.unbuffered()
+        assert cancel_later(spawn { return offer_once(tx) }) == "cancelled"
+        rx.close()!
+    }
+}
