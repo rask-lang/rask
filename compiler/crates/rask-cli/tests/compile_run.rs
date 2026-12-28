@@ -3673,10 +3673,28 @@ fn error_refused_written_type_reports_once() {
     assert!(out.contains("E0860"), "{out}");
     assert!(!out.contains("E0308"), "no mismatch on the same line: {out}");
 
+    // The same for a module constant and a return type: one E0860 each.
+    let out = check_output(
+        "import memory.Heap\n@resource\nstruct Conn { id: i32 }\n\
+         const A: [Heap<Conn>?; 2] = [Heap(Conn(id: 1)), none]\n\
+         func mk() -> [Heap<Conn>?; 2] {\n    return [Heap(Conn(id: 2)), none]\n}\n\
+         func main() {\n}\n",
+    );
+    assert_eq!(out.matches("E0860").count(), 2, "{out}");
+    assert!(!out.contains("E0308"), "no mismatch on the same line: {out}");
+
     let out = check_output(
         "func main() {\n    let big: [i64?; 100000000] = [none; 100000000]\n}\n",
     );
     assert_eq!(out.matches("E0980").count(), 1, "one size error: {out}");
+
+    // Only the value filling the refused slot is let off: an oversized
+    // value elsewhere of the same type is its own mistake.
+    let out = check_output(
+        "func eat(p: [i64; 100000000]) {\n}\n\
+         func main() {\n    let other = [0; 100000000]\n}\n",
+    );
+    assert_eq!(out.matches("E0980").count(), 2, "both size errors: {out}");
 }
 
 #[test]

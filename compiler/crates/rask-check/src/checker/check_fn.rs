@@ -136,6 +136,7 @@ impl TypeChecker {
         // GC1/GC2: Reuse pre-registered type vars for inferred params/return
         let inferred = self.inferred_fn_types.get(&f.id).cloned();
 
+        let mut refused_shape = None;
         let ret_ty = if let Some(ok) = inferred_error_ok {
             // Resolved here either way: the pre-registration doesn't report.
             let ok_ty = self.resolve_written(ok, f.span).unwrap_or(Type::Error);
@@ -150,7 +151,13 @@ impl TypeChecker {
                 }
             }
         } else if let Some(t) = &f.ret_ty {
-            self.resolve_written(t, f.span).unwrap_or(Type::Error)
+            match self.resolve_written_shape(t, f.span) {
+                Ok(ty) => ty,
+                Err(shape) => {
+                    refused_shape = shape;
+                    Type::Error
+                }
+            }
         } else if self.is_entry_point(f) {
             // An entry point returns nothing or `void or E` (struct.targets);
             // with nothing written it's the first, not whatever the body
@@ -193,6 +200,7 @@ impl TypeChecker {
             self.validate_result_types_in(&ret_ty, f.span);
         }
         self.current_return_type = Some(ret_ty);
+        self.refused_return_shape = refused_shape;
         // `@allow(name)` on the function suppresses that warning inside it.
         let old_allowed = std::mem::replace(
             &mut self.allowed_warnings,
@@ -434,6 +442,7 @@ impl TypeChecker {
 
         self.pop_scope();
         self.current_return_type = None;
+        self.refused_return_shape = None;
         self.allowed_warnings = old_allowed;
         self.current_type_param_bounds = saved_type_param_bounds;
         self.current_comptime_params = saved_comptime_params;

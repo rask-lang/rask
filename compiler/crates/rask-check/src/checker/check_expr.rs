@@ -2707,15 +2707,20 @@ impl TypeChecker {
             // body was checked, a `try` in the body met an open return type
             // and couldn't tell its error was being erased into `any I`, so
             // nothing boxed it.
-            let declared_ty = declared_ret
-                .as_ref()
-                .map(|declared| self.resolve_written(declared, expr.span).unwrap_or(Type::Error));
+            let mut refused_closure_return = None;
+            let declared_ty = declared_ret.as_ref().map(|declared| {
+                self.resolve_written_shape(declared, expr.span).unwrap_or_else(|shape| {
+                    refused_closure_return = shape;
+                    Type::Error
+                })
+            });
             let expected_ret = match &declared_ty {
                 Some(declared) => Some(declared.clone()),
                 None => self.closure_return_expectations.remove(&expr.id),
             };
             let closure_return_type = expected_ret.clone().unwrap_or_else(|| self.ctx.fresh_var());
             self.current_return_type = Some(closure_return_type.clone());
+            let outer_refused_return = std::mem::replace(&mut self.refused_return_shape, refused_closure_return);
 
             // A `{ }` body is statements, like a function's: its result
             // comes only from `return` (mem.closures). The last statement
@@ -2735,6 +2740,7 @@ impl TypeChecker {
 
             self.pop_scope();
             self.current_return_type = outer_return_type;
+            self.refused_return_shape = outer_refused_return;
             self.try_block_errors = outer_try_blocks;
             self.accumulate_errors = outer_accumulate;
             self.inferred_errors = outer_inferred_errors;
@@ -8364,15 +8370,16 @@ impl TypeChecker {
     /// its declaration when it has one.
     pub(super) fn validate_pending_value_sizes(&mut self) {
         let mut seen = std::collections::HashSet::new();
-        // A written type already refused for its size: the value filling it
-        // is the same type, and the same mistake.
-        let written: std::collections::HashSet<Type> = self.errors.iter().filter_map(|e| match e {
-            TypeError::ValueTooLarge { ty, .. } => Some(ty.clone()),
-            _ => None,
-        }).collect();
+        // A value filling a slot whose written type was refused (for its
+        // size, or as an array of resources) is the same mistake.
+        let inside = |a: &Span, b: &Span| a.file_id == b.file_id && b.start <= a.start && a.end <= b.end;
+        let refused = self.refused_slots.clone();
         for (ty, span, params) in std::mem::take(&mut self.pending_value_sizes) {
+            if refused.iter().any(|r| inside(&span, r)) {
+                continue;
+            }
             let ty = self.ctx.apply(&ty);
-            if written.contains(&ty) || !seen.insert((ty.clone(), params.clone())) {
+            if !seen.insert((ty.clone(), params.clone())) {
                 continue;
             }
             let mark = self.types.push_implied_type_params(params);
@@ -8381,6 +8388,41 @@ impl TypeChecker {
             if let Some(bytes) = too_large {
                 self.errors.push(TypeError::ValueTooLarge { ty, bytes, span });
             }
+        }
+    }
+
+    /// A `let`/`mut` initializer under a written type: the declared type
+    /// when the checker accepts it, `None` when it refused it.
+    pub(super) fn infer_initializer_of_written(&mut self, ty: &rask_ast::ty::TypeExpr, span: Span, init: &Expr) -> (Type, Option<Type>) {
+        match self.resolve_written_shape(ty, span) {
+            Ok(declared) => {
+                // ER3/ER4: validate `T or E` in the annotation.
+                self.validate_result_types_in(&declared, span);
+                self.note_type_bounds(&declared, span);
+                let init_ty = self.infer_expr_expecting(init, &declared);
+                (init_ty, Some(declared))
+            }
+            Err(shape) => {
+                if let Some(shape) = &shape {
+                    // Its error types are wrong or right whatever the
+                    // container: `[Conn or string; 2]` still owes ER3.
+                    self.validate_result_types_in(shape, span);
+                }
+                (self.infer_into_refused(init, shape), None)
+            }
+        }
+    }
+
+    /// `init` fills a slot whose written type was refused and reported
+    /// (#2500). It is still read against the shape the type had, so `none`
+    /// widens the elements as it would in a type that was allowed, and it
+    /// gets no second error for the same mistake: no mismatch against the
+    /// refused type, and no RC6 or VS12 for the value that fills it.
+    pub(super) fn infer_into_refused(&mut self, init: &Expr, shape: Option<Type>) -> Type {
+        self.refused_slot(init);
+        match shape {
+            Some(shape) => self.infer_expr_expecting(init, &shape),
+            None => self.infer_expr(init),
         }
     }
 
