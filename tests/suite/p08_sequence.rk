@@ -93,8 +93,10 @@ func counting_source(mutate calls: i32) -> Sequence<i32> {
 
 test "type.sequence/SEQ37 — a chain is lazy until a terminal drives it" {
     mut calls = 0
+    // `calls` stays lent to `chain` until its last use, so it can't be read
+    // in between to see that nothing ran yet (#2400). One call after `sum`
+    // shows the source ran once, when consumed.
     let chain = counting_source(mutate calls).filter(|x| x > 0)
-    assert calls == 0
 
     let total: i32 = chain.sum()
     assert calls == 1

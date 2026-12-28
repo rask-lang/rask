@@ -168,7 +168,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 }
             }
 
-            MutableCaptureConflict { name, holder, captured_at, second_closure } => {
+            MutableCaptureConflict { name, holder, captured_at, second_closure, lent_by_call } => {
                 let primary = if *second_closure {
                     format!("`{}` can't be captured again while `{}` holds it", name, holder)
                 } else {
@@ -180,7 +180,14 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 ))
                 .with_code("E0878")
                 .with_primary(self.span, primary)
-                .with_secondary(*captured_at, format!("`{}` writes `{}`, so it holds it exclusively", holder, name))
+                .with_secondary(
+                    *captured_at,
+                    if *lent_by_call {
+                        format!("`{}` was lent `{}` for writing here, so it holds it exclusively", holder, name)
+                    } else {
+                        format!("`{}` writes `{}`, so it holds it exclusively", holder, name)
+                    },
+                )
                 .with_fix(format!(
                     "move this below `{}`'s last call, or put the variable in a box \
                      both can share: `let {} = Shared.new(…)`, then \
