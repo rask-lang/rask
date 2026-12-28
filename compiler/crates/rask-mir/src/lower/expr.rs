@@ -1248,8 +1248,11 @@ impl<'a> MirLowerer<'a> {
     ) -> Option<TypedOperand> {
         // `v[i].f.g` borrows the element and points `.f.g`'s offset into it:
         // the field lives in the buffer too, and a copy of it is what the
-        // callee wrote to while the element kept its old value (#2020).
-        let (root, fields) = Self::peel_field_path(place);
+        // callee wrote to while the element kept its old value (#2020). A
+        // fixed array's slot on the way (`v[i].arr[j]`) is in the buffer as
+        // well; left out, the call wrote the element unlent and a link it
+        // stored there wasn't counted against `v` (#2334).
+        let (root, steps) = self.peel_element_steps(place);
         let ExprKind::Index { object, index } = &root.kind else {
             return None;
         };
@@ -1271,12 +1274,7 @@ impl<'a> MirLowerer<'a> {
             .lookup_raw_type(root.id)
             .map(|t| self.ctx.type_to_mir(&t))
             .or_else(|| self.collection_elem_of_expr(object))?;
-        let (offset, place_ty) = if fields.is_empty() {
-            (0, elem_ty)
-        } else {
-            let (off, _, fty) = self.field_path_offset_ty(&elem_ty, &fields)?;
-            (off, fty)
-        };
+        let place_ty = self.element_step_type(elem_ty.clone(), &steps)?;
         // On the aggregate path, only aggregates: a scalar element is passed by
         // value there, and handing over its address would have the callee read
         // the pointer as the value.
@@ -1301,24 +1299,101 @@ impl<'a> MirLowerer<'a> {
             collection: coll_op,
             release,
         });
-        if offset == 0 {
+        if steps.is_empty() {
             // The element itself crosses the call: a `take self` method on it
             // would take what the container still holds (mem.borrowing/S3).
             self.note_element_view(root, &MirOperand::Local(ptr));
             self.note_moving_part(place, &MirOperand::Local(ptr));
             return Some((MirOperand::Local(ptr), place_ty));
         }
-        let at = self.builder.alloc_temp(MirType::Ptr);
-        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-            dst: at,
-            rvalue: MirRValue::BinaryOp {
-                op: crate::operand::BinOp::Add,
-                left: MirOperand::Local(ptr),
-                right: MirOperand::Constant(MirConst::Int(offset as i64)),
-            },
-        }));
+        let at = self.element_step_address(ptr, elem_ty, &steps)?;
         self.note_moving_part(place, &MirOperand::Local(at));
         Some((MirOperand::Local(at), place_ty))
+    }
+
+    /// The element a place sits in, and the fields and fixed-array slots
+    /// from it to the place, outermost first. Stops at anything else, so the
+    /// root is whatever holds the element (`v[i]` when the place is in one).
+    fn peel_element_steps<'e>(&self, place: &'e Expr) -> (&'e Expr, Vec<ElementStep<'e>>) {
+        let mut steps = Vec::new();
+        let mut cur = place;
+        loop {
+            match &cur.kind {
+                ExprKind::Field { object, field, .. } => {
+                    steps.push(ElementStep::Field(field.as_str()));
+                    cur = object;
+                }
+                ExprKind::Index { object, index } if self.is_fixed_array(object) => {
+                    steps.push(ElementStep::Slot(index));
+                    cur = object;
+                }
+                _ => break,
+            }
+        }
+        steps.reverse();
+        (cur, steps)
+    }
+
+    /// The type at the end of `steps` from a value of type `ty`. `None` when
+    /// a step goes behind a pointer (a link or a `Heap`): that place isn't in
+    /// the element's bytes, so lending the element covers nothing.
+    fn element_step_type(&self, mut ty: MirType, steps: &[ElementStep<'_>]) -> Option<MirType> {
+        for step in steps {
+            if matches!(ty, MirType::Link(_) | MirType::Heap(_)) {
+                return None;
+            }
+            ty = match step {
+                ElementStep::Field(f) => self.field_offset_ty_size(&ty, f)?.1,
+                ElementStep::Slot(_) => match ty {
+                    MirType::Array { elem, .. } => *elem,
+                    _ => return None,
+                },
+            };
+        }
+        Some(ty)
+    }
+
+    /// `base` moved along `steps`, as a pointer: field offsets folded into
+    /// one constant, a slot's index checked against the array's length and
+    /// scaled by its element size.
+    fn element_step_address(&mut self, base: crate::LocalId, mut ty: MirType, steps: &[ElementStep<'_>]) -> Option<crate::LocalId> {
+        let mut at = base;
+        let mut pending: i64 = 0;
+        for step in steps {
+            match step {
+                ElementStep::Field(f) => {
+                    let (off, fty, _) = self.field_offset_ty_size(&ty, f)?;
+                    pending += i64::from(off);
+                    ty = fty;
+                }
+                ElementStep::Slot(index) => {
+                    let MirType::Array { elem, len } = ty else { return None };
+                    if pending != 0 {
+                        at = self.offset_address(MirOperand::Local(at), MirOperand::Constant(MirConst::Int(pending)));
+                        pending = 0;
+                    }
+                    let idx = self.lower_position(index).ok()?;
+                    self.guard_array_index(&idx, len);
+                    let scaled = self.builder.alloc_temp(MirType::I64);
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                        dst: scaled,
+                        rvalue: MirRValue::BinaryOp {
+                            op: crate::operand::BinOp::Mul,
+                            left: idx,
+                            right: MirOperand::Constant(MirConst::Int(
+                                rask_layout::size_of(elem.as_ref(), self.ctx.target()) as i64,
+                            )),
+                        },
+                    }));
+                    at = self.offset_address(MirOperand::Local(at), MirOperand::Local(scaled));
+                    ty = *elem;
+                }
+            }
+        }
+        if pending != 0 || at == base {
+            at = self.offset_address(MirOperand::Local(at), MirOperand::Constant(MirConst::Int(pending)));
+        }
+        Some(at)
     }
 
     /// Lend the element a `with` or `for mutate` binding sits in, for a call
@@ -1343,11 +1418,7 @@ impl<'a> MirLowerer<'a> {
         if !holds_link {
             return;
         }
-        let (lend, release) = if holder.map {
-            ("rask_map_lend_value", "rask_map_release_elem")
-        } else {
-            ("rask_vec_lend_elem", "rask_vec_release_elem")
-        };
+        let (lend, release) = holder.loan_syms();
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: None,
             func: FunctionRef::runtime(lend.to_string()),
@@ -5868,7 +5939,18 @@ impl<'a> MirLowerer<'a> {
                 .into_iter()
                 .map(|(c, name, at, b)| self.builder.open_hold(c, None, name, crate::HoldForm::With, at, Some(b)))
                 .collect();
+            let lent = self.lend_captured_elements(bindings, body);
             let value = self.lower_block(body);
+            // Leaving normally: stop each cleanup and release here. A body
+            // that ended in `return` already left through the cleanups.
+            let ends_here = self.builder.current_block_unterminated();
+            for release in lent.into_iter().rev() {
+                self.ensure_stack.pop();
+                if ends_here {
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::EnsurePop));
+                    self.builder.push_stmt(release);
+                }
+            }
             let still_open = self.open_with_elements.len() - opened;
             self.open_with_elements.truncate(still_open);
             for h in holds {
@@ -5886,6 +5968,72 @@ impl<'a> MirLowerer<'a> {
             }
             Ok(value)
         }
+
+    /// Lend, for the whole body, each element a `with` binding names that a
+    /// closure in the body captures and that can hold a link. Returns the
+    /// release of each, in lending order; each also has a cleanup on
+    /// `ensure_stack`.
+    ///
+    /// A closure reaches the element through the binding's address, so a
+    /// link it writes there gets a slot record, the way a `mutate` callee's
+    /// does, and the per-call loans (`lend_placed_element`) can't see that
+    /// call. Lent for the body, the entry counts as a foreign slot the whole
+    /// time and whatever it holds at the end is counted back against the
+    /// container. Without it the container's record ran out while the entry
+    /// still named the node, and `delete` left the link dangling (#2334).
+    /// The release runs on every way out of the body, the way `ensure` does.
+    fn lend_captured_elements(&mut self, bindings: &[WithBinding], body: &[Stmt]) -> Vec<MirStmt> {
+        let mut lent = Vec::new();
+        for binding in bindings {
+            let Some((local, _)) = self.locals.get(&binding.name).cloned() else { continue };
+            let Some(Some(holder)) = self.placed_locals.get(&local).cloned() else { continue };
+            if !self.builder.local_type(local).is_some_and(|ty| self.ctx.mir_holds_link(&ty, 0)) {
+                continue;
+            }
+            if !self.closure_in_captures(body, &binding.name) {
+                continue;
+            }
+            let (lend, release) = holder.loan_syms();
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: None,
+                func: FunctionRef::runtime(lend.to_string()),
+                args: vec![holder.coll.clone(), MirOperand::Local(holder.slot)],
+            }));
+            let release = MirStmt::dummy(MirStmtKind::Call {
+                dst: None,
+                func: crate::operand::Mint::borrowing(release).call(),
+                args: vec![holder.coll],
+            });
+            let cleanup_block = self.builder.create_block();
+            let continue_block = self.builder.create_block();
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::EnsurePush { cleanup_block }));
+            self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: continue_block }));
+            self.builder.switch_to_block(cleanup_block);
+            self.builder.push_stmt(release.clone());
+            self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Unreachable));
+            self.ensure_stack.push(cleanup_block);
+            self.builder.switch_to_block(continue_block);
+            lent.push(release);
+        }
+        lent
+    }
+
+    /// Does a closure written in `body` capture `name`?
+    fn closure_in_captures(&self, body: &[Stmt], name: &str) -> bool {
+        let mut found = false;
+        for stmt in body {
+            rask_ast::visit::walk_stmt_pruned(stmt, &mut |e| {
+                if found {
+                    return false;
+                }
+                if let ExprKind::Closure { params, body, .. } = &e.kind {
+                    found = self.collect_free_vars(body, params).iter().any(|(n, ..)| n == name);
+                }
+                !found
+            });
+        }
+        found
+    }
 
     /// Two bindings of one `with` that name the same element would be two
     /// writable names for one slot, so the block panics before the body runs
@@ -12314,6 +12462,13 @@ mod target_tests {
         assert_eq!(constant("usize", "MAX", x86), Some((u64::MAX as i64, MirType::U64)));
         assert_eq!(constant("isize", "MIN", x86), Some((i64::MIN, MirType::I64)));
     }
+}
+
+/// One step from a container element to a place inside it.
+enum ElementStep<'e> {
+    Field(&'e str),
+    /// A fixed array's slot, at this index.
+    Slot(&'e Expr),
 }
 
 /// What a borrowed collection element is handed to.

@@ -823,11 +823,7 @@ impl<'a> MirLowerer<'a> {
         if !self.builder.local_type(local).is_some_and(|ty| self.ctx.mir_holds_link(&ty, 0)) {
             return;
         }
-        let (lend, release) = if holder.map {
-            ("rask_map_lend_value", "rask_map_release_elem")
-        } else {
-            ("rask_vec_lend_elem", "rask_vec_release_elem")
-        };
+        let (lend, release) = holder.loan_syms();
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: None,
             func: FunctionRef::runtime(lend.to_string()),
@@ -4918,4 +4914,15 @@ pub(crate) struct ElementHolder {
     pub(crate) map: bool,
     /// The element's address in the container's storage.
     pub(crate) slot: crate::LocalId,
+}
+
+impl ElementHolder {
+    /// The runtime calls that lend this element and release the loan.
+    pub(crate) fn loan_syms(&self) -> (&'static str, &'static str) {
+        if self.map {
+            ("rask_map_lend_value", "rask_map_release_elem")
+        } else {
+            ("rask_vec_lend_elem", "rask_vec_release_elem")
+        }
+    }
 }
