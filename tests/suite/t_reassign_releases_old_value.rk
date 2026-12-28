@@ -82,3 +82,59 @@ test "a vector written over twice in a row" {
     v = Vec.new()
     assert v.len() == 0
 }
+
+func vec_of(n: i64) -> Vec<i64> {
+    mut v: Vec<i64> = Vec.new()
+    v.push(n)
+    return v
+}
+
+func overwrite_in_loop(stop: bool) -> i64 {
+    mut v = vec_of(0)
+    for i in 0..3 {
+        v = vec_of(i)
+        if stop && i == 1 {
+            return v[0]
+        }
+    }
+    return 0
+}
+
+func overwrite_taken_in_loop(take v: Vec<i64>) -> i64 {
+    for i in 0..3 {
+        v = vec_of(i)
+    }
+    return 0
+}
+
+func overwrite_lent_in_loop(mutate v: Vec<i64>) {
+    for i in 0..3 {
+        v = vec_of(i + 10)
+    }
+}
+
+struct Pt { name: string, tags: Vec<string> }
+
+// Nothing reads the old value on the way round, so the loop has no join for
+// the variable: each turn's value is released on the back edge, the first
+// one before the loop, and the write itself releases nothing.
+test "a value written over in a loop and never read again" {
+    assert overwrite_in_loop(false) == 0
+    assert overwrite_in_loop(true) == 1
+    assert overwrite_taken_in_loop(vec_of(9)) == 0
+    mut w = vec_of(5)
+    overwrite_lent_in_loop(mutate w)
+    assert w[0] == 12
+    mut _p = Pt(name: "p", tags: Vec.new())
+    for i in 0..3 {
+        _p = Pt(name: "p{i} with a name long enough to live on the heap", tags: Vec.new())
+    }
+    mut _s = "start, also long enough to live on the heap"
+    for i in 0..3 {
+        _s = "line {i} is long enough to live on the heap"
+    }
+    mut _o: Vec<i64>? = none
+    for i in 0..3 {
+        _o = Vec.new()
+    }
+}

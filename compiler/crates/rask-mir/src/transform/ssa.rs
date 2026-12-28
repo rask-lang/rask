@@ -519,6 +519,49 @@ fn rename_terminator(
     }
 }
 
+/// `old`, the version above the new one on the rename stack, is what the
+/// variable holds each time `block` runs. Not so in a loop with no phi for
+/// the variable (it is dead at the header): the second time round, the
+/// assignment writes over the last turn's value, which the back edge
+/// already released, while the stack still names the value from before the
+/// loop, released before the loop began. Marking that one freed it twice.
+///
+/// True when every way back into `block` from itself passes `old`'s
+/// definition. `old` is defined in a block that dominates this one, or
+/// earlier in this block, or is a parameter (defined before the entry).
+fn reaches_every_time(
+    func: &MirFunction,
+    preds: &HashMap<BlockId, Vec<BlockId>>,
+    block: BlockId,
+    old: LocalId,
+) -> bool {
+    // A parameter is defined before the entry, and its id is still the
+    // original name in blocks not renamed yet: nothing cuts a cycle.
+    let def_block = if func.params.iter().any(|p| p.id == old) {
+        None
+    } else {
+        func.blocks
+            .iter()
+            .find(|b| b.statements.iter().any(|s| uses::stmt_def(s) == Some(old)))
+            .map(|b| b.id)
+    };
+    if def_block == Some(block) {
+        return true;
+    }
+    let mut seen: HashSet<BlockId> = HashSet::new();
+    let mut work: Vec<BlockId> = preds.get(&block).cloned().unwrap_or_default();
+    while let Some(b) = work.pop() {
+        if b == block {
+            return false;
+        }
+        if Some(b) == def_block || !seen.insert(b) {
+            continue;
+        }
+        work.extend(preds.get(&b).into_iter().flatten().copied());
+    }
+    true
+}
+
 /// Recursive dominator-tree walk for variable renaming.
 fn rename_block(
     block_id: BlockId,
@@ -566,7 +609,9 @@ fn rename_block(
                 n => Some(stack[n - 2]),
             };
             if let Some(old) = before.filter(|_| !is_phi && releasable) {
-                reassigned.push((si, old));
+                if reaches_every_time(func, preds, block_id, old) {
+                    reassigned.push((si, old));
+                }
             }
         }
         func.blocks[bidx].statements[si] = stmt;
