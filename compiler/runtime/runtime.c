@@ -1492,10 +1492,13 @@ void rask_net_close(int64_t fd) {
     if (fd >= 0) sock_close(fd);
 }
 
-// Clone a socket fd via dup().
-int64_t rask_net_clone(int64_t fd) {
-    if (fd < 0) return -1;
-    return (int64_t)sock_dup(fd);
+// A second descriptor for the same socket, or -1 with errno set.
+int64_t rask_net_dup(int64_t fd) {
+    if (fd < 0) {
+        errno = EBADF;
+        return -1;
+    }
+    return sock_dup(fd);
 }
 
 // Read all available data from a TCP connection into a string.

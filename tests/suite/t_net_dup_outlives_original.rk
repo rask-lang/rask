@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// `clone` on a connection or a listener dups the socket (N9): each copy is
+// `dup` on a connection or a listener duplicates the socket (N9): each copy is
 // its own handle, closed on its own, and the socket lasts until the last one
 // closes.
 //
@@ -8,14 +8,14 @@
 
 import net
 
-test "a clone writes after the original is closed" {
+test "a dup writes after the original is closed" {
     let listener = net.tcp_listen("127.0.0.1:0")!
     ensure listener.close()
     mut client = net.tcp_connect(listener.local_addr())!
     ensure client.close()
     mut server = listener.accept()!
     ensure server.close()
-    mut copy = client.clone()
+    mut copy = client.dup()!
     ensure copy.close()
 
     client.close()!
@@ -24,11 +24,11 @@ test "a clone writes after the original is closed" {
     assert server.read_text()! == "still here"
 }
 
-test "a listener clone accepts after the original is closed" {
+test "a listener dup accepts after the original is closed" {
     let listener = net.tcp_listen("127.0.0.1:0")!
     ensure listener.close()
     let addr = listener.local_addr()
-    let copy = listener.clone()
+    let copy = listener.dup()!
     ensure copy.close()
 
     listener.close()!

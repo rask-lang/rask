@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// One task waits reading a connection while another writes through a clone
+// One task waits reading a connection while another writes through a dup
 // of it. The read is waiting for what the write sends.
 //
-// The interpreter held one lock across a blocking read, and `clone()` shares
-// that lock, so the write queued behind the read it was supposed to answer.
-// Native has no such lock and was always fine.
+// The interpreter held one lock across a blocking read, shared by every copy
+// of the handle, so the write queued behind the read it was supposed to
+// answer. Native has no such lock and was always fine.
 
 import net
 import io.BufferedReader
 import time
 import time.Duration
 
-test "a read on one clone doesn't hold up a write on another" {
+test "a read on one dup doesn't hold up a write on another" {
     let listener = net.tcp_listen("127.0.0.1:0")!
     ensure listener.close()
     let addr = listener.local_addr()
@@ -21,7 +21,7 @@ test "a read on one clone doesn't hold up a write on another" {
             ensure listener.close()
             mut conn = listener.accept()!
             ensure conn.close()
-            mut lines = BufferedReader.new(conn.clone())
+            mut lines = BufferedReader.new(conn.dup()!)
             ensure lines.take().close()
             let line = lines.read_line()!
             conn.write_text("{line.to_uppercase()}\n")!
@@ -32,7 +32,7 @@ test "a read on one clone doesn't hold up a write on another" {
 
         mut conn = net.tcp_connect(addr)!
         ensure conn.close()
-        let reading = conn.clone()
+        let reading = conn.dup()!
         ensure reading.close()
         let (got, answer) = Channel<string>.buffered(1)
         let reader = spawn {

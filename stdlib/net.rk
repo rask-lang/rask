@@ -125,9 +125,17 @@ extend TcpListener {
     @blocks
     public func close(take self) -> void or IoError {}
 
-    /// Clone the listener handle.
-    @native("rask_net_clone")
-    public func clone(self) -> TcpListener {}
+    /// A second handle on the same socket, closed on its own (N9).
+    public func dup(self) -> TcpListener or IoError {
+        if self.dup_handle() is TcpListener as d {
+            return d
+        }
+        return IoError.last_os_error()
+    }
+
+    /// The raw `dup`: `none` with errno set when it fails.
+    @native("rask_net_dup")
+    func dup_handle(self) -> TcpListener? {}
 }
 
 /// A TCP connection (socket).
@@ -231,9 +239,17 @@ extend TcpConnection {
     @blocks
     public func close(take self) -> void or IoError {}
 
-    /// Clone the connection handle.
-    @native("rask_net_clone")
-    public func clone(self) -> TcpConnection {}
+    /// A second handle on the same socket, closed on its own (N9).
+    public func dup(self) -> TcpConnection or IoError {
+        if self.dup_handle() is TcpConnection as d {
+            return d
+        }
+        return IoError.last_os_error()
+    }
+
+    /// The raw `dup`: `none` with errno set when it fails.
+    @native("rask_net_dup")
+    func dup_handle(self) -> TcpConnection? {}
 }
 
 // ─── UDP ────────────────────────────────────────────────────

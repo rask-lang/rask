@@ -244,7 +244,7 @@ fn wait_ready(
 /// `wait_ready`; outside one it's the plain blocking socket.
 ///
 /// Per call, not `set_nonblocking`: that flag belongs to the socket, which
-/// every clone of the connection shares. A task clearing it on its way out
+/// every dup of the connection shares. A task clearing it on its way out
 /// put a socket another task was reading back into blocking mode, and that
 /// read could no longer be cancelled.
 struct Cancellable {
@@ -545,12 +545,26 @@ impl Interpreter {
                     Err(e) => Ok(make_result_err(&e.to_string())),
                 }
             }
-            // Each clone is its own handle on the socket (net/N9), so closing
-            // one leaves the other open. A failed duplicate (out of
-            // descriptors) is a closed handle, as on native.
-            "clone" => {
-                let dup = listener.lock().unwrap().as_ref().and_then(|s| s.try_clone().ok());
-                Ok(Value::TcpListener(Arc::new(Mutex::new(dup.map_or(Socket::Closed, Socket::Open)))))
+            // Each dup is its own handle on the socket (net/N9), so closing
+            // one leaves the other open. `rask_net_dup`: `none` with the OS
+            // error recorded when the duplicate fails; `dup` is the Rask body.
+            "dup_handle" => {
+                let guard = listener.lock().unwrap();
+                let s = guard.as_ref().ok_or_else(|| RuntimeError::ResourceClosed {
+                    resource_type: "TcpListener".to_string(),
+                    operation: "dup on".to_string(),
+                })?;
+                match s.try_clone() {
+                    Ok(d) => {
+                        let arc = Arc::new(Mutex::new(Socket::Open(d)));
+                        self.resource_tracker.register_file(Arc::as_ptr(&arc) as usize, self.env.scope_depth());
+                        Ok(Value::some(Value::TcpListener(arc)))
+                    }
+                    Err(e) => {
+                        set_last_os_error(&e);
+                        Ok(Value::none())
+                    }
+                }
             }
             _ => Err(RuntimeError::NoSuchMethod {
                 ty: "TcpListener".to_string(),
@@ -560,9 +574,9 @@ impl Interpreter {
     }
 
     /// A handle of the connection's own, taken under the lock and used after
-    /// it's released. `clone()` shares the lock, so I/O that waited while
-    /// holding it stalled every other clone: a task reading the socket kept
-    /// the task writing to it from ever sending what the read waited for.
+    /// it's released. I/O that waited while holding the lock stalled every
+    /// other user of the handle: a task reading the socket kept the task
+    /// writing to it from ever sending what the read waited for.
     fn unlocked_socket(
         stream: &Arc<Mutex<Socket<std::net::TcpStream>>>,
         operation: &str,
@@ -645,12 +659,26 @@ impl Interpreter {
                 let _ = stream.lock().unwrap().take();
                 Ok(make_result_ok(Value::Unit))
             }
-            // Each clone is its own handle on the socket (net/N9), so closing
-            // one leaves the other open. A failed duplicate (out of
-            // descriptors) is a closed handle, as on native.
-            "clone" => {
-                let dup = stream.lock().unwrap().as_ref().and_then(|s| s.try_clone().ok());
-                Ok(Value::TcpConnection(Arc::new(Mutex::new(dup.map_or(Socket::Closed, Socket::Open)))))
+            // Each dup is its own handle on the socket (net/N9), so closing
+            // one leaves the other open. `rask_net_dup`: `none` with the OS
+            // error recorded when the duplicate fails; `dup` is the Rask body.
+            "dup_handle" => {
+                let guard = stream.lock().unwrap();
+                let s = guard.as_ref().ok_or_else(|| RuntimeError::ResourceClosed {
+                    resource_type: "TcpConnection".to_string(),
+                    operation: "dup on".to_string(),
+                })?;
+                match s.try_clone() {
+                    Ok(d) => {
+                        let arc = Arc::new(Mutex::new(Socket::Open(d)));
+                        self.resource_tracker.register_file(Arc::as_ptr(&arc) as usize, self.env.scope_depth());
+                        Ok(Value::some(Value::TcpConnection(arc)))
+                    }
+                    Err(e) => {
+                        set_last_os_error(&e);
+                        Ok(Value::none())
+                    }
+                }
             }
             _ => Err(RuntimeError::NoSuchMethod {
                 ty: "TcpConnection".to_string(),
