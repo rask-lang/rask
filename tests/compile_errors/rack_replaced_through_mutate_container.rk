@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // Racks reached through a `mutate` parameter are the caller's, and so are
 // the links into them, wherever the racks sit: in a `Vec`, in a field of a
-// struct, in the whole struct. Writing a new value over any of those frees
+// struct, in the whole struct, in a `Vec` of `Vec`s. Writing a new value over any of those frees
 // the racks, so the parameter has to say `deleting`. Each of these compiled
 // and the caller then read freed memory (#2445). Writing over a field that
 // holds no rack frees nothing.
@@ -36,6 +36,11 @@ func renew(mutate p: Pool) {
     p = Pool(conns: Rack.new())
 }
 
+func first_list(mutate v: Vec<Vec<Rack<Conn>>>) {
+    // ERROR: the old first list of racks is freed [E0329]
+    v[0] = Vec.new()
+}
+
 func rename(mutate b: Bag) {
     b.names = Vec.new()
     b.names.push("x")
@@ -51,5 +56,8 @@ func main() {
     mut p = Pool(conns: Rack.new())
     renew(mutate p)
     rename(mutate b)
+    mut vv: Vec<Vec<Rack<Conn>>> = Vec.new()
+    vv.push(Vec.new())
+    first_list(mutate vv)
     println("{b.names.len()}")
 }

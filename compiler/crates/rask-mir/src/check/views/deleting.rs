@@ -117,7 +117,18 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         // A rack taken out of a parameter (`v[0] = Rack.new()` hands the old
         // one back, `let x = v.pop()`) and left to die in this body.
         if let (true, Some(d), Some(param)) = (f.moves_out(), *dst, arg(0).and_then(undeclared)) {
-            if !f.is_native(crate::runtime_ops::FIELD_TAKE) && holds_rack(d) && links.stays_home(links.root(d)) {
+            // What comes out of a container that holds racks holds them,
+            // unless its type rules that out: a bare MIR `Vec` element of
+            // a `Vec<Vec<Rack>>` doesn't say.
+            let from_racks = || {
+                let place = frame.place(arg(0).unwrap_or(d));
+                !func.local_ty(d).is_some_and(|t| program.edges.rack_free(t))
+                    && match ty(place.root).and_then(|t| program.edges.holds_rack_at(t, place.off, place.len)) {
+                        Some(holds) => holds,
+                        None => func.declared_params.iter().any(|p| p.local == place.root && p.holds_rack),
+                    }
+            };
+            if !f.is_native(crate::runtime_ops::FIELD_TAKE) && (holds_rack(d) || from_racks()) && links.stays_home(links.root(d)) {
                 match frame.name_of(d) {
                     Some(name) => report(param, UnnamedDelete::Freed(name)),
                     None => report(param.clone(), UnnamedDelete::Replaced(param)),

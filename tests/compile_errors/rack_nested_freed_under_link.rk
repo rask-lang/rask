@@ -147,6 +147,21 @@ func not_freed() {
         let bag = Bag(racks: keep)
         println("{f.fd} {bag.racks.len()}")
     }
+
+    // A fresh rack stored each time round: the link is into the new one.
+    for i in 0..3 {
+        mut r3: Rack<Conn> = Rack.new()
+        let g = r3.insert(Conn(fd: i))
+        p.conns = r3
+        println("{g.fd}")
+    }
+
+    // The index changed between the read and the write.
+    mut i = 0
+    let h = v[i].insert(Conn(fd: 7))
+    i = 1
+    v[i] = Rack.new()
+    println("{h.fd}")
 }
 
 func main() {

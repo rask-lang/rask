@@ -700,7 +700,12 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             (MirConst::String(x), MirConst::String(y)) => x == y,
             _ => false,
         },
-        (MirOperand::Local(x), MirOperand::Local(y)) => known.root(*x) == known.root(*y),
+        // One index variable is one index only when nothing writes it again
+        // (`mut i`; `i = 1` between the read and the write).
+        (MirOperand::Local(x), MirOperand::Local(y)) => {
+            let once = |l: LocalId| defs_of.get(&l).map_or(0, Vec::len) <= 1;
+            known.root(*x) == known.root(*y) && [*x, *y, known.root(*x)].into_iter().all(once)
+        }
         _ => false,
     };
     let element_freed = |d: LocalId| -> Vec<(LocalId, LinkLoss)> {
@@ -732,7 +737,12 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             .iter()
             .map(|b| cfg::successors(&b.terminator).into_iter().flat_map(|s| cfg::reachable_from(func, s)).collect())
             .collect();
-        let comes_before = |(bi, si): (usize, usize)| (bi == at.0 && si < at.1) || after_entry[bi].contains(&func.blocks[at.0].id);
+        // Strictly before: a store the write can also reach again (both in
+        // one loop) may be the value written next, not the one it frees.
+        let comes_before = |(bi, si): (usize, usize)| {
+            (bi == at.0 && si < at.1)
+                || bi != at.0 && after_entry[bi].contains(&func.blocks[at.0].id) && !after_entry[at.0].contains(&func.blocks[bi].id)
+        };
         let mut held: HashSet<LocalId> = HashSet::new();
         for (bi, b) in func.blocks.iter().enumerate() {
             for (si, s) in b.statements.iter().enumerate() {
