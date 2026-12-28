@@ -249,6 +249,7 @@ impl TypeChecker {
                             CoercionSite::CollectionElement,
                             got,
                             want_elem.clone(),
+                            Some(element.id),
                             element.span,
                         );
                     }
@@ -1754,7 +1755,7 @@ impl TypeChecker {
                             match members.iter().find(|(n, _)| n == &field_init.name) {
                                 Some((_, want)) => {
                                     let got = self.infer_expr_expecting(&field_init.value, want);
-                                    self.coerce_into(CoercionSite::StructField, got, want.clone(), field_init.value.span);
+                                    self.coerce_into(CoercionSite::StructField, got, want.clone(), Some(field_init.value.id), field_init.value.span);
                                 }
                                 None => {
                                     self.infer_expr(&field_init.value);
@@ -1858,6 +1859,7 @@ impl TypeChecker {
                                     CoercionSite::StructField,
                                     field_ty,
                                     expected,
+                                    Some(field_init.value.id),
                                     field_init.value.span,
                                 );
                             }
@@ -1888,6 +1890,7 @@ impl TypeChecker {
                                     CoercionSite::StructField,
                                     field_ty,
                                     sub,
+                                    Some(field_init.value.id),
                                     field_init.value.span,
                                 );
                             }
@@ -1973,6 +1976,7 @@ impl TypeChecker {
                                         CoercionSite::StructField,
                                         got,
                                         want,
+                                        Some(field_init.value.id),
                                         field_init.value.span,
                                     );
                                 }
@@ -2726,7 +2730,7 @@ impl TypeChecker {
                 self.poison(&closure_return_type);
             } else if let Some(want) = &expected_ret {
                 if !matches!(self.ctx.apply(&inferred_ret), Type::Never) {
-                    self.coerce_into_node(
+                    self.coerce_into(
                         CoercionSite::Return,
                         inferred_ret.clone(),
                         want.clone(),
@@ -2749,7 +2753,7 @@ impl TypeChecker {
                 // would. Unified instead, `i64` met `? or E`, failed in
                 // silence, and left `?` open: `|| try parse(s)` was "type
                 // is still open", and the same block under `spawn` crashed.
-                self.coerce_into_node(
+                self.coerce_into(
                     CoercionSite::Return,
                     inferred_ret.clone(),
                     closure_return_type.clone(),
@@ -4085,7 +4089,7 @@ impl TypeChecker {
                     let arg_ty = self.infer_expr_expecting(&arg.expr, param);
                     // OPT6: optional parameters widen bare arguments. Bind
                     // position keeps non-optional sums strict (ER11).
-                    self.coerce_into_node(CoercionSite::Argument, arg_ty, param.clone(), Some(arg.expr.id), arg.expr.span);
+                    self.coerce_into(CoercionSite::Argument, arg_ty, param.clone(), Some(arg.expr.id), arg.expr.span);
                 }
 
                 // AT6: `func doubled<T: Mul<f64>>(x: T) -> T.Out` answers with
@@ -4854,7 +4858,7 @@ impl TypeChecker {
         }
         for (arg, want) in args.iter().zip(params.iter().map(|p| &p.ty)) {
             let got = self.infer_expr_expecting(&arg.expr, want);
-            self.coerce_into_node(
+            self.coerce_into(
                 rask_ast::coercion::CoercionSite::Argument,
                 got,
                 want.clone(),
@@ -5219,7 +5223,7 @@ impl TypeChecker {
                 // A payload is a field, so it widens like one: `Po.Num(5)` fills
                 // an `i64?` payload as `Po.Num(n: 5)` does (#2136).
                 for ((arg_ty, field_ty), arg) in arg_types.iter().zip(instantiated.iter()).zip(args) {
-                    self.coerce_into_node(
+                    self.coerce_into(
                         CoercionSite::StructField,
                         arg_ty.clone(),
                         field_ty.clone(),
@@ -6032,7 +6036,7 @@ impl TypeChecker {
     /// ER14 puts the handler's value where the `T` was, and a `T?` takes a
     /// value by widening (OPT31), the same as an `if` arm next to a `T?` one.
     fn catch_widens_into(&mut self, body: &Expr, body_ty: Type, ok_ty: Type, span: Span) -> Type {
-        self.coerce_into_node(
+        self.coerce_into(
             rask_ast::coercion::CoercionSite::Branch,
             body_ty,
             ok_ty.clone(),
@@ -9728,7 +9732,7 @@ impl TypeChecker {
                 // Into an `any I` arm the others are boxed, which only a
                 // coercion does; equal they'd have to be the interface.
                 if matches!(self.ctx.apply(&target), Type::InterfaceObject { .. }) {
-                    self.coerce_into_node(CoercionSite::Branch, ty, target.clone(), Some(node), span);
+                    self.coerce_into(CoercionSite::Branch, ty, target.clone(), Some(node), span);
                 } else {
                     self.ctx.add_constraint(TypeConstraint::Equal(target.clone(), ty, span));
                 }
@@ -9749,7 +9753,7 @@ impl TypeChecker {
             if depths[i] > 0 && !shallower {
                 self.ctx.add_constraint(TypeConstraint::Equal(target.clone(), ty, span));
             } else {
-                self.coerce_into_node(
+                self.coerce_into(
                     rask_ast::coercion::CoercionSite::Branch,
                     ty,
                     target.clone(),

@@ -9592,6 +9592,7 @@ fn callbacks_and_variadics_reach_c() {
         "fold 312",
         "variadic 42 12 1.5",
         "consts 3004",
+        "stored 17 7",
     ] {
         assert!(text.contains(expected), "expected `{expected}` in:\n{text}");
     }
