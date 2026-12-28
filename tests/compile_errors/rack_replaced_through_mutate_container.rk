@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Racks reached through a `mutate` parameter are the caller's, and so are
+// the links into them, wherever the racks sit: in a `Vec`, in a field of a
+// struct, in the whole struct, in a `Vec` of `Vec`s. Writing a new value over any of those frees
+// the racks, so the parameter has to say `deleting`. Each of these compiled
+// and the caller then read freed memory (#2445). Writing over a field that
+// holds no rack frees nothing.
+import memory.Rack
+
+struct Conn { fd: i64 }
+struct Pool { conns: Rack<Conn> }
+struct Bag { racks: Vec<Rack<Conn>>, names: Vec<string> }
+
+func fresh(mutate v: Vec<Rack<Conn>>) {
+    // ERROR: overwriting racks held in `v` frees every node in them [E0329]
+    v = Vec.new()
+}
+
+func refill(mutate b: Bag) {
+    // ERROR: overwriting racks held in `b` frees every node in them [E0329]
+    b.racks = Vec.new()
+}
+
+func first(mutate v: Vec<Rack<Conn>>) {
+    // ERROR: the old first rack is freed [E0329]
+    v[0] = Rack.new()
+}
+
+func rebuild(mutate b: Bag) {
+    // ERROR: overwriting racks held in `b` frees every node in them [E0329]
+    b = Bag(racks: Vec.new(), names: Vec.new())
+}
+
+func renew(mutate p: Pool) {
+    // ERROR: overwriting racks held in `p` frees every node in them [E0329]
+    p = Pool(conns: Rack.new())
+}
+
+func first_list(mutate v: Vec<Vec<Rack<Conn>>>) {
+    // ERROR: the old first list of racks is freed [E0329]
+    v[0] = Vec.new()
+}
+
+func rename(mutate b: Bag) {
+    b.names = Vec.new()
+    b.names.push("x")
+}
+
+func main() {
+    mut b = Bag(racks: Vec.new(), names: Vec.new())
+    b.racks.push(Rack.new())
+    fresh(mutate b.racks)
+    refill(mutate b)
+    first(mutate b.racks)
+    rebuild(mutate b)
+    mut p = Pool(conns: Rack.new())
+    renew(mutate p)
+    rename(mutate b)
+    mut vv: Vec<Vec<Rack<Conn>>> = Vec.new()
+    vv.push(Vec.new())
+    first_list(mutate vv)
+    println("{b.names.len()}")
+}

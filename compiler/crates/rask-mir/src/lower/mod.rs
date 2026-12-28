@@ -2062,7 +2062,23 @@ impl<'a> MirContext<'a> {
                 .map(|l| l.variants.iter().map(|v| v.fields.iter().map(field).collect()).collect())
                 .collect(),
             struct_links: (0..self.struct_layouts.len()).map(|id| self.struct_link_slots(id)).collect(),
+            struct_racks: (0..self.struct_layouts.len()).map(|id| self.struct_rack_ranges(id, 0, 0)).collect(),
         }
+    }
+
+    /// Where struct layout `id` holds racks, as byte ranges from `base`,
+    /// a `Vec<Rack<T>>` field's included: the checker's types say so where
+    /// the MIR ones can't.
+    fn struct_rack_ranges(&self, id: usize, base: u32, depth: u32) -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        let Some(layout) = self.struct_layouts.get(id) else { return out };
+        for f in layout.fields.iter().filter(|f| self.type_defs.holds_rack(&f.ty)) {
+            match self.type_layout(&f.ty) {
+                MirType::Struct(inner) if depth < 16 => out.extend(self.struct_rack_ranges(inner.id as usize, base + f.offset, depth + 1)),
+                _ => out.push((base + f.offset, f.size)),
+            }
+        }
+        out
     }
 
     /// Which struct and enum layouts copy, by the checker's rule
