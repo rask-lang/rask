@@ -1356,7 +1356,22 @@ fn type_arg_key(
             }
             key
         }
-        _ => return None,
+        // `Two<*c_int, string>` is its own instance: without a key it fell
+        // back to the shared layout, one word per parameter, and its string
+        // was stored as an integer (#2444).
+        Type::RawPtr(inner) => format!("ptr_{}", type_arg_key(inner, type_names)?),
+        Type::Union(members) => {
+            let mut parts = Vec::with_capacity(members.len());
+            for m in members {
+                parts.push(type_arg_key(m, type_names)?);
+            }
+            format!("union{}${}", members.len(), parts.join("$"))
+        }
+        Type::SimdVector { elem, lanes } => format!("simd{}${}", lanes, type_arg_key(elem, type_names)?),
+        Type::None => "none".to_string(),
+        Type::Never => "never".to_string(),
+        // Not settled: no identity to key a layout by.
+        Type::Var(_) | Type::Assoc { .. } | Type::Error => return None,
     })
 }
 

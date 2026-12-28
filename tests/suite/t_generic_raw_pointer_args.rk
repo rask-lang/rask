@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A generic struct at a raw-pointer type argument gets its own layout, so
+// the fields beside the pointer keep their size (#2444).
+
+struct Two<A, B> {
+    a: A
+    b: B
+}
+
+test "a string beside a raw pointer keeps its length" {
+    let xs: Vec<c_int> = [3, 4, 5]
+    let p = xs.as_ptr()
+    let s = "a long heap string for the struct xxxxxxxxxxxxxxxxxxxxxx".to_uppercase()
+    let two = Two(a: p, b: s)
+    check two.b.len() == 56
+    check two.b.starts_with("A LONG")
+}
+
+test "a pointer in the second slot" {
+    let xs: Vec<c_int> = [7, 8]
+    let two = Two(a: "another long heap string, upper cased".to_uppercase(), b: xs.as_ptr())
+    check two.a.len() == 37
+}
