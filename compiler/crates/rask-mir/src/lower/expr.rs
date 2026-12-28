@@ -3290,11 +3290,15 @@ impl<'a> MirLowerer<'a> {
                     // a box — is freed by name; `rask_mono::drop_names` is
                     // the same table codegen releases a *field* by, which
                     // is the same question about the same handle. Anything
-                    // else spread across the block is walked.
+                    // else spread across the block is walked. Only this
+                    // block's own payload counts: in `Heap<Heap<Vec>>` the
+                    // block holds a Heap, which `ReleaseSlot` frees with
+                    // everything under it.
                     let handle_free = arg_expr
                         .and_then(|e| self.ctx.lookup_raw_type(e.id))
                         .and_then(|t| {
-                            rask_mono::drop_names::container_free_for(t.peel_heap(), self.ctx.type_names, &self.ctx.handle_releases)
+                            let held = t.heap_payload().unwrap_or(&t);
+                            rask_mono::drop_names::container_free_for(held, self.ctx.type_names, &self.ctx.handle_releases)
                                 .map(str::to_string)
                         });
                     match handle_free {

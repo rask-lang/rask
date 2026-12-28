@@ -75,6 +75,8 @@ test "nested Heaps free their inner blocks" {
     ensure drop(hs)
     let hv = Heap(["a".to_string(), "b".to_string()].to_vec())
     ensure drop(hv)
+    let hhv = Heap(Heap(["c".to_string()].to_vec()))
+    ensure drop(hhv)
     let nest = Nest(inner: Heap(Heap(Bag(items: ["y".to_string()].to_vec(), n: 1))))
     assert nest.inner is Bag(items: _, n: 1)
 }
