@@ -774,23 +774,15 @@ impl TypeChecker {
     /// The decision is deferred: whether a value needs wrapping depends on the
     /// target's shape, and at an argument or a field the target is often still
     /// an inference variable when the position is first visited.
-    pub(super) fn coerce_into(
-        &mut self,
-        site: rask_ast::coercion::CoercionSite,
-        value: Type,
-        target: Type,
-        span: rask_ast::Span,
-    ) {
-        self.coerce_into_node(site, value, target, None, span)
-    }
-
-    /// `coerce_into`, naming the expression being coerced.
     ///
-    /// Needed where the decision has to reach a backend: ER32's error branch
-    /// erases a concrete error into `any Interface`, and MIR boxes at the
-    /// value, keyed by its node; a collection filling a `Sequence<T>` slot
-    /// gets its `as_sequence()` written around that node (SEQ48).
-    pub(super) fn coerce_into_node(
+    /// `value_node` is the expression going in; only a bare `return` has
+    /// none. Some decisions reach a backend keyed by it: ER32's error branch
+    /// boxes a concrete error into `any Interface` at the value, a collection
+    /// filling a `Sequence<T>` slot gets `as_sequence()` written around it
+    /// (SEQ48), and a function filling a `*func` slot passes its code address
+    /// (CB1). Struct fields and array elements once went in without it, and
+    /// C got a closure block where it wanted code (#2421).
+    pub(super) fn coerce_into(
         &mut self,
         site: rask_ast::coercion::CoercionSite,
         value: Type,

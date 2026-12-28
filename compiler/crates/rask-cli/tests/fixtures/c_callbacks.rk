@@ -39,4 +39,12 @@ func main() {
 
     let offset = unsafe c.call_cmp(|a, b| a + b + OFFSET + SCALED, 1, 2)
     println("consts {offset}")
+
+    // A function written straight into a struct field or an array element
+    // passes its code address, as it does as an argument (#2421).
+    let job = c.Cmp_job(f: subtract, a: 20, b: 3)
+    let jobs: [c.Cmp_fn; 1] = [subtract]
+    let from_field = unsafe c.run_job(job)
+    let from_array = unsafe c.call_cmp(jobs[0], 8, 1)
+    println("stored {from_field} {from_array}")
 }

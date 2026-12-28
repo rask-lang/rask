@@ -1390,9 +1390,11 @@ pub enum TypeError {
     },
 
     /// CB1: a function C can't call, handed to C as a function pointer.
-    #[error("`{name}` isn't a function C can call")]
+    /// `name` is `None` for an expression that only picks a function at run
+    /// time (an `if`, a field read): C needs code fixed when it's compiled.
+    #[error("not a function C can call")]
     NotCCallable {
-        name: String,
+        name: Option<String>,
         span: Span,
     },
 
