@@ -178,6 +178,7 @@ go down.
 | [resize_while_walking.rk](resize_while_walking.rk) | `push`/`insert` on a collection a plain `for` is walking, directly or through a lazy chain like `m.keys()` (LP8, E0814). Only `for mutate` was tracked |
 | [self_out_of_place.rk](self_out_of_place.rk) | `self` after another parameter, or on a free function (E0219) |
 | [conformance_and_extend_targets.rk](conformance_and_extend_targets.rk) | A conformance answering `-> Self` with another type (E0888), and `extend Shape.Circle` on a variant, which registered nowhere (E0356) |
+| [clone_wrong_shape.rk](clone_wrong_shape.rk) | A type's own `clone` that isn't `func clone(self) -> Self`: a non-Self answer, an extra parameter, no `self`, `mutate self`, `take self` (E1009). A holder's derived clone segfaulted or failed Cranelift's verifier |
 | [debug_wrong_shape.rk](debug_wrong_shape.rk) | A type's own `debug` that isn't `func debug(self) -> string`: an extra parameter, a non-string answer, `mutate self`, `take self`, one written for another interface (E1008). `{x:debug}` read garbage or crashed |
 | [two_owners_through_a_side_door.rk](two_owners_through_a_side_door.rk) | A struct-update spread that takes a non-Copy field moves its base; a closure capturing a moved value; returning a `with` binding (E0919) |
 | [linear_overwritten.rk](linear_overwritten.rk) | Assigning over a `@resource`, `Heap` or task handle that hasn't been consumed (L1, E0948) |

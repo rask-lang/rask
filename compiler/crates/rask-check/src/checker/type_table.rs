@@ -2945,14 +2945,23 @@ impl TypeTable {
     /// wants more arguments or returns something else isn't the copy a
     /// holder makes, so the type's fields still decide.
     fn is_own_clone(&self, m: &rask_types::MethodSig, id: TypeId) -> bool {
+        m.origin == rask_types::MethodOrigin::Declared && self.clone_shaped(m, id)
+    }
+
+    /// `func clone(self) -> Self` on `owner` (type.generics/CL2): the only
+    /// `clone` that `x.clone()`, a derived clone and a container's clone can
+    /// call. Another shape is refused where it is written (E1009) unless it
+    /// fills an interface's own `clone`, and either way the type has no clone
+    /// those callers can use.
+    pub fn clone_shaped(&self, m: &rask_types::MethodSig, owner: TypeId) -> bool {
         let returns_self = match &m.ret {
-            Type::Named(r) | Type::Generic { base: r, .. } => *r == id,
+            Type::Named(r) | Type::Generic { base: r, .. } => *r == owner,
+            Type::UnresolvedNamed(name) | Type::UnresolvedGeneric { name, .. } => {
+                self.get_type_id(name) == Some(owner)
+            }
             _ => false,
         };
-        m.origin == rask_types::MethodOrigin::Declared
-            && m.self_param == rask_types::SelfParam::Value
-            && m.params.is_empty()
-            && returns_self
+        m.self_param == rask_types::SelfParam::Value && m.params.is_empty() && returns_self
     }
 
     /// `depth` counts the generic instances between `ty` and the one the walk
