@@ -12066,3 +12066,67 @@ fn a_bad_read_names_its_address() {
     assert!(!protected.contains("at 0x0 "), "{protected}");
     assert!(wild.contains("fatal: SIGSEGV (address not reported"), "{wild}");
 }
+
+// E0835 always said `take p: …`. Inside a loop that only moves the error to
+// the second pass, and for a Cloneable type a copy is the simpler fix (#2517).
+// In a loop it now offers only `.clone()`; outside one, `.clone()` with `take`
+// as the alternative; for a type that can't be cloned, `take` as before.
+#[test]
+fn borrowed_param_given_away_suggests_clone() {
+    let looped = check_output(
+        "struct Pet { name: string }\n\
+         func keep(p: Pet, ps: Vec<Pet>) -> Vec<Pet> {\n    mut out: Vec<Pet> = Vec.new()\n    for q in ps {\n        out.push(p)\n    }\n    return out\n}\n\
+         func main() {}\n",
+    );
+    assert!(looped.contains("E0835") && looped.contains("`p.clone()`"), "{looped}");
+    assert!(looped.contains("taking `p` wouldn't help here"), "{looped}");
+    assert!(!looped.contains("this function should own it"), "{looped}");
+
+    let once = check_output(
+        "struct Pet { name: string }\n\
+         func once(p: Pet) -> Vec<Pet> {\n    mut out: Vec<Pet> = Vec.new()\n    out.push(p)\n    return out\n}\n\
+         func main() {}\n",
+    );
+    assert!(once.contains("E0835") && once.contains("`p.clone()`"), "{once}");
+    assert!(once.contains("this function should own it"), "{once}");
+
+    let resource = check_output(
+        "@resource\nstruct Conn { id: i32 }\n\
+         extend Conn {\n    public func close(take self) {}\n}\n\
+         func handle(c: Conn) {\n    c.close()\n}\n\
+         func main() {}\n",
+    );
+    assert!(resource.contains("E0835") && resource.contains("take it"), "{resource}");
+    assert!(!resource.contains(".clone()"), "{resource}");
+
+    // `Box<T>` is Cloneable only when its `T` is: with a bare `T` the
+    // caller's `Box<Conn>` would be closed twice through the copy.
+    let open = check_output(
+        "struct Holder<T> { v: T }\n\
+         func keep<T>(b: Holder<T>) -> Vec<Holder<T>> {\n    mut out: Vec<Holder<T>> = Vec.new()\n    out.push(b)\n    return out\n}\n\
+         func main() {}\n",
+    );
+    assert!(open.contains("E0835") && !open.contains(".clone()"), "{open}");
+
+    // A closure can't take what it captured either, so only the copy is offered.
+    let captured = check_output(
+        "struct Pet { name: string }\n\
+         func twice(f: func()) {\n    f()\n    f()\n}\n\
+         func keep(p: Pet) {\n    mut out: Vec<Pet> = Vec.new()\n    twice(|| {\n        out.push(p)\n    })\n}\n\
+         func main() {}\n",
+    );
+    assert!(captured.contains("`p.clone()`") && captured.contains("wouldn't help here"), "{captured}");
+
+    // A field's own type decides, not the parameter's: `Owner` is Cloneable
+    // by hand, `Bag` isn't.
+    let field = check_output(
+        "interface Speak {\n    func say(self) -> string\n}\n\
+         struct Bag { s: any Speak }\n\
+         extend Bag {\n    public func finish(take self) -> string { return self.s.say() }\n}\n\
+         struct Owner { bag: Bag, n: i64 }\n\
+         Owner implements Cloneable {\n    func clone(self) -> Owner { panic(\"no\") }\n}\n\
+         func handle(o: Owner) -> string {\n    return o.bag.finish()\n}\n\
+         func main() {}\n",
+    );
+    assert!(field.contains("E0835") && !field.contains(".clone()"), "{field}");
+}

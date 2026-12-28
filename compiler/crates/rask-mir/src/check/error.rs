@@ -246,6 +246,13 @@ pub enum OwnershipErrorKind {
         sink: Option<String>,
         /// A closure's parameter: the fix is spelled between the pipes.
         of_closure: bool,
+        /// Its declared type is Cloneable: handing on a copy is the fix.
+        cloneable: bool,
+        /// `take` on the declaration wouldn't fix it: the give-away runs
+        /// again in one call (a loop), so the second pass would find the
+        /// value gone, or it sits in a closure, which can't give away what
+        /// it captured.
+        only_a_copy: bool,
     },
 
     /// mem.parameters/PM2 with PM6: a `mutate` parameter consumed and not
