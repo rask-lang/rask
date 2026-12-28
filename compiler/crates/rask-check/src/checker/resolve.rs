@@ -894,7 +894,8 @@ impl TypeChecker {
         if method == "clone" && args.is_empty() {
             let progress = self.unify(&ty, &ret, span)?;
             let settled = self.ctx.apply(&ty);
-            if let Some(handle) = self.types.uncloneable_handle(&settled) {
+            let handle = self.types.clone_call_handle(&settled);
+            if let Some(handle) = handle {
                 self.errors.push(TypeError::CloneHandle {
                     ty: self.types.display_type(&settled),
                     method,

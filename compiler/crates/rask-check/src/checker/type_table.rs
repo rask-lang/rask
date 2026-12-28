@@ -2503,16 +2503,38 @@ impl TypeTable {
                 }
             }
         }
-        self.uncloneable_handle_in(ty, &mut Vec::new(), 0)
+        self.uncloneable_handle_in(ty, false, &mut Vec::new(), 0)
+    }
+
+    /// The handle a direct `x.clone()` call would copy, if any. Unlike
+    /// `uncloneable_handle`, a struct or enum that writes its own `clone`
+    /// ends the walk: the call runs that body, and a tuple, optional, field
+    /// or payload holding it clones it by calling it too. `Wrap.clone`
+    /// building a fresh box shares nothing, and what the body does with a box
+    /// is checked where it does it (#2436). A container's clone still copies
+    /// its elements without calling their clone (#2493), so a `Vec<Wrap>` is
+    /// still refused. An `extend Wrap<i64>` clone is `Wrap<i64>`'s alone.
+    pub fn clone_call_handle(&self, ty: &Type) -> Option<Type> {
+        if let Type::InterfaceObject { decl: Some(id), .. } = ty {
+            if let Some(TypeDef::Interface { methods, .. }) = self.get(*id) {
+                if methods.iter().any(|m| m.name == "clone") {
+                    return None;
+                }
+            }
+        }
+        self.uncloneable_handle_in(ty, true, &mut Vec::new(), 0)
     }
 
     /// `depth` counts the generic instances between `ty` and the one the walk
     /// started at. A struct that holds itself at a bigger type behind a `Vec`
     /// (`n: Vec<Grow<(T, T)>>`) has a new instance at every step, which `seen`
     /// never matches; past either limit nothing more is looked for (CT68).
+    /// `written` says a struct or enum's own written `clone` runs here, which
+    /// stops being true inside a container's elements.
     fn uncloneable_handle_in(
         &self,
         ty: &Type,
+        written: bool,
         seen: &mut Vec<(TypeId, Vec<GenericArg>)>,
         depth: usize,
     ) -> Option<Type> {
@@ -2528,13 +2550,14 @@ impl TypeTable {
             Type::Named(id) => (*id, &[]),
             Type::Generic { base, args } => (*base, args),
             Type::Tuple(parts) | Type::Union(parts) => {
-                return parts.iter().find_map(|t| self.uncloneable_handle_in(t, seen, depth));
+                return parts.iter().find_map(|t| self.uncloneable_handle_in(t, written, seen, depth));
             }
-            Type::Array { elem, .. } => return self.uncloneable_handle_in(elem, seen, depth),
+            // A fixed array copies its elements without calling their clone.
+            Type::Array { elem, .. } => return self.uncloneable_handle_in(elem, false, seen, depth),
             Type::Result { ok, err } => {
                 return self
-                    .uncloneable_handle_in(ok, seen, depth)
-                    .or_else(|| self.uncloneable_handle_in(err, seen, depth));
+                    .uncloneable_handle_in(ok, written, seen, depth)
+                    .or_else(|| self.uncloneable_handle_in(err, written, seen, depth));
             }
             Type::InterfaceObject { .. } => return Some(ty.clone()),
             _ => return None,
@@ -2550,10 +2573,17 @@ impl TypeTable {
             if !declares_clone {
                 return Some(ty.clone());
             }
-            // A container's clone copies its elements.
+            // A container's clone copies its elements, without calling
+            // their own clone (#2493).
             return args.iter().find_map(|a| match a {
-                GenericArg::Type(t) => self.uncloneable_handle_in(t, seen, depth + 1),
+                GenericArg::Type(t) => self.uncloneable_handle_in(t, false, seen, depth + 1),
             });
+        }
+        if written
+            && crate::reflect::instance_method(self, ty, "clone")
+                .is_some_and(|m| m.origin == rask_types::MethodOrigin::Declared)
+        {
+            return None;
         }
         if seen.iter().any(|(i, a)| *i == id && a.as_slice() == args) {
             return None;
@@ -2576,7 +2606,7 @@ impl TypeTable {
         slots
             .into_iter()
             .find_map(|t| {
-                self.uncloneable_handle_in(&crate::interfaces::substitute_type(t, &subst), seen, depth + 1)
+                self.uncloneable_handle_in(&crate::interfaces::substitute_type(t, &subst), written, seen, depth + 1)
             })
     }
 
