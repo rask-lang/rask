@@ -1833,14 +1833,6 @@ impl TypeChecker {
         // header its receiver fits (`resolve_method`).
         let mut new_methods = new_methods;
         if interface.is_none() && !header_args.is_empty() {
-            let suffix: String = owner_patterns
-                .iter()
-                .map(|t| t.to_string())
-                .collect::<Vec<_>>()
-                .join("_")
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-                .collect();
             let existing: Vec<(String, Vec<TypeExpr>)> = match self.types.get(type_id) {
                 Some(TypeDef::Struct { methods, .. })
                 | Some(TypeDef::Enum { methods, .. })
@@ -1856,14 +1848,7 @@ impl TypeChecker {
                 if !clashes {
                     continue;
                 }
-                let plain = sig.name.clone();
-                let filed = format!("{plain}__{suffix}");
-                let list = self.types.filed_methods.entry((type_id, plain.clone())).or_default();
-                if !list.contains(&filed) {
-                    list.push(filed.clone());
-                }
-                self.filed_methods.decls.insert((decl_id, plain), filed.clone());
-                sig.name = filed;
+                self.file_method(type_id, decl_id, sig);
             }
         }
         // G1: an empty operator conformance answers with the type's own
@@ -3225,6 +3210,70 @@ impl TypeChecker {
         all(method) && (method != "hash" || all("eq")) && copies()
     }
 
+    /// File `sig`, declared in block `block`, under a name of its own built
+    /// from its block's header: `join` in `extend Sequence<string>` becomes
+    /// `join__string`. A call reaches it through `TypeTable::filed_methods`,
+    /// which `resolve_method` and the lookups by plain name all read.
+    fn file_method(&mut self, type_id: rask_types::TypeId, block: rask_ast::NodeId, sig: &mut MethodSig) {
+        let suffix: String = sig
+            .owner_patterns
+            .iter()
+            .map(|t| t.to_string())
+            .collect::<Vec<_>>()
+            .join("_")
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let plain = sig.name.clone();
+        let filed = format!("{plain}__{suffix}");
+        let list = self.types.filed_methods.entry((type_id, plain.clone())).or_default();
+        if !list.contains(&filed) {
+            list.push(filed.clone());
+        }
+        self.filed_methods.decls.insert((block, plain), filed.clone());
+        sig.name = filed;
+    }
+
+    /// Whether `name` is written for every instance of type `id`, so nothing
+    /// is derived under it. A method declared only for some instances
+    /// (`extend Bx<i64> { func debug }`) leaves the derived one to the rest:
+    /// it moves to a name of its own (`debug__i64`), a call on a `Bx<i64>`
+    /// still picks it by header, and every other `Bx` gets the derived
+    /// `debug`. Taking the plain name for every instance ran the `i64` body
+    /// on a `Bx<string>`, or refused `bs.debug()` outright (#2464).
+    ///
+    /// A narrowed method in a conformance block isn't moved: such a block
+    /// isn't filed by name, so it keeps the name and the type derives
+    /// nothing under it, as before.
+    fn written_for_every_instance(&mut self, id: rask_types::TypeId, name: &str) -> bool {
+        let filed = self.types.filed_methods.get(&(id, name.to_string())).cloned().unwrap_or_default();
+        let Some(TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. }) = self.types.get(id) else {
+            return false;
+        };
+        let written: Vec<&MethodSig> =
+            methods.iter().filter(|m| m.name == name || filed.contains(&m.name)).collect();
+        if written.is_empty() {
+            return false;
+        }
+        if written.iter().any(|m| !Self::header_has_shape(m)) {
+            return true;
+        }
+        if !written.iter().any(|m| m.name == name) {
+            return false;
+        }
+        let Some(&block) = self.inherent_method_blocks.get(&(id, name.to_string())) else {
+            return true;
+        };
+        let mut sig = methods.iter().find(|m| m.name == name).cloned().expect("checked above");
+        self.file_method(id, block, &mut sig);
+        if let Some(TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. }) = self.types.get_mut(id) {
+            if let Some(m) = methods.iter_mut().find(|m| m.name == name) {
+                *m = sig;
+            }
+        }
+        false
+    }
+
     fn auto_derive_interfaces(&mut self) {
         use rask_types::TypeId;
 
@@ -3234,7 +3283,13 @@ impl TypeChecker {
             let Some(shape) = self.derive_shape(id) else { continue };
             let (methods, type_params) = (&shape.methods, &shape.type_params);
             let self_ty = Self::self_type_with_params(id, type_params);
-            let declared = |name: &str| methods.iter().any(|m| m.name == name);
+            let mut declared = std::collections::HashSet::new();
+            for name in ["eq", "hash", "clone", "compare", "lt", "le", "gt", "ge", "debug"] {
+                if self.written_for_every_instance(id, name) {
+                    declared.insert(name);
+                }
+            }
+            let declared = |name: &str| declared.contains(name);
             let sig = |name: &str, self_param: SelfParam, params: Vec<(Type, ParamMode)>, ret: Type| MethodSig {
                 param_names: Vec::new(),
                 origin: rask_types::MethodOrigin::Structural,

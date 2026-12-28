@@ -552,7 +552,7 @@ fn applicable<'t>(types: &TypeTable, c: &Concrete<'t>) -> Vec<(&'t rask_types::M
 /// it nothing. `None` for a type with no declaration.
 pub fn instance_method<'t>(types: &'t TypeTable, ty: &Type, name: &str) -> Option<&'t rask_types::MethodSig> {
     let c = concrete(types, ty, "methods").ok()?;
-    applicable(types, &c).into_iter().map(|(sig, _)| sig).find(|sig| sig.name == name)
+    applicable(types, &c).into_iter().map(|(sig, _)| sig).find(|sig| types.plain_method_name(c.id, &sig.name) == name)
 }
 
 /// `reflect.methods<T>()`: every method a `T` has — what `T.name(…)` or
@@ -564,7 +564,7 @@ pub fn methods(types: &TypeTable, ty: &Type) -> Result<Vec<MethodFact>, String> 
     let c = concrete(types, ty, "methods")?;
     let mut out: Vec<MethodFact> = Vec::new();
     for (sig, subst) in applicable(types, &c) {
-        let name = rask_stdlib::operators::method_display(&sig.name).to_string();
+        let name = rask_stdlib::operators::method_display(types.plain_method_name(c.id, &sig.name)).to_string();
         let ret = crate::substitute_type(&sig.ret, &subst);
         let fact = MethodFact {
             is_public: types.method_is_public(c.id, &name),

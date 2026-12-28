@@ -1696,14 +1696,39 @@ impl TypeTable {
             .filter(|m| m.name == name || filed.is_some_and(|f| f.contains(&m.name)))
             .filter(|m| m.decl.is_some())
             .collect();
-        if candidates.len() < 2 {
-            return candidates.first().copied();
+        // One block whose header has no shape covers every receiver. One
+        // with a shape covers only those that fit it: `extend Bx<i64>`'s
+        // `debug` isn't a `Bx<string>`'s (#2464).
+        if let [only] = candidates.as_slice() {
+            if !only.owner_patterns.iter().any(|p| Self::narrows(only, p)) {
+                return Some(only);
+            }
         }
         let args = match recv {
             Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => args.as_slice(),
             _ => &[],
         };
         candidates.into_iter().find(|m| self.header_fits(m, id, args))
+    }
+
+    /// Whether header pattern `p` of `sig`'s block lets in only some
+    /// arguments: anything but one of the block's own parameters.
+    pub(super) fn narrows(sig: &MethodSig, p: &TypeExpr) -> bool {
+        match p {
+            TypeExpr::Named { path, args } if args.is_empty() && path.len() == 1 => {
+                !sig.header_params.iter().any(|h| *h == path[0])
+            }
+            _ => true,
+        }
+    }
+
+    /// The name a method filed under `name` was written with: `debug` for
+    /// `debug__i64` (`filed_methods`). `name` itself when it isn't filed.
+    pub fn plain_method_name<'n>(&'n self, id: TypeId, name: &'n str) -> &'n str {
+        self.filed_methods
+            .iter()
+            .find(|((owner, _), filed)| *owner == id && filed.iter().any(|f| f == name))
+            .map_or(name, |((_, plain), _)| plain.as_str())
     }
 
     /// The name of the `to_string` that renders `recv`, when it's one filed
