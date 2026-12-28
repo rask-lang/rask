@@ -3443,7 +3443,7 @@ impl<'a> FunctionBuilder<'a> {
         let is_float = lhs_ty.is_float() || rhs_ty.is_float();
 
         // A mixed-signedness comparison is answered by *value* (#308). Both
-        // operands widen to i64, but they don't read the same way there: the
+        // operands widen to one width, but they don't read the same way there: the
         // unsigned side is a bit pattern and the signed side a number, so one
         // `icmp` can only be right for one of them. Native compared as unsigned
         // and said `5 > -1` was false; the interpreter compared as signed and
@@ -3461,27 +3461,34 @@ impl<'a> FunctionBuilder<'a> {
                 if mixed {
                     let signed_on_left = !lty.is_unsigned();
                     // Widen each side the way its own type reads — zero-extend an
-                    // unsigned operand, sign-extend a signed one. Branch on the
-                    // value's *actual* Cranelift type: a local's declared MIR
-                    // width and the width it's held at don't always agree, and
-                    // extending an i64 is a verifier error.
+                    // unsigned operand, sign-extend a signed one — to i64, or to
+                    // i128 when either side is 128-bit, so the unsigned side's
+                    // every bit pattern and the signed side's every value both
+                    // fit. Branch on the value's *actual* Cranelift type: a
+                    // local's declared MIR width and the width it's held at
+                    // don't always agree, and extending to its own width is a
+                    // verifier error.
+                    let wide = if lhs_ty == types::I128 || rhs_ty == types::I128 {
+                        types::I128
+                    } else {
+                        types::I64
+                    };
                     let widen = |b: &mut ClifFunctionBuilder, v: Value, ty: &MirType| -> Value {
                         let have = b.func.dfg.value_type(v);
-                        if have == types::I64 || !have.is_int() {
+                        if have == wide || !have.is_int() {
                             v
                         } else if ty.is_unsigned() {
-                            b.ins().uextend(types::I64, v)
+                            b.ins().uextend(wide, v)
                         } else {
-                            b.ins().sextend(types::I64, v)
+                            b.ins().sextend(wide, v)
                         }
                     };
-                    let l64 = widen(builder, lhs_val, lty);
-                    let r64 = widen(builder, rhs_val, rty);
-                    let zero = builder.ins().iconst(types::I64, 0);
+                    let lw = widen(builder, lhs_val, lty);
+                    let rw = widen(builder, rhs_val, rty);
                     let neg = if signed_on_left {
-                        builder.ins().icmp(IntCC::SignedLessThan, l64, zero)
+                        builder.ins().icmp_imm(IntCC::SignedLessThan, lw, 0)
                     } else {
-                        builder.ins().icmp(IntCC::SignedLessThan, r64, zero)
+                        builder.ins().icmp_imm(IntCC::SignedLessThan, rw, 0)
                     };
                     let ucc = match op {
                         BinOp::Eq => IntCC::Equal,
@@ -3492,7 +3499,7 @@ impl<'a> FunctionBuilder<'a> {
                         BinOp::Ge => IntCC::UnsignedGreaterThanOrEqual,
                         _ => unreachable!("checked by is_comparison"),
                     };
-                    let ucmp = builder.ins().icmp(ucc, l64, r64);
+                    let ucmp = builder.ins().icmp(ucc, lw, rw);
                     // What the answer is when the signed side *is* negative.
                     let when_neg = match (op, signed_on_left) {
                         (BinOp::Eq, _) => false,

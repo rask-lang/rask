@@ -2196,7 +2196,10 @@ impl<'a> MirLowerer<'a> {
             // wrap the bare side, which is what every other position does
             // and what the interpreter answers (#834).
             let (left_op, right_op) = if matches!(mir_op, crate::operand::BinOp::Eq | crate::operand::BinOp::Ne) {
-                self.align_optional_compare(left_op, &left_ty, right_op, &right_ty)
+                match self.align_optional_compare(mir_op, left_op, &left_ty, right_op, &right_ty) {
+                    super::OptionalCompare::Operands(l, r) => (l, r),
+                    super::OptionalCompare::Answered(v) => return Ok((v, MirType::Bool)),
+                }
             } else {
                 (left_op, right_op)
             };
@@ -8948,7 +8951,10 @@ impl<'a> MirLowerer<'a> {
                 // `a == v` is `a.eq(v)` after desugaring, so the optional/bare
                 // mismatch arrives here rather than at the `Binary` arm (#834).
                 let (lhs, rhs) = if matches!(mir_binop, crate::operand::BinOp::Eq | crate::operand::BinOp::Ne) {
-                    self.align_optional_compare(obj_op.clone(), obj_ty, rhs, &rhs_ty)
+                    match self.align_optional_compare(mir_binop, obj_op.clone(), obj_ty, rhs, &rhs_ty) {
+                        super::OptionalCompare::Operands(l, r) => (l, r),
+                        super::OptionalCompare::Answered(v) => return Ok(Some((v, MirType::Bool))),
+                    }
                 } else {
                     (obj_op.clone(), rhs)
                 };
