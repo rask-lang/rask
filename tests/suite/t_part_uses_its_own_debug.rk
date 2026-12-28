@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A derived `{x:debug}` renders each part with that part's own `debug` when
+// its type writes one (#2420). Before, only the top level used it: a `Pt`
+// with its own `debug` printed as `P1` alone but as `Pt(a: 1)` inside a
+// struct, a `Vec`, an optional or a failed assert.
+//
+// A generic type's instances share one layout, so the lookup goes by the
+// checker's type: `Bx<i64>` and `Bx<string>` each reach their own copy.
+//
+// Only `func debug(self) -> string` counts, and only one the instance has. A
+// `take self` or `mutate self` debug would use up or change a part the outer
+// render only borrows, so such a part renders by its fields instead.
+
+import memory.Link
+import memory.Rack
+
+struct Pt { a: i64 }
+extend Pt { func debug(self) -> string { return "P{self.a}" } }
+
+struct Bx<T> { v: T }
+extend Bx<T> { func debug(self) -> string { return "box {self.v}" } }
+
+struct Holds<T> { inner: T }
+
+struct Outer { p: Pt, b: Bx<i64>, m: Map<string, Pt> }
+
+enum Ev { One(Pt), Two }
+
+struct Tk { v: Vec<i64> }
+extend Tk { func debug(take self) -> string { return "TK{self.v.len()}" } }
+struct HoldTk { t: Tk }
+
+struct IntBox<T> { v: T }
+extend IntBox<i64> { func debug(self) -> string { return "int {self.v}" } }
+struct HoldIb { a: IntBox<i64>, b: IntBox<string> }
+
+struct Node { id: i64 }
+extend Node { func debug(self) -> string { return "N#{self.id}" } }
+struct HoldLink { l: Link<Node>? }
+
+test "a field, a map value and a generic field use their own debug" {
+    mut m: Map<string, Pt> = Map.new()
+    m.insert("k", Pt(a: 7))
+    let o = Outer(p: Pt(a: 1), b: Bx(v: 2), m: m)
+    assert "{o:debug}" == "Outer(p: P1, b: box 2, m: Map \{ \"k\": P7 \})"
+}
+
+test "each generic instance reaches its own copy" {
+    let h = Holds(inner: Bx(v: "s"))
+    assert "{h:debug}" == "Holds(inner: box s)"
+    let g = Holds(inner: Pt(a: 9))
+    assert "{g:debug}" == "Holds(inner: P9)"
+}
+
+test "elements, optionals, payloads and tuples" {
+    let vv = Vec.from([Vec.from([Pt(a: 1)])])
+    assert "{vv:debug}" == "[[P1]]"
+    let r: Pt? = Pt(a: 3)
+    assert "{r:debug}" == "P3"
+    let e = Ev.One(Pt(a: 5))
+    assert "{e:debug}" == "Ev.One(P5)"
+    let t = (Pt(a: 6), 1)
+    assert "{t:debug}" == "(P6, 1)"
+}
+
+test "a take-self debug is not borrowed for a part" {
+    let h = HoldTk(t: Tk(v: Vec.from([1, 2, 3])))
+    assert "{h:debug}" == "HoldTk(t: Tk(v: [1, 2, 3]))"
+    assert "{h:debug}" == "HoldTk(t: Tk(v: [1, 2, 3]))"
+    assert h.t.v.len() == 3
+}
+
+test "a debug written for one instance only" {
+    let h = HoldIb(a: IntBox(v: 4), b: IntBox(v: "t"))
+    assert "{h:debug}" == "HoldIb(a: int 4, b: IntBox(v: \"t\"))"
+}
+
+test "a link renders its node with the node's own debug" {
+    mut r: Rack<Node> = Rack.new()
+    let n = r.insert(Node(id: 1))
+    let h = HoldLink(l: n)
+    assert "{h:debug}" == "HoldLink(l: N#1)"
+}
