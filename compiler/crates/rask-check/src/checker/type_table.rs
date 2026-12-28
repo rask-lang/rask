@@ -2920,12 +2920,7 @@ impl TypeTable {
         seen: &mut Vec<(TypeId, Vec<GenericArg>)>,
         depth: usize,
     ) -> Option<Type> {
-        let nodes = std::cell::Cell::new(0usize);
-        ty.contains(&|_| {
-            nodes.set(nodes.get() + 1);
-            false
-        });
-        if depth > rask_types::INSTANTIATION_LIMIT || nodes.get() > rask_types::INSTANTIATION_SIZE_LIMIT {
+        if depth > rask_types::INSTANTIATION_LIMIT || rask_types::past_size_limit(ty) {
             return None;
         }
         let (id, args): (TypeId, &[GenericArg]) = match ty {

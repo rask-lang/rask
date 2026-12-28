@@ -1319,6 +1319,31 @@ impl<'a> InterfaceChecker<'a> {
     }
 
     /// Get methods available on a type.
+    /// Whether an instance with these arguments meets `m`'s `where` clause.
+    /// The clause is in the block's names for the parameters (`extend
+    /// Boxy<U> where U: Equal`), or the declaration's for a derived method,
+    /// which has no block. Not yet known while an argument is still abstract.
+    fn meets_owner_bounds(&self, m: &MethodSig, decl_params: &[String], args: &[rask_types::GenericArg]) -> bool {
+        if m.owner_bounds.is_empty() {
+            return true;
+        }
+        let names: Vec<&str> = if m.owner_patterns.is_empty() {
+            decl_params.iter().map(|p| p.as_str()).collect()
+        } else {
+            m.owner_patterns.iter().map(|p| p.bare_name().unwrap_or("")).collect()
+        };
+        m.owner_bounds.iter().all(|(param, bounds)| {
+            let Some(arg) = names.iter().position(|n| n == param).and_then(|i| args.get(i)) else {
+                return true;
+            };
+            let rask_types::GenericArg::Type(t) = arg;
+            is_abstract_arg(t)
+                || bounds.iter().all(|b| {
+                    InterfaceChecker::new(self.types).check_satisfies(t, b, Span::new(0, 0)).is_ok()
+                })
+        })
+    }
+
     fn get_type_methods(&self, ty: &Type) -> Vec<MethodSig> {
         let id = match ty {
             Type::Named(id) => Some(*id),
@@ -1339,18 +1364,25 @@ impl<'a> InterfaceChecker<'a> {
         // (AT10): `get(self) -> U` in `Boxed<U> implements Unwrap` is
         // `-> f64` on a `Boxed<f64>`, whatever the header called it.
         //
-        // A block whose header names a concrete argument holds only for that
-        // instance: `BufferedReader<TcpConnection> implements Writer` gives a
-        // `BufferedReader<File>` no `write`. A method call already refused it
-        // (E0981), but this list didn't, so a `W: Writer` bound or an `any
-        // Writer` took the reader over a File and ran the connection's
-        // `write` on it, writing to whatever its fields held as a descriptor.
+        // A method on an instance must be one this instance has. Two ways it
+        // isn't:
+        // - A block whose header names a concrete argument holds only for that
+        //   instance: `BufferedReader<TcpConnection> implements Writer` gives a
+        //   `BufferedReader<File>` no `write`. A method call already refused it
+        //   (E0981), but this list didn't, so a `W: Writer` bound or an `any
+        //   Writer` took the reader over a File and ran the connection's
+        //   `write` on it, writing to whatever its fields held as a descriptor.
+        // - A block with a `where` the instance doesn't meet: `Bx<f64>`'s
+        //   derived `hash` needs `f64: Hashable`. Kept, a `T: Hashable` bound
+        //   took `Bx<f64>` on the strength of a method no call could reach.
         let on_instance = |methods: &Vec<MethodSig>| -> Vec<MethodSig> {
             let Type::Generic { base, args } = ty else { return methods.clone() };
             let settled = args_settled(args);
+            let decl_params = self.types.get(*base).map(|d| d.type_params().to_vec()).unwrap_or_default();
             methods
                 .iter()
                 .filter(|m| !settled || self.types.header_fits(m, *base, args))
+                .filter(|m| self.meets_owner_bounds(m, &decl_params, args))
                 .map(|m| {
                     // The second of two blocks declaring `to_string` files it
                     // under a name of its own; the interface asks for the
@@ -1616,7 +1648,15 @@ pub(crate) fn is_self_placeholder(ty: &Type) -> bool {
 
 /// A generic argument that isn't a concrete type yet — an inference var or a
 /// bare type parameter. CC1 conditions on these are deferred until concrete.
+/// Whether a type argument is still abstract: a type variable or bare
+/// parameter, or a type built from one. `(T, T)` is as unknown as `T` until
+/// `T` is: a condition checked against it would refuse `Grow<(T, T)>` inside
+/// `Grow<T>`'s own derived `eq`.
 fn is_abstract_arg(ty: &Type) -> bool {
+    ty.contains(&is_abstract_leaf)
+}
+
+fn is_abstract_leaf(ty: &Type) -> bool {
     match ty {
         Type::Var(_) | Type::Error => true,
         Type::UnresolvedNamed(n) => {
