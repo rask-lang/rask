@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: `return` with a value in a test or benchmark
+//
+// A test returns nothing: it passes by reaching its end or a bare `return`.
+// `return 0` used to pass the checker, and native codegen then failed on a
+// value the test had no slot for (#2345).
+
+test "returns a value" {
+    return 0                             // ERROR: E0851
+}
+
+benchmark "returns a value" {
+    return 1                             // ERROR: E0851
+}
+
+// Fine: a bare `return`, and `try` still ends the test on an error.
+test "bare return" {
+    let v = try "3".parse<i64>()
+    if v == 3 {
+        return
+    }
+    assert false
+}
+
+func main() {}

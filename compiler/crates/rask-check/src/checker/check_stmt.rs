@@ -428,7 +428,20 @@ impl TypeChecker {
                 } else {
                     Type::Unit
                 };
-                if let Some(expected) = &self.current_return_type {
+                // A test or benchmark has no return type, which the `try`
+                // checks read as "the error ends the test". It returns
+                // nothing all the same: `return 0` passed here and native
+                // codegen then failed on a value the test has no slot for
+                // (#2345).
+                let expected = if self.in_test_body && self.current_return_type.is_none() {
+                    if let Some(v) = value {
+                        self.errors.push(TypeError::ValueFromTest { span: v.span });
+                    }
+                    None
+                } else {
+                    self.current_return_type.clone()
+                };
+                if let Some(expected) = &expected {
                     // Defer auto-wrap — the solver resolves this after
                     // method/field constraints are solved, so we know if the
                     // return expression is already a Result or needs wrapping.

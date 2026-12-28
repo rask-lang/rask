@@ -4084,15 +4084,16 @@ impl<'a> MirLowerer<'a> {
         // An equality operand is an argument position — `a == v` is `a.eq(v)`
         // after desugaring, and `v` is the argument.
         let site = rask_ast::coercion::CoercionSite::Argument;
-        // Integers of two widths meet at the wider one (CV1a), so `i64? ==
-        // i32` and `i32? == i64` both compare as `i64?`. Matching the payload
-        // exactly sent either straight to a raw compare of a 16-byte optional
-        // against a scalar, which read the scalar as an address (#1981).
+        // Numbers of two widths meet at the wider one (CV1a), so `i64? ==
+        // i32` and `i32? == i64` both compare as `i64?`, and `f64? == f32` as
+        // `f64?`. Matching the payload exactly sent either straight to a raw
+        // compare of a 16-byte optional against a scalar, which read the
+        // scalar as an address (#1981, #2354).
         let core = |ty: &MirType| payload_of(ty).unwrap_or_else(|| ty.clone());
         let (lc, rc) = (core(left_ty), core(right_ty));
         let shared = if lc == rc {
             lc
-        } else if lc.is_int_like() && rc.is_int_like() {
+        } else if Self::same_number_family(&lc, &rc) {
             let target = self.ctx.target();
             if rask_layout::size_of(&rc, target) > rask_layout::size_of(&lc, target) { rc } else { lc }
         } else {
@@ -4108,7 +4109,13 @@ impl<'a> MirLowerer<'a> {
         (left, right)
     }
 
-    /// An optional over a narrower integer rebuilt over the wider one `dst`
+    /// Both integers or both floats: a pair where the narrower widens into
+    /// the wider without a written conversion (CV1a).
+    fn same_number_family(a: &MirType, b: &MirType) -> bool {
+        (a.is_int_like() && b.is_int_like()) || (a.is_float() && b.is_float())
+    }
+
+    /// An optional over a narrower number rebuilt over the wider one `dst`
     /// asks for, at any depth (`i32??` into `i64??`): the tag copied, the
     /// payload widened. `None` when nothing needs converting.
     ///
@@ -4125,8 +4132,7 @@ impl<'a> MirLowerer<'a> {
         if src_layers.len() != dst_layers.len()
             || !all_options(&src_layers)
             || !all_options(&dst_layers)
-            || !src_core.is_int_like()
-            || !dst_core.is_int_like()
+            || !Self::same_number_family(&src_core, &dst_core)
             || src_core == dst_core
         {
             return None;

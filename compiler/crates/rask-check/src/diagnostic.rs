@@ -1374,6 +1374,12 @@ impl ToDiagnostic for crate::TypeError {
                 .with_fix("end this path in `panic(…)` or `exit(…)`, or drop `@noreturn`")
                 .with_why("a `@noreturn` function never comes back, so there's nothing for `return` to do"),
 
+            ValueFromTest { span } => Diagnostic::error("a test returns nothing, so `return` can't hand back a value")
+                .with_code("E0851")
+                .with_primary(*span, "this value has nowhere to go")
+                .with_fix("write `return` on its own to end the test early, or `assert` on the value")
+                .with_why("a test or benchmark passes by reaching its end or a bare `return`, and fails on a failed `assert`, a `panic` or an error out of `try`"),
+
             GenericError(msg, span) => Diagnostic::error(format!("generic argument error: {}", msg))
                 .with_code("E0319")
                 .with_primary(*span, "invalid generic argument")
