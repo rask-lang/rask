@@ -125,6 +125,10 @@ void rask_stack_guard_fiber_start(char *lo, char *hi);
 _Noreturn void rask_stack_overflow_at(const char *file, int32_t line, int32_t col);
 // Put the limit back once the catch that ends an overflow has landed.
 void rask_stack_limit_restore(void);
+// The interpreter's stack position for the program while it calls C
+// (stack_guard.c), NULL outside one; the swap returns the previous one.
+char *rask_stack_program_sp(void);
+char *rask_stack_program_sp_swap(char *sp);
 // A catch landed: drop a release queue whose drain the panic unwound (vec.c).
 void rask_release_unwound(void);
 // The stack bounds' part of `rask_task_tls_swap`.
@@ -1528,6 +1532,8 @@ typedef struct RaskCaughtPanic {
     int   located;   // the message starts with `file:line: `
 } RaskCaughtPanic;
 RaskCaughtPanic *rask_panic_catch(void (*fn)(void *, void *), void *a, void *b);
+// For a caller that passes the panic on: an overflow stays in force (panic.c).
+RaskCaughtPanic *rask_panic_catch_passing(void (*fn)(void *, void *), void *a, void *b);
 void             rask_panic_discard(RaskCaughtPanic *caught);
 
 // Task ids (ctrl.panic/F1) — used internally by thread.c/green.c to prefix
@@ -1838,7 +1844,7 @@ void rask_unwind_pop(RaskUnwindRec *rec);
 void rask_ensure_run_all(void);
 
 // A panic carried through frames the runtime doesn't see: the interpreter's,
-// which catch each C call's panic (rask_panic_catch) and hand it outward
+// which catch each C call's panic (rask_panic_catch_passing) and hand it outward
 // themselves. Each frame notes the head on entry and runs what a panic would
 // have run down to it on the way out; the outermost raises it again.
 void *rask_unwind_head(void);

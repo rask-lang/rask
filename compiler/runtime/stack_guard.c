@@ -27,6 +27,13 @@
 // Only C code that ran past the whole reserve reaches it, and a fault there
 // aborts with a message instead of a bare SIGSEGV.
 //
+// The interpreter (rask-miri) keeps Rask frames off the host stack and
+// answers the program's stack-pointer reads with where those frames would
+// be natively. While it calls C it sets `program_sp` to that position, so the
+// catch that decides whether an overflow is over asks where the program is,
+// not where the interpreter's own C frame happens to sit. Compiled code
+// never sets it.
+//
 // A task carries its stack's bounds with it: they are part of the state
 // `rask_task_tls_swap` moves when a fiber switches on or off a thread, and a
 // fiber sets them when it starts (`rask_stack_guard_fiber_start`).
@@ -54,6 +61,7 @@ typedef struct StackBounds {
     char *hi;
     char *normal;   // the limit while no overflow is unwinding
     int   in_task;
+    char *program_sp;   // set by the interpreter; NULL for compiled code
 } StackBounds;
 
 static __thread StackBounds tl_bounds;
@@ -65,6 +73,7 @@ static void set_bounds(char *lo, char *hi, int in_task) {
     tl_bounds.hi = hi;
     tl_bounds.normal = lo + reserve;
     tl_bounds.in_task = in_task;
+    tl_bounds.program_sp = NULL;
     rask_stack_limit = tl_bounds.normal;
 }
 
@@ -107,12 +116,22 @@ _Noreturn void rask_stack_overflow_at(const char *file, int32_t line, int32_t co
                         kib, tl_bounds.in_task ? "task" : "thread"));
 }
 
+char *rask_stack_program_sp(void) {
+    return tl_bounds.program_sp;
+}
+
+char *rask_stack_program_sp_swap(char *sp) {
+    char *old = tl_bounds.program_sp;
+    tl_bounds.program_sp = sp;
+    return old;
+}
+
 // Called by every catch once it has landed. A catch inside an ensure that is
 // still unwinding an overflow is itself below the normal limit, and leaves
 // it lowered; the catch above the limit ends the overflow.
 void rask_stack_limit_restore(void) {
-    if (rask_stack_limit != tl_bounds.normal
-        && (char *)__builtin_frame_address(0) >= tl_bounds.normal) {
+    char *here = tl_bounds.program_sp ? tl_bounds.program_sp : (char *)__builtin_frame_address(0);
+    if (rask_stack_limit != tl_bounds.normal && here >= tl_bounds.normal) {
         rask_stack_limit = tl_bounds.normal;
     }
 }

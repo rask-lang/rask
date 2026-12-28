@@ -9,7 +9,7 @@
 //! where there is no libffi, a direct call through a function pointer of the
 //! right wasm type (`direct`).
 //!
-//! Every call into C runs under `rask_panic_catch`, so a Rask panic raised in
+//! Every call into C runs under `rask_panic_catch_passing`, so a Rask panic raised in
 //! C comes back here as a value instead of `longjmp`ing over interpreter
 //! frames that hold heap memory.
 
@@ -77,13 +77,16 @@ struct CaughtPanic {
 }
 
 extern "C" {
-    fn rask_panic_catch(
+    fn rask_panic_catch_passing(
         f: unsafe extern "C" fn(*mut c_void, *mut c_void),
         a: *mut c_void,
         b: *mut c_void,
     ) -> *mut CaughtPanic;
     pub(crate) fn rask_unwind_head() -> *mut c_void;
+    pub(crate) fn rask_stack_limit_restore();
     pub(crate) fn rask_unwind_run_to(head: *mut c_void);
+    pub(crate) fn rask_stack_program_sp() -> *mut c_char;
+    pub(crate) fn rask_stack_program_sp_swap(sp: *mut c_char) -> *mut c_char;
     fn rask_panic_release_held();
     pub(crate) fn rask_panic_rethrow(msg: *mut c_char, located: c_int) -> !;
 }
@@ -201,7 +204,7 @@ impl NativeSig {
         // SAFETY: `packet` names a function with this signature, and every
         // pointer in it outlives the call.
         CATCHING.with(|c| c.set(c.get() + 1));
-        let caught = unsafe { rask_panic_catch(call_thunk, &mut packet as *mut backend::Packet as *mut c_void, std::ptr::null_mut()) };
+        let caught = unsafe { rask_panic_catch_passing(call_thunk, &mut packet as *mut backend::Packet as *mut c_void, std::ptr::null_mut()) };
         CATCHING.with(|c| c.set(c.get() - 1));
         if !caught.is_null() {
             if let Some(trap) = SMUGGLED.with(|s| s.borrow_mut().take()) {

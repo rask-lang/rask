@@ -97,7 +97,7 @@ impl How {
 }
 
 /// One `ffi_call`, laid out before the call so nothing is allocated inside
-/// `rask_panic_catch`.
+/// `rask_panic_catch_passing`.
 pub(super) struct Packet {
     cif: *mut raw::ffi_cif,
     func: usize,

@@ -11,7 +11,7 @@
 //! the playground build (wasm64) through a caller generated per signature
 //! shape (`ffi`).
 //!
-//! Panics: a C call runs under `rask_panic_catch`, so a panic comes back as a
+//! Panics: a C call runs under `rask_panic_catch_passing`, so a panic comes back as a
 //! value instead of a `longjmp` over Rust frames. It travels up the
 //! interpreted frames as `Trap::Panic`, each running the unwind records it
 //! pushed, and is raised again (`rask_panic_rethrow`) where the interpreter

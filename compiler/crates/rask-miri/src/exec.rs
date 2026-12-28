@@ -9,6 +9,7 @@
 //! its own frame are real addresses C can read.
 
 use std::alloc::Layout;
+use std::ffi::c_char;
 use std::mem::MaybeUninit;
 use std::sync::OnceLock;
 
@@ -195,6 +196,10 @@ fn decode(p: &Program, func: &ir::Function) -> Result<Decoded, String> {
 /// of small functions compiled natively takes about this much per call.
 const FRAME_OVERHEAD: usize = 48;
 
+/// What the C frames between an interpreted call into C and C's call back
+/// into Rask (a sort and its comparator call, say) cost natively, roughly.
+const C_BETWEEN: usize = 256;
+
 /// Slot memory a run loop has before it allocates: enough for the frames of
 /// a callback from C that calls nothing deep.
 const FIRST_CHUNK: usize = 1024;
@@ -334,16 +339,28 @@ fn unwinding(e: &Trap, idx: usize, loc: u32) {
 /// comes back here and starts another loop.
 ///
 /// The program's stack checks still work: `get_stack_pointer` answers with
-/// the host stack pointer where the loop began, less what the frames above
-/// it would cost natively. So the stack limit stops a recursion at about the
-/// depth a native build reaches, with the same panic.
+/// where the loop's first frame would be natively, less what the frames
+/// above it would cost natively. So the stack limit stops a recursion at
+/// about the depth a native build reaches, with the same panic. A loop C
+/// started also really uses host stack, and starts no higher than that; a
+/// recursion through a callback costs the host a few KiB a level and runs
+/// out sooner than native, with the same panic.
 pub(crate) fn call(p: &'static Program, idx: usize, args: &[u128]) -> Result<Vec<u128>, Trap> {
     if p.funcs[idx].body.is_none() {
         return ffi::call_import(p, idx, args);
     }
     let mut first = MaybeUninit::<FirstChunk>::uninit();
     let mut slots = Slots::new(first.as_mut_ptr() as usize);
-    let sp = &first as *const _ as usize;
+    let host = &first as *const _ as usize;
+    // SAFETY: reads a thread-local.
+    let caller = unsafe { ffi::rask_stack_program_sp() } as usize;
+    let sp = match caller {
+        0 => host,
+        // C called back into Rask: the program's stack goes on below the
+        // interpreted frame that called C, past the C frames between. The
+        // host stack is the floor: what this loop itself uses is real.
+        caller => host.min(caller.saturating_sub(C_BETWEEN)),
+    };
     let mut used = 0usize;
     let mut spare: Vec<Vec<u128>> = Vec::new();
     let mut stack: Vec<Frame> = Vec::new();
@@ -389,12 +406,26 @@ pub(crate) fn call(p: &'static Program, idx: usize, args: &[u128]) -> Result<Vec
         if matches!(failed, Trap::Panic { .. }) {
             // The unwind records this frame pushed may live in its slots:
             // run them before the slots go.
+            // They run where the frame is, as natively.
             // SAFETY: `head` is a record below this frame's, still live.
-            unsafe { ffi::rask_unwind_run_to(cur.head) };
+            unsafe {
+                let outer = ffi::rask_stack_program_sp_swap((sp - used) as *mut c_char);
+                ffi::rask_unwind_run_to(cur.head);
+                ffi::rask_stack_program_sp_swap(outer);
+            }
         }
         leave(cur, &mut slots, &mut spare, &mut used);
         match stack.pop() {
-            None => return Err(failed),
+            None => {
+                if caller == 0 && matches!(failed, Trap::Panic { .. }) {
+                    // The program's frames on this stack are all gone, so an
+                    // overflow is over (the C catches on the way here passed
+                    // it on).
+                    // SAFETY: plain thread-local update.
+                    unsafe { ffi::rask_stack_limit_restore() };
+                }
+                return Err(failed);
+            }
             Some(caller) => {
                 cur = caller;
                 track::pop(cur.calling.take());
@@ -656,6 +687,8 @@ fn exec(p: &'static Program, f: &mut Frame, tmp: &mut Vec<u128>, sp: usize) -> R
                         (f.block, f.pc) = (at, pc);
                         return Ok(Exit::Call(t));
                     }
+                    // SAFETY: plain thread-local swaps; put back below.
+                    let outer = unsafe { ffi::rask_stack_program_sp_swap(sp as *mut c_char) };
                     let rets = track::calling(idx, inst.loc, || match target {
                         Some(t) => ffi::call_import(p, t, tmp),
                         None => {
@@ -670,8 +703,10 @@ fn exec(p: &'static Program, f: &mut Frame, tmp: &mut Vec<u128>, sp: usize) -> R
                             }
                             native.call(callee, tmp)
                         }
-                    })
-                    .inspect_err(|e| unwinding(e, idx, inst.loc))?;
+                    });
+                    // SAFETY: as above.
+                    unsafe { ffi::rask_stack_program_sp_swap(outer) };
+                    let rets = rets.inspect_err(|e| unwinding(e, idx, inst.loc))?;
                     for (&r, v) in inst.results.iter().zip(rets) {
                         regs[r as usize] = v;
                     }
