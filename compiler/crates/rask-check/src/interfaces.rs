@@ -1357,6 +1357,11 @@ impl<'a> InterfaceChecker<'a> {
                 .iter()
                 .filter(|m| !settled || self.types.header_fits(m, *base, args))
                 .map(|m| {
+                    // The second of two blocks declaring `to_string` files it
+                    // under a name of its own; the interface asks for the
+                    // written one.
+                    let mut m = m.clone();
+                    m.name = self.types.written_method_name(*base, &m.name).to_string();
                     let map: HashMap<String, Type> = m
                         .owner_patterns
                         .iter()
@@ -1366,7 +1371,7 @@ impl<'a> InterfaceChecker<'a> {
                             _ => None,
                         })
                         .collect();
-                    substitute_signature(m, &map)
+                    substitute_signature(&m, &map)
                 })
                 .collect()
         };

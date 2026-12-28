@@ -26,7 +26,8 @@ test "a server answers each line through the reader it reads from" {
         mut client = BufferedReader.new(net.tcp_connect(addr)!)
         ensure client.take().close()
         client.write_text("one\n")!
-        client.write_bytes([116, 119, 111, 10])!   // "two\n"
+        client.write_bytes([116, 119, 111])!   // "two"
+        assert client.write([10])! == 1
         client.flush()!
         assert client.read_line()! == "echo one"
         assert client.read_line()! == "echo two"

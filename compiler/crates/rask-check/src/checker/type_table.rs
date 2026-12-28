@@ -1678,6 +1678,15 @@ impl TypeTable {
         }
     }
 
+    /// The name a method was written under, when it's one a later block's
+    /// clashing declaration was filed under (`to_string__…` → `to_string`). Anything else comes back as it is.
+    pub fn written_method_name<'n>(&'n self, id: TypeId, name: &'n str) -> &'n str {
+        self.filed_methods
+            .iter()
+            .find(|((t, _), filed)| *t == id && filed.iter().any(|f| f == name))
+            .map_or(name, |((_, plain), _)| plain.as_str())
+    }
+
     /// The method named `name` on `recv` whose block's header the receiver
     /// fits. Two blocks with different headers can each declare `name`; the
     /// later one is filed under a name of its own, and a call picks by header
