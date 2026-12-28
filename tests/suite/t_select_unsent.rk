@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A send arm that doesn't fire still owns its payload, and the select releases
+// it. It used to stay in the probe's buffer for good, so every untaken send
+// leaked its value (#2292). The leak gate runs these under the leak check.
+
+import async.{Channel}
+import memory.Rack
+
+struct Conn {
+    fd: i64
+}
+
+func words() -> Vec<string> {
+    return Vec.from(["a".to_string(), "b".to_string()])
+}
+
+test "the default arm runs, and the unsent value is released" {
+    let (tx, rx) = Channel<Vec<string>>.buffered(1)
+    let _ = tx.send(words())
+    let r = select {
+        tx <- words() => "sent",
+        _ => "full",
+    }
+    assert r == "full"
+    let got = rx.receive()!
+    assert got.len() == 2
+}
+
+test "the other send arm fires; this one's value is released" {
+    let (tx1, rx1) = Channel<Vec<string>>.buffered(1)
+    let (tx2, rx2) = Channel<Vec<string>>.buffered(1)
+    let _ = tx1.send(words())
+    let r = select_priority {
+        tx1 <- words() => 1,
+        tx2 <- words() => 2,
+    }!
+    assert r == 2
+    assert rx1.receive()!.len() == 2
+    assert rx2.receive()!.len() == 2
+}
+
+test "a receive arm fires; the send arm's value is released" {
+    let (tx, rx) = Channel<Vec<string>>.buffered(1)
+    let (otx, orx) = Channel<Vec<string>>.buffered(1)
+    let _ = otx.send(words())
+    let _ = tx.send(words())
+    let n = select_priority {
+        orx -> v => v.len(),
+        tx <- words() => 0,
+    }!
+    assert n == 2
+    assert rx.receive()!.len() == 2
+}
+
+test "a closed channel ends the select; the value is released" {
+    let (tx, rx) = Channel<Vec<string>>.buffered(1)
+    rx.close()!
+    mut closed = false
+    match select {
+        tx <- words() => true,
+    } {
+        bool as _ => {}
+        SelectError.Closed => { closed = true }
+        SelectError.Cancelled => {}
+    }
+    assert closed
+}
+
+test "a rack in an untaken send arm is released" {
+    let (tx, rx) = Channel<Rack<Conn>>.buffered(1)
+    let _ = tx.send(Rack.new())
+    mut r = Rack<Conn>.new()
+    r.insert(Conn(fd: 3))
+    let fired = select {
+        tx <- r => "sent",
+        _ => "full",
+    }
+    assert fired == "full"
+    let got = rx.receive()!
+    assert got.len() == 0
+}
+
+test "an untaken send in a loop releases each round's value" {
+    let (tx, rx) = Channel<Vec<string>>.buffered(1)
+    let _ = tx.send(words())
+    mut full = 0
+    for _ in 0..5 {
+        select {
+            tx <- words() => {},
+            _ => { full += 1 },
+        }
+    }
+    assert full == 5
+    assert rx.receive()!.len() == 2
+}

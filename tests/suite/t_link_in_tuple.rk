@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A tuple holding a link dies with that link's node, and no sooner (#2289).
+import memory.Link
+import memory.Rack
+
+struct Conn { fd: i64, peer: Link<Conn>? }
+
+test "deleting another node leaves a tuple's link alive" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1, peer: none))
+    let b = r.insert(Conn(fd: 2, peer: none))
+    let t = (a, 5)
+    r.delete(b)
+    assert t.0.fd == 1
+}
+
+test "a tuple's other parts outlive its link" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1, peer: none))
+    let t = (a, 5)
+    assert t.0.fd == 1
+    r.clear()
+    assert t.1 == 5
+}

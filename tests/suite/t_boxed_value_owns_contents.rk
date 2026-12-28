@@ -25,7 +25,7 @@
 // not deep clone on its own — the cost would be invisible.
 //
 // What that rules out is copying a box when a container is *derived* from
-// another: `clone`, `skip`, `take` and `chunks` all copy element bytes, and a
+// another: `skip`, `take` and `chunks` all copy element bytes, and a
 // box's element is a pointer. Copying the block gave two containers one value
 // and the second release segfaulted; copying the value means copying whatever
 // it holds. So the block counts references and a derived container shares —
@@ -92,18 +92,8 @@ test "type.interfaces — a boxed value per turn, all owned by the container" {
 }
 
 // The shape that segfaulted. Two containers, one set of boxes, and the second
-// release must not free a block the first already gave back.
-test "type.interfaces — a derived container shares its boxes" {
-    mut boxes: Vec<any Describes> = []
-    boxes.push(made(5))
-    boxes.push(made(6))
-
-    let copy = boxes.clone()
-    assert copy.len() == 2
-    assert copy[0].describe() == "value 5, long enough to allocate a buffer:2"
-    assert boxes[1].describe() == "value 6, long enough to allocate a buffer:2"
-}
-
+// release must not free a block the first already gave back. (`clone` itself
+// is refused: a copy that shares its boxes isn't a copy, E0965.)
 test "type.interfaces — skip and take share boxes too" {
     mut boxes: Vec<any Describes> = []
     boxes.push(made(7))
