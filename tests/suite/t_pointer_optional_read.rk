@@ -84,3 +84,24 @@ test "a deref of a box holding an optional" {
     ensure drop(hs)
     assert (*hs ?? "-") == "S"
 }
+
+struct Trip { a: i64, b: i64, c: i64 }
+
+test "binding the payload of a box's optional leaves the box owing its drop" {
+    let t0: Trip? = Trip(a: 1, b: 2, c: 3)
+    let ht: Heap<Trip?> = Heap(t0)
+    ensure drop(ht)
+    mut sum = 0
+    if (*ht)? as g {
+        sum = g.a + g.b + g.c
+    }
+    assert sum == 6
+    let v0: Vec<i64>? = Vec.from([4, 5])
+    let hv: Heap<Vec<i64>?> = Heap(v0)
+    ensure drop(hv)
+    mut n = 0
+    if (*hv)? as v {
+        n = v.len()
+    }
+    assert n == 2
+}

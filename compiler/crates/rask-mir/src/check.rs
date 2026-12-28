@@ -2804,9 +2804,13 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
                 // A match arm binding a variant's payload: what was owed is
                 // the binding's now (`More(h, next) => …` owes `h`, not the
                 // list it came from). Reading the tag alone settles nothing.
+                // Nor does binding the payload of a box's optional: `(*hb)?
+                // as g` reads through `hb`, which still owes its `drop`.
                 if frame.can_hold_linear(*dst) && frame.is_variant_value(base) {
                     if let Some(v) = uses::operand_local(base).and_then(|b| frame.linear(b)) {
-                        frame.settle(v, state);
+                        if frame.is_variant_value(&MirOperand::Local(v)) {
+                            frame.settle(v, state);
+                        }
                     }
                 }
             }
