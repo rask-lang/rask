@@ -251,6 +251,34 @@ fn operator_filed_name(decl: &Decl, method: &FnDecl, conformance_interfaces: &Ha
     rask_stdlib::operators::conformance_method_name(&i.target_ty, t, iface, &method.name)
 }
 
+/// The generic owner a method in `parent_decl` binds, if any: the
+/// parameters an `extend Wrapper<T>` header says, or else `type_params`, the
+/// owning type's. The header may leave them out (`extend Wrapper`); without
+/// the fallback such a method had no parameters to bind and never got a
+/// per-receiver copy, so one `Wrapper_get` returning a word served
+/// `Wrapper<f64>` and `Wrapper<string>` alike (#916).
+fn method_owner(target: &TypeExpr, parent_decl: &Decl, type_params: Option<&[String]>) -> Option<MethodOwner> {
+    let type_name = target.name()?;
+    let header_params = match &parent_decl.kind {
+        DeclKind::Impl(i) => i.header_params.as_deref(),
+        _ => None,
+    };
+    let mut owner = header_owner(target, header_params).or_else(|| {
+        type_params.filter(|params| !params.is_empty()).map(|params| MethodOwner {
+            template: TypeExpr::generic(type_name.clone(), params.iter().map(TypeExpr::named).collect()),
+            params: params.to_vec(),
+            bounds: Vec::new(),
+        })
+    })?;
+    owner.bounds = match &parent_decl.kind {
+        DeclKind::Impl(i) => i.where_bounds.clone(),
+        DeclKind::Struct(s) => s.type_params.clone(),
+        DeclKind::Enum(e) => e.type_params.clone(),
+        _ => Vec::new(),
+    };
+    Some(owner)
+}
+
 /// Wrap a method FnDecl as a top-level Decl and register it under its
 /// qualified name (Type_method).
 fn register_method(
@@ -263,41 +291,9 @@ fn register_method(
 ) {
     let Some(type_name) = target.name() else { return };
     let qualified = format!("{}_{}", type_name, method.name);
-    // `extend Wrapper<T>` says its parameters in the header. `extend Wrapper`
-    // doesn't, and the owning declaration is where they live — the header is
-    // allowed to leave them out. Without this fallback such a method had no
-    // parameters to bind, so it never got a per-receiver copy: one shared
-    // `Wrapper_get` returning a word served `Wrapper<f64>` (which read the
-    // double's bits as an integer) and `Wrapper<string>` (which segfaulted on a
-    // 16-byte value in an 8-byte return slot) alike (#916).
-    let header_params = match &parent_decl.kind {
-        DeclKind::Impl(i) => i.header_params.as_deref(),
-        _ => None,
-    };
-    let owner = header_owner(target, header_params).or_else(|| {
-        owner_params
-            .get(&type_name)
-            .filter(|params| !params.is_empty())
-            .map(|params| MethodOwner {
-                template: TypeExpr::generic(
-                    type_name.clone(),
-                    params.iter().map(TypeExpr::named).collect(),
-                ),
-                params: params.clone(),
-                bounds: Vec::new(),
-            })
-    });
-    // The owner's bare name, generic or not: a per-receiver copy in `run`
-    // replaces it with the instantiated type, and the template itself is laid
-    // out by the shared layout that name finds.
     let method = with_self_type(method, &TypeExpr::named(type_name.as_str()));
-    if let Some(mut owner) = owner {
-        owner.bounds = match &parent_decl.kind {
-            DeclKind::Impl(i) => i.where_bounds.clone(),
-            DeclKind::Struct(s) => s.type_params.clone(),
-            DeclKind::Enum(e) => e.type_params.clone(),
-            _ => Vec::new(),
-        };
+    let fallback = owner_params.get(&type_name).map(Vec::as_slice);
+    if let Some(owner) = method_owner(target, parent_decl, fallback) {
         method_owners.insert(qualified.clone(), owner);
     }
     let wrapped = Decl {
@@ -526,6 +522,7 @@ impl<'a> Monomorphizer<'a> {
         for (type_id, decl_ids) in owned {
             let type_name = typed.types.type_name(type_id);
             let self_owner = TypeExpr::named(type_name.as_str());
+            let type_params = typed.types.get(type_id).map(|def| def.type_params());
 
             for decl_id in decl_ids {
                 let Some(decl) = by_id.get(&decl_id) else { continue };
@@ -535,6 +532,12 @@ impl<'a> Monomorphizer<'a> {
                 // The checker decides which blocks those are and the call site
                 // asks for the same name.
                 let suffix = typed.conformance_disambiguation.get(&decl_id);
+                let target = match &decl.kind {
+                    DeclKind::Impl(i) => i.target_ty.clone(),
+                    DeclKind::Struct(s) => TypeExpr::named(s.name.as_str()),
+                    DeclKind::Enum(e) => TypeExpr::named(e.name.as_str()),
+                    _ => continue,
+                };
                 for method in methods_of(decl) {
                     let name = operator_filed_name(decl, method, &typed.conformance_interfaces)
                         .unwrap_or_else(|| method.name.clone());
@@ -547,6 +550,14 @@ impl<'a> Monomorphizer<'a> {
                         id: decl.id,
                         kind: DeclKind::Fn(with_self_type(method, &self_owner)),
                         span: decl.span,
+                    };
+                    // The owner goes under the same symbol, so a call on
+                    // `Staged<f64>` finds the parameters to copy the body at.
+                    // The owning type's parameters come from the checker: by
+                    // name, a program `Staged<T>` and the stdlib's are one.
+                    match method_owner(&target, decl, type_params) {
+                        Some(owner) => self.symbols.owners.insert(qualified.clone(), owner),
+                        None => self.symbols.owners.remove(&qualified),
                     };
                     self.bound_symbols.insert(method.id, qualified.clone());
                     self.method_table.insert(qualified, body);

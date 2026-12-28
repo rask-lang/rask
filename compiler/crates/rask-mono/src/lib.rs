@@ -1271,6 +1271,8 @@ mod tests {
             symbols: rask_resolve::SymbolTable::new(),
             mutate_self_fns: std::collections::HashSet::new(),
             fn_sigs: HashMap::new(),
+            const_types: HashMap::new(),
+            extern_sigs: HashMap::new(),
             c_fn_pointers: std::collections::HashSet::new(),
             c_contexts: std::collections::HashMap::new(),
             c_macro_calls: std::collections::HashMap::new(),
