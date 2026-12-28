@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // A required link in a tuple or array element has no `none` the rack could
 // set it to, so it is a local link: it dies when its node may be deleted,
-// as a bare link does (#2289).
+// as a bare link does (#2289). The same holds in the block a `Heap` owns:
+// delete left it there and the read saw the next node in the slot (#2390).
+import memory.Heap
 import memory.Link
 import memory.Rack
 
@@ -19,4 +21,12 @@ func main() {
     r.clear()
     // ERROR: the clear may have deleted the node `t.0` names [E0328]
     println("{t.0.fd}")
+
+    mut g: Rack<Conn> = Rack.new()
+    let c = g.insert(Conn(fd: 3, peer: none))
+    let h = Heap((1, c))
+    ensure drop(h)
+    g.delete(c)
+    // ERROR: `h` may name a deleted node [E0328]
+    println("{(*h).1.fd}")
 }

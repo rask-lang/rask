@@ -51,6 +51,7 @@ impl BlockBuilder {
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
+            lent_entries: Default::default(),
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
@@ -618,6 +619,10 @@ impl BlockBuilder {
         for (v, _) in &self.open_box_views {
             self.function.box_scopes.entry(*v).or_default().push(at);
         }
+    }
+
+    pub fn note_lent_entry(&mut self, entry: crate::LentEntry) {
+        self.function.lent_entries.push(entry);
     }
 
     /// Start a hold: the statements pushed until `close_hold` are its body.

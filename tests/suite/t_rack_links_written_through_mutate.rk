@@ -175,10 +175,10 @@ test "modify closures" {
     assert m.len() == 0
 }
 
-// Two more ways in that skipped the count: a closure that writes through
-// a `with` binding it captured, and a `mutate` argument that is an array
-// slot inside an element. The runtime keeps an entry it can still see
-// pointing at the node rather than trusting the count alone.
+// Two more ways in that skipped the count (#2334): a closure that writes
+// through a `with` binding it captured, and a `mutate` argument that is an
+// array slot inside an element. The element is lent for the whole `with`
+// body in the first, and for the call in the second, like `f(mutate v[i])`.
 struct Hold {
     arr: [Cur; 2]
 }
@@ -212,4 +212,57 @@ test "an array slot inside an element" {
     g.delete(b)
     let _c = g.insert(Nd(id: 99))
     assert !names(v[0].arr[1])
+}
+
+func point_and_leave(mutate v: Vec<Cur>, to: Link<Nd>) -> i64 {
+    with v[1] as c {
+        let f = |t: Link<Nd>| setit(mutate c, t)
+        f(to)
+        if c.tag == 11 {
+            return 1
+        }
+    }
+    return 0
+}
+
+test "a closure's with body left by return" {
+    mut g: Rack<Nd> = Rack.new()
+    let a = g.insert(Nd(id: 1))
+    let b = g.insert(Nd(id: 2))
+    mut v: Vec<Cur> = Vec.new()
+    v.push(Cur(tag: 10, at: b))
+    v.push(Cur(tag: 11, at: a))
+    assert point_and_leave(mutate v, b) == 1
+    v.remove(0)
+    g.delete(b)
+    let _c = g.insert(Nd(id: 99))
+    assert !names(v[0])
+    v.push(Cur(tag: 12, at: a))
+}
+
+test "a closure writing through a map value and a nested with" {
+    mut g: Rack<Nd> = Rack.new()
+    let a = g.insert(Nd(id: 1))
+    let b = g.insert(Nd(id: 2))
+    mut m: Map<i64, Cur> = Map.new()
+    m.insert(1, Cur(tag: 10, at: b))
+    m.insert(2, Cur(tag: 11, at: a))
+    mut v: Vec<Cur> = Vec.new()
+    v.push(Cur(tag: 20, at: b))
+    v.push(Cur(tag: 21, at: a))
+    with m[2] as c {
+        with v[1] as d {
+            let f = |t: Link<Nd>| {
+                setit(mutate c, t)
+                setit(mutate d, t)
+            }
+            f(b)
+        }
+    }
+    m.remove(1)
+    v.remove(0)
+    g.delete(b)
+    let _c = g.insert(Nd(id: 99))
+    assert !names(m[2])
+    assert !names(v[0])
 }

@@ -1261,15 +1261,33 @@ int64_t rask_vec_remove_at(RaskVec *v, int64_t index, void *out) {
     return 0;
 }
 
+int64_t rask_vec_drop_where(RaskVec *v, int (*drop)(char *elem, void *ctx), void *ctx) {
+    if (!v) return 0;
+    int64_t dropped = 0;
+    for (int64_t i = v->len - 1; i >= 0; i--) {
+        if (!drop(v->data + i * v->elem_size, ctx)) continue;
+        rask_vec_remove_at(v, i, NULL);
+        // The removed element's bytes sit just past the end now.
+        rask_owned_release_all(v->data + v->len * v->elem_size, v->strs.offsets, v->strs.count);
+        dropped++;
+    }
+    return dropped;
+}
+
 // ─── Links inside elements ──────────────────────────────────
 //
 // An element of struct type can hold links (`Vec<Cursor>`), and the rack has to
 // find them: delete nulls the ones naming the dying node. The element map says
-// where they are, as `RASK_OWNED_LINK` entries next to the strings and
+// where they are, as `RASK_OWNED_LINK` and `RASK_OWNED_REQUIRED_LINK` entries next to the strings and
 // containers, and the same tag guards decide whether an enum payload's link is
 // live.
 
-static void links_walk_from(char *elem, const int32_t *entries, int64_t count,
+static int is_link_kind(uint32_t kind) {
+    return kind == RASK_OWNED_LINK || kind == RASK_OWNED_REQUIRED_LINK;
+}
+
+// Every link slot, or with `required` only the plain `Link<T>` ones.
+static void links_walk_from(char *elem, const int32_t *entries, int64_t count, int required,
                             RaskLinkSlotFn fn, void *ctx) {
     if (!elem || !entries) return;
     for (int64_t i = 0; i < count; i++) {
@@ -1280,7 +1298,7 @@ static void links_walk_from(char *elem, const int32_t *entries, int64_t count,
             int live = rask_owned_guard(elem, entries, count, &i, &body);
             if (live < 0) return;
             if (live) {
-                links_walk_from(elem, entries + i + 1, body, fn, ctx);
+                links_walk_from(elem, entries + i + 1, body, required, fn, ctx);
             }
             i += body;
             continue;
@@ -1293,7 +1311,9 @@ static void links_walk_from(char *elem, const int32_t *entries, int64_t count,
             i += body;
             continue;
         }
-        if (kind == RASK_OWNED_LINK) fn((void **)(elem + (e & RASK_OWNED_OFFSET_MASK)), ctx);
+        if (required ? kind == RASK_OWNED_REQUIRED_LINK : is_link_kind(kind)) {
+            fn((void **)(elem + (e & RASK_OWNED_OFFSET_MASK)), ctx);
+        }
     }
 }
 
@@ -1321,7 +1341,7 @@ static void guarded_walk_from(char *base, const int32_t *entries, int64_t count,
             i += body;
             continue;
         }
-        if (kind == RASK_OWNED_LINK && guarded) {
+        if (is_link_kind(kind) && guarded) {
             int64_t off = e & RASK_OWNED_OFFSET_MASK;
             if (off >= lo && off < hi) fn((void **)(base + off), ctx);
         }
@@ -1334,12 +1354,16 @@ void rask_guarded_links(char *base, const int32_t *entries, int64_t count,
 }
 
 void rask_elem_links(char *elem, const RaskElemStrs *strs, RaskLinkSlotFn fn, void *ctx) {
-    if (strs) links_walk_from(elem, strs->offsets, strs->count, fn, ctx);
+    if (strs) links_walk_from(elem, strs->offsets, strs->count, 0, fn, ctx);
+}
+
+void rask_elem_required_links(char *elem, const RaskElemStrs *strs, RaskLinkSlotFn fn, void *ctx) {
+    if (strs) links_walk_from(elem, strs->offsets, strs->count, 1, fn, ctx);
 }
 
 void rask_owned_links(char *base, const int32_t *entries, int64_t count,
                       RaskLinkSlotFn fn, void *ctx) {
-    links_walk_from(base, entries, count, fn, ctx);
+    links_walk_from(base, entries, count, 0, fn, ctx);
 }
 
 static void containers_walk_from(char *elem, const int32_t *entries, int64_t count,
@@ -1377,7 +1401,7 @@ void rask_elem_containers(char *elem, const RaskElemStrs *strs, RaskContainerSlo
 
 static int32_t elem_strs_links(const RaskElemStrs *s) {
     for (int64_t i = 0; s->offsets && i < s->count; i++) {
-        if (((uint32_t)s->offsets[i] >> RASK_OWNED_KIND_SHIFT) == RASK_OWNED_LINK) return 2;
+        if (is_link_kind((uint32_t)s->offsets[i] >> RASK_OWNED_KIND_SHIFT)) return 2;
     }
     return 1;
 }

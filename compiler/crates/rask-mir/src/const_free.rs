@@ -207,6 +207,7 @@ fn build(id: crate::FuncId, owned: &[(String, Release, MirType)]) -> MirFunction
         views: Default::default(),
         with_values: Default::default(),
         holds: Default::default(),
+        lent_entries: Default::default(),
         loop_items: Default::default(),
         part_addrs: Default::default(),
         parts: Default::default(),

@@ -426,6 +426,8 @@ void     rask_vec_shrink_to(RaskVec *v, int64_t min_capacity);
 int64_t  rask_vec_is_empty(const RaskVec *v);
 int64_t  rask_vec_insert_at(RaskVec *v, int64_t index, const void *elem);
 int64_t  rask_vec_remove_at(RaskVec *v, int64_t index, void *out);
+// Remove every element `drop` picks, releasing what it owns.
+int64_t  rask_vec_drop_where(RaskVec *v, int (*drop)(char *elem, void *ctx), void *ctx);
 int64_t  rask_vec_replace(RaskVec *v, int64_t index, const void *elem, void *out);
 RaskVec *rask_iter_skip(const RaskVec *src, int64_t n);
 RaskVec *rask_iter_take(const RaskVec *src, int64_t n);
@@ -916,9 +918,9 @@ void     rask_map_insert_pairs(RaskMap *m, const char *pairs, int64_t count,
                                int64_t voff, int64_t stride);
 RaskMap *rask_map_clone(const RaskMap *m);
 int64_t  rask_map_retain_from(RaskMap *m, int64_t slot);
-// Drop every entry whose value is a link `drop` picks, key and all.
 void     rask_map_crossing(RaskMap *m, int sever);
-int64_t  rask_map_drop_link_values(RaskMap *m, int (*drop)(void *value, void *ctx), void *ctx);
+// Drop every entry whose value `drop` picks, releasing key and value.
+int64_t  rask_map_drop_where(RaskMap *m, int (*drop)(char *value, void *ctx), void *ctx);
 // Rewrite every value in place through `f` (Rack.snapshot re-points links).
 void     rask_map_map_values_ptr(RaskMap *m, void *(*f)(void *value, void *ctx), void *ctx);
 
@@ -1040,6 +1042,8 @@ void    **rask_vec_link_edges(RaskVec *v);
 // Links inside container elements of struct type (`Vec<Cursor>`): the element
 // map's `RASK_OWNED_LINK` entries say where they sit, tag guards included.
 void      rask_elem_links(char *elem, const RaskElemStrs *strs, RaskLinkSlotFn fn, void *ctx);
+// Only the plain `Link<T>` slots, which have no none to be set to.
+void      rask_elem_required_links(char *elem, const RaskElemStrs *strs, RaskLinkSlotFn fn, void *ctx);
 // The same walk over a bare owned-entry list, such as a closure environment's.
 void      rask_owned_links(char *base, const int32_t *entries, int64_t count,
                            RaskLinkSlotFn fn, void *ctx);
