@@ -516,6 +516,11 @@ impl TypeChecker {
             );
         }
 
+        // A lane vector's methods are its operators, which give a new vector.
+        if matches!(resolved, Type::SimdVector { .. }) {
+            return Some(SelfParam::Value);
+        }
+
         // A primitive receiver is `Type::String` / `Type::I64` / … rather than
         // a `Named`, so the stub lookup above never ran for one. `Vec.reverse`
         // is `mutate self`, so `let s = "abc"` then `s.reverse()` — which takes

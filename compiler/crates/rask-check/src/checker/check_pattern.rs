@@ -62,6 +62,10 @@ pub(super) fn normalize_type(ty: &Type, types: &TypeTable) -> Type {
             elem: Box::new(normalize_type(elem, types)),
             len: len.map(|t| normalize_type(t, types)),
         },
+        Type::SimdVector { elem, lanes: len } => Type::SimdVector {
+            elem: Box::new(normalize_type(elem, types)),
+            lanes: len.map(|t| normalize_type(t, types)),
+        },
         Type::Fn { params, ret } => Type::Fn {
             params: params.iter().map(|p| p.map(|p| normalize_type(p, types))).collect(),
             ret: Box::new(normalize_type(ret, types)),

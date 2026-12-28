@@ -243,7 +243,9 @@ pub fn literal(expr: &Expr) -> Option<Fact> {
     }
 }
 
-fn value(expr: &Expr, fact: &mut impl FnMut(&Expr) -> Option<Fact>) -> Option<Fact> {
+/// What `expr` folds to: literals, arithmetic, comparisons, and the names
+/// `fact` knows. `None` when any part isn't known at compile time.
+pub fn value(expr: &Expr, fact: &mut impl FnMut(&Expr) -> Option<Fact>) -> Option<Fact> {
     if let Some(lit) = literal(expr) {
         return Some(lit);
     }

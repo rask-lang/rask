@@ -28,8 +28,9 @@ use crate::stubs::StubRegistry;
 const EXTRA_TYPES: &[(&str, &[&str])] = &[
     // Declared in io.rk; `fs` is the module you reach it through.
     ("fs", &["File"]),
-    // Runtime/codegen types with no stub declaration at all.
-    ("math", &["f32x4", "f32x8", "f64x2", "f64x4", "i32x4", "i32x8"]),
+    // The SIMD vectors (type.simd) are compiler-provided: `Lanes` here, and
+    // every `{T}x{N}` shorthand added in `build`.
+    ("math", &["Lanes"]),
     // `Heap` is codegen's one-pointer indirection (mem.heap); memory.rk
     // declares the rest of the box family but not this one.
     ("memory", &["Heap"]),
@@ -166,6 +167,9 @@ fn build() -> HashMap<String, ModuleExports> {
             }
         }
     }
+
+    let math = out.entry("math".to_string()).or_default();
+    math.types.extend(rask_ast::primitives::simd_alias_names());
 
     for (module, names) in EXTRA_NAMES {
         let entry = out.entry((*module).to_string()).or_default();

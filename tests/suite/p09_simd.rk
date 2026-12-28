@@ -1,18 +1,13 @@
-// PENDING type.simd — SIMD vector types (f32x4 = Lanes<f32, 4>): literals, splat, lane-wise arithmetic, lane extract. Expected RED until built; drives implementation. Do NOT assert current (wrong) behavior.
-//
-// Surveyed 2026-09-04, full findings in #1059. Short version: the checker's half
-// is there — with `import math.f32x4` the types below check clean — and nothing
-// below it is. A SIMD literal lowers to `[f64; 4]` (f64 lanes, not f32, and an
-// array rather than a vector) and the binding is a `ptr` nothing ever writes to;
-// lane indexing has no arm in MIR and falls into the Vec path; `+` desugars to a
-// Vec method the interpreter can't find. `splat[f32, 4](…)` didn't parse:
-// square-bracket type application isn't in the grammar. The spec now spells it
-// `splat<f32, 4>` and the long form `Lanes<T, N>`. Start at the literal: the rest has nothing to work
-// on until a SIMD value exists.
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // Spec: specs/types/simd.md — f32x4 aliases Lanes<f32, 4>; C1 literal construction,
 // C3 splat<T, N>(x) broadcast, A1 element-wise arithmetic, A3 scalar broadcast,
 // LA1 lane indexing v[i].
+
+import math.f32x4
+import math.f32x8
+import math.i32x4
+import math.Lanes
+import math.splat
 
 // --- C1 literal + A1 element-wise add + LA1 lane extract ---
 
@@ -33,6 +28,68 @@ test "type.simd/C3 — splat broadcasts a scalar to all lanes, then add scalar" 
     assert r[1] == 6.0
     assert r[2] == 6.0
     assert r[3] == 6.0
+}
+
+// --- A3 with the scalar on the left, and a lane literal as an operand ---
+
+test "type.simd/A3 — a scalar on the left broadcasts too" {
+    let v: f32x4 = [1.0, 2.0, 3.0, 4.0]
+    let k: f32 = 10.0
+    let a = k - v
+    assert a[0] == 9.0
+    assert a[3] == 6.0
+    let b = 2.0 * v
+    assert b[2] == 6.0
+    let w: i32x4 = [1, 2, 3, 4]
+    let c = 12 / w
+    assert c[3] == 3
+}
+
+test "type.simd/A2 — a lane literal as the right operand" {
+    let v: f32x4 = [1.0, 2.0, 3.0, 4.0]
+    let d = v + [1.0, 1.0, 1.0, 1.0]
+    assert d[0] == 2.0
+    assert d[3] == 5.0
+}
+
+// --- LA1 lane writes, vectors in arrays, clone ---
+
+test "type.simd/LA1 — writing a lane changes only that lane" {
+    mut v: f32x4 = [1.0, 2.0, 3.0, 4.0]
+    v[2] = 9.0
+    assert v[1] == 2.0
+    assert v[2] == 9.0
+}
+
+test "type.simd/T6 — vectors held in an array" {
+    let vs = [splat<f32, 8>(1.0), splat<f32, 8>(2.0)]
+    let x = vs[1]
+    assert x[5] == 2.0
+    let a: f32x4 = [1.0, 2.0, 3.0, 4.0]
+    let ws = [a, a]
+    assert ws[1][3] == 4.0
+}
+
+test "type.simd/T6 — clone copies every lane" {
+    let w: f32x8 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    mut w2 = w.clone()
+    w2[0] = 9.0
+    assert w[0] == 1.0
+    assert w2[0] == 9.0
+    assert w2[7] == 8.0
+}
+
+// --- Generic lane arithmetic ---
+
+func add_lanes<T: Numeric, comptime N: usize>(a: Lanes<T, N>, b: Lanes<T, N>) -> Lanes<T, N> {
+    return a + b
+}
+
+test "type.simd/A1 — lane arithmetic in a generic body" {
+    let v = add_lanes(splat<i32, 4>(1), splat<i32, 4>(2))
+    assert v[0] == 3
+    let f = add_lanes(splat<f32, 8>(0.5), splat<f32, 8>(0.25))
+    assert f[7] == 0.75
 }
 
 func main() {}
