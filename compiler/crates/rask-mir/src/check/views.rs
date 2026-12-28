@@ -152,9 +152,9 @@ pub struct Program {
     pub deleting: HashMap<String, Vec<bool>>,
     /// What calling each closure body deletes of what its caller holds.
     pub link_kills: HashMap<String, dead_links::Kill>,
-    /// The plain-link parameters a closure each function hands back may
-    /// have captured.
-    pub captured_returns: dead_links::CapturedReturns,
+    /// Where each function sends the closures handed to it: back to its
+    /// caller, or through a `mutate` parameter.
+    pub call_flows: dead_links::CallFlows,
     /// Per function, which parameters' declared types hold a rack.
     pub rack_params: HashMap<String, Vec<bool>>,
     /// What each function does with a rack handed to it by `take`.
@@ -195,9 +195,9 @@ impl Program {
             .iter()
             .filter_map(|f| Some((f.func.name.clone(), dead_links::closure_kills(f, &deleting, &racks, modes, &edges)?)))
             .collect();
-        let captured_returns = dead_links::captured_returns_of(&frames);
+        let call_flows = dead_links::call_flows_of(&frames);
         Program {
-            captured_returns,
+            call_flows,
             view_captures: node_writes::view_captures_of(fns),
             deleting,
             rack_params,

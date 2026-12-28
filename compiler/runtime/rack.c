@@ -769,6 +769,31 @@ typedef struct EntryLoan {
 
 static __thread EntryLoan *tl_loans;
 
+typedef struct {
+    void **slot;
+    int found;
+} SlotFind;
+
+static void slot_find_cb(void **slot, void *ctx) {
+    SlotFind *f = (SlotFind *)ctx;
+    if (slot == f->slot) f->found = 1;
+}
+
+// Whether `slot` is a link of a lent entry that a delete would remove rather
+// than null: the entry is itself a link, or holds a plain `Link<T>` there.
+static int slot_lent_required(void **slot) {
+    for (EntryLoan *l = tl_loans; l; l = l->prev) {
+        if (!l->structs) {
+            if ((char *)slot == l->entry) return 1;
+            continue;
+        }
+        SlotFind f = { slot, 0 };
+        rask_elem_required_links(l->entry, l->strs, slot_find_cb, &f);
+        if (f.found) return 1;
+    }
+    return 0;
+}
+
 static void entry_slots(char *entry, const RaskElemStrs *strs, int structs,
                         RaskLinkSlotFn fn, void *ctx) {
     if (structs) {
@@ -1309,17 +1334,19 @@ static void fix_incoming(RaskRack *r, char *payload) {
 // a struct field, a `Vec` or `Map` element. The records go back to the pool.
 static void null_heap_in(RaskRack *r, char *payload) {
     RackNode *n = node_of(payload);
-    RackEdge *e = n->heap_in;
-    n->heap_in = NULL;
-    while (e) {
-        RackEdge *next = e->next;
+    // The head each time, never a saved `next`: dropping an entry can free a
+    // holder (a `Vec<Link>` inside a removed entry), and that holder takes its
+    // own records off this list as it goes, the next one among them.
+    RackEdge *e;
+    while ((e = n->heap_in)) {
         if (stats_enabled()) g_holders_visited++;
         int64_t fixed = 0;
-        // Out of the index and its holder's chain first: the scan below
+        // Off the list, the index and its holder's chain first: the scan below
         // removes entries, and a removal counts its record down
         // (`rask_link_element_gone`). This record is going whole.
         HeapEdge *h = (HeapEdge *)e;
         index_remove(r, h);
+        list_unlink(&n->heap_in, e);
         chain_unlink(h);
         switch (e->kind) {
         case RACK_EDGE_SLOT: {
@@ -1328,7 +1355,15 @@ static void null_heap_in(RaskRack *r, char *payload) {
             // node, so the mismatch is caught here rather than scribbling on
             // storage that has moved on.
             void **slot = (void **)e->holder;
-            if (*slot == payload) { *slot = RASK_LINK_NONE; fixed = 1; }
+            if (*slot != payload) break;
+            // The entry has to go (mem.racks/RK15), and it can't while it is
+            // lent in place: a `mutate` parameter, or a `with` binding a
+            // closure captured. A `none` there is a plain link naming nothing.
+            if (slot_lent_required(slot)) {
+                rask_panic("rack: delete removes a container entry that is still borrowed in place");
+            }
+            *slot = RASK_LINK_NONE;
+            fixed = 1;
             break;
         }
         case RACK_EDGE_VEC: {
@@ -1371,7 +1406,6 @@ static void null_heap_in(RaskRack *r, char *payload) {
         }
         if (stats_enabled()) g_edges_fixed += fixed;
         edge_release(r, h);
-        e = next;
     }
 }
 

@@ -641,6 +641,17 @@ pub enum OwnershipErrorKind {
         in_loop: bool,
     },
 
+    /// RK15 with W2/LP14: a delete that removes the container entry a
+    /// `with` or `for mutate` holds in place.
+    HeldEntryRemoved {
+        /// The held collection as written: `v`.
+        collection: String,
+        /// The name bound to the entry, when there is one.
+        binding: Option<String>,
+        holder_span: Span,
+        in_loop: bool,
+    },
+
     /// mem.unsafe/PT3: a pointer used after what it points into changed
     /// size, moved, was replaced, or went out of scope.
     PointerDangles {

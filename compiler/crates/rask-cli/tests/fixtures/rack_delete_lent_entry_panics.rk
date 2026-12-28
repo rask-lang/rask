@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A delete that has to remove a container entry while a `mutate` parameter
+// holds that entry in place panics: the entry holds a plain link with no
+// `none` to take, and removing it would leave the callee writing to whatever
+// shifted into its place (#2391).
+import memory.Link
+import memory.Rack
+
+struct Nd {
+    id: i64
+}
+
+func kill(deleting g: Rack<Nd>, mutate c: (i64, Link<Nd>)) {
+    c.0 = 5
+    g.delete(c.1)
+}
+
+func main() {
+    mut g: Rack<Nd> = Rack.new()
+    let a = g.insert(Nd(id: 1))
+    let b = g.insert(Nd(id: 2))
+    mut v: Vec<(i64, Link<Nd>)> = Vec.new()
+    v.push((10, a))
+    v.push((11, b))
+    kill(deleting g, mutate v[1])
+    println("unreachable {v.len()}")
+}

@@ -384,6 +384,9 @@ pub enum Finding {
     UndeclaredDelete { param: String, how: UnnamedDelete, at: Span },
     /// A delete that can free the node a block holds a place in (E0928).
     HeldNodeDeleted { collection: String, link: String, holder_span: Span, in_loop: bool, at: Span },
+    /// A delete that can remove the container entry a block holds in place,
+    /// because the entry is a link or holds a plain one (E0928).
+    HeldEntryRemoved { collection: String, binding: Option<String>, holder_span: Span, in_loop: bool, at: Span },
     /// A link read at `used` after a delete at `deleted_at` freed, or may
     /// have freed, its node (`maybe` when only some paths delete it).
     /// `reader`: what read the node at `used` without naming `name`.
@@ -2295,6 +2298,7 @@ fn check_moves(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> V
         | Finding::PointerWriteUnderView { at, .. }
         | Finding::UndeclaredDelete { at, .. }
         | Finding::HeldNodeDeleted { at, .. }
+        | Finding::HeldEntryRemoved { at, .. }
         | Finding::LinkDeleted { used: at, .. }
         | Finding::NodeWriteNeedsWritableRack { at, .. }
         | Finding::TaskBoundSent { at, .. }

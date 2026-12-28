@@ -72,7 +72,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     if func.blocks.is_empty() || !func.locals.iter().any(|l| is_link(l.id) || is_holder(l.id)) {
         return Vec::new();
     }
-    let known = Links::of(frame);
+    let known = Links::of(frame, modes);
     // A holder built here dies with the links stored into it. One whose
     // links came some other way (a call's result, a parameter, a holder
     // stored inside it) is a link this body can't vouch for.
@@ -154,7 +154,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // The runtime nulls a captured `Link<T>?` (#1821); only a plain link
     // stays behind in what holds the closure.
     let is_plain_link = |l: LocalId| matches!(func.local_ty(l), Some(MirType::Link(_)));
-    let held_by = held_by(frame, &is_plain_link, &program.captured_returns);
+    let held_by = held_by(frame, &is_plain_link, &program.call_flows);
 
     // A rack made here from nothing (`Rack.new()`), with nothing moved
     // into it: it holds only nodes this body inserted.
@@ -466,21 +466,44 @@ fn may_hold_closure(ty: Option<&MirType>) -> bool {
     )
 }
 
-/// Per function, the plain-link parameters a closure it hands back may have
-/// captured. A `Link<T>?` isn't one: the rack nulls a captured optional
-/// link (#1821).
-pub type CapturedReturns = HashMap<String, Vec<usize>>;
+/// What a function in this program does with the closures handed to it, and
+/// with the plain links a closure inside it captured, by parameter position.
+/// A `Link<T>?` isn't one: the rack nulls a captured optional link (#1821).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Flow {
+    /// Parameters whose closure, or a closure over whose link, may come back
+    /// in the result.
+    pub returns: Vec<usize>,
+    /// `(from, to)`: what `from` hands in may be stored through the `mutate`
+    /// parameter `to`.
+    pub into: Vec<(usize, usize)>,
+}
 
-pub(super) fn captured_returns_of(frames: &[Frame]) -> CapturedReturns {
-    let mut out = CapturedReturns::new();
-    // A function handing back what another one did needs that one first.
+/// A `Flow` for every function in the program. A call to anything else
+/// (the runtime, an extern) is taken to keep every closure handed to it.
+pub type CallFlows = HashMap<String, Flow>;
+
+pub(super) fn call_flows_of(frames: &[Frame]) -> CallFlows {
+    // From nothing upward: each round can only find more, so it settles.
+    let mut out: CallFlows = frames.iter().map(|f| (f.func.name.clone(), Flow::default())).collect();
     for _ in 0..8 {
-        let mut next = CapturedReturns::new();
+        let mut next = CallFlows::new();
         for frame in frames {
             let func = frame.func;
             let is_plain_link = |l: LocalId| matches!(func.local_ty(l), Some(MirType::Link(_)));
-            let carries = carriers(frame, &is_plain_link, &out);
-            let mut params: Vec<usize> = func
+            // Each parameter that may hold a closure stands for itself. A
+            // link, optional or not, holds none.
+            let seeds: Vec<LocalId> = func
+                .params
+                .iter()
+                .map(|p| p.id)
+                .filter(|&p| {
+                    func.local_ty(p).is_some_and(|t| t.as_link().is_none()) && may_hold_closure(func.local_ty(p))
+                })
+                .collect();
+            let carries = carriers(frame, &is_plain_link, &out, &seeds);
+            let param = |l: &LocalId| func.params.iter().position(|p| p.id == *l);
+            let mut returns: Vec<usize> = func
                 .blocks
                 .iter()
                 .filter_map(|b| match &b.terminator.kind {
@@ -490,13 +513,24 @@ pub(super) fn captured_returns_of(frames: &[Frame]) -> CapturedReturns {
                 })
                 .filter_map(|r| carries.get(&r))
                 .flatten()
-                .filter_map(|l| func.params.iter().position(|p| p.id == *l))
+                .filter_map(param)
                 .collect();
-            params.sort_unstable();
-            params.dedup();
-            if !params.is_empty() {
-                next.insert(func.name.clone(), params);
+            returns.sort_unstable();
+            returns.dedup();
+            let mut into: Vec<(usize, usize)> = Vec::new();
+            for (to, p) in func.params.iter().enumerate() {
+                if func.param_modes.get(to) != Some(&rask_ast::ty::ParamMode::Mutate) {
+                    continue;
+                }
+                for from in carries.get(&p.id).into_iter().flatten().filter_map(param) {
+                    if from != to {
+                        into.push((from, to));
+                    }
+                }
             }
+            into.sort_unstable();
+            into.dedup();
+            next.insert(func.name.clone(), Flow { returns, into });
         }
         if next == out {
             break;
@@ -509,9 +543,9 @@ pub(super) fn captured_returns_of(frames: &[Frame]) -> CapturedReturns {
 /// For each link, the values that may hold a closure which captured it,
 /// other than the closure itself (#2325, #2333). Calling any of them may
 /// follow the link, so each dies with it.
-fn held_by(frame: &Frame, is_link: &dyn Fn(LocalId) -> bool, returns: &CapturedReturns) -> HashMap<LocalId, Vec<LocalId>> {
+fn held_by(frame: &Frame, is_link: &dyn Fn(LocalId) -> bool, flows: &CallFlows) -> HashMap<LocalId, Vec<LocalId>> {
     let mut held_by: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
-    for (h, links) in carriers(frame, is_link, returns) {
+    for (h, links) in carriers(frame, is_link, flows, &[]) {
         // A closure's own captures are followed where it's made.
         let own: HashSet<LocalId> = frame
             .closure_fn
@@ -528,14 +562,16 @@ fn held_by(frame: &Frame, is_link: &dyn Fn(LocalId) -> bool, returns: &CapturedR
 /// The links each value may hold a closure over: a closure that captured
 /// one, another closure that captured that one, a struct, tuple or array
 /// it was stored into, a vector or map it went into, a value read back out
-/// of any of these, and what a call hands back that `returns` says may
-/// have captured a link handed to it. Worked out over the whole body
+/// of any of these, and what a call hands back or stores through a `mutate`
+/// argument as `flows` says. `seeds` stand for themselves: `call_flows_of`
+/// tracks a function's parameters this way. Worked out over the whole body
 /// regardless of order: a value that holds the closure on some path is
 /// taken to hold it on every one.
 fn carriers(
     frame: &Frame,
     is_link: &dyn Fn(LocalId) -> bool,
-    returns: &CapturedReturns,
+    flows: &CallFlows,
+    seeds: &[LocalId],
 ) -> HashMap<LocalId, HashSet<LocalId>> {
     let func = frame.func;
     let may_hold = |l: LocalId| may_hold_closure(func.local_ty(l));
@@ -558,6 +594,9 @@ fn carriers(
         e.extend(got);
         e.len() != before
     };
+    for &p in seeds {
+        carries.entry(p).or_default().insert(p);
+    }
     for (&c, (_, captures)) in &frame.closure_fn {
         let links: HashSet<LocalId> = captures.iter().map(|x| x.local_id).filter(|&x| is_link(x)).collect();
         if !links.is_empty() {
@@ -586,30 +625,45 @@ fn carriers(
                         changed |= add(&mut carries, frame.place(*base).root, &[v]);
                     }
                 }
-                MirStmtKind::Call { func: f, args, dst } => {
-                    let operands = args;
-                    let args: Vec<LocalId> = args.iter().filter_map(uses::operand_local).collect();
-                    if let Some(d) = dst.filter(|&d| may_hold(d)) {
-                        changed |= add(&mut carries, d, &args);
-                        if let Some(idx) = returns.get(&f.name) {
-                            let links: Vec<LocalId> = idx
-                                .iter()
-                                .filter_map(|&i| operands.get(i).and_then(uses::operand_local))
-                                .filter(|&a| is_link(a))
-                                .collect();
-                            if !links.is_empty() {
-                                let e = carries.entry(d).or_default();
-                                let before = e.len();
-                                e.extend(links);
-                                changed |= e.len() != before;
+                MirStmtKind::Call { func: f, args: operands, dst } => {
+                    let args: Vec<LocalId> = operands.iter().filter_map(uses::operand_local).collect();
+                    let arg = |i: usize| operands.get(i).and_then(uses::operand_local);
+                    // `from` handed in goes into `into`: a closure brings what
+                    // it carries, a link itself where the callee's closure
+                    // captured it.
+                    let pass = |carries: &mut HashMap<LocalId, HashSet<LocalId>>, into: LocalId, from: &[LocalId]| {
+                        let mut changed = add(carries, into, from);
+                        let links: Vec<LocalId> = from.iter().copied().filter(|&a| is_link(a)).collect();
+                        if !links.is_empty() {
+                            let e = carries.entry(into).or_default();
+                            let before = e.len();
+                            e.extend(links);
+                            changed |= e.len() != before;
+                        }
+                        changed
+                    };
+                    let Some(flow) = flows.get(&f.name) else {
+                        // Not this program's: it may keep or hand back
+                        // anything it is given.
+                        if let Some(d) = dst.filter(|&d| may_hold(d)) {
+                            changed |= add(&mut carries, d, &args);
+                        }
+                        // `fs.push(f)`: the vector holds the closure from here.
+                        for &h in &args {
+                            if matches!(func.local_ty(h), Some(MirType::Container(ContainerKind::Vec | ContainerKind::Map))) {
+                                let others: Vec<LocalId> = args.iter().copied().filter(|&a| a != h).collect();
+                                changed |= add(&mut carries, h, &others);
                             }
                         }
+                        continue;
+                    };
+                    if let Some(d) = dst.filter(|&d| may_hold(d)) {
+                        let from: Vec<LocalId> = flow.returns.iter().filter_map(|&i| arg(i)).collect();
+                        changed |= pass(&mut carries, d, &from);
                     }
-                    // `fs.push(f)`: the vector holds the closure from here.
-                    for &h in &args {
-                        if matches!(func.local_ty(h), Some(MirType::Container(ContainerKind::Vec | ContainerKind::Map))) {
-                            let others: Vec<LocalId> = args.iter().copied().filter(|&a| a != h).collect();
-                            changed |= add(&mut carries, h, &others);
+                    for &(i, j) in &flow.into {
+                        if let (Some(a), Some(t)) = (arg(i), arg(j)) {
+                            changed |= pass(&mut carries, frame.place(t).root, &[a]);
                         }
                     }
                 }
@@ -785,7 +839,7 @@ pub(super) fn closure_kills(
         _ => None,
     };
     let holds_rack = |l: LocalId| func.local_ty(l).is_some_and(|t| edges.holds_rack(t));
-    let known = Links::of(frame);
+    let known = Links::of(frame, modes);
     let capture_of = |mut l: LocalId| {
         for _ in 0..16 {
             if let Some(&o) = captured.get(&l) {

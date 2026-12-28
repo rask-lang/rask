@@ -83,6 +83,43 @@ func call_returns_plain_value() {
     println("{n}")
 }
 
+func mapped(nums: Vec<i64>, f: |i64| -> i64) -> Vec<i64> {
+    mut out: Vec<i64> = Vec.new()
+    for n in nums {
+        out.push(f(n))
+    }
+    return out
+}
+
+// Fine: the call runs the closure and hands back plain numbers (#2391).
+func call_runs_closure_and_returns_numbers() {
+    mut r: Rack<Node> = Rack.new()
+    let a = r.insert(Node(fd: 1))
+    mut nums: Vec<i64> = Vec.new()
+    nums.push(1)
+    let ys = mapped(nums, |x: i64| x + a.fd)
+    r.delete(a)
+    println("{ys.len()}")
+}
+
+struct Slot {
+    cb: |i64| -> i64
+}
+
+func register(mutate s: Slot, take f: |i64| -> i64) {
+    s.cb = f
+}
+
+func stored_through_mutate() {
+    mut r: Rack<Node> = Rack.new()
+    let a = r.insert(Node(fd: 1))
+    mut s = Slot(cb: |x: i64| x)
+    register(mutate s, |x: i64| x + a.fd)
+    r.delete(a)
+    let k = s.cb
+    println("{k(1)}")            // ERROR: E0328
+}
+
 func main() {
     through_closure()
     through_field()
@@ -90,4 +127,6 @@ func main() {
     through_a_call()
     optional_capture()
     call_returns_plain_value()
+    call_runs_closure_and_returns_numbers()
+    stored_through_mutate()
 }

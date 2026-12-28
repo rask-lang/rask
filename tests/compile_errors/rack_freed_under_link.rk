@@ -3,11 +3,20 @@
 // `discard` of the rack, of a `Rack?` holding it, of a `Vec` holding it, or
 // of one taken out of a `Vec`. Each compiled and read freed memory. Freeing
 // a different rack leaves the link good, even once the link's own rack has
-// moved into a struct (#2388).
+// moved into a struct (#2388), or was lent to a call that keeps nothing
+// (#2391).
 import memory.Rack
 
 struct Conn { fd: i64 }
 struct Pool { conns: Rack<Conn> }
+
+func grow(mutate r: Rack<Conn>) {
+    let _x = r.insert(Conn(fd: 8))
+}
+
+func count(r: Rack<Conn>) -> usize {
+    return r.len()
+}
 
 func main() {
     mut r: Rack<Conn> = Rack.new()
@@ -48,4 +57,16 @@ func main() {
     mut other: Rack<Conn> = Rack.new()
     discard other
     println("{k.fd} {pool.conns.len()}")
+
+    // Lending a rack to a call that keeps nothing doesn't send it away, so
+    // freeing another rack leaves its links good (#2391).
+    mut home: Rack<Conn> = Rack.new()
+    let h = home.insert(Conn(fd: 7))
+    grow(mutate home)
+    let n = count(home)
+    mut scratch: Rack<Conn> = Rack.new()
+    let t = scratch.insert(Conn(fd: 9))
+    println("{t.fd}")
+    discard scratch
+    println("{h.fd} {n}")
 }

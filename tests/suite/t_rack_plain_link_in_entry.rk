@@ -71,3 +71,17 @@ test "a map value holding a plain link goes, key and all" {
     assert m.contains("x") == false
     assert m["y"].1.id == 2
 }
+
+test "an entry freed while its node's delete walks the holders" {
+    // Removing the entry frees its `Vec<Link>`, whose own record sat next on
+    // the node's list of holders. The walk used to keep that record as its
+    // next step and spin on it once freed (#2391).
+    mut g: Rack<Nd> = Rack.new()
+    let a = g.insert(Nd(id: 1))
+    mut v: Vec<(Link<Nd>, Vec<Link<Nd>>)> = Vec.new()
+    mut inner: Vec<Link<Nd>> = Vec.new()
+    inner.push(a)
+    v.push((a, inner))
+    g.delete(a)
+    assert v.len() == 0
+}

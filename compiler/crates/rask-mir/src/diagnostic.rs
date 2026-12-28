@@ -1977,6 +1977,28 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 )
             }
 
+            HeldEntryRemoved { collection, binding, holder_span, in_loop } => {
+                let holder = if *in_loop { "the `for mutate` loop" } else { "the `with` block" };
+                let entry = binding.as_ref().map_or_else(|| "the held entry".to_string(), |b| format!("`{}`", b));
+                Diagnostic::error(format!(
+                    "this delete can remove {} from `{}`, and {} is still using it",
+                    entry, collection, holder
+                ))
+                .with_code("E0928")
+                .with_primary(self.span, format!("a delete removes every entry of `{}` that links to the node", collection))
+                .with_secondary(*holder_span, format!("{} sits in `{}` from here until the block ends", entry, collection))
+                .with_fix(format!(
+                    "delete after the block ends, or copy what you need out of `{}` first",
+                    collection
+                ))
+                .with_why(
+                    "an entry that is a link, or holds a plain `Link<T>`, has no `none` to take, \
+                     so a delete of its node removes the entry and the ones after it shift down. \
+                     The block would go on writing to whatever moved into its place \
+                     [mem.racks/RK15, mem.borrowing/W2]",
+                )
+            }
+
             PointerDangles { name, pointee, loss, lost_at } => {
                 use crate::check::error::PointerLoss;
                 let (what, at, fix) = match loss {
