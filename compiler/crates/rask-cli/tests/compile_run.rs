@@ -7702,6 +7702,24 @@ filtered to_map: 2
     }
 }
 
+// type.sequence SEQ48: a collection filling a `Sequence<T>` struct field, array
+// element or variant payload becomes a sequence, the same as an argument does.
+// Fields and elements skipped the coercion and were refused with E0308 (#2427).
+#[test]
+fn a_collection_fills_a_sequence_field_element_or_payload_on_both_backends() {
+    let expected = "\
+field: 6
+elements: 36
+payload: 30
+over a parameter: 6
+";
+    for mode in ["--interp", "--native"] {
+        let (stdout, stderr, code) = run_capture(mode, "sequence_in_a_slot.rk");
+        assert_eq!(code, 0, "{}: {}", mode, stderr);
+        assert_eq!(stdout, expected, "{}", mode);
+    }
+}
+
 // type.structs FD1/FD2: a field default is an expression, so what gets
 // substituted needs the defaults pass run over it too. `inner: Inner = Inner {}`
 // was rejected as missing Inner's field — the defaults table is snapshotted
