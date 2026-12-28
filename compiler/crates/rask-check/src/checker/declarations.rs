@@ -3582,14 +3582,10 @@ impl TypeChecker {
     }
 
     /// The first closure type C would see in `ty`, and the struct field
-    /// holding it. A function pointer's own parameters and result cross to C
-    /// too; what a data pointer points at is C's business.
-    fn closure_in_c_type(
-        &self,
-        ty: &Type,
-        field: Option<String>,
-        seen: &mut Vec<rask_types::TypeId>,
-    ) -> Option<(Type, Option<String>)> {
+    /// holding it. C sees through a function pointer's own parameters and
+    /// result, a pointer's pointee, a newtype, and a struct or union's fields
+    /// at the instance's type arguments.
+    fn closure_in_c_type(&self, ty: &Type, field: Option<String>, seen: &mut Vec<Type>) -> Option<(Type, Option<String>)> {
         match ty {
             Type::Fn { .. } => Some((ty.clone(), field)),
             Type::RawPtr(inner) => match &**inner {
@@ -3598,21 +3594,36 @@ impl TypeChecker {
                     .map(|p| &p.ty)
                     .chain(std::iter::once(&**ret))
                     .find_map(|t| self.closure_in_c_type(t, field.clone(), seen)),
-                _ => None,
+                // C reads through a pointer to a struct too: an ops table
+                // of callbacks is the usual shape.
+                pointee => self.closure_in_c_type(pointee, field, seen),
             },
             Type::Array { elem, .. } => self.closure_in_c_type(elem, field, seen),
             Type::Tuple(items) => items.iter().find_map(|t| self.closure_in_c_type(t, field.clone(), seen)),
             Type::Result { ok, .. } => self.closure_in_c_type(ok, field, seen),
-            Type::Named(id) => {
-                if seen.contains(id) {
+            Type::Named(id) | Type::Generic { base: id, .. } => {
+                // Keyed on the whole type: `Hx<Hx<func(i64)>>` meets `Hx` twice
+                // at different arguments.
+                if seen.contains(ty) {
                     return None;
                 }
-                seen.push(*id);
-                let Some(TypeDef::Struct { name, fields, .. }) = self.types.get(*id) else { return None };
-                let (name, fields) = (name.clone(), fields.clone());
-                fields.iter().find_map(|(f, t)| {
+                seen.push(ty.clone());
+                let subst = crate::reflect::instance_subst(&self.types, ty);
+                let (name, members) = match self.types.get(*id)? {
+                    TypeDef::Struct { name, fields, .. } | TypeDef::Union { name, fields, .. } => {
+                        (name.clone(), fields.clone())
+                    }
+                    // A newtype crosses as what it wraps.
+                    TypeDef::NominalAlias { underlying, .. } => {
+                        let underlying = crate::reflect::substituted(underlying, &subst);
+                        return self.closure_in_c_type(&underlying, field, seen);
+                    }
+                    _ => return None,
+                };
+                let name = self.types.written_name(&name).to_string();
+                members.iter().find_map(|(f, t)| {
                     let here = field.clone().unwrap_or_else(|| format!("{name}.{f}"));
-                    self.closure_in_c_type(t, Some(here), seen)
+                    self.closure_in_c_type(&crate::reflect::substituted(t, &subst), Some(here), seen)
                 })
             }
             _ => None,
