@@ -32,3 +32,51 @@ test "a closure carries a moving vector" {
     let h = twice(w)
     assert h() == 6.0
 }
+
+// A struct or enum holding a vector derives `clone` like one holding any
+// other cloneable field. It used to derive none: carrying one in a closure
+// was "can't be cloned", and `.clone()` copied the struct in place, so the
+// copy shared the original's `Vec`.
+struct Lanes8 {
+    a: f32x8
+    xs: Vec<i64>
+}
+
+enum Shape {
+    Wide(f32x8)
+    Empty
+}
+
+func carried() -> func() -> f32 {
+    let p = Lanes8(a: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0], xs: Vec.new())
+    return || p.a[1] + p.xs.len().to<f32>()!
+}
+
+func dup<T: Cloneable>(x: T) -> T {
+    return x.clone()
+}
+
+test "a closure carries a struct holding a vector" {
+    let f = carried()
+    assert f() == 2.0
+}
+
+test "a clone of a struct holding a vector owns its own Vec" {
+    mut xs: Vec<i64> = Vec.new()
+    xs.push(1)
+    let p = Lanes8(a: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0], xs: xs)
+    mut q = p.clone()
+    q.xs.push(2)
+    assert p.xs.len() == 1
+    assert q.xs.len() == 2
+    assert q.a[7] == 8.0
+}
+
+test "an enum holding a vector meets a Cloneable bound" {
+    let s = dup(Shape.Wide([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]))
+    if s is Shape.Wide(v) {
+        assert v[2] == 3.0
+    } else {
+        assert false
+    }
+}
