@@ -541,7 +541,13 @@ impl<'a> Printer<'a> {
             self.emit_indent();
         }
 
-        if f.is_private {
+        // A C-callable definition is public by being `extern "C"`; printing
+        // it as `public func` would make it a plain Rask function.
+        if let Some(abi) = &f.abi {
+            self.emit("extern \"");
+            self.emit(abi);
+            self.emit("\" ");
+        } else if f.is_private {
             self.emit("private ");
         } else if f.is_pub {
             self.emit("public ");

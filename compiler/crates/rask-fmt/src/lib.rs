@@ -330,6 +330,20 @@ mod tests {
     }
 
     #[test]
+    fn a_c_callable_definition_stays_extern() {
+        let input = "extern \"C\" func one() -> i32 {\n    return 1\n}\n";
+        let output = format_source(input);
+        assert_eq!(output, input, "a C-callable body must not become `public func`: {}", output);
+    }
+
+    #[test]
+    fn an_optional_function_pointer_keeps_its_parentheses() {
+        let input = "func f(cb: (*func() -> i32)?) {}\n";
+        let output = format_source(input);
+        assert_eq!(output, input, "without parentheses the `?` belongs to the return type: {}", output);
+    }
+
+    #[test]
     fn two_extern_blocks_do_not_merge() {
         let input = "extern \"C\" {\n    func a(n: i64) -> i64\n}\n\nextern \"C\" {\n    func b(n: i64) -> i64\n}\n";
         let output = format_source(input);
