@@ -2112,24 +2112,39 @@ int rask_runtime_checks_enabled = 0;
 // without its usual "Process terminating" note, so this line is the only
 // record of where such a crash happened (#2339).
 static void fatal_fault_note(int sig, const siginfo_t *info) {
-    // A code of zero or below is a signal some process sent; it has no address.
-    if ((sig != SIGSEGV && sig != SIGBUS) || info->si_code <= 0) return;
+    // Only these codes carry the faulting address. A wild pointer on x86-64
+    // (high bits not canonical, as in a 0xAA-poisoned slot) is a general
+    // protection fault: SI_KERNEL with si_addr 0, which would read as a null
+    // dereference. A signal some process sent carries none either.
+    const char *why;
+    if (sig == SIGSEGV && info->si_code == SEGV_MAPERR) why = " (unmapped)\n";
+    else if (sig == SIGSEGV && info->si_code == SEGV_ACCERR) why = " (mapped, access not permitted)\n";
+    else if (sig == SIGBUS && (info->si_code == BUS_ADRALN || info->si_code == BUS_ADRERR
+                               || info->si_code == BUS_OBJERR)) why = "\n";
+#ifdef SI_KERNEL
+    else if (sig == SIGSEGV && info->si_code == SI_KERNEL) why = NULL;
+#endif
+    else return;
     char buf[128];
     size_t n = 0;
-    const char *head = sig == SIGSEGV ? "fatal: SIGSEGV at 0x" : "fatal: SIGBUS at 0x";
+    const char *head = sig == SIGSEGV ? "fatal: SIGSEGV" : "fatal: SIGBUS";
     while (*head) buf[n++] = *head++;
-    uintptr_t addr = (uintptr_t)info->si_addr;
-    char hex[2 * sizeof addr];
-    size_t h = 0;
-    do {
-        hex[h++] = "0123456789abcdef"[addr & 0xf];
-        addr >>= 4;
-    } while (addr);
-    while (h) buf[n++] = hex[--h];
-    const char *why = "\n";
-    if (sig == SIGSEGV && info->si_code == SEGV_MAPERR) why = " (unmapped)\n";
-    if (sig == SIGSEGV && info->si_code == SEGV_ACCERR) why = " (mapped, access not permitted)\n";
-    while (*why) buf[n++] = *why++;
+    if (!why) {
+        const char *rest = " (address not reported: a pointer outside any possible mapping)\n";
+        while (*rest) buf[n++] = *rest++;
+    } else {
+        const char *at = " at 0x";
+        while (*at) buf[n++] = *at++;
+        uintptr_t addr = (uintptr_t)info->si_addr;
+        char hex[2 * sizeof addr];
+        size_t h = 0;
+        do {
+            hex[h++] = "0123456789abcdef"[addr & 0xf];
+            addr >>= 4;
+        } while (addr);
+        while (h) buf[n++] = hex[--h];
+        while (*why) buf[n++] = *why++;
+    }
     ssize_t ignored = write(2, buf, n);
     (void)ignored;
 }
