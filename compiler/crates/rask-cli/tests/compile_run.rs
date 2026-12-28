@@ -11758,3 +11758,30 @@ func main() {
         assert!(combined.contains(expected), "{args:?}:\n{combined}");
     }
 }
+
+// A program's own empty `func drop` shares its name with a body-less stdlib
+// native. Whether a function is compiled was decided by that name, so the
+// program's was skipped and the call failed in codegen.
+#[test]
+fn a_program_function_named_like_a_stdlib_native_is_compiled() {
+    let src = "\
+func drop(x: i64) {}
+
+func main() {
+    drop(3)
+    println(\"done\")
+}
+";
+    let file = std::env::temp_dir().join(format!("rask_native_name_{}_{}.rk", std::process::id(), next_tmp_id()));
+    std::fs::write(&file, src).unwrap();
+    for args in [vec!["run"], vec!["run", "--interp"]] {
+        let out = Command::new(rask_binary())
+            .args(&args)
+            .arg(&file)
+            .env("RASK_RUNTIME_DIR", runtime_dir())
+            .output()
+            .expect("failed to run rask");
+        let combined = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && combined.contains("done"), "{args:?}:\n{combined}");
+    }
+}

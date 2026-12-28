@@ -221,11 +221,12 @@ pub struct MonoFunction {
 }
 
 impl MonoFunction {
-    /// A stdlib declaration with no body, answered by the C runtime: nothing
-    /// compiles it, and a call to it is a call of the native by its symbol.
+    /// Declared without a Rask body (`@native`, `@builtin`, `@unimplemented`):
+    /// nothing compiles it, and a call to it is lowered by what it declares.
+    /// Decided by the declaration, so a program's own empty `func drop` is
+    /// still compiled.
     pub fn runs_in_runtime(&self) -> bool {
-        matches!(&self.body.kind, rask_ast::decl::DeclKind::Fn(f)
-            if f.body.is_empty() && rask_stdlib::mir_metadata::lookup(&self.name).is_some())
+        matches!(&self.body.kind, rask_ast::decl::DeclKind::Fn(f) if f.body_lives_elsewhere())
     }
 }
 
