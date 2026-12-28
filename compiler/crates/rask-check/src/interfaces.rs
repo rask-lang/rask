@@ -619,6 +619,16 @@ impl<'a> InterfaceChecker<'a> {
                     });
                 }
             } else {
+                // The type has the method, in a block whose header this
+                // instance doesn't fit: it doesn't conform, rather than
+                // missing a method its declaration plainly has.
+                if self.declared_for_other_instances(ty, &required.name) {
+                    return Err(InterfaceError::NotSatisfied {
+                        ty: self.type_name(ty),
+                        interface_name: interface_name.clone(),
+                        span,
+                    });
+                }
                 // Check for primitive/builtin methods
                 if !self.has_builtin_method(ty, &required.name) {
                     return Err(InterfaceError::MissingMethod {
@@ -1284,6 +1294,19 @@ impl<'a> InterfaceChecker<'a> {
 
 impl<'a> InterfaceChecker<'a> {
     /// Get methods available on a type.
+    /// Does `ty`'s generic type declare `method` only in blocks whose header
+    /// this instance doesn't fit (`get_type_methods` leaves those out)?
+    fn declared_for_other_instances(&self, ty: &Type, method: &str) -> bool {
+        let Type::Generic { base, .. } = ty else { return false };
+        let methods = match self.types.get(*base) {
+            Some(TypeDef::Struct { methods, .. })
+            | Some(TypeDef::Enum { methods, .. })
+            | Some(TypeDef::NominalAlias { methods, .. }) => methods,
+            _ => return false,
+        };
+        methods.iter().any(|m| rask_stdlib::operators::method_display(&m.name) == method)
+    }
+
     fn get_type_methods(&self, ty: &Type) -> Vec<MethodSig> {
         let id = match ty {
             Type::Named(id) => Some(*id),
@@ -1303,10 +1326,18 @@ impl<'a> InterfaceChecker<'a> {
         // signatures compare against required ones read off the same instance
         // (AT10): `get(self) -> U` in `Boxed<U> implements Unwrap` is
         // `-> f64` on a `Boxed<f64>`, whatever the header called it.
+        //
+        // A block whose header names a concrete argument holds only for that
+        // instance: `BufferedReader<TcpConnection> implements Writer` gives a
+        // `BufferedReader<File>` no `write`. A method call already refused it
+        // (E0981), but this list didn't, so a `W: Writer` bound or an `any
+        // Writer` took the reader over a File and ran the connection's
+        // `write` on it, writing to whatever its fields held as a descriptor.
         let on_instance = |methods: &Vec<MethodSig>| -> Vec<MethodSig> {
-            let Type::Generic { args, .. } = ty else { return methods.clone() };
+            let Type::Generic { base, args } = ty else { return methods.clone() };
             methods
                 .iter()
+                .filter(|m| self.types.header_fits(m, *base, args))
                 .map(|m| {
                     let map: HashMap<String, Type> = m
                         .owner_patterns
