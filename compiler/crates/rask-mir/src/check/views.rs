@@ -2051,7 +2051,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
             found.push(Finding::ViewStored { view: view(v), into: Owner::WithValue(b.clone()), at: w.at, kept: None });
         }
     }
-    for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+    for (block, stmt) in func.blocks.iter().flat_map(|b| b.statements.iter().map(move |s| (b.id, s))) {
         // `o.bag.finish()` with `finish(take self)` and `o` only lent: the
         // call takes a field the caller still owns.
         let mut gave_away = None;
@@ -2060,7 +2060,13 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
             if let Some(v) = field.filter(|_| program.consumes_receiver(f) && keeps_arg(modes, f, 0)) {
                 let owner = frame.region(v).and_then(|r| super::lender(func, r.root, true));
                 if let Some(owner) = owner {
-                    found.push(Finding::GaveAwayBorrowed { name: func.views[&v].path.clone(), at: stmt.span, owner, to: Some(modes.written(f)) });
+                    found.push(Finding::GaveAwayBorrowed {
+                        name: func.views[&v].path.clone(),
+                        at: stmt.span,
+                        owner,
+                        to: Some(modes.written(f)),
+                        again: super::runs_again(func, block),
+                    });
                     gave_away = Some(v);
                 }
             }

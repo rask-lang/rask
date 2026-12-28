@@ -12053,3 +12053,36 @@ fn a_bad_read_names_its_address() {
     assert!(!protected.contains("at 0x0 "), "{protected}");
     assert!(wild.contains("fatal: SIGSEGV (address not reported"), "{wild}");
 }
+
+// E0835 always said `take p: …`. Inside a loop that only moves the error to
+// the second pass, and for a Cloneable type a copy is the simpler fix (#2517).
+// In a loop it now offers only `.clone()`; outside one, `.clone()` with `take`
+// as the alternative; for a type that can't be cloned, `take` as before.
+#[test]
+fn borrowed_param_given_away_suggests_clone() {
+    let looped = check_output(
+        "struct Pet { name: string }\n\
+         func keep(p: Pet, ps: Vec<Pet>) -> Vec<Pet> {\n    mut out: Vec<Pet> = Vec.new()\n    for q in ps {\n        out.push(p)\n    }\n    return out\n}\n\
+         func main() {}\n",
+    );
+    assert!(looped.contains("E0835") && looped.contains("`p.clone()`"), "{looped}");
+    assert!(looped.contains("this runs again"), "{looped}");
+    assert!(!looped.contains("this function should own it"), "{looped}");
+
+    let once = check_output(
+        "struct Pet { name: string }\n\
+         func once(p: Pet) -> Vec<Pet> {\n    mut out: Vec<Pet> = Vec.new()\n    out.push(p)\n    return out\n}\n\
+         func main() {}\n",
+    );
+    assert!(once.contains("E0835") && once.contains("`p.clone()`"), "{once}");
+    assert!(once.contains("this function should own it"), "{once}");
+
+    let resource = check_output(
+        "@resource\nstruct Conn { id: i32 }\n\
+         extend Conn {\n    public func close(take self) {}\n}\n\
+         func handle(c: Conn) {\n    c.close()\n}\n\
+         func main() {}\n",
+    );
+    assert!(resource.contains("E0835") && resource.contains("take it"), "{resource}");
+    assert!(!resource.contains(".clone()"), "{resource}");
+}

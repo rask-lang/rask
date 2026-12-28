@@ -1064,10 +1064,10 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (K::LinearWildcardDiscard { position, type_name: p.ty }, p.at)
                 }
-                Finding::GaveAwayBorrowed { name, at, owner, to } => match owner {
-                    Lender::Param { declared_at, is_mutate, of_closure } => {
+                Finding::GaveAwayBorrowed { name, at, owner, to, again } => match owner {
+                    Lender::Param { declared_at, is_mutate, of_closure, cloneable } => {
                         let sink = to;
-                        (K::ConsumeBorrowedParam { name, declared_at, is_mutate, sink, of_closure }, at)
+                        (K::ConsumeBorrowedParam { name, declared_at, is_mutate, sink, of_closure, cloneable, again }, at)
                     }
                     Lender::Capture { closure_at, ty, linear } => (
                         K::ConsumeBorrowedCapture { name, closure_at, ty: Some(ty).filter(|t| !t.is_empty()), linear },
@@ -1091,7 +1091,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     use rask_mir::check::error::LentPlace as P;
                     let place = match holder {
                         Holder::Lent { root, lender } => match lender {
-                            Lender::Param { declared_at, is_mutate, of_closure } => {
+                            Lender::Param { declared_at, is_mutate, of_closure, .. } => {
                                 P::Param { root, declared_at, is_mutate, of_closure }
                             }
                             Lender::Capture { closure_at, .. } => P::Capture { root, closure_at },
@@ -1107,7 +1107,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     (K::ConsumeLentPart { path, place, sink, returned }, at)
                 }
                 Finding::ReturnedBorrowed { name, at, owner } => match owner {
-                    Lender::Param { declared_at, is_mutate, of_closure } => (
+                    Lender::Param { declared_at, is_mutate, of_closure, .. } => (
                         K::BorrowedFieldEscapes {
                             path: name.clone(),
                             root: name,
@@ -1426,7 +1426,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     (K::SideConflict { name, other_writes, other_span: other_at }, at)
                 }
                 Finding::ViewReturned { view, at, owner } => match owner {
-                    Lender::Param { declared_at, is_mutate, of_closure } => (
+                    Lender::Param { declared_at, is_mutate, of_closure, .. } => (
                         K::BorrowedFieldEscapes {
                             path: view.path,
                             root: view.root,

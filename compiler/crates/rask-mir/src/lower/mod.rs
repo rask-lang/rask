@@ -5861,11 +5861,12 @@ impl<'a> MirLowerer<'a> {
                 rask_ast::ty::ParamMode::from_flags(param.is_take, param.is_mutate),
             );
             let linear = checked_param.as_ref().is_some_and(|t| ctx.type_defs.is_linear_value(t));
-            let declared = ctx
+            let declared_ty = ctx
                 .fn_sigs
                 .get(&fn_decl.id)
                 .and_then(|sig| sig.params.iter().find(|(n, _)| *n == param.name))
-                .map_or(rask_check::CopyVerdict::Unknown, |(_, t)| ctx.declared_verdict(t));
+                .map(|(_, t)| t);
+            let declared = declared_ty.map_or(rask_check::CopyVerdict::Unknown, |t| ctx.declared_verdict(t));
             let moves_here = checked_param
                 .as_ref()
                 .filter(|t| declared == rask_check::CopyVerdict::Unknown && !ctx.is_copy(t))
@@ -5876,6 +5877,8 @@ impl<'a> MirLowerer<'a> {
                 of_closure: false,
                 linear,
                 declared,
+                // As declared, so a `T` without a Cloneable bound isn't.
+                cloneable: declared_ty.is_some_and(|t| ctx.cloneable(t)),
                 deleting: param.is_deleting,
                 holds_rack: checked_param.as_ref().is_some_and(|t| ctx.type_defs.holds_rack(t)),
                 pointee: scalar_mutate.then(|| param_ty.clone()),

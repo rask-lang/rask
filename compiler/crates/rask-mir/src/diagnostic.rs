@@ -958,7 +958,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     )
             }
 
-            ConsumeBorrowedParam { name, declared_at, is_mutate, sink, of_closure } => {
+            ConsumeBorrowedParam { name, declared_at, is_mutate, sink, of_closure, cloneable, again } => {
                 let how = if *is_mutate { "`mutate` parameter" } else { "borrowed parameter" };
                 let label = match sink {
                     Some(s) => format!("`{}` takes ownership, and `{}` isn't yours to give", s, name),
@@ -981,6 +981,18 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         // picks its own modes.
                         format!(
                             "hand over a copy: `{n}.clone()` — the slot this closure fills lends `{n}`. A closure bound with `let` can take it instead: `|take {n}: …|`",
+                            n = name
+                        )
+                    } else if *cloneable && *again {
+                        // `take` would compile here and fail on the next
+                        // pass: the value is gone after the first.
+                        format!(
+                            "hand over a copy: `{n}.clone()` — this runs again, so even a `take {n}` would be gone by the second pass",
+                            n = name
+                        )
+                    } else if *cloneable {
+                        format!(
+                            "hand over a copy: `{n}.clone()`, or, if this function should own it, `take {n}: …` in the signature so the caller can see it goes",
                             n = name
                         )
                     } else {
