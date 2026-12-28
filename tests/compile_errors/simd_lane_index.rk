@@ -8,6 +8,7 @@
 import math.f32x4
 
 const LAST: i64 = 4
+const NEG: i64 = -1
 
 func main() {
     mut v: f32x4 = [1.0, 2.0, 3.0, 4.0]
@@ -21,5 +22,7 @@ func main() {
     let z = v[2 + 2]
     // ERROR: a compound assignment, reported once [E1006]
     v[5] += 1.0
-    println("{x} {y} {z} {v[0]}")
+    // ERROR: a negative module const [E1006]
+    let w = v[NEG]
+    println("{x} {y} {z} {w} {v[0]}")
 }

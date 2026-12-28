@@ -592,9 +592,6 @@ pub struct TypeChecker {
     /// `v[4]` with an index known at compile time: checked against a
     /// vector's lane count once the container is solved (type.simd/LA1).
     pub(super) pending_lane_index: Vec<check_expr::PendingLaneIndex>,
-    /// The same index into a vector whose lane count is a `comptime N`:
-    /// each instance knows the count, so mono checks these.
-    pub(super) generic_lane_indices: HashMap<NodeId, (i128, rask_ast::Span)>,
     /// Field/index writes whose root type was still a variable when the
     /// statement was walked. Judged in `validate_pending_mutations`, so a write
     /// through a `Handle`/`Link` bound by optional narrowing is recognised for
@@ -958,7 +955,6 @@ impl TypeChecker {
             deferred_shapes: Vec::new(),
             pending_index: Vec::new(),
             pending_lane_index: Vec::new(),
-            generic_lane_indices: HashMap::new(),
             pending_mutations: Vec::new(),
             pending_self_mutations: Vec::new(),
             with_source_ids: std::collections::HashSet::new(),
@@ -1555,7 +1551,6 @@ impl TypeChecker {
             item_terminals: HashMap::new(),
             err_returns,
             generic_shared_takes: std::mem::take(&mut self.generic_shared_takes),
-            generic_lane_indices: std::mem::take(&mut self.generic_lane_indices),
             // Ownership fills this in; the checker has no say in it.
             escaping_closures: std::collections::HashSet::new(),
             closure_captures: HashMap::new(),

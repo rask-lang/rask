@@ -1602,7 +1602,6 @@ impl TypeChecker {
             if let Some(n) = self.constant_index(index) {
                 self.pending_lane_index.push(PendingLaneIndex {
                     container: raw_obj_ty.clone(),
-                    object: object.id,
                     index: n,
                     span: index.span,
                 });
@@ -9191,7 +9190,7 @@ impl TypeChecker {
         use rask_ast::comptime_if::{self, Fact};
         let mut fact = |e: &Expr| match &e.kind {
             ExprKind::Ident(name) if !self.current_comptime_params.contains(name) && self.names_module_const(name) => {
-                self.types.const_length(name).map(|n| Fact::int(n as i128))
+                self.types.const_int(name).map(Fact::int)
             }
             _ => None,
         };
@@ -9204,7 +9203,7 @@ impl TypeChecker {
     pub(super) fn validate_lane_indices(&mut self) {
         // A compound assignment (`v[4] += 1.0`) walks its index twice.
         let mut seen = std::collections::HashSet::new();
-        for PendingLaneIndex { container, object, index, span } in std::mem::take(&mut self.pending_lane_index) {
+        for PendingLaneIndex { container, index, span } in std::mem::take(&mut self.pending_lane_index) {
             if !seen.insert(span) {
                 continue;
             }
@@ -9213,9 +9212,6 @@ impl TypeChecker {
                     if usize::try_from(index).map_or(true, |i| i >= lanes) {
                         self.errors.push(TypeError::LaneIndexOutOfRange { ty, index, lanes, span });
                     }
-                }
-                Type::SimdVector { lanes: ArrayLen::Of(_), .. } => {
-                    self.generic_lane_indices.insert(object, (index, span));
                 }
                 _ => {}
             }
@@ -9339,7 +9335,6 @@ enum IndexContainer {
 /// once the container is solved (type.simd/LA1).
 pub(super) struct PendingLaneIndex {
     pub(super) container: Type,
-    pub(super) object: NodeId,
     pub(super) index: i128,
     pub(super) span: rask_ast::Span,
 }

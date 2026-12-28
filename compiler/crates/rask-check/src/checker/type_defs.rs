@@ -793,10 +793,6 @@ pub struct TypedProgram {
     /// parameter is a value consumed exactly once, which each instance
     /// answers for itself.
     pub generic_shared_takes: HashMap<NodeId, String>,
-    /// type.simd/LA1: `v[3]` with an index known at compile time, where `v`
-    /// is a `Lanes<T, N>` over a `comptime N`. Keyed by the vector's node;
-    /// the index and its span. Each instance checks it against its own N.
-    pub generic_lane_indices: HashMap<NodeId, (i128, rask_ast::Span)>,
     /// CM1: closure literals that outlive the frame that built them, so their
     /// captures travel with them instead of being pointed at. Lowering and the
     /// interpreter both read it, so they agree (`closures::find`, like the

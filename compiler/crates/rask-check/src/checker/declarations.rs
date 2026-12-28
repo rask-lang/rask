@@ -262,9 +262,7 @@ impl TypeChecker {
         });
         for (name, fact) in rask_ast::comptime_if::const_facts(consts) {
             if let rask_ast::comptime_if::Fact::Int(n, _) = fact {
-                if let Ok(len) = usize::try_from(n) {
-                    self.types.register_const_length(name, len);
-                }
+                self.types.register_const_int(name, n);
             }
         }
         // Transparent aliases first: a struct field or another declaration's

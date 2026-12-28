@@ -258,15 +258,11 @@ pub struct TypeTable {
     /// method sees its owner's parameters as well as its own; replacing them
     /// dropped `Output` out of `Holder`'s own methods (#1487).
     pub(super) type_param_scope: Vec<ScopedTypeParam>,
-    /// Module-level `const` names whose initializer is an integer literal,
-    /// mapped to that value.
-    ///
-    /// Only array lengths read this. `[i32; W]` names a length that has to be
-    /// known to give the type a size, and without the value the length came out
-    /// 0 — `len()` folded to zero and `for x in a` ran no iterations (#906).
-    /// A computed initializer (`const W = 2 * 2`) isn't here; that wants
-    /// comptime evaluation, and a symbolic length still falls back to 0.
-    pub(super) const_lengths: HashMap<String, usize>,
+    /// Module-level `const` names whose value folds to an integer (`const W
+    /// = 4`, `const TWICE = W * 2`, `const NEG = -1`), mapped to that value.
+    /// Array lengths read it before any declared type is parsed (#906);
+    /// vector lane indexes read it to catch an out-of-range one.
+    pub(super) const_ints: HashMap<String, i128>,
     /// TypeId for the builtin Option<T> enum.
     pub(super) option_type_id: Option<TypeId>,
     /// TypeId for the builtin Result<T, E> enum.
@@ -394,7 +390,7 @@ impl TypeTable {
             type_aliases: HashMap::new(),
             stdlib_aliases: HashMap::new(),
             type_param_scope: Vec::new(),
-            const_lengths: HashMap::new(),
+            const_ints: HashMap::new(),
             option_type_id: None,
             result_type_id: None,
             lang: HashMap::new(),
@@ -3839,14 +3835,19 @@ impl TypeTable {
         out
     }
 
-    /// Record a module-level const's integer value, for array lengths.
-    pub fn register_const_length(&mut self, name: String, value: usize) {
-        self.const_lengths.insert(name, value);
+    /// Record a module-level const's integer value.
+    pub fn register_const_int(&mut self, name: String, value: i128) {
+        self.const_ints.insert(name, value);
+    }
+
+    /// A module-level const's integer value, negative ones included.
+    pub fn const_int(&self, name: &str) -> Option<i128> {
+        self.const_ints.get(name).copied()
     }
 
     /// The value of a const usable as an array length, if there is one.
     pub fn const_length(&self, name: &str) -> Option<usize> {
-        self.const_lengths.get(name).copied()
+        self.const_int(name).and_then(|n| usize::try_from(n).ok())
     }
 }
 

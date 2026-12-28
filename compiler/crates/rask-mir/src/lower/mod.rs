@@ -2522,24 +2522,25 @@ impl<'a> MirContext<'a> {
     /// the checker's type for it is Copy. A type the checker didn't record
     /// moves, for no reason it can name.
     pub fn move_cause(&self, node_id: NodeId) -> Option<rask_check::MoveCause> {
-        let ty = self.lookup_raw_type(node_id)?;
-        if !self.is_copy(&ty) {
-            return Some(self.move_cause_of(&ty));
-        }
         // The generic body's type can move whatever an instance makes of
         // it: a `Lanes<T, N>` at a `comptime N` moves in the body as written,
         // so `dupl<2>` must not pass where `dupl<16>` fails (type.simd/T6).
-        // Judged, and blamed, with the instance's parameters as parameters:
-        // sized as written, `Lanes<T, 4>` read `T` as a word.
-        let declared = self.node_types.global.get(&node_id)?;
-        (self.declared_verdict(declared) == rask_check::CopyVerdict::Move).then(|| {
-            let bindings = self.instance_args.map(|(b, _)| b).unwrap_or(&[]);
-            self.type_defs.move_cause(
-                declared,
-                &|n| bindings.iter().any(|b| b.param == n),
-                &|n| self.copy_params.contains(n),
-            )
-        })
+        // That reason comes first: blaming one instance's size (`i64x4` is
+        // 32 bytes) reads as if a smaller instance would pass. Judged, and
+        // blamed, with the instance's parameters as parameters: sized as
+        // written, `Lanes<T, 4>` read `T` as a word.
+        if let Some(declared) = self.node_types.global.get(&node_id) {
+            if self.declared_verdict(declared) == rask_check::CopyVerdict::Move {
+                let bindings = self.instance_args.map(|(b, _)| b).unwrap_or(&[]);
+                return Some(self.type_defs.move_cause(
+                    declared,
+                    &|n| bindings.iter().any(|b| b.param == n),
+                    &|n| self.copy_params.contains(n),
+                ));
+            }
+        }
+        let ty = self.lookup_raw_type(node_id)?;
+        (!self.is_copy(&ty)).then(|| self.move_cause_of(&ty))
     }
 
     /// Is a value of this checked type text: a `string`, or a nominal type
