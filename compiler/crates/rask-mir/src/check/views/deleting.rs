@@ -282,9 +282,20 @@ impl<'f> Links<'f> {
         let ours = |u: LocalId| self.root(u) == rack || lent.contains(&u);
         let stmt_ok = |stmt: &crate::MirStmt| match &stmt.kind {
             MirStmtKind::Drop { .. } | MirStmtKind::ScopeEnd { .. } => true,
+            MirStmtKind::ZeroAggregate { .. } => true,
+            // Written into: a value stored into a holder stays in it.
+            MirStmtKind::Store { addr, value, .. } => {
+                ours(*addr) && uses::operand_local(value).is_none_or(|v| !ours(v))
+            }
             MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(_) } => lent.contains(dst),
             MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(u)) } => {
                 self.frame.copied_from.get(dst) == Some(u)
+            }
+            // A part read out of a value that holds racks (`h.r.len()`)
+            // leaves it home when the part does.
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base: MirOperand::Local(b), .. } } if ours(*b) => {
+                func.local_ty(*dst).is_some_and(|t| t.is_plain_scalar() || t.as_link().is_some())
+                    || self.root(*dst) != rack && self.stays_home(self.root(*dst))
             }
             MirStmtKind::Call { func: f, args, .. } => {
                 let arg = |i: usize| args.get(i).and_then(uses::operand_local);
@@ -317,6 +328,105 @@ impl<'f> Links<'f> {
             b.statements.iter().all(|s| stmt_ok(s) || !uses::stmt_uses(s).into_iter().any(ours))
                 && !uses::terminator_uses(&b.terminator).into_iter().any(ours)
         })
+    }
+
+    /// The racks written into the value `holder` (a root), when every write
+    /// into it is a field store and each rack stored is a local traced to
+    /// its root. None when anything else could have put a rack there.
+    pub(super) fn filled_with(&self, holder: LocalId) -> Option<Vec<LocalId>> {
+        let func = self.frame.func;
+        let mut racks = Vec::new();
+        for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+            if uses::stmt_def(stmt).is_some_and(|d| d == holder) {
+                return None;
+            }
+            let MirStmtKind::Store { addr, value, .. } = &stmt.kind else { continue };
+            if self.root(*addr) != holder {
+                continue;
+            }
+            let Some(v) = uses::operand_local(value) else { continue };
+            match func.local_ty(v) {
+                Some(t) if t.is_plain_scalar() || t.as_link().is_some() || matches!(t, MirType::Buffer) => {}
+                Some(MirType::Container(crate::ContainerKind::Rack(_))) => racks.push(self.root(v)),
+                _ => return None,
+            }
+        }
+        Some(racks)
+    }
+
+    /// Is the rack `rack` (a root) storage this body got new, from calls
+    /// that hand over no rack (`build(2)`, `world.snapshot()`)? Then it
+    /// holds no node of a rack this body had before, and the only links into
+    /// it are those inserted into it or read out of it. A call that returns
+    /// a rack inside something else (`(Rack<T>, Link<T>)`) may hand back
+    /// links into it beside it, so only a bare rack result counts.
+    pub(super) fn new_storage(&self, rack: LocalId) -> bool {
+        let func = self.frame.func;
+        if func.params.iter().any(|p| p.id == rack) {
+            return false;
+        }
+        let mut defs = func.blocks.iter().flat_map(|b| &b.statements).filter(|s| uses::stmt_def(s) == Some(rack)).peekable();
+        defs.peek().is_some()
+            && defs.all(|s| match &s.kind {
+                MirStmtKind::Call { dst: Some(d), func: f, args, .. } if *d == rack => {
+                    args.iter().enumerate().all(|(i, a)| {
+                        let Some(u) = uses::operand_local(a) else { return true };
+                        match func.local_ty(u) {
+                            Some(t) if t.is_plain_scalar() || t.as_link().is_some() || matches!(t, MirType::Buffer) => return true,
+                            // A pointer can hand over whatever it points at
+                            // (`rask_field_take(&world, 8)`).
+                            Some(MirType::Ptr) | None => return false,
+                            Some(_) => {}
+                        }
+                        match f.shape {
+                            Some(_) => i == 0 && f.borrows_receiver(),
+                            None => self.modes.get(&f.name).and_then(|m| m.get(i)) == Some(&ParamMode::Borrow),
+                        }
+                    })
+                }
+                _ => false,
+            })
+    }
+
+    /// The locals whose value may come out of the rack `rack` (a root):
+    /// anything computed from it, and what such a value was stored into or
+    /// written through.
+    pub(super) fn read_out_of(&self, rack: LocalId) -> HashSet<LocalId> {
+        let func = self.frame.func;
+        let refs: HashMap<LocalId, LocalId> = func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .filter_map(|s| match &s.kind {
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(u) } => Some((*dst, self.root(*u))),
+                _ => None,
+            })
+            .collect();
+        let mut out: HashSet<LocalId> = HashSet::from([rack]);
+        loop {
+            let before = out.len();
+            for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+                let used = uses::stmt_uses(stmt);
+                if !used.iter().any(|u| out.contains(u) || out.contains(&self.root(*u))) {
+                    continue;
+                }
+                if let Some(d) = uses::stmt_def(stmt) {
+                    out.insert(d);
+                }
+                if let MirStmtKind::Store { addr, .. } = &stmt.kind {
+                    out.insert(self.root(self.frame.place(*addr).root));
+                }
+                // Written through a `mutate` argument.
+                for u in used {
+                    if let Some(&r) = refs.get(&u) {
+                        out.insert(r);
+                    }
+                }
+            }
+            if out.len() == before {
+                return out;
+            }
+        }
     }
 
     /// Does the rack link `l` points into provably stay where it is for the

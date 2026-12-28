@@ -172,6 +172,20 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         };
         built && !known.holds_moved(g, &may_be_rack)
     };
+    // The links a rack holding only its own nodes takes with it: those
+    // inserted into it, and untraced ones read out of it.
+    let read_out = |gone: LocalId| known.read_out_of(gone);
+    let of_new = |gone: LocalId, how: LinkLoss| -> Vec<(LocalId, LinkLoss)> {
+        let out = read_out(gone);
+        links
+            .iter()
+            .filter(|&&l| match known.rack_home(l) {
+                Some(h) => h == gone,
+                None => out.contains(&l),
+            })
+            .map(|&l| (l, how))
+            .collect()
+    };
     // The links into the racks a value handed away holds. A link into a
     // rack of another node type survives, as does one into a rack this
     // body keeps under another name, and one this body didn't insert when
@@ -180,6 +194,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     let gave = |g: LocalId| -> Vec<(LocalId, LinkLoss)> {
         let nodes = func.local_ty(g).map(|t| program.edges.rack_nodes(t)).unwrap_or_default();
         let gone = known.root(g);
+        if is_rack(g) && known.new_storage(gone) {
+            return of_new(gone, LinkLoss::Revoked);
+        }
         links
             .iter()
             .copied()
@@ -190,10 +207,10 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 if known.rack_home(l) == Some(gone) {
                     return true;
                 }
-                if known.stays_put(l) {
-                    return false;
+                if made_here(g) {
+                    return known.rack_home(l).is_none() && read_out(gone).contains(&l);
                 }
-                !(known.rack_home(l).is_none() && made_here(g))
+                !known.stays_put(l)
             })
             .map(|l| (l, LinkLoss::Revoked))
             .collect()
@@ -226,15 +243,11 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     let freed = |local: LocalId| -> Vec<(LocalId, LinkLoss)> {
         if is_rack(local) {
             let gone = known.root(local);
-            // A rack made here that never left holds only the nodes
-            // inserted into it: a link into any other rack, traced or
-            // not, survives (#2388).
-            if known.fresh(gone) {
-                return links
-                    .iter()
-                    .filter(|&&l| known.rack_home(l).is_none_or(|h| h == gone))
-                    .map(|&l| (l, LinkLoss::RackFreed))
-                    .collect();
+            // A rack made here that never left, or got new from calls that
+            // handed over no rack, holds only the nodes inserted into it:
+            // a link into any other rack survives (#2388, #2394).
+            if known.fresh(gone) || known.new_storage(gone) {
+                return of_new(gone, LinkLoss::RackFreed);
             }
             // The rack freed may itself be one reached inside a
             // container, which any untraced rack can be. Or it is a rack
@@ -248,7 +261,24 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 .collect();
         }
         if holds_rack(local) {
-            return every(LinkLoss::RackFreed);
+            // A value built here from racks that each hold only their own
+            // nodes (`Holder(r: Rack.new())`) takes only links into those.
+            let gone = known.root(local);
+            return match known.filled_with(gone) {
+                Some(racks) if racks.iter().all(|&r| known.fresh(r) || known.new_storage(r)) => {
+                    // A link into a rack kept in this value is homed here.
+                    let mut out: Vec<_> = links
+                        .iter()
+                        .filter(|&&l| known.rack_home(l) == Some(gone))
+                        .map(|&l| (l, LinkLoss::RackFreed))
+                        .chain(racks.iter().flat_map(|&r| of_new(r, LinkLoss::RackFreed)))
+                        .collect();
+                    out.sort_by_key(|&(l, _)| l);
+                    out.dedup();
+                    out
+                }
+                _ => every(LinkLoss::RackFreed),
+            };
         }
         // A vector's type doesn't say it holds racks, but a link into
         // a rack reached inside this value does.

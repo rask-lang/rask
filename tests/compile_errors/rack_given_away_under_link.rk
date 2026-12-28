@@ -6,7 +6,8 @@
 // A function that hands the rack straight back keeps the links good while the
 // returned rack lives; once that one is dropped, goes out of scope, or is
 // handed to a function that frees it, they are dead too (#2335, #2394).
-// A rack in a slot the caller keeps (`mutate`) isn't one this body frees.
+// A rack in a slot the caller keeps (`mutate`) isn't one this body frees, and
+// a rack got new from a call holds none of the nodes linked to before.
 import memory.Rack
 
 struct Conn { fd: i64 }
@@ -44,6 +45,44 @@ func handed_on() {
     close_all(back)
     // ERROR: `a` lived in a rack `close_all` took and freed [E0328]
     println("{a.fd}")
+}
+
+func held() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 10))
+    {
+        let p = Pool(conns: pass(r))
+        println("{p.conns.len()}")
+    }
+    // ERROR: `a` lived in a rack freed with `p` where its block ended [E0328]
+    println("{a.fd}")
+}
+
+func fill(n: i64) -> Rack<Conn> {
+    mut r: Rack<Conn> = Rack.new()
+    r.insert(Conn(fd: n))
+    return r
+}
+
+// A rack got new from a call, or a struct holding a new rack, holds none of
+// the nodes this body linked to before: freeing or giving it away kills no
+// other link.
+func new_racks_go() {
+    mut pool = Pool(conns: Rack.new())
+    let a = pool.conns.insert(Conn(fd: 11))
+    {
+        let t = fill(12)
+        println("{t.len()}")
+        let h = Pool(conns: Rack.new())
+        println("{h.conns.len()}")
+    }
+    mut w1: Rack<Conn> = Rack.new()
+    let b = w1.insert(Conn(fd: 13))
+    let keep = pass(w1)
+    mut w2: Rack<Conn> = Rack.new()
+    w2.insert(Conn(fd: 14))
+    close_all(w2)
+    println("{a.fd} {b.fd} {keep.len()}")
 }
 
 // Links into the caller's rack survive a rack of this body's own going.
