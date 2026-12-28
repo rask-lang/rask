@@ -167,6 +167,17 @@ fn results_wide_integers_and_maps_keyed_by_numbers_are_built_and_shrunk() {
     ] {
         assert!(run.stderr.contains(want), "missing `{want}` in:\n{}", run.stderr);
     }
+    let stderr = run.stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Two map entries break it, and the shrunk input holds no more `Beta`s
+    // than that: empty ones straddling a byte boundary once stayed in (#2383).
+    let alpha = stderr.split("counterexample: a = Alpha(").nth(1).and_then(|r| r.split(" = note").next());
+    let alpha = alpha.unwrap_or_else(|| panic!("no Alpha counterexample in:\n{stderr}"));
+    assert!(alpha.matches("Beta(").count() <= 2, "{alpha}");
+    // Breaking it takes a hundred nodes. A fixed cap on an input's size once
+    // made it hold; now it fails and shrinks to exactly a hundred.
+    assert!(stderr.contains("claim `trees_stay_under_a_hundred` is false"), "{}", stderr);
+    assert!(stderr.contains("assertion failed: 100 < 100"), "{}", stderr);
+    assert!(stderr.contains("assertion failed: 4 < 4"), "{}", stderr);
 }
 
 // std.encoding/E12b: a claim's inputs go through a type's own `decode`. The

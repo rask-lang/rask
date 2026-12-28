@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A struct holding a rack, boxed as `any I`, still holds the rack. Sending
+// the box, or a Vec of boxes, moves the rack to another task; clearing the
+// Vec or discarding the box frees it. Each one kills local links into the
+// rack, as if the struct were sent or freed unboxed (#2317).
+import memory.Rack
+import async.{Channel}
+
+struct Conn { public fd: i64 }
+
+struct World { public conns: Rack<Conn> }
+
+interface Sized {
+    func size(self) -> i64
+}
+
+World implements Sized {}
+
+extend World {
+    public func size(self) -> i64 {
+        return 1
+    }
+}
+
+func sent_box() {
+    mut w = World(conns: Rack.new())
+    let c = w.conns.insert(Conn(fd: 7))
+    let b: any Sized = w
+    using Multitasking {
+        let (tx, rx) = Channel<any Sized>.buffered(1)
+        tx.send(b) catch _ => {}
+        let h = spawn { let got = rx.receive() catch _ => return 0; return got.size() }
+        println("task {h.join() catch _ => -1}")
+    }
+    // ERROR: the box carried the rack to another task [E0328]
+    println("{c.fd}")
+}
+
+func sent_vec_of_boxes() {
+    mut w = World(conns: Rack.new())
+    let c = w.conns.insert(Conn(fd: 7))
+    mut v: Vec<any Sized> = Vec.new()
+    v.push(w)
+    using Multitasking {
+        let (tx, rx) = Channel<Vec<any Sized>>.buffered(1)
+        tx.send(v) catch _ => {}
+        let h = spawn { let got = rx.receive() catch _ => return 0; return got.len() }
+        println("task {h.join() catch _ => 0}")
+    }
+    // ERROR: the Vec carried the rack to another task [E0328]
+    println("{c.fd}")
+}
+
+func cleared_vec_of_boxes() {
+    mut w = World(conns: Rack.new())
+    let c = w.conns.insert(Conn(fd: 7))
+    mut v: Vec<any Sized> = Vec.new()
+    v.push(w)
+    v.clear()
+    // ERROR: the clear freed the rack [E0328]
+    println("{c.fd}")
+}
+
+func discarded_box() {
+    mut w = World(conns: Rack.new())
+    let c = w.conns.insert(Conn(fd: 7))
+    let b: any Sized = w
+    discard b
+    // ERROR: discarding the box freed the rack [E0328]
+    println("{c.fd}")
+}
+
+func main() {
+    sent_box()
+    sent_vec_of_boxes()
+    cleared_vec_of_boxes()
+    discarded_box()
+}

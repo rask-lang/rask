@@ -1288,7 +1288,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     param
                 ))
                 .with_code("E0329")
-                .with_primary(self.span, format!("{} chooses which nodes die", operation))
+                .with_primary(self.span, operation.clone())
                 .with_help(format!(
                     "declare it: `deleting {}: Rack<…>` — or delete only links the caller handed over, as `take` parameters",
                     param

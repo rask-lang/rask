@@ -244,7 +244,7 @@ fn withdraw_borrows(fns: &mut [MirFunction], by_value: &HashSet<String>, target:
     // a by-value one is as wide as the type — so the offsets have to be rebuilt
     // to match on both sides. Rebuilding from the local's own MIR type is what
     // lowering did.
-    let mut layouts: Vec<(String, Vec<u32>)> = Vec::new();
+    let mut layouts: Vec<(String, Vec<(u32, bool)>)> = Vec::new();
 
     for func in fns.iter_mut() {
         let types: Vec<(LocalId, MirType)> = func
@@ -253,6 +253,7 @@ fn withdraw_borrows(fns: &mut [MirFunction], by_value: &HashSet<String>, target:
             .chain(func.params.iter())
             .map(|l| (l.id, l.ty.clone()))
             .collect();
+        let lenders: HashSet<LocalId> = func.params.iter().map(|p| p.id).filter(|id| points_at_lender(func, *id)).collect();
         for block in &mut func.blocks {
             for stmt in &mut block.statements {
                 let MirStmtKind::ClosureCreate { func_name, captures, .. } = &mut stmt.kind else {
@@ -265,12 +266,20 @@ fn withdraw_borrows(fns: &mut [MirFunction], by_value: &HashSet<String>, target:
                     .iter()
                     .map(|c| types.iter().find(|(id, _)| *id == c.local_id).map_or(MirType::Ptr, |(_, ty)| ty.clone()))
                     .collect();
+                // A `mutate` aggregate parameter's address is the caller's
+                // storage, which outlives this frame: that borrow stays.
+                let keeps: Vec<bool> = captures.iter().map(|c| c.by_ref && lenders.contains(&c.local_id)).collect();
                 let laid = crate::lay_out_captures(
-                    captures.iter().zip(&tys).map(|(c, ty)| (c.local_id, ty.clone(), false, c.copy)),
+                    captures.iter().zip(&tys).zip(&keeps).map(|((c, ty), keep)| (c.local_id, ty.clone(), *keep, c.copy)),
                     target,
                 );
                 let mut offsets = Vec::with_capacity(captures.len());
-                for ((c, l), ty) in captures.iter_mut().zip(&laid).zip(tys) {
+                for (((c, l), ty), keep) in captures.iter_mut().zip(&laid).zip(tys).zip(keeps) {
+                    if keep {
+                        c.offset = l.offset;
+                        offsets.push((l.offset, true));
+                        continue;
+                    }
                     // A Copy value is copied in with references of its own,
                     // taken at the create (the free pass runs after this), so the
                     // environment gives them back. `|| tag` handed to
@@ -282,7 +291,7 @@ fn withdraw_borrows(fns: &mut [MirFunction], by_value: &HashSet<String>, target:
                     c.by_ref = false;
                     c.size = l.size;
                     c.offset = l.offset;
-                    offsets.push(l.offset);
+                    offsets.push((l.offset, false));
                 }
                 layouts.push((func_name.clone(), offsets));
             }
@@ -301,19 +310,32 @@ fn withdraw_borrows(fns: &mut [MirFunction], by_value: &HashSet<String>, target:
         for block in &mut func.blocks {
             for stmt in &mut block.statements {
                 if let MirStmtKind::LoadCapture { offset, access, .. } = &mut stmt.kind {
-                    if let Some(o) = offsets.get(nth) {
+                    let keep = offsets.get(nth).is_some_and(|(_, keep)| *keep);
+                    if let Some((o, _)) = offsets.get(nth) {
                         *offset = *o;
                     }
                     // The environment now holds the value rather than a pointer
                     // to a frame that has gone. It is the variable's home from
                     // here on, so the body still works through its address —
                     // dropping to a loaded copy would throw away every write.
-                    *access = crate::CaptureAccess::Owned;
+                    if !keep {
+                        *access = crate::CaptureAccess::Owned;
+                    }
                     nth += 1;
                 }
             }
         }
     }
+}
+
+/// `id` is a `mutate` parameter whose local is the caller's address: an
+/// aggregate, not a scalar or a handle that gets a pointer of its own.
+fn points_at_lender(func: &MirFunction, id: LocalId) -> bool {
+    func.params.iter().position(|p| p.id == id).is_some_and(|i| {
+        func.param_modes.get(i) == Some(&rask_ast::ty::ParamMode::Mutate)
+            && crate::lower::mutate_param_by_pointer(&func.params[i].ty)
+            && !crate::lower::is_runtime_handle(&func.params[i].ty)
+    })
 }
 
 /// Rewrite every read of an address-taken scalar into a load and every write
