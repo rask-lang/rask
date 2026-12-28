@@ -298,6 +298,27 @@ impl<'a> Printer<'a> {
         true
     }
 
+    /// An enum value as written (`-0x7F`, `1_000u8`), spaces dropped. A
+    /// comment inside it stays where it is and is used up here, so it isn't
+    /// printed again as the variant's trailing comment. Only a block comment
+    /// can sit inside: the value ends at the line's end.
+    fn discriminant_text(&mut self, span: Span) -> String {
+        let squeeze = |t: &str| t.split_whitespace().collect::<String>();
+        let mut out = String::new();
+        let mut pos = span.start;
+        while let Some(c) = self.comments.peek_next() {
+            if c.span.start < span.start || c.span.start >= span.end {
+                break;
+            }
+            let Some(c) = self.comments.advance() else { break };
+            out.push_str(&squeeze(&self.source[pos..c.span.start]));
+            out.push_str(&c.text);
+            pos = c.span.end;
+        }
+        out.push_str(&squeeze(&self.source[pos..span.end]));
+        out
+    }
+
     /// The text between the start of a comment's line and the comment itself.
     fn line_prefix_before(&self, pos: usize) -> &str {
         let bytes = self.source.as_bytes();
@@ -920,6 +941,13 @@ impl<'a> Printer<'a> {
             }
             self.emit(">");
         }
+        // E14/E15: the backing type and each `= N` decide what the variants are
+        // as numbers. Dropping them renumbered the variants from 0 (#2350).
+        if let Some(bt) = &e.backing_type {
+            let ty = self.format_type(bt);
+            self.emit(": ");
+            self.emit(&ty);
+        }
 
         let source_is_multiline = self.body_is_multiline(span);
         let all_fieldless = e.variants.iter().all(|v| v.fields.is_empty());
@@ -935,6 +963,10 @@ impl<'a> Printer<'a> {
                     self.emit(", ");
                 }
                 self.emit(&variant.name);
+                if let Some(d) = variant.discriminant {
+                    let text = self.discriminant_text(d.span);
+                    self.emit(&format!(" = {text}"));
+                }
             }
             self.emit(" }");
         } else {
@@ -988,6 +1020,10 @@ impl<'a> Printer<'a> {
                         self.emit(")");
                     }
                 }
+                if let Some(d) = variant.discriminant {
+                    let text = self.discriminant_text(d.span);
+                    self.emit(&format!(" = {text}"));
+                }
                 self.try_emit_trailing_comment_before(next_member);
                 self.emit_newline();
             }
@@ -1011,7 +1047,10 @@ impl<'a> Printer<'a> {
     }
 
     fn enum_variants_fit_one_line(&self, variants: &[Variant]) -> bool {
-        let est: usize = variants.iter().map(|v| v.name.len()).sum::<usize>()
+        let est: usize = variants
+            .iter()
+            .map(|v| v.name.len() + v.discriminant.map_or(0, |d| d.span.end - d.span.start + 3))
+            .sum::<usize>()
             + (variants.len().saturating_sub(1) * 2);
         est < 60
     }
@@ -2130,7 +2169,7 @@ impl<'a> Printer<'a> {
                     self.emit(")");
                 }
             }
-            ExprKind::IsPresent { expr: inner, binding } => {
+            ExprKind::IsPresent { expr: inner, binding, .. } => {
                 self.format_postfix_receiver(inner);
                 self.emit("?");
                 // OPT19: `x?` is a plain bool and narrows nothing, so the `as v`

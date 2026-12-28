@@ -1355,7 +1355,10 @@ impl Resolver {
     fn owning_module(name: &str) -> Option<String> {
         rask_stdlib::modules::module_names()
             .iter()
-            .find(|m| rask_stdlib::modules::exports(m).exports(name))
+            .find(|m| {
+                rask_stdlib::modules::exports(m).exports(name)
+                    || rask_stdlib::modules::exports_interface(m, name)
+            })
             .map(|m| m.to_string())
     }
 
@@ -1725,6 +1728,8 @@ impl Resolver {
                 let known = Self::stdlib_module_exports(pkg_name).contains(&symbol_name.as_str())
                     || (rask_stdlib::mir_metadata::type_has_method(pkg_name, symbol_name) && !private_member)
                     || Self::stdlib_enum_variants(pkg_name, symbol_name).is_some()
+                    // IM4 holds for an interface too: `import io.Reader`.
+                    || rask_stdlib::modules::exports_interface(pkg_name, symbol_name)
                     || submodule.is_some();
                 if !known && !self.stdlib_mode {
                     self.errors.push(ResolveError::no_such_stdlib_export(
@@ -2169,7 +2174,8 @@ impl Resolver {
 
     /// The interfaces a declaration names outside any type annotation: bounds
     /// on its type parameters, the interface an `implements` block is for, an
-    /// interface's super-interfaces. An import used only there is still used.
+    /// interface's super-interfaces. An import used only there is still used,
+    /// and a stdlib one named with no import is an error.
     fn note_interface_uses(&mut self, decl: &Decl) {
         if self.stdlib_mode {
             return;
@@ -2202,8 +2208,10 @@ impl Resolver {
         for ty in tys {
             ty.walk_paths(&mut |path| roots.push(path[0].clone()));
         }
+        // IM1 holds here too: `W: Writer` needs `import io` like `w: Writer`
+        // does (#2379). Reporting also notes the use.
         for root in roots {
-            self.note_use(&root, decl.span);
+            self.report_missing_import(&root, decl.span);
         }
     }
 
@@ -2647,6 +2655,10 @@ impl Resolver {
         }
         let owned = rask_stdlib::mir_metadata::stdlib_module_names().contains(name)
             || rask_stdlib::mir_metadata::stdlib_type_names().contains(name)
+            // A stdlib interface needs its module like a struct does: `Reader`
+            // resolved bare because the type list above holds only structs and
+            // enums (#2379). The language's own interfaces are the exception.
+            || rask_stdlib::modules::interface_needs_import(name)
             || crate::symbol::BUILTIN_TYPES
                 .iter()
                 .any(|t| t.name == name && t.module.is_some());
@@ -3412,7 +3424,7 @@ impl Resolver {
                 self.resolve_expr(expr);
                 self.resolve_pattern(pattern, false);
             }
-            ExprKind::IsPresent { expr, binding } => {
+            ExprKind::IsPresent { expr, binding, .. } => {
                 self.resolve_expr(expr);
                 if let Some(name) = binding {
                     self.define_pattern_binding(name, false);

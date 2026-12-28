@@ -239,6 +239,7 @@ impl<'a> MirLowerer<'a> {
         object: &Expr,
         binding: &rask_ast::expr::WithBinding,
         in_place: bool,
+        read_only: bool,
         body: &[rask_ast::stmt::Stmt],
         syms: &BoxWithSyms,
     ) -> Result<TypedOperand, LoweringError> {
@@ -270,6 +271,9 @@ impl<'a> MirLowerer<'a> {
         }
 
         let saved_binding = self.locals.insert(binding_name.to_string(), (guard_local, guard_ty.clone()));
+        if read_only {
+            self.read_only_withs.insert(guard_local);
+        }
         // The binding shadows any outer name for the block only, metadata
         // included.
         let saved_meta = self.local_meta.remove(binding_name);

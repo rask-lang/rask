@@ -2278,7 +2278,7 @@ impl TypeChecker {
     /// The interfaces the compiler gives `ty` without an `extend` block: a
     /// primitive's (`primitive_conformances`), or what a tuple, an optional or
     /// a link has from its shape (`shape_of`).
-    fn provided_conformances(&self, ty: &Type) -> &'static [&'static str] {
+    pub(super) fn provided_conformances(&self, ty: &Type) -> &'static [&'static str] {
         match crate::interfaces::shape_of(&self.types, ty) {
             Some(shape) => shape.conformances,
             None => crate::interfaces::primitive_conformances(ty),
@@ -2291,7 +2291,7 @@ impl TypeChecker {
     /// interface it comes from says the shape; `Self` reads as the receiver.
     /// An operator interface from `stdlib/ops.rk` takes one `Self` when it has
     /// an `Rhs` and nothing when it's unary, and answers `Self`.
-    fn provided_signature(&self, ty: &Type, method: &str) -> Option<(Vec<Type>, Type)> {
+    pub(super) fn provided_signature(&self, ty: &Type, method: &str) -> Option<(Vec<Type>, Type)> {
         let conformances = self.provided_conformances(ty);
         if let Some(op) = conformances
             .iter()
@@ -2541,6 +2541,10 @@ impl TypeChecker {
         call_node: Option<NodeId>,
         span: Span,
     ) -> Result<bool, TypeError> {
+        if type_name == "Shared" {
+            let (inner, strategy) = (self.ctx.fresh_var(), self.ctx.fresh_var());
+            return self.resolve_shared_method(inner, strategy, method, args, ret, call_node, span);
+        }
         let declared = match self.types.lookup(type_name) {
             Some(Type::Named(id) | Type::Generic { base: id, .. }) => match self.types.get(id) {
                 Some(TypeDef::Struct { methods, type_params, .. } | TypeDef::Enum { methods, type_params, .. }) => {
@@ -2557,37 +2561,6 @@ impl TypeChecker {
             return self.apply_method_sig(&ty, method, &sig, subst, args.to_vec(), ret, call_node, span);
         }
         match (type_name, method) {
-            // The runtime's clock values order like the numbers they hold. A
-            // derived comparison would compare no fields at all.
-            ("Instant" | "Duration", "eq" | "lt" | "le" | "gt" | "ge") if args.len() == 1 => {
-                let own = Type::UnresolvedNamed(type_name.to_string());
-                self.unify(&args[0], &own, span)?;
-                self.unify(ret, &Type::Bool, span)
-            }
-            // `Shared.new/mutex/local(value)` — the constructor settles the
-            // strategy, and it lands in the type so a reader of the annotation
-            // sees the same thing (conc.sync/SH2).
-            ("Shared", _) if args.len() == 1 && Self::shared_type(Type::Unit, method).is_some() => {
-                let shared_ty = Self::shared_type(args[0].clone(), method).unwrap();
-                // The constructor keeps its argument (`take value`): a later
-                // pass reads that here, so `ensure c.close()` stands down
-                // once `c` went into the box (#2186).
-                if let (Some(call), Some(stub)) = (call_node, rask_stdlib::lookup_method("Shared", method)) {
-                    self.call_modes.entry(call).or_insert_with(|| super::CallModes {
-                        takes_self: false,
-                        params: stub
-                            .param_modes
-                            .iter()
-                            .map(|m| match (m.is_take, m.is_mutate) {
-                                (true, _) => rask_ast::ty::ParamMode::Take,
-                                (_, true) => rask_ast::ty::ParamMode::Mutate,
-                                _ => rask_ast::ty::ParamMode::Borrow,
-                            })
-                            .collect(),
-                    });
-                }
-                self.unify(ret, &shared_ty, span)
-            }
             // A strategy holds nothing; `Shared` holds the value and the
             // strategy says how it locks. `Mutex.new(1)` is the old spelling
             // from when `Mutex` was a container (analysis.storage-consolidation).
@@ -2605,51 +2578,6 @@ impl TypeChecker {
                 span,
             }),
         }
-    }
-
-    /// `Shared<T, S>` for a constructor, with the strategy its declaration in
-    /// `sync.rk` returns: `local` says `Shared<T, Local>`, `new` says
-    /// `Shared<T, Readers>` (SH3). `None` when `constructor` isn't a static
-    /// method of `Shared` returning one.
-    fn shared_type(inner: Type, constructor: &str) -> Option<Type> {
-        let stub = rask_stdlib::lookup_method("Shared", constructor).filter(|m| !m.takes_self)?;
-        let TypeExpr::Named { path, args } = &stub.ret_ty else { return None };
-        if path.last().map(String::as_str) != Some("Shared") {
-            return None;
-        }
-        let strategy = args.get(1)?.bare_name()?;
-        Some(Type::UnresolvedGeneric {
-            name: "Shared".to_string(),
-            args: vec![
-                GenericArg::Type(Box::new(inner)),
-                GenericArg::Type(Box::new(Type::UnresolvedNamed(strategy.to_string()))),
-            ],
-        })
-    }
-
-    /// `s.try_read(|v| …)` and `try_write`: tie the closure to the box.
-    ///
-    /// The closure fills `func(T) -> R` for `try_read` and `func(mutate T) ->
-    /// R` for `try_write`, and the call answers `R?`: either can come back
-    /// without the lock. Unifying against the whole slot pins `v` to the box's
-    /// `T` and checks the parameter's mode like any other function slot
-    /// (`type.functions/FT1`), so `try_write(|v| …)` is told it needs `|mutate
-    /// v: T|` instead of compiling to a write the closure can't make.
-    fn unify_accessor_closure(
-        &mut self,
-        closure_ty: &Type,
-        inner_type: &Type,
-        mode: rask_ast::ty::ParamMode,
-        ret: &Type,
-        span: Span,
-    ) -> Result<bool, TypeError> {
-        let result = self.ctx.fresh_var();
-        let slot = Type::Fn {
-            params: vec![rask_types::FnParam { mode, ty: inner_type.clone() }],
-            ret: Box::new(result.clone()),
-        };
-        self.unify(&slot, closure_ty, span)?;
-        self.unify(ret, &Type::option(result), span)
     }
 
     /// `(Sender<T>, Receiver<T>)`, what a channel constructor hands back.
@@ -2678,92 +2606,32 @@ impl TypeChecker {
         call_node: Option<NodeId>,
         span: Span,
     ) -> Result<bool, TypeError> {
-        // Extract inner type T from generic args
-        let inner_type = if let Some(GenericArg::Type(t)) = type_args.first() {
-            *t.clone()
-        } else {
-            self.ctx.fresh_var()
+        let mut arg = |i: usize| match type_args.get(i) {
+            Some(GenericArg::Type(t)) => (**t).clone(),
+            _ => self.ctx.fresh_var(),
         };
+        let inner_type = arg(0);
+        if type_name == "Shared" {
+            let strategy = arg(1);
+            return self.resolve_shared_method(inner_type, strategy, method, args, ret, call_node, span);
+        }
 
-        // What to hand back on a constructed `Sender<T>`/`Receiver<T>`/`Mutex<T>`.
+        // What to hand back on a constructed `Sender<T>`/`Receiver<T>`.
         // Written-out arguments pass through; when there are none this is the
         // fresh variable from just above, so every piece of one channel shares a
         // type instead of each call inventing its own and dropping it (#717).
         let inner_args = if type_args.is_empty() {
-            vec![GenericArg::Type(Box::new(inner_type.clone()))]
+            vec![GenericArg::Type(Box::new(inner_type))]
         } else {
             type_args.to_vec()
         };
-
+        // `Channel` is only where a channel's two ends come from, and a program
+        // that never imports it still reaches its constructors, so they are
+        // answered here from the ends' lang items. Declared as a struct, native
+        // lowering stopped seeing the constructor and sent on a null handle.
         match (type_name, method) {
-
-            // Shared<T>.read() -> T  (inline access, E5/R5)
-            ("Shared", "read") if args.is_empty() => {
-                self.unify(ret, &inner_type, span)
-            }
-            // Shared<T>.write() -> T  (inline access, E5/R5)
-            ("Shared", "write") if args.is_empty() => {
-                self.unify(ret, &inner_type, span)
-            }
-            // Blocking access is `with s.read() as v { … }` or `s.read().field`;
-            // a closure is the non-blocking `try_read`/`try_write` shape only
-            // (conc.sync, "Non-blocking variants"). The closure form of the
-            // blocking pair was accepted here, undeclared, and native compiled
-            // it to a read of a slot nobody wrote (#1311).
-            ("Shared", method @ ("read" | "write")) if !args.is_empty() => {
-                self.errors.push(TypeError::SharedAccessClosure {
-                    method: method.to_string(),
-                    span,
-                });
-                Ok(true)
-            }
-            // Shared<T>.staged() -> T  (ST1: a working copy under the
-            // exclusive lock, committed as one move on any non-panic exit)
-            ("Shared", "staged") if args.is_empty() => {
-                self.unify(ret, &inner_type, span)
-            }
-            // Shared<T>.try_read(|T| -> R) -> R?  (non-blocking, R3)
-            ("Shared", "try_read") if args.len() == 1 => {
-                self.unify_accessor_closure(&args[0], &inner_type, rask_ast::ty::ParamMode::Borrow, ret, span)
-            }
-            // Shared<T>.try_write(|mutate T| -> R) -> R?  (non-blocking, R3)
-            ("Shared", "try_write") if args.len() == 1 => {
-                self.unify_accessor_closure(&args[0], &inner_type, rask_ast::ty::ParamMode::Mutate, ret, span)
-            }
-            // The single-expression shorthands `Cell` had (conc.sync API table).
-            ("Shared", "get") if args.is_empty() => {
-                self.unify(ret, &inner_type, span)
-            }
-            // conc.sync/SH9: `take` is how a value consumed exactly once gets
-            // out of its box, and the box is single-handle then, so it's the
-            // last one. Any other payload comes out with `replace`, which
-            // leaves the other handles a value.
-            ("Shared", "take") if args.is_empty() => {
-                self.pending_shared_takes.push((inner_type.clone(), call_node, span, self.types.type_params_in_scope()));
-                self.unify(ret, &inner_type, span)
-            }
-            ("Shared", "set") if args.len() == 1 => {
-                let _ = self.unify(&args[0], &inner_type, span);
-                self.unify(ret, &Type::Unit, span)
-            }
-            ("Shared", "replace") if args.len() == 1 => {
-                let _ = self.unify(&args[0], &inner_type, span);
-                self.unify(ret, &inner_type, span)
-            }
-            // Shared<T>.clone() -> Shared<T>
-            ("Shared", "clone") if args.is_empty() => {
-                let shared_ty = Type::UnresolvedGeneric {
-                    name: "Shared".to_string(),
-                    args: inner_args.clone(),
-                };
-                self.unify(ret, &shared_ty, span)
-            }
-            // `Channel` is only where a channel's two ends come from: there is
-            // no type to declare, so its two constructors are answered here.
-            // Declared as a struct, native lowering stopped seeing the
-            // constructor and sent on a null handle.
             ("Channel", "buffered") if args.len() == 1 => {
-                let _ = self.unify(&args[0], &Type::U64, span);
+                self.unify(&args[0], &Type::U64, span)?;
                 let ends = self.channel_ends(&inner_args);
                 self.unify(ret, &ends, span)
             }
@@ -2771,46 +2639,63 @@ impl TypeChecker {
                 let ends = self.channel_ends(&inner_args);
                 self.unify(ret, &ends, span)
             }
-            // Written `Shared.new(0)` the element type comes from the value, so
-            // pin the variable to it. The strategy comes from the constructor.
-            ("Shared", _) if args.len() == 1 && Self::shared_type(Type::Unit, method).is_some() => {
-                let _ = self.unify(&args[0], &inner_type, span);
-                let shared_ty = Self::shared_type(inner_type.clone(), method).unwrap();
-                self.unify(ret, &shared_ty, span)
-            }
-            // Unrecognized method: hand the receiver on exactly as written
-            // rather than inventing an argument the solver never asked for.
-            _ => {
-                // The declared signature settles the count. Every arm above is
-                // guarded on it, so a call that misses lands here — and
-                // deferring meant the `HasMethod` constraint reported it once
-                // inference settled, by which point all it could say was that
-                // the call didn't fit: `s.set(1, 2)` read as if `Shared` had no
-                // `set`. The sibling resolver for the non-generic runtime types
-                // already asks the stubs first; this one didn't (#1150).
-                if let Some(stub) = rask_stdlib::lookup_method(type_name, method) {
-                    if args.len() != stub.params.len() {
-                        return Err(TypeError::ArityMismatch {
-                            expected: stub.params.len(),
-                            found: args.len(),
-                            span,
-                        });
-                    }
-                }
-                self.ctx.add_constraint(TypeConstraint::HasMethod {
-                    ty: Type::UnresolvedGeneric {
-                        name: type_name.to_string(),
-                        args: type_args.to_vec(),
-                    },
-                    method: method.to_string(),
-                    args: args.to_vec(),
-                    ret: ret.clone(),
-                    span,
-                    call_node: None,
-                });
-                Ok(false)
-            }
+            _ => Err(TypeError::NoSuchMethod {
+                ty: Type::UnresolvedGeneric { name: type_name.to_string(), args: type_args.to_vec() },
+                method: method.to_string(),
+                span,
+            }),
         }
+    }
+
+    /// A method on `Shared<T, S>`: what stdlib/sync.rk declares, with the two
+    /// checks a signature can't state.
+    ///
+    /// This was a table of its own once (#1561). It dropped the failure when
+    /// `set` or `replace` got a value of the wrong type, and answered a
+    /// `clone` the file didn't declare.
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_shared_method(
+        &mut self,
+        inner_type: Type,
+        strategy: Type,
+        method: &str,
+        args: &[Type],
+        ret: &Type,
+        call_node: Option<NodeId>,
+        span: Span,
+    ) -> Result<bool, TypeError> {
+        match method {
+            // Blocking access is `with s.read() as v { … }` or `s.read().field`;
+            // a closure is the non-blocking `try_read`/`try_write` shape only
+            // (conc.sync, "Non-blocking variants"). The closure form of the
+            // blocking pair was accepted once, and native compiled it to a read
+            // of a slot nobody wrote (#1311).
+            "read" | "write" if !args.is_empty() => {
+                self.errors.push(TypeError::SharedAccessClosure { method: method.to_string(), span });
+                return Ok(true);
+            }
+            // conc.sync/SH9: `take` is how a value consumed exactly once gets
+            // out of its box, and only such a box has it. Whether `T` is one
+            // is known once inference settles.
+            "take" if args.is_empty() => {
+                self.pending_shared_takes.push((inner_type.clone(), call_node, span, self.types.type_params_in_scope()));
+            }
+            _ => {}
+        }
+        let self_ty = Type::UnresolvedGeneric {
+            name: "Shared".to_string(),
+            args: vec![
+                GenericArg::Type(Box::new(inner_type.clone())),
+                GenericArg::Type(Box::new(strategy.clone())),
+            ],
+        };
+        let Some(sig) = self.types.shared_methods.iter().find(|m| m.name == method).cloned() else {
+            return Err(TypeError::NoSuchMethod { ty: self_ty, method: method.to_string(), span });
+        };
+        let params = self.types.shared_params.clone();
+        let subst: std::collections::HashMap<&str, Type> =
+            params.iter().map(String::as_str).zip([inner_type, strategy]).collect();
+        self.apply_method_sig(&self_ty, method, &sig, subst, args.to_vec(), ret, call_node, span)
     }
 
     /// `Rack<T>` methods: what stdlib/memory.rk declares. A table of its own

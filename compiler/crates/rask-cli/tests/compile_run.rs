@@ -11787,6 +11787,23 @@ func main() {
     );
 }
 
+// #2411: `take v[0].next` empties the slot and hands the box over, so the
+// E0956 fix offers it for an element's field too, but not through a
+// borrowed collection.
+#[test]
+fn take_hint_offers_element_fields() {
+    let (failed, out) = compile_error_output("take_hint_offers_element_fields.rk");
+    assert!(failed, "giving away a box its field still holds fails: {}", out);
+    assert!(out.contains("the slot first: `take v[0].next`"), "an element of a `mutate` Vec gets the hint: {}", out);
+    assert!(out.contains("the slot first: `take s.next`"), "a loop or `with` binding gets the hint: {}", out);
+    assert_eq!(
+        out.matches("the slot first: `take ").count(),
+        5,
+        "every writable place is offered `take`; a borrowed `v`, a `with` over it and an index the hint can't spell aren't: {}",
+        out
+    );
+}
+
 // A `test` block becomes a function the runner calls. It used to be named
 // `__test_0`, which a program can write too: its own `__test_0` was then
 // dropped as a duplicate of the runner's, and every call to it failed to

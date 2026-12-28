@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A variant holding two resources, matched out of a `take` parameter's
+// field, is paid by binding both (#2330).
+//
+//     func shut(take st: Station) {
+//         match st.e {
+//             Ev.Both(a, b) => { a.close(); b.close() }
+//             Ev.Idle => {}
+//         }
+//     }
+//     // error[E0805]: resource `st.e` must be consumed before scope exit
+//
+// `st.e` owed one debt, and only a pattern binding the variant's one
+// resource could pay it. It now owes one debt per resource payload, each
+// held under its own variant's tag: binding `a` and `b` pays `Both`'s two,
+// and the other arms owe nothing of `Both`.
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+}
+
+enum Ev {
+    Both(Conn, Conn)
+    One(i64, Conn)
+    Idle
+}
+
+struct Station {
+    n: i64
+    e: Ev
+}
+
+func shut(take st: Station) -> i64 {
+    match st.e {
+        Ev.Both(a, b) => {
+            let x = a.close()
+            return x * 10 + b.close()
+        }
+        Ev.One(n, c) => {
+            return n + c.close()
+        }
+        Ev.Idle => {
+            return st.n
+        }
+    }
+}
+
+func shut_later(take st: Station) -> i64 {
+    let got = match st.e {
+        Ev.Both(a, b) => a.close() * 10 + b.close()
+        Ev.One(_, c) => c.close()
+        Ev.Idle => 0
+    }
+    return got + st.n
+}
+
+test "binding both resources of a variant pays it" {
+    assert shut(Station(n: 0, e: Ev.Both(Conn(id: 1), Conn(id: 2)))) == 12
+    assert shut(Station(n: 0, e: Ev.One(5, Conn(id: 3)))) == 8
+    assert shut(Station(n: 7, e: Ev.Idle)) == 7
+}
+
+test "a match value whose arms pay different payloads" {
+    assert shut_later(Station(n: 0, e: Ev.Both(Conn(id: 4), Conn(id: 5)))) == 45
+    assert shut_later(Station(n: 0, e: Ev.One(1, Conn(id: 6)))) == 6
+    assert shut_later(Station(n: 0, e: Ev.Idle)) == 0
+}

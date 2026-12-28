@@ -847,7 +847,7 @@ impl TypeChecker {
                 let copy = self.clone_of(xe, ok, &[], &mut Vec::new());
                 let then = self.ret_block(copy);
                 let a = self.ident("a");
-                let cond = self.expr(ExprKind::IsPresent { expr: Box::new(a), binding: Some(x) });
+                let cond = self.expr(ExprKind::IsPresent { expr: Box::new(a), binding: Some(x), chain: false });
                 let check = self.expr_stmt(ExprKind::If {
                     cond: Box::new(cond),
                     then_branch: Box::new(then),
@@ -924,7 +924,7 @@ impl TypeChecker {
                     let target = self.ident(&r);
                     inner.push(self.stmt(StmtKind::Assign { target, value: copy, op: None }));
                     let then = self.block(inner);
-                    let cond = self.expr(ExprKind::IsPresent { expr: Box::new(v), binding: Some(x) });
+                    let cond = self.expr(ExprKind::IsPresent { expr: Box::new(v), binding: Some(x), chain: false });
                     prelude.push(self.expr_stmt(ExprKind::If {
                         cond: Box::new(cond),
                         then_branch: Box::new(then),
@@ -1134,7 +1134,7 @@ impl TypeChecker {
                 let inner_eq = self.eq_of(xe, ye, ok);
                 let no = self.bool_lit(false);
                 let both = self.present(b.clone(), Some(y), inner_eq, no);
-                let b_present = self.expr(ExprKind::IsPresent { expr: Box::new(b), binding: None });
+                let b_present = self.expr(ExprKind::IsPresent { expr: Box::new(b), binding: None, chain: false });
                 let b_absent = self.expr(ExprKind::Unary {
                     op: rask_ast::expr::UnaryOp::Not,
                     operand: Box::new(b_present),
@@ -1363,7 +1363,7 @@ impl TypeChecker {
 
     /// `if value? as bind { then } else { otherwise }`
     fn present(&mut self, value: Expr, bind: Option<String>, then: Expr, otherwise: Expr) -> Expr {
-        let cond = self.expr(ExprKind::IsPresent { expr: Box::new(value), binding: bind });
+        let cond = self.expr(ExprKind::IsPresent { expr: Box::new(value), binding: bind, chain: false });
         let then = self.block_value(then);
         let otherwise = self.block_value(otherwise);
         self.expr(ExprKind::If {

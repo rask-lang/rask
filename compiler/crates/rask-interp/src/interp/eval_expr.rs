@@ -419,7 +419,7 @@ impl Interpreter {
             }
             // OPT19: `expr? as v` — present means bind the payload and take the
             // branch; absent (or an error) means don't.
-            ExprKind::IsPresent { expr: inner, binding: Some(name) } => {
+            ExprKind::IsPresent { expr: inner, binding: Some(name), .. } => {
                 let value = self.eval_expr(inner)?;
                 let (present, payload) = match &value {
                     Value::Enum { variant, fields, .. } => (
@@ -1314,58 +1314,6 @@ impl Interpreter {
                     let (from, to) = (self.in_instance(from), self.in_instance(to));
                     return self.transmute(&value, &from, &to).map_err(|e| RuntimeDiagnostic::new(e, expr.span));
                 }
-                if let ExprKind::OptionalField { object, field } = &func.kind {
-                    let obj_val = self.eval_expr(object)?;
-                    let arg_vals: Vec<Value> = args
-                        .iter()
-                        .map(|a| self.eval_expr(&a.expr))
-                        .collect::<Result<_, _>>()?;
-
-                    if let Value::Enum {
-                        name,
-                        variant,
-                        fields,
-                        ..
-                    } = &obj_val
-                    {
-                        if name == "Result" {
-                            match variant.as_str() {
-                                "Ok" => {
-                                    let inner = fields.first().cloned().unwrap_or(Value::Unit);
-                                    let generics = self.call_generics(expr.id);
-                                    return self.call_method(inner, field, arg_vals, generics)
-                                        .map_err(|e| RuntimeDiagnostic::new(e, expr.span));
-                                }
-                                "Err" => {
-                                    return Err(RuntimeDiagnostic::new(RuntimeError::TryError(obj_val), expr.span));
-                                }
-                                _ => {}
-                            }
-                        } else if name == "Option" {
-                            match variant.as_str() {
-                                "Some" => {
-                                    let inner = fields.first().cloned().unwrap_or(Value::Unit);
-                                    let generics = self.call_generics(expr.id);
-                                    let result = self.call_method(inner, field, arg_vals, generics)
-                                        .map_err(|e| RuntimeDiagnostic::new(e, expr.span))?;
-                                    return Ok(Value::some(result));
-                                }
-                                "None" => {
-                                    return Ok(Value::none());
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-
-                    let outer = self.failed_call_span.take();
-                    let generics = self.call_generics(expr.id);
-                    let result = self.call_method(obj_val, field, arg_vals, generics);
-                    let inner = self.failed_call_span.take();
-                    self.failed_call_span = outer;
-                    return result
-                        .map_err(|e| RuntimeDiagnostic::new(e, inner.unwrap_or(expr.span)));
-                }
 
                 // A bare name in call position is a function, not a variable —
                 // report it as one so the help points at the right thing.
@@ -1573,7 +1521,7 @@ impl Interpreter {
                                 )),
                             };
                             for (idx, v) in enum_decl.variants.iter().enumerate() {
-                                let disc = v.discriminant.unwrap_or(idx as i128);
+                                let disc = v.discriminant.map(|d| d.value).unwrap_or(idx as i128);
                                 if disc == target_val as i128 {
                                     return Ok(Value::some(Value::Enum {
                                             name: name.clone(),
@@ -2898,7 +2846,7 @@ impl Interpreter {
                         let disc = if let Some(enum_decl) = self.enums.get(name) {
                             enum_decl.variants.iter()
                                 .find(|v| v.name == *variant)
-                                .and_then(|v| v.discriminant)
+                                .and_then(|v| v.discriminant.map(|d| d.value))
                                 .unwrap_or(variant_index as i128)
                         } else {
                             variant_index as i128

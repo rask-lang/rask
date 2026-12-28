@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 //! The parser implementation using Pratt parsing for expressions.
 
-use rask_ast::decl::{AnnotationDecl, AssocTypeBinding, AssocTypeDecl, BenchmarkDecl, Bound, CImportDecl, ConstDecl, Decl, DeclKind, EnumDecl, ExternDecl, Field, FieldVisibility, FnDecl, ImplDecl, ImportDecl, Param, StructDecl, TestDecl, InterfaceDecl, TypeAliasDecl, TypeParam, UnionDecl, Variant};
+use rask_ast::decl::{AnnotationDecl, AssocTypeBinding, AssocTypeDecl, BenchmarkDecl, Bound, CImportDecl, ConstDecl, Decl, DeclKind, EnumDecl, ExternDecl, Field, FieldVisibility, FnDecl, ImplDecl, ImportDecl, Param, StructDecl, TestDecl, InterfaceDecl, TypeAliasDecl, TypeParam, UnionDecl, Variant, Discriminant};
 use rask_ast::expr::{binding, ArgMode, BinOp, CallArg, ClosureParam, Expr, ExprKind, MatchArm, Pattern, PatternKind, SelectArm, SelectArmKind, SpawnTarget, StringSegment, UnaryOp, WithBinding};
 use rask_ast::stmt::{ForBinding, Stmt, StmtKind};
 use rask_ast::token::{IntSuffix, StrPositions, Token, TokenKind};
@@ -2208,11 +2208,13 @@ impl Parser {
 
                 // E15: Optional explicit discriminant value (e.g., = 42)
                 let discriminant = if self.match_token(&TokenKind::Eq) {
+                    let start = self.current().span.start;
                     let negative = self.match_token(&TokenKind::Minus);
                     if let TokenKind::Int(n, _) = &self.current().kind {
                         let val = *n as i128;
+                        let end = self.current().span.end;
                         self.advance();
-                        Some(if negative { -val } else { val })
+                        Some(Discriminant { value: if negative { -val } else { val }, span: Span::new(start, end) })
                     } else {
                         return Err(ParseError::expected(
                         "integer literal",
@@ -5068,7 +5070,7 @@ impl Parser {
                 } else {
                     None
                 };
-                Ok(Expr { id: self.next_id(), kind: ExprKind::IsPresent { expr: Box::new(lhs), binding }, span: self.span(start, end) })
+                Ok(Expr { id: self.next_id(), kind: ExprKind::IsPresent { expr: Box::new(lhs), binding, chain: false }, span: self.span(start, end) })
             }
 
             // Unwrap operator (!) - panics if None/Err

@@ -429,7 +429,14 @@ impl<'a> Frame<'a> {
                         // the way `let x = h.v` does.
                         if let MirRValue::Use(MirOperand::Local(s)) = rvalue {
                             if let Some(v) = frame.view_in(*s) {
-                                if !named(*dst) || !once(*s) || matches!(func.views[&v].kind, ViewKind::Element { .. }) {
+                                // So does a name given a borrowed value's part
+                                // (`let x = match b { Bag(items, n) => items }`):
+                                // nothing can move out of `b` (#2314).
+                                if !named(*dst)
+                                    || !once(*s)
+                                    || matches!(func.views[&v].kind, ViewKind::Element { .. })
+                                    || frame.owner_of(v).is_some()
+                                {
                                     frame.copy_of.insert(*dst, v);
                                     if let Some(more) = frame.other_views.get(s).cloned() {
                                         frame.other_views.insert(*dst, more);
@@ -1938,7 +1945,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     for b in &func.blocks {
         let MirTerminatorKind::Return { value: Some(op) } = &b.terminator.kind else { continue };
         let Some(v) = frame.view_op(op) else { continue };
-        if matches!(func.views[&v].kind, ViewKind::Box) {
+        if matches!(func.views[&v].kind, ViewKind::Box { .. }) {
             found.push(Finding::ViewStored { view: view(v), into: Owner::Returned, at: b.terminator.span, kept: None });
             continue;
         }
@@ -2006,7 +2013,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
         let Some(e) = e else { continue };
         let mut state = e.clone();
         run_block(&frame, replaces, modes, bi, &mut state, &mut |v, write, _read, reader| {
-            if matches!(func.views[&v].kind, ViewKind::Box) {
+            if matches!(func.views[&v].kind, ViewKind::Box { .. }) {
                 return;
             }
             if seen.insert((v, write.start, write.end)) {

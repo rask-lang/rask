@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// Fields whose layout depends on another type's: a generic instance in a
+// struct, an optional generic in a variant payload, a `Set` in a struct
+// (#1802). Each once read or freed the wrong bytes.
+
+import json
+import collections.Set
+
+struct Pair<A, B> {
+    first: A
+    second: B
+}
+
+struct Outer {
+    id: i64
+    p: Pair<string, i64>
+}
+
+enum Msg {
+    Got(p: Pair<u8, u8>?)
+    Nil
+}
+
+struct Host {
+    s: Set<string>
+    n: i64
+}
+
+test "a generic instance field encodes as JSON" {
+    let o = Outer(id: 1, p: Pair<string, i64>(first: "pf", second: 9))
+    assert json.encode(o) == "\{\"id\":1,\"p\":\{\"first\":\"pf\",\"second\":9\}\}"
+}
+
+test "an optional generic payload reads back" {
+    let m = Msg.Got(p: Pair<u8, u8>(first: 3, second: 4))
+    mut got = 0
+    match m {
+        Msg.Got(p) => {
+            if p? as pp {
+                got = (pp.first as i64) * 10 + (pp.second as i64)
+            }
+        }
+        Msg.Nil => {}
+    }
+    assert got == 34
+}
+
+test "a Set field reads back beside its neighbour" {
+    mut st = Set<string>.new()
+    st.insert("a")
+    st.insert("b")
+    let h = Host(s: st, n: 1)
+    assert h.s.len() == 2
+    assert h.n == 1
+}
+
+func main() {}

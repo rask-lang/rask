@@ -108,6 +108,11 @@ extend Shared<T, S> {
     /// name, carried forward from a type Rask no longer has.
     @builtin
     public func take(take self) -> T {}
+
+    /// Another handle to the same value. Not for a box holding a resource or
+    /// a `Heap` (SH9): that box has one owner, and `take` empties it.
+    @builtin
+    public func clone(self) -> Shared<T, S> {}
 }
 
 /// What a failed compare-exchange hands back: the value the atomic actually

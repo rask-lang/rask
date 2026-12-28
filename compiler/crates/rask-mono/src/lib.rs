@@ -432,6 +432,18 @@ fn compute_layouts(
     let mut struct_layouts = Vec::new();
     let mut enum_layouts = Vec::new();
 
+    // `Ordering` has no decl to compute a layout from: the compiler registers
+    // it. It gets one anyway, so it behaves like every other fieldless enum
+    // downstream: `compare` hands back a real Ordering value rather than a
+    // bare tag (#729). It goes in first, so a struct with an `Ordering` field
+    // is sized against it rather than a word (#1802).
+    if let Some(id) = types.lang(rask_types::LangItem::Ordering) {
+        let mut layout = rask_layout::ordering_layout();
+        layout.key = Some(LayoutKey::of(id));
+        layout_cache.insert(LayoutKey::of(id), (layout.size, layout.align));
+        enum_layouts.push(layout);
+    }
+
     let instances = inst.map_or_else(Vec::new, |i| instance_steps(&declared, &i.reached, i.type_names));
     let inline_params = inline_type_params(&declared, &handles);
     for step in layout_order(&declared, instances, &inline_params, &handles) {
@@ -1045,25 +1057,13 @@ pub fn monomorphize(
     // Declared and instance layouts in one dependency order, the declared ones
     // shared with the interpreter so both backends read one set of offsets
     // (#1104).
-    let (struct_layouts, mut enum_layouts, layout_cache) = compute_layouts(
+    let (struct_layouts, enum_layouts, layout_cache) = compute_layouts(
         decls,
         &program.types,
         Some(&Instantiations { reached, type_names: &type_names }),
         // What runs while compiling runs on the compiler's machine.
         if roots == Roots::Comptime { rask_ast::Target::host() } else { program.types.target() },
     );
-
-    // `Ordering` has no decl to compute a layout from — the compiler registers
-    // it instead. Give it one anyway so it behaves like every other fieldless
-    // enum downstream: `compare` can hand back a real Ordering value rather
-    // than a bare tag, and `{}` on one reaches whatever Displayable was
-    // written for it (#729).
-    let ordering = program.types.lang(rask_types::LangItem::Ordering).map(rask_layout::LayoutKey::of);
-    if !enum_layouts.iter().any(|l| l.key.is_some() && l.key == ordering) {
-        let mut layout = rask_layout::ordering_layout();
-        layout.key = ordering;
-        enum_layouts.push(layout);
-    }
 
     if let Some(err) = oversized_value(&mono.results, program, &layout_cache) {
         return Err(err);

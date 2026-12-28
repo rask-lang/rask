@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a conformance writes a method the standard library already gives the type
+// Rejects: from the standard library
+//
+// Spec: type.generics (MN2)
+//
+// `f64` has `sqrt` and `bool` has `eq`. A program conformance writing either
+// gave the type two bodies under one name; `e.sqrt()` ran the standard
+// library's, and boxing or a bound found it too, so the program's never ran
+// (#2313). A nominal type of the program's own carries its own `sqrt`.
+
+interface Rooty { func sqrt(self) -> string }
+
+f64 implements Rooty {
+    // ERROR: `f64` already has `sqrt` from the standard library [E0806]
+    func sqrt(self) -> string { return "mine" }
+}
+
+interface Eqy { func eq(self, other: bool) -> string }
+
+bool implements Eqy {
+    // ERROR: `bool` already has `eq` from the standard library [E0806]
+    func eq(self, other: bool) -> string { return "eqy" }
+}
+
+func main() {
+    let e: f64 = 4.0
+    println("{e.sqrt()}")
+}
