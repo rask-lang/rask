@@ -123,7 +123,14 @@ impl TypeChecker {
         // elements — `expected Vec<i64>, found [i32; 2]` (#1233). The layer it
         // skipped is added back by the ordinary optional widening at the
         // binding.
-        if matches!(expr.kind, ExprKind::Int(..) | ExprKind::Float(..) | ExprKind::Array(..) | ExprKind::ArrayRepeat { .. }) {
+        // A tuple or struct literal is the same again: `Boxed(v: 10)` into
+        // `Boxed<i64?>?` reads its type arguments from the `Boxed<i64?>`
+        // (#2429).
+        if matches!(
+            expr.kind,
+            ExprKind::Int(..) | ExprKind::Float(..) | ExprKind::Array(..) | ExprKind::ArrayRepeat { .. }
+                | ExprKind::Tuple(..) | ExprKind::StructLit { .. }
+        ) {
             if let Some(inner) = expected.as_option() {
                 let inner = inner.clone();
                 return self.infer_expr_expecting(expr, &inner);
@@ -5313,7 +5320,9 @@ impl TypeChecker {
             .iter()
             .enumerate()
             .map(|(i, a)| match (&a.expr.kind, slots.get(i).cloned().flatten()) {
-                (ExprKind::Array(_), Some(want)) => self.infer_expr_expecting(&a.expr, &want),
+                (ExprKind::Array(_) | ExprKind::ArrayRepeat { .. } | ExprKind::Tuple(_) | ExprKind::StructLit { .. }, Some(want)) => {
+                        self.infer_expr_expecting(&a.expr, &want)
+                    }
                 _ => self.infer_expr(&a.expr),
             })
             .collect();
@@ -5533,6 +5542,9 @@ impl TypeChecker {
         // `Map<string, Vec<i64>>` (#1388) and `sink.feed([1, 2])` on a plain
         // struct each typed the literal from its own elements and then failed
         // against the parameter: "expected `Vec<i64>`, found `[i32; 2]`".
+        // A tuple, repeat or struct literal takes its slot the same way, so
+        // `v.push((add, s))` into `Vec<(*func(), string)>` passes `add`'s
+        // address (#2429).
         //
         // A slot that still has unknowns in it, on a receiver whose element type
         // hasn't been pinned yet, says nothing, and the literal types itself.
@@ -5555,7 +5567,9 @@ impl TypeChecker {
                     }
                 }
                 match (&a.expr.kind, slot) {
-                    (ExprKind::Array(_), Some(want)) => self.infer_expr_expecting(&a.expr, &want),
+                    (ExprKind::Array(_) | ExprKind::ArrayRepeat { .. } | ExprKind::Tuple(_) | ExprKind::StructLit { .. }, Some(want)) => {
+                        self.infer_expr_expecting(&a.expr, &want)
+                    }
                     // No declaration to read yet: the receiver is still a
                     // variable, as on `Bytes.new().add([7, 8])`. The literal
                     // waits for the call to resolve instead of typing itself
@@ -5968,7 +5982,9 @@ impl TypeChecker {
             .iter()
             .enumerate()
             .map(|(i, a)| match (&a.expr.kind, slots.get(i).cloned().flatten()) {
-                (ExprKind::Array(_), Some(want)) => self.infer_expr_expecting(&a.expr, &want),
+                (ExprKind::Array(_) | ExprKind::ArrayRepeat { .. } | ExprKind::Tuple(_) | ExprKind::StructLit { .. }, Some(want)) => {
+                        self.infer_expr_expecting(&a.expr, &want)
+                    }
                 _ => self.infer_expr(&a.expr),
             })
             .collect();

@@ -4469,8 +4469,11 @@ impl<'a> MirLowerer<'a> {
     /// value, as it would in a struct literal.
     pub(super) fn lower_literal_part(&mut self, elem: &Expr, last: bool) -> Result<TypedOperand, LoweringError> {
         let (op, ty) = self.lower_expr(elem)?;
+        // A function handed on as its code address is a plain word, not the
+        // function value moving (struct.c-interop/CB1).
         let moves = !last
             && matches!(elem.kind, ExprKind::Ident(_))
+            && !self.ctx.c_fn_pointers.contains(&elem.id)
             && self.ctx.lookup_raw_type(elem.id).is_some_and(|t| !self.ctx.is_copy(&t));
         match op {
             MirOperand::Local(l) if moves => {

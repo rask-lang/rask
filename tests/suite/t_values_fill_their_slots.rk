@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A value written into a tuple element, a repeat array, an optional or a
+// generic struct's field takes the slot's type there, and what sits beside
+// it is still released (#2429).
+
+import sequence.Sequence
+
+extern "C" func one() -> i32 {
+    return 1
+}
+
+struct Boxed<T> {
+    v: T
+}
+
+func total(s: Sequence<i64>) -> i64 {
+    mut n = 0
+    for x in s { n += x }
+    return n
+}
+
+func pair(s: string) -> (*func() -> i32, string) {
+    return (one, s)
+}
+
+test "a function address beside a string in a tuple" {
+    let s = "a string long enough to live on the heap".to_uppercase()
+    let t: (*func() -> i32, string) = (one, s)
+    check t.1.len() == 40
+    let o: ((*func() -> i32)?, string) = (one, "another heap string, also long".to_uppercase())
+    check o.1.len() == 30
+    let r = pair("returned beside a function address".to_uppercase())
+    check r.1.len() == 34
+}
+
+test "a function address in a repeat array and a generic struct" {
+    let a: [*func() -> i32; 3] = [one; 3]
+    let b: Boxed<*func() -> i32> = Boxed(v: one)
+    let _ = a
+    let _ = b
+}
+
+test "a bare value gains its optional layer" {
+    let w: (i64?, string) = (5, "x".to_uppercase())
+    check w.0 == 5
+    let r: [i64?; 3] = [7; 3]
+    check r[2] == 7
+    let bo: Boxed<i64?>? = Boxed(v: 10)
+    if bo? as x { check x.v == 10 } else { check false }
+    mut v: Vec<Boxed<i64?>> = Vec.new()
+    v.push(Boxed(v: 6))
+    check v[0].v == 6
+}
+
+test "a narrower integer widens" {
+    let b: u8 = 200
+    let wide: [i64; 2] = [b; 2]
+    check wide[0] + wide[1] == 400
+    let t: (i64, string) = (b, "y".to_uppercase())
+    check t.0 == 200
+}
+
+test "a collection starts a sequence in a tuple, an optional and a field" {
+    let v: Vec<i64> = [1, 2, 3]
+    let so: Sequence<i64>? = v
+    if so? as s { check total(s) == 6 } else { check false }
+    let st: (Sequence<i64>, i64) = (v, 4)
+    check total(st.0) == 6
+    let sb: Boxed<Sequence<i64>> = Boxed(v: v)
+    check total(sb.v) == 6
+}
