@@ -29,8 +29,15 @@ static size_t   ch_pos;
 static int      ch_by_index;
 static uint64_t ch_index;
 
+// The bytes as the input used them: each draw written back as the value it
+// chose, so `0x15` read for a one-in-four choice is reported as `0x01`. The
+// shrinker keeps what the runner reports, so bytes that mean nothing to the
+// input reach their smallest in one round instead of one step per round.
+static uint8_t ch_used[SAMPLE_BYTES];
+
 static uint8_t next_byte(void) {
     uint8_t b = ch_pos < ch_len ? ch_bytes[ch_pos] : 0;
+    if (ch_pos < SAMPLE_BYTES) ch_used[ch_pos] = b;
     ch_pos++;
     return b;
 }
@@ -42,11 +49,18 @@ static uint64_t draw(uint64_t bound) {
         ch_index /= bound;
         return digit;
     }
+    size_t start = ch_pos;
     uint64_t v = 0;
     for (uint64_t max = bound - 1; max; max >>= 8) {
         v = (v << 8) | next_byte();
     }
-    return v % bound;
+    v %= bound;
+    uint64_t rest = v;
+    for (size_t i = ch_pos; i-- > start;) {
+        if (i < SAMPLE_BYTES) ch_used[i] = (uint8_t)rest;
+        rest >>= 8;
+    }
+    return v;
 }
 
 static int64_t zigzag(uint64_t z) {
@@ -163,21 +177,34 @@ static uint32_t draw_char(void) {
     return ALPHABET[draw(ALPHABET_LEN)];
 }
 
-// Elements one input's lists, maps and strings hold between them, at most.
+// How many elements one input's lists, maps and strings may hold between
+// them, drawn from the input's first byte: four per unit, so up to 1020.
 // One in four stopping each list keeps a flat one short, but a type that
 // holds itself through two of them (`Alpha` a `Vec<Beta>`, `Beta` a
 // `Map<string, Alpha>`) has about nine children per level and grows until
-// the depth limit or the sampled bytes run out. Such an input took thousands
-// of nodes to build, and read every byte, so no shorter byte string could
-// count as a smaller input and shrinking crawled one byte per round (#2383).
-#define MAX_ELEMENTS 64
+// the bytes run out. Every such input then read every byte, so no shorter
+// byte string counted as smaller and shrinking crawled one byte per round
+// (#2383). With the budget a choice of its own, the shrinker lowers that one
+// byte and the input shrinks with it; a claim that needs a big input still
+// gets one from most samples.
+#define ELEMENTS_PER_UNIT 4
 
 static int64_t elements_left;
 
 // Whether a list, map or string takes another element: one in four stops it.
+// The byte is read even when the depth or the budget stops the list anyway:
+// a list that ended for free would make a bigger value read fewer bytes than
+// a smaller one, and the shrinker, which keeps whichever reads fewer, would
+// settle on the bigger.
 static int another(int depth) {
-    if (depth >= MAX_DEPTH || elements_left <= 0) return 0;
-    if (draw(4) == 0) return 0;
+    int wants = draw(4) != 0;
+    if (!wants) return 0;
+    if (depth >= MAX_DEPTH || elements_left <= 0) {
+        // Reported as zero, the smallest byte that stops it: the byte chose
+        // nothing, and a leftover one would cost the shrinker a round.
+        if (!ch_by_index && ch_pos - 1 < SAMPLE_BYTES) ch_used[ch_pos - 1] = 0;
+        return 0;
+    }
     elements_left--;
     return 1;
 }
@@ -558,7 +585,9 @@ static int run_input(void (*fn)(void), uint64_t sim_seed, int64_t budget, char *
     over_budget = 0;
     input_refused = 0;
     body_done = 0;
-    elements_left = MAX_ELEMENTS;
+    // An exhaustive walk only reaches shapes without lists, so it spends no
+    // digit on a budget.
+    elements_left = ch_by_index ? INT64_MAX : (int64_t)draw(256) * ELEMENTS_PER_UNIT;
 #ifdef RASK_SIM
     if (!rask_sim_reseed(sim_seed)) {
         *msg = strdup("a task the previous input started was still running when this one began; "
@@ -584,7 +613,7 @@ static int run_input(void (*fn)(void), uint64_t sim_seed, int64_t budget, char *
 // trailing byte off doesn't make an input smaller when it reads it anyway.
 static void print_hex_used(void) {
     size_t used = ch_pos < SAMPLE_BYTES ? ch_pos : SAMPLE_BYTES;
-    for (size_t i = 0; i < used; i++) printf("%02x", i < ch_len ? ch_bytes[i] : 0);
+    for (size_t i = 0; i < used; i++) printf("%02x", ch_used[i]);
 }
 
 static void print_input_fields(int out, const char *msg) {
@@ -603,21 +632,41 @@ static int hex_val(char c) {
     return -1;
 }
 
-// Shrink mode: one record per candidate byte string, one per line in the file.
+static size_t parse_hex(const char *line, uint8_t *out) {
+    size_t n = 0;
+    for (const char *p = line; p[0] && p[1] && hex_val(p[0]) >= 0 && hex_val(p[1]) >= 0; p += 2) {
+        if (n == SAMPLE_BYTES) break;
+        out[n++] = (uint8_t)(hex_val(p[0]) * 16 + hex_val(p[1]));
+    }
+    return n;
+}
+
+// Whether the bytes the input just used come before `bar`: shorter first,
+// then lower, the order the shrinker keeps.
+static int used_before(const uint8_t *bar, size_t bar_len) {
+    size_t used = ch_pos < SAMPLE_BYTES ? ch_pos : SAMPLE_BYTES;
+    if (used != bar_len) return used < bar_len;
+    return memcmp(ch_used, bar, used) < 0;
+}
+
+// Shrink mode. The file's first line is the smallest failing input so far,
+// each line after it a candidate, smallest first. One record per candidate,
+// up to the first that fails and used fewer or lower bytes than the first
+// line: that's the one the shrinker keeps, so the rest would only cost time.
+// A candidate's input can read more bytes than the candidate holds (a
+// deleted byte read anyway, as a zero), so failing alone isn't enough.
 static int64_t run_candidates(void (*fn)(void), const char *name, uint64_t seed, int64_t budget) {
     FILE *f = fopen(cfg_shrink_path, "r");
     if (!f) {
         fprintf(stderr, "claims: can't read shrink candidates from %s\n", cfg_shrink_path);
         return 1;
     }
-    char line[2 * SAMPLE_BYTES + 8];
+    static char line[2 * SAMPLE_BYTES + 8];
+    static uint8_t bar[SAMPLE_BYTES];
+    size_t bar_len = fgets(line, sizeof line, f) ? parse_hex(line, bar) : 0;
     int64_t j = 0;
     while (fgets(line, sizeof line, f)) {
-        ch_len = 0;
-        for (char *p = line; p[0] && p[1] && hex_val(p[0]) >= 0 && hex_val(p[1]) >= 0; p += 2) {
-            if (ch_len == SAMPLE_BYTES) break;
-            ch_bytes[ch_len++] = (uint8_t)(hex_val(p[0]) * 16 + hex_val(p[1]));
-        }
+        ch_len = parse_hex(line, ch_bytes);
         char *msg;
         int out = run_input(fn, input_sim_seed(seed, cfg_shrink_input), budget, &msg);
         printf("%s{\"claim\":\"", rask_test_record_mark());
@@ -627,6 +676,7 @@ static int64_t run_candidates(void (*fn)(void), const char *name, uint64_t seed,
         printf("}\n");
         fflush(stdout);
         free(msg);
+        if (out == OUT_FAIL && used_before(bar, bar_len)) break;
     }
     fclose(f);
     return 0;
