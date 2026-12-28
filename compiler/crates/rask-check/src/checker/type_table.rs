@@ -1890,6 +1890,24 @@ impl TypeTable {
         }
     }
 
+    /// Is `method` declared in a block whose header names a concrete argument
+    /// (`extend Pair<string>`)? Then which instances have it depends on their
+    /// arguments, and an instance whose arguments are still open has no answer.
+    pub fn declares_method_per_instance(&self, id: TypeId, method: &str) -> bool {
+        let Some(TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. } | TypeDef::NominalAlias { methods, .. }) =
+            self.get(id)
+        else {
+            return false;
+        };
+        let params = self.get(id).map(|d| d.type_params().to_vec()).unwrap_or_default();
+        methods.iter().any(|m| {
+            rask_stdlib::operators::method_display(self.written_method_name(id, &m.name)) == method
+                && m.owner_patterns.iter().any(|p| {
+                    !p.bare_name().is_some_and(|n| m.header_params.iter().any(|h| h == n) || params.iter().any(|q| q == n))
+                })
+        })
+    }
+
     /// The name a method was written under, when it's one a later block's
     /// clashing declaration was filed under (`to_string__…` → `to_string`). Anything else comes back as it is.
     pub fn written_method_name<'n>(&'n self, id: TypeId, name: &'n str) -> &'n str {
@@ -1916,13 +1934,23 @@ impl TypeTable {
             .filter(|m| m.name == name || filed.is_some_and(|f| f.contains(&m.name)))
             .filter(|m| m.decl.is_some())
             .collect();
-        if candidates.len() < 2 {
-            return candidates.first().copied();
-        }
         let args = match recv {
             Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => args.as_slice(),
             _ => &[],
         };
+        // A lone block used to be taken without asking its header, so
+        // `Box2<bool>` rendered through `extend Box2<string>`'s `to_string`
+        // and `{p:debug}` on a `Pair<i64>` ran `Pair<string>`'s `debug`: the
+        // string body read an integer. A settled instance takes only a block
+        // it fits; an open one (a type parameter, a variable) can't be asked
+        // yet and keeps the lone block, as each instantiation asks again.
+        let settled = !args.is_empty()
+            && args.iter().all(|GenericArg::Type(t)| {
+                !t.has_unsolved_var() && !t.contains(&|t| matches!(t, Type::UnresolvedNamed(_)))
+            });
+        if candidates.len() < 2 && !settled {
+            return candidates.first().copied();
+        }
         candidates.into_iter().find(|m| self.header_fits(m, id, args))
     }
 
