@@ -340,6 +340,9 @@ pub enum Finding {
         carried: bool,
         at: Span,
     },
+    /// `given` handed to a new owner (or freed, `freed`) while `holder`, a
+    /// closure or sequence that points at it, is still used later.
+    PointedAtGiven { given: String, freed: bool, holder: Option<String>, at: Span },
     /// A task that borrows its frame and the code before its join touch
     /// one variable, and the side at `at` writes it; `other_writes`: the
     /// side at `other_at` writes it too.
@@ -2470,6 +2473,7 @@ fn check_moves(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> V
         | Finding::NodeWriteNeedsWritableRack { at, .. }
         | Finding::TaskBoundSent { at, .. }
         | Finding::TaskBoundBoxed { at, .. }
+        | Finding::PointedAtGiven { at, .. }
         | Finding::OutlivesLimit { at, .. } => (at.start, 0),
         Finding::ViewMutable { view, .. } => (view.bound.as_ref().map_or(view.at, |b| b.1).start, 0),
     });

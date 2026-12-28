@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure that stays in its frame reads what it captured where it lives,
+// and so does a sequence built over a variable (mem.closures/MC1, MC3).
+// Giving the variable away, or freeing it, while the closure is still used
+// left it reading freed memory: native printed garbage, and a struct holding
+// a filtered sequence crashed (#2430).
+
+import sequence.Sequence
+
+struct Src {
+    items: Sequence<string>
+}
+
+func eat(take v: Vec<string>) {
+    println("ate {v.len()}")
+}
+
+func names() -> Vec<string> {
+    mut v: Vec<string> = []
+    v.push("alpha".to_string())
+    return v
+}
+
+func closure_then_move() {
+    let v = names()
+    let f = || v.len()
+    // ERROR: `v` given away while `f` still reads it [E0861]
+    eat(v)
+    println("{f()}")
+}
+
+func sequence_then_move() {
+    let v = names()
+    let s: Sequence<string> = v
+    // ERROR: `v` given away while `s` still reads it [E0861]
+    eat(v)
+    for x in s {
+        println("{x}")
+    }
+}
+
+func filtered_in_a_struct_then_move() {
+    let v = names()
+    let src = Src(items: v.filter(|x| x.len() > 1))
+    // ERROR: `v` given away while `src` still reads it [E0861]
+    eat(v)
+    for x in src.items {
+        println("{x}")
+    }
+}
+
+func closure_then_discard() {
+    let v = names()
+    let f = || v.len()
+    // ERROR: `v` freed while `f` still reads it [E0861]
+    discard v
+    println("{f()}")
+}
+
+func moved_on_one_path(c: bool) {
+    let v = names()
+    let f = || v.len()
+    if c {
+        // ERROR: `v` given away while `f` still reads it [E0861]
+        eat(v)
+    }
+    println("{f()}")
+}
+
+// Fine: `f` is done before `v` goes.
+func closure_done_first() {
+    let v = names()
+    let f = || v.len()
+    println("{f()}")
+    eat(v)
+}
+
+// Fine: the closure is returned, so it carries its own `v`.
+func keep(take v: Vec<string>) -> func() -> usize {
+    return || v.len()
+}
+
+// Fine: the sequence is run to the end before `v` goes.
+func counted_first() {
+    let v = names()
+    let n = v.filter(|x| x.len() > 0).count()
+    eat(v)
+    println("{n}")
+}
+
+func main() {
+    closure_then_move()
+    sequence_then_move()
+    filtered_in_a_struct_then_move()
+    closure_then_discard()
+    moved_on_one_path(true)
+    closure_done_first()
+    let g = keep(names())
+    println("{g()}")
+    counted_first()
+}
