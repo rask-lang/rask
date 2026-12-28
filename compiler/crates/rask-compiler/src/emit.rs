@@ -413,6 +413,53 @@ pub fn reached_from<'f>(
     reached
 }
 
+/// `reached` as text that survives renumbering: each reached function's MIR
+/// with every function id replaced by its name's position in `reached`.
+/// Ids are handed out in declaration order, so a function added anywhere
+/// shifts the ids of everything after it; a fingerprint of the raw text
+/// would change with it.
+pub fn reached_text(lowered: &Lowered, reached: &BTreeMap<String, Option<&MirFunction>>) -> Vec<(String, Option<String>)> {
+    use rask_mir::{Callee, MirRValue, MirStmtKind};
+    let position: HashMap<&str, u32> = reached.keys().enumerate().map(|(i, n)| (n.as_str(), i as u32)).collect();
+    let stable: HashMap<FuncId, FuncId> = lowered
+        .names
+        .iter()
+        .filter_map(|(id, name)| Some((*id, FuncId(*position.get(name.as_str())?))))
+        .collect();
+    let renumber = |id: &mut FuncId| {
+        if let Some(s) = stable.get(id) {
+            *id = *s;
+        }
+    };
+    reached
+        .iter()
+        .map(|(name, f)| {
+            let text = f.map(|f| {
+                let mut f = f.clone();
+                renumber(&mut f.id);
+                if let Some(g) = &mut f.unwind_glue {
+                    renumber(g);
+                }
+                for stmt in f.blocks.iter_mut().flat_map(|b| &mut b.statements) {
+                    match &mut stmt.kind {
+                        MirStmtKind::Call { func, .. } => {
+                            if let Callee::Func(id) = &mut func.callee {
+                                renumber(id);
+                            }
+                        }
+                        MirStmtKind::Assign { rvalue: MirRValue::FuncAddr(Callee::Func(id)), .. } => renumber(id),
+                        MirStmtKind::ClosureCreate { func, .. } => renumber(func),
+                        MirStmtKind::EnsureHookRegister { thunk, .. } => renumber(thunk),
+                        _ => {}
+                    }
+                }
+                f.to_string()
+            });
+            (name.clone(), text)
+        })
+        .collect()
+}
+
 /// The program functions `f` names: calls, addresses taken, closures and
 /// ensure hooks built, and the vtable methods of interface objects it boxes.
 fn referred_to(f: &MirFunction, input: &BackEnd) -> Vec<FuncId> {
