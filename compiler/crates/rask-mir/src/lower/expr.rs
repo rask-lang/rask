@@ -8073,11 +8073,6 @@ impl<'a> MirLowerer<'a> {
             let mut args = all_args;
             args.push(self.sort_pass_arg(object));
             (qualified_name.clone(), args)
-        } else if is_native("Vec_contains") && self.vec_elem_is_buffer(object) {
-            // The byte-compare runtime can't match two equal heap strings —
-            // they hold different pointers. Route strings to a real compare.
-            shape = rask_stdlib::mir_metadata::declared_shape("Vec_contains");
-            ("rask_vec_contains_str".to_string(), all_args)
         } else {
             (qualified_name.clone(), all_args)
         };
