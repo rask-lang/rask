@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// Rejects: using a vector twice in a generic body whose lane count is a
-// `comptime` parameter.
+// Rejects: using a vector twice in a generic body whose lane count or lane
+// type is a parameter.
 //
 // A vector of 16 bytes or less copies, and a wider one moves. In a body
 // generic over the count, the size isn't known, so the vector moves there
 // whatever a call fills in: `dupl<2>` was accepted while `dupl<16>` failed.
+// Over the lane type, `Lanes<T, 4>` was sized as if `T` were 8 bytes, and
+// the error named a size no instance has.
 
 import math.splat
 
@@ -16,6 +18,15 @@ func dupl<comptime N: usize>() -> f32 {
     return a[0] + b[0]
 }
 
+func twice<T: Numeric>(x: T) -> T {
+    let v = splat<T, 4>(x)
+    let a = v
+    // ERROR: `v` was moved [E0800]
+    let b = v
+    return a[0] + b[1]
+}
+
 func main() {
-    println("{dupl<2>()}")
+    let k: i32 = 2
+    println("{dupl<2>()} {twice(k)}")
 }

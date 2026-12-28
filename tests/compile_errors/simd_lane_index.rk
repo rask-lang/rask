@@ -2,9 +2,12 @@
 // Rejects: a lane index known at compile time that is past the last lane.
 //
 // The lane count is part of the type, so `v[4]` on an `f32x4` can't be in
-// range. It used to compile and panic when it ran.
+// range. It used to compile and panic when it ran, and a const or a sum of
+// literals as the index still did.
 
 import math.f32x4
+
+const LAST: i64 = 4
 
 func main() {
     mut v: f32x4 = [1.0, 2.0, 3.0, 4.0]
@@ -12,5 +15,11 @@ func main() {
     let x = v[4]
     // ERROR: a write past the last lane [E1006]
     v[7] = 1.0
-    println("{x} {v[0]}")
+    // ERROR: a module const [E1006]
+    let y = v[LAST]
+    // ERROR: arithmetic on literals [E1006]
+    let z = v[2 + 2]
+    // ERROR: a compound assignment, reported once [E1006]
+    v[5] += 1.0
+    println("{x} {y} {z} {v[0]}")
 }

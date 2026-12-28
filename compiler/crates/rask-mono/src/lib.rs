@@ -1137,6 +1137,14 @@ pub enum MonomorphizeError {
         lanes: usize,
         span: rask_ast::Span,
     },
+    /// `v[3]` in a body over `comptime N`, at an instance whose N is 2
+    /// (E1006). The checker saw only `N`.
+    LaneIndexOutOfRange {
+        ty: Type,
+        index: i128,
+        lanes: usize,
+        span: rask_ast::Span,
+    },
 }
 
 /// The first value a generic instance makes that can't be one: too large, or
@@ -1165,6 +1173,13 @@ fn refused_instance_value(
         let inst = Instance::new(&f.type_args, &f.projections, program);
         for (id, span) in reachability::body_nodes_with_spans(&f.body) {
             let Some(ty) = inst.node_type(id) else { continue };
+            if let (Some(&(index, at)), Type::SimdVector { lanes: rask_types::ArrayLen::Known(lanes), .. }) =
+                (program.generic_lane_indices.get(&id), &ty)
+            {
+                if usize::try_from(index).map_or(true, |i| i >= *lanes) {
+                    return Some(MonomorphizeError::LaneIndexOutOfRange { ty: ty.clone(), index, lanes: *lanes, span: at });
+                }
+            }
             let bad = invalid_lane_count(&ty).or_else(|| {
                 bad_instances.iter().find(|(inst, _)| ty.contains(&|t| t == inst)).map(|(_, bad)| bad.clone())
             });
@@ -1233,6 +1248,7 @@ impl std::fmt::Display for MonomorphizeError {
             Self::LaneCountInvalid { ty, lanes, .. } => {
                 write!(f, "`{}` has {} lanes, which no vector can have", ty, lanes)
             }
+            Self::LaneIndexOutOfRange { ty, index, .. } => write!(f, "`{}` has no lane {}", ty, index),
         }
     }
 }
@@ -1360,6 +1376,7 @@ mod tests {
             item_terminals: Default::default(),
             err_returns: std::collections::HashSet::new(),
             generic_shared_takes: HashMap::new(),
+            generic_lane_indices: HashMap::new(),
             escaping_closures: std::collections::HashSet::new(),
             closure_captures: std::collections::HashMap::new(),
             lent_captures: std::collections::HashMap::new(),

@@ -2,7 +2,8 @@
 // Rejects: a vector operator whose other side isn't the lane type, and
 // printing a vector without `:debug`.
 //
-// With the scalar on the left these were accepted and printed garbage.
+// With the scalar on the left these were accepted and printed garbage, and
+// an `i64` scalar went into `i32` lanes keeping only its low bits.
 
 import math.i32x4
 import math.f32x4
@@ -18,6 +19,10 @@ func main() {
     let b = k == w
     // ERROR: a float times int lanes [E0308]
     let c = 2.5 * w
+    // ERROR: a wider integer would lose bits in i32 lanes, either side [E0308]
+    let d = n * w
+    // ERROR: [E0308]
+    let e = w * n
     // ERROR: a vector has no plain display [E0826]
     println("{v}")
 }

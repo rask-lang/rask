@@ -1081,9 +1081,6 @@ impl<'a> Monomorphizer<'a> {
             Type::Union(members) => Some(Type::Union(
                 members.iter().map(|m| Self::nameable_type(m, types)).collect::<Option<_>>()?,
             )),
-            Type::SimdVector { elem, lanes } => {
-                Some(Type::SimdVector { elem: Box::new(Self::nameable_type(elem, types)?), lanes: *lanes })
-            }
             Type::None | Type::Unit | Type::Never | Type::Len(_) => Some(ty.clone()),
             // Not settled: nothing to name an instance by.
             Type::Var(_) | Type::Assoc { .. } | Type::Error => None,

@@ -386,9 +386,10 @@ go down.
 | [simd_lane_count.rk](simd_lane_count.rk) | A generic call that makes `Lanes<f32, 3>` (E1005, #1059). A lane count is a power of two from 2 to 64; only the instance knows `N` |
 | [simd_literal_lanes.rk](simd_literal_lanes.rk) | A vector literal or repeat with the wrong number of values for its lanes (E0989) |
 | [simd_struct_lane_count.rk](simd_struct_lane_count.rk) | A generic struct instance, `Buf<3>`, whose field becomes `f32x3` (E1005). Only function bodies were checked, so it ran |
-| [simd_generic_move.rk](simd_generic_move.rk) | A vector used twice in a body generic over its lane count (E0800). The vector moves there whatever count a call fills in, so `dupl<2>` fails like `dupl<16>` |
-| [simd_lane_index.rk](simd_lane_index.rk) | A literal lane index past the last lane, read or written (E1006). It compiled and panicked at run time |
-| [simd_operands.rk](simd_operands.rk) | A scalar on the left of a vector operator that isn't the lane type (E0401, E0308), a scalar compared with a vector (E0382), and `"{v}"` without `:debug` (E0826) |
+| [simd_generic_move.rk](simd_generic_move.rk) | A vector used twice in a body generic over its lane count or lane type (E0800). The vector moves there whatever count a call fills in, so `dupl<2>` fails like `dupl<16>` |
+| [simd_lane_index.rk](simd_lane_index.rk) | A lane index known at compile time past the last lane: a literal, a const, a sum, read, written or `+=` (E1006). It compiled and panicked at run time |
+| [simd_generic_lane_index.rk](simd_generic_lane_index.rk) | `v[3]` in a body over `comptime N`, called with 2 lanes (E1006). Only the instance knows N |
+| [simd_operands.rk](simd_operands.rk) | A scalar on either side of a vector operator that isn't the lane type, a wider integer included (E0401, E0308), a scalar compared with a vector (E0382), and `"{v}"` without `:debug` (E0826) |
 | [simd_lane_type_unbounded.rk](simd_lane_type_unbounded.rk) | `Lanes<T, N>` with `T` unbounded: a lane type has to be a number (E0319) |
 | [comptime_imported_io_name.rk](comptime_imported_io_name.rk) | A `comptime func` calling `exists` after `import fs.exists`, or `files.exists` after `import fs as files` (E0875). Effect inference names a callee by the imports, so a program's own `exists` is not I/O and these still are |
 | [resource_array.rk](resource_array.rk) | A fixed array of resources, written, built by a literal, made by a generic's return, or inside another type: `Pair<Conn>`, `[Heap<Conn>; 2]`, `[Vec<Conn>; 1]` (E0860, mem.resource-types/RC6). Nothing moves one element out, so the array could only be dropped whole |

@@ -2529,8 +2529,17 @@ impl<'a> MirContext<'a> {
         // The generic body's type can move whatever an instance makes of
         // it: a `Lanes<T, N>` at a `comptime N` moves in the body as written,
         // so `dupl<2>` must not pass where `dupl<16>` fails (type.simd/T6).
+        // Judged, and blamed, with the instance's parameters as parameters:
+        // sized as written, `Lanes<T, 4>` read `T` as a word.
         let declared = self.node_types.global.get(&node_id)?;
-        (self.declared_verdict(declared) == rask_check::CopyVerdict::Move).then(|| self.move_cause_of(declared))
+        (self.declared_verdict(declared) == rask_check::CopyVerdict::Move).then(|| {
+            let bindings = self.instance_args.map(|(b, _)| b).unwrap_or(&[]);
+            self.type_defs.move_cause(
+                declared,
+                &|n| bindings.iter().any(|b| b.param == n),
+                &|n| self.copy_params.contains(n),
+            )
+        })
     }
 
     /// Is a value of this checked type text: a `string`, or a nominal type

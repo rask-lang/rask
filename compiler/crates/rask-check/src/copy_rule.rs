@@ -340,9 +340,12 @@ impl TypeTable {
             Type::RawPtr(_) => Copy,
 
             // A `Lanes<T, N>` copies at 16 bytes or less (type.simd/T6).
-            // A `comptime N` count has no size in the generic body, so the
-            // body treats it as moving; each instance knows its own size.
-            Type::SimdVector { lanes: rask_types::ArrayLen::Known(_), .. } => Copy.within(size()),
+            // A lane type or count that is a parameter of the generic body
+            // has no size there, so the body treats it as moving; each
+            // instance knows its own size.
+            Type::SimdVector { elem, lanes: rask_types::ArrayLen::Known(_) } if !elem.mentions_type_param(is_param) => {
+                Copy.within(size())
+            }
             Type::SimdVector { .. } => Move,
 
             // An unresolved `Link` is still a `Link`, however it was spelled.
@@ -392,9 +395,9 @@ pub enum MoveCause {
     /// that can't be `@copies`, a `@copies` generic at a big argument, a
     /// wide `Lanes`.
     SizeExceedsThreshold { type_name: String, size: usize },
-    /// A `Lanes<T, N>` inside a body generic over `N`: its size, and so
+    /// A `Lanes<T, N>` inside a body generic over `T` or `N`: its size, and so
     /// whether it copies, depends on the call.
-    GenericLaneCount { type_name: String },
+    GenericVectorSize { type_name: String },
     /// A tuple always moves (VS5c). `fits` says a `@copies` struct with
     /// these field types would copy; `parts` names them for the suggestion.
     Tuple { type_name: String, parts: Vec<String>, fits: bool },
@@ -450,10 +453,10 @@ impl TypeTable {
             }
             Type::Array { elem, .. } => return MoveCause::Array { type_name, fits: plain(elem) && size() <= 16 },
             ty if ty.is_option() => return self.move_cause(ty.as_option().unwrap(), is_param, param_is_copy),
-            Type::SimdVector { lanes: rask_types::ArrayLen::Known(_), .. } => {
+            Type::SimdVector { elem, lanes: rask_types::ArrayLen::Known(_) } if !elem.mentions_type_param(is_param) => {
                 return MoveCause::SizeExceedsThreshold { type_name, size: size() }
             }
-            Type::SimdVector { .. } => return MoveCause::GenericLaneCount { type_name },
+            Type::SimdVector { .. } => return MoveCause::GenericVectorSize { type_name },
             _ => return MoveCause::Unknown,
         };
         // The compiler-provided generics have no fields to blame.
@@ -514,9 +517,9 @@ impl MoveCause {
                 ),
                 clone,
             ),
-            MoveCause::GenericLaneCount { type_name } => (
+            MoveCause::GenericVectorSize { type_name } => (
                 format!(
-                    "`{type_name}` moves here: its lane count is a `comptime` parameter, so this body can't know it fits in 16 bytes"
+                    "`{type_name}` moves here: its lane type or lane count is a parameter of this body, so the body can't know it fits in 16 bytes"
                 ),
                 clone,
             ),

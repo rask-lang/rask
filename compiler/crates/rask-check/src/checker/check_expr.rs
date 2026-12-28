@@ -1599,8 +1599,13 @@ impl TypeChecker {
                 self.check_index_types(&obj_ty, &idx_ty, index.span);
                 return (**inner).clone();
             }
-            if let ExprKind::Int(n, _) = index.kind {
-                self.pending_lane_index.push((raw_obj_ty.clone(), n, index.span));
+            if let Some(n) = self.constant_index(index) {
+                self.pending_lane_index.push(PendingLaneIndex {
+                    container: raw_obj_ty.clone(),
+                    object: object.id,
+                    index: n,
+                    span: index.span,
+                });
             }
             // A rejected index has no result to constrain, and registering
             // one would report the same error a second time when the
@@ -3319,30 +3324,32 @@ impl TypeChecker {
             if let Err(e) = self.unify(&Type::Usize, &count_ty, count.span) {
                 self.errors.push(e);
             }
-            // A literal, or a module const naming one (`[0; N]`). A local
-            // of the same name is not the const; the const itself sits in
-            // the outermost scope as a `ModuleConst`. Anything else has no
-            // length to put in the type: a placeholder 0 unified with any
-            // array, and natively there was nothing to lower it to (#2057).
-            // A literal that doesn't fit a `usize` (`-1`) was just
-            // reported, and an array of that length has no layout, so the
-            // expression has no type to hand on (#2051).
-            let known = match &count.kind {
+            // A literal, a `comptime N` parameter, or a module const naming
+            // a number (`[0; N]`). The parameter comes first: it is the
+            // innermost name, and a module's `const N = 4` must not size
+            // `splat`'s `[x; N]`. A local of the same name is not the const;
+            // the const itself sits in the outermost scope as a
+            // `ModuleConst`. Anything else has no length to put in the type:
+            // a placeholder 0 unified with any array, and natively there was
+            // nothing to lower it to (#2057). A literal that doesn't fit a
+            // `usize` (`-1`) was just reported, and an array of that length
+            // has no layout, so the expression has no type to hand on (#2051).
+            let len = match &count.kind {
                 ExprKind::Int(n, _) => match usize::try_from(*n) {
-                    Ok(n) => Some(n),
+                    Ok(n) => ArrayLen::Known(n),
                     Err(_) => return Type::Error,
                 },
-                ExprKind::Ident(name) if self.names_module_const(name) => self.types.const_length(name),
-                _ => None,
-            };
-            // A `comptime N` parameter sizes it as `N`, which each instance
-            // has a number for.
-            let len = match (known, &count.kind) {
-                (Some(n), _) => ArrayLen::Known(n),
-                (None, ExprKind::Ident(name)) if self.current_comptime_params.contains(name) => {
+                ExprKind::Ident(name) if self.current_comptime_params.contains(name) => {
                     ArrayLen::Of(Box::new(Type::UnresolvedNamed(name.clone())))
                 }
-                (None, _) => {
+                ExprKind::Ident(name) if self.names_module_const(name) => match self.types.const_length(name) {
+                    Some(n) => ArrayLen::Known(n),
+                    None => {
+                        self.errors.push(TypeError::ArrayRepeatCount { span: count.span });
+                        return Type::Error;
+                    }
+                },
+                _ => {
                     self.errors.push(TypeError::ArrayRepeatCount { span: count.span });
                     return Type::Error;
                 }
@@ -9178,13 +9185,39 @@ impl TypeChecker {
     }
 
     /// type.simd/LA1: a lane index known at compile time is in range.
+    /// An index's value when it is known at compile time: a literal, a
+    /// module const, or arithmetic on those (`v[I]`, `v[2 + 2]`).
+    fn constant_index(&self, index: &Expr) -> Option<i128> {
+        use rask_ast::comptime_if::{self, Fact};
+        let mut fact = |e: &Expr| match &e.kind {
+            ExprKind::Ident(name) if !self.current_comptime_params.contains(name) && self.names_module_const(name) => {
+                self.types.const_length(name).map(|n| Fact::int(n as i128))
+            }
+            _ => None,
+        };
+        match comptime_if::value(index, &mut fact)? {
+            Fact::Int(n, _) => Some(n),
+            _ => None,
+        }
+    }
+
     pub(super) fn validate_lane_indices(&mut self) {
-        for (container, index, span) in std::mem::take(&mut self.pending_lane_index) {
-            let ty = self.ctx.apply(&container);
-            if let Type::SimdVector { lanes: ArrayLen::Known(lanes), .. } = ty {
-                if usize::try_from(index).map_or(true, |i| i >= lanes) {
-                    self.errors.push(TypeError::LaneIndexOutOfRange { ty, index, lanes, span });
+        // A compound assignment (`v[4] += 1.0`) walks its index twice.
+        let mut seen = std::collections::HashSet::new();
+        for PendingLaneIndex { container, object, index, span } in std::mem::take(&mut self.pending_lane_index) {
+            if !seen.insert(span) {
+                continue;
+            }
+            match self.ctx.apply(&container) {
+                ty @ Type::SimdVector { lanes: ArrayLen::Known(lanes), .. } => {
+                    if usize::try_from(index).map_or(true, |i| i >= lanes) {
+                        self.errors.push(TypeError::LaneIndexOutOfRange { ty, index, lanes, span });
+                    }
                 }
+                Type::SimdVector { lanes: ArrayLen::Of(_), .. } => {
+                    self.generic_lane_indices.insert(object, (index, span));
+                }
+                _ => {}
             }
         }
     }
@@ -9300,6 +9333,15 @@ enum IndexContainer {
     Map(Type),
     /// `Rack<T>` — not indexed at all: a node is reached through its link.
     Rack,
+}
+
+/// A vector index known at compile time, checked against the lane count
+/// once the container is solved (type.simd/LA1).
+pub(super) struct PendingLaneIndex {
+    pub(super) container: Type,
+    pub(super) object: NodeId,
+    pub(super) index: i128,
+    pub(super) span: rask_ast::Span,
 }
 
 /// An index site validated after inference finalizes (mod.rs).

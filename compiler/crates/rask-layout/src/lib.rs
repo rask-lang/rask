@@ -770,7 +770,6 @@ pub fn substitute_inside(ty: &Type, subst: &std::collections::HashMap<&str, &Typ
             params: params.iter().map(|p| rask_types::FnParam { mode: p.mode, ty: go(&p.ty) }).collect(),
             ret: Box::new(go(ret)),
         },
-        Type::SimdVector { elem, lanes } => Type::SimdVector { elem: Box::new(go(elem)), lanes: *lanes },
         Type::Assoc { base, name } => Type::Assoc { base: Box::new(go(base)), name: name.clone() },
         Type::Unit | Type::Bool | Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128 | Type::Isize
         | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::U128 | Type::Usize | Type::F32 | Type::F64
@@ -1383,7 +1382,6 @@ fn type_arg_key(
             }
             format!("union{}${}", members.len(), parts.join("$"))
         }
-        Type::SimdVector { elem, lanes } => format!("simd{}${}", lanes, type_arg_key(elem, type_names)?),
         Type::None => "none".to_string(),
         Type::Never => "never".to_string(),
         // Not settled: no identity to key a layout by.
