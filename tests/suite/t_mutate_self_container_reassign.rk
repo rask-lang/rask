@@ -13,6 +13,11 @@ extend Vec<i64> {
         self.push(9)
         self[0] = 100
     }
+
+    func eat(take self) -> i64 {
+        self.bump()
+        return self.len().to<i64>()!
+    }
 }
 
 extend Map<string, i64> {
@@ -54,4 +59,13 @@ test "self = a new map" {
     m.reset()
     assert m.len() == 1
     assert (m.get("only") ?? 0) == 1
+}
+
+// `eat` is small enough to inline. Its `self` lives in a slot because it lends
+// that slot to `bump`; inlined, the argument was assigned to the slot's local
+// as a value, and the body then loaded through the vector's handle as if it
+// were the slot.
+test "a take self lent to a mutate self method, inlined" {
+    let v = Vec.from([1])
+    assert v.eat() == 2
 }
