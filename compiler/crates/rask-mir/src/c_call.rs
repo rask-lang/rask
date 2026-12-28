@@ -12,6 +12,10 @@
 //! convention here, except for what happens to one too big for registers. Both
 //! directions use it: Rask calling C (the call site), and C calling Rask (the
 //! thunk `rask-codegen/src/c_entry.rs` puts in front of the body).
+//!
+//! A 128-bit integer is planned here too. Backends pass one as a register
+//! pair, but C has its own rules for when the pair runs out (see `arrange`),
+//! and Win64 passes one by address.
 
 use rask_layout::StructLayout;
 
@@ -20,9 +24,11 @@ use rask_layout::StructLayout;
 pub enum CallConv {
     /// x86-64 Linux, macOS, BSD.
     SysV64,
-    /// AArch64 Linux and macOS (AAPCS64; Apple's differs in ways that don't
-    /// touch struct arguments).
+    /// AArch64 Linux, Windows and the BSDs (AAPCS64).
     Aapcs64,
+    /// AArch64 macOS and iOS. Structs cross as on AAPCS64; a 128-bit integer
+    /// doesn't start at an even register.
+    AppleArm64,
     /// x86-64 Windows.
     Win64,
     /// Anything else. A struct argument is refused rather than guessed.
@@ -32,10 +38,12 @@ pub enum CallConv {
 impl CallConv {
     /// The convention for a target, from a triple's architecture and OS as
     /// `target_lexicon` spells them.
+    /// `os` is "windows", "apple" or anything else.
     pub fn for_target(arch: &str, os: &str) -> Self {
         match (arch, os) {
             ("x86_64", "windows") => CallConv::Win64,
             ("x86_64", _) => CallConv::SysV64,
+            ("aarch64", "apple") => CallConv::AppleArm64,
             ("aarch64", _) => CallConv::Aapcs64,
             _ => CallConv::Unclassified,
         }
@@ -63,11 +71,42 @@ pub enum PieceKind {
     F64,
 }
 
+/// What a non-struct argument is, as far as register assignment cares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarKind {
+    /// An integer or pointer of a word or less: one integer register.
+    Int,
+    /// A float: one float register.
+    Float,
+    /// `i128` or `u128`: two integer registers at once, or the stack.
+    Int128,
+}
+
+impl ScalarKind {
+    pub fn of(ty: &rask_types::Type) -> Self {
+        use rask_types::Type as T;
+        match ty {
+            T::F32 | T::F64 => ScalarKind::Float,
+            T::I128 | T::U128 => ScalarKind::Int128,
+            _ => ScalarKind::Int,
+        }
+    }
+
+    pub fn of_mir(ty: &crate::MirType) -> Self {
+        use crate::MirType as M;
+        match ty {
+            M::F32 | M::F64 => ScalarKind::Float,
+            M::I128 | M::U128 => ScalarKind::Int128,
+            _ => ScalarKind::Int,
+        }
+    }
+}
+
 /// How one argument is passed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CArg {
-    /// Not a struct: passed as its own type.
-    Scalar,
+    /// Passed as its own type.
+    Scalar(ScalarKind),
     /// In registers, one per piece.
     Registers(Vec<Piece>),
     /// Copied onto the stack by the call itself (System V's large structs).
@@ -77,6 +116,8 @@ pub enum CArg {
     /// (AArch64 and Win64 large structs). A copy, because the callee may
     /// write to its parameter.
     ByAddress(u32),
+    /// A 128-bit integer passed by the address of a copy (Win64).
+    Int128ByAddress,
     /// A struct on a convention nothing here classifies.
     Unsupported,
 }
@@ -86,6 +127,8 @@ pub enum CArg {
 pub enum CRet {
     /// Not a struct: returned as its own type.
     Scalar,
+    /// A 128-bit integer in one vector register (Win64's `xmm0`).
+    Int128InVector,
     /// In registers, one per piece, in the order the convention fills them.
     Registers(Vec<Piece>),
     /// The caller lends memory for the result and passes its address as a
@@ -95,12 +138,35 @@ pub enum CRet {
     Unsupported,
 }
 
-/// How a call to one C function crosses the ABI: each argument, and the
-/// result. Only kept for functions with a struct somewhere in the signature.
+/// How a call to one C function crosses the ABI: each argument, the result,
+/// and the order the backend declares the arguments in. Only kept when that
+/// isn't each argument as its own type, one after another.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallPlan {
     pub args: Vec<CArg>,
     pub ret: CRet,
+    pub slots: Vec<Slot>,
+}
+
+impl CallPlan {
+    /// Whether every argument and the result cross as their own types, in
+    /// order, so the backend's plain signature is already C's.
+    pub fn is_plain(&self) -> bool {
+        self.args.iter().all(|a| matches!(a, CArg::Scalar(_)))
+            && matches!(self.ret, CRet::Scalar)
+            && self.slots.iter().enumerate().all(|(i, s)| *s == Slot::Arg(i))
+    }
+}
+
+/// One entry of the argument list as the backend declares it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slot {
+    /// Argument `i`, in as many parameters as its plan takes.
+    Arg(usize),
+    /// A word nobody reads, filling an integer register C leaves empty.
+    Pad,
+    /// A double nobody reads, filling a float register C leaves empty.
+    FloatPad,
 }
 
 /// One field, as classification sees it.
@@ -116,7 +182,158 @@ pub struct AbiField {
 pub fn classify(conv: CallConv, ty: &rask_types::Type, layouts: &[StructLayout]) -> CArg {
     match rask_layout::struct_for(ty, layouts) {
         Some(layout) => classify_struct(conv, layout, layouts),
-        None => CArg::Scalar,
+        None => classify_scalar(conv, ScalarKind::of(ty)),
+    }
+}
+
+/// Classify a non-struct argument.
+pub fn classify_scalar(conv: CallConv, kind: ScalarKind) -> CArg {
+    match (conv, kind) {
+        // clang and gcc both pass `__int128` by address on Windows.
+        (CallConv::Win64, ScalarKind::Int128) => CArg::Int128ByAddress,
+        _ => CArg::Scalar(kind),
+    }
+}
+
+/// Classify a non-struct result.
+pub fn classify_scalar_return(conv: CallConv, kind: ScalarKind) -> CRet {
+    match (conv, kind) {
+        // And return it in `xmm0`, not `rax:rdx`.
+        (CallConv::Win64, ScalarKind::Int128) => CRet::Int128InVector,
+        _ => CRet::Scalar,
+    }
+}
+
+/// The order a backend declares the arguments in, so each lands where C
+/// reads it. `sret` says a struct-return address goes first. May rewrite an
+/// argument's plan, see below.
+///
+/// C decides for a whole argument whether it goes in registers: when it
+/// needs more of a class than are left (a 128-bit integer or a two-word
+/// struct with one integer register left, a mixed struct with no float
+/// register left), all of it goes on the stack. Cranelift decides per
+/// parameter and would put the first half in the last register. So the
+/// arguments C puts in registers are declared first, in source order, then
+/// pads for the registers C leaves empty, then the arguments C puts on the
+/// stack, in source order. A struct headed for the stack is declared as
+/// plain words, which lay its bytes out as C does.
+///
+/// The conventions differ in what a register left over is for:
+///
+/// - System V gives it to a later argument that fits. For a 128-bit integer
+///   that is gcc's reading of the psABI; clang 18 leaves it empty.
+/// - AAPCS64 retires it (rules C.11 and C.13): every later argument of that
+///   class goes on the stack. AAPCS64 also starts a 128-bit integer at an
+///   even register, padding the odd one; Apple's convention doesn't.
+///
+/// Win64 passes each argument in one register or by address, so its order
+/// never changes.
+pub fn arrange(conv: CallConv, args: &mut [CArg], sret: bool) -> Vec<Slot> {
+    let (int_total, sret_ints, retires) = match conv {
+        CallConv::SysV64 => (6, u32::from(sret), false),
+        // The struct-return address goes in `x8`, outside the eight.
+        CallConv::Aapcs64 | CallConv::AppleArm64 => (8, 0, true),
+        _ => return (0..args.len()).map(Slot::Arg).collect(),
+    };
+    let float_total = 8;
+    // The next free register of each class, as C counts them.
+    let (mut ints, mut floats) = (sret_ints, 0);
+    // How many the declared parameters take, as Cranelift counts them.
+    let (mut declared_ints, mut declared_floats) = (sret_ints, 0);
+    let mut in_regs = Vec::with_capacity(args.len());
+    let mut on_stack = Vec::new();
+    for (i, arg) in args.iter_mut().enumerate() {
+        let (g, f) = (gprs(arg), fprs(arg));
+        if g == 0 && f == 0 {
+            on_stack.push(Slot::Arg(i));
+            continue;
+        }
+        let odd = conv == CallConv::Aapcs64 && *arg == CArg::Scalar(ScalarKind::Int128) && ints % 2 == 1;
+        if odd && ints < int_total {
+            in_regs.push(Slot::Pad);
+            ints += 1;
+            declared_ints += 1;
+        }
+        if ints + g <= int_total && floats + f <= float_total {
+            in_regs.push(Slot::Arg(i));
+            ints += g;
+            floats += f;
+            declared_ints += g;
+            declared_floats += f;
+            continue;
+        }
+        if retires {
+            if g > 0 {
+                ints = int_total;
+            }
+            if f > 0 {
+                floats = float_total;
+            }
+        }
+        if let CArg::Registers(pieces) = arg {
+            *arg = CArg::Registers(words(pieces));
+        }
+        on_stack.push(Slot::Arg(i));
+    }
+    let stack_uses = |class: fn(&CArg) -> u32| {
+        on_stack.iter().any(|s| matches!(s, Slot::Arg(i) if class(&args[*i]) > 0))
+    };
+    let mut slots = in_regs;
+    if stack_uses(gprs) {
+        slots.extend((declared_ints..int_total).map(|_| Slot::Pad));
+    }
+    if stack_uses(fprs) {
+        slots.extend((declared_floats..float_total).map(|_| Slot::FloatPad));
+    }
+    // `__int128` sits at a 16-byte offset on the stack. Cranelift aligns an
+    // I128 itself, but the interpreter hands this signature to libffi, which
+    // sees a struct of two words and aligns it to 8 (#2303). An explicit pad
+    // gives both the same layout. Apple packs stack arguments by their own
+    // size, which `ScalarKind::Int` doesn't record, so it's left to
+    // Cranelift there.
+    let mut word = 0;
+    for slot in on_stack {
+        let Slot::Arg(i) = slot else { unreachable!("only arguments go on the stack") };
+        let words = match &args[i] {
+            CArg::Scalar(ScalarKind::Int128) => {
+                if word % 2 == 1 && conv != CallConv::AppleArm64 {
+                    slots.push(Slot::Pad);
+                    word += 1;
+                }
+                2
+            }
+            CArg::Registers(pieces) => pieces.len() as u32,
+            CArg::StackCopy(bytes) => bytes.div_ceil(8),
+            _ => 1,
+        };
+        word += words;
+        slots.push(slot);
+    }
+    slots
+}
+
+/// A struct as the eight-byte words it occupies on the stack.
+fn words(pieces: &[Piece]) -> Vec<Piece> {
+    let last = pieces.last().map_or(0, |p| p.offset);
+    (0..=last / 8).map(|w| Piece { offset: w * 8, kind: PieceKind::Int }).collect()
+}
+
+/// Integer registers an argument takes when enough are free.
+fn gprs(arg: &CArg) -> u32 {
+    match arg {
+        CArg::Scalar(ScalarKind::Int) | CArg::ByAddress(_) | CArg::Int128ByAddress | CArg::Unsupported => 1,
+        CArg::Scalar(ScalarKind::Int128) => 2,
+        CArg::Scalar(ScalarKind::Float) | CArg::StackCopy(_) => 0,
+        CArg::Registers(pieces) => pieces.iter().filter(|p| p.kind == PieceKind::Int).count() as u32,
+    }
+}
+
+/// Float registers an argument takes.
+fn fprs(arg: &CArg) -> u32 {
+    match arg {
+        CArg::Scalar(ScalarKind::Float) => 1,
+        CArg::Registers(pieces) => pieces.iter().filter(|p| p.kind != PieceKind::Int).count() as u32,
+        _ => 0,
     }
 }
 
@@ -188,7 +405,7 @@ fn flatten_field(
 pub fn classify_return(conv: CallConv, ty: &rask_types::Type, layouts: &[StructLayout]) -> CRet {
     match rask_layout::struct_for(ty, layouts) {
         Some(layout) => classify_struct_return(conv, layout, layouts),
-        None => CRet::Scalar,
+        None => classify_scalar_return(conv, ScalarKind::of(ty)),
     }
 }
 
@@ -197,7 +414,8 @@ pub fn classify_aggregate_return(conv: CallConv, size: u32, fields: &[AbiField])
     match classify_aggregate(conv, size, fields) {
         CArg::Registers(pieces) => CRet::Registers(pieces),
         CArg::StackCopy(_) | CArg::ByAddress(_) => CRet::Indirect,
-        CArg::Scalar => CRet::Scalar,
+        CArg::Scalar(_) => CRet::Scalar,
+        CArg::Int128ByAddress => CRet::Int128InVector,
         CArg::Unsupported => CRet::Unsupported,
     }
 }
@@ -206,7 +424,7 @@ pub fn classify_aggregate_return(conv: CallConv, size: u32, fields: &[AbiField])
 pub fn classify_aggregate(conv: CallConv, size: u32, fields: &[AbiField]) -> CArg {
     match conv {
         CallConv::SysV64 => sysv(size, fields),
-        CallConv::Aapcs64 => aapcs64(size, fields),
+        CallConv::Aapcs64 | CallConv::AppleArm64 => aapcs64(size, fields),
         CallConv::Win64 => win64(size),
         CallConv::Unclassified => CArg::Unsupported,
     }
@@ -288,6 +506,158 @@ mod tests {
     }
 
     use PieceKind::*;
+
+    const INT: CArg = CArg::Scalar(ScalarKind::Int);
+    const WIDE: CArg = CArg::Scalar(ScalarKind::Int128);
+    const FLOAT: CArg = CArg::Scalar(ScalarKind::Float);
+
+    fn order(conv: CallConv, args: &[CArg]) -> Vec<Slot> {
+        arrange(conv, &mut args.to_vec(), false)
+    }
+
+    /// `Some(i)` is argument `i`, `None` an integer pad, `Some(99)` a float pad.
+    fn ids(ids: &[Option<usize>]) -> Vec<Slot> {
+        ids.iter()
+            .map(|i| match i {
+                None => Slot::Pad,
+                Some(99) => Slot::FloatPad,
+                Some(i) => Slot::Arg(*i),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_word_after_an_i128_takes_the_last_sysv_register() {
+        // Five words leave r9; the i128 goes on the stack and the word after it
+        // takes r9, so it is declared ahead.
+        let args = [INT, INT, INT, INT, INT, WIDE, INT];
+        assert_eq!(
+            order(CallConv::SysV64, &args),
+            ids(&[Some(0), Some(1), Some(2), Some(3), Some(4), Some(6), Some(5)])
+        );
+        // The struct-return address counts as the first word.
+        assert_eq!(
+            arrange(CallConv::SysV64, &mut [INT, INT, INT, INT, WIDE, INT], true),
+            ids(&[Some(0), Some(1), Some(2), Some(3), Some(5), Some(4)])
+        );
+        // With two registers left nothing moves.
+        let args = [INT, INT, INT, INT, WIDE, INT];
+        assert_eq!(order(CallConv::SysV64, &args), ids(&[Some(0), Some(1), Some(2), Some(3), Some(4), Some(5)]));
+        // Floats keep their place among floats.
+        let args = [INT, INT, INT, INT, INT, WIDE, FLOAT, INT];
+        assert_eq!(
+            order(CallConv::SysV64, &args),
+            ids(&[Some(0), Some(1), Some(2), Some(3), Some(4), Some(6), Some(7), Some(5)])
+        );
+    }
+
+    #[test]
+    fn a_sysv_register_nobody_takes_is_padded() {
+        // No later word: r9 stays empty, and a pad keeps the struct's first
+        // word out of it.
+        let mut args = [INT, INT, INT, INT, INT, regs(&[(0, Int), (8, Int)])];
+        assert_eq!(
+            arrange(CallConv::SysV64, &mut args, false),
+            ids(&[Some(0), Some(1), Some(2), Some(3), Some(4), None, Some(5)])
+        );
+        // A mixed struct with no integer register left goes on the stack
+        // whole, as words, and its float half doesn't take xmm0.
+        let mut args = [INT, INT, INT, INT, INT, INT, regs(&[(0, Vector), (8, Int)]), INT];
+        assert_eq!(
+            arrange(CallConv::SysV64, &mut args, false),
+            ids(&[Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7)])
+        );
+        assert_eq!(args[6], regs(&[(0, Int), (8, Int)]));
+        // No float register left: the struct's integer half must not take one,
+        // and a later float on the stack doesn't take what's left either.
+        let mut args = [FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, regs(&[(0, Vector), (8, Int)]), FLOAT, INT];
+        let got = arrange(CallConv::SysV64, &mut args, false);
+        let mut want: Vec<Option<usize>> = (0..8).map(Some).collect();
+        want.push(Some(10));
+        want.extend([None, None, None, None, None, Some(8), Some(9)]);
+        assert_eq!(got, ids(&want));
+    }
+
+    #[test]
+    fn a_mixed_struct_that_fits_keeps_its_place() {
+        let stamp = regs(&[(0, Vector), (8, Int)]);
+        let args = [INT, INT, INT, INT, INT, WIDE, FLOAT, stamp];
+        assert_eq!(
+            order(CallConv::SysV64, &args),
+            ids(&[Some(0), Some(1), Some(2), Some(3), Some(4), Some(6), Some(7), Some(5)])
+        );
+    }
+
+    #[test]
+    fn a_two_word_struct_follows_the_same_rule() {
+        let two = regs(&[(0, Int), (8, Int)]);
+        let args = [INT, INT, INT, INT, INT, two.clone(), INT];
+        assert_eq!(
+            order(CallConv::SysV64, &args),
+            ids(&[Some(0), Some(1), Some(2), Some(3), Some(4), Some(6), Some(5)])
+        );
+        let args = [INT, INT, INT, INT, INT, INT, INT, two.clone(), INT];
+        assert_eq!(
+            order(CallConv::Aapcs64, &args),
+            ids(&[Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), None, Some(7), Some(8)])
+        );
+        // A struct doesn't start at an even register.
+        assert_eq!(order(CallConv::Aapcs64, &[INT, two]), ids(&[Some(0), Some(1)]));
+    }
+
+    #[test]
+    fn an_aapcs_float_struct_that_misses_retires_the_float_registers() {
+        // Six doubles leave two float registers; a three-float struct needs
+        // three, so it and the double after it go on the stack, the struct
+        // as words.
+        let tri = regs(&[(0, F32), (4, F32), (8, F32)]);
+        let mut args = [FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, tri, FLOAT];
+        let got = arrange(CallConv::Aapcs64, &mut args, false);
+        let want = ids(&[Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), None, None, None, None, None, None, None, None, Some(99), Some(99), Some(6), Some(7)]);
+        assert_eq!(got, want);
+        assert_eq!(args[6], regs(&[(0, Int), (8, Int)]));
+    }
+
+    #[test]
+    fn an_aapcs_i128_starts_at_an_even_register() {
+        assert_eq!(order(CallConv::Aapcs64, &[INT, WIDE]), ids(&[Some(0), None, Some(1)]));
+        assert_eq!(order(CallConv::Aapcs64, &[INT, INT, WIDE]), ids(&[Some(0), Some(1), Some(2)]));
+        // Apple doesn't skip.
+        assert_eq!(order(CallConv::AppleArm64, &[INT, WIDE]), ids(&[Some(0), Some(1)]));
+    }
+
+    #[test]
+    fn an_i128_that_misses_x7_leaves_it_empty() {
+        // Seven words leave x7; the i128 goes on the stack and so does every
+        // word after it, on both AArch64 conventions.
+        let args = [INT, INT, INT, INT, INT, INT, INT, WIDE, INT];
+        let want = ids(&[Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), None, Some(7), Some(8)]);
+        assert_eq!(order(CallConv::Aapcs64, &args), want);
+        assert_eq!(order(CallConv::AppleArm64, &args), want);
+    }
+
+    #[test]
+    fn an_i128_on_the_stack_starts_at_sixteen_bytes() {
+        // One word on the stack ahead of it: a pad keeps the i128 off offset 8.
+        let args = [INT, INT, INT, INT, INT, INT, INT, INT, INT, WIDE];
+        let mut want: Vec<_> = (0..9).map(Some).collect();
+        want.extend([None, Some(9)]);
+        assert_eq!(order(CallConv::Aapcs64, &args), ids(&want));
+        let args = [INT, INT, INT, INT, INT, INT, INT, WIDE];
+        let mut want: Vec<_> = (0..7).map(Some).collect();
+        want.extend([None, Some(7)]);
+        assert_eq!(order(CallConv::SysV64, &args), ids(&want));
+        // Two words ahead of it: already aligned.
+        let args = [INT, INT, INT, INT, INT, INT, INT, INT, WIDE];
+        assert_eq!(order(CallConv::SysV64, &args), (0..9).map(Slot::Arg).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn win64_passes_an_i128_by_address_and_returns_it_in_xmm0() {
+        assert_eq!(classify_scalar(CallConv::Win64, ScalarKind::Int128), CArg::Int128ByAddress);
+        assert_eq!(classify_scalar_return(CallConv::Win64, ScalarKind::Int128), CRet::Int128InVector);
+        assert_eq!(order(CallConv::Win64, &[INT, CArg::Int128ByAddress]), ids(&[Some(0), Some(1)]));
+    }
 
     #[test]
     fn a_small_struct_comes_back_in_the_registers_it_goes_out_in() {
@@ -503,13 +873,13 @@ mod tests {
 
     #[test]
     fn a_scalar_parameter_is_left_alone() {
-        assert_eq!(classify(CallConv::SysV64, &rask_types::Type::I32, &[]), CArg::Scalar);
+        assert_eq!(classify(CallConv::SysV64, &rask_types::Type::I32, &[]), CArg::Scalar(ScalarKind::Int));
     }
 
     #[test]
     fn a_pointer_to_a_struct_is_still_a_pointer() {
         let ptr = rask_types::Type::RawPtr(Box::new(named("Rect")));
-        assert_eq!(classify(CallConv::Aapcs64, &ptr, &[]), CArg::Scalar);
+        assert_eq!(classify(CallConv::Aapcs64, &ptr, &[]), CArg::Scalar(ScalarKind::Int));
     }
 
     #[test]

@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// 128-bit integers across the C boundary, both ways.
+//
+// An `i128` argument used to arrive in C as its low 64 bits: the extern
+// signature declared it as a word and the call narrowed it (#2392). C also
+// has rules of its own for where one goes: on aarch64 it starts at an even
+// register, and on both targets it goes on the stack whole when one register
+// is left. Each case below hits one rule.
+
+extern "C" func rask_i128_after_one(a: i64, x: i128) -> i128
+extern "C" func rask_i128_after_five(a: i64, b: i64, c: i64, d: i64, e: i64, x: i128, f: i64) -> i128
+extern "C" func rask_i128_after_seven(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, x: i128, h: i64) -> i128
+extern "C" func rask_u128_swap(x: u128) -> u128
+extern "C" func rask_i128_call(f: *func(i64, i128) -> i128) -> i128
+
+extern "C" func shifted(a: i64, x: i128) -> i128 {
+    return x * 2 + a
+}
+
+func main() {
+    let x: i128 = 0x0123456789abcdef0fedcba987654321
+    unsafe {
+        println("after one {rask_i128_after_one(1, x)}")
+        println("after five {rask_i128_after_five(1, 2, 3, 4, 5, x, 6)}")
+        println("after seven {rask_i128_after_seven(1, 2, 3, 4, 5, 6, 7, x, 8)}")
+        println("swap {rask_u128_swap(0x00000000000000010000000000000002u128)}")
+        println("called {rask_i128_call(shifted)}")
+    }
+}

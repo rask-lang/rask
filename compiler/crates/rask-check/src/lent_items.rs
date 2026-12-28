@@ -350,15 +350,13 @@ fn keeps_lent(chains: &Chains, body: &Body, expr: &Expr, object: &Expr, method: 
         // Not settled: nothing to judge, and the checker reports it. An
         // unbounded `T` moves (G1a).
         typed.types.copy_verdict_params_move(t, &|n| body.is_param(n), &|n| body.is_copy_param(n)) == CopyVerdict::Move
-            // A box is shared by count, the way a derived container shares
-            // its boxes: a second reference, not a deep clone.
-            && !matches!(t, Type::InterfaceObject { .. })
     })?;
     Some(TypeError::KeepsLentItems {
         terminal: method.to_string(),
         elem: typed.types.display_type(&elem),
         lender: head,
         collection,
+        cloneable: typed.types.uncloneable_handle(&elem).is_none(),
         span: expr.span,
     })
 }
@@ -377,8 +375,11 @@ fn zip_of_lent(typed: &TypedProgram, body: &Body, expr: &Expr) -> Option<TypeErr
         return None;
     }
     let Some(Type::Tuple(parts)) = typed.node_types.get(&expr.id).and_then(vec_elem) else { return None };
+    // An element holding a handle with no `clone` (an `any I` box among them)
+    // is already refused by the checker, which says why (E0965).
     let elem = parts.iter().find(|elem| {
-        !matches!(elem, Type::Var(_) | Type::InterfaceObject { .. })
+        !matches!(elem, Type::Var(_))
+            && typed.types.uncloneable_handle(elem).is_none()
             && typed.types.copy_verdict_with(elem, &|n| body.is_param(n), &|n| body.is_copy_param(n)) != CopyVerdict::Copy
     })?;
     Some(TypeError::ZipOfLentItems { elem: typed.types.display_type(elem), span: expr.span })
