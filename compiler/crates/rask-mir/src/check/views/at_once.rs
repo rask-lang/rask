@@ -19,6 +19,7 @@
 //! settled at the call. A call through a function value nothing here can
 //! read may run its arguments at once.
 
+use crate::FuncId;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rask_ast::Target;
@@ -41,7 +42,7 @@ pub struct ParallelUse {
     calls: BTreeSet<(usize, Vec<BTreeSet<usize>>)>,
 }
 
-pub type AtOnce = HashMap<String, ParallelUse>;
+pub type AtOnce = HashMap<FuncId, ParallelUse>;
 
 /// What a statement may run at once, in the frame's own locals.
 #[derive(Default)]
@@ -102,7 +103,7 @@ pub(super) fn at_once_of(fns: &[MirFunction], target: Target) -> AtOnce {
             if mine == ParallelUse::default() {
                 continue;
             }
-            let known = out.entry(func.name.clone()).or_default();
+            let known = out.entry(func.id).or_default();
             let before = (known.pairs.len(), known.calls.len());
             known.pairs.extend(mine.pairs);
             known.calls.extend(mine.calls);
@@ -121,7 +122,7 @@ fn at_stmt(frame: &Frame, at_once: &AtOnce, stmt: &MirStmt) -> AtStmt {
     match &stmt.kind {
         MirStmtKind::Call { func, args, .. } => {
             let groups: Vec<Vec<LocalId>> = args.iter().map(one).collect();
-            run(frame, at_once, Some(&func.name), 0, &groups, None, &mut out, 0);
+            run(frame, at_once, func.func_id(), 0, &groups, None, &mut out, 0);
         }
         MirStmtKind::ClosureCall { closure, args, .. } => {
             let groups: Vec<Vec<LocalId>> = args.iter().map(one).collect();
@@ -140,7 +141,7 @@ fn at_stmt(frame: &Frame, at_once: &AtOnce, stmt: &MirStmt) -> AtStmt {
 fn run(
     frame: &Frame,
     at_once: &AtOnce,
-    body: Option<&str>,
+    body: Option<FuncId>,
     first: usize,
     groups: &[Vec<LocalId>],
     value: Option<LocalId>,
@@ -159,7 +160,7 @@ fn run(
         }
         return;
     };
-    let Some(uses) = at_once.get(body) else { return };
+    let Some(uses) = at_once.get(&body) else { return };
     for &(i, j) in &uses.pairs {
         for a in group(i) {
             for b in group(j) {

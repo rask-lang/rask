@@ -32,8 +32,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::vtable_layout::VtableBodies;
 use crate::{
-    LocalId, MirFunction, MirOperand, MirRValue, MirStmtKind, MirTerminatorKind,
+    Callee, FuncId, LocalId, MirFunction, MirOperand, MirRValue, MirStmtKind, MirTerminatorKind,
 };
 
 /// What a local may hold.
@@ -41,14 +42,14 @@ use crate::{
 enum Held {
     /// These bodies. `aliased` means the slot's address is out, so a store
     /// through it may also have left any escaped body there.
-    Known { bodies: HashSet<String>, aliased: bool },
+    Known { bodies: HashSet<FuncId>, aliased: bool },
     /// Any escaped body.
     Unknown,
 }
 
 impl Held {
-    fn of(body: &str) -> Self {
-        Held::Known { bodies: [body.to_string()].into_iter().collect(), aliased: false }
+    fn of(body: FuncId) -> Self {
+        Held::Known { bodies: [body].into_iter().collect(), aliased: false }
     }
 
     fn nothing() -> Self {
@@ -59,7 +60,7 @@ impl Held {
         Held::Known { bodies: HashSet::new(), aliased: true }
     }
 
-    fn bodies(&self) -> Option<&HashSet<String>> {
+    fn bodies(&self) -> Option<&HashSet<FuncId>> {
         match self {
             Held::Known { bodies, .. } => Some(bodies),
             Held::Unknown => None,
@@ -74,27 +75,27 @@ impl Held {
 
 /// The result: what each local may hold, and the escaped set.
 pub struct ClosureReach {
-    locals: HashMap<(String, LocalId), Held>,
-    escaped: HashSet<String>,
+    locals: HashMap<(FuncId, LocalId), Held>,
+    escaped: HashSet<FuncId>,
     /// Per closure body, which of its parameters after the environment take a
     /// closure.
-    body_shapes: HashMap<String, Vec<bool>>,
+    body_shapes: HashMap<FuncId, Vec<bool>>,
     /// Per closure local, which arguments its calls pass are closures. A
     /// local called with two shapes keeps none, and every body stays.
-    call_shapes: HashMap<(String, LocalId), Option<Vec<bool>>>,
+    call_shapes: HashMap<(FuncId, LocalId), Option<Vec<bool>>>,
 }
 
 impl ClosureReach {
     /// Every body `local` in `func` may hold when it's called. A superset:
     /// a body outside it can't be there.
-    pub fn may_hold(&self, func: &str, local: LocalId) -> HashSet<&str> {
-        let mut out: HashSet<&str> = HashSet::new();
-        let Some(held) = self.locals.get(&(func.to_string(), local)) else { return out };
+    pub fn may_hold(&self, func: FuncId, local: LocalId) -> HashSet<FuncId> {
+        let mut out: HashSet<FuncId> = HashSet::new();
+        let Some(held) = self.locals.get(&(func, local)) else { return out };
         if let Some(bodies) = held.bodies() {
-            out.extend(bodies.iter().map(String::as_str));
+            out.extend(bodies.iter().copied());
         }
         if held.reaches_unrouted() {
-            out.extend(self.escaped.iter().map(String::as_str));
+            out.extend(self.escaped.iter().copied());
         }
         // A body can't be behind a call it can't be called with: one taking
         // two arguments behind a one-argument call, or one taking a callback
@@ -102,91 +103,74 @@ impl ClosureReach {
         // its yield as its one argument, so without this each one-argument
         // yield call reached them all, and the loop bodies behind a vector's
         // `as_sequence` couldn't be settled to agree on who frees the item.
-        if let Some(Some(shape)) = self.call_shapes.get(&(func.to_string(), local)) {
-            out.retain(|b| self.body_shapes.get(*b).is_none_or(|p| p == shape));
+        if let Some(Some(shape)) = self.call_shapes.get(&(func, local)) {
+            out.retain(|b| self.body_shapes.get(b).is_none_or(|p| p == shape));
         }
         out
     }
 
-    pub fn build(fns: &[MirFunction]) -> Self {
-        Walk::new(fns).run()
+    pub fn build(fns: &[MirFunction], vtables: &VtableBodies) -> Self {
+        Walk::new(fns, vtables).run()
     }
 }
 
 struct Walk<'a> {
     fns: &'a [MirFunction],
-    with_body: HashSet<&'a str>,
+    with_body: HashSet<FuncId>,
     /// Called from somewhere this walk can't see: a vtable, the runtime, C.
     /// Their parameters are unknown and what they return escapes. Escaped
     /// closure bodies join them as they're found.
-    entered_unseen: HashSet<String>,
+    entered_unseen: HashSet<FuncId>,
     /// Functions whose environment a `ClosureCreate` or an ensure hook builds,
     /// so the walk knows what their captures hold.
-    env_built: HashSet<&'a str>,
+    env_built: HashSet<FuncId>,
     /// Per closure body, the capture slots it may write through their
     /// address. A slot nobody writes holds what was captured and nothing else.
-    written: HashMap<&'a str, HashSet<u32>>,
+    written: HashMap<FuncId, HashSet<u32>>,
     /// Addresses of capture slots nobody writes: reading through one gives
     /// what the slot was captured with.
-    clean_ptrs: HashSet<(&'a str, LocalId)>,
-    locals: HashMap<(String, LocalId), Held>,
-    params: HashMap<(String, usize), Held>,
-    captures: HashMap<(String, u32), Held>,
-    returns: HashMap<String, Held>,
-    escaped: HashSet<String>,
+    clean_ptrs: HashSet<(FuncId, LocalId)>,
+    locals: HashMap<(FuncId, LocalId), Held>,
+    params: HashMap<(FuncId, usize), Held>,
+    captures: HashMap<(FuncId, u32), Held>,
+    returns: HashMap<FuncId, Held>,
+    escaped: HashSet<FuncId>,
     changed: bool,
 }
 
 impl<'a> Walk<'a> {
-    fn new(fns: &'a [MirFunction]) -> Self {
-        let with_body: HashSet<&str> = fns.iter().map(|f| f.name.as_str()).collect();
+    fn new(fns: &'a [MirFunction], vtables: &VtableBodies) -> Self {
+        let with_body: HashSet<FuncId> = fns.iter().map(|f| f.id).collect();
 
-        let mut entered_unseen: HashSet<String> = HashSet::new();
-        let mut interface_methods: HashSet<&str> = HashSet::new();
-        let mut env_built: HashSet<&str> = HashSet::new();
+        let mut entered_unseen: HashSet<FuncId> = HashSet::new();
+        let mut env_built: HashSet<FuncId> = HashSet::new();
         for func in fns {
             for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
                 match &stmt.kind {
-                    MirStmtKind::ClosureCreate { func_name, .. } => {
-                        env_built.insert(func_name.as_str());
+                    MirStmtKind::ClosureCreate { func, .. } => {
+                        env_built.insert(*func);
                     }
                     MirStmtKind::EnsureHookRegister { thunk, .. } => {
-                        env_built.insert(thunk.as_str());
-                        entered_unseen.insert(thunk.clone());
+                        env_built.insert(*thunk);
+                        entered_unseen.insert(*thunk);
                     }
-                    MirStmtKind::Assign { rvalue: MirRValue::FuncAddr(name), .. } => {
-                        entered_unseen.insert(name.clone());
-                    }
-                    MirStmtKind::InterfaceCall { method_name, .. } => {
-                        interface_methods.insert(method_name.as_str());
+                    MirStmtKind::Assign { rvalue: MirRValue::FuncAddr(Callee::Func(id)), .. } => {
+                        entered_unseen.insert(*id);
                     }
                     _ => {}
                 }
             }
         }
-        for func in fns {
-            let name = func.name.as_str();
-            // C can only hand back a closure it was given, so an escaped one.
-            if func.is_extern_c {
-                entered_unseen.insert(func.name.clone());
-                continue;
-            }
-            // Anything that could sit in a vtable slot. By name, so a function
-            // that only looks like an implementation is merely treated as
-            // one, which costs precision and nothing else.
-            let head = name.rsplit("::").next().unwrap_or(name);
-            let base = head.split('$').next().unwrap_or(head);
-            if interface_methods.iter().any(|m| base.ends_with(&format!("_{m}"))) {
-                entered_unseen.insert(func.name.clone());
-            }
-        }
+        // C can only hand back a closure it was given, so an escaped one.
+        entered_unseen.extend(fns.iter().filter(|f| f.is_extern_c).map(|f| f.id));
+        entered_unseen.extend(vtables.all());
 
         let mut written = HashMap::new();
         let mut clean_ptrs = HashSet::new();
         for func in fns {
             let (w, clean) = capture_slot_writes(func);
-            written.insert(func.name.as_str(), w);
-            clean_ptrs.extend(clean.into_iter().map(|id| (func.name.as_str(), id)));
+            written.insert(func.id, w);
+            clean_ptrs.extend(clean.into_iter().map(|id| (func.id, id)));
         }
 
         Self {
@@ -212,18 +196,18 @@ impl<'a> Walk<'a> {
                 let Some(dst) = crate::analysis::uses::stmt_def(stmt) else { continue };
                 let followed = match &stmt.kind {
                     // An environment nothing visible built could hold anything.
-                    MirStmtKind::LoadCapture { .. } => self.env_built.contains(func.name.as_str()),
+                    MirStmtKind::LoadCapture { .. } => self.env_built.contains(&func.id),
                     MirStmtKind::ClosureCreate { .. }
                     | MirStmtKind::Phi { .. }
                     | MirStmtKind::ClosureCall { .. } => true,
                     MirStmtKind::Assign { rvalue, .. } => copied_from(rvalue).is_some(),
                     MirStmtKind::Call { func: f, .. } => {
-                        self.with_body.contains(f.name.as_str()) || clone_of(stmt).is_some()
+                        f.func_id().is_some_and(|id| self.with_body.contains(&id)) || clone_of(stmt).is_some()
                     }
                     _ => false,
                 };
                 if !followed {
-                    self.locals.insert((func.name.clone(), dst), Held::Unknown);
+                    self.locals.insert((func.id, dst), Held::Unknown);
                 }
             }
         }
@@ -241,9 +225,9 @@ impl<'a> Walk<'a> {
         let body_shapes = self
             .fns
             .iter()
-            .map(|f| (f.name.clone(), f.params.iter().skip(1).map(|p| is_closure(f, p.id)).collect()))
+            .map(|f| (f.id, f.params.iter().skip(1).map(|p| is_closure(f, p.id)).collect()))
             .collect();
-        let mut call_shapes: HashMap<(String, LocalId), Option<Vec<bool>>> = HashMap::new();
+        let mut call_shapes: HashMap<(FuncId, LocalId), Option<Vec<bool>>> = HashMap::new();
         for f in self.fns {
             for stmt in f.blocks.iter().flat_map(|b| b.statements.iter()) {
                 let MirStmtKind::ClosureCall { closure, args, .. } = &stmt.kind else { continue };
@@ -255,7 +239,7 @@ impl<'a> Walk<'a> {
                     })
                     .collect();
                 call_shapes
-                    .entry((f.name.clone(), *closure))
+                    .entry((f.id, *closure))
                     .and_modify(|seen| if *seen != shape { *seen = None })
                     .or_insert(shape);
             }
@@ -263,13 +247,13 @@ impl<'a> Walk<'a> {
         ClosureReach { locals: self.locals, escaped: self.escaped, body_shapes, call_shapes }
     }
 
-    fn unseen(&self, name: &str) -> bool {
-        self.entered_unseen.contains(name) || self.escaped.contains(name)
+    fn unseen(&self, func: FuncId) -> bool {
+        self.entered_unseen.contains(&func) || self.escaped.contains(&func)
     }
 
-    fn held(&self, func: &str, op: &MirOperand) -> Option<Held> {
+    fn held(&self, func: FuncId, op: &MirOperand) -> Option<Held> {
         let MirOperand::Local(id) = op else { return None };
-        self.locals.get(&(func.to_string(), *id)).cloned()
+        self.locals.get(&(func, *id)).cloned()
     }
 
     fn escape(&mut self, held: Option<Held>) {
@@ -281,52 +265,52 @@ impl<'a> Walk<'a> {
         }
     }
 
-    fn escape_local(&mut self, func: &str, id: LocalId) {
-        let held = self.locals.get(&(func.to_string(), id)).cloned();
+    fn escape_local(&mut self, func: FuncId, id: LocalId) {
+        let held = self.locals.get(&(func, id)).cloned();
         self.escape(held);
     }
 
     /// Merge `incoming` into a local. Known bodies merged into an unknown
     /// slot escape: whoever reads the slot treats it as any escaped body.
-    fn into_local(&mut self, func: &str, id: LocalId, incoming: Held) {
-        let key = (func.to_string(), id);
+    fn into_local(&mut self, func: FuncId, id: LocalId, incoming: Held) {
+        let key = (func, id);
         let escaped = merge(&mut self.locals, key, incoming, &mut self.changed);
         self.escape(escaped);
     }
 
-    fn into_param(&mut self, callee: &str, index: usize, incoming: Held) {
-        let escaped = merge(&mut self.params, (callee.to_string(), index), incoming, &mut self.changed);
+    fn into_param(&mut self, callee: FuncId, index: usize, incoming: Held) {
+        let escaped = merge(&mut self.params, (callee, index), incoming, &mut self.changed);
         self.escape(escaped);
     }
 
-    fn into_return(&mut self, func: &str, incoming: Held) {
-        let escaped = merge(&mut self.returns, func.to_string(), incoming, &mut self.changed);
+    fn into_return(&mut self, func: FuncId, incoming: Held) {
+        let escaped = merge(&mut self.returns, func, incoming, &mut self.changed);
         self.escape(escaped);
     }
 
     fn visit(&mut self, func: &MirFunction) {
-        let name = func.name.as_str();
+        let name = func.id;
         let unseen = self.unseen(name);
         for (i, p) in func.params.iter().enumerate() {
             if unseen {
                 self.into_local(name, p.id, Held::Unknown);
             }
-            if let Some(h) = self.params.get(&(name.to_string(), i)).cloned() {
+            if let Some(h) = self.params.get(&(name, i)).cloned() {
                 self.into_local(name, p.id, h);
             }
         }
 
         for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
             match &stmt.kind {
-                MirStmtKind::ClosureCreate { dst, func_name, captures, .. } => {
-                    self.into_local(name, *dst, Held::of(func_name));
-                    self.capture(name, func_name, captures);
+                MirStmtKind::ClosureCreate { dst, func: body, captures, .. } => {
+                    self.into_local(name, *dst, Held::of(*body));
+                    self.capture(name, *body, captures);
                 }
                 MirStmtKind::EnsureHookRegister { thunk, captures } => {
-                    self.capture(name, thunk, captures);
+                    self.capture(name, *thunk, captures);
                 }
                 MirStmtKind::LoadCapture { dst, offset, access, .. } => {
-                    if let Some(h) = self.captures.get(&(name.to_string(), *offset)).cloned() {
+                    if let Some(h) = self.captures.get(&(name, *offset)).cloned() {
                         self.into_local(name, *dst, h);
                     }
                     if access.is_addressed() && !self.clean_ptrs.contains(&(name, *dst)) {
@@ -335,7 +319,7 @@ impl<'a> Walk<'a> {
                 }
                 MirStmtKind::Assign { dst, rvalue } => match copied_from(rvalue) {
                     Some(src) => {
-                        if let Some(h) = self.locals.get(&(name.to_string(), src)).cloned() {
+                        if let Some(h) = self.locals.get(&(name, src)).cloned() {
                             self.into_local(name, *dst, h);
                         }
                         match rvalue {
@@ -369,18 +353,18 @@ impl<'a> Walk<'a> {
                 // A copy of the environment runs the same body (mem.closures/CV2).
                 MirStmtKind::Call { .. } if clone_of(stmt).is_some() => {
                     let (dst, src) = clone_of(stmt).unwrap();
-                    if let Some(h) = self.locals.get(&(name.to_string(), src)).cloned() {
+                    if let Some(h) = self.locals.get(&(name, src)).cloned() {
                         self.into_local(name, dst, h);
                     }
                 }
                 MirStmtKind::Call { dst, func: f, args } => {
-                    if self.with_body.contains(f.name.as_str()) {
+                    if let Some(callee) = f.func_id().filter(|id| self.with_body.contains(id)) {
                         for (i, arg) in args.iter().enumerate() {
                             if let Some(h) = self.held(name, arg) {
-                                self.into_param(&f.name, i, h);
+                                self.into_param(callee, i, h);
                             }
                         }
-                        if let (Some(d), Some(h)) = (dst, self.returns.get(&f.name).cloned()) {
+                        if let (Some(d), Some(h)) = (dst, self.returns.get(&callee).cloned()) {
                             self.into_local(name, *d, h);
                         }
                     } else {
@@ -393,18 +377,18 @@ impl<'a> Walk<'a> {
                 MirStmtKind::ClosureCall { dst, closure, args, .. } => {
                     let callee = self
                         .locals
-                        .get(&(name.to_string(), *closure))
+                        .get(&(name, *closure))
                         .cloned()
                         .unwrap_or_else(Held::nothing);
                     let mut unrouted = callee.reaches_unrouted();
                     for body in callee.bodies().cloned().unwrap_or_default() {
-                        if !self.with_body.contains(body.as_str()) {
+                        if !self.with_body.contains(&body) {
                             unrouted = true;
                             continue;
                         }
                         for (i, arg) in args.iter().enumerate() {
                             if let Some(h) = self.held(name, arg) {
-                                self.into_param(&body, i + 1, h);
+                                self.into_param(body, i + 1, h);
                             }
                         }
                         if let (Some(d), Some(h)) = (dst, self.returns.get(&body).cloned()) {
@@ -461,18 +445,18 @@ impl<'a> Walk<'a> {
         }
     }
 
-    fn capture(&mut self, func: &str, body: &str, captures: &[crate::ClosureCapture]) {
+    fn capture(&mut self, func: FuncId, body: FuncId, captures: &[crate::ClosureCapture]) {
         for cap in captures {
-            let written = self.written.get(body).is_none_or(|w| w.contains(&cap.offset));
+            let written = self.written.get(&body).is_none_or(|w| w.contains(&cap.offset));
             if cap.by_ref && written {
                 // The body can store through the address.
                 self.into_local(func, cap.local_id, Held::aliased());
             }
-            let Some(h) = self.locals.get(&(func.to_string(), cap.local_id)).cloned() else {
+            let Some(h) = self.locals.get(&(func, cap.local_id)).cloned() else {
                 continue;
             };
             let escaped =
-                merge(&mut self.captures, (body.to_string(), cap.offset), h, &mut self.changed);
+                merge(&mut self.captures, (body, cap.offset), h, &mut self.changed);
             self.escape(escaped);
         }
     }
@@ -528,7 +512,7 @@ fn copied_from(rvalue: &MirRValue) -> Option<LocalId> {
 /// same body (mem.closures/CV2).
 fn clone_of(stmt: &crate::MirStmt) -> Option<(LocalId, LocalId)> {
     match &stmt.kind {
-        MirStmtKind::Call { dst: Some(d), func, args } if func.name == "rask_closure_clone" => match args.first() {
+        MirStmtKind::Call { dst: Some(d), func, args } if func.is_native("rask_closure_clone") => match args.first() {
             Some(MirOperand::Local(src)) => Some((*d, *src)),
             _ => None,
         },

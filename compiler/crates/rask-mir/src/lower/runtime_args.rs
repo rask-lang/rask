@@ -200,7 +200,9 @@ impl MirLowerer<'_> {
             tparams.iter().map(|t| Some(TypeArg { mir: t.clone(), cut_on_crossing: None })).collect();
         let built = self.runtime_call_args(&decl, None, Vec::new(), &tparams, call)?;
         let key = tparams.first().and_then(Option::as_ref).map(|t| &t.mir);
-        Ok((crate::elem_strs::map_ctor_ref(ctor_callee(name, built.keyed, key)), built.args))
+        let callee = ctor_callee(name, built.keyed, key);
+        let func = crate::elem_strs::map_ctor_ref(&callee).unwrap_or_else(|| crate::FunctionRef::native(callee));
+        Ok((func, built.args))
     }
 }
 
