@@ -2247,7 +2247,17 @@ impl TypeTable {
     /// error exit. Private helpers (`Process.finish`) are left out, and so is
     /// a method from a narrower `extend`: `extend Vec<u8>`'s `freeze` isn't a
     /// way to consume a `Vec<Conn>`.
+    ///
+    /// A method that hands back another resource only moves the obligation,
+    /// so it's chained to what consumes that: `lines.take().close()`, not
+    /// `lines.take()`, which would leave the socket unclosed.
     pub fn consume_calls(&self, ty: &Type, name: &str) -> Vec<String> {
+        self.consume_calls_within(ty, name, 3)
+    }
+
+    /// `consume_calls`, following methods that return a resource at most
+    /// `depth` calls deep.
+    fn consume_calls_within(&self, ty: &Type, name: &str, depth: u32) -> Vec<String> {
         if ty.heap_payload().is_some() {
             return vec![format!("drop({})", name)];
         }
@@ -2259,17 +2269,33 @@ impl TypeTable {
             _ => return Vec::new(),
         };
         let Some(id) = id else { return Vec::new() };
-        let methods = match self.get(id) {
-            Some(TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. }) => methods,
+        let (methods, params) = match self.get(id) {
+            Some(def @ (TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. })) => (methods, def.type_params()),
             _ => return Vec::new(),
         };
+        let subst: HashMap<String, Type> = params
+            .iter()
+            .cloned()
+            .zip(args.iter().map(|a| match a {
+                GenericArg::Type(t) => (**t).clone(),
+            }))
+            .collect();
         methods
             .iter()
             .filter(|m| m.self_param == SelfParam::Take && m.is_public)
             .filter(|m| self.header_fits(m, id, &args))
-            .map(|m| {
-                let args = if m.params.is_empty() { "" } else { "…" };
-                format!("{}.{}({})", name, m.name, args)
+            .flat_map(|m| {
+                let call = format!("{}.{}({})", name, m.name, if m.params.is_empty() { "" } else { "…" });
+                let ret = crate::interfaces::substitute_type(&m.ret, &subst);
+                if !self.type_is_transitive_resource(&ret) {
+                    return vec![call];
+                }
+                // Nothing to chain to (too deep, or no public consumer):
+                // offering the bare call would advise a leak.
+                if depth == 0 {
+                    return Vec::new();
+                }
+                self.consume_calls_within(&ret, &call, depth - 1)
             })
             .collect()
     }

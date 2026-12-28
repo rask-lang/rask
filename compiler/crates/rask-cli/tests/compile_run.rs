@@ -4081,6 +4081,28 @@ fn error_message_includes_fix_hint() {
     assert!(output.contains("fix:"), "should include fix suggestion: {}", output);
 }
 
+/// A consuming method that hands back another resource only moves the
+/// obligation, so the E0882 fix chains it to what consumes that value, and
+/// never offers the bare call (#2462).
+#[test]
+fn cleanup_fix_chains_through_a_returned_resource() {
+    let wrapper = "@resource\nstruct Conn {\n    id: i64\n}\n\n\
+        @resource\nstruct Reader<R> {\n    inner: R\n}\n\n\
+        extend Reader<R> {\n    public func take(take self) -> R {\n        return self.inner\n    }\n}\n\n";
+    let main = "func main() {\n    let reader = Reader(inner: Conn(id: 1))\n    println(\"working\")\n    let _ = reader.take()\n}\n";
+
+    let closable = format!(
+        "{wrapper}extend Conn {{\n    public func close(take self) {{\n    }}\n}}\n\n{main}"
+    );
+    let out = check_output(&closable);
+    assert!(out.contains("ensure reader.take().close()"), "should chain to close: {}", out);
+
+    // Nothing consumes the inner `Conn`: no concrete call is safe to offer.
+    let out = check_output(&format!("{wrapper}{main}"));
+    assert!(out.contains("E0882"), "should still report the leak: {}", out);
+    assert!(!out.contains("ensure reader.take()`"), "must not offer the bare take: {}", out);
+}
+
 // ─── rask fmt integration ───────────────────────────────────
 
 #[test]
