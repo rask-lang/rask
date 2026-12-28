@@ -37,12 +37,12 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         let r = frame.region(*a).map(|r| r.root).unwrap_or_else(|| frame.place(*a).root);
         frame.name_of(r).map(|_| r)
     };
-    let creates: Vec<(LocalId, rask_ast::Span, HashSet<LocalId>, bool)> = func
+    let creates: Vec<((BlockId, usize), LocalId, rask_ast::Span, HashSet<LocalId>, bool)> = func
         .blocks
         .iter()
-        .flat_map(|b| &b.statements)
-        .filter_map(|s| match &s.kind {
-            MirStmtKind::ClosureCreate { dst, .. } => Some((*dst, s.span, written(*dst), false)),
+        .flat_map(|b| b.statements.iter().enumerate().map(move |(i, s)| ((b.id, i), s)))
+        .filter_map(|(at, s)| match &s.kind {
+            MirStmtKind::ClosureCreate { dst, .. } => Some((at, *dst, s.span, written(*dst), false)),
             MirStmtKind::Call { dst: Some(dst), func: callee, args }
                 if callee.shape.is_none() && ty_of(*dst).and_then(can_hold) == Some(false) =>
             {
@@ -53,14 +53,14 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                     .filter(|(j, _)| mutate.get(*j) == Some(&ParamMode::Mutate))
                     .filter_map(|(_, a)| lent(a))
                     .collect();
-                Some((*dst, s.span, held, true))
+                Some((at, *dst, s.span, held, true))
             }
             _ => None,
         })
         .collect();
     let mut live_out: Option<HashMap<BlockId, HashSet<LocalId>>> = None;
     let mut found = Vec::new();
-    for (closure, captured_at, held, lent_by_call) in creates {
+    for ((made_in, made_at), closure, captured_at, held, lent_by_call) in creates {
         if held.is_empty() {
             continue;
         }
@@ -71,19 +71,34 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             .filter_map(|h| frame.name_of(*h))
             .next()
             .unwrap_or_else(|| "the closure".to_string());
+        // A holder only holds once the closure exists. Liveness alone says
+        // too much: a tuple built by stores into its slot is never defined,
+        // so it reads as live from the function's start.
+        let after = reached_from(func, made_in);
         'blocks: for block in &func.blocks {
+            let from = if after.contains(&block.id) {
+                0
+            } else if block.id == made_in {
+                made_at + 1
+            } else {
+                continue;
+            };
             let mut live = live_out.get(&block.id).cloned().unwrap_or_default();
             live.extend(uses::terminator_uses(&block.terminator));
             // Backwards, so `live` is what is live after each statement.
             let mut hits = Vec::new();
-            for stmt in block.statements.iter().rev() {
+            for (i, stmt) in block.statements.iter().enumerate().rev() {
                 let def = uses::stmt_def(stmt);
                 let used = uses::stmt_uses(stmt);
-                let holding = def.map_or(true, |d| !holders.contains(&d))
+                let holding = i >= from
+                    && def.map_or(true, |d| !holders.contains(&d))
                     && (holders.iter().any(|h| live.contains(h)) || used.iter().any(|u| holders.contains(u)));
                 // What the lending call runs itself, such as handing back the
-                // loan on `mutate v[1]`'s element, isn't a second name.
-                let own = stmt.span.start >= captured_at.start && stmt.span.end <= captured_at.end;
+                // loan on `mutate v[1]`'s element, isn't a second name. Only
+                // for a call: a closure literal shares the span of the call
+                // it is passed to, and that call is a second name (#1755).
+                let own = lent_by_call
+                    && stmt.span.start >= captured_at.start && stmt.span.end <= captured_at.end;
                 if holding && !own {
                     let touched = used.iter().copied().chain(def).find(|l| held.contains(l));
                     if let Some(var) = touched {
@@ -167,6 +182,20 @@ fn holders_of(frame: &Frame, program: &Program, modes: &Modes, closure: LocalId)
             return out;
         }
     }
+}
+
+/// The blocks a path leaving `start` reaches, `start` itself only through a
+/// loop.
+fn reached_from(func: &crate::MirFunction, start: BlockId) -> HashSet<BlockId> {
+    let mut seen = HashSet::new();
+    let block = |id: BlockId| func.blocks.iter().find(|b| b.id == id);
+    let mut work: Vec<BlockId> = block(start).map(|b| cfg::successors(&b.terminator)).unwrap_or_default();
+    while let Some(id) = work.pop() {
+        if seen.insert(id) {
+            work.extend(block(id).map(|b| cfg::successors(&b.terminator)).unwrap_or_default());
+        }
+    }
+    seen
 }
 
 /// What is live where each block ends.
