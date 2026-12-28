@@ -582,6 +582,20 @@ impl TypeChecker {
         self.in_derived_body = outer_derived;
     }
 
+    /// The part of a tuple, optional or result that has no `eq`, which `==`
+    /// on the whole would have to call. Those answer through their parts (an
+    /// optional is a result whose error side is `none`); anything else is a
+    /// part, and has `eq` when it implements `Equal`.
+    fn part_without_eq(&self, ty: &Type) -> Option<Type> {
+        match ty {
+            Type::Tuple(elems) | Type::Union(elems) => elems.iter().find_map(|e| self.part_without_eq(e)),
+            Type::Result { ok, err } => self.part_without_eq(ok).or_else(|| self.part_without_eq(err)),
+            Type::Unit | Type::None | Type::Never | Type::Error => None,
+            t if crate::interfaces::implements_interface(&self.types, t, "Equal") => None,
+            t => Some(t.clone()),
+        }
+    }
+
     /// Settle the operator `eq` calls on wrappers, now their operand types are
     /// known, and write the pairs a wrapper type argument needs.
     ///
@@ -591,7 +605,7 @@ impl TypeChecker {
     /// type (`TypedProgram::wrapper_fns`) wherever it builds the map.
     pub(super) fn settle_derived_wrappers(&mut self, decls: &[Decl]) {
         let pending = std::mem::take(&mut self.pending_wrapper_eq);
-        for (call, recv, arg) in pending {
+        for (call, recv, arg, span, against_none) in pending {
             let ty_of = |this: &Self, id: NodeId| this.node_types.get(&id).map(|t| this.ctx.apply(t));
             let (Some(a), Some(b)) = (ty_of(self, recv), ty_of(self, arg)) else { continue };
             // `opt == value` is the optional against the value made present:
@@ -607,7 +621,22 @@ impl TypeChecker {
             } else {
                 continue;
             };
-            if !Self::is_wrapper(&wrapper) || !(mixed || Self::wrapper_needs_fns(&wrapper)) {
+            if !Self::is_wrapper(&wrapper) {
+                continue;
+            }
+            // A tuple or optional compares part by part through each part's
+            // own `eq` (type.tuples/TU9, EQ5), so every part needs one. With
+            // a part that has none — a struct holding a closure, an `any I`
+            // whose `eq` the box can't call (type.interfaces/TR2) — nothing
+            // made the comparison an error, and it answered `false` for two
+            // equal values.
+            if is_concrete(&wrapper) && !against_none {
+                if let Some(part) = self.part_without_eq(&wrapper) {
+                    self.errors.push(super::TypeError::NoEquality { ty: wrapper, part, span });
+                    continue;
+                }
+            }
+            if !(mixed || Self::wrapper_needs_fns(&wrapper)) {
                 continue;
             }
             let a = wrapper;

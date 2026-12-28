@@ -82,13 +82,17 @@ pub struct VTableSlot {
     pub func: Option<FuncId>,
 }
 
-/// A built-in type's `to_string` as a vtable body: `self` rendered the way a
-/// direct `x.to_string()` does.
+/// A vtable body for a method with no Rask body behind it, which the
+/// compiler writes the way a direct call on `ty` lowers: a built-in's
+/// `to_string` or `hash`, or a derived `debug`
+/// (`MirLowerer::lower_written_slot`, #2312, #2407).
 #[derive(Debug, Clone)]
-pub struct RenderThunk {
+pub struct WrittenSlot {
     pub id: FuncId,
     pub symbol: String,
+    /// The boxed type.
     pub ty: Type,
+    pub method: String,
 }
 
 pub struct MonoProgram {
@@ -121,9 +125,9 @@ pub struct MonoProgram {
     /// The one place a vtable's name and slots are decided; lowering points a
     /// box at an entry and codegen builds the data from it.
     pub vtables: HashMap<(Type, rask_check::BoxedAs), VTable>,
-    /// The vtable bodies of built-in types' `to_string`, which have no Rask
-    /// declaration: lowering builds each from its type (#2312).
-    pub render_thunks: Vec<RenderThunk>,
+    /// Vtable bodies with no Rask declaration: lowering builds each from
+    /// its type and method (#2312, #2407).
+    pub written_slots: Vec<WrittenSlot>,
     /// Every function's symbol by its declaration, and what a call runs.
     pub symbols: Symbols,
     /// The functions run from outside the program's own calls
@@ -1090,7 +1094,7 @@ pub fn monomorphize(
         custom_decodes: mono.custom_decodes,
         custom_encodes: mono.custom_encodes,
         vtables: mono.vtables,
-        render_thunks: mono.render_thunks,
+        written_slots: mono.written_slots,
         symbols: mono.symbols,
         roots: mono.roots,
         entries: mono.entries,

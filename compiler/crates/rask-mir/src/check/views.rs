@@ -170,6 +170,7 @@ pub struct Program {
     pub deleting: HashMap<FuncId, Vec<bool>>,
     /// What calling each closure body deletes of what its caller holds.
     pub link_kills: HashMap<FuncId, dead_links::Kill>,
+    pub capture_writes: deleting::CaptureWrites,
     /// Where each function sends the closures handed to it: back to its
     /// caller, or through a `mutate` parameter.
     pub call_flows: dead_links::CallFlows,
@@ -209,9 +210,14 @@ impl Program {
             .collect();
         let rack_flow = rack_flow::rack_flow_of(fns, &rack_params, &deleting, modes);
         let racks = dead_links::Racks { params: &rack_params, flow: &rack_flow };
+        let capture_writes: deleting::CaptureWrites = fns
+            .iter()
+            .map(|f| (f.id, deleting::capture_writes(f)))
+            .filter(|(_, w)| !w.is_empty())
+            .collect();
         let link_kills = frames
             .iter()
-            .filter_map(|f| Some((f.func.id, dead_links::closure_kills(f, &deleting, &racks, modes, &edges)?)))
+            .filter_map(|f| Some((f.func.id, dead_links::closure_kills(f, &deleting, &racks, modes, &edges, &capture_writes)?)))
             .collect();
         let call_flows = dead_links::call_flows_of(&frames);
         Program {
@@ -221,6 +227,7 @@ impl Program {
             rack_params,
             rack_flow,
             link_kills,
+            capture_writes,
             pointer_returns,
             pointer_stores,
             replaces,
