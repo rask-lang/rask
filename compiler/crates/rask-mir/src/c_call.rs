@@ -74,31 +74,72 @@ pub enum PieceKind {
 /// What a non-struct argument is, as far as register assignment cares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarKind {
-    /// An integer or pointer of a word or less: one integer register.
-    Int,
-    /// A float: one float register.
-    Float,
+    /// An integer or pointer of a word or less: one integer register. On the
+    /// stack it takes `bytes` where Apple packs arguments, a word elsewhere.
+    Int { bytes: u8 },
+    /// A float of `bytes` bytes: one float register.
+    Float { bytes: u8 },
     /// `i128` or `u128`: two integer registers at once, or the stack.
     Int128,
 }
 
 impl ScalarKind {
+    /// A parameter or result of checked type `ty` in an extern's signature.
     pub fn of(ty: &rask_types::Type) -> Self {
-        use rask_types::Type as T;
-        match ty {
-            T::F32 | T::F64 => ScalarKind::Float,
-            T::I128 | T::U128 => ScalarKind::Int128,
-            _ => ScalarKind::Int,
-        }
+        Self::of_mir(&extern_mir_type(ty))
     }
 
+    /// A value of MIR type `ty` as it crosses a call: an aggregate crosses
+    /// as its address.
     pub fn of_mir(ty: &crate::MirType) -> Self {
         use crate::MirType as M;
         match ty {
-            M::F32 | M::F64 => ScalarKind::Float,
+            M::F32 => ScalarKind::Float { bytes: 4 },
+            M::F64 => ScalarKind::Float { bytes: 8 },
             M::I128 | M::U128 => ScalarKind::Int128,
-            _ => ScalarKind::Int,
+            M::Bool | M::I8 | M::U8 => ScalarKind::Int { bytes: 1 },
+            M::I16 | M::U16 => ScalarKind::Int { bytes: 2 },
+            M::I32 | M::U32 | M::Char => ScalarKind::Int { bytes: 4 },
+            _ => ScalarKind::Int { bytes: 8 },
         }
+    }
+
+    /// Bytes it takes on the stack, and their alignment, where arguments
+    /// are packed by their own size (Apple arm64).
+    fn packed_bytes(self) -> u32 {
+        match self {
+            ScalarKind::Int { bytes } | ScalarKind::Float { bytes } => u32::from(bytes),
+            ScalarKind::Int128 => 16,
+        }
+    }
+}
+
+/// The MIR type of a checked type in an extern function signature.
+///
+/// Handles primitive types and raw pointers used in FFI declarations. A C
+/// scalar name (`c_int`) and a nominal newtype over one have been resolved to
+/// the primitive before the signature gets here (`checked_extern_type`).
+/// Anything else crosses as a word.
+pub fn extern_mir_type(ty: &rask_types::Type) -> crate::MirType {
+    use crate::MirType as M;
+    use rask_types::Type as T;
+    match ty {
+        T::RawPtr(_) => M::RawPtr,
+        T::Unit | T::Never => M::Void,
+        T::I8 => M::I8,
+        T::I16 => M::I16,
+        T::I32 => M::I32,
+        T::I64 => M::I64,
+        T::I128 => M::I128,
+        T::U8 => M::U8,
+        T::U16 => M::U16,
+        T::U32 => M::U32,
+        T::U64 => M::U64,
+        T::U128 => M::U128,
+        T::F32 => M::F32,
+        T::F64 => M::F64,
+        T::Bool => M::Bool,
+        _ => M::I64,
     }
 }
 
@@ -287,29 +328,36 @@ pub fn arrange(conv: CallConv, args: &mut [CArg], sret: bool) -> Vec<Slot> {
     }
     // `__int128` sits at a 16-byte offset on the stack. Cranelift aligns an
     // I128 itself, but the interpreter hands this signature to libffi, which
-    // sees a struct of two words and aligns it to 8 (#2303). An explicit pad
-    // gives both the same layout. Apple packs stack arguments by their own
-    // size, which `ScalarKind::Int` doesn't record, so it's left to
-    // Cranelift there.
-    let mut word = 0;
+    // sees a struct of two words and aligns it to 8 (#2303). A pad word
+    // where that 8-aligned offset is an odd word gives both the same layout.
+    // System V and AAPCS64 give every argument whole words; Apple packs
+    // scalars by their own size and alignment, so the offset is counted in
+    // bytes.
+    let packed = conv == CallConv::AppleArm64;
+    let mut offset = 0;
     for slot in on_stack {
         let Slot::Arg(i) = slot else { unreachable!("only arguments go on the stack") };
-        let words = match &args[i] {
+        let (bytes, align) = match &args[i] {
             CArg::Scalar(ScalarKind::Int128) => {
-                if word % 2 == 1 && conv != CallConv::AppleArm64 {
+                if align_up(offset, 8) % 16 == 8 {
                     slots.push(Slot::Pad);
-                    word += 1;
+                    offset = align_up(offset, 8) + 8;
                 }
-                2
+                (16, 16)
             }
-            CArg::Registers(pieces) => pieces.len() as u32,
-            CArg::StackCopy(bytes) => bytes.div_ceil(8),
-            _ => 1,
+            CArg::Scalar(kind) if packed => (kind.packed_bytes(), kind.packed_bytes()),
+            CArg::Registers(pieces) => (8 * pieces.len() as u32, 8),
+            CArg::StackCopy(bytes) => (bytes.div_ceil(8) * 8, 8),
+            _ => (8, 8),
         };
-        word += words;
+        offset = align_up(offset, align) + bytes;
         slots.push(slot);
     }
     slots
+}
+
+fn align_up(n: u32, align: u32) -> u32 {
+    n.div_ceil(align) * align
 }
 
 /// A struct as the eight-byte words it occupies on the stack.
@@ -321,9 +369,9 @@ fn words(pieces: &[Piece]) -> Vec<Piece> {
 /// Integer registers an argument takes when enough are free.
 fn gprs(arg: &CArg) -> u32 {
     match arg {
-        CArg::Scalar(ScalarKind::Int) | CArg::ByAddress(_) | CArg::Int128ByAddress | CArg::Unsupported => 1,
+        CArg::Scalar(ScalarKind::Int { .. }) | CArg::ByAddress(_) | CArg::Int128ByAddress | CArg::Unsupported => 1,
         CArg::Scalar(ScalarKind::Int128) => 2,
-        CArg::Scalar(ScalarKind::Float) | CArg::StackCopy(_) => 0,
+        CArg::Scalar(ScalarKind::Float { .. }) | CArg::StackCopy(_) => 0,
         CArg::Registers(pieces) => pieces.iter().filter(|p| p.kind == PieceKind::Int).count() as u32,
     }
 }
@@ -331,7 +379,7 @@ fn gprs(arg: &CArg) -> u32 {
 /// Float registers an argument takes.
 fn fprs(arg: &CArg) -> u32 {
     match arg {
-        CArg::Scalar(ScalarKind::Float) => 1,
+        CArg::Scalar(ScalarKind::Float { .. }) => 1,
         CArg::Registers(pieces) => pieces.iter().filter(|p| p.kind != PieceKind::Int).count() as u32,
         _ => 0,
     }
@@ -507,9 +555,9 @@ mod tests {
 
     use PieceKind::*;
 
-    const INT: CArg = CArg::Scalar(ScalarKind::Int);
+    const INT: CArg = CArg::Scalar(ScalarKind::Int { bytes: 8 });
     const WIDE: CArg = CArg::Scalar(ScalarKind::Int128);
-    const FLOAT: CArg = CArg::Scalar(ScalarKind::Float);
+    const FLOAT: CArg = CArg::Scalar(ScalarKind::Float { bytes: 8 });
 
     fn order(conv: CallConv, args: &[CArg]) -> Vec<Slot> {
         arrange(conv, &mut args.to_vec(), false)
@@ -650,6 +698,27 @@ mod tests {
         // Two words ahead of it: already aligned.
         let args = [INT, INT, INT, INT, INT, INT, INT, INT, WIDE];
         assert_eq!(order(CallConv::SysV64, &args), (0..9).map(Slot::Arg).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn apple_counts_the_stack_in_bytes_before_an_i128() {
+        // Eight words fill x0-x7; the i32s after them go on the stack.
+        let int32 = CArg::Scalar(ScalarKind::Int { bytes: 4 });
+        let mut args = vec![INT; 8];
+        // Two i32s: eight bytes on Apple, two words elsewhere.
+        args.extend([int32.clone(), int32.clone(), WIDE]);
+        let plain: Vec<_> = (0..11).map(Slot::Arg).collect();
+        let mut padded: Vec<_> = (0..10).map(Slot::Arg).collect();
+        padded.extend([Slot::Pad, Slot::Arg(10)]);
+        assert_eq!(order(CallConv::AppleArm64, &args), padded);
+        assert_eq!(order(CallConv::Aapcs64, &args), plain);
+        // Three: twelve bytes, which round up to sixteen, against three words.
+        args.insert(10, int32);
+        let plain: Vec<_> = (0..12).map(Slot::Arg).collect();
+        let mut padded: Vec<_> = (0..11).map(Slot::Arg).collect();
+        padded.extend([Slot::Pad, Slot::Arg(11)]);
+        assert_eq!(order(CallConv::AppleArm64, &args), plain);
+        assert_eq!(order(CallConv::Aapcs64, &args), padded);
     }
 
     #[test]
@@ -873,13 +942,13 @@ mod tests {
 
     #[test]
     fn a_scalar_parameter_is_left_alone() {
-        assert_eq!(classify(CallConv::SysV64, &rask_types::Type::I32, &[]), CArg::Scalar(ScalarKind::Int));
+        assert_eq!(classify(CallConv::SysV64, &rask_types::Type::I32, &[]), CArg::Scalar(ScalarKind::Int { bytes: 4 }));
     }
 
     #[test]
     fn a_pointer_to_a_struct_is_still_a_pointer() {
         let ptr = rask_types::Type::RawPtr(Box::new(named("Rect")));
-        assert_eq!(classify(CallConv::Aapcs64, &ptr, &[]), CArg::Scalar(ScalarKind::Int));
+        assert_eq!(classify(CallConv::Aapcs64, &ptr, &[]), CArg::Scalar(ScalarKind::Int { bytes: 8 }));
     }
 
     #[test]

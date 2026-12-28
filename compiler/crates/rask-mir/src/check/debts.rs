@@ -296,7 +296,7 @@ fn paid(frame: &Frame, stmt: &MirStmt) -> Vec<Place> {
     }
     // `let (a, b) = t` takes each part out through its address.
     if let MirStmtKind::Call { dst: Some(d), func, args } = &stmt.kind {
-        if func.name == crate::runtime_ops::FIELD_TAKE && frame.keeps(*d) {
+        if func.is_native(crate::runtime_ops::FIELD_TAKE) && frame.keeps(*d) {
             let at = args.first().and_then(uses::operand_local).and_then(|a| frame.func.part_addrs.get(&a));
             if let Some((root, down)) = at {
                 if let Some((v, mut path)) = place_of(frame, &MirOperand::Local(*root)) {

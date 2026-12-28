@@ -45,8 +45,8 @@ impl MirPass for BoundsCheckElimPass {
         for (block_id, stmt_idx) in rewrites {
             let block = func.blocks.iter_mut().find(|b| b.id == block_id).unwrap();
             if let MirStmtKind::Call { func: ref mut fref, .. } = block.statements[stmt_idx].kind {
-                if fref.name == crate::runtime_ops::VEC_GET {
-                    fref.name = crate::runtime_ops::VEC_GET_UNCHECKED.into();
+                if fref.is_native(crate::runtime_ops::VEC_GET) {
+                    fref.callee = crate::Callee::Native(crate::runtime_ops::VEC_GET_UNCHECKED.into());
                 }
             }
         }

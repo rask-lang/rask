@@ -18,48 +18,47 @@
 
 use std::collections::HashSet;
 
-use crate::{MirFunction, MirRValue, MirStmtKind};
+use crate::{FuncId, MirFunction, MirRValue, MirStmtKind};
 
 /// Every function `f` names: calls, addresses taken, closures and ensure hooks
 /// built. A boxed interface's methods are roots of their own (the vtable is
 /// built from monomorphization's table, not from the box).
-pub(crate) fn named_by(f: &MirFunction) -> impl Iterator<Item = &str> {
+pub(crate) fn named_by(f: &MirFunction) -> impl Iterator<Item = FuncId> + '_ {
     f.blocks.iter().flat_map(|b| &b.statements).filter_map(|stmt| match &stmt.kind {
-        MirStmtKind::Call { func, .. } => Some(func.name.as_str()),
-        MirStmtKind::Assign { rvalue: MirRValue::FuncAddr(n), .. } => Some(n.as_str()),
-        MirStmtKind::ClosureCreate { func_name, .. } => Some(func_name.as_str()),
-        MirStmtKind::EnsureHookRegister { thunk, .. } => Some(thunk.as_str()),
+        MirStmtKind::Call { func, .. } => func.func_id(),
+        MirStmtKind::Assign { rvalue: MirRValue::FuncAddr(callee), .. } => callee.func(),
+        MirStmtKind::ClosureCreate { func, .. } => Some(*func),
+        MirStmtKind::EnsureHookRegister { thunk, .. } => Some(*thunk),
         _ => None,
     })
 }
 
-/// Every name any function in `fns` names.
-pub(crate) fn named_anywhere(fns: &[MirFunction]) -> HashSet<String> {
-    fns.iter().flat_map(named_by).map(str::to_string).collect()
+/// Every function any function in `fns` names.
+pub(crate) fn named_anywhere(fns: &[MirFunction]) -> HashSet<FuncId> {
+    fns.iter().flat_map(named_by).collect()
 }
 
 /// Drop every function no root reaches. `made_for_calls` is the
 /// monomorphized instances and `named_anywhere` taken before inlining.
 pub(crate) fn remove_dead_functions(
     fns: &mut Vec<MirFunction>,
-    made_for_calls: &HashSet<String>,
-    outside_roots: &HashSet<String>,
+    made_for_calls: &HashSet<FuncId>,
+    outside_roots: &HashSet<FuncId>,
 ) {
-    let mut live: HashSet<&str> = HashSet::new();
-    let mut queue: Vec<&str> = fns
+    let mut live: HashSet<FuncId> = HashSet::new();
+    let mut queue: Vec<FuncId> = fns
         .iter()
-        .filter(|f| f.is_extern_c || !made_for_calls.contains(&f.name) || outside_roots.contains(&f.name))
-        .map(|f| f.name.as_str())
+        .filter(|f| f.is_extern_c || !made_for_calls.contains(&f.id) || outside_roots.contains(&f.id))
+        .map(|f| f.id)
         .collect();
-    let by_name: std::collections::HashMap<&str, &MirFunction> = fns.iter().map(|f| (f.name.as_str(), f)).collect();
-    while let Some(name) = queue.pop() {
-        if !live.insert(name) {
+    let by_id: std::collections::HashMap<FuncId, &MirFunction> = fns.iter().map(|f| (f.id, f)).collect();
+    while let Some(id) = queue.pop() {
+        if !live.insert(id) {
             continue;
         }
-        if let Some(f) = by_name.get(name) {
+        if let Some(f) = by_id.get(&id) {
             queue.extend(named_by(f));
         }
     }
-    let live: HashSet<String> = live.into_iter().map(str::to_string).collect();
-    fns.retain(|f| live.contains(&f.name));
+    fns.retain(|f| live.contains(&f.id));
 }

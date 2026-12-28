@@ -74,9 +74,9 @@ enum Kind {
     /// Workaround: libffi has no 128-bit integer, and this struct is only
     /// 8-aligned where `__int128` is 16. A user extern's signature makes up
     /// for it with pad arguments (`rask_mir::c_call::arrange`): one for the
-    /// odd register AArch64 skips, one for the odd stack word on System V
-    /// and AArch64. Still off: Apple arm64's stack, and any call whose
-    /// signature `arrange` didn't build, such as a runtime function (#2303).
+    /// odd register AAPCS64 skips, one for an odd stack word. Still off: any
+    /// call whose signature `arrange` didn't build, such as a runtime
+    /// function (#2303).
     I128,
 }
 

@@ -35,11 +35,13 @@ impl BlockBuilder {
         &self.function.ret_ty
     }
 
-    pub fn new(name: String, ret_ty: MirType) -> Self {
+    pub fn new(id: crate::FuncId, name: String, ret_ty: MirType) -> Self {
         let entry_block = BlockId(0);
         let function = MirFunction {
+            id,
             name,
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -686,8 +688,8 @@ impl BlockBuilder {
         let block = &mut self.function.blocks[self.current_block.0 as usize];
         for stmt in block.statements.iter_mut().rev() {
             if let MirStmtKind::Call { func, .. } = &mut stmt.kind {
-                if func.name == from {
-                    func.name = to.to_string();
+                if func.is_native(from) {
+                    func.callee = crate::Callee::Native(to.to_string());
                     return true;
                 }
             }
@@ -722,7 +724,7 @@ impl BlockBuilder {
             return false;
         };
         match &mut stmt.kind {
-            MirStmtKind::Call { func, args: call_args, .. } if func.name == name => {
+            MirStmtKind::Call { func, args: call_args, .. } if func.is_native(name) => {
                 *call_args = args;
                 true
             }
@@ -737,7 +739,7 @@ impl BlockBuilder {
         block: BlockId,
         index: usize,
         name: &str,
-        callee: &str,
+        callee: &crate::Callee,
         args: Vec<crate::MirOperand>,
     ) -> bool {
         if !self.set_call_args(block, index, name, args) {
@@ -750,7 +752,7 @@ impl BlockBuilder {
             .and_then(|b| b.statements.get_mut(index))
             .map(|s| &mut s.kind)
         {
-            func.name = callee.to_string();
+            func.callee = callee.clone();
         }
         true
     }
