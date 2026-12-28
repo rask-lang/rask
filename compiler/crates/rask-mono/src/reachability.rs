@@ -1520,7 +1520,18 @@ impl<'a> Monomorphizer<'a> {
                     package: None,
                     body: typed.types.method_body(ty, "debug", None),
                 };
-                if let Some(call) = self.symbols.method_call(&callee, Vec::new(), &typed.types) {
+                // Only the spec's form, `func debug(self) -> string`, and only
+                // one this instance has: a derived debug lends it the part, so
+                // a `take self` or `mutate self` body would empty or change a
+                // value it only borrowed, and `extend Bx<i64>`'s body isn't a
+                // `Bx<string>`'s. Anything else renders by its fields.
+                let usable = rask_check::reflect::instance_method(&typed.types, ty, "debug").is_some_and(|sig| {
+                    sig.self_param == rask_types::SelfParam::Value
+                        && sig.params.is_empty()
+                        && sig.ret == Type::String
+                });
+                let call = if usable { self.symbols.method_call(&callee, Vec::new(), &typed.types) } else { None };
+                if let Some(call) = call {
                     if let Some(f) = self.enqueue(call.qualified, call.type_args) {
                         // Spelled by name, as lowering spells the type it
                         // renders, whichever way each side wrote it.

@@ -10692,9 +10692,23 @@ impl<'a> MirLowerer<'a> {
             // A link is the node's address (mem.racks/RK2), so it renders as
             // the node — what the interpreter prints. A cycle through `next`
             // stops at the depth cap like a box that contains itself.
-            MirType::Link(sid) if depth + 1 < MAX_DEPTH => Ok(self
-                .lower_derived_debug(op, &MirType::Struct(*sid), decl, depth + 1)?
-                .unwrap_or_else(|| MirOperand::Constant(MirConst::String("…".to_string())))),
+            // A node with its own `debug` renders through it, as it would on
+            // its own.
+            MirType::Link(sid) if depth + 1 < MAX_DEPTH => {
+                let node = MirType::Struct(*sid);
+                let node_decl = decl.and_then(|d| match d {
+                    rask_types::Type::Generic { args, .. } | rask_types::Type::UnresolvedGeneric { args, .. } => {
+                        args.first().map(|rask_types::GenericArg::Type(t)| t.as_ref())
+                    }
+                    _ => None,
+                });
+                if let Some(own) = self.own_debug(&node, node_decl) {
+                    return Ok(call(self, self.ctx.call_func(own), vec![op.clone()]));
+                }
+                Ok(self
+                    .lower_derived_debug(op, &node, decl, depth + 1)?
+                    .unwrap_or_else(|| MirOperand::Constant(MirConst::String("…".to_string()))))
+            }
             MirType::Link(_) => Ok(elided(self)),
             MirType::I64 | MirType::I32 | MirType::I16 | MirType::I8 => {
                 Ok(call(self, FunctionRef::borrowing("rask_i64_to_string").writing_string(), vec![op.clone()]))
