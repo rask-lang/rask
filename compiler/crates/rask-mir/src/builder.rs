@@ -54,6 +54,7 @@ impl BlockBuilder {
             lent_entries: Default::default(),
             loop_items: Default::default(),
             part_addrs: Default::default(),
+            field_addrs: Default::default(),
             parts: Default::default(),
             frees: Default::default(),
             hand_drops: Default::default(),
@@ -311,6 +312,11 @@ impl BlockBuilder {
     /// `addr` is the address of the part of `root` that `path` indexes down to.
     pub fn note_part_addr(&mut self, addr: LocalId, root: LocalId, path: Vec<u32>) {
         self.function.part_addrs.insert(addr, (root, path));
+    }
+
+    /// `addr` is the address of a field `size` bytes long.
+    pub fn note_field_addr(&mut self, addr: LocalId, size: u32) {
+        self.function.field_addrs.insert(addr, size);
     }
 
     pub fn note_linear_write(&mut self, write: crate::LinearWrite) {

@@ -1203,6 +1203,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     (kind, at)
                 }
                 Finding::PointedAtGiven { given, freed, holder, at } => (K::PointedAtGiven { given, freed, holder }, at),
+                Finding::PointedAtChanged { changed, holder, at } => (K::PointedAtChanged { changed, holder }, at),
                 Finding::OutlivesLimit { value, limit, into, caller, link, carried, at } => {
                     let kind = if link {
                         K::LinkOutlivesRack {

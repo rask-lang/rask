@@ -243,7 +243,7 @@ inferred from the body, exactly as a read capture already is.
 
 | Rule | Description |
 |------|-------------|
-| **MC1: Inferred from use** | A closure's captures are inferred: read the variable and it's borrowed, write it and it's borrowed mutably. There is no capture list and no `mutate` annotation on a capture |
+| **MC1: Inferred from use** | A closure's captures are inferred: read the variable and it's borrowed, write it and it's borrowed mutably. There is no capture list and no `mutate` annotation on a capture. A read borrow lasts until the closure's last use, and what it reads can't change until then (`mem.borrowing/A2`, E0868): `let s: Sequence<T> = v` then `v.clear()` would leave `s` walking whatever `v` holds next. Like any capture it's per field (`mem.borrowing/F4`): a closure reading `w.width` leaves `w.xs` free to change |
 | **MC2: Exclusive access** | While a mutable capture exists, no other access to the variable |
 | **MC3: Scope-limited** | A closure that points can't outlive any variable it captured, read or written, Copy or not. A variable ends with its block, so a closure kept in an outer variable past a loop body can't point at the body's `let` (E0862). Giving the variable away or freeing it ends it too, so neither may happen before the closure's last use (E0861) |
 | **MC4: See mutations** | Caller sees mutations after closure completes |
