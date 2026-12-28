@@ -515,8 +515,8 @@ mod empty {
     empty_of!(map_key_fns, HashMap<NodeId, rask_mono::MapKeyFns>);
     empty_of!(decode_defaults, HashMap<(rask_layout::LayoutKey, String), crate::FuncId>);
     empty_of!(claim_generators, HashMap<rask_types::TypeId, crate::FuncId>);
-    empty_of!(custom_decodes, HashMap<String, rask_mono::CustomDecodeFn>);
-    empty_of!(custom_encodes, HashMap<String, crate::FuncId>);
+    empty_of!(custom_decodes, HashMap<rask_types::TypeId, rask_mono::CustomDecodeFn>);
+    empty_of!(custom_encodes, HashMap<rask_types::TypeId, crate::FuncId>);
     empty_of!(own_debugs, HashMap<rask_types::Type, crate::FuncId>);
     empty_of!(vtables, HashMap<(rask_types::Type, rask_check::BoxedAs), rask_mono::VTable>);
     empty_of!(symbols, rask_mono::Symbols);
@@ -904,8 +904,8 @@ pub struct MirContext<'a> {
     pub decode_defaults: &'a HashMap<(rask_layout::LayoutKey, String), crate::FuncId>,
     /// Type → the `generate` that builds it as a claim input (type.claims/IN2).
     pub claim_generators: &'a HashMap<rask_types::TypeId, crate::FuncId>,
-    pub custom_decodes: &'a HashMap<String, rask_mono::CustomDecodeFn>,
-    pub custom_encodes: &'a HashMap<String, crate::FuncId>,
+    pub custom_decodes: &'a HashMap<rask_types::TypeId, rask_mono::CustomDecodeFn>,
+    pub custom_encodes: &'a HashMap<rask_types::TypeId, crate::FuncId>,
     /// A type's own `debug`, for a derived debug that renders a value of it
     /// as a part (`rask_mono::MonoProgram::own_debugs`).
     pub own_debugs: &'a HashMap<rask_types::Type, crate::FuncId>,

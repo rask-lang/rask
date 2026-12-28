@@ -117,10 +117,10 @@ pub struct MonoProgram {
     /// Type → the `generate` that builds it as a claim input (type.claims/IN2).
     pub claim_generators: HashMap<rask_types::TypeId, FuncId>,
     /// Type -> how it decodes through its own `decode` (std.encoding/E12b).
-    pub custom_decodes: HashMap<String, CustomDecodeFn>,
+    pub custom_decodes: HashMap<rask_types::TypeId, CustomDecodeFn>,
     /// Type -> its `__encode_json`, for a type that writes itself out
     /// through its own `encode` (std.encoding/E12b).
-    pub custom_encodes: HashMap<String, FuncId>,
+    pub custom_encodes: HashMap<rask_types::TypeId, FuncId>,
     /// Type -> its own `debug`, where a derived debug renders a value of it
     /// as a part: a field, a payload, an element (std.fmt/G3, #2420).
     pub own_debugs: HashMap<rask_types::Type, FuncId>,

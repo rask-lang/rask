@@ -141,14 +141,14 @@ pub struct Monomorphizer<'a> {
     /// Type → the `generate` that builds it as a claim input (type.claims/IN2).
     pub claim_generators: HashMap<rask_types::TypeId, crate::FuncId>,
     /// Type -> how it decodes through its own `decode` (`queue_decode_defaults`).
-    pub custom_decodes: HashMap<String, crate::CustomDecodeFn>,
+    pub custom_decodes: HashMap<rask_types::TypeId, crate::CustomDecodeFn>,
     /// Each generic instance a decode builds (`queue_decode_defaults`). The
     /// decoder fills `Outer<string>`'s `kids: Vec<Pair<T>>` with
     /// `Pair<string>`s that no expression names, so nothing else would give
     /// that instance a layout.
     pub decoded_instances: Vec<(rask_types::TypeId, Vec<Type>)>,
     /// Type -> its `__encode_json` (`queue_custom_encodes`).
-    pub custom_encodes: HashMap<String, crate::FuncId>,
+    pub custom_encodes: HashMap<rask_types::TypeId, crate::FuncId>,
     /// Type -> its own `debug`, for each type a derived debug renders as a
     /// part (`note_debug_parts`).
     pub own_debugs: HashMap<Type, crate::FuncId>,
@@ -1266,6 +1266,15 @@ impl<'a> Monomorphizer<'a> {
         self.queue_decode_defaults(&ok, &mut HashSet::new());
     }
 
+    /// The symbol of the method desugar wrote on type `id` as `method` (a
+    /// decode default, a decode or encode adapter), found through the
+    /// checker's record of the type's methods.
+    fn generated_method(&self, id: rask_types::TypeId, method: &str) -> Option<String> {
+        let typed = self.typed?;
+        let decl = typed.types.method_body(&Type::Named(id), method, None)?;
+        self.bound_symbols.get(&decl).cloned()
+    }
+
     fn queue_decode_defaults(&mut self, ty: &Type, seen: &mut HashSet<Type>) {
         let Some(typed) = self.typed else { return };
         match ty {
@@ -1290,18 +1299,16 @@ impl<'a> Monomorphizer<'a> {
                 // A type that decodes through its own `decode` is read as its
                 // wire type and handed to the adapter; its fields aren't read.
                 if let Some(custom) = typed.types.custom_decode(*id).cloned() {
-                    let name = typed.types.type_name(*id);
-                    let adapter = format!("{name}_{}", rask_ast::decl::field_attrs::DECODE_ADAPTER);
-                    if self.method_table.contains_key(&adapter) {
+                    if let Some(adapter) = self.generated_method(*id, rask_ast::decl::field_attrs::DECODE_ADAPTER) {
                         if let Some(adapter) = self.enqueue(adapter, Vec::new()) {
-                            self.custom_decodes.insert(name, crate::CustomDecodeFn { wire: custom.wire.clone(), adapter });
+                            self.custom_decodes.insert(*id, crate::CustomDecodeFn { wire: custom.wire.clone(), adapter });
                         }
                     }
                     self.queue_decode_defaults(&custom.wire, seen);
                     return;
                 }
-                let (name, fields) = match typed.types.get(*id) {
-                    Some(rask_types::TypeDef::Struct { name, fields, .. }) => (name, fields),
+                let fields = match typed.types.get(*id) {
+                    Some(rask_types::TypeDef::Struct { fields, .. }) => fields,
                     // An enum's payloads are built too (claims only; a decode
                     // never reaches one).
                     Some(rask_types::TypeDef::Enum { variants, .. }) => {
@@ -1321,11 +1328,8 @@ impl<'a> Monomorphizer<'a> {
                     _ => return,
                 };
                 for (field, field_ty) in fields {
-                    let method = format!(
-                        "{name}_{}",
-                        rask_ast::decl::field_attrs::decode_default_method(field)
-                    );
-                    if self.method_table.contains_key(&method) {
+                    let method = rask_ast::decl::field_attrs::decode_default_method(field);
+                    if let Some(method) = self.generated_method(*id, &method) {
                         if let Some(f) = self.enqueue(method, Vec::new()) {
                             self.decode_defaults.insert((rask_layout::LayoutKey::of(*id), field.clone()), f);
                         }
@@ -1356,14 +1360,14 @@ impl<'a> Monomorphizer<'a> {
                 let arg_tys: Vec<Type> = args.iter().map(|rask_types::GenericArg::Type(t)| t.as_ref().clone()).collect();
                 let subst: HashMap<String, Type> = params.iter().cloned().zip(arg_tys.iter().cloned()).collect();
                 let held: Vec<Type> = match def {
-                    rask_types::TypeDef::Struct { name, fields, .. } => {
+                    rask_types::TypeDef::Struct { fields, .. } => {
                         // Each field default at these arguments: the instance's
                         // own, which the decoder calls for this layout.
                         let bindings: Vec<TypeBinding> =
                             params.iter().zip(&arg_tys).map(|(p, t)| TypeBinding::new(p.clone(), t.clone())).collect();
                         for (field, _) in fields {
-                            let method = format!("{name}_{}", rask_ast::decl::field_attrs::decode_default_method(field));
-                            if self.method_table.contains_key(&method) {
+                            let method = rask_ast::decl::field_attrs::decode_default_method(field);
+                            if let Some(method) = self.generated_method(*base, &method) {
                                 if let Some(instance) = self.enqueue(method, bindings.clone()) {
                                     let key = rask_layout::LayoutKey { id: *base, args: arg_tys.clone() };
                                     self.decode_defaults.insert((key, field.clone()), instance);
@@ -1438,11 +1442,9 @@ impl<'a> Monomorphizer<'a> {
                 // Written through its own `encode`: its fields aren't written,
                 // and what `encode` returns is queued when the adapter runs.
                 if typed.types.custom_encode(*id).is_some() {
-                    let name = typed.types.type_name(*id);
-                    let adapter = format!("{name}_{}", rask_ast::decl::field_attrs::ENCODE_ADAPTER);
-                    if self.method_table.contains_key(&adapter) {
+                    if let Some(adapter) = self.generated_method(*id, rask_ast::decl::field_attrs::ENCODE_ADAPTER) {
                         if let Some(adapter) = self.enqueue(adapter, Vec::new()) {
-                            self.custom_encodes.insert(name, adapter);
+                            self.custom_encodes.insert(*id, adapter);
                         }
                     }
                     return;
