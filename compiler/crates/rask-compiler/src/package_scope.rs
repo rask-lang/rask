@@ -60,18 +60,14 @@ pub fn qualified(pkg: &str, name: &str) -> String {
 ///
 /// Functions and externs keep their names, and are in the map as themselves:
 /// the resolver gives each package a scope of its own for them, and its
-/// `dependency_symbol` names what they link as. A C macro is no symbol at
-/// all: it's `pkg.F`, a dotted name no Rask declaration can take, so the
-/// program's own `F_pkg` can't meet it.
+/// `dependency_symbol` names what they link as. A C macro is an extern like
+/// any other here: it links as nothing, and the package scope keeps it apart
+/// from the program's own `F`.
 pub fn qualify_declarations(decls: &mut [Decl], pkg: &str) -> HashMap<String, String> {
     let mut map: HashMap<String, String> = HashMap::new();
     let mut kept: HashMap<String, String> = HashMap::new();
     for decl in decls.iter() {
         match &decl.kind {
-            DeclKind::Extern(e) if rask_ast::attr::c_macro(&e.attrs).is_some() => {
-                map.insert(e.name.clone(), format!("{}.{}", pkg, e.name));
-                continue;
-            }
             DeclKind::Extern(e) => {
                 kept.insert(e.name.clone(), e.name.clone());
                 continue;

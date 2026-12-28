@@ -582,12 +582,10 @@ fn preprocess(path: &Path, dir: &Path, cx: &Context) -> Option<Result<String, St
 fn qualify_header(decls: &mut [Decl], alias: &str) -> HashMap<String, String> {
     let map: HashMap<String, String> = decls
         .iter()
-        .filter_map(|d| {
-            let name = d.name()?;
-            Some(match &d.kind {
-                DeclKind::Extern(e) if is_macro(e) => (name.to_string(), format!("{}.{}", alias, name)),
-                _ => (name.to_string(), package_scope::qualified(alias, name)),
-            })
+        .filter_map(|d| match &d.kind {
+            DeclKind::Extern(e) if is_macro(e) => Some((e.name.clone(), format!("{}.{}", alias, e.name))),
+            DeclKind::Extern(e) => Some((e.name.clone(), package_scope::qualified(alias, &e.name))),
+            _ => d.name().map(|name| (name.to_string(), package_scope::qualified(alias, name))),
         })
         .collect();
     rask_ast::qualify::qualify_in_place(decls, &map);

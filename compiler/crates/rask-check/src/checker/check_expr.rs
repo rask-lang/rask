@@ -1299,7 +1299,7 @@ impl TypeChecker {
             if let Some(ty) = self.spelled_out_enum(name, expr.written_type_args(), expr.span) {
                 return ty;
             }
-            if let Some(ty) = self.lookup_local(name) {
+            if let Some(ty) = self.lookup_local(name).filter(|_| self.local_is_meant(expr.id, name)) {
                 ty
             } else if let Some(type_id) = self
                 .types

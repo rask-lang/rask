@@ -429,7 +429,7 @@ impl<'a> Monomorphizer<'a> {
             }
         }
 
-        Self {
+        let mut mono = Self {
             fn_table,
             method_table,
             call_type_args,
@@ -464,7 +464,9 @@ impl<'a> Monomorphizer<'a> {
             symbols: crate::Symbols { by_decl: HashMap::new(), owners: method_owners, instantiable: HashSet::new(), instances: HashMap::new() },
             vtables: HashMap::new(),
             render_thunks: Vec::new(),
-        }
+        };
+        mono.symbols.by_decl = mono.symbols_by_decl();
+        mono
     }
 
     /// Build a reachability pass that resolves methods through the type checker.
@@ -482,6 +484,7 @@ impl<'a> Monomorphizer<'a> {
         // `interface Writer` and the stdlib's shared one entry (#1426).
         mono.interface_methods = rask_check::interface_vtable_methods(&typed.types);
         mono.bind_methods_by_type(typed);
+        // Again: methods are filed by type now.
         mono.symbols.by_decl = mono.symbols_by_decl();
         mono.symbols.instantiable = mono
             .method_table
@@ -673,7 +676,7 @@ impl<'a> Monomorphizer<'a> {
                 && rask_ast::type_params::signature_type_param_names(f).is_empty()
                 && !rask_stdlib::is_stdlib_span(decl.span)
             {
-                self.enqueue_root(f.name.clone());
+                self.enqueue_root(self.fn_symbol(f));
             }
         }
         // Methods too, from type declarations and `extend` blocks alike. One
@@ -714,7 +717,7 @@ impl<'a> Monomorphizer<'a> {
             {
                 continue;
             }
-            self.enqueue_stand_in(f.name.clone(), &params);
+            self.enqueue_stand_in(self.fn_symbol(f), &params);
         }
         // A method binds its owner's parameters first (`Box<T>` in
         // `extend Box<T>`), then its own, the order `method_call` uses. A
@@ -774,7 +777,7 @@ impl<'a> Monomorphizer<'a> {
         for decl in self.decls {
             let DeclKind::Fn(f) = &decl.kind else { continue };
             if f.abi.as_deref() == Some("C") && !f.body_lives_elsewhere() && f.type_params.is_empty() {
-                self.enqueue_root(f.name.clone());
+                self.enqueue_root(self.fn_symbol(f));
             }
         }
     }
@@ -840,7 +843,13 @@ impl<'a> Monomorphizer<'a> {
         }
     }
 
-    fn enqueue_root(&mut self, name: String) -> Option<crate::FuncId> {
+    /// The symbol a top-level function is filed under: a dependency's
+    /// `min` is `liba.min`, not the stdlib's `min`.
+    fn fn_symbol(&self, f: &FnDecl) -> String {
+        self.symbols.by_decl.get(&f.id).cloned().expect("every top-level function is in `fn_table`")
+    }
+
+        fn enqueue_root(&mut self, name: String) -> Option<crate::FuncId> {
         let id = self.enqueue(name, Vec::new());
         self.roots.extend(id);
         id

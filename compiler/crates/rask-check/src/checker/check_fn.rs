@@ -14,13 +14,11 @@ use super::TypeChecker;
 use rask_types::Type;
 
 impl TypeChecker {
-    /// The process entry point: a free function called `main`, or one marked
-    /// `@entry`. A method named `main` is an ordinary method — it has callers.
+    /// The process entry point, as the resolver picked it. A method named
+    /// `main` is an ordinary method, and so is a dependency's `main`: both
+    /// have callers.
     fn is_entry_point(&self, f: &FnDecl) -> bool {
-        if f.attrs.iter().any(|a| a.is("entry")) {
-            return true;
-        }
-        f.name == "main" && self.current_self_type.is_none()
+        self.resolved.entry == Some(f.id)
     }
 
     /// struct.targets: what an entry point may look like. No parameters or

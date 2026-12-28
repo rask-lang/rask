@@ -90,6 +90,10 @@ pub struct ResolvedProgram {
     /// Each package keeps its own spellings, so the name alone doesn't say
     /// which declaration it is.
     pub link_symbols: HashMap<NodeId, String>,
+    /// The process entry point, by `FnDecl` id: the program's `main` (or
+    /// `@entry` function), else a local sub-package's in a `src/` layout. A
+    /// dependency's own `main` is an ordinary function.
+    pub entry: Option<NodeId>,
     /// Names a `field: Type` pattern declared tentatively, by symbol.
     ///
     /// In `Cash(amount: i32)` the colon could mean a rename or a type test,

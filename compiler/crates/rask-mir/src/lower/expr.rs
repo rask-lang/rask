@@ -2828,8 +2828,12 @@ impl<'a> MirLowerer<'a> {
     }
 
     fn lower_ident(&mut self, expr: &Expr, name: &str) -> Result<TypedOperand, LoweringError> {
-            // A dependency's const goes by its key, not the name as written.
-            let name = self.ctx.const_key_at(expr.id).unwrap_or(name);
+            // A dependency's const goes by its key, not the name as written;
+            // a function's name used as a value reads no local.
+            let Some(name) = self.ctx.value_key(expr.id, name) else {
+                return self.lower_named_fn_value(expr)
+                    .ok_or_else(|| LoweringError::UnresolvedVariable(name.to_string()));
+            };
             // A `comptime N` parameter: the number this instance was made for.
             // It shadows a module const of the same name, not a local.
             if let Some(n) = self.comptime_len_here(name) {
@@ -3154,7 +3158,7 @@ impl<'a> MirLowerer<'a> {
             if let Some(name) = func.name() {
                 if args.len() == 1
                     && self.ctx.call_targets.get(&expr.id).is_none()
-                    && !self.locals.contains_key(name)
+                    && self.local_at(func).is_none()
                 {
                     if let Some((op, ty)) =
                         self.lower_newtype_wrap(expr, Some(&args[0].expr))?
@@ -3164,7 +3168,7 @@ impl<'a> MirLowerer<'a> {
                 }
             }
             // `encode(v)` after `import json.encode` is `json.encode(v)`.
-            if func.name().is_some_and(|n| !self.locals.contains_key(n)) {
+            if func.name().is_some() && self.local_at(func).is_none() {
                 if let Some((module, function)) = self.ctx.module_function(expr.id) {
                     if module == "reflect" {
                         if let Some(done) = self.try_lower_reflect_call(expr.id, &function, args)? {
@@ -3226,8 +3230,8 @@ impl<'a> MirLowerer<'a> {
             // Non-ident callees (field access, returned functions) and module
             // consts holding a function: lower the callee expression and emit
             // an indirect ClosureCall. A local is called through below.
-            let named_function = func.name().filter(|name| {
-                self.locals.contains_key(*name) || !self.holds_a_value(func)
+            let named_function = func.name().filter(|_| {
+                self.local_at(func).is_some() || !self.holds_a_value(func)
             });
             // A builtin is a name with no Rask body behind it. `skip`, `drop`
             // and `expect_fail` aren't reserved, so a program's own function

@@ -1523,6 +1523,7 @@ impl TypeChecker {
                 .collect(),
             file_packages: self.resolved.file_packages.clone(),
             link_symbols: self.resolved.link_symbols.clone(),
+            entry: self.resolved.entry,
             conformance_disambiguation: self.conformance_disambiguation,
             conformance_interfaces: self.conformance_interfaces,
             error_wraps,

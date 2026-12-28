@@ -189,8 +189,8 @@ pub fn build_package_test_binary(
     let output = rask_compiler::compile_package_with(
         &mut pkg_ctx,
         &config,
-        |decls, _typed| {
-            tests = rask_compiler::runners::extract_tests(decls, filter.as_deref());
+        |decls, typed| {
+            tests = rask_compiler::runners::extract_tests(decls, typed.entry, filter.as_deref());
         },
     );
 
@@ -488,9 +488,9 @@ pub fn build_test_binary(
     let mut tests = Vec::new();
     let mut comptime_records = String::new();
     let mut comptime_count = 0;
-    let output = rask_compiler::compile_file_with(path, &config, |decls, _typed| {
+    let output = rask_compiler::compile_file_with(path, &config, |decls, typed| {
         (comptime_records, comptime_count) = comptime_test_records(decls, filter);
-        tests = rask_compiler::runners::extract_tests(decls, filter);
+        tests = rask_compiler::runners::extract_tests(decls, typed.entry, filter);
     });
 
     // The pipeline reports its own sources; fall back to the file itself when
@@ -1391,8 +1391,8 @@ fn run_benchmark_file(path: &str, filter: Option<&str>, format: Format, interp: 
         let output = rask_compiler::compile_file_with(
             &path_owned,
             &config,
-            |decls, _typed| {
-                benchmarks = rask_compiler::runners::extract_benchmarks(decls, filter_owned.as_deref());
+            |decls, typed| {
+                benchmarks = rask_compiler::runners::extract_benchmarks(decls, typed.entry, filter_owned.as_deref());
             },
         );
         (output, benchmarks)

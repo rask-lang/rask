@@ -288,15 +288,15 @@ impl TypedProgram {
     }
 
     /// Program functions whose name is already some method's symbol, each
-    /// against a symbol of its own: `Vec_len` → `Vec_len#fn`.
+    /// against a symbol of its own, by `Decl` id: `Vec_len` → `Vec_len#fn`.
     ///
     /// A method `m` on `T` is `T_m` to every backend, and a function is its
     /// name, so `func Vec_len` and `Vec.len` were one symbol. `#` is in no
     /// identifier, so the new name can't be one either. The method keeps its
     /// symbol because the stdlib's tables, and MIR's own spellings for it, are
-    /// keyed on that. `main` and a function with a foreign ABI keep theirs:
+    /// keyed on that. The entry point and a function with a foreign ABI keep theirs:
     /// something outside the program calls them by it.
-    fn functions_needing_symbols(&self, decls: &[rask_ast::decl::Decl]) -> HashMap<String, String> {
+    fn functions_needing_symbols(&self, decls: &[rask_ast::decl::Decl]) -> HashMap<NodeId, String> {
         use rask_ast::decl::DeclKind;
         let method_symbols: std::collections::HashSet<String> = self
             .types
@@ -327,13 +327,14 @@ impl TypedProgram {
             .iter()
             .filter_map(|d| match &d.kind {
                 DeclKind::Fn(f)
-                    if f.name != "main"
+                    if Some(f.id) != self.entry
                         && f.abi.is_none()
+                        && !self.link_symbols.contains_key(&d.id)
                         && (method_symbols.contains(&f.name)
                             || c_symbols.contains(&f.name)
                             || rask_stdlib::mir_metadata::is_method_symbol(&f.name)) =>
                 {
-                    Some((f.name.clone(), format!("{}#fn", f.name)))
+                    Some((d.id, format!("{}#fn", f.name)))
                 }
                 _ => None,
             })
@@ -494,9 +495,10 @@ impl TypedProgram {
         // A program function the same way, when its name is a symbol the
         // backends already use for a method: `func Vec_len(v)` and `v.len()`
         // were one `Vec_len` to native, and the method call ran the program's
-        // body (#1307).
-        let renamed = self.functions_needing_symbols(decls);
-        rask_ast::qualify::qualify_in_place(decls, &renamed);
+        // body (#1307). By declaration, not by name: a dependency's `extern
+        // func labs` keeps its name while the program's `func labs` moves.
+        let symbols = self.functions_needing_symbols(decls);
+        self.link_symbols.extend(symbols);
 
         let mut derived = std::mem::take(&mut self.derived_decls);
         rask_ast::rewrite::rewrite_decls(&mut derived, &mut Calls(&self.wrapper_calls, &self.copied_clones));
@@ -747,8 +749,13 @@ pub struct TypedProgram {
     /// its file id, so this answers "whose code is this?" for anything after
     /// the checker — the merged decl list has no packages left in it.
     pub file_packages: HashMap<u16, String>,
-    /// See `ResolvedProgram::link_symbols`.
+    /// The symbol a function or const links under, by `Decl` id, where it
+    /// isn't its name: a dependency's (`ResolvedProgram::link_symbols`), and
+    /// a program function whose name a method or C function already links
+    /// under (`Vec_len#fn`).
     pub link_symbols: HashMap<NodeId, String>,
+    /// See `ResolvedProgram::entry`.
+    pub entry: Option<NodeId>,
     /// XC5: `extend` blocks whose methods need the declaring package in their
     /// symbol, because another package declares the same method on the same
     /// type. Impl decl id → package name. Empty in every program without a

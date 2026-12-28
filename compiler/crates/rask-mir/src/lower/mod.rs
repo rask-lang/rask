@@ -2442,6 +2442,25 @@ impl<'a> MirContext<'a> {
         self.typed?.link_symbols.get(&decl).map(String::as_str)
     }
 
+    /// The name a value read at `node` is held under: a module const's key
+    /// (`const_key_at`), else the name as written. `None` when the name
+    /// resolved to something that isn't a value, such as a function: module
+    /// consts sit in every function's locals by key, and a dependency's own
+    /// `helper()` must not read the program's `const helper`.
+    ///
+    /// A resolution counts only for the name it resolved: lowering parks an
+    /// assert operand such as `maybe(1)` in a local it names itself, read
+    /// through the call's node id so the checker's type still applies
+    /// (`bind_assert_operand`).
+    pub fn value_key<'s>(&'s self, node: NodeId, written: &'s str) -> Option<&'s str> {
+        use rask_resolve::SymbolKind as K;
+        match self.symbol_at(node) {
+            Some(s) if matches!(s.kind, K::Constant { .. }) => Some(self.const_key_at(node).unwrap_or(written)),
+            Some(s) if !matches!(s.kind, K::Variable { .. } | K::Parameter { .. }) && s.name == written => None,
+            _ => Some(written),
+        }
+    }
+
     /// The name at `node` is a module: `io` in `io.IoError`, `lib` for a package.
     pub fn names_a_module(&self, node: NodeId) -> bool {
         use rask_resolve::SymbolKind as K;
@@ -3042,11 +3061,19 @@ impl<'a> MirLowerer<'a> {
     /// type. False when `e` is not a name.
     pub(crate) fn holds_a_value(&self, e: &Expr) -> bool {
         let Some(name) = e.name() else { return false };
-        let name = self.ctx.const_key_at(e.id).unwrap_or(name);
+        let Some(name) = self.ctx.value_key(e.id, name) else { return false };
         self.locals.contains_key(name)
             || self.const_slots.contains_key(name)
             || self.pending_module_consts.contains_key(name)
             || self.ctx.folded.consts.contains_key(name)
+    }
+
+    /// The local the name `e` reads, by what it resolved to: a function the
+    /// name resolved to reads none, even with a module const of that name
+    /// among the locals (`value_key`).
+    pub(crate) fn local_at(&self, e: &Expr) -> Option<(LocalId, MirType)> {
+        let name = self.ctx.value_key(e.id, e.name()?)?;
+        self.locals.get(name).cloned()
     }
 
     /// Record a module-level const's type from its initializer, e.g.
@@ -3707,7 +3734,7 @@ impl<'a> MirLowerer<'a> {
         callee: &Expr,
     ) -> Result<Option<(LocalId, MirType, Vec<ParamMode>)>, LoweringError> {
         let ExprKind::Ident(name) = &callee.kind else { return Ok(None) };
-        let Some((local, _)) = self.locals.get(name).cloned() else { return Ok(None) };
+        let Some((local, _)) = self.local_at(callee) else { return Ok(None) };
         let Some(ty) = self.ctx.lookup_raw_type(callee.id) else { return Ok(None) };
         let Some((ret, modes)) = self.ctx.callable_sig(&ty, self.ctx.type_names) else { return Ok(None) };
         if self.meta(name).is_some_and(|m| m.scalar_through_ptr.is_some()) {

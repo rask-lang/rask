@@ -98,6 +98,8 @@ pub struct Resolver {
     root_has_entry: bool,
     /// See `ResolvedProgram::link_symbols`.
     link_symbols: HashMap<NodeId, String>,
+    /// See `ResolvedProgram::entry`.
+    entry: Option<NodeId>,
     /// The root package's own top-level declarations, by name. A dependency
     /// doesn't depend on the program, so its code can't see them (#2118).
     root_globals: HashSet<String>,
@@ -218,6 +220,7 @@ impl Resolver {
             external_packages: HashSet::new(),
             root_has_entry: false,
             link_symbols: HashMap::new(),
+            entry: None,
             root_globals: HashSet::new(),
             imported_symbols: HashSet::new(),
             unlinked_scopes: HashMap::new(),
@@ -721,6 +724,7 @@ impl Resolver {
                 file_packages,
                 package_deps,
                 link_symbols: resolver.link_symbols,
+                entry: resolver.entry,
                 field_type_pattern_names: resolver.field_type_pattern_names,
                 patterns_hiding_constants: resolver.patterns_hiding_constants,
                 unused_locals,
@@ -1066,7 +1070,11 @@ impl Resolver {
         for decl in first {
             if let Some(sym) = self.collect_declaration(decl) {
                 let pkg = self.package_of(decl.span).expect("a dependency's declaration has a package");
-                let name = decl.name().expect("functions and externs are named").to_string();
+                let name = match &decl.kind {
+                    DeclKind::Fn(f) => f.name.clone(),
+                    DeclKind::Extern(e) => e.name.clone(),
+                    _ => unreachable!("only functions and externs are exported here"),
+                };
                 self.package_exports.entry(pkg).or_default().insert(name, sym);
             }
         }
@@ -1091,6 +1099,12 @@ impl Resolver {
                 DeclKind::Fn(fn_decl) => {
                     let sym = self.declare_function(fn_decl, decl.span, fn_decl.is_pub);
                     self.decl_symbols.insert(decl.id, sym);
+                    if is_entry(fn_decl)
+                        && !self.stdlib_mode
+                        && (!self.in_dependency(decl) || fn_decl.abi.is_none() && self.links_by_name(decl, fn_decl))
+                    {
+                        self.entry = Some(fn_decl.id);
+                    }
                     if !self.links_by_name(decl, fn_decl) {
                         if let Some(symbol) = self.dependency_symbol(decl, &fn_decl.name) {
                             self.link_symbols.insert(decl.id, symbol);
@@ -1661,8 +1675,14 @@ impl Resolver {
             let pkg_name = path.last().unwrap();
             let binding_name = import_decl.alias.as_ref().unwrap_or(pkg_name).clone();
 
-            let stdlib_module =
-                if path.len() == 1 { BuiltinModuleKind::from_name(pkg_name.as_str()) } else { None };
+            // A dependency the program declared outranks a stdlib module of
+            // its name: `import json` with `json` in rask.toml means that
+            // package. The stdlib's own imports mean the stdlib's modules.
+            let stdlib_module = if path.len() == 1 && (self.stdlib_mode || names_package.is_none()) {
+                BuiltinModuleKind::from_name(pkg_name.as_str())
+            } else {
+                None
+            };
 
             if let Some(module_kind) = stdlib_module {
                 let sym_id = self.symbols.insert(

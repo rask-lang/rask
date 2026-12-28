@@ -878,7 +878,7 @@ fn expand_templates(
     }
     // A `test` or `benchmark` block reaches instances as much as `main` does,
     // so all of them are roots.
-    let mut layout_decls = runners::with_every_entry(decls);
+    let mut layout_decls = runners::with_every_entry(decls, typed.entry);
     layout_decls.extend(stdlib.iter().cloned());
     let Ok(mono) = rask_mono::monomorphize(typed, &layout_decls, Default::default(), rask_mono::Roots::Analysis) else {
         // Monomorphization reports its own failures where the program is built.
@@ -980,7 +980,7 @@ pub fn ownership_diagnostics(
     package_modules: HashSet<String>,
     source_files: &[(PathBuf, String)],
 ) -> Vec<Diagnostic> {
-    let mut decls = runners::with_every_entry(decls);
+    let mut decls = runners::with_every_entry(decls, typed.entry);
     write_back_inferred_params(&mut decls, typed);
     let mut stdlib = rask_stdlib::StubRegistry::compilable_decls();
     typed.rewrite_checked_nodes(&mut stdlib);
