@@ -81,6 +81,24 @@ pub struct InstanceOf {
     /// `x = v` on a `mutate x: T` where `T` is an `any I` here
     /// (type.interfaces/TR18): the caller lent a value of its own type.
     pub lent_replacements: Vec<LentReplacement>,
+    /// A copy of an `any I` box or a handle with no `clone`, where the type
+    /// is one this copy chose (type.interfaces/TR11): the checker passed the
+    /// generic body, where `T` clones.
+    pub handle_copies: Vec<HandleCopy>,
+}
+
+/// `x.clone()` or `v.chunks(n)` that copies a value with no `clone` here.
+#[derive(Debug, Clone)]
+pub struct HandleCopy {
+    /// `clone`, or the element-copying method.
+    pub method: String,
+    /// The receiver's type here.
+    pub ty: String,
+    /// The handle inside it, or the value itself.
+    pub handle: String,
+    /// The handle is an `any I` box.
+    pub boxed: bool,
+    pub at: rask_ast::Span,
 }
 
 #[derive(Debug, Clone)]
@@ -535,6 +553,11 @@ pub struct MirFunction {
     /// of. A mistake found in a copy whose type arguments must be consumed
     /// is reported at the call that chose them.
     pub instance: Option<InstanceOf>,
+    /// A function lowering made up inside a declaration (a closure, a
+    /// `spawn` body, a thunk): that declaration's function. What a closure
+    /// in a generic copy does is that copy's doing, and the call that chose
+    /// its types answers for it.
+    pub made_for: Option<crate::FuncId>,
     /// Block scopes, by id. Scope 0 is the body.
     pub scopes: Vec<Scope>,
     /// The scope each named variable was declared in. A variable ends with
