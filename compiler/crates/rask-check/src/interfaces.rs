@@ -1292,12 +1292,28 @@ impl<'a> InterfaceChecker<'a> {
     }
 }
 
+/// Are an instance's arguments known well enough to rule a block header out?
+/// An inference variable, or a type parameter of the generic body being
+/// checked, could still turn out to be the argument the header names, so it
+/// fits every header here, the way an unresolved type passes the rest of this
+/// check. `show<T>(p: Pair<T>)` rendering `{p}` picks its block per
+/// instantiation; refusing it here broke that.
+fn args_settled(args: &[GenericArg]) -> bool {
+    args.iter().all(|a| match a {
+        GenericArg::Type(t) => {
+            !t.contains(&|t| matches!(t, Type::Var(_) | Type::UnresolvedNamed(_)))
+        }
+    })
+}
+
 impl<'a> InterfaceChecker<'a> {
-    /// Get methods available on a type.
     /// Does `ty`'s generic type declare `method` only in blocks whose header
     /// this instance doesn't fit (`get_type_methods` leaves those out)?
     fn declared_for_other_instances(&self, ty: &Type, method: &str) -> bool {
-        let Type::Generic { base, .. } = ty else { return false };
+        let Type::Generic { base, args } = ty else { return false };
+        if !args_settled(args) {
+            return false;
+        }
         let methods = match self.types.get(*base) {
             Some(TypeDef::Struct { methods, .. })
             | Some(TypeDef::Enum { methods, .. })
@@ -1307,6 +1323,7 @@ impl<'a> InterfaceChecker<'a> {
         methods.iter().any(|m| rask_stdlib::operators::method_display(&m.name) == method)
     }
 
+    /// Get methods available on a type.
     fn get_type_methods(&self, ty: &Type) -> Vec<MethodSig> {
         let id = match ty {
             Type::Named(id) => Some(*id),
@@ -1335,9 +1352,10 @@ impl<'a> InterfaceChecker<'a> {
         // `write` on it, writing to whatever its fields held as a descriptor.
         let on_instance = |methods: &Vec<MethodSig>| -> Vec<MethodSig> {
             let Type::Generic { base, args } = ty else { return methods.clone() };
+            let settled = args_settled(args);
             methods
                 .iter()
-                .filter(|m| self.types.header_fits(m, *base, args))
+                .filter(|m| !settled || self.types.header_fits(m, *base, args))
                 .map(|m| {
                     let map: HashMap<String, Type> = m
                         .owner_patterns
