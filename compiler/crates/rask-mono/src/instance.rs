@@ -267,6 +267,10 @@ pub(crate) fn concretize(ty: &Type, type_args: &[Type], bindings: &HashMap<&str,
             elem: Box::new(concretize(elem, type_args, bindings)?),
             len: len.map_opt(|t| concretize(t, type_args, bindings))?,
         }),
+        Type::SimdVector { elem, lanes: len } => Some(Type::SimdVector {
+            elem: Box::new(concretize(elem, type_args, bindings)?),
+            lanes: len.map_opt(|t| concretize(t, type_args, bindings))?,
+        }),
         Type::RawPtr(inner) => Some(Type::RawPtr(Box::new(concretize(inner, type_args, bindings)?))),
         t @ Type::InterfaceObject { .. } => t.try_map_interface_args(|a| concretize(a, type_args, bindings)),
         Type::Result { ok, err } => Some(Type::Result {

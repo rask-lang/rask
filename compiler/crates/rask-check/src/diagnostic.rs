@@ -278,7 +278,7 @@ impl ToDiagnostic for crate::TypeError {
             }
 
             ForeignCoreConformance {
-                ty, type_name, interface_name, owner, here, encoding, span, declared_at,
+                ty, written, type_name, interface_name, owner, here, encoding, span, declared_at,
             } => {
                 // A builtin belongs to the standard library, and the program
                 // that extends it belongs to nobody in particular when the
@@ -324,7 +324,7 @@ impl ToDiagnostic for crate::TypeError {
                             "put the behaviour you want on a type of your own:\n\
                              type My{} = {}\n\
                              extend My{} implements {} {{ … }}",
-                            bare, ty, bare, interface_name
+                            bare, written, bare, interface_name
                         ))
                 };
                 if let Some(at) = declared_at {
@@ -3437,7 +3437,7 @@ impl ToDiagnostic for crate::TypeError {
                 .with_why("`discard` exists to end a value's life before its scope does, which only means something when the value owns memory. A Copy type owns none, so the statement reads as a cost it doesn't pay. It does still put the name out of use, so if that was the point, say so with a comment [mem.ownership/D1, D2]")
             }
 
-            DiscardResourceType { name, ty, carrier: true, span } => {
+            DiscardResourceType { name, ty, carrier: true, span, .. } => {
                 Diagnostic::error(format!(
                     "cannot `discard` `{}`: this `{}` holds a value that must be consumed",
                     name, ty
@@ -3448,15 +3448,26 @@ impl ToDiagnostic for crate::TypeError {
                 .with_why("there are no destructors, so freeing a box, a struct or a vector can't consume the resource inside it [mem.ownership/D3]")
             }
 
-            DiscardResourceType { name, ty, span, .. } => {
+            DiscardResourceType { name, ty, consume, span, .. } => {
+                let fix = match consume.as_slice() {
+                    [] => format!(
+                        "`{}` has no consuming method: pass `{}` to something that takes it",
+                        ty, name
+                    ),
+                    [c] => format!("replace `discard {}` with `{}`", name, c),
+                    calls => {
+                        let quoted: Vec<String> = calls.iter().map(|c| format!("`{}`", c)).collect();
+                        let (last, rest) = quoted.split_last().expect("two or more");
+                        format!("replace `discard {}` with {} or {}", name, rest.join(", "), last)
+                    }
+                };
                 Diagnostic::error(format!(
                     "cannot `discard` resource `{}` of type `{}`",
                     name, ty
                 ))
                 .with_code("E0389")
                 .with_primary(*span, "resource types must be consumed properly")
-                .with_help(format!("call `.close()` or another consuming method on `{}`", name))
-                .with_fix(format!("replace `discard {}` with `{}.close()`", name, name))
+                .with_fix(fix)
                 .with_why("resource types must be consumed exactly once — `discard` would silently leak the resource")
             }
 
@@ -3923,7 +3934,15 @@ impl ToDiagnostic for crate::TypeError {
                 let diag = Diagnostic::error(format!("pattern `{}` can't match a `{}`", pattern, scrutinee))
                     .with_code("E0954")
                     .with_why("a pattern is checked against the type of the value it matches; one naming another type's variant, or a variant that doesn't exist, would never match");
-                if *namesake {
+                if let Some(named) = namesake {
+                    let scrutinee_shown = scrutinee.to_string();
+                    if *named != scrutinee_shown {
+                        // Two packages' types: the shown names already differ.
+                        let variant = pattern.rsplit('.').next().unwrap_or(pattern);
+                        return diag
+                            .with_primary(*span, format!("this is `{}`, not `{}`", named, scrutinee_shown))
+                            .with_fix(format!("name the matched type's variant: `{}.{}`", scrutinee_shown, variant));
+                    }
                     return diag
                         .with_primary(*span, format!("this names a different type that is also called `{}`", scrutinee))
                         .with_fix(format!(
@@ -4228,6 +4247,33 @@ impl ToDiagnostic for crate::TypeError {
                 .with_why("a fixed-size array's length is part of its type, so the count has to be a literal, a module `const` or a `comptime` parameter")
                 .with_primary(*span, "known only when the program runs")
                 .with_help("for a count known only at run time, push the elements into a `Vec`"),
+            LaneCountMismatch { ty, lanes, found, span } => {
+                Diagnostic::error(format!("`{}` has {} lanes, but the literal gives {}", ty, lanes, found))
+                    .with_code("E0989")
+                    .with_why("a lane vector's lane count is part of its type, and a literal fills every lane [type.simd/C1]")
+                    .with_primary(*span, format!("{} values for {} lanes", found, lanes))
+                    .with_help(format!("list {} values, or write `[x; {}]` to repeat one", lanes, lanes))
+            }
+            LaneCountInvalid { ty, lanes, span } => Diagnostic::error(format!("`{}` has {} lanes, which no vector can have", ty, lanes))
+                .with_code("E1005")
+                .with_why("a lane count is a power of two from 2 to 64, the widths vector hardware has [type.simd/T3]")
+                .with_primary(*span, format!("this makes a vector of {} lanes", lanes))
+                .with_help(format!(
+                    "call it with a lane count of 2, 4, 8, 16, 32 or 64; for {} values, use the next power of two up and ignore the extra lanes",
+                    lanes
+                )),
+            LaneTypeInvalid { ty, elem, span } => Diagnostic::error(format!("`{}` can't be a SIMD lane", elem))
+                .with_code("E1007")
+                .with_why(format!(
+                    "a lane is a machine number or `bool`, one of {} [type.simd/T2]; `T: Numeric` lets more types into the generic body than a vector holds",
+                    rask_ast::primitives::SIMD_ELEMS.join(", ")
+                ))
+                .with_primary(*span, format!("this makes `{}`", ty))
+                .with_help("call it with one of those lane types; for other values, use an array or a `Vec`"),
+            LaneIndexOutOfRange { ty, index, lanes, span } => Diagnostic::error(format!("`{}` has no lane {}", ty, index))
+                .with_code("E1006")
+                .with_why("an index known at compile time is checked against the lane count, which is part of the vector's type [type.simd/LA1]")
+                .with_primary(*span, format!("lanes are numbered 0 to {}", lanes - 1)),
             ValueTooLarge { ty, bytes, span } => {
                 let d = Diagnostic::error(format!("`{}` is too large for a value", ty))
                     .with_code("E0980")

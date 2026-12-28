@@ -31,11 +31,21 @@ impl TypeChecker {
     /// signatures) has no such scope and would size `Pair<T>` with `T` read
     /// as a concrete type.
     pub(super) fn resolve_written(&mut self, ty: &TypeExpr, span: Span) -> Option<Type> {
+        self.resolve_written_shape(ty, span).ok()
+    }
+
+    /// `resolve_written`, keeping the type of one refused for what it is
+    /// rather than how it's built: too large (VS12) or a fixed array of
+    /// resources (RC6). That type is still the right shape for the value
+    /// that fills it. Left with nothing to go by, `let a: [Heap<Conn>?; 2]
+    /// = [Heap(..), none]` couldn't tell the `none` was an empty optional
+    /// and got a second, wrong error on top of RC6's (#2500).
+    pub(super) fn resolve_written_shape(&mut self, ty: &TypeExpr, span: Span) -> Result<Type, Option<Type>> {
         let resolved = match resolve_type_expr(ty, &self.types) {
             Ok(t) => t,
             Err(e) => {
                 self.errors.push(e.at(span));
-                return None;
+                return Err(None);
             }
         };
         let unknown = self.unknown_type_names(&resolved);
@@ -43,18 +53,18 @@ impl TypeChecker {
             for name in unknown {
                 self.report_unknown_type_name(name, span);
             }
-            return None;
+            return Err(None);
         }
         if let Some((ty, bytes)) = self.types.first_too_large(&resolved) {
             self.errors.push(TypeError::ValueTooLarge { ty, bytes, span });
-            return None;
+            return Err(Some(resolved));
         }
         if let Some(array) = self.types.resource_array(&resolved) {
-            let within = (array != resolved).then_some(resolved);
+            let within = (array != resolved).then(|| resolved.clone());
             self.errors.push(TypeError::ResourceArray { array, within, span });
-            return None;
+            return Err(Some(resolved));
         }
-        Some(resolved)
+        Ok(resolved)
     }
 
     /// Resolve written types with `params` in scope on top of whatever
@@ -67,6 +77,35 @@ impl TypeChecker {
         let outer = self.types.push_type_params(params);
         let out = f(self);
         self.types.pop_type_params(outer);
+        out
+    }
+
+    /// Run a pass one declaration at a time, each in its own code's names.
+    pub(super) fn per_decl(&mut self, decls: &[rask_ast::decl::Decl], pass: fn(&mut Self, &[rask_ast::decl::Decl])) {
+        for decl in decls {
+            self.in_code_at(decl.span, |this| pass(this, std::slice::from_ref(decl)));
+        }
+    }
+
+    /// Run `f` reading type names the way the code at `span` does: the
+    /// stdlib's names for stdlib code, else the names its package sees.
+    /// Inside stdlib code everything stays the stdlib's (#1624). An empty
+    /// span is code the compiler wrote (a derived `eq`), which names no file:
+    /// whoever wrote it has already set the context it is read in.
+    pub(super) fn in_code_at<R>(&mut self, span: Span, f: impl FnOnce(&mut Self) -> R) -> R {
+        let outer_mode = self.types.stdlib_mode;
+        let outer_pkg = self.types.package;
+        let written_by_compiler = span.start == span.end;
+        if !written_by_compiler {
+            if outer_mode || rask_stdlib::is_stdlib_span(span) {
+                self.types.stdlib_mode = true;
+            } else {
+                self.types.package = self.resolved.file_packages.get(&span.file_id).copied();
+            }
+        }
+        let out = f(self);
+        self.types.stdlib_mode = outer_mode;
+        self.types.package = outer_pkg;
         out
     }
 }
@@ -108,7 +147,7 @@ pub fn resolve_type_expr(ty: &TypeExpr, types: &TypeTable) -> Result<Type, TypeE
             // a call binds it), or a module-level `const`. The parameter
             // shadows a const of the same name, as it would any other name.
             // Whether a parameter used here is a length rather than a type is
-            // the declaration's check (`check_length_params`).
+            // the declaration's check (`check_param_kinds`).
             let len = if let Ok(n) = len.parse() {
                 ArrayLen::Known(n)
             } else if types.is_type_param_in_scope(len) {
@@ -330,6 +369,8 @@ fn resolve_generic(
             args.push(GenericArg::Type(Box::new(Type::UnresolvedNamed("Readers".to_string()))));
             Ok(generic_named(name, pinned, args, types))
         }
+        // type.simd/T1: `Lanes<T, N>`, compiler-provided like `Heap`.
+        "Lanes" if pinned.is_none() && types.get_type_id(name).is_none() => lanes(args, types),
         "Option" if args.len() == 1 => match args.into_iter().next() {
             Some(GenericArg::Type(ty)) => Ok(Type::option(*ty)),
             _ => Err(TypeError::GenericError(
@@ -348,6 +389,39 @@ fn resolve_generic(
             }
         }
         _ => Ok(generic_named(name, pinned, args, types)),
+    }
+}
+
+/// `Lanes<T, N>` with its arguments resolved: T2's element types, T3's lane
+/// counts. Inside a generic body the element can be a type parameter and the
+/// count a `comptime N`; the declaration checks that each is the right kind.
+fn lanes(args: Vec<GenericArg>, types: &TypeTable) -> Result<Type, TypeError> {
+    let refuse = |why: String| Err(TypeError::GenericError(why, Span::new(0, 0)));
+    let [GenericArg::Type(elem), GenericArg::Type(lanes)] = args.as_slice() else {
+        return refuse(format!(
+            "`Lanes` takes an element type and a lane count, `Lanes<f32, 4>`; found {} argument{}",
+            args.len(),
+            if args.len() == 1 { "" } else { "s" },
+        ));
+    };
+    let param = |t: &Type| matches!(t, Type::UnresolvedNamed(n) if types.is_type_param_in_scope(n));
+    if !param(elem) && !elem.is_simd_lane() {
+        return refuse(format!(
+            "`{elem}` can't be a SIMD lane: a lane is one of {}",
+            rask_ast::primitives::SIMD_ELEMS.join(", "),
+        ));
+    }
+    match **lanes {
+        Type::Len(n) if rask_ast::primitives::is_simd_lane_count(n) => {
+            Ok(Type::SimdVector { elem: elem.clone(), lanes: n.into() })
+        }
+        ref n if param(n) => Ok(Type::SimdVector { elem: elem.clone(), lanes: ArrayLen::of(n.clone()) }),
+        Type::Len(n) => refuse(format!(
+            "{n} isn't a SIMD lane count: it has to be a power of two from 2 to 64"
+        )),
+        ref other => refuse(format!(
+            "`{other}` isn't a lane count: write a number, as in `Lanes<{elem}, 4>`, or a `comptime` parameter"
+        )),
     }
 }
 

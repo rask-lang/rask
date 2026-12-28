@@ -226,6 +226,10 @@ pub struct TypeChecker {
         std::collections::HashSet<(rask_types::TypeId, String, String)>,
     /// Current function's return type (for checking return statements).
     pub(super) current_return_type: Option<Type>,
+    /// The shape of a written return type that was refused and reported
+    /// (RC6, VS12): `current_return_type` is then `Error`, and a `return`
+    /// value is still read against this, so it isn't blamed again (#2500).
+    pub(super) refused_return_shape: Option<Type>,
     /// Checking a `test` or `benchmark` body, outside any closure. It has no
     /// return type either, but unlike a constant's initializer it has
     /// somewhere for a `try` to go: the error ends the test (std.testing/T20).
@@ -497,9 +501,10 @@ pub struct TypeChecker {
     pub(super) c_macros: HashMap<String, type_defs::CMacroDef>,
     /// PP4: each macro call, as typed.
     pub(super) c_macro_calls: HashMap<NodeId, rask_c_parse::cexpr::MacroCall>,
-    /// PP4: C spellings of C structs whose Rask name differs (`@c_name`).
+    /// PP4: C spellings of C structs whose Rask name differs (`@c_name`), by
+    /// type.
     /// With the header each is declared in, when an import says.
-    pub(super) c_names: HashMap<String, (rask_ast::attr::CName, Option<String>)>,
+    pub(super) c_names: HashMap<rask_types::TypeId, (rask_ast::attr::CName, Option<String>)>,
     /// PP4: each extern function, for typing a macro body that calls one:
     /// parameter types, result type, variadic.
     pub(super) c_functions: HashMap<String, (Vec<rask_ast::ty::TypeExpr>, Option<rask_ast::ty::TypeExpr>, bool)>,
@@ -598,6 +603,9 @@ pub struct TypeChecker {
     /// #310: index sites validated after literal defaults resolve their index
     /// type. Deferred so `v[0]` sees `i32`, not a fresh literal var.
     pub(super) pending_index: Vec<check_expr::PendingIndex>,
+    /// `v[4]` with an index known at compile time: checked against a
+    /// vector's lane count once the container is solved (type.simd/LA1).
+    pub(super) pending_lane_index: Vec<check_expr::PendingLaneIndex>,
     /// Field/index writes whose root type was still a variable when the
     /// statement was walked. Judged in `validate_pending_mutations`, so a write
     /// through a `Handle`/`Link` bound by optional narrowing is recognised for
@@ -822,13 +830,15 @@ impl TypeChecker {
 
     /// Create a new type checker.
     pub fn new(resolved: ResolvedProgram, target: rask_ast::Target) -> Self {
+        let mut types = TypeTable::new(target);
+        types.set_packages(resolved.package_imports.clone(), resolved.dependency_paths.clone());
         Self {
             resolved,
             conformance_disambiguation: HashMap::new(),
             conformance_interfaces: HashMap::new(),
             declared_methods: HashMap::new(),
             reported_ambiguous_conformances: std::collections::HashSet::new(),
-            types: TypeTable::new(target),
+            types,
             ctx: InferenceContext::new(),
             node_types: HashMap::new(),
             node_origins: HashMap::new(),
@@ -839,6 +849,7 @@ impl TypeChecker {
             symbol_types: HashMap::new(),
             errors: Vec::new(),
             current_return_type: None,
+            refused_return_shape: None,
             in_test_body: false,
             loop_forms: Vec::new(),
             ensure_floor: None,
@@ -963,6 +974,7 @@ impl TypeChecker {
             deferred_methods: Vec::new(),
             deferred_shapes: Vec::new(),
             pending_index: Vec::new(),
+            pending_lane_index: Vec::new(),
             pending_mutations: Vec::new(),
             pending_self_mutations: Vec::new(),
             with_source_ids: std::collections::HashSet::new(),
@@ -1071,11 +1083,11 @@ impl TypeChecker {
                 _ => None,
             })
             .collect();
-        self.check_union_members(decls);
-        self.check_literal_conversions(decls);
+        self.per_decl(decls, Self::check_union_members);
+        self.per_decl(decls, Self::check_literal_conversions);
         self.check_user_annotations(decls);
         self.check_allow_names(decls);
-        self.check_bound_names(decls);
+        self.per_decl(decls, Self::check_bound_names);
         self.check_type_names_as_values(decls);
 
         // Global scope for module-level bindings (imports, etc.)
@@ -1106,12 +1118,12 @@ impl TypeChecker {
         // that use them (`const started = time.Instant.now()`).
         for decl in decls {
             if !Self::is_body_decl(decl) {
-                self.check_decl(decl);
+                self.in_code_at(decl.span, |this| this.check_decl(decl));
             }
         }
         for decl in decls {
             if Self::is_body_decl(decl) {
-                self.check_decl(decl);
+                self.in_code_at(decl.span, |this| this.check_decl(decl));
             }
         }
         self.check_pending_derived();
@@ -1130,6 +1142,7 @@ impl TypeChecker {
         // K for Map) BEFORE literal defaults land, so a
         // literal index can adapt to an integer Map key instead of forcing i32.
         self.validate_pending_index();
+        self.validate_lane_indices();
         self.validate_method_arg_markers();
         self.validate_pending_mutations();
 
@@ -1550,7 +1563,6 @@ impl TypeChecker {
                     }))
                 })
                 .collect(),
-            file_packages: self.resolved.file_packages.clone(),
             link_symbols: self.resolved.link_symbols.clone(),
             entry: self.resolved.entry,
             conformance_disambiguation: self.conformance_disambiguation,

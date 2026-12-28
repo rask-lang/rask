@@ -16,10 +16,11 @@
 //! origin: `Cat` in `libpkg` becomes `Cat_libpkg` everywhere, before anything
 //! reads it.
 //!
-//! Functions and externs no longer go through this: the resolver gives each
-//! package a scope of its own for them, and they link under a symbol it picks
-//! (`libpkg.helper`). Types, consts and annotations still do, until the
-//! checker scopes them per package too (#2282).
+//! Functions, externs and types no longer go through this: the resolver gives
+//! each package a scope of its own for them, functions link under a symbol it
+//! picks (`libpkg.helper`), and the checker looks type names up in the
+//! package the code was written in. Consts and annotations still do, until
+//! they are scoped per package too (#2282).
 //!
 //! An underscore is what the naming conventions leave free. A type is
 //! UpperCamel (`style/pascal-case-type`), so `Cat_libpkg` is a spelling no
@@ -58,9 +59,10 @@ pub fn qualified(pkg: &str, name: &str) -> String {
 /// resolver's export table and the consumer's own references can be pointed at
 /// the same place.
 ///
-/// Functions and externs keep their names, and are in the map as themselves:
-/// the resolver gives each package a scope of its own for them, and its
-/// `dependency_symbol` names what they link as. A C macro is an extern like
+/// Functions, externs and types keep their names, and are in the map as
+/// themselves: the resolver gives each package a scope of its own for them,
+/// its `dependency_symbol` names what a function links as, and the checker
+/// tells two packages' `Cat` apart by the package each was declared in. A C macro is an extern like
 /// any other here: it links as nothing, and the package scope keeps it apart
 /// from the program's own `F`.
 pub fn qualify_declarations(decls: &mut [Decl], pkg: &str) -> HashMap<String, String> {
@@ -74,6 +76,16 @@ pub fn qualify_declarations(decls: &mut [Decl], pkg: &str) -> HashMap<String, St
             }
             DeclKind::Fn(f) => {
                 kept.insert(f.name.clone(), f.name.clone());
+                continue;
+            }
+            DeclKind::Struct(_)
+            | DeclKind::Enum(_)
+            | DeclKind::Interface(_)
+            | DeclKind::TypeAlias(_)
+            | DeclKind::Union(_) => {
+                if let Some(name) = decl.name() {
+                    kept.insert(name.to_string(), name.to_string());
+                }
                 continue;
             }
             _ => {}

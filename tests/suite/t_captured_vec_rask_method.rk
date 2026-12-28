@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A closure or spawned task that captures a `Vec` or `Map` and calls one of
+// its Rask-bodied `mutate self` methods changes the captured value in place.
+// The closure loads the vector's word to pass it; that load used to count as
+// the vector's owner after the call, so the closure freed it and the caller
+// freed it again.
+
+extend Vec<string> {
+    func bump(mutate self) {
+        self.push("z")
+    }
+}
+
+test "a closure calls remove_where on a captured Vec" {
+    mut v = Vec.from(["a", "b", "a"])
+    let f = || {
+        let _ = v.remove_where(|s| s == "b")
+    }
+    f()
+    assert v.len() == 2
+}
+
+test "a closure calls a user extend method on a captured Vec" {
+    mut v = Vec.from(["a", "b"])
+    let f = || {
+        v.bump()
+    }
+    f()
+    f()
+    assert v.len() == 4
+}
+
+test "a closure calls insert_if_missing on a captured Map" {
+    mut m: Map<i64, string> = Map.new()
+    let f = || {
+        m.insert_if_missing(1, || "one")
+    }
+    f()
+    f()
+    assert m.len() == 1
+}
+
+test "a spawned task calls remove_where on a captured Vec" {
+    mut v = Vec.from(["a", "b", "a"])
+    using Multitasking {
+        let h = spawn {
+            let _ = v.remove_where(|s| s == "b")
+            return v.len()
+        }
+        assert h.join()! == 2
+    }
+}

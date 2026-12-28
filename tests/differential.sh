@@ -158,12 +158,15 @@ run_one() {
     nphase="$(phase_of "$nraw" "$ncode")"
     printf '%s\t%s\t%s\t%s\t%s\n' "$green" "$icode" "$ncode" "$iphase" "$nphase" > "$WORK/$base.status"
     if [ "$green" -eq 0 ]; then
+        # The whole output, up to a screenful: a flake that doesn't come back
+        # is only diagnosable from what the one red run printed, and the last
+        # four lines were the summary, not which test failed (#2132).
         # `%s\n` not `%s`: without the trailing newline the separator merges
         # into the last output line and the split below cuts in the wrong place.
         {
-            printf '%s\n' "$iout" | tail -4 | sed 's/^/  /'
+            printf '%s\n' "$iout" | tail -60 | sed 's/^/  /'
             printf '\037\n'
-            printf '%s\n' "$nout" | tail -4 | sed 's/^/  /'
+            printf '%s\n' "$nout" | tail -60 | sed 's/^/  /'
         } > "$WORK/$base.detail"
     fi
 }
@@ -269,9 +272,9 @@ for f in "$SUITE_DIR"/*.rk; do
         fi
     else
         echo "FAILURE:    $base [$kind] (interp exit $icode, native exit $ncode) — untracked"
-        echo "  --- interp (normalized tail) ---"
+        echo "  --- interp (normalized output) ---"
         sed -n "1,/\o037/p" "$WORK/$base.detail" | sed '$d'
-        echo "  --- native (normalized tail) ---"
+        echo "  --- native (normalized output) ---"
         sed -n "/\o037/,\$p" "$WORK/$base.detail" | sed '1d'
         divergent=$((divergent+1))
         fail_files+=("$base")

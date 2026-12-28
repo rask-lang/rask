@@ -235,6 +235,32 @@ impl TypeChecker {
             // "expected `i64?`, found `i64`" — the literal never learned that its
             // elements fill optional slots, so no element could widen (#771).
             ExprKind::Array(elements) => {
+                // type.simd/C1: a lane literal lists every lane, each at the
+                // lane type.
+                if let Type::SimdVector { elem, lanes } = self.ctx.apply(expected) {
+                    for element in elements.iter() {
+                        let got = self.infer_expr_expecting(element, &elem);
+                        self.coerce_into(
+                            CoercionSite::CollectionElement,
+                            got,
+                            (*elem).clone(),
+                            Some(element.id),
+                            element.span,
+                        );
+                    }
+                    let found = ArrayLen::Known(elements.len());
+                    if found != lanes {
+                        self.errors.push(TypeError::LaneCountMismatch {
+                            ty: Type::SimdVector { elem: elem.clone(), lanes: lanes.clone() },
+                            lanes: lanes.clone(),
+                            found,
+                            span: expr.span,
+                        });
+                    }
+                    let ty = Type::SimdVector { elem, lanes };
+                    self.node_types.insert(expr.id, ty.clone());
+                    return ty;
+                }
                 if let Some(want_elem) = self.collection_elem_type(expected) {
                     for element in elements.iter() {
                         let got = self.infer_expr_expecting(element, &want_elem);
@@ -286,6 +312,19 @@ impl TypeChecker {
             // it (struct.c-interop/CB1, SEQ48). Typed on its own it came out
             // `func()` and the array was refused (#2429).
             ExprKind::ArrayRepeat { .. } => {
+                // type.simd/C2: `[x; N]` fills every lane with `x`.
+                if let Type::SimdVector { elem, lanes } = self.ctx.apply(expected) {
+                    let got = self.infer_array_repeat(expr, Some(&elem));
+                    let ty = Type::SimdVector { elem, lanes: lanes.clone() };
+                    if let Type::Array { len: found, .. } = self.ctx.apply(&got) {
+                        if found != lanes {
+                            self.errors.push(TypeError::LaneCountMismatch { ty: ty.clone(), lanes, found, span: expr.span });
+                        }
+                    }
+                    self.node_types.insert(expr.id, ty.clone());
+                    self.note_node_origin(expr);
+                    return ty;
+                }
                 if let Type::Array { elem, .. } = self.ctx.apply(expected) {
                     let ty = self.infer_array_repeat(expr, Some(&elem));
                     self.node_types.insert(expr.id, ty.clone());
@@ -1560,6 +1599,13 @@ impl TypeChecker {
                 self.check_index_types(&obj_ty, &idx_ty, index.span);
                 return (**inner).clone();
             }
+            if let Some(n) = self.constant_index(index) {
+                self.pending_lane_index.push(PendingLaneIndex {
+                    container: raw_obj_ty.clone(),
+                    index: n,
+                    span: index.span,
+                });
+            }
             // A rejected index has no result to constrain, and registering
             // one would report the same error a second time when the
             // deferred check runs.
@@ -1675,7 +1721,7 @@ impl TypeChecker {
             self.pop_scope();
             if type_args.is_empty() && self.types.is_type_param_in_scope(name) {
                 for f in fields {
-                    self.infer_expr(&f.value);
+                    self.in_code_at(f.value.span, |c| c.infer_expr(&f.value));
                 }
                 let ty = self.resolve_written(&TypeExpr::named(name.clone()), expr.span).unwrap_or(Type::Error);
                 return self.settle_expr_kind(expr, ty);
@@ -1752,7 +1798,7 @@ impl TypeChecker {
                                 has_new,
                                 span: expr.span,
                             });
-                            for f in fields { self.infer_expr(&f.value); }
+                            for f in fields { self.in_code_at(f.value.span, |c| c.infer_expr(&f.value)); }
                             return Type::Error;
                         }
                     }
@@ -1773,11 +1819,11 @@ impl TypeChecker {
                         for field_init in fields {
                             match members.iter().find(|(n, _)| n == &field_init.name) {
                                 Some((_, want)) => {
-                                    let got = self.infer_expr_expecting(&field_init.value, want);
+                                    let got = self.in_code_at(field_init.value.span, |c| c.infer_expr_expecting(&field_init.value, want));
                                     self.coerce_into(CoercionSite::StructField, got, want.clone(), Some(field_init.value.id), field_init.value.span);
                                 }
                                 None => {
-                                    self.infer_expr(&field_init.value);
+                                    self.in_code_at(field_init.value.span, |c| c.infer_expr(&field_init.value));
                                     self.errors.push(TypeError::NoSuchField {
                                         ty: ty.clone(),
                                         field: field_init.name.clone(),
@@ -1866,9 +1912,9 @@ impl TypeChecker {
                                 .find(|(n, _)| n == &field_init.name)
                                 .map(|(_, t)| t.clone());
                             let field_ty = if let Some(ref exp) = expected_field {
-                                self.infer_expr_expecting(&field_init.value, exp)
+                                self.in_code_at(field_init.value.span, |c| c.infer_expr_expecting(&field_init.value, exp))
                             } else {
-                                self.infer_expr(&field_init.value)
+                                self.in_code_at(field_init.value.span, |c| c.infer_expr(&field_init.value))
                             };
                             if let Some(expected) = expected_field {
                                 // OPT6: optional fields widen bare values at
@@ -1905,9 +1951,9 @@ impl TypeChecker {
                                 .find(|(n, _)| n == &field_init.name)
                                 .map(|(_, t)| Self::substitute_type_params(t, &subst));
                             let field_ty = if let Some(ref sub) = substituted {
-                                self.infer_expr_expecting(&field_init.value, sub)
+                                self.in_code_at(field_init.value.span, |c| c.infer_expr_expecting(&field_init.value, sub))
                             } else {
-                                self.infer_expr(&field_init.value)
+                                self.in_code_at(field_init.value.span, |c| c.infer_expr(&field_init.value))
                             };
                             if let Some(sub) = substituted {
                                 self.coerce_into(
@@ -1931,7 +1977,15 @@ impl TypeChecker {
                 // Struct-style enum variant literal: `Shape.Circle { radius: 5.0 }`,
                 // or through a module, `b.BinaryParseError.UnexpectedEnd { … }`
                 // — the enum is the segment before the variant (#1461).
-                let enum_name = enum_path.rsplit('.').next().unwrap_or(enum_path);
+                // A dependency's enum keeps its package: `libpkg.Shape` is
+                // libpkg's `Shape`, never the program's.
+                let through_package = enum_path.split_once('.')
+                    .is_some_and(|(head, _)| self.types.names_package(head));
+                let enum_name = if through_package {
+                    enum_path
+                } else {
+                    enum_path.rsplit('.').next().unwrap_or(enum_path)
+                };
                 // The value's type is the enum, not the variant, so methods
                 // declared via `extend Enum` resolve.
                 if let Some(type_id) = self.types.get_type_id(enum_name) {
@@ -1995,7 +2049,7 @@ impl TypeChecker {
                                 .and_then(|i| declared.get(i).cloned());
                             match want {
                                 Some(want) => {
-                                    let got = self.infer_expr_expecting(&field_init.value, &want);
+                                    let got = self.in_code_at(field_init.value.span, |c| c.infer_expr_expecting(&field_init.value, &want));
                                     self.coerce_into(
                                         CoercionSite::StructField,
                                         got,
@@ -2005,7 +2059,7 @@ impl TypeChecker {
                                     );
                                 }
                                 None => {
-                                    self.infer_expr(&field_init.value);
+                                    self.in_code_at(field_init.value.span, |c| c.infer_expr(&field_init.value));
                                     // Counting fields alone let a misspelt
                                     // name stand in for the real one (#1476).
                                     self.errors.push(TypeError::NoSuchField {
@@ -2039,7 +2093,7 @@ impl TypeChecker {
                 // far as lowering and failed there with an internal error.
                 self.errors.push(TypeError::UndefinedName { name: name.clone(), span: expr.span });
                 for field_init in fields {
-                    self.infer_expr(&field_init.value);
+                    self.in_code_at(field_init.value.span, |c| c.infer_expr(&field_init.value));
                 }
                 Type::Error
             }
@@ -2707,15 +2761,20 @@ impl TypeChecker {
             // body was checked, a `try` in the body met an open return type
             // and couldn't tell its error was being erased into `any I`, so
             // nothing boxed it.
-            let declared_ty = declared_ret
-                .as_ref()
-                .map(|declared| self.resolve_written(declared, expr.span).unwrap_or(Type::Error));
+            let mut refused_closure_return = None;
+            let declared_ty = declared_ret.as_ref().map(|declared| {
+                self.resolve_written_shape(declared, expr.span).unwrap_or_else(|shape| {
+                    refused_closure_return = shape;
+                    Type::Error
+                })
+            });
             let expected_ret = match &declared_ty {
                 Some(declared) => Some(declared.clone()),
                 None => self.closure_return_expectations.remove(&expr.id),
             };
             let closure_return_type = expected_ret.clone().unwrap_or_else(|| self.ctx.fresh_var());
             self.current_return_type = Some(closure_return_type.clone());
+            let outer_refused_return = std::mem::replace(&mut self.refused_return_shape, refused_closure_return);
 
             // A `{ }` body is statements, like a function's: its result
             // comes only from `return` (mem.closures). The last statement
@@ -2735,6 +2794,7 @@ impl TypeChecker {
 
             self.pop_scope();
             self.current_return_type = outer_return_type;
+            self.refused_return_shape = outer_refused_return;
             self.try_block_errors = outer_try_blocks;
             self.accumulate_errors = outer_accumulate;
             self.inferred_errors = outer_inferred_errors;
@@ -3277,30 +3337,32 @@ impl TypeChecker {
             if let Err(e) = self.unify(&Type::Usize, &count_ty, count.span) {
                 self.errors.push(e);
             }
-            // A literal, or a module const naming one (`[0; N]`). A local
-            // of the same name is not the const; the const itself sits in
-            // the outermost scope as a `ModuleConst`. Anything else has no
-            // length to put in the type: a placeholder 0 unified with any
-            // array, and natively there was nothing to lower it to (#2057).
-            // A literal that doesn't fit a `usize` (`-1`) was just
-            // reported, and an array of that length has no layout, so the
-            // expression has no type to hand on (#2051).
-            let known = match &count.kind {
+            // A literal, a `comptime N` parameter, or a module const naming
+            // a number (`[0; N]`). The parameter comes first: it is the
+            // innermost name, and a module's `const N = 4` must not size
+            // `splat`'s `[x; N]`. A local of the same name is not the const;
+            // the const itself sits in the outermost scope as a
+            // `ModuleConst`. Anything else has no length to put in the type:
+            // a placeholder 0 unified with any array, and natively there was
+            // nothing to lower it to (#2057). A literal that doesn't fit a
+            // `usize` (`-1`) was just reported, and an array of that length
+            // has no layout, so the expression has no type to hand on (#2051).
+            let len = match &count.kind {
                 ExprKind::Int(n, _) => match usize::try_from(*n) {
-                    Ok(n) => Some(n),
+                    Ok(n) => ArrayLen::Known(n),
                     Err(_) => return Type::Error,
                 },
-                ExprKind::Ident(name) if self.names_module_const(name) => self.types.const_length(name),
-                _ => None,
-            };
-            // A `comptime N` parameter sizes it as `N`, which each instance
-            // has a number for.
-            let len = match (known, &count.kind) {
-                (Some(n), _) => ArrayLen::Known(n),
-                (None, ExprKind::Ident(name)) if self.current_comptime_params.contains(name) => {
+                ExprKind::Ident(name) if self.current_comptime_params.contains(name) => {
                     ArrayLen::Of(Box::new(Type::UnresolvedNamed(name.clone())))
                 }
-                (None, _) => {
+                ExprKind::Ident(name) if self.names_module_const(name) => match self.types.const_length(name) {
+                    Some(n) => ArrayLen::Known(n),
+                    None => {
+                        self.errors.push(TypeError::ArrayRepeatCount { span: count.span });
+                        return Type::Error;
+                    }
+                },
+                _ => {
                     self.errors.push(TypeError::ArrayRepeatCount { span: count.span });
                     return Type::Error;
                 }
@@ -3620,7 +3682,7 @@ impl TypeChecker {
 
     pub(super) fn index_result_type(&self, obj_ty: &Type) -> Option<Type> {
         match obj_ty {
-            Type::Array { elem, .. } | Type::RawPtr(elem) => Some(*elem.clone()),
+            Type::Array { elem, .. } | Type::SimdVector { elem, .. } | Type::RawPtr(elem) => Some(*elem.clone()),
             // `s[i]` reads one byte (std.strings/U1b). It used to yield a
             // `char` at a *character* index, so the same bracket counted two
             // different units and `s[i]` in a loop scanned from byte zero.
@@ -5400,10 +5462,17 @@ impl TypeChecker {
             targets: args.iter().map(|a| self.mutate_target_of(&a.expr)).collect(),
         });
         self.note_arg_labels(call_id, written, args, span);
-        // A module (`os.args()`, `cli.Parser.new(…)`) is bound like a local
-        // but names a namespace, not a value.
-        let on_value = Self::root_ident_name(object).is_some_and(|root| {
-            self.lookup_local(&root).is_some() && self.types.module_named(&root).is_none()
+        // A module (`os.args()`, `cli.Parser.new(…)`) or a package
+        // (`libpkg.Cat.named(…)`) is bound like a local but names a
+        // namespace, not a value.
+        let mut root = object;
+        while let ExprKind::Field { object, .. } | ExprKind::Index { object, .. } = &root.kind {
+            root = object;
+        }
+        let on_value = Self::root_ident_name(object).is_some_and(|name| {
+            self.lookup_local(&name).is_some()
+                && self.types.module_named(&name).is_none()
+                && self.package_named_by(root).is_none()
         }) || !matches!(
             object.kind,
             ExprKind::Ident(_) | ExprKind::GenericName { .. } | ExprKind::Field { .. } | ExprKind::Type(_)
@@ -6469,6 +6538,11 @@ impl TypeChecker {
             if let Some(ty) = self.no_such_module_member(object, field, span) {
                 return ty;
             }
+            if let Some(pkg) = self.package_named_by(object) {
+                if let Some(type_id) = self.types.package_type(pkg, field) {
+                    return Type::Named(type_id);
+                }
+            }
             if self.lookup_local(name).is_none() && !self.type_owns_member(name, field) {
                 if let Some(type_id) = self.types.get_type_id(field) {
                     if self.types.get(type_id).is_some() {
@@ -6562,12 +6636,24 @@ impl TypeChecker {
                 if let Some(id) = self.module_member_type(object, field) {
                     return Some(id);
                 }
+                if let Some(pkg) = self.package_named_by(object) {
+                    return self.types.package_type(pkg, field);
+                }
                 let head = object.name()?;
                 if self.lookup_local(head).is_some() || self.type_owns_member(head, field) {
                     return None;
                 }
                 self.types.get_type_id(field)
             }
+            _ => None,
+        }
+    }
+
+    /// The dependency `head` names, when the resolver bound it to one.
+    pub(super) fn package_named_by(&self, head: &Expr) -> Option<rask_resolve::PackageId> {
+        let sym = self.resolved.resolutions.get(&head.id)?;
+        match self.resolved.symbols.get(*sym).map(|s| &s.kind) {
+            Some(SymbolKind::ExternalPackage { package_id }) => Some(*package_id),
             _ => None,
         }
     }
@@ -6682,7 +6768,14 @@ impl TypeChecker {
         // still the real one.
         let caller = self.types.isolate_type_params();
         let _ = self.types.push_type_params(callee_params);
-        let ty = self.get_symbol_type_scoped(sym_id);
+        // Its signature names types the way its own package does: a library's
+        // `func check() -> void or SchemaError` means the library's type
+        // whether or not the caller imported that name.
+        let declared_at = self.resolved.symbols.get(sym_id).map(|s| s.span);
+        let ty = match declared_at {
+            Some(span) => self.in_code_at(span, |this| this.get_symbol_type_scoped(sym_id)),
+            None => self.get_symbol_type_scoped(sym_id),
+        };
         self.types.restore_type_params(caller);
         ty
     }
@@ -7201,7 +7294,7 @@ impl TypeChecker {
             pattern: name,
             scrutinee: ty,
             variants,
-            namesake: false,
+            namesake: None,
             span,
         });
     }
@@ -7935,6 +8028,9 @@ impl TypeChecker {
         let names_type = matches!(&object.kind, ExprKind::Ident(name) if self.lookup_local(name).is_none());
         let applied = self.ctx.apply(obj_ty);
         let (id, type_args): (_, &[GenericArg]) = match &applied {
+            // type.simd/A2: a lane-wise operator's operand is the vector
+            // itself, so `v + [1.0, 2.0, 3.0, 4.0]` is a lane literal.
+            Type::SimdVector { .. } if matches!(method, "add" | "sub" | "mul" | "div" | "rem") => return Some(vec![applied]),
             Type::Named(id) => (*id, &[]),
             Type::Generic { base, args } => (*base, args.as_slice()),
             _ => return None,
@@ -8252,7 +8348,7 @@ impl TypeChecker {
             // built value's. A guard compares built values.
             if self.pattern_literals.contains(&node) {
                 self.errors.push(TypeError::LiteralPatternOnBuiltType {
-                    ty: self.types.type_name(id),
+                    ty: self.types.shown_name(id),
                     span,
                 });
                 continue;
@@ -8364,7 +8460,14 @@ impl TypeChecker {
     /// its declaration when it has one.
     pub(super) fn validate_pending_value_sizes(&mut self) {
         let mut seen = std::collections::HashSet::new();
+        // A value filling a slot whose written type was refused (for its
+        // size, or as an array of resources) is the same mistake.
+        let inside = |a: &Span, b: &Span| a.file_id == b.file_id && b.start <= a.start && a.end <= b.end;
+        let refused = self.refused_slots.clone();
         for (ty, span, params) in std::mem::take(&mut self.pending_value_sizes) {
+            if refused.iter().any(|r| inside(&span, r)) {
+                continue;
+            }
             let ty = self.ctx.apply(&ty);
             if !seen.insert((ty.clone(), params.clone())) {
                 continue;
@@ -8375,6 +8478,41 @@ impl TypeChecker {
             if let Some(bytes) = too_large {
                 self.errors.push(TypeError::ValueTooLarge { ty, bytes, span });
             }
+        }
+    }
+
+    /// A `let`/`mut` initializer under a written type: the declared type
+    /// when the checker accepts it, `None` when it refused it.
+    pub(super) fn infer_initializer_of_written(&mut self, ty: &rask_ast::ty::TypeExpr, span: Span, init: &Expr) -> (Type, Option<Type>) {
+        match self.resolve_written_shape(ty, span) {
+            Ok(declared) => {
+                // ER3/ER4: validate `T or E` in the annotation.
+                self.validate_result_types_in(&declared, span);
+                self.note_type_bounds(&declared, span);
+                let init_ty = self.infer_expr_expecting(init, &declared);
+                (init_ty, Some(declared))
+            }
+            Err(shape) => {
+                if let Some(shape) = &shape {
+                    // Its error types are wrong or right whatever the
+                    // container: `[Conn or string; 2]` still owes ER3.
+                    self.validate_result_types_in(shape, span);
+                }
+                (self.infer_into_refused(init, shape), None)
+            }
+        }
+    }
+
+    /// `init` fills a slot whose written type was refused and reported
+    /// (#2500). It is still read against the shape the type had, so `none`
+    /// widens the elements as it would in a type that was allowed, and it
+    /// gets no second error for the same mistake: no mismatch against the
+    /// refused type, and no RC6 or VS12 for the value that fills it.
+    pub(super) fn infer_into_refused(&mut self, init: &Expr, shape: Option<Type>) -> Type {
+        self.refused_slot(init);
+        match shape {
+            Some(shape) => self.infer_expr_expecting(init, &shape),
+            None => self.infer_expr(init),
         }
     }
 
@@ -8833,7 +8971,9 @@ impl TypeChecker {
     /// whose index type we don't police (user generics, type vars, `Handle`).
     fn classify_index_container(&self, ty: &Type) -> Option<IndexContainer> {
         match ty {
-            Type::Array { .. } | Type::String | Type::Bytes | Type::RawPtr(_) => Some(IndexContainer::Sequence),
+            Type::Array { .. } | Type::SimdVector { .. } | Type::String | Type::Bytes | Type::RawPtr(_) => {
+                Some(IndexContainer::Sequence)
+            }
             Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => {
                 match self.generic_base_name(ty)? {
                     "Vec" => Some(IndexContainer::Sequence),
@@ -9148,6 +9288,41 @@ impl TypeChecker {
         }
     }
 
+    /// type.simd/LA1: a lane index known at compile time is in range.
+    /// An index's value when it is known at compile time: a literal, a
+    /// module const, or arithmetic on those (`v[I]`, `v[2 + 2]`).
+    fn constant_index(&self, index: &Expr) -> Option<i128> {
+        use rask_ast::comptime_if::{self, Fact};
+        let mut fact = |e: &Expr| match &e.kind {
+            ExprKind::Ident(name) if !self.current_comptime_params.contains(name) && self.names_module_const(name) => {
+                self.types.const_int(name).map(Fact::int)
+            }
+            _ => None,
+        };
+        match comptime_if::value(index, &mut fact)? {
+            Fact::Int(n, _) => Some(n),
+            _ => None,
+        }
+    }
+
+    pub(super) fn validate_lane_indices(&mut self) {
+        // A compound assignment (`v[4] += 1.0`) walks its index twice.
+        let mut seen = std::collections::HashSet::new();
+        for PendingLaneIndex { container, index, span } in std::mem::take(&mut self.pending_lane_index) {
+            if !seen.insert(span) {
+                continue;
+            }
+            match self.ctx.apply(&container) {
+                ty @ Type::SimdVector { lanes: ArrayLen::Known(lanes), .. } => {
+                    if usize::try_from(index).map_or(true, |i| i >= lanes) {
+                        self.errors.push(TypeError::LaneIndexOutOfRange { ty, index, lanes, span });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Classify an index type as integer / not / can't-tell. A still-unresolved
     /// literal-integer var counts as integer (it defaults to i64); a plain
     /// unresolved var is unknown (don't reject).
@@ -9259,6 +9434,14 @@ enum IndexContainer {
     Map(Type),
     /// `Rack<T>` — not indexed at all: a node is reached through its link.
     Rack,
+}
+
+/// A vector index known at compile time, checked against the lane count
+/// once the container is solved (type.simd/LA1).
+pub(super) struct PendingLaneIndex {
+    pub(super) container: Type,
+    pub(super) index: i128,
+    pub(super) span: rask_ast::Span,
 }
 
 /// An index site validated after inference finalizes (mod.rs).
@@ -9669,7 +9852,7 @@ impl TypeChecker {
         let pointee = match &*inner {
             CType::Char | CType::SignedChar | CType::UnsignedChar => Type::U8,
             CType::Void => Type::Unit,
-            CType::Named(n) => Type::Named(self.types.get_type_id(n)?),
+            CType::Named(n) => Type::Named(self.types.by_def_name(n)?),
             other => scalar_type(rask_c_parse::cexpr::rask_scalar(other, self.types.target())?),
         };
         Some(Type::option(Type::RawPtr(Box::new(pointee))))
@@ -9685,8 +9868,9 @@ impl TypeChecker {
             CType::Void => "void".to_string(),
             CType::Char => "char".to_string(),
             CType::Named(n) => {
-                let short = n.rsplit('.').next().unwrap_or(n);
-                match self.c_names.get(short) {
+                let id = self.types.by_def_name(n);
+                let short = id.map_or_else(|| n.clone(), |id| self.types.shown_name(id));
+                match id.and_then(|id| self.c_names.get(&id)) {
                     Some((CName::Spelled(c), header)) => {
                         if let Some(h) = header {
                             if !headers.contains(h) {
@@ -9729,7 +9913,7 @@ struct CHeader<'a> {
 impl rask_c_parse::cexpr::Header for CHeader<'_> {
     fn field(&self, record: &rask_c_parse::CType, field: &str) -> Option<rask_c_parse::CType> {
         let rask_c_parse::CType::Named(name) = record else { return None };
-        let id = self.checker.types.get_type_id(name)?;
+        let id = self.checker.types.by_def_name(name)?;
         let fields = match self.checker.types.get(id)? {
             rask_types::TypeDef::Struct { fields, .. } | rask_types::TypeDef::Union { fields, .. } => fields,
             _ => return None,

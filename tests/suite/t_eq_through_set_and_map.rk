@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A tuple, optional or struct holding a `Set` or `Map` compares them with
+// their own `eq` (#2453). The checker used to answer "no eq" for every
+// generic type but `Vec`, so a tuple or optional of a set compared the two
+// handles' bytes (two equal sets: false), and a struct holding one got no
+// derived `eq` at all.
+
+struct Sx { s: Set<i64> }
+struct Mx { m: Map<string, i64> }
+
+func set_of(n: i64) -> Set<i64> {
+    mut s: Set<i64> = Set.new()
+    s.insert(n)
+    return s
+}
+
+func map_of(k: string, n: i64) -> Map<string, i64> {
+    mut m: Map<string, i64> = Map.new()
+    m.insert(k, n)
+    return m
+}
+
+test "tuples" {
+    assert (set_of(1), 1) == (set_of(1), 1)
+    assert (set_of(1), 1) != (set_of(2), 1)
+    assert (map_of("a", 1), "x") == (map_of("a", 1), "x")
+    assert (map_of("a", 1), "x") != (map_of("a", 2), "x")
+}
+
+test "optionals" {
+    let a: Set<i64>? = set_of(3)
+    let b: Set<i64>? = set_of(3)
+    let c: Set<i64>? = none
+    assert a == b
+    assert a != c
+    let m1: Map<string, i64>? = map_of("k", 1)
+    let m2: Map<string, i64>? = map_of("k", 1)
+    assert m1 == m2
+}
+
+test "structs holding them derive eq" {
+    assert Sx(s: set_of(1)) == Sx(s: set_of(1))
+    assert Sx(s: set_of(1)) != Sx(s: set_of(2))
+    assert Mx(m: map_of("a", 1)) == Mx(m: map_of("a", 1))
+    assert Mx(m: map_of("a", 1)) != Mx(m: map_of("b", 1))
+}
+
+// A generic struct's derived eq calls each field's own eq. Its written body
+// used to be skipped, so codegen compared the Vec<string> handles' pointers.
+struct Gv<T> { v: Vec<string> }
+struct Gs<T> { s: Set<i64> }
+
+test "generic structs compare field contents" {
+    assert Gv<i64>(v: ["a"]) == Gv<i64>(v: ["a"])
+    assert Gv<i64>(v: ["a"]) != Gv<i64>(v: ["b"])
+    assert Gs<i64>(s: set_of(1)) == Gs<i64>(s: set_of(1))
+}
+
+// The element type is declared after the struct holding the set, and the
+// tree holds a map of itself: neither may decide "no eq" too early.
+struct Bag { s: Set<Hue> }
+enum Hue { Red, Green }
+struct Pt { x: i64 }
+struct Mp { m: Map<string, Pt> }
+struct Tree { name: string, kids: Map<string, Tree> }
+
+test "declaration order and recursion" {
+    mut s1: Set<Hue> = Set.new()
+    s1.insert(Hue.Red)
+    mut s2: Set<Hue> = Set.new()
+    s2.insert(Hue.Red)
+    assert Bag(s: s1) == Bag(s: s2)
+    mut a: Map<string, Pt> = Map.new()
+    a.insert("k", Pt(x: 1))
+    mut b: Map<string, Pt> = Map.new()
+    b.insert("k", Pt(x: 1))
+    assert Mp(m: a) == Mp(m: b)
+    assert Tree(name: "r", kids: Map.new()) == Tree(name: "r", kids: Map.new())
+}

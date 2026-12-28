@@ -2574,8 +2574,12 @@ impl<'a> MirLowerer<'a> {
                 // value was coerced to the slot, so `[7; 3]` into `[i64?; 3]`
                 // stores `7` with its tag and `[b; 2]` into `[i64; 2]` a
                 // widened `b` (#2429).
-                let elem_ty = match self.ctx.node_types.get(&expr.id).map(std::borrow::Cow::into_owned) {
-                    Some(rask_types::Type::Array { elem, .. }) => self.ctx.type_to_mir(&elem),
+                let node_ty = self.ctx.node_types.get(&expr.id).map(std::borrow::Cow::into_owned);
+                let simd = matches!(node_ty, Some(rask_types::Type::SimdVector { .. }));
+                let elem_ty = match node_ty {
+                    Some(rask_types::Type::Array { elem, .. } | rask_types::Type::SimdVector { elem, .. }) => {
+                        self.ctx.type_to_mir(&elem)
+                    }
                     _ => val_ty.clone(),
                 };
                 let val = self.wrap_collection_element(&elem_ty, &val_ty, val);
@@ -2588,7 +2592,11 @@ impl<'a> MirLowerer<'a> {
                 let copy_per_slot = self.ctx.lookup_raw_type(value.id).is_some_and(|t| !self.ctx.is_copy(&t));
                 let elem_size = rask_layout::size_of(&elem_ty, self.ctx.target());
                 let inline = elem_ty.stored_inline_in_array();
-                let array_ty = MirType::Array { elem: Box::new(elem_ty), len };
+                let array_ty = if simd {
+                    MirType::SimdVector { elem: Box::new(elem_ty), lanes: len }
+                } else {
+                    MirType::Array { elem: Box::new(elem_ty), len }
+                };
                 let result_local = self.builder.alloc_temp(array_ty.clone());
                 // The array starts here, as a literal does. The loop's stores
                 // index at run time, so they can't say so themselves, and the
@@ -3059,6 +3067,28 @@ impl<'a> MirLowerer<'a> {
                         unreachable!("just matched")
                     };
                     let payload = payload.as_ref().clone();
+                    // A relabelled box can't stand in for an optional: a
+                    // later `tag(..)` or `??` would read the box's own address
+                    // as the optional (`*hs ?? "-"` gave ""). Read into a
+                    // temporary of the payload's type, it reads the block
+                    // (see `assign_shapes::wraps`). A payload that copies is a
+                    // copy and leaves the box with its owner; one that moves
+                    // is still the box's to the move check.
+                    if let MirType::Option(_) = payload {
+                        let dst = self.builder.alloc_temp(payload.clone());
+                        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                            dst,
+                            rvalue: MirRValue::Use(operand_op),
+                        }));
+                        let copies = self
+                            .ctx
+                            .lookup_raw_type(operand.id)
+                            .is_some_and(|t| self.ctx.is_copy(t.peel_heap()));
+                        if copies {
+                            self.builder.note_copy_in(dst);
+                        }
+                        return Ok((MirOperand::Local(dst), payload));
+                    }
                     if payload.passed_by_address() {
                         return Ok((operand_op, payload));
                     }
@@ -3089,7 +3119,10 @@ impl<'a> MirLowerer<'a> {
                             other => self.ctx.type_to_mir(&other),
                         });
                     match pointee_mir_ty {
-                        Some(ty) if ty.passed_by_address() => (ty, MirRValue::Use(operand_op)),
+                        Some(ty) if ty.passed_by_address() => {
+                            let rvalue = self.aggregate_at(operand_op, &ty);
+                            (ty, rvalue)
+                        }
                         _ => (operand_ty.clone(), MirRValue::Deref(operand_op)),
                     }
                 }
@@ -4391,8 +4424,9 @@ impl<'a> MirLowerer<'a> {
             let (obj_op, obj_ty) = self.lower_expr(object)?;
             let idx_op = self.lower_index_of(object, index)?;
 
-            // Fixed-size arrays: direct memory access (base + index * elem_size)
-            if let MirType::Array { ref elem, len } = obj_ty {
+            // Fixed-size arrays and lane vectors (type.simd/LA1): direct
+            // memory access (base + index * elem_size)
+            if let MirType::Array { ref elem, len } | MirType::SimdVector { ref elem, lanes: len } = obj_ty {
                 self.guard_array_index(&idx_op, len);
                 let elem_size = rask_layout::size_of(elem.as_ref(), self.ctx.target());
                 let result_ty = *elem.clone();
@@ -4473,8 +4507,15 @@ impl<'a> MirLowerer<'a> {
             // big_u64]` is a `[u64; 2]` — taking the first element's type
             // laid the array out at one byte per slot and stored the u64
             // truncated (#649).
+            // A lane literal (type.simd/C1) is built the same way, into a
+            // vector slot.
+            let mut simd = false;
             let checked_elem = match self.ctx.node_types.get(&expr.id).map(std::borrow::Cow::into_owned) {
                 Some(rask_types::Type::Array { elem, .. }) => {
+                    Some(self.ctx.type_to_mir(&elem))
+                }
+                Some(rask_types::Type::SimdVector { elem, .. }) => {
+                    simd = true;
                     Some(self.ctx.type_to_mir(&elem))
                 }
                 _ => None,
@@ -4506,9 +4547,10 @@ impl<'a> MirLowerer<'a> {
                 })
                 .collect();
             let elem_size = rask_layout::size_of(&elem_ty, self.ctx.target());
-            let array_ty = MirType::Array {
-                elem: Box::new(kept_elem),
-                len: elems.len() as u32,
+            let array_ty = if simd {
+                MirType::SimdVector { elem: Box::new(kept_elem), lanes: elems.len() as u32 }
+            } else {
+                MirType::Array { elem: Box::new(kept_elem), len: elems.len() as u32 }
             };
             let result_local = self.builder.alloc_temp(array_ty.clone());
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: result_local }));
@@ -6609,7 +6651,7 @@ impl<'a> MirLowerer<'a> {
         let defs = self.ctx.type_defs;
         let cloned = method == "clone" && args.is_empty();
         let handle = if cloned {
-            defs.uncloneable_handle(&recv)?
+            defs.clone_call_handle(&recv)?
         } else {
             if !self.in_instance() {
                 return None;
@@ -6721,10 +6763,6 @@ impl<'a> MirLowerer<'a> {
         }
 
         if let Some(r) = self.try_lower_discriminant(object, method, args)? {
-            return Ok(r);
-        }
-
-        if let Some(r) = self.try_lower_module_type_method(expr, object, method, args)? {
             return Ok(r);
         }
 
@@ -7092,8 +7130,21 @@ impl<'a> MirLowerer<'a> {
         // A template copy names its type by declaration (#2369). The checker
         // resolved the call against that declaration; the name is only the
         // fallback spelling of the callee.
+        //
+        // A type reached through its module (`collections.Vec`, `sync.Atomic`)
+        // is the same type as the bare spelling, so it takes the same road:
+        // the builtin constructors below fill in arguments the program never
+        // wrote (element size, alignment), keyed on the type's name. A path
+        // that only called `Vec_new` with the written arguments left those
+        // out (#2491). Its name is settled by the resolver, so neither a
+        // local nor an alias of the same spelling stands in for it.
         let (name, declared) = match &object.kind {
             ExprKind::Type(rask_ast::ty::TypeExpr::Declared { name, .. }) => (Some(name.as_str()), true),
+            ExprKind::Field { object: head, field, .. }
+                if self.ctx.names_a_module(head.id) && self.ctx.names_a_type(object.id) =>
+            {
+                (Some(field.as_str()), true)
+            }
             _ => (object.name(), false),
         };
         if let Some(name) = name {
@@ -7119,7 +7170,7 @@ impl<'a> MirLowerer<'a> {
                 None => self.ctx.type_defs.module_named(name).unwrap_or(name),
             };
             // A `comptime N` is the number this instance binds, not a type.
-            if !self.locals.contains_key(name) && self.comptime_len_here(name).is_none() {
+            if declared || (!self.locals.contains_key(name) && self.comptime_len_here(name).is_none()) {
                         // Cross-package call: pkg.func() → direct call to func
                         // Skip builtin stdlib modules — they use prefixed names
                         // (e.g. net.tcp_listen → net_tcp_listen) handled by
@@ -8064,11 +8115,6 @@ impl<'a> MirLowerer<'a> {
             let mut args = all_args;
             args.push(self.sort_pass_arg(object));
             (qualified_name.clone(), args)
-        } else if is_native("Vec_contains") && self.vec_elem_is_buffer(object) {
-            // The byte-compare runtime can't match two equal heap strings —
-            // they hold different pointers. Route strings to a real compare.
-            shape = rask_stdlib::mir_metadata::declared_shape("Vec_contains");
-            ("rask_vec_contains_str".to_string(), all_args)
         } else {
             (qualified_name.clone(), all_args)
         };
@@ -8629,44 +8675,6 @@ impl<'a> MirLowerer<'a> {
             .then(|| type_name.clone())
     }
 
-    /// `module.Type.method()` → flattened `Type_method` qualified call.
-    fn try_lower_module_type_method(
-        &mut self,
-        expr: &Expr,
-        object: &Expr,
-        method: &String,
-        args: &[CallArg],
-    ) -> Result<Option<TypedOperand>, LoweringError> {
-        // Module.Type.method() pattern: time.Instant.now() → Instant_now.
-        // The resolver bound the qualifier to a module and the whole to a
-        // type; a local, a module const, an enum value (`Level.Low.label()`,
-        // #400) or a scalar constant (`f64.INFINITY.neg()`) is none of those.
-        if let ExprKind::Field { object: inner_obj, field: type_name, .. } = &object.kind {
-            if self.ctx.names_a_module(inner_obj.id) && self.ctx.names_a_type(object.id) {
-                let callee = self
-                    .ctx
-                    .call_target(expr.id)
-                    .unwrap_or_else(|| crate::Callee::Native(format!("{}_{}", type_name, method)));
-                let mut arg_operands = Vec::new();
-                for arg in args {
-                    let (op, _) = self.lower_expr(&arg.expr)?;
-                    arg_operands.push(op);
-                }
-                let ret_ty = self
-                    .sig_ret_ty(&callee)
-                    .unwrap_or_else(|| self.call_ret_ty(&callee, expr.id));
-                let result_local = self.builder.alloc_temp(ret_ty.clone());
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
-                    dst: Some(result_local),
-                    func: self.ctx.call_ref(callee),
-                    args: arg_operands,
-                }));
-                return Ok(Some((MirOperand::Local(result_local), ret_ty)));
-            }
-        }
-        Ok(None)
-    }
-
     /// Byte size of what `expr`'s pointer points at — `*u8` → 1, `*i64` → 8.
     /// The size the pointee has in memory, struct or not. Only scalars used to
     /// answer, so `p.add(1)` on a `*Point` stepped one word instead of one
@@ -8773,14 +8781,38 @@ impl<'a> MirLowerer<'a> {
         let (addr, ty) = self.pointer_place_address(expr)?;
         if ty.passed_by_address() {
             self.emit_pointer_check(&addr, false, rask_layout::size_of(&ty, self.ctx.target()) as i64);
-            let dst = self.builder.alloc_temp(ty.clone());
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                dst,
-                rvalue: MirRValue::Use(addr),
-            }));
-            return Ok((MirOperand::Local(dst), ty));
+            return Ok((self.copy_aggregate_at(addr, &ty), ty));
         }
         Ok(self.emit_pointee_load(addr, ty))
+    }
+
+    /// A temporary holding a copy of the aggregate at `addr`.
+    fn copy_aggregate_at(&mut self, addr: MirOperand, ty: &MirType) -> MirOperand {
+        let dst = self.builder.alloc_temp(ty.clone());
+        let rvalue = self.aggregate_at(addr, ty);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst, rvalue }));
+        MirOperand::Local(dst)
+    }
+
+    /// The aggregate of type `ty` lying at `addr`, for an assignment to copy.
+    ///
+    /// `dst = addr` says that for a struct, but into an optional it says
+    /// "wrap this word": a plain value assigned to a `T?` is a present one,
+    /// and `assign_shapes` writes it as `Some(addr)`. Reading `p.n` on an
+    /// `n: i64?` came back present with the address as its payload, and
+    /// `take p.s` handed back an empty string (#2432); so did `p.read()`. A
+    /// field read at offset zero is the copy-from-here form an optional
+    /// destination keeps.
+    pub(crate) fn aggregate_at(&self, addr: MirOperand, ty: &MirType) -> MirRValue {
+        match ty {
+            MirType::Option(_) => MirRValue::Field {
+                base: addr,
+                field_index: 0,
+                byte_offset: Some(0),
+                access: FieldAccess::InPlace(rask_layout::size_of(ty, self.ctx.target())),
+            },
+            _ => MirRValue::Use(addr),
+        }
     }
 
     /// The pointee's own type, for a pointer to a number, a bool or a char.
@@ -8999,6 +9031,9 @@ impl<'a> MirLowerer<'a> {
                 }
                 if let Some(want) = self.aggregate_pointee(object) {
                     self.emit_pointer_check(obj_op, false, rask_layout::size_of(&want, self.ctx.target()) as i64);
+                    if let MirType::Option(_) = want {
+                        return Ok(Some((self.copy_aggregate_at(obj_op.clone(), &want), want)));
+                    }
                     return Ok(Some((obj_op.clone(), want)));
                 }
             }
@@ -9008,7 +9043,10 @@ impl<'a> MirLowerer<'a> {
                 .or_else(|| self.aggregate_pointee(object));
             if let Some(want) = stored {
                 if method == "write" && args.len() == 1 {
-                    let (val, _) = self.lower_expr(&args[0].expr)?;
+                    // `po.write(5)` on a `*i64?` stores a present optional,
+                    // not 16 bytes copied from address 5.
+                    let (val, val_ty) = self.lower_expr(&args[0].expr)?;
+                    let (val, _) = self.coerce_arg(val, val_ty, &want, false);
                     let val = self.as_slot_value(val, &want);
                     let addr = match obj_op {
                         MirOperand::Local(id) => *id,
@@ -9116,7 +9154,7 @@ impl<'a> MirLowerer<'a> {
 
     /// Desugared operator methods (`a + b` -> `a.add(b)`, `-a` -> `a.neg()`).
     /// Emits a native BinaryOp/UnaryOp unless the receiver needs a runtime
-    /// call (strings, SIMD) or has a user operator overload.
+    /// call (strings) or has a user operator overload.
     fn try_lower_operator_method(
         &mut self,
         call: rask_ast::NodeId,
@@ -9170,11 +9208,19 @@ impl<'a> MirLowerer<'a> {
         // `implements` conformance already returned above.
         //
         // The receiver's checked type answers the rest. A number, `bool` or
-        // `char` has the machine instruction; a string, a raw pointer (`p.add(n)`
-        // is pointer arithmetic, not `+`) or a SIMD vector is a runtime call.
+        // `char` has the machine instruction; a string or a raw pointer (`p.add(n)`
+        // is pointer arithmetic, not `+`) is a runtime call.
         // Anything else is a call when its type declares the method or it is an
         // `any I` (`adder.add(mutate n)` lowered as `+` vanished, #1676), and
         // otherwise the structural comparison a derived `eq`/`lt` stands for.
+        if let MirType::SimdVector { elem, lanes } = obj_ty {
+            return self.lower_lane_operator(method, args, obj_op, elem, *lanes);
+        }
+        if let ([arg], Some(bin)) = (args, operator_method_to_binop(method)) {
+            if matches!(self.ctx.lookup_raw_type(arg.expr.id).as_deref(), Some(rask_types::Type::SimdVector { .. })) {
+                return self.lower_scalar_lane_operator(bin, obj_op, &arg.expr).map(Some);
+            }
+        }
         let skip_binop = {
             use rask_types::Type;
             match self.ctx.lookup_raw_type(object.id).as_deref() {
@@ -9183,7 +9229,7 @@ impl<'a> MirLowerer<'a> {
                     | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::U128 | Type::Usize
                     | Type::F32 | Type::F64 | Type::Bool | Type::Char,
                 ) => false,
-                Some(Type::String | Type::Bytes | Type::RawPtr(_) | Type::SimdVector { .. }) => true,
+                Some(Type::String | Type::Bytes | Type::RawPtr(_)) => true,
                 _ => {
                     matches!(obj_ty, MirType::Buffer | MirType::InterfaceObject { .. })
                         || self.receiver_declares_method(call, method)
@@ -9277,6 +9323,118 @@ impl<'a> MirLowerer<'a> {
         }
         } // end if !skip_binop
         Ok(None)
+    }
+
+    /// A lane-wise operator on a `Lanes<T, N>` (type.simd/A1–A4): the scalar
+    /// operation once per lane, into a new vector. Each lane is the scalar
+    /// instruction, so it gives the scalar's exact bits and integer lanes trap
+    /// on overflow like any integer (DT1). A scalar operand fills every lane
+    /// (A3).
+    fn lower_lane_operator(
+        &mut self,
+        method: &str,
+        args: &[CallArg],
+        obj_op: &MirOperand,
+        elem: &MirType,
+        lanes: u32,
+    ) -> Result<Option<TypedOperand>, LoweringError> {
+        let vec_ty = MirType::SimdVector { elem: Box::new(elem.clone()), lanes };
+        let elem_size = rask_layout::size_of(elem, self.ctx.target());
+        enum Op {
+            Binary(crate::operand::BinOp, MirOperand, bool),
+            Unary(crate::operand::UnaryOp),
+            // `clone` (T6): the lanes copied into a fresh vector.
+            Copy,
+        }
+        let op = match (operator_method_to_binop(method), operator_method_to_unaryop(method), args) {
+            (Some(bin), _, [arg]) => {
+                let (rhs, rhs_ty) = self.lower_expr(&arg.expr)?;
+                Op::Binary(bin, rhs, matches!(rhs_ty, MirType::SimdVector { .. }))
+            }
+            (_, Some(un), []) => Op::Unary(un),
+            _ if method == "clone" && args.is_empty() => Op::Copy,
+            // `{v:debug}` renders it as an array's lanes, further on.
+            _ => return Ok(None),
+        };
+        let result = self.builder.alloc_temp(vec_ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: result }));
+        let lane_of = |this: &mut Self, base: &MirOperand, i: u32| -> MirOperand {
+            let lane = this.builder.alloc_temp(elem.clone());
+            this.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: lane,
+                rvalue: MirRValue::ArrayIndex {
+                    base: base.clone(),
+                    index: MirOperand::Constant(MirConst::Int(i as i64)),
+                    elem_size,
+                },
+            }));
+            MirOperand::Local(lane)
+        };
+        for i in 0..lanes {
+            let left = lane_of(self, obj_op, i);
+            let rvalue = match &op {
+                Op::Binary(bin, rhs, rhs_is_vector) => {
+                    let right = if *rhs_is_vector { lane_of(self, rhs, i) } else { rhs.clone() };
+                    MirRValue::BinaryOp { op: *bin, left, right }
+                }
+                Op::Unary(un) => MirRValue::UnaryOp { op: *un, operand: left },
+                Op::Copy => MirRValue::Use(left),
+            };
+            let out = self.builder.alloc_temp(elem.clone());
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: out, rvalue }));
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
+                addr: result,
+                offset: i * elem_size,
+                value: MirOperand::Local(out),
+                store_size: elem_size,
+                field: None,
+            }));
+        }
+        Ok(Some((MirOperand::Local(result), vec_ty)))
+    }
+
+    /// `k * v`: a scalar on the left of a lane-wise operator fills every lane
+    /// (type.simd/A3). The scalar stays on the left of each lane's
+    /// operation, so `k - v` is `k - v[i]`.
+    fn lower_scalar_lane_operator(
+        &mut self,
+        bin: crate::operand::BinOp,
+        scalar: &MirOperand,
+        vector: &Expr,
+    ) -> Result<TypedOperand, LoweringError> {
+        let (vec_op, vec_ty) = self.lower_expr(vector)?;
+        let MirType::SimdVector { ref elem, lanes } = vec_ty else {
+            return Err(LoweringError::InvalidConstruct(
+                "the checker typed a lane vector where lowering found none".to_string(),
+            ));
+        };
+        let elem_size = rask_layout::size_of(&**elem, self.ctx.target());
+        let result = self.builder.alloc_temp(vec_ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: result }));
+        for i in 0..lanes {
+            let lane = self.builder.alloc_temp((**elem).clone());
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: lane,
+                rvalue: MirRValue::ArrayIndex {
+                    base: vec_op.clone(),
+                    index: MirOperand::Constant(MirConst::Int(i as i64)),
+                    elem_size,
+                },
+            }));
+            let out = self.builder.alloc_temp((**elem).clone());
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: out,
+                rvalue: MirRValue::BinaryOp { op: bin, left: scalar.clone(), right: MirOperand::Local(lane) },
+            }));
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
+                addr: result,
+                offset: i * elem_size,
+                value: MirOperand::Local(out),
+                store_size: elem_size,
+                field: None,
+            }));
+        }
+        Ok((MirOperand::Local(result), vec_ty))
     }
 
     /// Integer arithmetic on two widths, with the narrower operand widened to
@@ -10632,10 +10790,10 @@ impl<'a> MirLowerer<'a> {
             // element the helper can't read (a tuple, a struct). `[1, 2, 3]`
             // used to render as a bare `…` on native and `[1, 2, 3]` on the
             // interpreter.
-            MirType::Array { elem, len } if depth + 1 < MAX_DEPTH => {
+            MirType::Array { elem, len } | MirType::SimdVector { elem, lanes: len } if depth + 1 < MAX_DEPTH => {
                 self.debug_render_array(op, elem, *len, decl, depth + 1)
             }
-            MirType::Array { .. } => {
+            MirType::Array { .. } | MirType::SimdVector { .. } => {
                 Ok(MirOperand::Constant(MirConst::String("[…]".to_string())))
             }
             // A Vec, or anything else that reached MIR as a bare pointer. The

@@ -101,7 +101,7 @@ pub fn settle(ty: &Type, unsolved: Unsolved, is_param: IsParam) -> Option<Type> 
         Type::Result { ok, err } => Type::Result { ok: Box::new(go(ok)?), err: Box::new(go(err)?) },
         Type::RawPtr(inner) => Type::RawPtr(Box::new(go(inner)?)),
         t @ Type::InterfaceObject { .. } => t.try_map_interface_args(|a| go(a))?,
-        Type::SimdVector { elem, lanes } => Type::SimdVector { elem: Box::new(go(elem)?), lanes: *lanes },
+        Type::SimdVector { elem, lanes } => Type::SimdVector { elem: Box::new(go(elem)?), lanes: lanes.map_opt(|t| go(t))? },
         other => other.clone(),
     })
 }
@@ -641,7 +641,10 @@ fn size_align_in(ty: &Type, cache: &LayoutCache, on_unknown: &mut dyn Unknown) -
             let l = wrapper_layout_in(ty, cache, on_unknown)?;
             (l.size, l.align)
         }
-        Type::SimdVector { elem, lanes } => simd_layout(size_align_in(elem, cache, on_unknown)?.0, *lanes),
+        Type::SimdVector { elem, lanes } => match lanes.known() {
+            Some(n) => simd_layout(size_align_in(elem, cache, on_unknown)?.0, n),
+            None => return on_unknown.unknown(format_args!("lane count `{lanes}` is not known yet"), w),
+        },
         Type::Never => (0, 1),
         Type::None => (0, 1),
         Type::InterfaceObject { .. } => fat_pointer(w),
@@ -758,6 +761,7 @@ pub fn substitute_inside(ty: &Type, subst: &std::collections::HashMap<&str, &Typ
         Type::Tuple(elems) => Type::Tuple(elems.iter().map(go).collect()),
         Type::Union(members) => Type::Union(members.iter().map(go).collect()),
         Type::Array { elem, len } => Type::Array { elem: Box::new(go(elem)), len: len.map(go) },
+        Type::SimdVector { elem, lanes } => Type::SimdVector { elem: Box::new(go(elem)), lanes: lanes.map(go) },
         t @ Type::InterfaceObject { .. } => t.map_interface_args(go),
         // `Two<*T, string>` inside `Wrap<T>` is `Two<*i64, string>` in
         // `Wrap<i64>`; left as `*T` it named no instance (#2444).
@@ -766,7 +770,6 @@ pub fn substitute_inside(ty: &Type, subst: &std::collections::HashMap<&str, &Typ
             params: params.iter().map(|p| rask_types::FnParam { mode: p.mode, ty: go(&p.ty) }).collect(),
             ret: Box::new(go(ret)),
         },
-        Type::SimdVector { elem, lanes } => Type::SimdVector { elem: Box::new(go(elem)), lanes: *lanes },
         Type::Assoc { base, name } => Type::Assoc { base: Box::new(go(base)), name: name.clone() },
         Type::Unit | Type::Bool | Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128 | Type::Isize
         | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::U128 | Type::Usize | Type::F32 | Type::F64
@@ -848,17 +851,16 @@ fn stand_ins(def: &TypeDef) -> Vec<Type> {
 /// `ty` with only its array-length parameters substituted.
 fn with_lengths(ty: &Type, subst: &HashMap<&str, &Type>) -> Type {
     let go = |t: &Type| with_lengths(t, subst);
-    match ty {
-        Type::Array { elem, len } => Type::Array {
-            elem: Box::new(go(elem)),
-            len: len.map(|t| match t {
-                Type::UnresolvedNamed(name) => match subst.get(name.as_str()) {
-                    Some(n @ Type::Len(_)) => (*n).clone(),
-                    _ => t.clone(),
-                },
-                other => other.clone(),
-            }),
+    let length = |t: &Type| match t {
+        Type::UnresolvedNamed(name) => match subst.get(name.as_str()) {
+            Some(n @ Type::Len(_)) => (*n).clone(),
+            _ => t.clone(),
         },
+        other => other.clone(),
+    };
+    match ty {
+        Type::Array { elem, len } => Type::Array { elem: Box::new(go(elem)), len: len.map(length) },
+        Type::SimdVector { elem, lanes } => Type::SimdVector { elem: Box::new(go(elem)), lanes: lanes.map(length) },
         Type::Tuple(elems) => Type::Tuple(elems.iter().map(go).collect()),
         Type::Union(members) => Type::Union(members.iter().map(go).collect()),
         Type::Result { ok, err } => Type::Result { ok: Box::new(go(ok)), err: Box::new(go(err)) },
@@ -877,7 +879,7 @@ fn with_lengths(ty: &Type, subst: &HashMap<&str, &Type>) -> Type {
 /// The parameter names `ty` uses as array lengths.
 fn array_length_params<'t>(ty: &'t Type, out: &mut std::collections::HashSet<&'t str>) {
     match ty {
-        Type::Array { elem, len } => {
+        Type::Array { elem, len } | Type::SimdVector { elem, lanes: len } => {
             if let ArrayLen::Of(t) = len {
                 if let Type::UnresolvedNamed(name) = &**t {
                     out.insert(name);
@@ -1320,6 +1322,7 @@ fn type_arg_key(
         // `[i64; 3]` and `[i64; 4]` are different instantiations, so the
         // length is part of the key.
         Type::Array { elem, len } => format!("arr{}${}", len, type_arg_key(elem, type_names)?),
+        Type::SimdVector { elem, lanes } => format!("simd{}${}", lanes, type_arg_key(elem, type_names)?),
         // A `comptime N` argument: `Buf<4>` and `Buf<2>` are different instances.
         Type::Len(n) => format!("len{n}"),
         // A closure argument. The arity goes in the key because the parameters
@@ -1379,7 +1382,6 @@ fn type_arg_key(
             }
             format!("union{}${}", members.len(), parts.join("$"))
         }
-        Type::SimdVector { elem, lanes } => format!("simd{}${}", lanes, type_arg_key(elem, type_names)?),
         Type::None => "none".to_string(),
         Type::Never => "never".to_string(),
         // Not settled: no identity to key a layout by.

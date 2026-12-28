@@ -217,6 +217,9 @@ pub enum LinkLoss {
     RackFreed,
     /// Its rack was freed when the variable holding it went out of scope.
     RackOutOfScope,
+    /// Its rack was moved into a container, and an element taken out of
+    /// that container at an index or key not provably another was freed.
+    ElementFreed,
 }
 
 /// One thing the check found wrong.
@@ -1839,7 +1842,9 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
         let mut grew = false;
         for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
             let MirStmtKind::Assign { dst, rvalue } = &stmt.kind else { continue };
-            if named(*dst) || root.contains_key(dst) {
+            // A copy is its own value, not another name for its source:
+            // `let c = *hb` on a `Heap<i64?>` reads the box and leaves it.
+            if named(*dst) || root.contains_key(dst) || func.copies_in.contains(dst) {
                 continue;
             }
             let (src, by_address) = match rvalue {
@@ -2802,9 +2807,13 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
                 // A match arm binding a variant's payload: what was owed is
                 // the binding's now (`More(h, next) => …` owes `h`, not the
                 // list it came from). Reading the tag alone settles nothing.
+                // Nor does binding the payload of a box's optional: `(*hb)?
+                // as g` reads through `hb`, which still owes its `drop`.
                 if frame.can_hold_linear(*dst) && frame.is_variant_value(base) {
                     if let Some(v) = uses::operand_local(base).and_then(|b| frame.linear(b)) {
-                        frame.settle(v, state);
+                        if frame.is_variant_value(&MirOperand::Local(v)) {
+                            frame.settle(v, state);
+                        }
                     }
                 }
             }

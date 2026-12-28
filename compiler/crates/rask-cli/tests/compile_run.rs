@@ -2270,6 +2270,19 @@ fn module_names_can_be_bound_as_locals() {
     }
 }
 
+// #2483: the fix on a refused `discard` names the calls that consume that
+// type, the list the leak errors use. It used to say `.close()` for every
+// resource, so following it on a type without one was a "no method" error.
+#[test]
+fn discard_fix_names_the_types_consuming_calls() {
+    let (failed, out) = compile_error_output("resource_discard_fix.rk");
+    assert!(failed, "discard on a resource is refused: {}", out);
+    assert!(out.contains("fix: replace `discard c` with `c.close()` or `c.finish()`"), "{}", out);
+    assert!(out.contains("fix: replace `discard l` with `l.release()`"), "{}", out);
+    assert!(!out.contains("l.close()") && !out.contains("b.close()"), "no made-up `close`: {}", out);
+    assert!(out.contains("fix: `Boxed` has no consuming method"), "{}", out);
+}
+
 // #530 / PM4: an argument going into a `mutate` parameter is written
 // `mutate arg`. The asymmetry is the point — a misread *move* is caught by the
 // use-after-move check, a misread mutation isn't, so the uncatchable one gets
@@ -3659,6 +3672,42 @@ fn error_resource_array() {
     // the type turns up. The marker gate checks each line.
     assert!(compile_error("resource_array.rk"),
         "should reject a fixed array of resources");
+}
+
+#[test]
+fn error_refused_written_type_reports_once() {
+    // #2500: a written type the checker refuses for its shape (RC6, VS12)
+    // is reported once. The initializer still fills that shape, so it isn't
+    // blamed again with a mismatch (RC6) or a second size error (VS12).
+    let out = check_output(
+        "import memory.Heap\n@resource\nstruct Conn { id: i32 }\n\
+         func main() {\n    let a: [Heap<Conn>?; 2] = [Heap(Conn(id: 1)), none]\n}\n",
+    );
+    assert!(out.contains("E0860"), "{out}");
+    assert!(!out.contains("E0308"), "no mismatch on the same line: {out}");
+
+    // The same for a module constant and a return type: one E0860 each.
+    let out = check_output(
+        "import memory.Heap\n@resource\nstruct Conn { id: i32 }\n\
+         const A: [Heap<Conn>?; 2] = [Heap(Conn(id: 1)), none]\n\
+         func mk() -> [Heap<Conn>?; 2] {\n    return [Heap(Conn(id: 2)), none]\n}\n\
+         func main() {\n}\n",
+    );
+    assert_eq!(out.matches("E0860").count(), 2, "{out}");
+    assert!(!out.contains("E0308"), "no mismatch on the same line: {out}");
+
+    let out = check_output(
+        "func main() {\n    let big: [i64?; 100000000] = [none; 100000000]\n}\n",
+    );
+    assert_eq!(out.matches("E0980").count(), 1, "one size error: {out}");
+
+    // Only the value filling the refused slot is let off: an oversized
+    // value elsewhere of the same type is its own mistake.
+    let out = check_output(
+        "func eat(p: [i64; 100000000]) {\n}\n\
+         func main() {\n    let other = [0; 100000000]\n}\n",
+    );
+    assert_eq!(out.matches("E0980").count(), 2, "both size errors: {out}");
 }
 
 #[test]
@@ -11963,4 +12012,44 @@ func main() {
         let combined = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         assert!(out.status.success() && combined.contains("done"), "{args:?}:\n{combined}");
     }
+}
+
+/// A crash on a bad read says where it landed (#2339). Under valgrind a fault
+/// on a mapped-but-protected page is otherwise silent, so this line is the
+/// only record. A wild pointer has no reported address, and must not read as
+/// a null dereference ("at 0x0").
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn a_bad_read_names_its_address() {
+    let rask = rask_binary();
+    let bin_path = std::env::temp_dir()
+        .join(format!("rask_fatal_fault_{}_{}", std::process::id(), next_tmp_id()));
+    let compile_out = Command::new(&rask)
+        .arg("compile")
+        .arg(fixture("fatal_fault.rk"))
+        .arg("-o")
+        .arg(&bin_path)
+        .env("RASK_RUNTIME_DIR", runtime_dir())
+        .output()
+        .expect("failed to run rask compile");
+    assert!(
+        compile_out.status.success(),
+        "rask compile failed:\n{}",
+        String::from_utf8_lossy(&compile_out.stderr)
+    );
+    let run = |which: &str| {
+        use std::os::unix::process::ExitStatusExt;
+        let out = Command::new(&bin_path).arg(which).output().expect("run");
+        (String::from_utf8_lossy(&out.stderr).to_string(), out.status.signal())
+    };
+    let (unmapped, sig) = run("unmapped");
+    let protected = run("protected").0;
+    let wild = run("wild").0;
+    let _ = std::fs::remove_file(&bin_path);
+
+    assert_eq!(sig, Some(11), "still dies of SIGSEGV: {unmapped}");
+    assert!(unmapped.contains("fatal: SIGSEGV at 0x10 (unmapped)"), "{unmapped}");
+    assert!(protected.contains("(mapped, access not permitted)"), "{protected}");
+    assert!(!protected.contains("at 0x0 "), "{protected}");
+    assert!(wild.contains("fatal: SIGSEGV (address not reported"), "{wild}");
 }

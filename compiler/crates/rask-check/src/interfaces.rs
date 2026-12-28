@@ -372,7 +372,7 @@ impl<'a> InterfaceChecker<'a> {
         // container of encodable elements, or a struct/enum whose fields all
         // encode qualifies. These aren't registered as interfaces, so short-circuit
         // before the method-based logic (which would fail with UnknownInterface).
-        let interface_name = interface.to_string();
+        let interface_name = self.types.shown_interface(interface);
         let base = self.types.interface_name(interface);
         let base_interface = base.as_str();
 
@@ -1089,6 +1089,10 @@ impl<'a> InterfaceChecker<'a> {
                 elem: Box::new(Self::apply_subst(elem, subst)),
                 len: len.map(|t| Self::apply_subst(t, subst)),
             },
+            Type::SimdVector { elem, lanes: len } => Type::SimdVector {
+                elem: Box::new(Self::apply_subst(elem, subst)),
+                lanes: len.map(|t| Self::apply_subst(t, subst)),
+            },
             Type::Tuple(elems) => {
                 Type::Tuple(elems.iter().map(|e| Self::apply_subst(e, subst)).collect())
             }
@@ -1472,6 +1476,10 @@ impl<'a> InterfaceChecker<'a> {
                 elem: Box::new(self.normalize(elem)),
                 len: len.map(|t| self.normalize(t)),
             },
+            Type::SimdVector { elem, lanes: len } => Type::SimdVector {
+                elem: Box::new(self.normalize(elem)),
+                lanes: len.map(|t| self.normalize(t)),
+            },
             Type::Union(parts) => Type::Union(parts.iter().map(|p| self.normalize(p)).collect()),
             other => other.clone(),
         }
@@ -1531,20 +1539,8 @@ impl<'a> InterfaceChecker<'a> {
     /// `var` is what a type variable is called.
     fn type_name_with(&self, ty: &Type, var: &str) -> String {
         match ty {
-            Type::Named(id) => {
-                if let Some(def) = self.types.get(*id) {
-                    match def {
-                        TypeDef::Struct { name, .. } => name.clone(),
-                        TypeDef::Enum { name, .. } => name.clone(),
-                        TypeDef::Interface { name, .. } => name.clone(),
-                        TypeDef::Union { name, .. } => name.clone(),
-                        TypeDef::NominalAlias { name, .. } => name.clone(),
-                        TypeDef::Primitive { name, .. } => name.clone(),
-                    }
-                } else {
-                    format!("Type({})", id.0)
-                }
-            }
+            Type::Named(id) if self.types.get(*id).is_some() => self.types.shown_name(*id),
+            Type::Named(id) => format!("Type({})", id.0),
             Type::Unit => "()".to_string(),
             Type::Var(_) => var.to_string(),
             Type::Generic { base, args } => {
@@ -1555,7 +1551,7 @@ impl<'a> InterfaceChecker<'a> {
                         other => format!("{}", other),
                     })
                     .collect();
-                format!("{}<{}>", self.types.type_name(*base), inner.join(", "))
+                format!("{}<{}>", self.types.shown_name(*base), inner.join(", "))
             }
             Type::UnresolvedGeneric { name, args } => {
                 let inner: Vec<String> = args
@@ -2136,6 +2132,10 @@ pub fn substitute_type(ty: &Type, map: &HashMap<String, Type>) -> Type {
         Type::Array { elem, len } => Type::Array {
             elem: Box::new(substitute_type(elem, map)),
             len: len.map(|t| substitute_type(t, map)),
+        },
+        Type::SimdVector { elem, lanes: len } => Type::SimdVector {
+            elem: Box::new(substitute_type(elem, map)),
+            lanes: len.map(|t| substitute_type(t, map)),
         },
         Type::Result { ok, err } => Type::Result {
             ok: Box::new(substitute_type(ok, map)),

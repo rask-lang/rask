@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a generic struct instance that holds a vector with an impossible
+// lane count.
+//
+// `Buf<3>` makes its field an `f32x3` though no function names that type.
+// Only function bodies were checked, so this compiled and ran.
+
+import math.Lanes
+
+struct Buf<comptime N: usize> {
+    v: Lanes<f32, N>
+}
+
+func main() {
+    // ERROR: `f32x3` has 3 lanes [E1005]
+    let b = Buf<3>(v: [1.0, 2.0, 3.0])
+    println("{b.v[0]}")
+}

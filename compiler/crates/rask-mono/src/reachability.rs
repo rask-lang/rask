@@ -137,7 +137,7 @@ pub struct Monomorphizer<'a> {
     /// The field defaults each decoded struct calls (`note_decode_defaults`).
     pub decode_defaults: HashMap<(rask_layout::LayoutKey, String), crate::FuncId>,
     /// Type → the `generate` that builds it as a claim input (type.claims/IN2).
-    pub claim_generators: HashMap<String, crate::FuncId>,
+    pub claim_generators: HashMap<rask_types::TypeId, crate::FuncId>,
     /// Type -> how it decodes through its own `decode` (`queue_decode_defaults`).
     pub custom_decodes: HashMap<String, crate::CustomDecodeFn>,
     /// Each generic instance a decode builds (`queue_decode_defaults`). The
@@ -1074,6 +1074,10 @@ impl<'a> Monomorphizer<'a> {
                 elem: Box::new(Self::nameable_type(elem, types)?),
                 len: len.map_opt(|t| Self::nameable_type(t, types))?,
             }),
+            Type::SimdVector { elem, lanes: len } => Some(Type::SimdVector {
+                elem: Box::new(Self::nameable_type(elem, types)?),
+                lanes: len.map_opt(|t| Self::nameable_type(t, types))?,
+            }),
             // `Wrap<any Shape>` is an instance of its own: the object is two
             // words where the shared layout's slot is one. Without a name its
             // methods ran the shared body, whose `self` is a `Wrap<T>`.
@@ -1088,9 +1092,6 @@ impl<'a> Monomorphizer<'a> {
             Type::Union(members) => Some(Type::Union(
                 members.iter().map(|m| Self::nameable_type(m, types)).collect::<Option<_>>()?,
             )),
-            Type::SimdVector { elem, lanes } => {
-                Some(Type::SimdVector { elem: Box::new(Self::nameable_type(elem, types)?), lanes: *lanes })
-            }
             Type::None | Type::Unit | Type::Never | Type::Len(_) => Some(ty.clone()),
             // Not settled: nothing to name an instance by.
             Type::Var(_) | Type::Assoc { .. } | Type::Error => None,
@@ -1246,11 +1247,13 @@ impl<'a> Monomorphizer<'a> {
                 // A type that builds itself is built by its `generate`, and
                 // its fields are that function's business.
                 if typed.types.builds_claim_inputs(*id) {
-                    let name = typed.types.type_name(*id);
-                    let method = format!("{name}_generate");
-                    if self.method_table.contains_key(&method) {
-                        if let Some(id) = self.enqueue(method, Vec::new()) {
-                            self.claim_generators.insert(name, id);
+                    let symbol = typed
+                        .types
+                        .method_body(ty, "generate", None)
+                        .and_then(|decl| self.bound_symbols.get(&decl).cloned());
+                    if let Some(symbol) = symbol {
+                        if let Some(func) = self.enqueue(symbol, Vec::new()) {
+                            self.claim_generators.insert(*id, func);
                         }
                     }
                     return;

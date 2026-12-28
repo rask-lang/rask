@@ -1536,11 +1536,22 @@ pub(crate) fn zero_stores(addr: LocalId, offset: u32, size: u32) -> Vec<MirStmt>
 /// A `mutate` argument: the callee may release what the slot holds and store
 /// a new value. Passed as an address into a name (`swap(mutate w.items)`),
 /// the write lands in that name's slot, the same as a field store there.
+///
+/// Only a slot the callee was given the address of can get a new value. A
+/// `Vec` or `Map` handed over as the word it is (`w.items.remove_where(f)`
+/// into a Rask-bodied `mutate self`) is changed inside its header; every name
+/// holding that word still names it, so the call changes nothing here. Read
+/// as a rewrite, the field counted as moved out at the call and the struct
+/// was left empty; read as a write-through, the word loaded for the call
+/// became the vector's only owner, so a closure that loaded it from a
+/// capture freed the caller's vector.
 fn mutated_through(arg: &MirOperand, ref_of: &HashMap<LocalId, LocalId>, frame: &Frame, ev: &mut Vec<Event>) {
     let Some(a) = uses::operand_local(arg) else { return };
     if frame.tracked(&a) {
-        ev.push(Event::Rewrite(a));
-        ev.push(Event::WriteThrough(a));
+        if frame.by_address(&a) {
+            ev.push(Event::Rewrite(a));
+            ev.push(Event::WriteThrough(a));
+        }
     } else if let Some(root) = ref_of.get(&a).copied().filter(|r| frame.tracked(r)) {
         ev.push(Event::Rewrite(root));
         if frame.by_address(&root) {

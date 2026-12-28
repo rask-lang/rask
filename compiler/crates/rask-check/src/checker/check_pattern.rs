@@ -62,6 +62,10 @@ pub(super) fn normalize_type(ty: &Type, types: &TypeTable) -> Type {
             elem: Box::new(normalize_type(elem, types)),
             len: len.map(|t| normalize_type(t, types)),
         },
+        Type::SimdVector { elem, lanes: len } => Type::SimdVector {
+            elem: Box::new(normalize_type(elem, types)),
+            lanes: len.map(|t| normalize_type(t, types)),
+        },
         Type::Fn { params, ret } => Type::Fn {
             params: params.iter().map(|p| p.map(|p| normalize_type(p, types))).collect(),
             ret: Box::new(normalize_type(ret, types)),
@@ -1338,9 +1342,13 @@ impl TypeChecker {
         let qualifier_matches = qualifier.is_none_or(|id| id == type_id);
         // The qualifier is another type that prints like the scrutinee's:
         // the program's `Color` against the stdlib's.
-        let namesake = qualifier.is_some_and(|id| {
-            id != type_id && self.types.written_name(&self.types.type_name(id)) == self.types.written_name(&self.types.type_name(type_id))
-        });
+        let namesake = qualifier
+            .filter(|&id| {
+                id != type_id
+                    && self.types.written_name(&self.types.type_name(id))
+                        == self.types.written_name(&self.types.type_name(type_id))
+            })
+            .map(|id| self.types.shown_name(id));
         // A struct read by a bare name is a destructure, not a variant.
         if !is_enum && !name.contains('.') {
             return false;
@@ -1700,7 +1708,7 @@ impl TypeChecker {
                 pattern: name.to_string(),
                 scrutinee: settled,
                 variants: Vec::new(),
-                namesake: false,
+                namesake: None,
                 span,
             });
             Some(Type::Error)

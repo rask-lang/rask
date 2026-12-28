@@ -3,8 +3,7 @@
 //! the interpreter's drift tests, and which layer each lives in.
 //!
 //! A type declared in `stdlib/*.rk` answers from its declaration, the
-//! primitives included (stdlib/int.rk, float.rk, char.rk). Only the SIMD
-//! vectors, which no stdlib file declares, have a list here.
+//! primitives included (stdlib/int.rk, float.rk, char.rk).
 
 /// Where a stdlib type or module lives in the compilation pipeline.
 ///
@@ -26,7 +25,6 @@ pub fn type_layer(type_name: &str) -> StdlibLayer {
         | "f64" | "bool" | "char" | "string" | "bytes"
         | "Vec" | "Map" | "Rack" | "Link"
         | "Result" | "Option"
-        | "f32x4" | "f32x8" | "f64x2" | "f64x4" | "i32x4" | "i32x8"
         | "JsonValue" | "Path" | "Duration" => StdlibLayer::Pure,
 
         "Handle" | "Sender" | "Receiver" | "Shared" | "Atomic"
@@ -69,7 +67,6 @@ pub const REGISTERED_TYPES: &[&str] = &[
     "Path",
     "Handle", "Sender", "Receiver", "Shared",
     "Atomic",
-    "f32x4", "f32x8", "f64x2", "f64x4", "i32x4", "i32x8",
 ];
 
 /// All modules with registered functions.
@@ -140,14 +137,6 @@ fn declared_method_names(name: &str) -> Vec<&'static str> {
 /// The functions a program can call in a stdlib module, from its declaration.
 pub fn module_method_names(module: &str) -> Vec<&'static str> {
     declared_method_names(module)
-}
-
-/// Types that exist only for codegen — the interpreter doesn't dispatch them.
-/// Drift tests should skip these.
-pub fn is_codegen_only_type(type_name: &str) -> bool {
-    matches!(type_name,
-        "f32x4" | "f32x8" | "f64x2" | "f64x4" | "i32x4" | "i32x8"
-    )
 }
 
 /// Check if a type has a registered method.

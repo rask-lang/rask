@@ -208,6 +208,10 @@ impl TypeChecker {
                 elem: Box::new(Self::substitute_type_params(elem, subst)),
                 len: len.map(|t| Self::substitute_type_params(t, subst)),
             },
+            Type::SimdVector { elem, lanes: len } => Type::SimdVector {
+                elem: Box::new(Self::substitute_type_params(elem, subst)),
+                lanes: len.map(|t| Self::substitute_type_params(t, subst)),
+            },
             // Every other compound type recursed; pointers didn't, so a method
             // returning `*T` — `Vec<T>.as_ptr()` — kept a literal `T` here. The
             // freshening pass right after this then turned that surviving `T`
@@ -281,6 +285,7 @@ impl TypeChecker {
             Type::RawPtr(inner) => Type::RawPtr(Box::new(Self::map_projections(inner, f))),
             t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| Self::map_projections(a, f)),
             Type::Array { elem, len } => Type::Array { elem: Box::new(Self::map_projections(elem, f)), len: len.map(|t| Self::map_projections(t, f)), },
+            Type::SimdVector { elem, lanes } => Type::SimdVector { elem: Box::new(Self::map_projections(elem, f)), lanes: lanes.map(|t| Self::map_projections(t, f)) },
             Type::Tuple(elems) => Type::Tuple(elems.iter().map(|e| Self::map_projections(e, f)).collect()),
             Type::Union(elems) => Type::Union(elems.iter().map(|e| Self::map_projections(e, f)).collect()),
             Type::Fn { params, ret } => Type::Fn {
@@ -539,6 +544,10 @@ impl TypeChecker {
                 elem: Box::new(self.freshen_free_type_params(elem, seen)),
                 len: len.map(|t| self.freshen_free_type_params(t, seen)),
             },
+            Type::SimdVector { elem, lanes: len } => Type::SimdVector {
+                elem: Box::new(self.freshen_free_type_params(elem, seen)),
+                lanes: len.map(|t| self.freshen_free_type_params(t, seen)),
+            },
             Type::RawPtr(inner) => Type::RawPtr(Box::new(self.freshen_free_type_params(inner, seen))),
             t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| self.freshen_free_type_params(a, seen)),
             Type::UnresolvedGeneric { name, args } => Type::UnresolvedGeneric {
@@ -630,6 +639,10 @@ impl TypeChecker {
             Type::Array { elem, len } => Type::Array {
                 elem: Box::new(self.apply_type_var_substitution(elem, substitution)),
                 len: len.map(|t| self.apply_type_var_substitution(t, substitution)),
+            },
+            Type::SimdVector { elem, lanes: len } => Type::SimdVector {
+                elem: Box::new(self.apply_type_var_substitution(elem, substitution)),
+                lanes: len.map(|t| self.apply_type_var_substitution(t, substitution)),
             },
             Type::Result { ok, err } if **err == Type::None => {
                 Type::option(self.apply_type_var_substitution(ok, substitution))

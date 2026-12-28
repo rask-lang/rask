@@ -365,7 +365,6 @@ enum CallAdapt {
 /// (`FunctionBuilder::adapt_by_hand`) instead of from its dispatch entry.
 #[derive(Clone, Copy)]
 enum HandAdapt {
-    VecContains,
     LinkRegisterStruct,
     LinkGuarded,
     OwnedSever,
@@ -384,7 +383,6 @@ fn hand_adaptation(name: &str) -> Option<HandAdapt> {
         return Some(HandAdapt::RackInsert);
     }
     Some(match name {
-        "Vec_contains" => HandAdapt::VecContains,
         "rask_link_register_struct" | "rask_link_forget_struct" => HandAdapt::LinkRegisterStruct,
         "rask_link_guarded" => HandAdapt::LinkGuarded,
         "rask_owned_sever" => HandAdapt::OwnedSever,
@@ -2929,7 +2927,7 @@ impl<'a> FunctionBuilder<'a> {
         let Some(local) = ctx.params.iter().find(|l| l.id == *src_id) else { return false };
         if !matches!(
             local.ty,
-            MirType::Struct(_) | MirType::Enum(_) | MirType::Tuple(_) | MirType::Array { .. }
+            MirType::Struct(_) | MirType::Enum(_) | MirType::Tuple(_) | MirType::Array { .. } | MirType::SimdVector { .. }
         ) {
             return false;
         }
@@ -8410,25 +8408,6 @@ impl<'a> FunctionBuilder<'a> {
         ctx: &CodegenCtx,
     ) -> CallAdapt {
         match how {
-            // Vec.contains: the runtime compares elem_size bytes through a
-            // pointer. An aggregate argument is already an address; a scalar
-            // has to be spilled so there's something to point at.
-            HandAdapt::VecContains => {
-                if args.len() >= 2 {
-                    let is_aggregate = matches!(
-                        mir_args.get(1),
-                        Some(MirOperand::Local(id)) if ctx.locals.iter()
-                            .find(|l| l.id == *id)
-                            .map(|l| l.ty.needs_slot())
-                            .unwrap_or(false)
-                    ) || Self::is_string_arg(mir_args, 1, ctx.locals);
-                    if !is_aggregate {
-                        Self::spill_arg(builder, args, mir_args, 1, ctx.locals);
-                    }
-                }
-                CallAdapt::None
-            }
-
             // The descriptor for a struct that already sits in its storage —
             // same (kind, offset) pairs `Rack_insert` passes, read off the same
             // layout. Emitting the pairs at the call site keeps the runtime from

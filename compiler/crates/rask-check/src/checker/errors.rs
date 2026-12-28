@@ -1488,6 +1488,9 @@ pub enum TypeError {
         name: String,
         ty: Type,
         carrier: bool,
+        /// The calls that would consume it, spelled on `name` (`b.close()`).
+        /// Empty when the type has no consuming method.
+        consume: Vec<String>,
         span: Span,
     },
 
@@ -1866,8 +1869,9 @@ pub enum TypeError {
         pattern: String,
         scrutinee: Type,
         variants: Vec<String>,
-        /// The pattern's qualifier is another type of the scrutinee's name.
-        namesake: bool,
+        /// The pattern's qualifier is another type of the scrutinee's
+        /// name; its shown name (`Mood` against a `libpkg.Mood`).
+        namesake: Option<String>,
         span: Span,
     },
 
@@ -2030,6 +2034,24 @@ pub enum TypeError {
     #[error("the count of an array repeat isn't known at compile time")]
     ArrayRepeatCount { span: Span },
 
+    /// A lane literal whose length isn't the vector's lane count.
+    #[error("`{ty}` has a different number of lanes than the literal gives")]
+    LaneCountMismatch { ty: Type, lanes: rask_types::ArrayLen, found: rask_types::ArrayLen, span: Span },
+
+    /// A generic instance gives `Lanes<T, N>` a count that isn't a power of
+    /// two from 2 to 64: `splat<f32, 3>`. Only the instance has the number.
+    #[error("`{ty}` has {lanes} lanes, which no vector can have")]
+    LaneCountInvalid { ty: Type, lanes: usize, span: Span },
+
+    /// A generic instance gives `Lanes<T, N>` a lane type outside
+    /// type.simd/T2: `splat<i128, 4>`, or a program's own `Numeric` struct.
+    #[error("`{elem}` can't be a SIMD lane")]
+    LaneTypeInvalid { ty: Type, elem: Type, span: Span },
+
+    /// type.simd/LA1: `v[4]` on a four-lane vector.
+    #[error("lane {index} of `{ty}`, which has {lanes} lanes")]
+    LaneIndexOutOfRange { ty: Type, index: i128, lanes: usize, span: Span },
+
     #[error("`{ty}` is over the 64 KiB a value can take")]
     ValueTooLarge {
         ty: Type,
@@ -2151,8 +2173,11 @@ pub enum TypeError {
     /// a wire at all — both are answers a type gets once, from its owner.
     #[error("`{interface_name}` for `{ty}` belongs to whoever declares `{ty}`")]
     ForeignCoreConformance {
-        /// The type being extended, as the block writes it.
+        /// The type being extended, as messages name it (`libpkg.Cat`).
         ty: String,
+        /// The same type as the block writes it, which is what the suggested
+        /// `type MyVec = Vec<i64>` must say to name the same thing.
+        written: String,
         /// Its bare name, for the suggested wrapper's name.
         type_name: String,
         /// The interface, spelled as the block writes it.
@@ -2463,6 +2488,11 @@ impl TypeError {
             RackNodeNotStruct { node, .. } => *node = f(node),
             OwnedLoopOverLinear { container, .. } => *container = f(container),
             TransmuteNeedsTarget { from, .. } => *from = f(from),
+            LaneCountMismatch { ty, .. } | LaneCountInvalid { ty, .. } | LaneIndexOutOfRange { ty, .. } => *ty = f(ty),
+            LaneTypeInvalid { ty, elem, .. } => {
+                *ty = f(ty);
+                *elem = f(elem);
+            }
             TransmuteSizeMismatch { from, to, .. } => {
                 *from = f(from);
                 *to = f(to);

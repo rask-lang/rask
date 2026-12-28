@@ -1528,7 +1528,9 @@ impl<'a> MirLowerer<'a> {
                         };
                         let idx_op = self.lower_index_of(object, index)?;
 
-                        if let MirType::Array { ref elem, len } = obj_ty {
+                        // A lane vector's lanes sit in its slot like an
+                        // array's elements (type.simd/LA1).
+                        if let MirType::Array { ref elem, len } | MirType::SimdVector { ref elem, lanes: len } = obj_ty {
                             self.guard_array_index(&idx_op, len);
                             // Fixed-size array: direct store at base + index * elem_size
                             if let MirOperand::Local(base_id) = obj_op {
@@ -2360,7 +2362,7 @@ impl<'a> MirLowerer<'a> {
             }
             ExprKind::Index { object, index } if self.is_fixed_array(object) => {
                 let Some((base, base_ty)) = self.place_addr(object)? else { return Ok(None) };
-                let MirType::Array { elem, len } = base_ty else { return Ok(None) };
+                let (MirType::Array { elem, len } | MirType::SimdVector { elem, lanes: len }) = base_ty else { return Ok(None) };
                 let idx_op = self.lower_position(index)?;
                 self.guard_array_index(&idx_op, len);
                 let scaled = self.builder.alloc_temp(MirType::I64);
@@ -2533,10 +2535,12 @@ impl<'a> MirLowerer<'a> {
         Ok(MirOperand::Local(narrow))
     }
 
+    /// Whether `expr` is a fixed array or a lane vector: elements in its own
+    /// slot, one after another, indexed by position.
     pub(crate) fn is_fixed_array(&self, expr: &Expr) -> bool {
         self.ctx
             .lookup_raw_type(expr.id)
-            .is_some_and(|t| matches!(t.as_ref(), rask_types::Type::Array { .. }))
+            .is_some_and(|t| matches!(t.as_ref(), rask_types::Type::Array { .. } | rask_types::Type::SimdVector { .. }))
     }
 
     /// Retain what `local` holds when the checker says `ty` is Copy: `local`
@@ -3494,7 +3498,7 @@ impl<'a> MirLowerer<'a> {
                     _ => unreachable!("range_sequence answers only for Range<T>"),
                 };
                 let (range_op, _) = self.lower_expr(iter_expr)?;
-                let seq = self.builder.alloc_temp(MirType::Ptr);
+                let seq = self.builder.alloc_temp(MirType::FuncPtr(crate::types::SignatureId(0)));
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: Some(seq),
                     func: self.ctx.call_ref(super::resolved_callee(call)),
@@ -3521,7 +3525,7 @@ impl<'a> MirLowerer<'a> {
         // collection's `iter()` returns a `Sequence<T>`. That is the language's
         // most common loop, so the fast path wins the tie.
         if !mutate {
-            if let Some(chain) = self.try_parse_iter_chain(iter_expr) {
+            if let Some(chain) = self.try_parse_iter_chain(iter_expr).filter(|c| !self.adapters_name_mutable(c)) {
                 let quiet = self.ctx.quiet_loops.contains(&iter_expr.id);
                 return self.lower_for_iter_chain(label, single_name, &chain, body, binding, quiet);
             }

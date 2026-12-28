@@ -513,7 +513,7 @@ mod empty {
     empty_of!(nominal_map, HashMap<String, Type>);
     empty_of!(map_key_fns, HashMap<NodeId, rask_mono::MapKeyFns>);
     empty_of!(decode_defaults, HashMap<(rask_layout::LayoutKey, String), crate::FuncId>);
-    empty_of!(claim_generators, HashMap<String, crate::FuncId>);
+    empty_of!(claim_generators, HashMap<rask_types::TypeId, crate::FuncId>);
     empty_of!(custom_decodes, HashMap<String, rask_mono::CustomDecodeFn>);
     empty_of!(custom_encodes, HashMap<String, crate::FuncId>);
     empty_of!(own_debugs, HashMap<rask_types::Type, crate::FuncId>);
@@ -900,7 +900,7 @@ pub struct MirContext<'a> {
     /// (struct, field) → the method that builds that field's decode default.
     pub decode_defaults: &'a HashMap<(rask_layout::LayoutKey, String), crate::FuncId>,
     /// Type → the `generate` that builds it as a claim input (type.claims/IN2).
-    pub claim_generators: &'a HashMap<String, crate::FuncId>,
+    pub claim_generators: &'a HashMap<rask_types::TypeId, crate::FuncId>,
     pub custom_decodes: &'a HashMap<String, rask_mono::CustomDecodeFn>,
     pub custom_encodes: &'a HashMap<String, crate::FuncId>,
     /// A type's own `debug`, for a derived debug that renders a value of it
@@ -2313,7 +2313,7 @@ impl<'a> MirContext<'a> {
             // SIMD vector → MirType::SimdVector
             Type::SimdVector { elem, lanes } => MirType::SimdVector {
                 elem: Box::new(self.type_to_mir(elem)),
-                lanes: *lanes as u32,
+                lanes: lanes.known().expect("an instance has a number for every lane count") as u32,
             },
             // Should not reach MIR lowering
             Type::Var(_) | Type::Error => MirType::Ptr,
@@ -2532,6 +2532,23 @@ impl<'a> MirContext<'a> {
     /// the checker's type for it is Copy. A type the checker didn't record
     /// moves, for no reason it can name.
     pub fn move_cause(&self, node_id: NodeId) -> Option<rask_check::MoveCause> {
+        // The generic body's type can move whatever an instance makes of
+        // it: a `Lanes<T, N>` at a `comptime N` moves in the body as written,
+        // so `dupl<2>` must not pass where `dupl<16>` fails (type.simd/T6).
+        // That reason comes first: blaming one instance's size (`i64x4` is
+        // 32 bytes) reads as if a smaller instance would pass. Judged, and
+        // blamed, with the instance's parameters as parameters: sized as
+        // written, `Lanes<T, 4>` read `T` as a word.
+        if let Some(declared) = self.node_types.global.get(&node_id) {
+            if self.declared_verdict(declared) == rask_check::CopyVerdict::Move {
+                let bindings = self.instance_args.map(|(b, _)| b).unwrap_or(&[]);
+                return Some(self.type_defs.move_cause(
+                    declared,
+                    &|n| bindings.iter().any(|b| b.param == n),
+                    &|n| self.copy_params.contains(n),
+                ));
+            }
+        }
         let ty = self.lookup_raw_type(node_id)?;
         (!self.is_copy(&ty)).then(|| self.move_cause_of(&ty))
     }

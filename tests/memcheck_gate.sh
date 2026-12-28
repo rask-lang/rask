@@ -76,8 +76,10 @@ broken=0
 died=0
 fixed=()
 failures=()
+new_names=()
 unran=()
 crashed=()
+died_names=()
 
 JOBS="${MEMCHECK_JOBS:-${JOBS:-$(nproc 2>/dev/null || echo 4)}}"
 WORK="$(mktemp -d)"
@@ -175,7 +177,10 @@ check_one() {
     printf 'vgcrash\n%s\n' "${out:-no message}" > "$WORK/$name.result"
     return
   fi
-  out="$(grep -m1 -E '^==[0-9]+== ' "$WORK/$name.vg" | sed -E 's/^==[0-9]+== //')"
+  # A report from a thread other than the last one reported opens with a
+  # "Thread 4:" line, which names nothing (#2378); the error is on the next.
+  out="$(grep -E '^==[0-9]+== ' "$WORK/$name.vg" | sed -E 's/^==[0-9]+== //' \
+         | grep -m1 -vE '^Thread [0-9]+:$')"
   printf '%s\n%s\n' "$rc" "$out" > "$WORK/$name.result"
 }
 export RASK WORK BIN
@@ -207,6 +212,7 @@ for file in "${FILES[@]}"; do
     else
       bad=$((bad + 1))
       failures+=("$name.rk — $detail")
+      new_names+=("$name")
     fi
   elif [ "$rc" -ge 128 ]; then
     # Killed by a signal with memcheck silent, which is a different thing from
@@ -220,6 +226,7 @@ for file in "${FILES[@]}"; do
     # runs. What this gate owes is not to call it clean.
     died=$((died + 1))
     crashed+=("$name.rk (killed by signal $((rc - 128)), memcheck silent)")
+    died_names+=("$name")
   elif [ "$rc" -ne 0 ]; then
     # Exited nonzero under its own steam: a failed assertion, a `todo()`. The
     # run stopped early, so the code after it went unmeasured.
@@ -235,8 +242,23 @@ done
 
 echo "──────────────────────────────────────────────────"
 for f in "${failures[@]}"; do echo "MEMCHECK: $f"; done
+# The first report in full, stack and origin included. A finding that comes
+# and goes may never be seen again, and its first line alone ("Invalid write
+# of size 4") says nothing about where (#2163, #2191).
+for name in "${new_names[@]}"; do
+  echo "── $name.rk, first valgrind report ──"
+  sed -E 's/^==[0-9]+== ?//' "$WORK/$name.vg" | awk 'NR > 1 && $0 == "" { exit } { print "  " $0 }' | head -60
+done
 for f in "${fixed[@]}"; do echo "NO LONGER TRIPS MEMCHECK (delete its line from known_memcheck.txt): $f"; done
 for f in "${crashed[@]}"; do echo "DIED WITH NOTHING FROM MEMCHECK: $f"; done
+# The program's own last words. A fault on a page that is mapped but protected
+# (a guard page, read-only data) is one memcheck doesn't report, and the
+# runtime's "fatal: SIGSEGV at 0x..." line is then the only trace of where it
+# landed (#2339).
+for name in "${died_names[@]}"; do
+  echo "── $name.rk, last lines of its stderr ──"
+  tail -n 15 "$WORK/$name.vg" | sed 's/^/  /'
+done
 for f in "${unran[@]}"; do echo "NOT MEASURED: $f"; done
 echo "──────────────────────────────────────────────────"
 what="memcheck gate"
