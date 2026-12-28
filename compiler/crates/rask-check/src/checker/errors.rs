@@ -1051,6 +1051,17 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// fmt/G1: a type's own `debug` is its `Debug` conformance, since every
+    /// type has one (G2), so it has the interface's shape. `{x:debug}` calls
+    /// it as `func debug(self) -> string`; any other shape read garbage or
+    /// crashed (#2463).
+    #[error("`{ty}.debug` doesn't match what `Debug` requires")]
+    DebugSignatureMismatch {
+        ty: String,
+        found: String,
+        span: Span,
+    },
+
     /// MN3/GT3: two conformances of one generic interface to one type, asking for
     /// the same method with different signatures. The conformances are each
     /// well-formed; what has no answer is which `mul` a `m.mul(x)` means.
@@ -2656,6 +2667,7 @@ impl TypeError {
             | InterfaceNotSatisfied { .. }
             | NoSuchInterface { .. }
             | ConformanceSignatureMismatch { .. }
+            | DebugSignatureMismatch { .. }
             | OverlappingInterfaceConformance { .. }
             | MethodOutsideInterface { .. }
             | StaticCallOnInterface { .. }

@@ -1823,6 +1823,9 @@ impl TypeChecker {
                 sig
             })
             .collect();
+        if interface.is_none() {
+            self.check_debug_shape(base_name, &i.methods, &new_methods);
+        }
         // Two `extend` blocks with different headers can declare one method
         // name: `join` on a `Sequence<string>` and on a `Sequence<StringSlice>`.
         // The later block's method is filed under a name of its own, so each
@@ -2191,7 +2194,8 @@ impl TypeChecker {
             .methods
             .iter()
             .map(|m| self.method_signature(m, &struct_params, &Self::named_all(&struct_params), &struct_params))
-            .collect();
+            .collect::<Vec<_>>();
+        self.check_debug_shape(&s.name, &s.methods, &methods);
 
         let is_resource = s.attrs.iter().any(|a| a.is("resource"));
         let copies = s.attrs.iter().any(|a| a.is("copies"));
@@ -2373,7 +2377,8 @@ impl TypeChecker {
             .methods
             .iter()
             .map(|m| self.method_signature(m, &enum_params, &Self::named_all(&enum_params), &enum_params))
-            .collect();
+            .collect::<Vec<_>>();
+        self.check_debug_shape(&e.name, &e.methods, &methods);
 
         // PC1: explicit `<T>` plus single letters appearing in payload types.
         let type_params = enum_type_param_names(e);
@@ -2888,6 +2893,24 @@ impl TypeChecker {
             self.types.shared_methods.push(sig);
         }
         self.types.shared_params = owner_params;
+    }
+
+    /// fmt/G1: a type's own `debug` replaces the `Debug` every type derives,
+    /// so it has to be `func debug(self) -> string`. `{x:debug}` calls it
+    /// that way: `debug(self, n: i64)` rendered with a garbage `n`, and one
+    /// answering `i64` crashed (#2463). An `implements Debug` block has this
+    /// checked as a conformance already.
+    fn check_debug_shape(&mut self, ty: &str, decls: &[FnDecl], sigs: &[MethodSig]) {
+        for (m, sig) in decls.iter().zip(sigs) {
+            if m.name != "debug" {
+                continue;
+            }
+            if sig.self_param == SelfParam::Value && sig.params.is_empty() && sig.ret == Type::String {
+                continue;
+            }
+            let found = crate::interfaces::InterfaceChecker::new(&self.types).format_signature(sig);
+            self.errors.push(TypeError::DebugSignatureMismatch { ty: ty.to_string(), found, span: m.span });
+        }
     }
 
     pub(super) fn method_signature(

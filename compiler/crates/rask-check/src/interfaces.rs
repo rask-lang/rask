@@ -1452,7 +1452,7 @@ impl<'a> InterfaceChecker<'a> {
     /// Used to print the checker's own `Debug` — `fn scale(self, I64) ->
     /// Named(TypeId(104))` — which names a type by its slot in a table nobody
     /// outside the compiler can see.
-    fn format_signature(&self, sig: &MethodSig) -> String {
+    pub(crate) fn format_signature(&self, sig: &MethodSig) -> String {
         // The separator belongs between the receiver and the first parameter,
         // not after the receiver — `func hash(self, ) -> u64` is what it read
         // for a method that takes nothing else.
