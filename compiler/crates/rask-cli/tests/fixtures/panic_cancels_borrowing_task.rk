@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A panic between a borrowing task's spawn and its join: the task is parked on
+// a receive the dying frame never sends to. The unwind cancels it, waits for
+// it, and goes on to the ensure (conc.async/B5, CN3). It used to wait forever.
+
+func main() {
+    const_fail(1)
+}
+
+func const_fail(n: i64) {
+    ensure println("unwound")
+    using Multitasking {
+        mut (tx, rx) = Channel<i64>.buffered(4)
+        let h = spawn {
+            let v = rx.receive()!
+            return v
+        }
+        if n > 0 {
+            panic("before the send")
+        }
+        tx.send(1)!
+        println(h.join()!)
+    }
+}
