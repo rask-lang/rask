@@ -11,6 +11,10 @@ import c "c_callbacks.h"
 const OFFSET: c_int = 1000
 const SCALED: c_int = OFFSET * 2 + 1
 
+struct Boxed<T> {
+    v: T
+}
+
 extern "C" func subtract(a: c_int, b: c_int) -> c_int {
     return a - b
 }
@@ -47,4 +51,17 @@ func main() {
     let from_field = unsafe c.run_job(job)
     let from_array = unsafe c.call_cmp(jobs[0], 8, 1)
     println("stored {from_field} {from_array}")
+
+    // The same in a repeat array, a tuple, an optional and a generic
+    // struct's field (#2429).
+    let repeated: [c.Cmp_fn; 2] = [subtract; 2]
+    let pair: (c.Cmp_fn, i64) = (subtract, 1)
+    let maybe: c.Cmp_fn? = subtract
+    let boxed: Boxed<c.Cmp_fn> = Boxed(v: subtract)
+    let r = unsafe c.call_cmp(repeated[1], 10, 1)
+    let p = unsafe c.call_cmp(pair.0, 10, 2)
+    mut m: c_int = 0
+    if maybe? as f { m = unsafe c.call_cmp(f, 10, 3) }
+    let b = unsafe c.call_cmp(boxed.v, 10, 4)
+    println("slots {r} {p} {m} {b}")
 }
