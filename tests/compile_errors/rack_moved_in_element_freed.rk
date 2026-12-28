@@ -7,9 +7,12 @@
 // (#2466).
 //
 // Which element a write replaces is known only when both indexes are the
-// same constant, or two different ones. A push names no index, so writing
-// over any element of the vector may free the rack. A key that is provably
-// another leaves the link good, as does a write before the rack went in.
+// same constant, or two different ones, and for a vector only when no other
+// call on it runs between: `insert(0, x)`, `remove(0)` and `swap` move
+// elements to other indexes. A push names no index, so writing over any
+// element of the vector may free the rack, and so may a `pop`. A key that is
+// provably another leaves the link good, as does a write before the rack
+// went in.
 import memory.Rack
 
 struct Conn { fd: i64 }
@@ -61,6 +64,33 @@ func stored_at_index() {
     println("{a.fd}")
 }
 
+func swapped() {
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(Rack.new())
+    v.push(Rack.new())
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    v[0] = r
+    v.swap(0, 1)
+    if v.len() > 1 {
+        v[1] = Rack.new()
+    }
+    // ERROR: `a` may point into a rack that was freed [E0328]
+    println("{a.fd}")
+}
+
+func popped() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    if v.len() > 0 {
+        v.pop()
+    }
+    // ERROR: `a` may point into a rack that was freed [E0328]
+    println("{a.fd}")
+}
+
 func left_alone() {
     mut r: Rack<Conn> = Rack.new()
     let a = r.insert(Conn(fd: 1))
@@ -80,10 +110,10 @@ func left_alone() {
 
     mut w: Vec<Rack<Conn>> = Vec.new()
     w.push(Rack.new())
+    w.push(Rack.new())
     mut r3: Rack<Conn> = Rack.new()
     let c = r3.insert(Conn(fd: 3))
     w[0] = r3
-    w.push(Rack.new())
     w[1] = Rack.new()
     println("{c.fd} {w.len()}")
 }
@@ -93,5 +123,7 @@ func main() {
     inserted()
     nested()
     stored_at_index()
+    swapped()
+    popped()
     left_alone()
 }
