@@ -301,8 +301,10 @@ mod tests {
 
     fn make_fn(blocks: Vec<MirBlock>) -> MirFunction {
         MirFunction {
+            id: crate::fid("test"),
             name: "test".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),

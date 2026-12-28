@@ -1642,7 +1642,7 @@ impl<'a> MirLowerer<'a> {
                                 );
                                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                                     dst: Some(old),
-                                    func: FunctionRef::internal("Vec_replace".to_string()),
+                                    func: FunctionRef::native("Vec_replace".to_string()),
                                     args: vec![obj_op, idx_op, val_op],
                                 }));
                                 // A link written into a slot is an edge its
@@ -1863,7 +1863,7 @@ impl<'a> MirLowerer<'a> {
                 let hook = self.try_reify_ensure_hook(body, else_handler, flag);
                 if let Some((thunk, captures)) = &hook {
                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::EnsureHookRegister {
-                        thunk: thunk.clone(),
+                        thunk: *thunk,
                         captures: captures.clone(),
                     }));
                 }
@@ -3443,7 +3443,7 @@ impl<'a> MirLowerer<'a> {
                 let seq = self.builder.alloc_temp(MirType::Ptr);
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: Some(seq),
-                    func: FunctionRef::internal(call.symbol),
+                    func: self.ctx.call_ref(super::resolved_callee(call)),
                     args: vec![range_op],
                 }));
                 return self.lower_for_sequence_value(label, binding, iter_expr, MirOperand::Local(seq), body, elem, mutate);
@@ -3548,7 +3548,7 @@ impl<'a> MirLowerer<'a> {
         };
         let (iter_op, iter_ty) = if rack_node.is_some() {
             let links = self.builder.alloc_temp(MirType::Container(crate::types::ContainerKind::Vec));
-            let mut func = FunctionRef::internal("Rack_nodes".to_string());
+            let mut func = FunctionRef::native("Rack_nodes".to_string());
             func.shape = rask_stdlib::mir_metadata::declared_shape("Rack_nodes").or(func.shape);
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: Some(links),
@@ -3587,7 +3587,7 @@ impl<'a> MirLowerer<'a> {
         } else {
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: Some(len_local),
-                func: FunctionRef::internal("Vec_len".to_string()),
+                func: FunctionRef::native("Vec_len".to_string()),
                 args: vec![MirOperand::Local(collection)],
             }));
         }

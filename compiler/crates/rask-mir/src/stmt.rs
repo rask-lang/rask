@@ -78,7 +78,7 @@ pub enum MirStmtKind {
     /// capture occupies an 8-byte env slot holding the local's value — for an
     /// aggregate that value is its address, so the hook sees the live resource.
     EnsureHookRegister {
-        thunk: String,
+        thunk: crate::FuncId,
         captures: Vec<ClosureCapture>,
     },
     /// Deregister the most recent ensure hook. Emitted at the top of the inline
@@ -113,7 +113,7 @@ pub enum MirStmtKind {
     /// `heap` controls allocation strategy: true = heap (escaping), false = stack (local-only).
     ClosureCreate {
         dst: LocalId,
-        func_name: String,
+        func: crate::FuncId,
         captures: Vec<ClosureCapture>,
         heap: bool,
         /// It captured a link or a `Local` box, so it may not reach another
@@ -184,10 +184,10 @@ pub enum MirStmtKind {
         /// The vtable's name in monomorphization's table, which says what
         /// its slots hold.
         vtable_name: String,
-        /// The value is a literal written where it is boxed: nothing else
-        /// names it, so the box is its only owner and releases what is inside.
-        /// Any other value is a name the frame goes on holding, or one a
-        /// caller handed it, and the box only borrows it.
+        /// The box owns the value and releases what is inside: it moved in
+        /// (type.interfaces/TR10, TR11). False only for a box made for a
+        /// borrowing `any I` argument, which lends the value for the call
+        /// and leaves it with its name.
         owns_value: bool,
     },
     /// Lend a value the caller holds as an interface object: the fat

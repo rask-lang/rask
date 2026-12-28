@@ -87,7 +87,9 @@ pub fn route_calls(
         for block in &mut f.blocks {
             for stmt in &mut block.statements {
                 let MirStmtKind::Call { dst, func, args } = &mut stmt.kind else { continue };
-                let Some((fixed, ret_te, target)) = variadic.get(func.name.as_str()).filter(|_| func.is_extern) else { continue };
+                let rask_mir::Callee::Extern(callee) = &func.callee else { continue };
+                let callee = callee.clone();
+                let Some((fixed, ret_te, target)) = variadic.get(callee.as_str()) else { continue };
                 let (fixed, ret_te) = (*fixed, *ret_te);
                 let mut parts = Vec::new();
                 for a in args.iter() {
@@ -96,7 +98,7 @@ pub fn route_calls(
                         None => {
                             errors.push(format!(
                                 "a call to `{}` passes a value C's `...` can't take (a struct or a Rask aggregate)",
-                                func.name
+                                callee
                             ));
                             parts.clear();
                             break;
@@ -107,14 +109,14 @@ pub fn route_calls(
                     continue;
                 }
                 let codes: Vec<&str> = parts.iter().map(|p| p.1).collect();
-                let name = format!("rask_va_{}__{}", func.name, codes.join("_"));
+                let name = format!("rask_va_{}__{}", callee, codes.join("_"));
                 let ret = dst.and_then(|d| f_ro.local_ty(d).cloned()).filter(|t| *t != MirType::Void);
                 let ret_c = match ret.as_ref() {
                     None => Some("void"),
                     Some(t) => scalar(t).map(|s| s.0),
                 };
                 let Some(ret_c) = ret_c else {
-                    errors.push(format!("`{}` returns something a variadic wrapper can't hand back", func.name));
+                    errors.push(format!("`{}` returns something a variadic wrapper can't hand back", callee));
                     continue;
                 };
                 if !wrappers.contains_key(&name) {
@@ -146,7 +148,7 @@ pub fn route_calls(
                         },
                     );
                 }
-                func.name = name;
+                func.callee = rask_mir::Callee::Extern(name);
             }
         }
     }

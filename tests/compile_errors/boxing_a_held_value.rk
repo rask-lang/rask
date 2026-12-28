@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: boxing a value something else still holds
+// Rejects: an element, a borrowed field and a moved-out field boxed as `any Named`
+//
+// An `any I` box owns what it's made from, so boxing moves the value in. From
+// a collection's element or a borrowed parameter's field that left two owners:
+// the vector freed the element again, and a method that only borrowed `self`
+// emptied the caller's field. A field of a local moves out like any other.
+
+struct Bag {
+    public items: Vec<i64>
+}
+
+interface Named {
+    func name(self) -> string
+}
+
+Bag implements Named {
+    func name(self) -> string { return "bag {self.items.len()}" }
+}
+
+struct Holder {
+    public bag: Bag
+}
+
+func from_element(v: Vec<Bag>) -> string {
+    // ERROR: the vector still holds its element [E0879]
+    let a: any Named = v[0]
+    return a.name()
+}
+
+func from_borrowed(h: Holder) -> string {
+    // ERROR: the caller still owns `h` [E0909]
+    let a: any Named = h.bag
+    return a.name()
+}
+
+func from_local() -> usize {
+    mut h = Holder(bag: Bag(items: Vec.from([1, 2])))
+    let a: any Named = h.bag
+    println(a.name())
+    // ERROR: `h.bag` moved into the box [E0959]
+    return h.bag.items.len()
+}
+
+func main() {
+    let v = Vec.from([Bag(items: Vec.new())])
+    println(from_element(v))
+    println(from_borrowed(Holder(bag: Bag(items: Vec.new()))))
+    println(from_local())
+}

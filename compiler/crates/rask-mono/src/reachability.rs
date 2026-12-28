@@ -23,6 +23,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Monomorphization work item
 struct WorkItem {
+    id: crate::FuncId,
     name: String,
     /// Every type parameter this copy fixes, named. Owner's first, then the
     /// method's own — the order the symbol name is built from.
@@ -99,10 +100,10 @@ pub struct Monomorphizer<'a> {
     typed: Option<&'a TypedProgram>,
     /// External package module names — `pkg.func()` enqueues `func`, not `pkg_func`
     package_modules: std::collections::HashSet<String>,
-    /// Already processed (name, type_args) pairs
-    /// Keyed by the symbol an item is emitted under. Two spellings of one type
-    /// (`Version` by id and by name) are one instance.
-    seen: HashMap<String, bool>,
+    /// Each instance queued so far and the id it was given, keyed by the
+    /// symbol it is emitted under. Two spellings of one type (`Version` by id
+    /// and by name) are one instance.
+    seen: HashMap<String, crate::FuncId>,
     /// BFS work queue
     queue: VecDeque<WorkItem>,
     /// The item whose body is being walked: its symbol and chain depth, so
@@ -123,7 +124,9 @@ pub struct Monomorphizer<'a> {
     /// The functions something outside the program's own calls runs: the
     /// entry, test runners, C exports, the error message main prints. Nothing
     /// in a body names them, so they are where liveness starts.
-    pub roots: Vec<String>,
+    pub roots: Vec<crate::FuncId>,
+    /// The program's entry points by name: `main` and the runner entries.
+    pub entries: HashMap<String, crate::FuncId>,
     /// The stdlib's private consts, by their qualified names, with their
     /// initializers: run only when reachable code reads one (#1622).
     stdlib_consts: HashMap<String, Expr>,
@@ -132,9 +135,9 @@ pub struct Monomorphizer<'a> {
     /// The key `hash`/`eq` each map-building call needs (`note_map_key_fns`).
     pub map_key_fns: HashMap<NodeId, crate::MapKeyFns>,
     /// The field defaults each decoded struct calls (`note_decode_defaults`).
-    pub decode_defaults: HashMap<(rask_layout::LayoutKey, String), String>,
+    pub decode_defaults: HashMap<(rask_layout::LayoutKey, String), crate::FuncId>,
     /// Type → the `generate` that builds it as a claim input (type.claims/IN2).
-    pub claim_generators: HashMap<String, String>,
+    pub claim_generators: HashMap<String, crate::FuncId>,
     /// Type -> how it decodes through its own `decode` (`queue_decode_defaults`).
     pub custom_decodes: HashMap<String, crate::CustomDecodeFn>,
     /// Each generic instance a decode builds (`queue_decode_defaults`). The
@@ -143,7 +146,7 @@ pub struct Monomorphizer<'a> {
     /// that instance a layout.
     pub decoded_instances: Vec<(rask_types::TypeId, Vec<Type>)>,
     /// Type -> its `__encode_json` (`queue_custom_encodes`).
-    pub custom_encodes: HashMap<String, String>,
+    pub custom_encodes: HashMap<String, crate::FuncId>,
     /// Node ids handed out to instantiated copies. Starts above every id the
     /// original program used, so a copy's nodes can never be mistaken for the
     /// nodes they were cloned from.
@@ -175,6 +178,8 @@ pub struct Monomorphizer<'a> {
     decls: &'a [Decl],
     /// Every vtable a box site needs (`mark_boxed`).
     pub vtables: HashMap<(Type, rask_check::BoxedAs), crate::VTable>,
+    /// Built-in types' `to_string` vtable bodies (`render_thunk`).
+    pub render_thunks: Vec<crate::RenderThunk>,
 }
 
 use crate::symbols::MethodOwner;
@@ -433,6 +438,7 @@ impl<'a> Monomorphizer<'a> {
             too_deep: None,
             results: Vec::new(),
             roots: Vec::new(),
+            entries: HashMap::new(),
             stdlib_consts: HashMap::new(),
             reached_consts: HashSet::new(),
             bound_symbols: HashMap::new(),
@@ -450,8 +456,9 @@ impl<'a> Monomorphizer<'a> {
             interface_methods,
             interface_coercions: HashMap::new(),
             decls,
-            symbols: crate::Symbols { by_decl: HashMap::new(), owners: method_owners, instantiable: HashSet::new() },
+            symbols: crate::Symbols { by_decl: HashMap::new(), owners: method_owners, instantiable: HashSet::new(), instances: HashMap::new() },
             vtables: HashMap::new(),
+            render_thunks: Vec::new(),
         }
     }
 
@@ -568,20 +575,16 @@ impl<'a> Monomorphizer<'a> {
                 .boxed_method_body(ty, &method, boxed)
                 .and_then(|decl| self.symbols.by_decl.get(&decl).cloned())
             else {
-                slots.push(crate::VTableSlot { method, symbol: String::new() });
+                let func = (method == "to_string" && renders_builtin(ty)).then(|| self.render_thunk(ty));
+                slots.push(crate::VTableSlot { method, func });
                 continue;
             };
             // The same copy a direct call on this receiver runs, so a body
             // that asks about its parameters (`reflect.name_of<T>()`) answers
             // for this instantiation, not for the shared template (#1764).
             let bindings = self.bindings_for(ty, &qualified);
-            let symbol = if bindings.is_empty() {
-                qualified.clone()
-            } else {
-                mangle_name(&qualified, &bindings, Some(&typed.types))
-            };
-            slots.push(crate::VTableSlot { method, symbol });
-            self.enqueue(qualified, bindings);
+            let func = self.enqueue(qualified, bindings);
+            slots.push(crate::VTableSlot { method, func });
         }
         let name = format!(".vtable.{}.{}", self.vtables.len(), interface_name);
         self.vtables.insert(key, crate::VTable { name, slots });
@@ -758,8 +761,8 @@ impl<'a> Monomorphizer<'a> {
         if self.seen.contains_key(&key) {
             return;
         }
-        self.seen.insert(key, false);
-        self.queue.push_back(WorkItem { name, type_args, depth: 0, stand_in: true });
+        let id = self.new_id(key);
+        self.queue.push_back(WorkItem { id, name, type_args, depth: 0, stand_in: true });
     }
 
     pub fn add_exported_roots(&mut self) {
@@ -780,7 +783,9 @@ impl<'a> Monomorphizer<'a> {
             .map(|(symbol, _)| symbol.clone())
             .collect();
         for symbol in entries {
-            self.enqueue_root(symbol);
+            if let Some(id) = self.enqueue_root(symbol.clone()) {
+                self.entries.insert(symbol, id);
+            }
         }
     }
 
@@ -802,7 +807,8 @@ impl<'a> Monomorphizer<'a> {
     /// Seed the work queue with main()
     pub fn add_entry(&mut self, name: &str) -> bool {
         if self.fn_table.contains_key(name) {
-            self.enqueue_root(name.to_string());
+            let id = self.enqueue_root(name.to_string());
+            self.entries.extend(id.map(|id| (name.to_string(), id)));
             self.add_entry_error_message_roots(name);
             true
         } else {
@@ -823,15 +829,16 @@ impl<'a> Monomorphizer<'a> {
         let Some(calls) = self.symbols.error_messages(&sig.ret, &typed.types) else { return };
         for call in calls {
             if let crate::MessageCall::Direct(call) = call {
-                self.roots.push(call.symbol);
-                self.enqueue(call.qualified, call.type_args);
+                let id = self.enqueue(call.qualified, call.type_args);
+                self.roots.extend(id);
             }
         }
     }
 
-    fn enqueue_root(&mut self, name: String) {
-        self.roots.push(mangle_name(&name, &[], self.typed.map(|t| &t.types)));
-        self.enqueue(name, Vec::new());
+    fn enqueue_root(&mut self, name: String) -> Option<crate::FuncId> {
+        let id = self.enqueue(name, Vec::new());
+        self.roots.extend(id);
+        id
     }
 
     fn map_key_fns_here(&mut self) -> &mut HashMap<NodeId, crate::MapKeyFns> {
@@ -848,12 +855,6 @@ impl<'a> Monomorphizer<'a> {
             if item.stand_in {
                 key.push_str(crate::STAND_IN_SUFFIX);
             }
-            if let Some(visited) = self.seen.get(&key) {
-                if *visited {
-                    continue;
-                }
-            }
-            self.seen.insert(key.clone(), true);
             self.current = Some((key.clone(), item.depth));
             self.records = crate::InstanceCalls::default();
             self.in_instance = !item.type_args.is_empty();
@@ -893,6 +894,7 @@ impl<'a> Monomorphizer<'a> {
             }
 
             self.results.push(MonoFunction {
+                id: item.id,
                 name: key,
                 declared: item.name.clone(),
                 type_args: item.type_args,
@@ -1138,25 +1140,24 @@ impl<'a> Monomorphizer<'a> {
     /// runtime has those).
     fn key_fns(&mut self, key: &Type) -> Option<crate::MapKeyFns> {
         let typed = self.typed?;
-        let name_of = |reach: &mut Self, method: &str| -> Option<String> {
+        let name_of = |reach: &mut Self, method: &str| -> Option<crate::FuncId> {
             match key {
                 Type::Named(id) if matches!(
                     typed.types.get(*id),
                     Some(rask_types::TypeDef::Struct { .. } | rask_types::TypeDef::Enum { .. })
                 ) => {
                     let qualified = format!("{}_{method}", rask_check::receiver_name(key, &typed.types)?);
-                    reach.method_table.contains_key(&qualified).then(|| {
-                        reach.enqueue(qualified.clone(), Vec::new());
-                        qualified
-                    })
+                    if !reach.method_table.contains_key(&qualified) {
+                        return None;
+                    }
+                    reach.enqueue(qualified, Vec::new())
                 }
                 // A tuple, optional or result key: the checker wrote its pair
                 // as free functions (`TypedProgram::wrapper_fns`).
                 Type::Tuple(_) | Type::Result { .. } => {
                     let fns = typed.wrapper_fns.iter().find(|w| &w.ty == key)?;
                     let name = if method == "hash" { fns.hash.clone()? } else { fns.eq.clone()? };
-                    reach.enqueue(name.clone(), Vec::new());
-                    Some(name)
+                    reach.enqueue(name, Vec::new())
                 }
                 Type::Generic { base, .. } if typed.types.type_name(*base) == "Vec" => {
                     let qualified = format!("Vec_{method}");
@@ -1164,9 +1165,7 @@ impl<'a> Monomorphizer<'a> {
                     if bindings.is_empty() {
                         return None;
                     }
-                    let mangled = mangle_name(&qualified, &bindings, Some(&typed.types));
-                    reach.enqueue(qualified, bindings);
-                    Some(mangled)
+                    reach.enqueue(qualified, bindings)
                 }
                 _ => None,
             }
@@ -1199,8 +1198,9 @@ impl<'a> Monomorphizer<'a> {
                     let name = typed.types.type_name(*id);
                     let method = format!("{name}_generate");
                     if self.method_table.contains_key(&method) {
-                        self.enqueue(method.clone(), Vec::new());
-                        self.claim_generators.insert(name, method);
+                        if let Some(id) = self.enqueue(method, Vec::new()) {
+                            self.claim_generators.insert(name, id);
+                        }
                     }
                     return;
                 }
@@ -1210,8 +1210,9 @@ impl<'a> Monomorphizer<'a> {
                     let name = typed.types.type_name(*id);
                     let adapter = format!("{name}_{}", rask_ast::decl::field_attrs::DECODE_ADAPTER);
                     if self.method_table.contains_key(&adapter) {
-                        self.enqueue(adapter.clone(), Vec::new());
-                        self.custom_decodes.insert(name, crate::CustomDecodeFn { wire: custom.wire.clone(), adapter });
+                        if let Some(adapter) = self.enqueue(adapter, Vec::new()) {
+                            self.custom_decodes.insert(name, crate::CustomDecodeFn { wire: custom.wire.clone(), adapter });
+                        }
                     }
                     self.queue_decode_defaults(&custom.wire, seen);
                     return;
@@ -1242,8 +1243,9 @@ impl<'a> Monomorphizer<'a> {
                         rask_ast::decl::field_attrs::decode_default_method(field)
                     );
                     if self.method_table.contains_key(&method) {
-                        self.enqueue(method.clone(), Vec::new());
-                        self.decode_defaults.insert((rask_layout::LayoutKey::of(*id), field.clone()), method);
+                        if let Some(f) = self.enqueue(method, Vec::new()) {
+                            self.decode_defaults.insert((rask_layout::LayoutKey::of(*id), field.clone()), f);
+                        }
                     }
                     self.queue_decode_defaults(field_ty, seen);
                 }
@@ -1279,10 +1281,10 @@ impl<'a> Monomorphizer<'a> {
                         for (field, _) in fields {
                             let method = format!("{name}_{}", rask_ast::decl::field_attrs::decode_default_method(field));
                             if self.method_table.contains_key(&method) {
-                                let instance = mangle_name(&method, &bindings, Some(&typed.types));
-                                self.enqueue(method, bindings.clone());
-                                let key = rask_layout::LayoutKey { id: *base, args: arg_tys.clone() };
-                                self.decode_defaults.insert((key, field.clone()), instance);
+                                if let Some(instance) = self.enqueue(method, bindings.clone()) {
+                                    let key = rask_layout::LayoutKey { id: *base, args: arg_tys.clone() };
+                                    self.decode_defaults.insert((key, field.clone()), instance);
+                                }
                             }
                         }
                         fields.iter().map(|(_, t)| t.clone()).collect()
@@ -1356,8 +1358,9 @@ impl<'a> Monomorphizer<'a> {
                     let name = typed.types.type_name(*id);
                     let adapter = format!("{name}_{}", rask_ast::decl::field_attrs::ENCODE_ADAPTER);
                     if self.method_table.contains_key(&adapter) {
-                        self.enqueue(adapter.clone(), Vec::new());
-                        self.custom_encodes.insert(name, adapter);
+                        if let Some(adapter) = self.enqueue(adapter, Vec::new()) {
+                            self.custom_encodes.insert(name, adapter);
+                        }
                     }
                     return;
                 }
@@ -1414,17 +1417,20 @@ impl<'a> Monomorphizer<'a> {
     /// spelling, and `json.JsonValue` didn't match one.
     fn note_json_decode(&mut self, id: NodeId) {
         let Some(typed) = self.typed else { return };
+        let Some(decode) = self.call_target(id) else { return };
         let is_decode = matches!(
-            self.call_target(id),
-            Some(Callee::Method { recv, method, .. })
+            &decode,
+            Callee::Method { recv, method, .. }
                 if method == "decode"
-                    && rask_check::receiver_name(&recv, &typed.types).as_deref() == Some("json")
+                    && rask_check::receiver_name(recv, &typed.types).as_deref() == Some("json")
         );
         if !is_decode {
             return;
         }
         if self.decodes_json_value(id) {
-            self.enqueue("json_parse".to_string(), Vec::new());
+            if let Some(call) = self.symbols.json_parser(&decode, &typed.types) {
+                self.enqueue(call.qualified, call.type_args);
+            }
         } else {
             self.note_decode_defaults(id);
         }
@@ -1499,7 +1505,34 @@ impl<'a> Monomorphizer<'a> {
     }
 
 
-    fn enqueue(&mut self, name: String, type_args: Vec<TypeBinding>) {
+    /// How many function ids were given out: the next free one.
+    pub(crate) fn ids_given(&self) -> u32 {
+        self.seen.len() as u32
+    }
+
+    /// The id of `ty`'s rendered `to_string`, made the first time a vtable
+    /// asks for it.
+    fn render_thunk(&mut self, ty: &Type) -> crate::FuncId {
+        let symbol = format!("{ty}_to_string$render");
+        if let Some(id) = self.seen.get(&symbol) {
+            return *id;
+        }
+        let id = self.new_id(symbol.clone());
+        self.render_thunks.push(crate::RenderThunk { id, symbol, ty: ty.clone() });
+        id
+    }
+
+    /// A fresh id for the instance emitted as `key`.
+    fn new_id(&mut self, key: String) -> crate::FuncId {
+        let id = crate::FuncId(self.seen.len() as u32);
+        self.seen.insert(key, id);
+        id
+    }
+
+    /// Queue `name` at `type_args` unless it is already, and give back the
+    /// instance's id. `None` when the chain of generic instances has run too
+    /// deep (CT68).
+    fn enqueue(&mut self, name: String, type_args: Vec<TypeBinding>) -> Option<crate::FuncId> {
         let key = mangle_name(&name, &type_args, self.typed.map(|t| &t.types));
         // A template instance written out as a plain function of its own
         // (`rask-template`) is that function: `gather$Moving`, not `gather`
@@ -1507,8 +1540,8 @@ impl<'a> Monomorphizer<'a> {
         if !type_args.is_empty() && (self.fn_table.contains_key(&key) || self.method_table.contains_key(&key)) {
             return self.enqueue(key, Vec::new());
         }
-        if self.seen.contains_key(&key) {
-            return;
+        if let Some(id) = self.seen.get(&key) {
+            return Some(*id);
         }
         // CT68: a generic instance demanded by a generic instance is one
         // step deeper in a chain; anything else starts a new one.
@@ -1544,10 +1577,11 @@ impl<'a> Monomorphizer<'a> {
                 let chain = chain.iter().filter_map(|k| self.shown.get(k).cloned()).collect();
                 self.too_deep = Some(chain);
             }
-            return;
+            return None;
         }
-        self.seen.insert(key, false);
-        self.queue.push_back(WorkItem { name, type_args, depth, stand_in: false });
+        let id = self.new_id(key);
+        self.queue.push_back(WorkItem { id, name, type_args, depth, stand_in: false });
+        Some(id)
     }
 
     // --- AST visitors: find calls, enqueue discovered functions ---
@@ -2007,4 +2041,29 @@ pub(crate) fn body_nodes_with_spans(decl: &Decl) -> Vec<(NodeId, rask_ast::Span)
     let mut c = Collect(Vec::new());
     rask_ast::rewrite::rewrite_decl(&mut decl.clone(), &mut c);
     c.0
+}
+
+/// A built-in type whose `to_string` the compiler renders, with no Rask
+/// body to put in a vtable: the numbers, `bool`, `char` and `string`.
+fn renders_builtin(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Bool
+            | Type::I8
+            | Type::I16
+            | Type::I32
+            | Type::I64
+            | Type::I128
+            | Type::Isize
+            | Type::U8
+            | Type::U16
+            | Type::U32
+            | Type::U64
+            | Type::U128
+            | Type::Usize
+            | Type::F32
+            | Type::F64
+            | Type::Char
+            | Type::String
+    )
 }

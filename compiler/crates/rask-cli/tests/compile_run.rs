@@ -5370,6 +5370,30 @@ fn a_deadlock_is_reported() {
     assert!(stderr.contains("waiting on join"), "the scope's thread too; stderr: {}", stderr);
 }
 
+// A panic between a borrowing task's spawn and its join cancels the task before
+// waiting for it (conc.async/B5, CN3). The task is parked on a receive the dying
+// frame never sends to; the unwind used to wait on it forever, which the
+// scheduler then reported as a deadlock (#2410).
+#[test]
+fn a_panic_cancels_the_borrowing_task_it_waits_for() {
+    for mode in ["--interp", "--native"] {
+        let out = Command::new("timeout")
+            .arg("60")
+            .arg(rask_binary())
+            .args(["run", mode])
+            .arg(fixture("panic_cancels_borrowing_task.rk"))
+            .env("RASK_RUNTIME_DIR", runtime_dir())
+            .output()
+            .expect("failed to run rask");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(101), "{mode}: the panic's exit, not a hang; stderr: {stderr}");
+        assert!(!stderr.contains("deadlock"), "{mode}: stderr: {stderr}");
+        assert!(stderr.contains("before the send"), "{mode}: stderr: {stderr}");
+        assert_eq!(stdout, "unwound\n", "{mode}: the unwind reaches the ensure");
+    }
+}
+
 // ctrl.panic/U3, U4, LK1–LK3: the locks a dying task holds get released.
 //
 // Codegen emits the acquire and the release around a `with` block, but only the
@@ -9490,6 +9514,12 @@ fn a_c_struct_goes_by_value() {
         "mixed 50",
         "seg 4321",
         "tri 321",
+        "pair after five 4391",
+        "pair after seven 4504",
+        "pair last 4355",
+        "pair last back 30 3 4",
+        "stamp no ints 79141",
+        "stamp no floats 329058",
         "back rect 3 4",
         "back vec2 1.5 2.5",
         "back vec2d 1.25 2.5",
@@ -9509,7 +9539,30 @@ fn a_c_struct_goes_by_value() {
         "called make stamp 70.5",
         "called make triple 321",
         "called make tri 765",
+        "called pair after five 4391",
+        "called pair after seven 4504",
+        "called pair last 4355",
         "called closure 45",
+    ] {
+        assert!(text.contains(expected), "expected `{expected}` in:\n{text}");
+    }
+}
+
+/// 128-bit integers to and from C. Each call sits where the System V and
+/// AArch64 register rules bend: an i128 with one register left goes on the
+/// stack and a later small argument takes that register (System V), or the
+/// register is skipped and every later argument follows it onto the stack
+/// (AArch64). Before #2392 the argument was cut to 64 bits.
+#[test]
+fn a_c_i128_crosses_both_ways() {
+    let (text, ok) = run_with_c_object("c_i128");
+    assert!(ok, "c_i128.rk should run:\n{text}");
+    for expected in [
+        "after one 1512366075204170930115394234220888866",
+        "after five 1512366075204170930115394234220888956",
+        "after seven 1512366075204170930115394234220889069",
+        "swap 36893488147419103233",
+        "called 3024732150408341860230788468441777733",
     ] {
         assert!(text.contains(expected), "expected `{expected}` in:\n{text}");
     }
@@ -11732,4 +11785,66 @@ func main() {
         "popping then deleting 100 000 nodes took {:?}: delete is rescanning the vector",
         took,
     );
+}
+
+// A `test` block becomes a function the runner calls. It used to be named
+// `__test_0`, which a program can write too: its own `__test_0` was then
+// dropped as a duplicate of the runner's, and every call to it failed to
+// lower, in `rask run` as well as `rask test`.
+#[test]
+fn a_program_function_named_like_a_test_body_is_kept() {
+    let src = "\
+func __test_0() -> i64 {
+    return 41
+}
+
+test \"calls it\" {
+    assert __test_0() == 41
+}
+
+func main() {
+    println(\"{__test_0() + 1}\")
+}
+";
+    let file = std::env::temp_dir().join(format!("rask_test_name_{}_{}.rk", std::process::id(), next_tmp_id()));
+    std::fs::write(&file, src).unwrap();
+    for args in [vec!["test"], vec!["test", "--interp"], vec!["run"]] {
+        let out = Command::new(rask_binary())
+            .args(&args)
+            .arg(&file)
+            .env("RASK_RUNTIME_DIR", runtime_dir())
+            .output()
+            .expect("failed to run rask");
+        let combined = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{args:?}:\n{combined}");
+        let expected = if args[0] == "run" { "42" } else { "1 passed" };
+        assert!(combined.contains(expected), "{args:?}:\n{combined}");
+    }
+}
+
+// A program's own empty `func drop` shares its name with a body-less stdlib
+// native. Whether a function is compiled was decided by that name, so the
+// program's was skipped and the call failed in codegen.
+#[test]
+fn a_program_function_named_like_a_stdlib_native_is_compiled() {
+    let src = "\
+func drop(x: i64) {}
+
+func main() {
+    drop(3)
+    println(\"done\")
+}
+";
+    let file = std::env::temp_dir().join(format!("rask_native_name_{}_{}.rk", std::process::id(), next_tmp_id()));
+    std::fs::write(&file, src).unwrap();
+    for args in [vec!["run"], vec!["run", "--interp"]] {
+        let out = Command::new(rask_binary())
+            .args(&args)
+            .arg(&file)
+            .env("RASK_RUNTIME_DIR", runtime_dir())
+            .output()
+            .expect("failed to run rask");
+        let combined = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && combined.contains("done"), "{args:?}:\n{combined}");
+    }
 }

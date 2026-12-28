@@ -27,7 +27,16 @@ const CODEGEN_RUNTIME_CALLS: &[&str] = &[
 pub struct CodeGenerator {
     pub(crate) module: ObjectModule,
     pub(crate) ctx: codegen::Context,
+    /// Runtime and stdlib entries, by the name lowering calls them by
+    /// (`Callee::Native`) or codegen asks for itself.
     pub(crate) func_ids: HashMap<String, cranelift_module::FuncId>,
+    /// The program's own functions, by declaration id (`Callee::Func`).
+    pub(crate) fn_ids: HashMap<rask_mir::FuncId, cranelift_module::FuncId>,
+    /// `extern "C"` declarations, by declared name (`Callee::Extern`).
+    pub(crate) extern_ids: HashMap<String, cranelift_module::FuncId>,
+    /// C-convention thunks of program functions C calls with a struct by
+    /// value. A `FuncAddr` of one hands C the thunk.
+    pub(crate) c_entry_ids: HashMap<rask_mir::FuncId, cranelift_module::FuncId>,
     /// Struct layouts from monomorphization
     pub(crate) struct_layouts: Vec<StructLayout>,
     /// The checker's name for each type id, from monomorphization.
@@ -68,8 +77,8 @@ pub struct CodeGenerator {
     stack_checks: bool,
     /// MIR names of stdlib functions that can panic at runtime
     panicking_fns: HashSet<String>,
-    /// Names of functions compiled as Rask code (not C stdlib)
-    internal_fns: HashSet<String>,
+    /// What call sites need of each program function's declaration.
+    program_fns: HashMap<rask_mir::FuncId, crate::builder::ProgramFn>,
     /// How each C function's arguments cross the C ABI, for the ones with a
     /// struct parameter. A call site can't read this off the declared signature
     /// — a struct in registers looks like any other `i64` there — so the plan
@@ -78,26 +87,19 @@ pub struct CodeGenerator {
     /// Rask functions C calls with a struct by value, waiting for their
     /// C-convention thunks (`c_entry`).
     pub(crate) c_entries: Vec<crate::c_entry::CEntry>,
-    /// Declared param types per Rask function. Call sites need these to pass
-    /// aggregates by pointer even when the caller's own local is a scalar.
-    fn_param_types: HashMap<String, Vec<rask_mir::MirType>>,
-    /// Return types of every Rask function, by MIR name. The caller of a
-    /// function that answers through a destination pointer needs its size
-    /// before the call, and only the callee's declaration knows it (#1109).
-    fn_ret_types: HashMap<String, rask_mir::MirType>,
     /// Debug or Release — controls inlining of pool checks
     build_mode: BuildMode,
     /// VTable data sections for interface objects (vtable_name → DataId)
     vtable_data: HashMap<String, cranelift_module::DataId>,
     /// Vtable entries that load a by-value `self` out of the box.
-    load_self_thunks: HashMap<String, cranelift_module::FuncId>,
+    load_self_thunks: HashMap<rask_mir::FuncId, cranelift_module::FuncId>,
     /// Collected debug info per function (debug builds only)
     debug_srclocs: Vec<crate::debug_info::FunctionDebugInfo>,
     /// Every source file of the program, by `Span::file_id`: panic
     /// locations, error origins and DWARF read from it.
     sources: SourceMap,
-    /// DI5: inline region metadata from the inlining pass (caller name → regions)
-    inline_regions: HashMap<String, Vec<rask_mir::InlineRegion>>,
+    /// DI5: inline region metadata from the inlining pass, by caller.
+    inline_regions: HashMap<rask_mir::FuncId, Vec<rask_mir::InlineRegion>>,
     /// Each layout's field types as MIR types, from lowering.
     field_types: rask_mir::FieldTypes,
     /// Set when the program runs in the interpreter: each body is kept as IR
@@ -164,6 +166,9 @@ impl CodeGenerator {
             module,
             ctx: codegen::Context::new(),
             func_ids: HashMap::new(),
+            fn_ids: HashMap::new(),
+            extern_ids: HashMap::new(),
+            c_entry_ids: HashMap::new(),
             c_abi_plans: HashMap::new(),
             c_entries: Vec::new(),
             struct_layouts: Vec::new(),
@@ -178,9 +183,7 @@ impl CodeGenerator {
             stack_limit_data: None,
             stack_checks,
             panicking_fns: crate::dispatch::panicking_functions(),
-            internal_fns: HashSet::new(),
-            fn_param_types: HashMap::new(),
-            fn_ret_types: HashMap::new(),
+            program_fns: HashMap::new(),
             build_mode,
             vtable_data: HashMap::new(),
             load_self_thunks: HashMap::new(),
@@ -260,6 +263,9 @@ impl CodeGenerator {
             module,
             ctx: codegen::Context::new(),
             func_ids: HashMap::new(),
+            fn_ids: HashMap::new(),
+            extern_ids: HashMap::new(),
+            c_entry_ids: HashMap::new(),
             c_abi_plans: HashMap::new(),
             c_entries: Vec::new(),
             struct_layouts: Vec::new(),
@@ -274,9 +280,7 @@ impl CodeGenerator {
             stack_limit_data: None,
             stack_checks,
             panicking_fns: crate::dispatch::panicking_functions(),
-            internal_fns: HashSet::new(),
-            fn_param_types: HashMap::new(),
-            fn_ret_types: HashMap::new(),
+            program_fns: HashMap::new(),
             build_mode,
             vtable_data: HashMap::new(),
             load_self_thunks: HashMap::new(),
@@ -340,7 +344,7 @@ impl CodeGenerator {
 
     /// Set DI5 inline region metadata from the inlining pass.
     /// Call before gen_function() in debug builds.
-    pub fn set_inline_regions(&mut self, regions: HashMap<String, Vec<rask_mir::InlineRegion>>) {
+    pub fn set_inline_regions(&mut self, regions: HashMap<rask_mir::FuncId, Vec<rask_mir::InlineRegion>>) {
         self.inline_regions = regions;
     }
 
@@ -1353,7 +1357,7 @@ impl CodeGenerator {
             .flat_map(|f| f.blocks.iter())
             .flat_map(|b| b.statements.iter())
             .filter_map(|stmt| match &stmt.kind {
-                MirStmtKind::Call { func, .. } if func.runtime => Some(func.name.as_str()),
+                MirStmtKind::Call { func, .. } if func.runtime => func.native_name(),
                 _ => None,
             })
             .collect();
@@ -1408,7 +1412,7 @@ impl CodeGenerator {
         extern_decls: &[crate::ExternFuncSig],
         layouts: &[StructLayout],
     ) -> CodegenResult<()> {
-        use rask_mir::c_call::{CArg, CRet, CallConv, CallPlan};
+        use rask_mir::c_call::{CArg, CRet, CallConv, CallPlan, Slot};
         use cranelift_codegen::ir::ArgumentPurpose;
 
         let conv: CallConv = self.c_call_conv();
@@ -1417,17 +1421,38 @@ impl CodeGenerator {
             // symbol, one id.
             let link = decl.link_name.as_deref().unwrap_or(&decl.name);
             if let Some(cranelift_module::FuncOrDataId::Func(id)) = self.module.declarations().get_name(link) {
-                self.func_ids.insert(crate::c_entry::extern_key(&decl.name), id);
+                self.extern_ids.insert(decl.name.clone(), id);
                 continue;
             }
             let mut sig = self.module.make_signature();
-            let mut plan = Vec::with_capacity(decl.param_types.len());
-            for param_ty in &decl.param_types {
-                let mir_ty = extern_type_to_mir(param_ty);
-                let cl_ty = mir_to_cranelift_type(&mir_ty)?;
-                let arg = rask_mir::c_call::classify(conv, param_ty, layouts);
-                match &arg {
-                    CArg::Scalar => sig.params.push(AbiParam::new(cl_ty)),
+            let mut plan: Vec<CArg> = decl
+                .param_types
+                .iter()
+                .map(|t| rask_mir::c_call::classify(conv, t, layouts))
+                .collect();
+            let ret = match &decl.ret_ty {
+                Some(ret) => rask_mir::c_call::classify_return(conv, ret, layouts),
+                None => CRet::Scalar,
+            };
+            let indirect = matches!(ret, CRet::Indirect);
+            let slots = rask_mir::c_call::arrange(conv, &mut plan, indirect);
+            for slot in &slots {
+                let i = match slot {
+                    Slot::Arg(i) => *i,
+                    Slot::Pad => {
+                        sig.params.push(AbiParam::new(types::I64));
+                        continue;
+                    }
+                    Slot::FloatPad => {
+                        sig.params.push(AbiParam::new(types::F64));
+                        continue;
+                    }
+                };
+                match &plan[i] {
+                    CArg::Scalar(_) => {
+                        let mir_ty = extern_type_to_mir(&decl.param_types[i]);
+                        sig.params.push(AbiParam::new(mir_to_cranelift_type(&mir_ty)?));
+                    }
                     CArg::Registers(pieces) => {
                         for p in pieces {
                             sig.params.push(AbiParam::new(piece_type(p.kind)));
@@ -1439,14 +1464,11 @@ impl CodeGenerator {
                     )),
                     // The address of the caller's copy; a call through an
                     // unsupported plan is refused before it is made.
-                    CArg::ByAddress(_) | CArg::Unsupported => sig.params.push(AbiParam::new(types::I64)),
+                    CArg::ByAddress(_) | CArg::Int128ByAddress | CArg::Unsupported => {
+                        sig.params.push(AbiParam::new(types::I64))
+                    }
                 }
-                plan.push(arg);
             }
-            let ret = match &decl.ret_ty {
-                Some(ret) => rask_mir::c_call::classify_return(conv, ret, layouts),
-                None => CRet::Scalar,
-            };
             match (&ret, &decl.ret_ty) {
                 (CRet::Registers(pieces), _) => {
                     for p in pieces {
@@ -1460,6 +1482,7 @@ impl CodeGenerator {
                     types::I64,
                     ArgumentPurpose::StructReturn,
                 )),
+                (CRet::Int128InVector, _) => sig.returns.push(AbiParam::new(types::I64X2)),
                 // Refused at the call, with the function's name.
                 (CRet::Unsupported, _) => {}
                 (CRet::Scalar, Some(ret)) => {
@@ -1471,13 +1494,14 @@ impl CodeGenerator {
                 }
                 (CRet::Scalar, None) => {}
             }
-            if plan.iter().any(|a| !matches!(a, CArg::Scalar)) || !matches!(ret, CRet::Scalar) {
-                self.c_abi_plans.insert(decl.name.clone(), CallPlan { args: plan, ret });
+            let call_plan = CallPlan { args: plan, ret, slots };
+            if !call_plan.is_plain() {
+                self.c_abi_plans.insert(decl.name.clone(), call_plan);
             }
             let func_id = self.module
                 .declare_function(link, Linkage::Import, &sig)
                 .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
-            self.func_ids.insert(crate::c_entry::extern_key(&decl.name), func_id);
+            self.extern_ids.insert(decl.name.clone(), func_id);
         }
         Ok(())
     }
@@ -1525,12 +1549,6 @@ impl CodeGenerator {
         self.declare_runtime_calls(mir_functions)?;
 
         for mir_fn in mir_functions {
-            // Skip empty-body stubs that shadow stdlib entries (e.g.
-            // `File.write_raw` has an empty .rk body and dispatches to
-            // rask_file_write in the C runtime via the dispatch table).
-            if self.func_ids.contains_key(&mir_fn.name) && is_empty_stub(mir_fn) {
-                continue;
-            }
             let sig = self.rask_fn_signature(mir_fn)?;
 
             // Only what C reaches by name is global: `extern "C"` functions,
@@ -1556,25 +1574,21 @@ impl CodeGenerator {
                 program_fn_symbol(&mir_fn.name)
             };
 
-            // C calls it with a struct by value: the exported name goes to a
-            // thunk that follows C's rules, and the body keeps Rask's.
+            // C calls it with a struct by value or a 128-bit integer it
+            // places its own way: the exported name goes to a thunk that
+            // follows C's rules, and the body keeps Rask's.
             let func_id = match self.c_entry_plan(mir_fn) {
-                Some((params, ret)) => {
-                    self.declare_c_entry(mir_fn, &export_name, &sig, params, ret)?
-                }
+                Some(plan) => self.declare_c_entry(mir_fn, &export_name, &sig, plan)?,
                 None => self.module
                     .declare_function(&export_name, linkage, &sig)
                     .map_err(|e| CodegenError::CraneliftError(e.to_string()))?,
             };
 
-            // Store under the MIR name so internal calls resolve correctly
-            self.func_ids.insert(mir_fn.name.clone(), func_id);
-            self.internal_fns.insert(mir_fn.name.clone());
-            self.fn_param_types.insert(
-                mir_fn.name.clone(),
-                mir_fn.params.iter().map(|p| p.ty.clone()).collect(),
-            );
-            self.fn_ret_types.insert(mir_fn.name.clone(), mir_fn.ret_ty.clone());
+            self.fn_ids.insert(mir_fn.id, func_id);
+            self.program_fns.insert(mir_fn.id, crate::builder::ProgramFn {
+                params: mir_fn.params.iter().map(|p| p.ty.clone()).collect(),
+                ret: mir_fn.ret_ty.clone(),
+            });
         }
         self.gen_c_entries()
     }
@@ -1589,8 +1603,8 @@ impl CodeGenerator {
             f.blocks.iter().any(|b| {
                 b.statements.iter().any(|s| {
                     matches!(&s.kind, rask_mir::MirStmtKind::Call { func, args, .. }
-                        if matches!(func.name.as_str(),
-                                    "print" | "println" | "eprint" | "eprintln")
+                        if matches!(func.native_name(),
+                                    Some("print" | "println" | "eprint" | "eprintln"))
                             && args.len() > 1)
                 })
             })
@@ -1904,9 +1918,9 @@ impl CodeGenerator {
 
             // Write function pointer relocations for each method
             for method in &vt.methods {
-                if let Some(&func_id) = self.func_ids.get(&method.func_name) {
+                if let Some((id, &func_id)) = method.func.and_then(|id| Some((id, self.fn_ids.get(&id)?))) {
                     let func_id = if method.self_by_value {
-                        self.get_or_create_load_self_thunk(&method.func_name, func_id)?
+                        self.get_or_create_load_self_thunk(id, func_id)?
                     } else {
                         func_id
                     };
@@ -1914,8 +1928,8 @@ impl CodeGenerator {
                     desc.write_function_addr(method.vtable_offset, func_ref);
                 } else {
                     return Err(CodegenError::FunctionNotFound(format!(
-                        "vtable method {}.{} (expected {})",
-                        vt.concrete_type, method.name, method.func_name
+                        "vtable method {}.{}",
+                        vt.concrete_type, method.name
                     )));
                 }
             }
@@ -1933,11 +1947,10 @@ impl CodeGenerator {
     /// `self` from it and forwards everything else unchanged (#1778).
     fn get_or_create_load_self_thunk(
         &mut self,
-        callee_name: &str,
+        body: rask_mir::FuncId,
         callee: cranelift_module::FuncId,
     ) -> CodegenResult<cranelift_module::FuncId> {
-        let name = format!(".loadself.{}", callee_name);
-        if let Some(&func_id) = self.load_self_thunks.get(&name) {
+        if let Some(&func_id) = self.load_self_thunks.get(&body) {
             return Ok(func_id);
         }
         let callee_sig = self.module.declarations().get_function_decl(callee).signature.clone();
@@ -1945,14 +1958,14 @@ impl CodeGenerator {
             .params
             .iter()
             .position(|p| p.purpose == cranelift_codegen::ir::ArgumentPurpose::Normal)
-            .ok_or_else(|| CodegenError::UnsupportedFeature(format!("vtable method {} takes no self", callee_name)))?;
+            .ok_or_else(|| CodegenError::UnsupportedFeature(format!("vtable method {} takes no self", body)))?;
         let self_ty = callee_sig.params[self_index].value_type;
         let mut sig = callee_sig.clone();
         sig.params[self_index] = AbiParam::new(types::I64);
 
         let func_id = self
             .module
-            .declare_function(&name, Linkage::Local, &sig)
+            .declare_function(&format!(".loadself.{}", body.0), Linkage::Local, &sig)
             .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
         self.ctx.clear();
         self.ctx.func.signature = sig;
@@ -1974,18 +1987,32 @@ impl CodeGenerator {
 
         self.define_function_body(func_id)
             .map_err(|e| CodegenError::CraneliftError(format!("{:?}", e)))?;
-        self.load_self_thunks.insert(name, func_id);
+        self.load_self_thunks.insert(body, func_id);
         Ok(func_id)
+    }
+
+    /// Import every declared function into the function being built.
+    /// Runtime functions are statically linked, so all are colocated for
+    /// direct calls. Has to happen before a `FunctionBuilder` borrows
+    /// `ctx.func`.
+    fn import_functions(&mut self) -> crate::builder::FuncRefs {
+        let func = &mut self.ctx.func;
+        let module = &mut self.module;
+        let mut import = |fid: cranelift_module::FuncId| {
+            let func_ref = module.declare_func_in_func(fid, func);
+            func.stencil.dfg.ext_funcs[func_ref].colocated = true;
+            func_ref
+        };
+        crate::builder::FuncRefs {
+            natives: self.func_ids.iter().map(|(n, &f)| (n.clone(), import(f))).collect(),
+            funcs: self.fn_ids.iter().map(|(&id, &f)| (id, import(f))).collect(),
+            externs: self.extern_ids.iter().map(|(n, &f)| (n.clone(), import(f))).collect(),
+            c_entries: self.c_entry_ids.iter().map(|(&id, &f)| (id, import(f))).collect(),
+        }
     }
 
     /// Generate code for a single MIR function.
     pub fn gen_function(&mut self, mir_fn: &MirFunction) -> CodegenResult<()> {
-        // Skip empty stubs — they were not declared as internal functions,
-        // so the stdlib dispatch table handles them at the call site.
-        if !self.internal_fns.contains(&mir_fn.name) {
-            return Ok(());
-        }
-
         // Every offset list this function's container frees will ask for. Has
         // to happen before the borrow below, and before any body references one.
         //
@@ -2006,7 +2033,7 @@ impl CodeGenerator {
             self.register_element_offsets(&offsets)?;
         }
 
-        let func_id = *self.func_ids.get(&mir_fn.name)
+        let func_id = *self.fn_ids.get(&mir_fn.id)
             .ok_or_else(|| CodegenError::FunctionNotFound(mir_fn.name.clone()))?;
 
         self.ctx.clear();
@@ -2017,12 +2044,7 @@ impl CodeGenerator {
         // Pre-import all declared functions into this function's namespace.
         // This must happen before FunctionBuilder borrows ctx.func.
         // Runtime functions are statically linked — mark colocated for direct calls.
-        let mut func_refs = HashMap::new();
-        for (name, fid) in &self.func_ids {
-            let func_ref = self.module.declare_func_in_func(*fid, &mut self.ctx.func);
-            self.ctx.func.stencil.dfg.ext_funcs[func_ref].colocated = true;
-            func_refs.insert(name.clone(), func_ref);
-        }
+        let func_refs = self.import_functions();
 
         // Import only the string data globals that this function actually uses
         let (needed_strings, needed_buffers) = collect_used_strings(mir_fn, &self.sources);
@@ -2101,9 +2123,7 @@ impl CodeGenerator {
             &comptime_globals,
             &vtable_globals,
             &self.panicking_fns,
-            &self.internal_fns,
-            &self.fn_param_types,
-            &self.fn_ret_types,
+            &self.program_fns,
         )?;
         builder.set_sources(&self.sources);
         builder.set_c_abi_plans(&self.c_abi_plans);
@@ -2147,7 +2167,7 @@ impl CodeGenerator {
         // Collect debug info (srclocs, variables, inline regions)
         if self.build_mode == BuildMode::Debug {
             if let Some(compiled) = self.ctx.compiled_code() {
-                let inline_regions = self.inline_regions.get(&mir_fn.name)
+                let inline_regions = self.inline_regions.get(&mir_fn.id)
                     .map(|v| v.as_slice()).unwrap_or(&[]);
                 if let Some(info) = crate::debug_info::collect_function_debug(
                     compiled, &srclocs, body_id, mir_fn, inline_regions,
@@ -2160,7 +2180,7 @@ impl CodeGenerator {
 
         if let Some(capture) = &mut self.capture {
             capture.places.insert(body_id, srclocs.into_spans());
-            if let Some(regions) = self.inline_regions.get(&mir_fn.name) {
+            if let Some(regions) = self.inline_regions.get(&mir_fn.id) {
                 capture.inlined.insert(body_id, regions.clone());
             }
         }
@@ -2233,19 +2253,6 @@ fn stack_check_tls_model(linux: bool, darwin: bool, arch_ok: bool) -> Option<&'s
     }
 }
 
-/// A MIR function is an empty stub if it has a single block with no
-/// statements and a bare return. These come from empty-body `.rk` stubs
-/// that exist only so the type checker sees a signature — the real
-/// implementation lives in the C runtime dispatch table.
-fn is_empty_stub(mir_fn: &MirFunction) -> bool {
-    if mir_fn.blocks.len() != 1 {
-        return false;
-    }
-    let block = &mir_fn.blocks[0];
-    block.statements.is_empty()
-        && matches!(&block.terminator.kind, rask_mir::MirTerminatorKind::Return { .. })
-}
-
 /// The string constants a single MIR function names, and the contents of
 /// every string or bytes literal in it (whose static headers it needs).
 fn collect_used_strings(mir_fn: &MirFunction, sources: &SourceMap) -> (HashSet<String>, HashSet<Vec<u8>>) {
@@ -2316,11 +2323,11 @@ impl CodeGenerator {
     /// skipped.
     fn emit_const_inits(
         fn_builder: &mut cranelift::prelude::FunctionBuilder,
-        func_refs: &HashMap<String, cranelift::codegen::ir::FuncRef>,
-        const_names: &[String],
+        func_refs: &crate::builder::FuncRefs,
+        const_inits: &[rask_mir::FuncId],
     ) {
-        for name in const_names {
-            if let Some(func_ref) = func_refs.get(&rask_mir::lower::const_init_fn_name(name)) {
+        for id in const_inits {
+            if let Some(func_ref) = func_refs.funcs.get(id) {
                 fn_builder.ins().call(*func_ref, &[]);
             }
         }
@@ -2328,8 +2335,8 @@ impl CodeGenerator {
 
     pub fn gen_benchmark_runner(
         &mut self,
-        benchmarks: &[(String, String)],
-        const_names: &[String],
+        benchmarks: &[(String, rask_mir::FuncId)],
+        const_inits: &[rask_mir::FuncId],
     ) -> CodegenResult<()> {
         use cranelift::prelude::*;
 
@@ -2348,12 +2355,7 @@ impl CodeGenerator {
         self.ctx.func.signature = sig.clone();
 
         // Import all functions into this function's namespace
-        let mut func_refs = HashMap::new();
-        for (name, fid) in &self.func_ids {
-            let func_ref = self.module.declare_func_in_func(*fid, &mut self.ctx.func);
-            self.ctx.func.stencil.dfg.ext_funcs[func_ref].colocated = true;
-            func_refs.insert(name.clone(), func_ref);
-        }
+        let func_refs = self.import_functions();
 
         // Import string data globals
         let mut string_globals: HashMap<String, GlobalValue> = HashMap::new();
@@ -2372,15 +2374,14 @@ impl CodeGenerator {
         fn_builder.switch_to_block(entry_block);
         fn_builder.seal_block(entry_block);
 
-        Self::emit_const_inits(&mut fn_builder, &func_refs, const_names);
+        Self::emit_const_inits(&mut fn_builder, &func_refs, const_inits);
 
         let bench_run_ref = func_refs.get("rask_bench_run")
             .ok_or_else(|| CodegenError::FunctionNotFound("rask_bench_run".to_string()))?;
 
-        for (name, fn_name) in benchmarks {
-            // Get function address
-            let bench_fn_ref = func_refs.get(fn_name)
-                .ok_or_else(|| CodegenError::FunctionNotFound(fn_name.clone()))?;
+        for (name, func) in benchmarks {
+            let bench_fn_ref = func_refs.funcs.get(func)
+                .ok_or_else(|| CodegenError::FunctionNotFound(name.clone()))?;
             let fn_addr = fn_builder.ins().func_addr(types::I64, *bench_fn_ref);
 
             // Get name string pointer (raw char*)
@@ -2410,8 +2411,8 @@ impl CodeGenerator {
     /// any test failed.
     pub fn gen_test_runner(
         &mut self,
-        tests: &[(String, String)],
-        const_names: &[String],
+        tests: &[(String, rask_mir::FuncId)],
+        const_inits: &[rask_mir::FuncId],
     ) -> CodegenResult<()> {
         use cranelift::prelude::*;
 
@@ -2430,12 +2431,7 @@ impl CodeGenerator {
         self.ctx.func.signature = sig.clone();
 
         // Import all functions into this function's namespace
-        let mut func_refs = HashMap::new();
-        for (name, fid) in &self.func_ids {
-            let func_ref = self.module.declare_func_in_func(*fid, &mut self.ctx.func);
-            self.ctx.func.stencil.dfg.ext_funcs[func_ref].colocated = true;
-            func_refs.insert(name.clone(), func_ref);
-        }
+        let func_refs = self.import_functions();
 
         // Import string data globals
         let mut string_globals: HashMap<String, GlobalValue> = HashMap::new();
@@ -2459,7 +2455,7 @@ impl CodeGenerator {
             .ok_or_else(|| CodegenError::FunctionNotFound("rask_test_start".to_string()))?;
         fn_builder.ins().call(*start_ref, &[]);
 
-        Self::emit_const_inits(&mut fn_builder, &func_refs, const_names);
+        Self::emit_const_inits(&mut fn_builder, &func_refs, const_inits);
 
         let test_run_ref = func_refs.get("rask_test_run")
             .ok_or_else(|| CodegenError::FunctionNotFound("rask_test_run".to_string()))?;
@@ -2469,9 +2465,9 @@ impl CodeGenerator {
         // Track total failures
         let mut failures = fn_builder.ins().iconst(types::I64, 0);
 
-        for (name, fn_name) in tests {
-            let test_fn_ref = func_refs.get(fn_name)
-                .ok_or_else(|| CodegenError::FunctionNotFound(fn_name.clone()))?;
+        for (name, func) in tests {
+            let test_fn_ref = func_refs.funcs.get(func)
+                .ok_or_else(|| CodegenError::FunctionNotFound(name.clone()))?;
             let fn_addr = fn_builder.ins().func_addr(types::I64, *test_fn_ref);
 
             let name_gv = string_globals.get(name)
@@ -2520,12 +2516,12 @@ impl CodeGenerator {
     /// `rask_claim_run` calls it once per input. Exits 1 if any claim failed.
     pub fn gen_claim_runner(
         &mut self,
-        claims: &[crate::ClaimRun],
-        const_names: &[String],
+        claims: &[(&crate::ClaimRun, rask_mir::FuncId)],
+        const_inits: &[rask_mir::FuncId],
     ) -> CodegenResult<()> {
         use cranelift::prelude::*;
 
-        for c in claims {
+        for (c, _) in claims {
             self.register_string(&c.name)?;
         }
 
@@ -2537,12 +2533,7 @@ impl CodeGenerator {
         self.ctx.clear();
         self.ctx.func.signature = sig.clone();
 
-        let mut func_refs = HashMap::new();
-        for (name, fid) in &self.func_ids {
-            let func_ref = self.module.declare_func_in_func(*fid, &mut self.ctx.func);
-            self.ctx.func.stencil.dfg.ext_funcs[func_ref].colocated = true;
-            func_refs.insert(name.clone(), func_ref);
-        }
+        let func_refs = self.import_functions();
         let mut string_globals: HashMap<String, GlobalValue> = HashMap::new();
         for (content, data_id) in &self.string_data {
             let gv = self.module.declare_data_in_func(*data_id, &mut self.ctx.func);
@@ -2562,13 +2553,15 @@ impl CodeGenerator {
         };
         // Sim starts first, so the constants are built in the world the claims run in.
         fn_builder.ins().call(lookup("rask_claim_start")?, &[]);
-        Self::emit_const_inits(&mut fn_builder, &func_refs, const_names);
+        Self::emit_const_inits(&mut fn_builder, &func_refs, const_inits);
 
         let run_ref = lookup("rask_claim_run")?;
         let exit_ref = lookup("rask_exit")?;
         let mut failures = fn_builder.ins().iconst(types::I64, 0);
-        for c in claims {
-            let fn_addr = fn_builder.ins().func_addr(types::I64, lookup(&c.fn_name)?);
+        for (c, func) in claims {
+            let claim_ref = func_refs.funcs.get(func).copied()
+                .ok_or_else(|| CodegenError::FunctionNotFound(c.name.clone()))?;
+            let fn_addr = fn_builder.ins().func_addr(types::I64, claim_ref);
             let name_gv = string_globals.get(&c.name).ok_or_else(|| {
                 CodegenError::FunctionNotFound(format!("string global for claim '{}'", c.name))
             })?;
@@ -2754,26 +2747,26 @@ impl crate::Backend for CodeGenerator {
 
     fn gen_benchmark_runner(
         &mut self,
-        benchmarks: &[(String, String)],
-        const_names: &[String],
+        benchmarks: &[(String, rask_mir::FuncId)],
+        const_inits: &[rask_mir::FuncId],
     ) -> CodegenResult<()> {
-        self.gen_benchmark_runner(benchmarks, const_names)
+        self.gen_benchmark_runner(benchmarks, const_inits)
     }
 
     fn gen_test_runner(
         &mut self,
-        tests: &[(String, String)],
-        const_names: &[String],
+        tests: &[(String, rask_mir::FuncId)],
+        const_inits: &[rask_mir::FuncId],
     ) -> CodegenResult<()> {
-        self.gen_test_runner(tests, const_names)
+        self.gen_test_runner(tests, const_inits)
     }
 
     fn gen_claim_runner(
         &mut self,
-        claims: &[crate::ClaimRun],
-        const_names: &[String],
+        claims: &[(&crate::ClaimRun, rask_mir::FuncId)],
+        const_inits: &[rask_mir::FuncId],
     ) -> CodegenResult<()> {
-        self.gen_claim_runner(claims, const_names)
+        self.gen_claim_runner(claims, const_inits)
     }
 
     fn emit_object(self: Box<Self>, path: &str) -> CodegenResult<()> {

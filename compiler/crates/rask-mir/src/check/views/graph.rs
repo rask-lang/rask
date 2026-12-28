@@ -11,6 +11,7 @@
 //! `n1` and `n2` may name the same node, so `{ n1.hp = 5 }` in a task beside
 //! `println("{n2.hp}")` races even though no variable is shared.
 
+use crate::FuncId;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::tasks::{beside, footprint_closures};
@@ -101,15 +102,15 @@ impl Edges {
 #[derive(Default)]
 pub struct GraphWrites {
     /// What the write is, and the statement in that body that makes it.
-    by_fn: HashMap<String, (&'static str, Span)>,
+    by_fn: HashMap<FuncId, (&'static str, Span)>,
     /// The function parameters each function may call: itself, or by
     /// handing one on to a function that does.
-    calls: HashMap<String, BTreeSet<usize>>,
+    calls: HashMap<FuncId, BTreeSet<usize>>,
 }
 
 impl GraphWrites {
-    pub(super) fn get(&self, name: &str) -> Option<&'static str> {
-        self.by_fn.get(name).map(|w| w.0)
+    pub(super) fn get(&self, body: &FuncId) -> Option<&'static str> {
+        self.by_fn.get(body).map(|w| w.0)
     }
 }
 
@@ -118,12 +119,12 @@ pub(super) fn graph_writes_of(frames: &[Frame], edges: &Edges) -> GraphWrites {
     loop {
         let mut changed = false;
         for frame in frames {
-            if out.by_fn.contains_key(&frame.func.name) {
+            if out.by_fn.contains_key(&frame.func.id) {
                 continue;
             }
             let hit = frame.func.blocks.iter().flat_map(|b| &b.statements).find_map(|s| writes(frame, s, edges, &out).map(|w| (w, s.span)));
             if let Some(what) = hit {
-                out.by_fn.insert(frame.func.name.clone(), what);
+                out.by_fn.insert(frame.func.id, what);
                 changed = true;
             }
         }
@@ -144,8 +145,8 @@ fn fn_param(frame: &Frame, mut l: LocalId) -> Option<usize> {
     None
 }
 
-fn param_calls(frames: &[Frame]) -> HashMap<String, BTreeSet<usize>> {
-    let mut out: HashMap<String, BTreeSet<usize>> = HashMap::new();
+fn param_calls(frames: &[Frame]) -> HashMap<FuncId, BTreeSet<usize>> {
+    let mut out: HashMap<FuncId, BTreeSet<usize>> = HashMap::new();
     loop {
         let mut changed = false;
         for frame in frames {
@@ -154,15 +155,15 @@ fn param_calls(frames: &[Frame]) -> HashMap<String, BTreeSet<usize>> {
                 match &stmt.kind {
                     MirStmtKind::ClosureCall { closure, .. } => mine.extend(fn_param(frame, *closure)),
                     MirStmtKind::Call { func, args, .. } => {
-                        for &k in out.get(&func.name).into_iter().flatten() {
+                        for &k in func.func_id().and_then(|id| out.get(&id)).into_iter().flatten() {
                             mine.extend(args.get(k).and_then(uses::operand_local).and_then(|a| fn_param(frame, a)));
                         }
                     }
                     _ => {}
                 }
             }
-            if !mine.is_empty() && out.get(&frame.func.name) != Some(&mine) {
-                out.insert(frame.func.name.clone(), mine);
+            if !mine.is_empty() && out.get(&frame.func.id) != Some(&mine) {
+                out.insert(frame.func.id, mine);
                 changed = true;
             }
         }
@@ -201,11 +202,11 @@ fn writes(frame: &Frame, stmt: &MirStmt, edges: &Edges, summary: &GraphWrites) -
                 }
             }
             // A function value handed to a callee that calls it runs there.
-            let handed = summary.calls.get(&func.name).into_iter().flatten().find_map(|&k| {
+            let handed = func.func_id().and_then(|id| summary.calls.get(&id)).into_iter().flatten().find_map(|&k| {
                 let a = local(k)?;
                 frame.closure_fn.get(&a).and_then(|(f, _)| summary.get(f))
             });
-            summary.get(&func.name).or(handed)
+            func.func_id().and_then(|id| summary.get(&id)).or(handed)
         }
         MirStmtKind::ClosureCall { closure, .. } => frame.closure_fn.get(closure).and_then(|(f, _)| summary.get(f)),
         _ => None,
@@ -220,10 +221,10 @@ pub(super) fn closure_side(frame: &Frame, program: &Program, closure: LocalId) -
     let reaches = |l: &LocalId| frame.func.local_ty(*l).is_some_and(|t| edges.reaches(t));
     let closures = footprint_closures(frame, closure);
     let touches = closures.iter().any(|c| frame.closure_fn[c].1.iter().any(|cap| reaches(&cap.local_id)));
-    let hands_back = program.bodies_ret.get(frame.closure_fn[&closure].0).is_some_and(|t| edges.holds_link(t));
+    let hands_back = program.bodies_ret.get(&frame.closure_fn[&closure].0).is_some_and(|t| edges.holds_link(t));
     let what = closures
         .iter()
-        .find_map(|c| program.graph_writes.by_fn.get(frame.closure_fn[c].0).map(|&(w, at)| (w, Some(at))))
+        .find_map(|c| program.graph_writes.by_fn.get(&frame.closure_fn[c].0).map(|&(w, at)| (w, Some(at))))
         .or(hands_back.then_some(("this block hands back a link", None)));
     (touches, what)
 }

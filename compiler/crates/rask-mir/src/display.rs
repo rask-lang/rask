@@ -194,7 +194,7 @@ impl fmt::Display for MirStmt {
                 if let Some(d) = dst {
                     write!(f, "_{} = ", d.0)?;
                 }
-                write!(f, "{}(", func.name)?;
+                write!(f, "{}(", func.callee)?;
                 for (i, arg) in args.iter().enumerate() {
                     if i > 0 { write!(f, ", ")?; }
                     write!(f, "{}", arg)?;
@@ -216,13 +216,13 @@ impl fmt::Display for MirStmt {
                 write!(f, "ensure_push(bb{})", cleanup_block.0)
             }
             MirStmtKind::EnsurePop => write!(f, "ensure_pop"),
-            MirStmtKind::ClosureCreate { dst, func_name, captures, heap, task_bound } => {
+            MirStmtKind::ClosureCreate { dst, func: body, captures, heap, task_bound } => {
                 let alloc = match (*heap, *task_bound) {
                     (true, true) => "heap, task-bound",
                     (true, false) => "heap",
                     (false, _) => "stack",
                 };
-                write!(f, "_{} = closure[{}]({}, [", dst.0, alloc, func_name)?;
+                write!(f, "_{} = closure[{}]({}, [", dst.0, alloc, body)?;
                 for (i, cap) in captures.iter().enumerate() {
                     if i > 0 { write!(f, ", ")?; }
                     write!(f, "_{}@{}", cap.local_id.0, cap.offset)?;
@@ -274,8 +274,9 @@ impl fmt::Display for MirStmt {
             MirStmtKind::GlobalRef { dst, name } => {
                 write!(f, "_{} = global_ref(\"{}\")", dst.0, name)
             }
-            MirStmtKind::InterfaceBox { dst, value, concrete_type, interface_name, .. } => {
-                write!(f, "_{} = interface_box({}, {} as any {})", dst.0, value, concrete_type, interface_name)
+            MirStmtKind::InterfaceBox { dst, value, concrete_type, interface_name, owns_value, .. } => {
+                let how = if *owns_value { "interface_box" } else { "interface_box_lending" };
+                write!(f, "_{} = {}({}, {} as any {})", dst.0, how, value, concrete_type, interface_name)
             }
             MirStmtKind::InterfaceCall { dst, interface_object, method_name, vtable_offset, args, takes_receiver, .. } => {
                 if let Some(d) = dst {
@@ -376,7 +377,8 @@ impl fmt::Display for MirTerminator {
 impl fmt::Display for MirFunction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Signature
-        write!(f, "func {}(", self.name)?;
+        // The id is what calls in other functions print.
+        write!(f, "func {} {}(", self.id, self.name)?;
         for (i, p) in self.params.iter().enumerate() {
             if i > 0 { write!(f, ", ")?; }
             if let Some(name) = &p.name {
