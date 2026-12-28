@@ -219,7 +219,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
 
     // A local this frame releases: not a parameter it borrows.
     let owned = |l: LocalId| match func.params.iter().position(|p| p.id == l) {
-        Some(i) => modes.get(&func.name).and_then(|m| m.get(i)) == Some(&ParamMode::Take),
+        Some(i) => func.param_modes.get(i) == Some(&ParamMode::Take),
         None => true,
     };
     // A rack, or a value holding racks, still this body's where its scope

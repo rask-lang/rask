@@ -378,9 +378,11 @@ impl<'f> Links<'f> {
                             Some(MirType::Ptr) | None => return false,
                             Some(_) => {}
                         }
+                        // A borrowed receiver hands nothing over unless the
+                        // call takes an element out of it (`v.remove(0)`).
                         match f.shape {
-                            Some(_) => i == 0 && f.borrows_receiver(),
-                            None => self.modes.get(&f.name).and_then(|m| m.get(i)) == Some(&ParamMode::Borrow),
+                            Some(_) => i == 0 && f.borrows_receiver() && !f.moves_out() && !f.returns_a_view(),
+                            None => self.modes.of(f).and_then(|m| m.get(i)) == Some(&ParamMode::Borrow),
                         }
                     })
                 }
@@ -442,7 +444,7 @@ impl<'f> Links<'f> {
         let Some(slot) = self.rack_home(l) else { return false };
         let func = self.frame.func;
         let Some(i) = func.params.iter().position(|p| p.id == slot) else { return false };
-        match self.modes.get(&func.name).and_then(|m| m.get(i)) {
+        match func.param_modes.get(i) {
             Some(ParamMode::Borrow) => return true,
             Some(ParamMode::Mutate) => {}
             _ => return false,
