@@ -1651,7 +1651,7 @@ impl ToDiagnostic for crate::TypeError {
                     ),
                 };
                 Diagnostic::error(format!("`{call}` would change a copy read out of {from}"))
-                    .with_code("E0372")
+                    .with_code("E0336")
                     .with_primary(*span, format!("`{method}` takes `mutate self`, and `?.` hands it the value read out of {from}"))
                     .with_fix(fix)
                     .with_why("`?.` reads the payload out the way `if x? as v` does, so a change made through it would land on the copy and be lost. The compiler refuses it rather than drop the write silently [type.optionals/OPT10, OPT19]")

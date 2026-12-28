@@ -22,16 +22,16 @@ struct Holder {
 
 func main() {
     mut c: Counter? = Counter(n: 1)
-    // ERROR: `bump` would change a copy read out of `c` [E0372]
+    // ERROR: `bump` would change a copy read out of `c` [E0336]
     let r = c?.bump(5)
     println("{r ?? 0}")
 
     mut v: Vec<i64>? = Vec.from([1])
-    // ERROR: `push` through `?.` changes a copy [E0372]
+    // ERROR: `push` through `?.` changes a copy [E0336]
     v?.push(2)
 
     mut h = Holder(c: Counter(n: 2))
-    // ERROR: a field path as the receiver [E0372]
+    // ERROR: a field path as the receiver [E0336]
     let s = h.c?.bump(1)
     println("{s ?? 0}")
 
