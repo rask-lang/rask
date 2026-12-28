@@ -4337,7 +4337,7 @@ impl TypeChecker {
     /// header names. A `Holder<T>` can't exist unless `T: Named`, so every
     /// method in `extend Holder<U>` may assume `U: Named` (#1364). Matched by
     /// position, so the header may rename the parameter.
-    fn declared_bounds_for_header(
+    pub(super) fn declared_bounds_for_header(
         &self,
         i: &ImplDecl,
     ) -> std::collections::HashMap<String, Vec<TypeExpr>> {

@@ -322,6 +322,12 @@ impl TypeChecker {
                 .compare
                 .map(|cmp| self.call_wrapper(&cmp, vec![a.clone(), b.clone()])),
             Type::F32 | Type::F64 => Some(self.method_call(a.clone(), "compare", vec![b.clone()])),
+            // A field naming the parameter may be a float at some instance, so
+            // `<`/`>` would read NaN as equal to everything there: its own
+            // `compare` decides, as for a float field.
+            _ if !is_concrete(ty) && !Self::is_wrapper(ty) => {
+                Some(self.method_call(a.clone(), "compare", vec![b.clone()]))
+            }
             _ => None,
         };
         if let Some(order) = order {
@@ -624,8 +630,15 @@ impl TypeChecker {
                                 .collect(),
                             _ => vec![std::collections::HashMap::new(); imp.methods.len()],
                         };
+                        // The type's own declared bounds hold in every
+                        // method too: `BufferedReader<R: Reader>`'s derived
+                        // `eq` still knows `R: Reader`.
+                        let declared = self.declared_bounds_for_header(&imp);
                         self.with_type_params(params, |this| {
-                            for (m, bounds) in imp.methods.iter().zip(conditions) {
+                            for (m, mut bounds) in imp.methods.iter().zip(conditions) {
+                                for (p, b) in &declared {
+                                    bounds.entry(p.clone()).or_default().extend(b.iter().cloned());
+                                }
                                 this.current_impl_type_param_bounds = bounds;
                                 this.check_fn(m);
                             }

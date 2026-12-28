@@ -33,6 +33,19 @@ func hash_bound(a: Bx<f64>) -> u64 {
     return hash_of(a)
 }
 
+// Inside a generic body `T` has no bound, so `Bx<T>` has no `eq` there.
+// This compiled, and a `Bx<Sock>` reached a comparison of closures through
+// it (#2471 review).
+func eq_unbounded<T>(a: Bx<T>, b: Bx<T>) -> bool {
+    // ERROR: `T` is not known to be Equal [E0333]
+    return a == b
+}
+
+func ordered_unbounded<T>(a: Bx<T>, b: Bx<T>) -> bool {
+    // ERROR: nor Comparable [E0333]
+    return a < b
+}
+
 func main() {
     // ERROR: nor a map key [E0834]
     let _m = Map<Bx<f64>, i64>.new()

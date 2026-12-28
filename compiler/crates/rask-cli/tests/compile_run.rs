@@ -3173,6 +3173,19 @@ fn polymorphic_recursion_stops_at_the_depth_limit() {
     }
 }
 
+// The same limit for a derived `eq`: `Grow<i64>` compares a
+// `Vec<Grow<(i64, i64)>>`, whose `eq` needs a bigger `Grow` again. The type
+// doubles each level, so building copies hung `rask check` before the
+// size limit caught it (#2471 review).
+#[test]
+fn derived_eq_on_a_growing_type_stops_at_the_limit() {
+    for backend in ["--native", "--interp"] {
+        let (_stdout, stderr, code) = run_capture(backend, "derived_eq_type_grows.rk");
+        assert_ne!(code, 0, "{backend}: {stderr}");
+        assert!(stderr.contains("E0927"), "{backend}: {stderr}");
+    }
+}
+
 #[test]
 fn error_rack_delete_while_held() {
     let (failed, out) = compile_error_output("rack_delete_while_held.rk");

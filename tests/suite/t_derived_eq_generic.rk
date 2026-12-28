@@ -103,3 +103,38 @@ test "a parameter no field holds asks nothing" {
     let b: Id<Sock> = Id(n: 1)
     assert a == b
 }
+
+// A heap string inside a generic key hashed its pointer, so an equal key
+// built separately missed the map (#2471 review).
+test "a built string key finds its entry" {
+    let w = "that"
+    let long = "a fairly long string that is not inline"
+    let built = "a fairly long string {w} is not inline"
+    mut s = Set<Bx<string>>.new()
+    s.insert(Bx(v: long))
+    assert s.contains(Bx(v: built))
+    assert Bx(v: long).hash() == Bx(v: built).hash()
+}
+
+// A float field compares the way a plain float field does, NaN and -0.0
+// included.
+struct Fl {
+    v: f64
+}
+
+test "a float parameter compares like a float field" {
+    let n = 0.0 / 0.0
+    assert (Bx(v: n).compare(Bx(v: 1.0)) == Ordering.Greater) == (Fl(v: n).compare(Fl(v: 1.0)) == Ordering.Greater)
+    assert (Bx(v: -0.0).compare(Bx(v: 0.0)) == Ordering.Equal) == (Fl(v: -0.0).compare(Fl(v: 0.0)) == Ordering.Equal)
+}
+
+test "sort a vec of a generic instance" {
+    mut xs: Vec<Pr<i32>> = [Pr(l: 1, r: 5), Pr(l: 1, r: 2), Pr(l: -3, r: 9)]
+    xs.sort()
+    assert xs[0].l == -3
+    assert xs[1].r == 2
+    mut bs: Vec<Bx<u8>> = [Bx(v: 3), Bx(v: 1), Bx(v: 2)]
+    bs.sort()
+    assert bs[0].v == 1
+    assert bs[2].v == 3
+}
