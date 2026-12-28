@@ -759,7 +759,19 @@ pub fn substitute_inside(ty: &Type, subst: &std::collections::HashMap<&str, &Typ
         Type::Union(members) => Type::Union(members.iter().map(go).collect()),
         Type::Array { elem, len } => Type::Array { elem: Box::new(go(elem)), len: len.map(go) },
         t @ Type::InterfaceObject { .. } => t.map_interface_args(go),
-        _ => ty.clone(),
+        // `Two<*T, string>` inside `Wrap<T>` is `Two<*i64, string>` in
+        // `Wrap<i64>`; left as `*T` it named no instance (#2444).
+        Type::RawPtr(inner) => Type::RawPtr(Box::new(go(inner))),
+        Type::Fn { params, ret } => Type::Fn {
+            params: params.iter().map(|p| rask_types::FnParam { mode: p.mode, ty: go(&p.ty) }).collect(),
+            ret: Box::new(go(ret)),
+        },
+        Type::SimdVector { elem, lanes } => Type::SimdVector { elem: Box::new(go(elem)), lanes: *lanes },
+        Type::Assoc { base, name } => Type::Assoc { base: Box::new(go(base)), name: name.clone() },
+        Type::Unit | Type::Bool | Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128 | Type::Isize
+        | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::U128 | Type::Usize | Type::F32 | Type::F64
+        | Type::Char | Type::String | Type::Bytes | Type::Named(_) | Type::Var(_) | Type::Len(_)
+        | Type::Never | Type::None | Type::Error => ty.clone(),
     }
 }
 

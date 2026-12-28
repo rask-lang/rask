@@ -1041,8 +1041,18 @@ impl<'a> Monomorphizer<'a> {
                 interface_name: interface_name.clone(),
                 args: args.iter().map(|a| Self::nameable_type(a, types)).collect::<Option<_>>()?,
             }),
-            Type::None | Type::Unit => Some(ty.clone()),
-            _ => None,
+            // `Two<*c_int, string>` is its own instance (#2444): a method
+            // on it has to be too, or its body expects the shared layout.
+            Type::RawPtr(inner) => Some(Type::RawPtr(Box::new(Self::nameable_type(inner, types)?))),
+            Type::Union(members) => Some(Type::Union(
+                members.iter().map(|m| Self::nameable_type(m, types)).collect::<Option<_>>()?,
+            )),
+            Type::SimdVector { elem, lanes } => {
+                Some(Type::SimdVector { elem: Box::new(Self::nameable_type(elem, types)?), lanes: *lanes })
+            }
+            Type::None | Type::Unit | Type::Never | Type::Len(_) => Some(ty.clone()),
+            // Not settled: nothing to name an instance by.
+            Type::Var(_) | Type::Assoc { .. } | Type::Error => None,
         }
     }
 
