@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `comptime if` can read a `comptime` parameter of the function it sits in
+// (#2512). Each instance knows its `N`, so each decides its own branch, and
+// the branch it drops is never checked for it. The condition used to be
+// folded once before any instance existed, which stopped the build with
+// "`N` only has a value at run time" (E0383).
+import math.Lanes
+import math.splat
+
+func last_of_eight<comptime N: usize>(v: Lanes<f32, N>) -> f32 {
+    comptime if N >= 8 {
+        return v[7]
+    }
+    return v[0]
+}
+
+// `[i64; N] = [10, 20]` holds only at two; the other instances drop it.
+func pick<comptime N: usize>() -> i64 {
+    comptime if N == 2 {
+        let arr: [i64; N] = [10, 20]
+        return arr[1]
+    } else if N > 8 {
+        return 99
+    }
+    let base: [i64; N] = [0; N]
+    return (base.len() + N).to<i64>()!
+}
+
+func label<comptime N: usize>() -> string {
+    let s = comptime if N >= 4 { "wide" } else { "narrow" }
+    return s
+}
+
+struct Scale {
+    by: i64
+}
+
+extend Scale {
+    func times<comptime N: usize>(self) -> i64 {
+        comptime if N == 0 {
+            return 0
+        }
+        return self.by * N.to<i64>()!
+    }
+}
+
+test "a vector's lane count picks the branch" {
+    assert last_of_eight(splat<f32, 4>(1.5)) == 1.5
+    assert last_of_eight(splat<f32, 8>(2.5)) == 2.5
+}
+
+test "an else-if chain on N, and a branch only one instance can compile" {
+    assert pick<2>() == 20
+    assert pick<3>() == 6
+    assert pick<16>() == 99
+}
+
+test "comptime if as a value" {
+    assert label<2>() == "narrow"
+    assert label<8>() == "wide"
+}
+
+test "a method's own comptime parameter" {
+    let s = Scale(by: 7)
+    assert s.times<0>() == 0
+    assert s.times<3>() == 21
+}

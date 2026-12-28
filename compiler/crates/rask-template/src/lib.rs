@@ -93,7 +93,7 @@ pub fn field_facts(typed: &TypedProgram, mono: &MonoProgram, ty: &Type) -> Optio
 /// A generic function whose body has comptime control to expand per instance.
 /// Generic counts a type parameter written without `<T>` (type.gradual/PC1).
 pub fn is_template(f: &FnDecl) -> bool {
-    is_generic(f) && (has_comptime_for(&f.body) || rask_ast::comptime_if::asks_about_codecs(&f.body))
+    is_generic(f) && (has_comptime_for(&f.body) || rask_ast::comptime_if::is_instance_checked(f))
 }
 
 fn is_generic(f: &FnDecl) -> bool {
@@ -274,7 +274,8 @@ fn method_sites(d: &Decl) -> Vec<(TypeExpr, &FnDecl)> {
 /// A method with comptime control that is written out per instance: it, or
 /// the type its block is for, has type parameters.
 fn is_method_template(target: &TypeExpr, m: &FnDecl) -> bool {
-    (is_generic(m) || !target.args().is_empty()) && has_comptime_for(&m.body)
+    (is_generic(m) || !target.args().is_empty())
+        && (has_comptime_for(&m.body) || rask_ast::comptime_if::decides_on_comptime_param(m))
 }
 
 fn is_struct(types: &rask_check::TypeTable, ty: &Type) -> bool {
@@ -584,7 +585,8 @@ impl Expander<'_> {
                 header_params: Some(Vec::new()),
             }),
         };
-        rewrite::rewrite_decl(&mut decl, &mut TypeParams { written: &written, types: &self.typed.types });
+        let values = comptime_values(&method.type_params, type_args);
+        rewrite::rewrite_decl(&mut decl, &mut TypeParams { written: &written, values: &values, types: &self.typed.types });
         rewrite::rewrite_decl(&mut decl, &mut Unroll { ex: self, concrete: &concrete, lenient: false });
         decide_instance(&mut decl, self.known);
         let mut fresh = Fresh { next: self.next_id, copied_from: &mut self.copied_from };
@@ -598,9 +600,10 @@ impl Expander<'_> {
         let DeclKind::Fn(f) = &mut decl.kind else { unreachable!("templates are functions") };
         let written = self.written(type_args);
         let concrete: HashMap<String, Type> = type_args.iter().map(|b| (b.param.clone(), b.ty.clone())).collect();
+        let values = comptime_values(&f.type_params, type_args);
         f.name = name.to_string();
         f.type_params.clear();
-        rewrite::rewrite_decl(&mut decl, &mut TypeParams { written: &written, types: &self.typed.types });
+        rewrite::rewrite_decl(&mut decl, &mut TypeParams { written: &written, values: &values, types: &self.typed.types });
         rewrite::rewrite_decl(&mut decl, &mut Unroll { ex: self, concrete: &concrete, lenient: false });
         decide_instance(&mut decl, self.known);
         let mut fresh = Fresh { next: self.next_id, copied_from: &mut self.copied_from };
@@ -610,10 +613,38 @@ impl Expander<'_> {
     }
 }
 
+/// Each `comptime` value parameter's number in this instance, as the literal
+/// it reads as: `N` in `get<comptime N: usize>` at four lanes is `4usize`.
+fn comptime_values(params: &[rask_ast::decl::TypeParam], type_args: &[TypeBinding]) -> HashMap<String, ExprKind> {
+    params
+        .iter()
+        .filter(|p| p.is_comptime)
+        .filter_map(|p| {
+            let Some(Type::Len(n)) = type_args.iter().find(|b| b.param == p.name).map(|b| &b.ty) else { return None };
+            let suffix = match p.comptime_type.as_ref().and_then(|t| t.bare_name()) {
+                Some("u8") => IntSuffix::U8,
+                Some("u16") => IntSuffix::U16,
+                Some("u32") => IntSuffix::U32,
+                Some("u64") => IntSuffix::U64,
+                Some("i8") => IntSuffix::I8,
+                Some("i16") => IntSuffix::I16,
+                Some("i32") => IntSuffix::I32,
+                Some("i64") => IntSuffix::I64,
+                Some("isize") => IntSuffix::Isize,
+                _ => IntSuffix::Usize,
+            };
+            Some((p.name.clone(), ExprKind::Int(*n as i128, Some(suffix))))
+        })
+        .collect()
+}
+
 /// The instance's types where the template names its parameters: in written
 /// types, as a call's receiver (`T.zero()`) and as a literal's name (`T(…)`).
+/// A `comptime` value parameter read as a value becomes its number, so a
+/// `comptime if N >= 8` is a condition on literals the instance decides.
 struct TypeParams<'a> {
     written: &'a HashMap<String, TypeExpr>,
+    values: &'a HashMap<String, ExprKind>,
     types: &'a rask_check::TypeTable,
 }
 
@@ -640,7 +671,9 @@ impl Rewrite for TypeParams<'_> {
     fn expr(&mut self, e: &mut Expr) {
         match &mut e.kind {
             ExprKind::Ident(n) => {
-                if let Some(t) = self.written.get(n.as_str()) {
+                if let Some(v) = self.values.get(n.as_str()) {
+                    e.kind = v.clone();
+                } else if let Some(t) = self.written.get(n.as_str()) {
                     e.kind = name_expr(t);
                 }
             }
