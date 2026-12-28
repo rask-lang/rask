@@ -328,6 +328,15 @@ mod tests {
         assert_eq!(inline, "enum Bit: u8 { Lo = 0x0, Hi = 0x1 }\n", "{}", inline);
     }
 
+    // A comment inside the value was copied with its spaces squeezed out and
+    // then printed again as the variant's trailing comment.
+    #[test]
+    fn a_comment_inside_an_enum_value_is_printed_once() {
+        let input = "enum Bits: i8 {\n    C = -/* x y */4  // trailing\n    D = 1\n}\n";
+        let output = format_source(input);
+        assert_eq!(output, input, "{}", output);
+    }
+
     // `format_source` still falls back for callers with nowhere to put a
     // diagnostic — the LSP formats mid-keystroke, when the buffer often doesn't
     // parse and returning the text unchanged is the only sane answer.

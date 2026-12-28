@@ -298,6 +298,27 @@ impl<'a> Printer<'a> {
         true
     }
 
+    /// An enum value as written (`-0x7F`, `1_000u8`), spaces dropped. A
+    /// comment inside it stays where it is and is used up here, so it isn't
+    /// printed again as the variant's trailing comment. Only a block comment
+    /// can sit inside: the value ends at the line's end.
+    fn discriminant_text(&mut self, span: Span) -> String {
+        let squeeze = |t: &str| t.split_whitespace().collect::<String>();
+        let mut out = String::new();
+        let mut pos = span.start;
+        while let Some(c) = self.comments.peek_next() {
+            if c.span.start < span.start || c.span.start >= span.end {
+                break;
+            }
+            let Some(c) = self.comments.advance() else { break };
+            out.push_str(&squeeze(&self.source[pos..c.span.start]));
+            out.push_str(&c.text);
+            pos = c.span.end;
+        }
+        out.push_str(&squeeze(&self.source[pos..span.end]));
+        out
+    }
+
     /// The text between the start of a comment's line and the comment itself.
     fn line_prefix_before(&self, pos: usize) -> &str {
         let bytes = self.source.as_bytes();
@@ -943,7 +964,7 @@ impl<'a> Printer<'a> {
                 }
                 self.emit(&variant.name);
                 if let Some(d) = variant.discriminant {
-                    let text: String = self.source_text(d.span).split_whitespace().collect();
+                    let text = self.discriminant_text(d.span);
                     self.emit(&format!(" = {text}"));
                 }
             }
@@ -1000,7 +1021,7 @@ impl<'a> Printer<'a> {
                     }
                 }
                 if let Some(d) = variant.discriminant {
-                    let text: String = self.source_text(d.span).split_whitespace().collect();
+                    let text = self.discriminant_text(d.span);
                     self.emit(&format!(" = {text}"));
                 }
                 self.try_emit_trailing_comment_before(next_member);
