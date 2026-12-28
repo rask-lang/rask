@@ -1170,9 +1170,7 @@ impl Desugarer {
     }
 
     /// OPT10 for a method: `x?.m(args)` is
-    ///
-    ///     if x? as recv { recv.m(args) } else { none }
-    ///
+    /// `if x? as recv { recv.m(args) } else { none }`.
     /// The `if` gives the chain its one layer: a method returning `T` comes out
     /// `T?`, one already returning `T?` stays `T?`. `x` is evaluated once, and
     /// the arguments only when it's present. The parser reads `x?.m(…)` as a
