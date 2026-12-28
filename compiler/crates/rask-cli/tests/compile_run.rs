@@ -3654,6 +3654,14 @@ fn error_linear_containers() {
 }
 
 #[test]
+fn error_resource_array() {
+    // RC6: a fixed array of values that must be consumed is refused wherever
+    // the type turns up. The marker gate checks each line.
+    assert!(compile_error("resource_array.rk"),
+        "should reject a fixed array of resources");
+}
+
+#[test]
 fn error_cross_task_ownership() {
     // T1–T3 / #296: sending a value over a channel transfers ownership (use
     // after send is use-after-move), a `take` parameter consumes its argument

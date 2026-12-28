@@ -85,6 +85,21 @@ impl Edges {
         crate::holds_rack(ty, &self.rack_holders)
     }
 
+    /// Do the bytes `[off, off + len)` of a value of type `ty` hold a rack?
+    /// A struct says where by its checker-typed fields, so a
+    /// `Vec<Rack<T>>` field counts and a `Vec<i64>` one doesn't. `None`
+    /// when the type doesn't say (a bare `Vec`).
+    pub(super) fn holds_rack_at(&self, ty: &MirType, off: u32, len: u32) -> Option<bool> {
+        match ty {
+            MirType::Struct(id) => {
+                Some(self.fields.struct_racks(id.id).iter().any(|&(o, l)| o < off + len && off < o + l))
+            }
+            t if self.holds_rack(t) => Some(true),
+            t if self.rack_free(t) => Some(false),
+            _ => None,
+        }
+    }
+
     /// Can a value of this type be shown to hold no rack? A `Vec` or `Map`
     /// can't: its MIR type doesn't say what it holds. Nor can a pointer.
     pub(super) fn rack_free(&self, ty: &MirType) -> bool {

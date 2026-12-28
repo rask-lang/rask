@@ -516,6 +516,7 @@ mod empty {
     empty_of!(claim_generators, HashMap<String, crate::FuncId>);
     empty_of!(custom_decodes, HashMap<String, rask_mono::CustomDecodeFn>);
     empty_of!(custom_encodes, HashMap<String, crate::FuncId>);
+    empty_of!(own_debugs, HashMap<rask_types::Type, crate::FuncId>);
     empty_of!(vtables, HashMap<(rask_types::Type, rask_check::BoxedAs), rask_mono::VTable>);
     empty_of!(symbols, rask_mono::Symbols);
     empty_of!(erased_try_errors, HashMap<NodeId, rask_check::ErasedError>);
@@ -610,6 +611,7 @@ impl<'a> MirContext<'a> {
             claim_generators: empty::claim_generators(),
             custom_decodes: empty::custom_decodes(),
             custom_encodes: empty::custom_encodes(),
+            own_debugs: empty::own_debugs(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
             unreached_consts: empty::strings(),
@@ -761,6 +763,7 @@ impl<'a> MirContext<'a> {
         self.decode_defaults = &mono.decode_defaults;
         self.claim_generators = &mono.claim_generators;
         self.custom_decodes = &mono.custom_decodes;
+        self.own_debugs = &mono.own_debugs;
         self.custom_encodes = &mono.custom_encodes;
         self.vtables = &mono.vtables;
         self.symbols = &mono.symbols;
@@ -900,6 +903,9 @@ pub struct MirContext<'a> {
     pub claim_generators: &'a HashMap<String, crate::FuncId>,
     pub custom_decodes: &'a HashMap<String, rask_mono::CustomDecodeFn>,
     pub custom_encodes: &'a HashMap<String, crate::FuncId>,
+    /// A type's own `debug`, for a derived debug that renders a value of it
+    /// as a part (`rask_mono::MonoProgram::own_debugs`).
+    pub own_debugs: &'a HashMap<rask_types::Type, crate::FuncId>,
     /// Every function's symbol, and what a method call runs, from
     /// monomorphization.
     pub symbols: &'a rask_mono::Symbols,
@@ -1423,6 +1429,7 @@ impl<'a> MirContext<'a> {
             claim_generators: empty::claim_generators(),
             custom_decodes: empty::custom_decodes(),
             custom_encodes: empty::custom_encodes(),
+            own_debugs: empty::own_debugs(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
             unreached_consts: empty::strings(),
@@ -2072,7 +2079,23 @@ impl<'a> MirContext<'a> {
                 .map(|l| l.variants.iter().map(|v| v.fields.iter().map(field).collect()).collect())
                 .collect(),
             struct_links: (0..self.struct_layouts.len()).map(|id| self.struct_link_slots(id)).collect(),
+            struct_racks: (0..self.struct_layouts.len()).map(|id| self.struct_rack_ranges(id, 0, 0)).collect(),
         }
+    }
+
+    /// Where struct layout `id` holds racks, as byte ranges from `base`,
+    /// a `Vec<Rack<T>>` field's included: the checker's types say so where
+    /// the MIR ones can't.
+    fn struct_rack_ranges(&self, id: usize, base: u32, depth: u32) -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        let Some(layout) = self.struct_layouts.get(id) else { return out };
+        for f in layout.fields.iter().filter(|f| self.type_defs.holds_rack(&f.ty)) {
+            match self.type_layout(&f.ty) {
+                MirType::Struct(inner) if depth < 16 => out.extend(self.struct_rack_ranges(inner.id as usize, base + f.offset, depth + 1)),
+                _ => out.push((base + f.offset, f.size)),
+            }
+        }
+        out
     }
 
     /// Which struct and enum layouts copy, by the checker's rule
@@ -9031,6 +9054,7 @@ mod tests {
             claim_generators: empty::claim_generators(),
             custom_decodes: empty::custom_decodes(),
             custom_encodes: empty::custom_encodes(),
+            own_debugs: empty::own_debugs(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
             unreached_consts: empty::strings(),
@@ -9147,6 +9171,7 @@ mod tests {
             claim_generators: empty::claim_generators(),
             custom_decodes: empty::custom_decodes(),
             custom_encodes: empty::custom_encodes(),
+            own_debugs: empty::own_debugs(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
             unreached_consts: empty::strings(),
@@ -9270,6 +9295,7 @@ mod tests {
             claim_generators: empty::claim_generators(),
             custom_decodes: empty::custom_decodes(),
             custom_encodes: empty::custom_encodes(),
+            own_debugs: empty::own_debugs(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
             unreached_consts: empty::strings(),

@@ -412,9 +412,44 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
         }
         inner != outer
     };
+    let live_after = live_after_each(func);
+    let mut given_seen = BTreeSet::new();
     for (bi, b) in func.blocks.iter().enumerate() {
         let Some(mut state) = entry[bi].clone() else { continue };
-        for stmt in &b.statements {
+        for (si, stmt) in b.statements.iter().enumerate() {
+            // `eat(v)` while `f = || v.len()` is still called later: `f`
+            // reads `v` where it lives, and the new owner may free it.
+            for given in frame.gives_whole(stmt, modes) {
+                if copied.contains(&given) || !given_seen.insert((stmt.span.start, given)) {
+                    continue;
+                }
+                // `apply(f, v)` reads `f` inside the call that takes `v`.
+                let live = &live_after[&b.id][si];
+                let here = crate::analysis::uses::stmt_uses(stmt);
+                let holders = state.limits.iter().filter(|(h, lims)| {
+                    **h != given
+                        && (live.contains(h) || here.contains(h))
+                        && lims.iter().any(|&(l, link, _)| l == given && !link)
+                });
+                let mut holder = None;
+                let mut any = false;
+                for (h, lims) in holders {
+                    any = true;
+                    let via = lims.iter().find(|&&(l, _, _)| l == given).and_then(|&(_, _, via)| via);
+                    if let Some(n) = frame.name_of(*h).or_else(|| via.and_then(|v| frame.name_of(v))) {
+                        holder = Some(n);
+                        break;
+                    }
+                }
+                if any {
+                    found.push(Finding::PointedAtGiven {
+                        given: frame.name_of(given).unwrap_or_default(),
+                        freed: matches!(stmt.kind, MirStmtKind::Drop { .. }),
+                        holder,
+                        at: stmt.span,
+                    });
+                }
+            }
             let stored: Vec<(LocalId, LocalId)> = match &stmt.kind {
                 MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) } => vec![(*dst, *v)],
                 MirStmtKind::Store { addr, value: MirOperand::Local(v), .. } => vec![(frame.place(*addr).root, *v)],
@@ -482,4 +517,64 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
         }
     }
     found
+}
+
+/// What is live after each statement of each block. Releasing a value is
+/// not a use of it: a closure whose only use left is its scope-end drop
+/// reads nothing. Zeroing a struct, tuple or array to build it starts a new
+/// value: one holding a closure, rebuilt each loop turn, would otherwise
+/// seem to live from one turn's use back across the previous turn.
+fn live_after_each(func: &crate::MirFunction) -> BTreeMap<crate::BlockId, Vec<BTreeSet<LocalId>>> {
+    use crate::analysis::{cfg, uses};
+    let used = |stmt: &crate::MirStmt| -> Vec<LocalId> {
+        match &stmt.kind {
+            MirStmtKind::Drop { .. } | MirStmtKind::ClosureDrop { .. } | MirStmtKind::InterfaceDrop { .. } => Vec::new(),
+            _ => uses::stmt_uses(stmt),
+        }
+    };
+    let defined = |stmt: &crate::MirStmt| -> Option<LocalId> {
+        match &stmt.kind {
+            MirStmtKind::ZeroAggregate { local } => Some(*local),
+            _ => uses::stmt_def(stmt),
+        }
+    };
+    // Cleanup blocks end in `unreachable`; the order they run in, last
+    // `ensure` first, lives only in each `cleanup_return`'s chain.
+    let mut then: BTreeMap<crate::BlockId, BTreeSet<crate::BlockId>> = BTreeMap::new();
+    for b in &func.blocks {
+        if let MirTerminatorKind::CleanupReturn { cleanup_chain, .. } = &b.terminator.kind {
+            for w in cleanup_chain.windows(2) {
+                then.entry(w[0]).or_default().insert(w[1]);
+            }
+        }
+    }
+    let mut live_in: BTreeMap<crate::BlockId, BTreeSet<LocalId>> = BTreeMap::new();
+    let mut after: BTreeMap<crate::BlockId, Vec<BTreeSet<LocalId>>> = BTreeMap::new();
+    loop {
+        let mut changed = false;
+        for block in func.blocks.iter().rev() {
+            let mut live: BTreeSet<LocalId> = cfg::successors(&block.terminator)
+                .into_iter()
+                .chain(then.get(&block.id).into_iter().flatten().copied())
+                .flat_map(|s| live_in.get(&s).into_iter().flatten().copied().collect::<Vec<_>>())
+                .collect();
+            live.extend(uses::terminator_uses(&block.terminator));
+            let mut each = vec![BTreeSet::new(); block.statements.len()];
+            for (i, stmt) in block.statements.iter().enumerate().rev() {
+                each[i] = live.clone();
+                if let Some(d) = defined(stmt) {
+                    live.remove(&d);
+                }
+                live.extend(used(stmt));
+            }
+            if live_in.get(&block.id) != Some(&live) {
+                live_in.insert(block.id, live);
+                changed = true;
+            }
+            after.insert(block.id, each);
+        }
+        if !changed {
+            return after;
+        }
+    }
 }

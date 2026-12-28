@@ -2644,6 +2644,64 @@ impl TypeTable {
         }
     }
 
+    /// RC6: the first fixed array inside `ty` whose elements must be
+    /// consumed. Nothing moves one element out of an array, so it could only
+    /// be dropped whole, losing them.
+    ///
+    /// A generic type is followed into its fields at these arguments, since
+    /// `Pair<Conn>` makes a `[T; 2]` field an array of resources that its
+    /// declaration didn't have. A plain named type was checked where it was
+    /// declared.
+    pub fn resource_array(&self, ty: &Type) -> Option<Type> {
+        self.resource_array_in(ty, &mut Vec::new())
+    }
+
+    fn resource_array_in(&self, ty: &Type, open: &mut Vec<Type>) -> Option<Type> {
+        let type_args = |args: &[GenericArg]| -> Vec<Type> {
+            args.iter().map(|a| match a {
+                GenericArg::Type(t) => (**t).clone(),
+            }).collect()
+        };
+        match ty {
+            Type::Array { elem, .. } if self.release_loses(elem) => Some(ty.clone()),
+            Type::Array { elem, .. } => self.resource_array_in(elem, open),
+            Type::Tuple(elems) | Type::Union(elems) => elems.iter().find_map(|t| self.resource_array_in(t, open)),
+            Type::Result { ok, err } => {
+                self.resource_array_in(ok, open).or_else(|| self.resource_array_in(err, open))
+            }
+            Type::UnresolvedGeneric { args, .. } => {
+                type_args(args).iter().find_map(|t| self.resource_array_in(t, open))
+            }
+            Type::Generic { base, args } => {
+                let args = type_args(args);
+                if let Some(found) = args.iter().find_map(|t| self.resource_array_in(t, open)) {
+                    return Some(found);
+                }
+                // A recursive generic (`Node<T>` holding a `Node<T>?`) is walked once.
+                if open.contains(ty) || !args.iter().any(|t| self.release_loses(t)) {
+                    return None;
+                }
+                let (params, slots): (&Vec<String>, Vec<&Type>) = match self.get(*base) {
+                    Some(TypeDef::Struct { type_params, fields, .. }) => {
+                        (type_params, fields.iter().map(|(_, t)| t).collect())
+                    }
+                    Some(TypeDef::Enum { type_params, variants, .. }) => {
+                        (type_params, variants.iter().flat_map(|(_, ts)| ts.iter()).collect())
+                    }
+                    _ => return None,
+                };
+                let subst: HashMap<String, Type> = params.iter().cloned().zip(args).collect();
+                open.push(ty.clone());
+                let found = slots
+                    .into_iter()
+                    .find_map(|t| self.resource_array_in(&crate::interfaces::substitute_type(t, &subst), open));
+                open.pop();
+                found
+            }
+            _ => None,
+        }
+    }
+
     pub fn holds_linear_value(&self, ty: &Type) -> bool {
         if self.is_linear_value(ty) {
             return true;

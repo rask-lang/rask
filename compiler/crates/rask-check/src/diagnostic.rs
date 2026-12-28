@@ -4487,6 +4487,36 @@ impl ToDiagnostic for crate::TypeError {
                 }
                 diag
             }
+            ResourceArray { array, within, span } => {
+                let elem = match array {
+                    crate::Type::Array { elem, .. } => elem.to_string(),
+                    other => other.to_string(),
+                };
+                let (title, label) = match within {
+                    Some(w) => (
+                        format!("`{}` holds a `{}`, whose values must be consumed", w, array),
+                        format!("nothing can take a `{}` out of the array in `{}` to consume it", elem, w),
+                    ),
+                    None => (
+                        format!("`{}` holds values that must be consumed", array),
+                        format!("nothing can take a `{}` out of this array to consume it", elem),
+                    ),
+                };
+                Diagnostic::error(title)
+                    .with_code("E0860")
+                    .with_primary(*span, label)
+                    .with_why(
+                        "an array's elements can't be moved out one at a time, and there are no \
+                         destructors, so the array could only be dropped whole, losing what it \
+                         holds [mem.resource-types/RC6]"
+                            .to_string(),
+                    )
+                    .with_fix(format!(
+                        "hold them in a `Vec<{0}>`, which says how each one is consumed: \
+                         `let v: Vec<{0}> = […]` then `ensure v.consume(|take x| …)`",
+                        elem
+                    ))
+            }
             FixedArrayGrowth { method, array, span } => {
                 let (elem, len) = match array {
                     crate::Type::Array { elem, len } => (elem.to_string(), len.to_string()),

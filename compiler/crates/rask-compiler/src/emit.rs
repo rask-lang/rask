@@ -1202,6 +1202,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (kind, at)
                 }
+                Finding::PointedAtGiven { given, freed, holder, at } => (K::PointedAtGiven { given, freed, holder }, at),
                 Finding::OutlivesLimit { value, limit, into, caller, link, carried, at } => {
                     let kind = if link {
                         K::LinkOutlivesRack {
@@ -1401,7 +1402,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         D::Clear => "`clear` here chooses which nodes die".to_string(),
                         D::Consumed(link) => format!("handing `{link}` to something that consumes it chooses which nodes die"),
                         D::Forwarded(rack) => format!("handing `{rack}` to a `deleting` parameter chooses which nodes die"),
-                        D::Replaced(param) => format!("overwriting the rack in `{param}` frees every node in it"),
+                        D::Replaced(param) => format!("overwriting racks held in `{param}` frees every node in them"),
                         D::Freed(rack) => format!("freeing `{rack}`, the caller's rack, frees every node in it"),
                         D::Sent(rack) => format!("sending `{rack}`, the caller's rack, away cuts every link into it"),
                     };

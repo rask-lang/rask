@@ -46,7 +46,9 @@ impl RackFlow {
         self.frees.get(&func).map(|f| f.get(i).copied().unwrap_or(true))
     }
 
-    fn returns(&self, func: FuncId, i: usize) -> bool {
+    /// May the rack handed to `func` as argument `i` come back in its
+    /// return value?
+    pub fn returns(&self, func: FuncId, i: usize) -> bool {
         self.returns.get(&func).is_some_and(|r| r.get(i) == Some(&true))
     }
 }
