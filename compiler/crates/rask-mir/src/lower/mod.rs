@@ -5507,28 +5507,120 @@ impl<'a> MirLowerer<'a> {
         Ok(out)
     }
 
-    /// The vtable body of a built-in type's `to_string` (#2312): `self` as
-    /// text, by the runtime renderer a direct `x.to_string()` calls, or for
-    /// a `string` the value itself. Boxed as `any Displayable`, these types
-    /// had an empty slot and the program didn't link.
-    pub fn lower_render_thunk(thunk: &rask_mono::RenderThunk, ctx: &MirContext) -> MirFunction {
-        let ty = &thunk.ty;
+    /// A lowerer for a function the compiler writes itself, with nothing
+    /// lowered into it yet: `func_name` (function `id`) returning `ret_ty`,
+    /// ordinary pointer checks, no test, instance or const-initializer role.
+    fn blank(ctx: &'a MirContext<'a>, id: crate::FuncId, func_name: String, ret_ty: MirType) -> Self {
+        MirLowerer {
+            builder: BlockBuilder::new(id, func_name.clone(), ret_ty),
+            locals: HashMap::new(),
+            field_type_tests: HashMap::new(),
+            loop_stack: Vec::new(),
+            ctx,
+            synthesized_functions: Vec::new(),
+            closure_counter: 0,
+            take_writes: Default::default(),
+            read_only_withs: Default::default(),
+            json_encoding: Vec::new(),
+            json_shapes_building: Vec::new(),
+            json_encoders: Vec::new(),
+            spawn_result_boxed: false,
+            task_sources: Vec::new(),
+            c_callback: false,
+            borrowed_arg: None,
+            addressed_locals: std::collections::HashSet::new(),
+            guard_views: HashMap::new(),
+            matched_var: None,
+            placed_locals: HashMap::new(),
+            open_with_elements: Vec::new(),
+            assign_loan: None,
+            linear_bindings: HashMap::new(),
+            lent_captures: std::collections::HashSet::new(),
+            instance: None,
+            seq_exits: None,
+            parent_name: func_name,
+            pointer_checks: PointerChecks::DebugOnly,
+            local_meta: HashMap::new(),
+            reassigned_names: std::collections::HashSet::new(),
+            pointer_rebound: std::collections::HashSet::new(),
+            ensure_read_names: std::collections::HashSet::new(),
+            inline_return_target: None,
+            inline_return_taken: None,
+            fused_fns: HashMap::new(),
+            ensure_stack: Vec::new(),
+            elem_writebacks: Vec::new(),
+            ensure_flags: HashMap::new(),
+            pending_module_consts: HashMap::new(),
+            literal_consts: HashMap::new(),
+            const_facts: HashMap::new(),
+            const_slots: HashMap::new(),
+            const_init_target: None,
+            collected_elem_types: HashMap::new(),
+            field_type_hint: None,
+            catch_frames: Vec::new(),
+            in_ensure_body: 0,
+            in_test_body: false,
+            keeps_own_items: false,
+            pending_try_step: None,
+            comptime_strings: HashMap::new(),
+            expr_views: HashMap::new(),
+            ptr_blocks: HashMap::new(),
+        }
+    }
+
+    /// The body of a vtable slot whose method has no Rask body behind it
+    /// (`WrittenSlot`): `ty` boxed as an interface the compiler
+    /// answers for it. Lowered the way a direct call on a `ty` is, so a box
+    /// does what the unboxed value does:
+    ///
+    /// - `to_string` on a number, `bool`, `char` or `string` (#2312);
+    /// - `debug` on any type without a `debug` of its own, the derived
+    ///   rendering (std.fmt/G2);
+    /// - `hash` on a number, `bool`, `char` or `string`.
+    ///
+    /// Boxed as `any Debug` or `any Hashable`, these types had an empty slot
+    /// and the program didn't link (#2407). `eq` and `compare` take a `Self`,
+    /// so they have no slot at all (type.interfaces/TR2).
+    pub fn lower_written_slot(
+        slot: &rask_mono::WrittenSlot,
+        ctx: &'a MirContext<'a>,
+    ) -> Result<Vec<MirFunction>, LoweringError> {
+        let (ty, method) = (&slot.ty, slot.method.as_str());
         let self_ty = ctx.type_to_mir(ty);
-        let mut b = BlockBuilder::new(thunk.id, thunk.symbol.clone(), MirType::Buffer);
-        let this = b.add_param("self".to_string(), self_ty.clone(), rask_ast::ty::ParamMode::Borrow);
-        let text = if matches!(ty, Type::String) {
-            MirOperand::Local(this)
-        } else {
-            let out = b.alloc_temp(MirType::Buffer);
-            b.push_stmt(MirStmt::dummy(MirStmtKind::Call {
-                dst: Some(out),
-                func: FunctionRef::borrowing(expr::scalar_render_fn(&self_ty)).writing_string(),
-                args: vec![MirOperand::Local(this)],
-            }));
+        let ret_ty = if method == "hash" { MirType::U64 } else { MirType::Buffer };
+        let mut l = MirLowerer::blank(ctx, slot.id, slot.symbol.clone(), ret_ty.clone());
+        let this = MirOperand::Local(l.builder.add_param(
+            "self".to_string(),
+            self_ty.clone(),
+            rask_ast::ty::ParamMode::Borrow,
+        ));
+        let call = |l: &mut Self, func: FunctionRef, args: Vec<MirOperand>, ty: MirType| {
+            let out = l.builder.alloc_temp(ty);
+            l.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call { dst: Some(out), func, args }));
             MirOperand::Local(out)
         };
-        b.terminate(MirTerminator::dummy(MirTerminatorKind::Return { value: Some(text) }));
-        b.finish()
+        let unsupported = || {
+            LoweringError::InvalidConstruct(format!("no compiler-written `{method}` for a boxed `{ty}`"))
+        };
+        let answer = match method {
+            "to_string" if matches!(ty, Type::String) => this,
+            "to_string" => call(
+                &mut l,
+                FunctionRef::borrowing(expr::scalar_render_fn(&self_ty)).writing_string(),
+                vec![this],
+                MirType::Buffer,
+            ),
+            "debug" => l.debug_render_value(&this, &self_ty, Some(ty), 0)?,
+            "hash" if matches!(ty, Type::String) => {
+                call(&mut l, FunctionRef::borrowing("string_hash"), vec![this], MirType::U64)
+            }
+            "hash" => l.lower_scalar_hash(&this, &self_ty).ok_or_else(unsupported)?.0,
+            _ => return Err(unsupported()),
+        };
+        l.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Return { value: Some(answer) }));
+        let mut out = vec![l.builder.finish()];
+        out.extend(l.synthesized_functions);
+        Ok(out)
     }
 
     /// Lower one const initializer in isolation and report its MIR type.
@@ -5626,61 +5718,11 @@ impl<'a> MirLowerer<'a> {
             .and_then(|sig| ctx.symbols.error_messages(&sig.ret, ctx.type_defs));
         let (body_id, func_name) = if fallible_entry { (ctx.fresh_func(), ENTRY_BODY_FN.to_string()) } else { (own_id, func_name) };
 
-        let mut lowerer = MirLowerer {
-            builder: BlockBuilder::new(body_id, func_name.clone(), ret_ty.clone()),
-            locals: HashMap::new(),
-            field_type_tests: HashMap::new(),
-            loop_stack: Vec::new(),
-            ctx,
-            synthesized_functions: Vec::new(),
-            closure_counter: 0,
-            take_writes: Default::default(),
-            read_only_withs: Default::default(),
-            json_encoding: Vec::new(),
-            json_shapes_building: Vec::new(),
-            json_encoders: Vec::new(),
-            spawn_result_boxed: false,
-            task_sources: Vec::new(),
-            c_callback: false,
-            borrowed_arg: None,
-            addressed_locals: std::collections::HashSet::new(),
-            guard_views: HashMap::new(),
-            matched_var: None,
-            placed_locals: HashMap::new(),
-            open_with_elements: Vec::new(),
-            assign_loan: None,
-            linear_bindings: HashMap::new(),
-            lent_captures: std::collections::HashSet::new(),
-            instance: None,
-            seq_exits: None,
-            parent_name: func_name,
-            pointer_checks: PointerChecks::of(&fn_decl.attrs),
-            local_meta: HashMap::new(),
-            reassigned_names: std::collections::HashSet::new(),
-            pointer_rebound: std::collections::HashSet::new(),
-            ensure_read_names: std::collections::HashSet::new(),
-            inline_return_target: None,
-            inline_return_taken: None,
-            fused_fns: HashMap::new(),
-            ensure_stack: Vec::new(),
-            elem_writebacks: Vec::new(),
-            ensure_flags: HashMap::new(),
-            pending_module_consts: HashMap::new(),
-            literal_consts: HashMap::new(),
-            const_facts: HashMap::new(),
-            const_slots: HashMap::new(),
-            const_init_target: const_init.map(|(n, _)| n.to_string()),
-            collected_elem_types: HashMap::new(),
-            field_type_hint: None,
-            catch_frames: Vec::new(),
-            in_ensure_body: 0,
-            in_test_body: fn_decl.attrs.iter().any(|a| a.is("test_body")),
-            keeps_own_items: ["keeps_items", "picks_item"].iter().any(|a| rask_ast::attr::has(&fn_decl.attrs, a)),
-            pending_try_step: None,
-            comptime_strings: HashMap::new(),
-            expr_views: HashMap::new(),
-            ptr_blocks: HashMap::new(),
-        };
+        let mut lowerer = MirLowerer::blank(ctx, body_id, func_name.clone(), ret_ty.clone());
+        lowerer.pointer_checks = PointerChecks::of(&fn_decl.attrs);
+        lowerer.const_init_target = const_init.map(|(n, _)| n.to_string());
+        lowerer.in_test_body = fn_decl.attrs.iter().any(|a| a.is("test_body"));
+        lowerer.keeps_own_items = ["keeps_items", "picks_item"].iter().any(|a| rask_ast::attr::has(&fn_decl.attrs, a));
         if let Some(mono) = instance.filter(|m| !m.type_args.is_empty()) {
             let mut args: Vec<&rask_types::TypeBinding> = mono.type_args.iter().collect();
             args.sort_by(|a, b| a.param.cmp(&b.param));

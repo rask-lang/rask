@@ -286,17 +286,13 @@ impl TypeDef {
     }
 
     /// TR1–TR3: names of interface methods callable through `any`, in declaration order.
-    /// Skips Self-returning (TR2) and generic (TR3) methods — these have no vtable slot,
+    /// Skips methods with `Self` in their signature (TR2) and generic (TR3) methods — these have no vtable slot,
     /// so the vtable layout and the MIR dispatch offset both index this list.
     pub fn object_compatible_method_names(&self) -> Vec<String> {
         match self {
             TypeDef::Interface { methods, generic_methods, .. } => methods
                 .iter()
-                .filter(|m| {
-                    let returns_self = matches!(&m.ret, Type::UnresolvedNamed(n) if n == "Self");
-                    let is_generic = generic_methods.iter().any(|g| g == &m.name);
-                    !returns_self && !is_generic
-                })
+                .filter(|m| !m.mentions_self() && !generic_methods.iter().any(|g| g == &m.name))
                 .map(|m| m.name.clone())
                 .collect(),
             _ => Vec::new(),
@@ -430,6 +426,18 @@ pub enum MethodOrigin {
     /// The checker supplied it and wrote its body (`derive.rs`). Runs no code
     /// the program wrote beyond what its fields' own methods run.
     Derived,
+}
+
+impl MethodSig {
+    /// Whether `Self` appears anywhere in the signature apart from the
+    /// receiver: a parameter, the return type, or inside either. Such a method
+    /// can't be called through `any` (type.interfaces/TR2): the box has erased
+    /// the type `Self` names, so there's no type to return, and no way to know
+    /// the argument is the same type as the boxed value.
+    pub fn mentions_self(&self) -> bool {
+        let is_self = |t: &Type| matches!(t, Type::UnresolvedNamed(n) if n == "Self");
+        self.ret.contains(&is_self) || self.params.iter().any(|(t, _)| t.contains(&is_self))
+    }
 }
 
 impl MethodOrigin {

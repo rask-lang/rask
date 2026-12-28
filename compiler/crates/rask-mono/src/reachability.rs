@@ -178,8 +178,8 @@ pub struct Monomorphizer<'a> {
     decls: &'a [Decl],
     /// Every vtable a box site needs (`mark_boxed`).
     pub vtables: HashMap<(Type, rask_check::BoxedAs), crate::VTable>,
-    /// Built-in types' `to_string` vtable bodies (`render_thunk`).
-    pub render_thunks: Vec<crate::RenderThunk>,
+    /// Vtable bodies the compiler writes itself (`written_slot`).
+    pub written_slots: Vec<crate::WrittenSlot>,
 }
 
 use crate::symbols::MethodOwner;
@@ -463,7 +463,7 @@ impl<'a> Monomorphizer<'a> {
             decls,
             symbols: crate::Symbols { by_decl: HashMap::new(), owners: method_owners, instantiable: HashSet::new(), instances: HashMap::new() },
             vtables: HashMap::new(),
-            render_thunks: Vec::new(),
+            written_slots: Vec::new(),
         };
         mono.symbols.by_decl = mono.symbols_by_decl();
         mono
@@ -575,15 +575,24 @@ impl<'a> Monomorphizer<'a> {
         let ty = &key.0;
         let interface_name = boxed.interface.as_str();
         let Some(methods) = self.interface_methods.get(interface_name).cloned() else { return };
+        let name = format!(".vtable.{}.{}", self.vtables.len(), interface_name);
         let mut slots = Vec::with_capacity(methods.len());
         for method in methods {
-            // No body is left empty, and codegen reports the slot by name.
             let Some(qualified) = typed
                 .types
                 .boxed_method_body(ty, &method, boxed)
                 .and_then(|decl| self.symbols.by_decl.get(&decl).cloned())
             else {
-                let func = (method == "to_string" && renders_builtin(ty)).then(|| self.render_thunk(ty));
+                // A method the compiler answers for this type, as it does a
+                // direct call, gets a body written for the slot. Anything
+                // else is left empty, and codegen reports the slot by name.
+                let written = match method.as_str() {
+                    "debug" => true,
+                    "to_string" => renders_builtin(ty),
+                    "hash" => renders_builtin(ty) && !matches!(ty, Type::F32 | Type::F64),
+                    _ => false,
+                };
+                let func = written.then(|| self.written_slot(ty, &method, format!("{name}.{method}")));
                 slots.push(crate::VTableSlot { method, func });
                 continue;
             };
@@ -594,7 +603,6 @@ impl<'a> Monomorphizer<'a> {
             let func = self.enqueue(qualified, bindings);
             slots.push(crate::VTableSlot { method, func });
         }
-        let name = format!(".vtable.{}.{}", self.vtables.len(), interface_name);
         self.vtables.insert(key, crate::VTable { name, slots });
     }
 
@@ -1524,15 +1532,11 @@ impl<'a> Monomorphizer<'a> {
         self.seen.len() as u32
     }
 
-    /// The id of `ty`'s rendered `to_string`, made the first time a vtable
-    /// asks for it.
-    fn render_thunk(&mut self, ty: &Type) -> crate::FuncId {
-        let symbol = format!("{ty}_to_string$render");
-        if let Some(id) = self.seen.get(&symbol) {
-            return *id;
-        }
+    /// The id of a vtable body the compiler writes for `ty`'s `method`
+    /// (`WrittenSlot`), emitted as `symbol`.
+    fn written_slot(&mut self, ty: &Type, method: &str, symbol: String) -> crate::FuncId {
         let id = self.new_id(symbol.clone());
-        self.render_thunks.push(crate::RenderThunk { id, symbol, ty: ty.clone() });
+        self.written_slots.push(crate::WrittenSlot { id, symbol, ty: ty.clone(), method: method.to_string() });
         id
     }
 
@@ -2057,7 +2061,7 @@ pub(crate) fn body_nodes_with_spans(decl: &Decl) -> Vec<(NodeId, rask_ast::Span)
     c.0
 }
 
-/// A built-in type whose `to_string` the compiler renders, with no Rask
+/// A built-in type whose `to_string`, `eq` and `hash` the compiler writes, with no Rask
 /// body to put in a vtable: the numbers, `bool`, `char` and `string`.
 fn renders_builtin(ty: &Type) -> bool {
     matches!(

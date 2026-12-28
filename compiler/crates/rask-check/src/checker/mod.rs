@@ -44,7 +44,7 @@ pub use type_defs::{CContext, Callee, CallModes, ConformanceCall, LiteralConvers
 pub use type_table::{primitive_spelling, CustomDecode, CustomEncode, TaskBound, TypeTable, WireHook};
 pub use operators::{operator_interface, OperatorTarget};
 pub use inference::{TypeConstraint, InferenceContext};
-pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSite, MapKeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, TwoBranch, FreeConversion};
+pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSite, KeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, TwoBranch, FreeConversion};
 pub use parse_type::resolve_type_expr;
 
 pub use generics::{bind_header_pattern, bind_header_patterns, header_pattern_names};
@@ -317,7 +317,7 @@ pub struct TypeChecker {
     /// Operator `eq` calls, as (call, receiver, argument) nodes. Decided once
     /// the operand types settle: two equal wrappers that need their parts'
     /// own `eq` go through the wrapper's function.
-    pub(super) pending_wrapper_eq: Vec<(NodeId, NodeId, NodeId)>,
+    pub(super) pending_wrapper_eq: Vec<(NodeId, NodeId, NodeId, rask_ast::Span, bool)>,
     /// `.clone()` calls, as (call, receiver) nodes, decided the same way: a
     /// wrapper has no `clone` of its own to call, so the call goes through
     /// the one written for its type, or is the value itself when a copy is

@@ -6897,6 +6897,15 @@ impl<'a> MirLowerer<'a> {
             return Ok(r);
         }
 
+        // `x.debug()` with no `debug` of the type's own is the derived
+        // rendering, the one `{x:debug}` writes (std.fmt/G2). There's no
+        // function behind it: `Point_debug` and `i64_debug` don't exist. A box
+        // dispatches through its vtable instead.
+        if method == "debug" && args.is_empty() && !matches!(obj_ty, MirType::InterfaceObject { .. }) {
+            let text = self.lower_debug(expr, object, &obj_op, &obj_ty)?;
+            return Ok((text, MirType::Buffer));
+        }
+
         if let Some(r) = self.try_lower_array_intrinsic(object, method, args, &obj_op, &obj_ty)? {
             return Ok(r);
         }
@@ -9381,7 +9390,7 @@ impl<'a> MirLowerer<'a> {
     /// The runtime takes the bytes as two words plus a width rather than an
     /// address: a 128-bit value lives in a register pair and has no address to
     /// spell here.
-    fn lower_scalar_hash(
+    pub(super) fn lower_scalar_hash(
         &mut self,
         obj_op: &MirOperand,
         obj_ty: &MirType,
@@ -10338,6 +10347,29 @@ impl<'a> MirLowerer<'a> {
         Ok(None)
     }
 
+    /// `x.debug()` and `{x:debug}`: the type's own `debug` when it writes one
+    /// (std.fmt/G3, G4), else the derived rendering. The checker records
+    /// both as a call to `debug`, so the body is the call's.
+    fn lower_debug(
+        &mut self,
+        call: &Expr,
+        object: &Expr,
+        obj_op: &MirOperand,
+        obj_ty: &MirType,
+    ) -> Result<MirOperand, LoweringError> {
+        if let Some(own) = self.ctx.method_call(call.id).map(super::resolved_callee) {
+            let dst = self.builder.alloc_temp(MirType::Buffer);
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: Some(dst),
+                func: self.ctx.call_ref(own),
+                args: vec![obj_op.clone()],
+            }));
+            return Ok(MirOperand::Local(dst));
+        }
+        let decl = self.ctx.node_types.get(&object.id).map(std::borrow::Cow::into_owned);
+        self.debug_render_value(obj_op, obj_ty, decl.as_ref(), 0)
+    }
+
     /// Derived `Debug` for a struct or enum: the layout, rendered.
     ///
     /// `Point(x: 1, y: 2)` for a struct, `Shape.Circle(1.5)` for an enum
@@ -10536,6 +10568,39 @@ impl<'a> MirLowerer<'a> {
                 Ok(call(self, FunctionRef::borrowing(render).writing_string(), vec![op.clone()]))
             }
             MirType::Char => Ok(call(self, FunctionRef::borrowing("rask_char_debug").writing_string(), vec![op.clone()])),
+            // A box renders through the `debug` its vtable holds: the boxed
+            // type's own, or the one the compiler writes for it. Rendering the
+            // box itself has nothing to read, and printed `…` (#2407).
+            MirType::InterfaceObject { interface_name } => {
+                let slot = self
+                    .ctx
+                    .interface_methods
+                    .get(interface_name)
+                    .and_then(|ms| ms.iter().position(|m| m == "debug"));
+                let Some(idx) = slot else { return Ok(elided(self)) };
+                let obj = match op {
+                    MirOperand::Local(id) => *id,
+                    other => {
+                        let tmp = self.builder.alloc_temp(ty.clone());
+                        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                            dst: tmp,
+                            rvalue: MirRValue::Use(other.clone()),
+                        }));
+                        tmp
+                    }
+                };
+                let dst = self.builder.alloc_temp(MirType::Buffer);
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::InterfaceCall {
+                    dst: Some(dst),
+                    interface_object: obj,
+                    method_name: "debug".to_string(),
+                    vtable_offset: crate::vtable_layout::method_offset(idx),
+                    args: vec![],
+                    mutated: vec![],
+                    takes_receiver: false,
+                }));
+                Ok(MirOperand::Local(dst))
+            }
             MirType::Struct(_) | MirType::Enum(_) if depth + 1 < MAX_DEPTH => {
                 Ok(self
                     .lower_derived_debug(op, ty, decl, depth + 1)?
@@ -11549,10 +11614,7 @@ impl<'a> MirLowerer<'a> {
             // routing the leftovers to `to_string` instead handed the receiver
             // to the padder as though the pointer were text, so `{v:debug}` on
             // a Vec printed its address.
-            SpecType::Debug => {
-                let decl = self.ctx.node_types.get(&object.id).map(std::borrow::Cow::into_owned);
-                self.debug_render_value(obj_op, obj_ty, decl.as_ref(), 0)?
-            }
+            SpecType::Debug => self.lower_debug(expr, object, obj_op, obj_ty)?,
             SpecType::Display if is_float && spec.precision.is_some() => {
                 let prec = spec.precision.unwrap() as i64;
                 call(self, FunctionRef::borrowing("rask_f64_to_precision").writing_string(), vec![obj_op.clone(), int_const(prec)])

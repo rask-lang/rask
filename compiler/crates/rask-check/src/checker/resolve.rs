@@ -1006,8 +1006,17 @@ impl TypeChecker {
                     });
                 }
             }
-            if let Some(Callee::Method { body, package, .. }) = call_node.and_then(|n| self.call_targets.get_mut(&n)) {
-                *body = self.types.method_body(&ty, &method, package.as_deref());
+            // `{x:debug}` runs the type's own `debug` when it writes one
+            // (std.fmt/G3, G4), and the derived rendering otherwise; `{x}`
+            // runs `to_string`. The call is recorded as `debug`, so an
+            // instance and reachability look up the same body.
+            if let Some(Callee::Method { method: recorded, body, package, .. }) =
+                call_node.and_then(|n| self.call_targets.get_mut(&n))
+            {
+                if is_debug {
+                    *recorded = "debug".to_string();
+                }
+                *body = self.types.method_body(&ty, recorded, package.as_deref());
             }
             if !is_debug && !self.is_displayable(&ty) {
                 let debug_only = match &ty {
@@ -1817,11 +1826,18 @@ impl TypeChecker {
                     }
                     method_sig.ret = crate::interfaces::substitute_type(&method_sig.ret, &interface_params);
                     let method_sig = &method_sig;
-                    // TR2: reject methods returning Self
-                    if matches!(&method_sig.ret, Type::UnresolvedNamed(n) if n == "Self") {
-                        return Err(TypeError::InterfaceObjectSelfReturn {
+                    // TR2: `Self` anywhere in the signature has no type
+                    // behind a box: not for a result, and not to check an
+                    // argument against (`x == y` on two `any Equal` could
+                    // hold a `Pt` and a `string`).
+                    if method_sig.mentions_self() {
+                        let returns = method_sig.ret.contains(&|t: &Type| matches!(t, Type::UnresolvedNamed(n) if n == "Self"));
+                        let operator = call_node.is_some_and(|n| self.operator_calls.contains(&n));
+                        return Err(TypeError::InterfaceObjectSelfMethod {
                             interface_name,
                             method,
+                            returns,
+                            operator,
                             span,
                         });
                     }

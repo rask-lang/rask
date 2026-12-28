@@ -882,7 +882,10 @@ impl TypeChecker {
             let ty = self
                 .check_method_call(expr.id, object, method, args, type_args.as_deref(), expr.span);
             if method == "eq" && args.len() == 1 && self.operator_calls.contains(&expr.id) {
-                self.pending_wrapper_eq.push((expr.id, object.id, args[0].expr.id));
+                // Against a bare `none` only the tag is read, so the payload needs
+                // no `eq` of its own.
+                let against_none = matches!(object.kind, ExprKind::None) || matches!(args[0].expr.kind, ExprKind::None);
+                self.pending_wrapper_eq.push((expr.id, object.id, args[0].expr.id, expr.span, against_none));
             }
             if method == "clone" && args.is_empty() {
                 self.pending_wrapper_clone.push((expr.id, object.id));
@@ -2887,6 +2890,7 @@ impl TypeChecker {
 
             // Validate interface satisfaction for `as any Interface` casts
             if let Type::InterfaceObject { ref interface_name, decl, ref args } = target {
+                self.note_container_site(expr.span, target.clone());
                 let boxed = super::type_defs::BoxedAs {
                     interface: self.types.interface_symbol(interface_name, decl),
                     decl: decl,

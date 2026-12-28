@@ -15,7 +15,7 @@ Any interface can be used with `any`. Individual methods that depend on the conc
 | Rule | Description |
 |------|-------------|
 | **TR1: Per-method restriction** | Methods are checked individually; incompatible methods can't be called through `any`, but don't prevent using the interface with `any` |
-| **TR2: No Self return** | Methods returning `Self` can't be called through `any` |
+| **TR2: No Self** | A method with `Self` anywhere in its signature, a parameter or the return type, can't be called through `any`. A box has erased its type: there is no type to return, and nothing to check an argument against, since two `any Shape` values (with `interface Shape: Equal`) may hold a `Circle` and a `Square`. So `a == b` on them is refused the same way. Such a method has no vtable slot, and a box never satisfies a bound or a comparison that needs one: `(a, 1) == (b, 1)`, `v.contains(a)`, `Set<any Shape>` and `Map<any Shape, V>` are compile errors too. An interface whose every method lacks a slot (`Equal`, `Comparable`) can't be boxed at all: `any Equal` is refused wherever it's written. To compare or key mixed values, give the interface a method that returns something comparable (`func key(self) -> string`) and use that. Go compares interface values at run time; Rask asks for the key method instead |
 | **TR3: No generic methods** | Generic methods can't be called through `any` |
 | **TR4: No associated types** | Methods using associated types can't be called through `any` — no vtable slot, rejected at the call site. The "(MVP)" hedge is gone: `type.associated-types/AT9` revisited this and kept it, because a projection has no one answer across the types behind an `any` |
 
@@ -153,7 +153,11 @@ Overhead is one pointer indirection per call plus a heap allocation per value. N
 
 | Case | Rule | Handling |
 |------|------|----------|
-| Method returns `Self` | TR2 | Can't call through `any`; other methods still work |
+| Method returns or takes `Self` | TR2 | Can't call through `any`; other methods still work |
+| `a == b` on two `any Shape`, `Shape: Equal` | TR2 | Compile error; compare the concrete values, or take a generic `T: Shape` |
+| Tuple or optional holding a box, `==` | TR2 | Compile error, as for the box itself |
+| `Vec<any I>.contains`, `Set<any I>`, `Map<any I, V>` | TR2 | Compile error: no `eq` or `hash` to call; key on a concrete value |
+| `any Equal`, `any Comparable` | TR2 | Compile error: a box of them could call nothing |
 | Generic method | TR3 | Can't call through `any`; other methods still work |
 | Clone of `any` value | TR11 | Not automatic; requires explicit Cloneable interface method |
 | Assignment | TR11 | Moves (never copies) |
@@ -177,6 +181,24 @@ FIX: Use a generic function for type-preserving operations:
 
   func do_clone<T: Clonable>(value: T) -> T {
       return value.clone()
+  }
+```
+
+**Comparing two `any` values [TR2]:**
+```
+ERROR [type.interfaces/TR2]: two `any Shape` values can't be compared with an operator
+   |
+3  |  return a == b
+   |           ^^ takes a `Self`, which `any` has erased
+
+WHY: the two sides could hold different types, and nothing can
+     check the argument is the same type as the boxed value.
+
+FIX: compare the concrete values before boxing them, or take a
+     generic `T: Shape` for both sides:
+
+  func same<T: Shape>(a: T, b: T) -> bool {
+      return a == b
   }
 ```
 

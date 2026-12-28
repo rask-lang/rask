@@ -149,9 +149,12 @@ fn lower_then<R>(
         }
     }
 
-    functions.extend(
-        input.mono.render_thunks.iter().map(|t| rask_mir::lower::MirLowerer::lower_render_thunk(t, &ctx)),
-    );
+    for slot in &input.mono.written_slots {
+        match rask_mir::lower::MirLowerer::lower_written_slot(slot, &ctx) {
+            Ok(fns) => functions.extend(fns),
+            Err(e) => errors.push(format!("MIR lowering {}: {}", slot.symbol, e)),
+        }
+    }
 
     let main = input.mono.entries.get("main");
     for mono_fn in &input.mono.functions {
