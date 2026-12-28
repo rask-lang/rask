@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A derived `{x:debug}` renders each part with that part's own `debug` when
+// its type writes one (#2420). Before, only the top level used it: a `Pt`
+// with its own `debug` printed as `P1` alone but as `Pt(a: 1)` inside a
+// struct, a `Vec`, an optional or a failed assert.
+//
+// A generic type's instances share one layout, so the lookup goes by the
+// checker's type: `Bx<i64>` and `Bx<string>` each reach their own copy.
+
+struct Pt { a: i64 }
+extend Pt { func debug(self) -> string { return "P{self.a}" } }
+
+struct Bx<T> { v: T }
+extend Bx<T> { func debug(self) -> string { return "box {self.v}" } }
+
+struct Holds<T> { inner: T }
+
+struct Outer { p: Pt, b: Bx<i64>, m: Map<string, Pt> }
+
+enum Ev { One(Pt), Two }
+
+test "a field, a map value and a generic field use their own debug" {
+    mut m: Map<string, Pt> = Map.new()
+    m.insert("k", Pt(a: 7))
+    let o = Outer(p: Pt(a: 1), b: Bx(v: 2), m: m)
+    assert "{o:debug}" == "Outer(p: P1, b: box 2, m: Map \{ \"k\": P7 \})"
+}
+
+test "each generic instance reaches its own copy" {
+    let h = Holds(inner: Bx(v: "s"))
+    assert "{h:debug}" == "Holds(inner: box s)"
+    let g = Holds(inner: Pt(a: 9))
+    assert "{g:debug}" == "Holds(inner: P9)"
+}
+
+test "elements, optionals, payloads and tuples" {
+    let vv = Vec.from([Vec.from([Pt(a: 1)])])
+    assert "{vv:debug}" == "[[P1]]"
+    let r: Pt? = Pt(a: 3)
+    assert "{r:debug}" == "P3"
+    let e = Ev.One(Pt(a: 5))
+    assert "{e:debug}" == "Ev.One(P5)"
+    let t = (Pt(a: 6), 1)
+    assert "{t:debug}" == "(P6, 1)"
+}

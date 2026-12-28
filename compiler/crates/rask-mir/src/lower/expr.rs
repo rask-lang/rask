@@ -156,33 +156,6 @@ fn is_machine_scalar(ty: &MirType) -> bool {
         )
 }
 
-fn extract_assert_comparison(condition: &Expr) -> Option<(&Expr, &Expr, &'static str)> {
-    match &condition.kind {
-        // Desugared comparison: a.eq(b), a.lt(b), etc.
-        ExprKind::MethodCall { object, method, args, .. } if args.len() == 1 => {
-            let op_str = match method.as_str() {
-                "eq" => "==",
-                "lt" => "<",
-                "gt" => ">",
-                "le" => "<=",
-                "ge" => ">=",
-                _ => return None,
-            };
-            Some((object.as_ref(), &args[0].expr, op_str))
-        }
-        // Desugared !=: !(a.eq(b))
-        ExprKind::Unary { op: UnaryOp::Not, operand } => {
-            if let ExprKind::MethodCall { object, method, args, .. } = &operand.kind {
-                if method == "eq" && args.len() == 1 {
-                    return Some((object.as_ref(), &args[0].expr, "!="));
-                }
-            }
-            None
-        }
-        _ => None,
-    }
-}
-
 /// Could evaluating this twice do something the second run would notice?
 ///
 /// Only used to decide whether an assert operand needs parking in a temp, so it
@@ -6243,7 +6216,7 @@ impl<'a> MirLowerer<'a> {
             // Detect comparison patterns for smart failure messages.
             // After desugaring, `a == b` → `a.eq(b)`, `a != b` → `!a.eq(b)`.
             let cmp_info = if message.is_none() {
-                extract_assert_comparison(condition)
+                condition.assert_comparison()
             } else {
                 None
             };
@@ -6330,7 +6303,7 @@ impl<'a> MirLowerer<'a> {
             // native reported the bare words "check failed" while the
             // interpreter reported the expression and both values.
             let cmp_info = if message.is_none() {
-                extract_assert_comparison(condition)
+                condition.assert_comparison()
             } else {
                 None
             };
@@ -10521,6 +10494,32 @@ impl<'a> MirLowerer<'a> {
         }
     }
 
+    /// The `debug` a struct or enum writes for itself
+    /// (`rask_mono::MonoProgram::own_debugs`). By the checker's type: a
+    /// generic declaration's instances share one layout, and each has its
+    /// own `debug`. Without one, a layout made for a type with no type
+    /// arguments still names it.
+    fn own_debug(&self, ty: &MirType, decl: Option<&rask_types::Type>) -> Option<crate::FuncId> {
+        if !matches!(ty, MirType::Struct(_) | MirType::Enum(_)) || self.ctx.own_debugs.is_empty() {
+            return None;
+        }
+        let decl = match decl {
+            Some(t) => t.clone(),
+            None => {
+                let key = match ty {
+                    MirType::Struct(id) => self.ctx.struct_layouts.get(id.id as usize)?.key.as_ref(),
+                    MirType::Enum(id) => self.ctx.enum_layouts.get(id.id as usize)?.key.as_ref(),
+                    _ => None,
+                }?;
+                if !key.args.is_empty() {
+                    return None;
+                }
+                rask_types::Type::Named(key.id)
+            }
+        };
+        self.ctx.own_debugs.get(&self.ctx.type_defs.resolve_type_names(&decl)).copied()
+    }
+
     /// A type's name as the program wrote it, for a printed value: the
     /// declaration's name, whichever instance's layout is being read. A
     /// program type sharing a stdlib type's name is laid out under a symbol
@@ -10600,6 +10599,13 @@ impl<'a> MirLowerer<'a> {
                     takes_receiver: false,
                 }));
                 Ok(MirOperand::Local(dst))
+            }
+            // A type that writes its own `debug` renders through it, here as
+            // when it is the whole value (std.fmt/G3, G6). Monomorphization
+            // queued the body for every type a derived debug reaches (#2420).
+            MirType::Struct(_) | MirType::Enum(_) if self.own_debug(ty, decl).is_some() => {
+                let own = self.own_debug(ty, decl).expect("checked by the guard");
+                Ok(call(self, self.ctx.call_func(own), vec![op.clone()]))
             }
             MirType::Struct(_) | MirType::Enum(_) if depth + 1 < MAX_DEPTH => {
                 Ok(self
