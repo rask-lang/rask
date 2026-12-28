@@ -282,7 +282,7 @@ fn run_passes(
             .collect());
     }
 
-    let const_inits = module_const_names(input.decls)
+    let const_inits = module_const_keys(input.decls, input.typed)
         .iter()
         .filter(|name| ctx.const_slot_types.borrow().contains_key(*name))
         .map(|name| ctx.const_init_fn(name))
@@ -786,12 +786,13 @@ fn mono_decls(mono: &MonoProgram, decls: &[Decl]) -> Vec<Decl> {
     all
 }
 
-/// Module-level constant names in declaration order — the order their init
-/// thunks have to run in, since a later const can read an earlier one.
-fn module_const_names(decls: &[Decl]) -> Vec<String> {
+/// Module-level constants' keys (`rask_mir::lower::const_key`) in
+/// declaration order — the order their init thunks have to run in, since a
+/// later const can read an earlier one.
+fn module_const_keys(decls: &[Decl], typed: &TypedProgram) -> Vec<String> {
     decls.iter()
         .filter_map(|d| match &d.kind {
-            DeclKind::Const(c) => Some(c.name.clone()),
+            DeclKind::Const(c) => Some(rask_mir::lower::const_key(&typed.link_symbols, d, c)),
             _ => None,
         })
         .collect()

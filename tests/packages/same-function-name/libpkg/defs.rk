@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A `helper` of the library's own, next to the consumer's `helper`. Both keep
+// their written name; each package resolves it in its own scope, and the
+// library's links as `libpkg.helper`. The return type is left to inference,
+// which is filed by declaration, so neither one's answer reaches the other.
+
+func helper() {
+    return 41
+}
+
+public func answer() -> i64 {
+    return helper() + 1
+}
+
+public func twice(n: i64) -> i64 {
+    return n * 2
+}
+
+public func quadruple(n: i64) -> i64 {
+    return twice(twice(n))
+}
+
+// Named like the stdlib's generic `min`, which it must not be taken for.
+func min(a: i64, b: i64) -> i64 {
+    return 77
+}
+
+public func smallest() -> i64 {
+    return min(1, 2)
+}
+
+// The consumer has a `func labs` of its own. The C function and the
+// consumer's are three names for two things: this extern links to C's
+// `labs`, and the consumer's own links under a symbol of its own.
+extern "C" func labs(x: i64) -> i64
+
+public func distance(x: i64) -> i64 {
+    return unsafe labs(x)
+}

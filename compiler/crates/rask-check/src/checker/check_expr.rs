@@ -1305,7 +1305,7 @@ impl TypeChecker {
             if let Some(ty) = self.spelled_out_enum(name, expr.written_type_args(), expr.span) {
                 return ty;
             }
-            if let Some(ty) = self.lookup_local(name) {
+            if let Some(ty) = self.lookup_local(name).filter(|_| self.local_is_meant(expr.id, name)) {
                 ty
             } else if let Some(type_id) = self
                 .types
@@ -4388,7 +4388,7 @@ impl TypeChecker {
             let sym = self.resolved.resolutions.get(&func.id).and_then(|&id| self.resolved.symbols.get(id));
             // A declared function was checked by name, with its parameter
             // names in the messages; a constructor has no modes to check.
-            if !matches!(sym.map(|s| &s.kind), Some(SymbolKind::Variable { .. } | SymbolKind::Constant | SymbolKind::Parameter { .. })) {
+            if !matches!(sym.map(|s| &s.kind), Some(SymbolKind::Variable { .. } | SymbolKind::Constant { .. } | SymbolKind::Parameter { .. })) {
                 return;
             }
         }
@@ -6706,7 +6706,7 @@ impl TypeChecker {
                     }
                     return Type::fn_borrowing(param_types, ret);
                 }
-                SymbolKind::Variable { .. } | SymbolKind::Constant | SymbolKind::Parameter { .. } => {
+                SymbolKind::Variable { .. } | SymbolKind::Constant { .. } | SymbolKind::Parameter { .. } => {
                     if let Some(ty_str) = &sym.ty {
                         if let Ok(ty) = resolve_type_expr(ty_str, &self.types) {
                             return ty;
@@ -7295,7 +7295,7 @@ impl TypeChecker {
         match &p.kind {
             PatternKind::Literal(e) => e.as_literal(),
             PatternKind::Ident(name) if self.is_constant_pattern(p) => {
-                if let Some(v) = self.const_values.get(name) {
+                if let Some(v) = self.const_value_at(p.id) {
                     return Some(v.clone());
                 }
                 let (ty, field) = name.split_once('.')?;

@@ -286,7 +286,7 @@ impl FuncSig {
     fn declared(f: &rask_ast::decl::FnDecl, symbol: &str, sig: Option<rask_types::FnSignature>, ctx: &MirContext) -> Self {
         let (ret_ty, ret_vec_elem) = match &sig {
             Some(s) => (ctx.type_to_mir(&s.ret), ctx.vec_elem_mir(&s.ret)),
-            None => (ctx.fn_ret_ty(symbol, f.ret_ty.as_ref()), vec_elem_of_type(f.ret_ty.as_ref(), ctx)),
+            None => (ctx.fn_ret_ty(f.id, f.ret_ty.as_ref()), vec_elem_of_type(f.ret_ty.as_ref(), ctx)),
         };
         FuncSig {
             ret_ty,
@@ -375,7 +375,8 @@ pub struct Folded {
     /// Each folded node — a `comptime` block, a call to a `comptime func` —
     /// and where its value lives.
     pub nodes: HashMap<NodeId, FoldedNode>,
-    /// Module consts whose value is folded, and the node holding it.
+    /// Module consts whose value is folded, by key (`const_key`), and the
+    /// node holding it.
     pub consts: HashMap<String, NodeId>,
     /// The data the values live in, by symbol.
     pub data: HashMap<String, ComptimeGlobalMeta>,
@@ -452,6 +453,14 @@ pub const CONST_SLOT_PREFIX: &str = "__rask_const_slot__";
 /// The body of a `main` that can return an error; `main` itself is the
 /// wrapper that reports it (`MirLowerer::entry_wrapper`).
 pub const ENTRY_BODY_FN: &str = "main$body";
+
+/// The name a module const goes by in MIR: a dependency's by its link
+/// symbol, so a program's `LIMIT` and a package's `LIMIT` each get their own
+/// slot, init thunk and local; any other const by its own name. A reference
+/// finds it through what the name resolved to (`MirContext::const_key_at`).
+pub fn const_key(link_symbols: &HashMap<NodeId, String>, decl: &Decl, c: &ConstDecl) -> String {
+    link_symbols.get(&decl.id).cloned().unwrap_or_else(|| c.name.clone())
+}
 
 /// Data-slot name for a module-level const.
 pub fn const_slot_name(const_name: &str) -> String {
@@ -950,7 +959,7 @@ pub struct MirContext<'a> {
     pub const_slot_types: std::cell::RefCell<HashMap<String, MirType>>,
     /// Function name → return type the checker inferred, for the ones that don't
     /// declare it. Only consulted when there's no annotation to read.
-    pub inferred_fn_ret: &'a HashMap<String, Type>,
+    pub inferred_fn_ret: &'a HashMap<NodeId, Type>,
     /// Each checked function's signature, by `FnDecl::id`.
     pub fn_sigs: &'a HashMap<NodeId, rask_types::FnSignature>,
     /// The checker's output, which an instance's records are read from.
@@ -1063,7 +1072,7 @@ pub static EMPTY_FN_SIGS: std::sync::LazyLock<HashMap<NodeId, rask_types::FnSign
 
 /// For contexts built without checker data (tests, comptime): no function has an
 /// inferred return type, so every signature comes from its annotation.
-pub static EMPTY_INFERRED_RET: std::sync::LazyLock<HashMap<String, Type>> =
+pub static EMPTY_INFERRED_RET: std::sync::LazyLock<HashMap<NodeId, Type>> =
     std::sync::LazyLock::new(HashMap::new);
 
 impl<'a> MirContext<'a> {
@@ -1320,11 +1329,11 @@ impl<'a> MirContext<'a> {
     /// — `func f() { }`. A missing annotation on `func f() { return 41 }` used to
     /// land there too, so the signature said void while the body returned an i64
     /// and Cranelift rejected the function (#571).
-    pub fn fn_ret_ty(&self, name: &str, declared: Option<&TypeExpr>) -> MirType {
+    pub fn fn_ret_ty(&self, decl: NodeId, declared: Option<&TypeExpr>) -> MirType {
         if let Some(s) = declared {
             return self.resolve_type_expr(s);
         }
-        match self.inferred_fn_ret.get(name) {
+        match self.inferred_fn_ret.get(&decl) {
             Some(ty) => self.type_to_mir(ty),
             None => MirType::Void,
         }
@@ -2416,6 +2425,42 @@ impl<'a> MirContext<'a> {
         typed.symbols.get(*typed.resolutions.get(&node)?)
     }
 
+    /// See `const_key`.
+    pub fn const_key(&self, decl: &Decl, c: &ConstDecl) -> String {
+        match self.typed {
+            Some(typed) => const_key(&typed.link_symbols, decl, c),
+            None => c.name.clone(),
+        }
+    }
+
+    /// The key of the dependency const the name at `node` resolved to. `None`
+    /// for anything else, whose key is the name as written.
+    pub fn const_key_at(&self, node: NodeId) -> Option<&'a str> {
+        let rask_resolve::SymbolKind::Constant { decl: Some(decl) } = self.symbol_at(node)?.kind else {
+            return None;
+        };
+        self.typed?.link_symbols.get(&decl).map(String::as_str)
+    }
+
+    /// The name a value read at `node` is held under: a module const's key
+    /// (`const_key_at`), else the name as written. `None` when the name
+    /// resolved to something that isn't a value, such as a function: module
+    /// consts sit in every function's locals by key, and a dependency's own
+    /// `helper()` must not read the program's `const helper`.
+    ///
+    /// A resolution counts only for the name it resolved: lowering parks an
+    /// assert operand such as `maybe(1)` in a local it names itself, read
+    /// through the call's node id so the checker's type still applies
+    /// (`bind_assert_operand`).
+    pub fn value_key<'s>(&'s self, node: NodeId, written: &'s str) -> Option<&'s str> {
+        use rask_resolve::SymbolKind as K;
+        match self.symbol_at(node) {
+            Some(s) if matches!(s.kind, K::Constant { .. }) => Some(self.const_key_at(node).unwrap_or(written)),
+            Some(s) if !matches!(s.kind, K::Variable { .. } | K::Parameter { .. }) && s.name == written => None,
+            _ => Some(written),
+        }
+    }
+
     /// The name at `node` is a module: `io` in `io.IoError`, `lib` for a package.
     pub fn names_a_module(&self, node: NodeId) -> bool {
         use rask_resolve::SymbolKind as K;
@@ -3064,14 +3109,25 @@ impl<'a> MirLowerer<'a> {
         MirContext::type_prefix(&ty, self.ctx.type_names).map(|p| p.trim().to_string())
     }
 
-    /// True when this name refers to a value here — a local, a module-level
-    /// const (materialised or still pending), or a comptime global. Used to
-    /// stop a capitalised value name from being read as a type.
-    pub(crate) fn name_holds_a_value(&self, name: &str) -> bool {
+    /// True when the name `e` is refers to a value here — a local, a
+    /// module-level const (materialised or still pending), or a comptime
+    /// global. Used to stop a capitalised value name from being read as a
+    /// type. False when `e` is not a name.
+    pub(crate) fn holds_a_value(&self, e: &Expr) -> bool {
+        let Some(name) = e.name() else { return false };
+        let Some(name) = self.ctx.value_key(e.id, name) else { return false };
         self.locals.contains_key(name)
             || self.const_slots.contains_key(name)
             || self.pending_module_consts.contains_key(name)
             || self.ctx.folded.consts.contains_key(name)
+    }
+
+    /// The local the name `e` reads, by what it resolved to: a function the
+    /// name resolved to reads none, even with a module const of that name
+    /// among the locals (`value_key`).
+    pub(crate) fn local_at(&self, e: &Expr) -> Option<(LocalId, MirType)> {
+        let name = self.ctx.value_key(e.id, e.name()?)?;
+        self.locals.get(name).cloned()
     }
 
     /// Record a module-level const's type from its initializer, e.g.
@@ -3732,7 +3788,7 @@ impl<'a> MirLowerer<'a> {
         callee: &Expr,
     ) -> Result<Option<(LocalId, MirType, Vec<ParamMode>)>, LoweringError> {
         let ExprKind::Ident(name) = &callee.kind else { return Ok(None) };
-        let Some((local, _)) = self.locals.get(name).cloned() else { return Ok(None) };
+        let Some((local, _)) = self.local_at(callee) else { return Ok(None) };
         let Some(ty) = self.ctx.lookup_raw_type(callee.id) else { return Ok(None) };
         let Some((ret, modes)) = self.ctx.callable_sig(&ty, self.ctx.type_names) else { return Ok(None) };
         if self.meta(name).is_some_and(|m| m.scalar_through_ptr.is_some()) {
@@ -3867,6 +3923,7 @@ impl<'a> MirLowerer<'a> {
         // A comptime-built global — `const SQUARES = comptime { … }` — records
         // what it holds alongside its bytes.
         if let ExprKind::Ident(name) = &expr.kind {
+            let name = self.ctx.const_key_at(expr.id).unwrap_or(name);
             if let Some(elem) = self.ctx.folded.consts.get(name)
                 .and_then(|node| self.ctx.folded.nodes.get(node))
                 .and_then(|f| self.ctx.folded.data.get(&f.symbol))
@@ -5363,12 +5420,13 @@ impl<'a> MirLowerer<'a> {
     /// Reuses the normal function path so the initializer sees the same
     /// signature tables and const metadata every other function does.
     fn lower_const_init(
+        key: &str,
         c: &ConstDecl,
         all_decls: &[Decl],
         ctx: &MirContext,
     ) -> Result<Vec<MirFunction>, LoweringError> {
-        let name = const_init_fn_name(&c.name);
-        let id = ctx.const_init_fn(&c.name);
+        let name = const_init_fn_name(key);
+        let id = ctx.const_init_fn(key);
         let decl = Decl {
             id: NodeId(0),
             span: Span::new(0, 0),
@@ -5390,7 +5448,7 @@ impl<'a> MirLowerer<'a> {
                 decl_start: 0,
             }),
         };
-        Self::lower_function_inner(&decl, all_decls, ctx, (id, name, None), Some((&c.name, &c.init)))
+        Self::lower_function_inner(&decl, all_decls, ctx, (id, name, None), Some((key, &c.init)))
     }
 
     /// Measure what each module-level const's global slot has to hold, by
@@ -5406,18 +5464,19 @@ impl<'a> MirLowerer<'a> {
         let mut measured = HashMap::new();
         for d in all_decls {
             let DeclKind::Const(c) = &d.kind else { continue };
-            if const_init_is_literal(&c.init, ctx) || measured.contains_key(&c.name) {
+            let key = ctx.const_key(d, c);
+            if const_init_is_literal(&c.init, ctx) || measured.contains_key(&key) {
                 continue;
             }
             // `const N = comptime …` is already evaluated and folded into a
             // data section. Giving it a slot would turn the folded constant
             // back into a runtime load, and any const computed from it would
             // stop folding too.
-            if ctx.folded.consts.contains_key(&c.name) {
+            if ctx.folded.consts.contains_key(&key) {
                 continue;
             }
-            if let Ok(Some(ty)) = Self::measure_const_init_ty(c, all_decls, ctx) {
-                measured.insert(c.name.clone(), ty);
+            if let Ok(Some(ty)) = Self::measure_const_init_ty(&key, c, all_decls, ctx) {
+                measured.insert(key, ty);
             }
         }
         *ctx.const_slot_types.borrow_mut() = measured;
@@ -5439,10 +5498,11 @@ impl<'a> MirLowerer<'a> {
         let mut seen = std::collections::HashSet::new();
         for d in all_decls {
             let DeclKind::Const(c) = &d.kind else { continue };
-            if !ctx.const_slot_types.borrow().contains_key(&c.name) || !seen.insert(c.name.clone()) {
+            let key = ctx.const_key(d, c);
+            if !ctx.const_slot_types.borrow().contains_key(&key) || !seen.insert(key.clone()) {
                 continue;
             }
-            out.extend(Self::lower_const_init(c, all_decls, ctx)?);
+            out.extend(Self::lower_const_init(&key, c, all_decls, ctx)?);
         }
         Ok(out)
     }
@@ -5473,11 +5533,12 @@ impl<'a> MirLowerer<'a> {
 
     /// Lower one const initializer in isolation and report its MIR type.
     fn measure_const_init_ty(
+        key: &str,
         c: &ConstDecl,
         all_decls: &[Decl],
         ctx: &MirContext,
     ) -> Result<Option<MirType>, LoweringError> {
-        let fns = Self::lower_const_init(c, all_decls, ctx)?;
+        let fns = Self::lower_const_init(key, c, all_decls, ctx)?;
         Ok(fns
             .first()
             .and_then(|f| {
@@ -5541,7 +5602,7 @@ impl<'a> MirLowerer<'a> {
         let own_sig = ctx.instance_sig(fn_decl, instance);
         let ret_ty = match &own_sig {
             Some(sig) => ctx.type_to_mir(&sig.ret),
-            None => ctx.fn_ret_ty(&fn_decl.name, fn_decl.ret_ty.as_ref()),
+            None => ctx.fn_ret_ty(fn_decl.id, fn_decl.ret_ty.as_ref()),
         };
 
         // Every callable's signature, by the symbol it is emitted under. Made
@@ -5550,7 +5611,7 @@ impl<'a> MirLowerer<'a> {
 
         // Const slots are filled from main, so only main emits the thunk calls.
         let is_entry_point = func_name == "main" && const_init.is_none();
-        let mut const_init_thunks: Vec<ConstDecl> = Vec::new();
+        let mut const_init_thunks: Vec<(String, ConstDecl)> = Vec::new();
 
         // A `main` that can return an error is lowered as an ordinary function
         // under another name, and `main` becomes a wrapper that calls it and
@@ -5770,62 +5831,60 @@ impl<'a> MirLowerer<'a> {
             lowerer.locals.insert(name, (copy, ty));
         }
 
-        let module_consts = all_decls.iter().filter_map(|d| match &d.kind {
-            DeclKind::Const(c) => Some((
-                c.name.as_str(),
-                &c.init,
-                c.ty.as_ref().and_then(|t| t.bare_name()),
-            )),
-            _ => None,
-        });
-        lowerer.const_facts = rask_ast::comptime_if::const_facts(module_consts)
-            .into_iter()
+        // Module consts under their keys (`const_key`).
+        let module_consts: Vec<(String, &ConstDecl)> = all_decls
+            .iter()
+            .filter_map(|d| match &d.kind {
+                DeclKind::Const(c) => Some((ctx.const_key(d, c), c)),
+                _ => None,
+            })
             .collect();
+        lowerer.const_facts = rask_ast::comptime_if::const_facts_keyed(
+            module_consts.iter().map(|(key, c)| (key.as_str(), &c.init, c.ty.as_ref().and_then(|t| t.bare_name()))),
+            &|node| ctx.const_key_at(node),
+        )
+        .into_iter()
+        .collect();
 
         // Inject module-level constants as locals so functions can reference them.
         // Literal consts are evaluated directly; complex initializers (constructor
         // calls, etc.) are lowered as regular expressions at function entry.
-        for d in all_decls {
-            if let DeclKind::Const(c) = &d.kind {
-                if lowerer.locals.contains_key(&c.name) {
-                    continue;
-                }
-                if let Some((op, ty)) = lowerer.try_eval_const_init(&c.init, c.ty.as_ref()) {
-                    lowerer.literal_consts.insert(c.name.clone(), (op.clone(), ty.clone()));
-                    let local_id = lowerer.builder.alloc_local(c.name.clone(), ty.clone());
-                    lowerer.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                        dst: local_id,
-                        rvalue: MirRValue::Use(op),
-                    }));
-                    lowerer.locals.insert(c.name.clone(), (local_id, ty));
-                    lowerer.builder.note_const(local_id);
-                } else if lowerer.ctx.folded.consts.contains_key(&c.name) {
-                    // Folded at compile time: a reference reads the folded value
-                    // (`load_folded`). Queueing the initializer as well
-                    // ran the `comptime` block again at runtime, at the first
-                    // reference in every function — inside a loop, once a turn —
-                    // and each run built a Vec nothing freed
-                    // (examples/17_comptime.rk, #1399).
-                } else {
-                    // Non-literal init (e.g. Shared<T>.new(...)). The type
-                    // metadata is recorded here regardless — it costs nothing,
-                    // emits no code, and method dispatch reads the const's box
-                    // type (`Mutex<Store>`) from more places than just the
-                    // reference site.
-                    lowerer.record_module_const_meta(&c.name, &c.init);
-                    match lowerer.module_const_slot_ty(&c.name) {
-                        // One value in a global slot, filled once before main.
-                        Some(ty) => {
-                            lowerer.const_slots.insert(c.name.clone(), ty);
-                        }
-                        // Type not pinned down: fall back to re-running the
-                        // initializer at the first reference in this function.
-                        None => {
-                            lowerer.pending_module_consts.insert(
-                                c.name.clone(),
-                                (c.init.clone(), c.ty.clone()),
-                            );
-                        }
+        for (key, c) in &module_consts {
+            if lowerer.locals.contains_key(key) {
+                continue;
+            }
+            if let Some((op, ty)) = lowerer.try_eval_const_init(&c.init, c.ty.as_ref()) {
+                lowerer.literal_consts.insert(key.clone(), (op.clone(), ty.clone()));
+                let local_id = lowerer.builder.alloc_local(key.clone(), ty.clone());
+                lowerer.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst: local_id,
+                    rvalue: MirRValue::Use(op),
+                }));
+                lowerer.locals.insert(key.clone(), (local_id, ty));
+                lowerer.builder.note_const(local_id);
+            } else if lowerer.ctx.folded.consts.contains_key(key) {
+                // Folded at compile time: a reference reads the folded value
+                // (`load_folded`). Queueing the initializer as well
+                // ran the `comptime` block again at runtime, at the first
+                // reference in every function — inside a loop, once a turn —
+                // and each run built a Vec nothing freed
+                // (examples/17_comptime.rk, #1399).
+            } else {
+                // Non-literal init (e.g. Shared<T>.new(...)). The type
+                // metadata is recorded here regardless — it costs nothing,
+                // emits no code, and method dispatch reads the const's box
+                // type (`Mutex<Store>`) from more places than just the
+                // reference site.
+                lowerer.record_module_const_meta(key, &c.init);
+                match lowerer.module_const_slot_ty(key) {
+                    // One value in a global slot, filled once before main.
+                    Some(ty) => {
+                        lowerer.const_slots.insert(key.clone(), ty);
+                    }
+                    // Type not pinned down: fall back to re-running the
+                    // initializer at the first reference in this function.
+                    None => {
+                        lowerer.pending_module_consts.insert(key.clone(), (c.init.clone(), c.ty.clone()));
                     }
                 }
             }
@@ -5836,20 +5895,19 @@ impl<'a> MirLowerer<'a> {
         // const nothing reachable reads isn't run (#1622).
         if is_entry_point {
             let mut seen = std::collections::HashSet::new();
-            for d in all_decls {
-                let DeclKind::Const(c) = &d.kind else { continue };
-                if !lowerer.const_slots.contains_key(&c.name)
-                    || ctx.unreached_consts.contains(&c.name)
-                    || !seen.insert(c.name.clone())
+            for (key, c) in &module_consts {
+                if !lowerer.const_slots.contains_key(key)
+                    || ctx.unreached_consts.contains(key)
+                    || !seen.insert(key.clone())
                 {
                     continue;
                 }
                 lowerer.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: None,
-                    func: FunctionRef::func(ctx.const_init_fn(&c.name)),
+                    func: FunctionRef::func(ctx.const_init_fn(key)),
                     args: Vec::new(),
                 }));
-                const_init_thunks.push(c.clone());
+                const_init_thunks.push((key.clone(), (*c).clone()));
             }
         }
 
@@ -5941,8 +5999,8 @@ impl<'a> MirLowerer<'a> {
             f.made_for = Some(made_for);
             f
         }));
-        for c in &const_init_thunks {
-            result.extend(Self::lower_const_init(c, all_decls, ctx)?);
+        for (key, c) in &const_init_thunks {
+            result.extend(Self::lower_const_init(key, c, all_decls, ctx)?);
         }
         Ok(result)
     }

@@ -2,7 +2,7 @@
 //! Symbol definitions and symbol table.
 
 use rask_ast::ty::TypeExpr;
-use rask_ast::Span;
+use rask_ast::{NodeId, Span};
 use crate::package::PackageId;
 
 /// Unique identifier for a symbol.
@@ -19,7 +19,11 @@ pub enum SymbolKind {
     },
     /// A module-level `const`. Read like a variable, but nothing owns it:
     /// reading one copies the value out, never moves it.
-    Constant,
+    Constant {
+        /// The `const` declaration. `None` for a dependency's const known
+        /// only from its package registry (the editor, `rask phase`).
+        decl: Option<NodeId>,
+    },
     /// A function parameter.
     Parameter {
         /// Whether this parameter takes ownership.

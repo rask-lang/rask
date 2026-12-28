@@ -464,7 +464,7 @@ pub struct TypeChecker {
     pub(super) binding_reach: BindingReach,
     /// GC1/GC2: Pre-created type vars for functions with inferred params/return.
     /// Key is function name, value is (param_type_vars, return_type_var).
-    pub(super) inferred_fn_types: HashMap<String, (Vec<(String, Type)>, Type)>,
+    pub(super) inferred_fn_types: HashMap<NodeId, (Vec<(String, Type)>, Type)>,
     /// TR5: implicit interface coercion sites. NodeId of expression → the
     /// interface's symbol (`TypeTable::interface_symbol`).
     /// MIR lowering uses this to emit InterfaceBox instructions at coercion sites.
@@ -672,8 +672,8 @@ pub struct TypeChecker {
     /// Module constants whose value is known here: a literal, a nominal
     /// type's constructor around one, or another such constant. A constant
     /// pattern with a known value counts as that literal for dead arms and
-    /// bool coverage (type.enums/PM9).
-    pub(super) const_values: HashMap<String, rask_ast::expr::Literal>,
+    /// bool coverage (type.enums/PM9). By the const's `Decl` id.
+    pub(super) const_values: HashMap<NodeId, rask_ast::expr::Literal>,
     /// The module constants an annotation argument may name (type.annotations/AN3).
     pub(super) annotation_consts: HashMap<String, annotations::ConstArg>,
     /// D2: `discard` on a Copy type, checked after literal defaulting.
@@ -1356,12 +1356,12 @@ impl TypeChecker {
         // Normalized like call type args so lowering sees names, not TypeIds.
         // Unresolved ones are dropped — "still a variable" is no better an answer
         // than the declaration gave.
-        let inferred_fn_ret: HashMap<String, Type> = self
+        let inferred_fn_ret: HashMap<NodeId, Type> = self
             .inferred_fn_types
             .iter()
-            .map(|(name, (_, ret))| {
+            .map(|(id, (_, ret))| {
                 let applied = Self::normalize_named_types(&self.ctx.apply(ret), &id_to_name);
-                (name.clone(), applied)
+                (*id, applied)
             })
             .filter(|(_, ty)| !Self::contains_type_var(ty))
             .collect();
@@ -1395,10 +1395,10 @@ impl TypeChecker {
         // The same normalization, for the parameters a function didn't declare.
         // A parameter left unresolved is dropped: "still a variable" is no
         // better an answer than the empty declaration already gives.
-        let inferred_fn_params: HashMap<String, Vec<(String, Type)>> = self
+        let inferred_fn_params: HashMap<NodeId, Vec<(String, Type)>> = self
             .inferred_fn_types
             .iter()
-            .map(|(name, (params, _))| {
+            .map(|(id, (params, _))| {
                 let solved = params
                     .iter()
                     .map(|(pname, ty)| {
@@ -1407,7 +1407,7 @@ impl TypeChecker {
                         (pname.clone(), applied)
                     })
                     .collect::<Vec<_>>();
-                (name.clone(), solved)
+                (*id, solved)
             })
             .filter(|(_, params)| !params.iter().any(|(_, t)| Self::contains_type_var(t)))
             .collect();
@@ -1526,6 +1526,8 @@ impl TypeChecker {
                 })
                 .collect(),
             file_packages: self.resolved.file_packages.clone(),
+            link_symbols: self.resolved.link_symbols.clone(),
+            entry: self.resolved.entry,
             conformance_disambiguation: self.conformance_disambiguation,
             conformance_interfaces: self.conformance_interfaces,
             error_wraps,
@@ -1721,6 +1723,11 @@ fn heap_calls_allocate(resolved: &ResolvedProgram, decls: &mut [Decl]) {
 /// on a namespace, the qualified call failed natively with "unresolved
 /// variable `async`" (#1349).
 ///
+/// A dependency's function reached through its package, `libpkg.helper()`,
+/// is the same: the resolver's answer says which `helper` it is, so the bare
+/// spelling loses nothing, even when the program has a `helper` of its own.
+/// A package const read as `libpkg.LIMIT` becomes `LIMIT` the same way.
+///
 /// The call keeps its node id; the callee takes the module name's, resolved
 /// to the function now.
 fn call_module_functions_bare(mut resolved: ResolvedProgram, decls: &mut [Decl]) -> ResolvedProgram {
@@ -1732,15 +1739,28 @@ fn call_module_functions_bare(mut resolved: ResolvedProgram, decls: &mut [Decl])
     }
     impl Rewrite for Bare<'_> {
         fn expr(&mut self, e: &mut Expr) {
+            use rask_resolve::SymbolKind;
+            fn kind_of(r: &ResolvedProgram, id: rask_ast::NodeId) -> Option<&SymbolKind> {
+                r.resolutions.get(&id).and_then(|&s| r.symbols.get(s)).map(|s| &s.kind)
+            }
+            let is_package = |r: &ResolvedProgram, id| matches!(kind_of(r, id), Some(SymbolKind::ExternalPackage { .. }));
+            let is_function = |r: &ResolvedProgram, id| {
+                matches!(kind_of(r, id), Some(SymbolKind::Function { .. } | SymbolKind::ExternFunction { .. }))
+            };
+            // `libpkg.helper` or `libpkg.LIMIT` as a value: the same declaration, named bare.
+            if let ExprKind::Field { object, field, .. } = &e.kind {
+                let is_value = is_function(self.resolved, e.id)
+                    || matches!(kind_of(self.resolved, e.id), Some(SymbolKind::Constant { .. }));
+                if is_package(self.resolved, object.id) && is_value {
+                    e.kind = ExprKind::Ident(field.clone());
+                }
+                return;
+            }
             let ExprKind::MethodCall { object, method, args, type_args } = &mut e.kind else {
                 return;
             };
-            let through_module = self
-                .resolved
-                .resolutions
-                .get(&object.id)
-                .and_then(|&s| self.resolved.symbols.get(s))
-                .is_some_and(|s| matches!(s.kind, rask_resolve::SymbolKind::BuiltinModule { .. }));
+            let through_module = matches!(kind_of(self.resolved, object.id), Some(SymbolKind::BuiltinModule { .. }))
+                || (is_package(self.resolved, object.id) && is_function(self.resolved, e.id));
             if !through_module {
                 return;
             }

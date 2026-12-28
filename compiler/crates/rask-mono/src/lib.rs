@@ -1288,6 +1288,8 @@ mod tests {
             catch_block_errors: HashMap::new(),
             arm_widenings: std::collections::HashMap::new(),
             file_packages: std::collections::HashMap::new(),
+            link_symbols: std::collections::HashMap::new(),
+            entry: None,
             conformance_disambiguation: std::collections::HashMap::new(),
             conformance_interfaces: std::collections::HashMap::new(),
             error_wraps: std::collections::HashMap::new(),
@@ -1460,7 +1462,7 @@ mod tests {
         ];
 
         let empty_type_args = std::collections::HashMap::new();
-        let mut mono = Monomorphizer::new(&decls, &empty_type_args, &HashMap::new());
+        let mut mono = Monomorphizer::new(&decls, &empty_type_args, &HashMap::new(), &HashMap::new());
         mono.add_entry("main");
         mono.run();
 
@@ -1502,7 +1504,7 @@ mod tests {
         ];
 
         let empty_type_args = std::collections::HashMap::new();
-        let mut mono = Monomorphizer::new(&decls, &empty_type_args, &HashMap::new());
+        let mut mono = Monomorphizer::new(&decls, &empty_type_args, &HashMap::new(), &HashMap::new());
         mono.add_entry("main");
         mono.run();
 
@@ -1533,7 +1535,7 @@ mod tests {
         ];
 
         let empty_type_args = std::collections::HashMap::new();
-        let mut mono = Monomorphizer::new(&decls, &empty_type_args, &HashMap::new());
+        let mut mono = Monomorphizer::new(&decls, &empty_type_args, &HashMap::new(), &HashMap::new());
         mono.add_entry("main");
         mono.run();
 
@@ -1576,7 +1578,7 @@ mod tests {
         ];
 
         let empty_type_args = std::collections::HashMap::new();
-        let mut mono = Monomorphizer::new(&decls, &empty_type_args, &HashMap::new());
+        let mut mono = Monomorphizer::new(&decls, &empty_type_args, &HashMap::new(), &HashMap::new());
         mono.add_entry("main");
         mono.run();
 
