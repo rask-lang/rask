@@ -25,6 +25,15 @@ extend Guard {
     }
 }
 
+enum Pocket {
+    Full(Vec<i64>)
+    Empty
+}
+
+struct Wrap {
+    items: Vec<i64>
+}
+
 enum Slot {
     Held(Guard)
     Free
@@ -59,6 +68,55 @@ func released(s: Slot) -> i32 {
         }
         Free => { return 0 }
     }
+}
+
+// A `match` value never named is handed on where the arm copies the part in.
+func returned(p: Pocket) -> Vec<i64> {
+    return match p {
+        // ERROR: `items` belongs to the caller [E0872]
+        Full(items) => items
+        Empty => Vec.new()
+    }
+}
+
+func eaten_unnamed(p: Pocket) -> usize {
+    return eat(match p {
+        // ERROR: cannot give away `items` [E0899]
+        Full(items) => items
+        Empty => Vec.new()
+    })
+}
+
+func pushed_unnamed(p: Pocket, mutate q: Vec<Vec<i64>>) {
+    q.push(match p {
+        // ERROR: cannot give away `items` [E0899]
+        Full(items) => items
+        Empty => Vec.new()
+    })
+}
+
+func wrapped(p: Pocket) -> Wrap {
+    return Wrap(items: match p {
+        // ERROR: cannot give away `items` [E0899]
+        Full(items) => items
+        Empty => Vec.new()
+    })
+}
+
+func make(n: i32) -> Guard {
+    return Guard(id: n)
+}
+
+// A resource that is the part on one path and fresh on the other has no one
+// consumer: the part is given away into it, and the fresh one is owed.
+func mixed(s: Slot) -> i32 {
+    let g = match s {
+        // ERROR: cannot give away `guard` [E0899]
+        Held(guard) => guard
+        Free => make(7)
+    }
+    // ERROR: resource `g` must be consumed [E0805]
+    return g.id
 }
 
 func main() {

@@ -610,12 +610,23 @@ impl Frame<'_> {
         }
     }
 
+    /// `l` is a variable the program wrote.
+    fn named(&self, l: LocalId) -> bool {
+        self.func.locals.iter().any(|x| x.id == l && x.name.is_some())
+    }
+
     /// `op` holds a part a pattern read out of a value this frame only
     /// borrows, directly or under a name it was rebound to.
     fn lent_part(&self, op: &MirOperand) -> Option<LocalId> {
         let l = uses::operand_local(op)?;
         let l = self.root.get(&l).copied().unwrap_or(l);
         let part = self.rebound.get(&l).copied().unwrap_or(l);
+        // Only a part a pattern named (`Bag(items, n)`). What `r!` or
+        // `s.c!` reads out is handed on where it is bound: `mut w = r!`
+        // would be a writable copy sharing the caller's heap fields (#2150).
+        if !self.named(part) {
+            return None;
+        }
         matches!(lender(self.func, part, true), Some(Lender::Part { .. })).then_some(part)
     }
 
@@ -1830,6 +1841,46 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
             if !has_name(l) {
                 frame.returned.insert(*l);
             }
+        }
+    }
+    // A `match` value never named is the part only while nothing hands it
+    // on: `return match p { Full(items) => items … }` and `eat(match p { … })`
+    // give `p`'s part away where the arm copies it in, as they did before
+    // rebinding (the views check only follows names the program wrote).
+    let given: std::collections::HashSet<LocalId> = func
+        .blocks
+        .iter()
+        .flat_map(|b| b.statements.iter())
+        .flat_map(|s| frame.handed_on(&s.kind))
+        .filter_map(uses::operand_local)
+        .chain(frame.returned.iter().copied())
+        .collect();
+    frame.rebound.retain(|l, _| has_name(l) || !given.contains(l));
+    // A resource is one value with one consumer. A name holding the part on
+    // one path and a fresh one on another (`let g = match s { Held(guard)
+    // => guard  Free => make(7) }`) has neither: it isn't the part, and
+    // handing the part into it is giving it away.
+    loop {
+        let mixed: Vec<LocalId> = frame
+            .rebound
+            .keys()
+            .copied()
+            .filter(|l| func.linear_locals.contains_key(l))
+            .filter(|l| {
+                func.blocks.iter().flat_map(|b| b.statements.iter()).any(|s| match &s.kind {
+                    MirStmtKind::Assign { dst, rvalue } if dst == l => match rvalue {
+                        MirRValue::Use(op) => frame.lent_part(op).is_none(),
+                        _ => true,
+                    },
+                    k => uses::stmt_def(s).is_some_and(|d| d == *l) && !matches!(k, MirStmtKind::Assign { .. }),
+                })
+            })
+            .collect();
+        if mixed.is_empty() {
+            break;
+        }
+        for l in mixed {
+            frame.rebound.remove(&l);
         }
     }
     loop {
