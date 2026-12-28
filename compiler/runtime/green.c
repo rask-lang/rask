@@ -605,8 +605,10 @@ static atomic_int           preempt_in_handler;
 static void preempt_tick(int sig) {
     (void)sig;
     int saved = errno;
-    atomic_fetch_add_explicit(&preempt_in_handler, 1, memory_order_acq_rel);
-    GreenScheduler *s = atomic_load_explicit(&preempt_sched, memory_order_acquire);
+    // Seq-cst, as in preempt_timer_stop: each side writes one variable and
+    // reads the other, and only a total order makes one of them see the other.
+    atomic_fetch_add_explicit(&preempt_in_handler, 1, memory_order_seq_cst);
+    GreenScheduler *s = atomic_load_explicit(&preempt_sched, memory_order_seq_cst);
     if (s) {
         int64_t now = now_ns();
         for (int i = 0; i < s->worker_count; i++) {
@@ -653,8 +655,12 @@ static void preempt_timer_stop(void) {
         timer_delete(preempt_timer);
         preempt_timer_armed = 0;
     }
-    atomic_store_explicit(&preempt_sched, NULL, memory_order_release);
-    while (atomic_load_explicit(&preempt_in_handler, memory_order_acquire) != 0) {
+    // Release/acquire isn't enough here: the load of the counter may be done
+    // before the store of NULL is visible, so this sees no tick in progress
+    // while a tick that started meanwhile still sees the scheduler, and later
+    // writes into it after it's freed.
+    atomic_store_explicit(&preempt_sched, NULL, memory_order_seq_cst);
+    while (atomic_load_explicit(&preempt_in_handler, memory_order_seq_cst) != 0) {
         sched_yield();
     }
     __atomic_store_n(&rask_preempt_requested, 0, __ATOMIC_RELEASE);
