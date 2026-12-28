@@ -22,7 +22,7 @@ use super::{tasks, Frame, Program};
 use crate::analysis::{cfg, uses};
 use super::limits::can_hold;
 use crate::check::{keeps_arg, Finding, Modes};
-use crate::{BlockId, LocalId, MirOperand, MirRValue, MirStmtKind};
+use crate::{BlockId, LocalId, MirOperand, MirStmtKind};
 use rask_ast::ty::ParamMode;
 
 pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
@@ -46,7 +46,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             MirStmtKind::Call { dst: Some(dst), func: callee, args }
                 if callee.shape.is_none() && ty_of(*dst).and_then(can_hold) == Some(false) =>
             {
-                let mutate = modes.get(&callee.name)?;
+                let mutate = modes.of(callee)?;
                 let held: HashSet<LocalId> = args
                     .iter()
                     .enumerate()
@@ -153,7 +153,7 @@ fn holders_of(frame: &Frame, program: &Program, modes: &Modes, closure: LocalId)
                         if callee.shape.is_some() {
                             j == 0 && !keeps_arg(modes, callee, 0)
                         } else {
-                            modes.get(&callee.name).is_some_and(|m| m.get(j) == Some(&ParamMode::Mutate))
+                            modes.of(callee).is_some_and(|m| m.get(j) == Some(&ParamMode::Mutate))
                         }
                     };
                     let mut add: Vec<LocalId> = args
