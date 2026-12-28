@@ -212,7 +212,10 @@ fn check_front_end(code: &str) -> Result<(), (FailStage, String)> {
     }
     let desugared = rask_desugar::desugar(
         &mut parse_result.decls,
-        rask_desugar::Desugaring::Program { stdlib: rask_stdlib::StubRegistry::desugar_declarations() },
+        rask_desugar::Desugaring::Program {
+            stdlib: rask_stdlib::StubRegistry::desugar_declarations(),
+            packages: &Default::default(),
+        },
     );
 
     let stdlib_bodies = rask_stdlib::StubRegistry::compilable_decls();

@@ -356,7 +356,7 @@ fn keeps_lent(chains: &Chains, body: &Body, expr: &Expr, object: &Expr, method: 
         elem: typed.types.display_type(&elem),
         lender: head,
         collection,
-        cloneable: typed.types.uncloneable_handle(&elem).is_none(),
+        cloneable: typed.types.clone_call_handle(&elem).is_none(),
         span: expr.span,
     })
 }

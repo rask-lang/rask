@@ -47,6 +47,8 @@ pub fn is_builtin_module(name: &str) -> bool {
     symbol::BuiltinModuleKind::from_name(name).is_some()
 }
 
+pub use rask_ast::package::PackageImports;
+
 /// The result of name resolution.
 #[derive(Debug, Default)]
 pub struct ResolvedProgram {
@@ -68,16 +70,25 @@ pub struct ResolvedProgram {
     /// names, by the statement's id. Kept apart from `resolutions`, which
     /// holds reads.
     pub statement_symbols: HashMap<NodeId, SymbolId>,
-    /// Public type declarations from external packages, keyed by package name.
-    /// The type checker registers these so cross-package types resolve.
-    pub external_decls: HashMap<String, Vec<Decl>>,
     /// Which package each source file belongs to, by file id.
     ///
     /// A span carries its file id and every package owns a set of them, so this
     /// answers "which package wrote this?" for any declaration — which is what
     /// `type.generics/XC1` needs and what the merged decl list drops. Empty
     /// outside a package build.
-    pub file_packages: HashMap<u16, String>,
+    pub file_packages: HashMap<u16, PackageId>,
+    /// Each package's name, for messages and the checks that compare
+    /// packages by name. Empty outside a package build.
+    pub package_names: HashMap<PackageId, String>,
+    /// How the root package's imports spell each dependency (`libpkg`,
+    /// `pa.sub`): the name a message puts in front of one of its types.
+    /// The root itself is absent. Empty outside a package build.
+    pub dependency_paths: HashMap<PackageId, String>,
+    /// What each package's imports bring into scope: the packages it binds
+    /// (`import libpkg`) and the single names it binds (`import libpkg.Cat`,
+    /// globs expanded). The checker reads this to see a dependency's types by
+    /// their written names. Empty outside a package build.
+    pub package_imports: HashMap<PackageId, PackageImports>,
     /// XC4: every package each package can see, transitively, including itself.
     ///
     /// A conformance is visible to a package iff the package that declares it is

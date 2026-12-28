@@ -147,6 +147,35 @@ impl<'a> MirLowerer<'a> {
         }
     }
 
+    /// Whether an adapter closure names a variable that can change while the
+    /// loop runs: a `mut` local, a `mutate` or `take` parameter, or `self`
+    /// (a method's `self` may be inferred `mutate`). Such a loop is lowered as
+    /// a sequence, whose closures the ownership checks see; inlined into the
+    /// fused loop they are invisible, so a filter reading `seen` while the
+    /// body pushes to it went unreported (#2487).
+    pub(super) fn adapters_name_mutable(&self, chain: &super::IterChain<'_>) -> bool {
+        use rask_resolve::SymbolKind;
+        let mut mutable = false;
+        for adapter in &chain.adapters {
+            let (super::IterAdapter::Filter { closure }
+            | super::IterAdapter::Map { closure }
+            | super::IterAdapter::TakeWhile { closure }
+            | super::IterAdapter::SkipWhile { closure }) = adapter
+            else {
+                continue;
+            };
+            rask_ast::visit::walk_expr(closure, &mut |e| {
+                let rask_ast::expr::ExprKind::Ident(name) = &e.kind else { return };
+                mutable |= match self.ctx.symbol_at(e.id).map(|s| &s.kind) {
+                    Some(SymbolKind::Variable { mutable }) => *mutable,
+                    Some(SymbolKind::Parameter { is_take, is_mutate, .. }) => *is_take || *is_mutate || name == "self",
+                    _ => false,
+                };
+            });
+        }
+        mutable
+    }
+
     /// Whether an expression can be iterated directly — a Vec or an array.
     ///
     /// Deliberately narrow: `setup_iter_chain_loop` indexes the source with

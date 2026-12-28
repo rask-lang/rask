@@ -31,11 +31,21 @@ impl TypeChecker {
     /// signatures) has no such scope and would size `Pair<T>` with `T` read
     /// as a concrete type.
     pub(super) fn resolve_written(&mut self, ty: &TypeExpr, span: Span) -> Option<Type> {
+        self.resolve_written_shape(ty, span).ok()
+    }
+
+    /// `resolve_written`, keeping the type of one refused for what it is
+    /// rather than how it's built: too large (VS12) or a fixed array of
+    /// resources (RC6). That type is still the right shape for the value
+    /// that fills it. Left with nothing to go by, `let a: [Heap<Conn>?; 2]
+    /// = [Heap(..), none]` couldn't tell the `none` was an empty optional
+    /// and got a second, wrong error on top of RC6's (#2500).
+    pub(super) fn resolve_written_shape(&mut self, ty: &TypeExpr, span: Span) -> Result<Type, Option<Type>> {
         let resolved = match resolve_type_expr(ty, &self.types) {
             Ok(t) => t,
             Err(e) => {
                 self.errors.push(e.at(span));
-                return None;
+                return Err(None);
             }
         };
         let unknown = self.unknown_type_names(&resolved);
@@ -43,18 +53,18 @@ impl TypeChecker {
             for name in unknown {
                 self.report_unknown_type_name(name, span);
             }
-            return None;
+            return Err(None);
         }
         if let Some((ty, bytes)) = self.types.first_too_large(&resolved) {
             self.errors.push(TypeError::ValueTooLarge { ty, bytes, span });
-            return None;
+            return Err(Some(resolved));
         }
         if let Some(array) = self.types.resource_array(&resolved) {
-            let within = (array != resolved).then_some(resolved);
+            let within = (array != resolved).then(|| resolved.clone());
             self.errors.push(TypeError::ResourceArray { array, within, span });
-            return None;
+            return Err(Some(resolved));
         }
-        Some(resolved)
+        Ok(resolved)
     }
 
     /// Resolve written types with `params` in scope on top of whatever
@@ -67,6 +77,35 @@ impl TypeChecker {
         let outer = self.types.push_type_params(params);
         let out = f(self);
         self.types.pop_type_params(outer);
+        out
+    }
+
+    /// Run a pass one declaration at a time, each in its own code's names.
+    pub(super) fn per_decl(&mut self, decls: &[rask_ast::decl::Decl], pass: fn(&mut Self, &[rask_ast::decl::Decl])) {
+        for decl in decls {
+            self.in_code_at(decl.span, |this| pass(this, std::slice::from_ref(decl)));
+        }
+    }
+
+    /// Run `f` reading type names the way the code at `span` does: the
+    /// stdlib's names for stdlib code, else the names its package sees.
+    /// Inside stdlib code everything stays the stdlib's (#1624). An empty
+    /// span is code the compiler wrote (a derived `eq`), which names no file:
+    /// whoever wrote it has already set the context it is read in.
+    pub(super) fn in_code_at<R>(&mut self, span: Span, f: impl FnOnce(&mut Self) -> R) -> R {
+        let outer_mode = self.types.stdlib_mode;
+        let outer_pkg = self.types.package;
+        let written_by_compiler = span.start == span.end;
+        if !written_by_compiler {
+            if outer_mode || rask_stdlib::is_stdlib_span(span) {
+                self.types.stdlib_mode = true;
+            } else {
+                self.types.package = self.resolved.file_packages.get(&span.file_id).copied();
+            }
+        }
+        let out = f(self);
+        self.types.stdlib_mode = outer_mode;
+        self.types.package = outer_pkg;
         out
     }
 }

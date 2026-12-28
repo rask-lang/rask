@@ -141,7 +141,9 @@ pub fn cmd_resolve(path: &str, format: Format) {
     // bodies are left out: the dump is of the program's names.
     let stdlib_types = rask_stdlib::StubRegistry::desugar_declarations();
     let resolve_result = if let Ok(Some(mut pkg_ctx)) = rask_compiler::detect_package(path) {
-        rask_desugar::desugar(&mut pkg_ctx.all_decls, rask_desugar::Desugaring::Program { stdlib: stdlib_types });
+        let index = rask_resolve::ImportIndex::new(&pkg_ctx.registry, pkg_ctx.root_id);
+        let packages = pkg_ctx.registry.scopes(&index);
+        rask_desugar::desugar(&mut pkg_ctx.all_decls, rask_desugar::Desugaring::Program { stdlib: stdlib_types, packages: &packages });
         rask_resolve::resolve(rask_resolve::ResolveInput {
             decls: &pkg_ctx.all_decls,
             stdlib: &[],
@@ -149,7 +151,7 @@ pub fn cmd_resolve(path: &str, format: Format) {
         })
     } else {
         let mut decls = parse_result.decls;
-        rask_desugar::desugar(&mut decls, rask_desugar::Desugaring::Program { stdlib: stdlib_types });
+        rask_desugar::desugar(&mut decls, rask_desugar::Desugaring::Program { stdlib: stdlib_types, packages: &Default::default() });
         rask_resolve::resolve(rask_resolve::ResolveInput { decls: &decls, stdlib: &[], package: None })
     };
 

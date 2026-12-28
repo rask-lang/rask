@@ -108,7 +108,6 @@ impl ScopeTree {
     }
 
     /// Get the current scope ID.
-    #[allow(dead_code)]
     pub fn current(&self) -> ScopeId {
         self.current
     }
@@ -166,8 +165,8 @@ impl ScopeTree {
 
     /// Hide these top-level names until the next call; an empty set shows
     /// them all again.
-    pub fn set_hidden(&mut self, names: std::collections::HashSet<String>) {
-        self.hidden = names;
+    pub fn set_hidden(&mut self, names: std::collections::HashSet<String>) -> std::collections::HashSet<String> {
+        std::mem::replace(&mut self.hidden, names)
     }
 
     /// Every name visible from the current scope, innermost first.

@@ -699,8 +699,9 @@ impl TypeChecker {
             Type::Result { ok, err } => {
                 format!("{} or {}", self.render_type(ok), self.render_type(err))
             }
-            Type::Named(_) | Type::Generic { .. } => super::receiver_name(ty, &self.types)
-                .unwrap_or_else(|| format!("{}", ty)),
+            Type::Named(id) | Type::Generic { base: id, .. } if self.types.get(*id).is_some() => {
+                self.types.shown_name(*id)
+            }
             _ => format!("{}", ty),
         }
     }
@@ -895,7 +896,8 @@ impl TypeChecker {
         if method == "clone" && args.is_empty() {
             let progress = self.unify(&ty, &ret, span)?;
             let settled = self.ctx.apply(&ty);
-            if let Some(handle) = self.types.uncloneable_handle(&settled) {
+            let handle = self.types.clone_call_handle(&settled);
+            if let Some(handle) = handle {
                 self.errors.push(TypeError::CloneHandle {
                     ty: self.types.display_type(&settled),
                     method,

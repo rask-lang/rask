@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A rack moved into a container is freed when the element it became is
+// written over: `v.push(r)` then `v[0] = Rack.new()`, `m.insert(1, r)` then
+// `m.insert(1, Rack.new())`, or a vector holding it pushed into another
+// that has that element written over. A link made into the rack before it
+// went in is dead after. Each of these compiled and read freed memory
+// (#2466).
+//
+// Which element a write replaces is known only when both indexes are the
+// same constant, or two different ones, and for a vector only when no other
+// call on it runs between: `insert(0, x)`, `remove(0)` and `swap` move
+// elements to other indexes. A push names no index, so writing over any
+// element of the vector may free the rack, and so may a `pop`. A key that is
+// provably another leaves the link good, as does a write before the rack
+// went in.
+import memory.Rack
+
+struct Conn { fd: i64 }
+
+func pushed() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    if v.len() > 0 {
+        v[0] = Rack.new()
+    }
+    // ERROR: `a` may point into a rack that was freed [E0328]
+    println("{a.fd}")
+}
+
+func inserted() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut m: Map<i64, Rack<Conn>> = Map.new()
+    m.insert(1, r)
+    if m.len() > 0 {
+        m.insert(1, Rack.new())
+    }
+    // ERROR: `a` points into a rack that was freed [E0328]
+    println("{a.fd}")
+}
+
+func nested() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut inner: Vec<Rack<Conn>> = Vec.new()
+    inner.push(r)
+    mut outer: Vec<Vec<Rack<Conn>>> = Vec.new()
+    outer.push(inner)
+    outer[0] = Vec.new()
+    // ERROR: `a` may point into a rack that was freed [E0328]
+    println("{a.fd} {outer.len()}")
+}
+
+func stored_at_index() {
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(Rack.new())
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    v[0] = r
+    v[0] = Rack.new()
+    // ERROR: `a` points into a rack that was freed [E0328]
+    println("{a.fd}")
+}
+
+func swapped() {
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(Rack.new())
+    v.push(Rack.new())
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    v[0] = r
+    v.swap(0, 1)
+    if v.len() > 1 {
+        v[1] = Rack.new()
+    }
+    // ERROR: `a` may point into a rack that was freed [E0328]
+    println("{a.fd}")
+}
+
+func popped() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    if v.len() > 0 {
+        v.pop()
+    }
+    // ERROR: `a` may point into a rack that was freed [E0328]
+    println("{a.fd}")
+}
+
+func left_alone() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut m: Map<i64, Rack<Conn>> = Map.new()
+    m.insert(1, r)
+    m.insert(2, Rack.new())
+    m.insert(2, Rack.new())
+    println("{a.fd} {m.len()}")
+
+    mut r2: Rack<Conn> = Rack.new()
+    let b = r2.insert(Conn(fd: 2))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(Rack.new())
+    v[0] = Rack.new()
+    v.push(r2)
+    println("{b.fd} {v.len()}")
+
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(Rack.new())
+    w.push(Rack.new())
+    mut r3: Rack<Conn> = Rack.new()
+    let c = r3.insert(Conn(fd: 3))
+    w[0] = r3
+    w[1] = Rack.new()
+    println("{c.fd} {w.len()}")
+}
+
+func main() {
+    pushed()
+    inserted()
+    nested()
+    stored_at_index()
+    swapped()
+    popped()
+    left_alone()
+}

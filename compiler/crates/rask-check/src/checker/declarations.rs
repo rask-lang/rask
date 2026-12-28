@@ -271,34 +271,44 @@ impl TypeChecker {
         for decl in decls {
             if let DeclKind::TypeAlias(a) = &decl.kind {
                 if a.is_transparent {
-                    self.register_transparent_alias(a, decl.span);
+                    self.in_code_at(decl.span, |this| this.register_transparent_alias(a, decl.span));
                 }
             }
         }
         for decl in decls {
-            let params = owner_type_params(&decl.kind, &self.types);
-            self.with_type_params(params, |this| this.collect_type_declaration(decl));
+            self.in_code_at(decl.span, |this| {
+                let params = owner_type_params(&decl.kind, &this.types);
+                this.with_type_params(params, |this| this.collect_type_declaration(decl));
+            });
         }
+        self.types.settle_package_aliases();
         // A field may name a type declared further down. While the
         // declarations were being registered that name had no entry yet and
         // resolved to a bare name, which the Copy rule can neither size nor
         // classify: `struct Rect { origin: Point }` above `struct Point` was
         // move-only, below it Copy. Every name has an entry now.
         for decl in decls {
-            let params = owner_type_params(&decl.kind, &self.types);
-            self.with_type_params(params, |this| this.resolve_forward_field_types(decl));
+            self.in_code_at(decl.span, |this| {
+                let params = owner_type_params(&decl.kind, &this.types);
+                this.with_type_params(params, |this| this.resolve_forward_field_types(decl));
+                this.record_fn_bounds(decl);
+            });
         }
         // Before anything is measured: a size walked through a type that
         // holds itself never settles.
         for decl in decls {
-            let params = owner_type_params(&decl.kind, &self.types);
-            self.with_type_params(params, |this| this.reject_recursive_decl(decl));
+            self.in_code_at(decl.span, |this| {
+                let params = owner_type_params(&decl.kind, &this.types);
+                this.with_type_params(params, |this| this.reject_recursive_decl(decl));
+            });
         }
         self.types.declarations_settled = true;
         for decl in decls {
             if let DeclKind::Impl(i) = &decl.kind {
-                let params = owner_type_params(&decl.kind, &self.types);
-                self.with_type_params(params, |this| this.register_impl_methods(i, decl.id, decl.span));
+                self.in_code_at(decl.span, |this| {
+                    let params = owner_type_params(&decl.kind, &this.types);
+                    this.with_type_params(params, |this| this.register_impl_methods(i, decl.id, decl.span));
+                });
             }
         }
         // A method that calls an inferred-`mutate` one on `self` is `mutate`
@@ -325,7 +335,7 @@ impl TypeChecker {
         // PC2 for interface method signatures, which nothing checked (#1164). A
         // interface may name a type declared below it, so this waits until every
         // type is registered.
-        self.validate_interface_signature_names(decls);
+        self.per_decl(decls, Self::validate_interface_signature_names);
         self.propagate_resource_linearity();
         self.auto_derive_interfaces();
         let annotations: Vec<String> = decls
@@ -338,13 +348,27 @@ impl TypeChecker {
         self.write_derived_methods(&annotations);
 
         // GC1/GC2: Pre-register type vars for functions with inferred params/returns
-        self.pre_register_inferred_fns(decls);
+        self.per_decl(decls, Self::pre_register_inferred_fns);
     }
 
     /// Re-resolve a struct's fields or an enum's payloads now that every
     /// type is registered. Only a type that resolves now replaces what was
     /// recorded.
     fn resolve_forward_field_types(&mut self, decl: &Decl) {
+        // A type's own methods were read before the type was in the table,
+        // so `Cat.named(…) -> Cat` kept the bare name `Cat`, which a caller
+        // in another package would then read as its own `Cat`.
+        match &decl.kind {
+            DeclKind::Struct(s) => {
+                let params: Vec<String> = s.type_params.iter().map(|p| p.name.clone()).collect();
+                self.reread_forward_methods(&s.name, &s.methods, &params);
+            }
+            DeclKind::Enum(e) => {
+                let params: Vec<String> = e.type_params.iter().map(|p| p.name.clone()).collect();
+                self.reread_forward_methods(&e.name, &e.methods, &params);
+            }
+            _ => {}
+        }
         let resolve = |types: &crate::TypeTable, fields: &[rask_ast::decl::Field]| -> Vec<Option<Type>> {
             fields.iter().map(|f| resolve_type_expr(&f.ty, types).ok()).collect()
         };
@@ -447,6 +471,70 @@ impl TypeChecker {
         }
     }
 
+    /// Replace each parameter and return type of a struct's or enum's own
+    /// methods that was recorded as a name now declared.
+    fn reread_forward_methods(&mut self, name: &str, decls: &[FnDecl], params: &[String]) {
+        let Some(id) = self.types.get_type_id(name) else { return };
+        let fresh: Vec<MethodSig> = decls
+            .iter()
+            .map(|m| self.method_signature(m, params, &Self::named_all(params), params))
+            .collect();
+        let types = &self.types;
+        let was_forward = |old: &Type| {
+            old.contains(&|t| match t {
+                Type::UnresolvedNamed(n) | Type::UnresolvedGeneric { name: n, .. } => {
+                    !types.is_type_param_in_scope(n) && types.get_type_id(n).is_some()
+                }
+                _ => false,
+            })
+        };
+        let Some(TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. }) = types.get(id) else { return };
+        let updates: Vec<(Vec<Option<Type>>, Option<Type>)> = methods
+            .iter()
+            .zip(&fresh)
+            .map(|(old, new)| {
+                let params = old
+                    .params
+                    .iter()
+                    .zip(&new.params)
+                    .map(|((o, _), (n, _))| was_forward(o).then(|| n.clone()))
+                    .collect();
+                (params, was_forward(&old.ret).then(|| new.ret.clone()))
+            })
+            .collect();
+        let Some(TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. }) = self.types.get_mut(id) else { return };
+        for (m, (params, ret)) in methods.iter_mut().zip(updates) {
+            for ((ty, _), new) in m.params.iter_mut().zip(params) {
+                if let Some(new) = new {
+                    *ty = new;
+                }
+            }
+            if let Some(ret) = ret {
+                m.ret = ret;
+            }
+        }
+    }
+
+    /// #314: a generic function's bounds, for its call sites to check each
+    /// type argument against. Each interface is pinned to the declaration
+    /// its own package means: a call from a package with an interface of
+    /// the same name must not read `T: Show` as its own `Show`. Run once
+    /// every type is registered, so a bound may name one declared below.
+    fn record_fn_bounds(&mut self, decl: &Decl) {
+        let DeclKind::Fn(f) = &decl.kind else { return };
+        let Some(&sym_id) = self.resolved.decl_symbols.get(&decl.id) else { return };
+        let params = signature_type_param_names(f);
+        let bounds: std::collections::HashMap<String, Vec<TypeExpr>> = f
+            .type_params
+            .iter()
+            .filter(|tp| !tp.bounds.is_empty())
+            .map(|tp| (tp.name.clone(), tp.bound_types().iter().map(|b| self.types.pin_declared(b, &params)).collect()))
+            .collect();
+        if !bounds.is_empty() {
+            self.fn_type_param_bounds.insert(sym_id, bounds);
+        }
+    }
+
     /// Register one type declaration, with its own type parameters in scope.
     fn collect_type_declaration(&mut self, decl: &Decl) {
         match &decl.kind {
@@ -505,7 +593,13 @@ impl TypeChecker {
                     attrs: vec![],
                     doc: a.doc.clone(),
                 };
+                // A dependency's annotation still arrives renamed
+                // (`validate_liba`), and every package's code spells it that
+                // way, so it is registered outside any package. Goes when
+                // annotations are scoped per package like types (#2282).
+                let package = self.types.package.take();
                 let id = self.register_struct(&s);
+                self.types.package = package;
                 self.types.record_method_decl(id, decl.id);
             }
             DeclKind::TypeAlias(a) => {
@@ -543,15 +637,6 @@ impl TypeChecker {
                             f.type_params.iter().filter(|p| p.is_comptime).map(|p| p.name.clone()).collect();
                         if !comptime.is_empty() {
                             self.fn_comptime_params.insert(sym_id, comptime);
-                        }
-                        // #314: record bounds so call sites can verify the
-                        // type arg satisfies the declared interface bounds.
-                        let bounds: std::collections::HashMap<String, Vec<TypeExpr>> = f.type_params.iter()
-                            .filter(|tp| !tp.bounds.is_empty())
-                            .map(|tp| (tp.name.clone(), tp.bound_types()))
-                            .collect();
-                        if !bounds.is_empty() {
-                            self.fn_type_param_bounds.insert(sym_id, bounds);
                         }
                     }
                 }
@@ -1353,7 +1438,8 @@ impl TypeChecker {
     /// build. `None` for a single file, for the stdlib, and for anything the
     /// compiler generated — all cases where there is no package to compare.
     pub(super) fn package_of(&self, span: rask_ast::Span) -> Option<&str> {
-        self.resolved.file_packages.get(&span.file_id).map(|s| s.as_str())
+        let pkg = self.resolved.file_packages.get(&span.file_id)?;
+        self.resolved.package_names.get(pkg).map(String::as_str)
     }
 
     /// XC3/XC4: report a conformance the code at `span` can reach two
@@ -1400,8 +1486,11 @@ impl TypeChecker {
             return;
         }
         self.errors.push(TypeError::AmbiguousConformance {
-            ty: self.types.type_name(type_id),
-            interface_name: interface_key.applied.name().unwrap_or_default(),
+            ty: self.types.shown_name(type_id),
+            interface_name: match &interface_key.iface {
+                super::type_table::InterfaceIdent::Declared(id) => self.types.shown_name(*id),
+                _ => interface_key.applied.name().unwrap_or_default(),
+            },
             sites: visible,
             span,
         });
@@ -1512,6 +1601,7 @@ impl TypeChecker {
         let Some(encoding) = Self::core_interface(&self.types.interface_name(interface_name)) else { return };
         self.errors.push(TypeError::ForeignCoreConformance {
             ty: i.target_ty.to_string(),
+            written: i.target_ty.to_string(),
             type_name: i.target_ty.last_segment().unwrap_or_default().to_string(),
             interface_name: interface_name.name().unwrap_or_default(),
             owner: None,
@@ -1653,11 +1743,17 @@ impl TypeChecker {
                         TypeOwner::Package(p) => Some(p.clone()),
                         _ => None,
                     };
+                    let shown = match &i.target_ty {
+                        TypeExpr::Named { args, .. } => TypeExpr::Named {
+                            path: self.types.shown_name(type_id).split('.').map(str::to_string).collect(),
+                            args: args.clone(),
+                        }
+                        .to_string(),
+                        other => other.to_string(),
+                    };
                     self.errors.push(TypeError::ForeignCoreConformance {
-                        // The target as the block writes it, so the suggested
-                        // `type MyVec = Vec<i64>` names the same thing the
-                        // rejected header did.
-                        ty: i.target_ty.to_string(),
+                        ty: shown,
+                        written: i.target_ty.to_string(),
                         type_name: i.target_ty.last_segment().unwrap_or_default().to_string(),
                         interface_name: interface_name.name().unwrap_or_default(),
                         owner: name_of(&owner),
@@ -2627,12 +2723,16 @@ impl TypeChecker {
                 // How C spells a record, for a macro's C (PP4).
                 rask_ast::decl::DeclKind::Struct(s) => {
                     if let Some(c) = rask_ast::attr::c_name(&s.attrs) {
-                        self.c_names.insert(s.name.clone(), (c, rask_ast::attr::c_name_header(&s.attrs)));
+                        if let Some(id) = self.types.declared_type(decl.id) {
+                            self.c_names.insert(id, (c, rask_ast::attr::c_name_header(&s.attrs)));
+                        }
                     }
                 }
                 rask_ast::decl::DeclKind::Union(u) => {
                     if let Some(c) = rask_ast::attr::c_name(&u.attrs) {
-                        self.c_names.insert(u.name.clone(), (c, rask_ast::attr::c_name_header(&u.attrs)));
+                        if let Some(id) = self.types.declared_type(decl.id) {
+                            self.c_names.insert(id, (c, rask_ast::attr::c_name_header(&u.attrs)));
+                        }
                     }
                 }
                 rask_ast::decl::DeclKind::Extern(e) => {
@@ -2900,10 +3000,9 @@ impl TypeChecker {
         let outer = self.types.push_type_params(signature_type_param_names(m));
         // A stdlib interface's default copied into a program type reads its
         // types the way the stdlib wrote them: `IoError` is io's (#1624).
-        let outer_mode = self.types.stdlib_mode;
-        self.types.stdlib_mode |= rask_stdlib::is_stdlib_span(m.span);
-        let sig = self.method_signature_scoped(m, owner_params, owner_patterns, header_params);
-        self.types.stdlib_mode = outer_mode;
+        let sig = self.in_code_at(m.span, |this| {
+            this.method_signature_scoped(m, owner_params, owner_patterns, header_params)
+        });
         self.types.pop_type_params(outer);
         sig
     }
@@ -3944,7 +4043,7 @@ impl TypeChecker {
                                     .unwrap_or(decl.span);
                                 self.errors.push(TypeError::ConformanceSignatureMismatch {
                                     ty: i.target_ty.to_string(),
-                                    interface_name: interface_name.to_string(),
+                                    interface_name: self.types.shown_interface(&interface_name),
                                     method: method.clone(),
                                     expected: expected.clone(),
                                     found: found.clone(),
@@ -3960,7 +4059,7 @@ impl TypeChecker {
                             };
                             self.errors.push(TypeError::InterfaceNotSatisfied {
                                 ty: i.target_ty.to_string(),
-                                interface_name: interface_name.to_string(),
+                                interface_name: self.types.shown_interface(&interface_name),
                                 context: super::InterfaceBoundContext::ConformanceHeader,
                                 missing,
                                 namesake: false,
@@ -3994,11 +4093,12 @@ impl TypeChecker {
             }
             DeclKind::Const(c) => {
                 let (init_ty, declared_ty) = if let Some(ty) = &c.ty {
-                    if let Some(declared) = self.resolve_written(ty, decl.span) {
-                        let init_ty = self.infer_expr_expecting(&c.init, &declared);
-                        (init_ty, Some(declared))
-                    } else {
-                        (self.infer_expr(&c.init), None)
+                    match self.resolve_written_shape(ty, decl.span) {
+                        Ok(declared) => {
+                            let init_ty = self.infer_expr_expecting(&c.init, &declared);
+                            (init_ty, Some(declared))
+                        }
+                        Err(shape) => (self.infer_into_refused(&c.init, shape), None),
                     }
                 } else {
                     (self.infer_expr(&c.init), None)
