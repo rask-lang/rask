@@ -361,6 +361,21 @@ impl<'a> MirLowerer<'a> {
         Some((offset, size?, ty))
     }
 
+    /// Does `base_ty.f.g…` lie inside `base_ty`'s own bytes? Not when the
+    /// value, or a field before the last, is a link or a `Heap`: what it names
+    /// lives behind the pointer, so a flat offset from `base_ty` is wrong.
+    fn field_path_stays_inline(&self, base_ty: &MirType, fields: &[&str]) -> bool {
+        let mut ty = base_ty.clone();
+        for field in fields {
+            if matches!(ty, MirType::Link(_) | MirType::Heap(_)) {
+                return false;
+            }
+            let Some((_, fty, _)) = self.field_offset_ty_size(&ty, field) else { return false };
+            ty = fty;
+        }
+        true
+    }
+
     /// Store `val_op` at `offset` into the aggregate `base` holds the address
     /// of, `fty` wide: what a field assignment comes to once its place is an
     /// address. Edges go through the rack, and the value the slot is about to
@@ -1438,6 +1453,13 @@ impl<'a> MirLowerer<'a> {
                                     .lookup_raw_type(index_base.id)
                                     .map(|t| self.ctx.type_to_mir(&t))
                                     .or_else(|| self.collection_elem_of_expr(coll));
+                                // Only while the path stays in the element's own
+                                // bytes. An element that is a link or a `Heap`, or
+                                // a field on the way that is one, points at the
+                                // value: `links[0].n = 8` wrote into the vector's
+                                // word instead of the node (#2293). `place_addr`
+                                // follows those pointers.
+                                let elem_ty = elem_ty.filter(|t| self.field_path_stays_inline(t, &path));
                                 if let Some(elem_ty) = elem_ty {
                                     if let Some((offset, fsize, fty)) = self.field_path_offset_ty(&elem_ty, &path) {
                                         let slot = self.field_path_slot(&elem_ty, &path);
