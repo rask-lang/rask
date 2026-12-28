@@ -1305,7 +1305,7 @@ fn type_arg_key(
             let base = type_names.get(base)?.to_string();
             let mut parts = Vec::with_capacity(args.len());
             for arg in args {
-                let GenericArg::Type(inner) = arg else { return None };
+                let GenericArg::Type(inner) = arg;
                 parts.push(type_arg_key(inner, type_names)?);
             }
             format!("{}${}", base, parts.join("$"))
