@@ -343,6 +343,14 @@ struct Frame<'a> {
     /// value's size. The callee writes through it by vtable, which
     /// `replaces` can't follow, so the call writes all of it.
     lends: HashMap<LocalId, (LocalId, u32)>,
+    /// An optional or result built around a view, mapped to the view it
+    /// wraps: a payload read out of it is that view, still where it was.
+    /// `let o: Heap<Item>? = c[0]` then `v.push(o!)` hands on `c[0]`, which
+    /// `c` still frees (#2489). Not an optional that is itself a view
+    /// (`m.r` of a borrowed `m`): its payload is judged on its own type.
+    wraps_view: HashMap<LocalId, LocalId>,
+    /// A payload read, mapped to the optional or result it reads.
+    payload_of: HashMap<LocalId, LocalId>,
 }
 
 impl<'a> Frame<'a> {
@@ -362,7 +370,8 @@ impl<'a> Frame<'a> {
         }
         let once = |l: LocalId| defs.get(&l) == Some(&1);
         let named = |l: LocalId| func.locals.iter().any(|x| x.id == l && x.name.is_some());
-        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new() };
+        let wraps = |l: LocalId| matches!(func.local_ty(l), Some(MirType::Option(_) | MirType::Result { .. }));
+        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new() };
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
             match &stmt.kind {
                 MirStmtKind::InterfaceLend { dst, addr: MirOperand::Local(a), concrete_size, .. } => {
@@ -377,7 +386,25 @@ impl<'a> Frame<'a> {
                 MirStmtKind::BindPlace { dst, addr } => {
                     frame.place_bound.insert(*dst, *addr);
                 }
+                MirStmtKind::Store { addr, value: MirOperand::Local(x), .. }
+                    if wraps(*addr) && func.views.contains_key(addr) && func.views.contains_key(x) =>
+                {
+                    frame.wraps_view.insert(*addr, *x);
+                }
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base: MirOperand::Local(s), .. } } if wraps(*s) => {
+                    frame.payload_of.insert(*dst, *s);
+                }
                 _ => {}
+            }
+        }
+        // A copy of a payload read is that payload (`if o? as h { let h2 = h }`).
+        for _ in 0..2 {
+            for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+                if let MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(s)) } = &stmt.kind {
+                    if let Some(w) = frame.payload_of.get(s).copied() {
+                        frame.payload_of.entry(*dst).or_insert(w);
+                    }
+                }
             }
         }
         // Statements come in program order within a block, and a temporary
@@ -609,6 +636,9 @@ impl<'a> Frame<'a> {
 
     /// The view `l` holds, directly or as a temporary copied from one.
     fn view_in(&self, l: LocalId) -> Option<LocalId> {
+        if let Some(x) = self.payload_of.get(&l).and_then(|s| self.wrapped_view(*s)) {
+            return self.view_in(x);
+        }
         if let Some(v) = self.lent_view.get(&l) {
             return Some(*v);
         }
@@ -616,6 +646,19 @@ impl<'a> Frame<'a> {
             return Some(l);
         }
         self.copy_of.get(&l).copied()
+    }
+
+    /// The view an optional or result wraps, through any copies of it
+    /// (`let o: Heap<Item>? = c[0]; let o2 = o`).
+    fn wrapped_view(&self, mut s: LocalId) -> Option<LocalId> {
+        let mut seen = HashSet::new();
+        while seen.insert(s) {
+            if let Some(x) = self.wraps_view.get(&s) {
+                return Some(*x);
+            }
+            s = *self.copied_from.get(&s).or_else(|| self.copy_of.get(&s))?;
+        }
+        None
     }
 
     /// Every view `l` may hold: `view_in`'s, and a join's other paths'.

@@ -100,6 +100,11 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
         if let Some(h) = func.loop_items.iter().find(|h| h.local == p.root) {
             return Some(Lender::LoopItem { collection: h.collection.clone(), loop_at: h.at });
         }
+        // `o!` of a capture is the capture's: the frame that built the
+        // closure still holds it (`|mutate w| w.push(o!)`).
+        if func.borrowed_captures.iter().any(|c| c.local == p.root) {
+            return lender(func, p.root, handing_on);
+        }
         // A resource bound out of a `mutate` parameter may be given away
         // if a new one is put back on every path; `lent_parts`
         // checks that (E0994). So may the whole value under a second name

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // A closure that outlives its frame still can't give away what it captured
-// (mem.closures/CM4, E0891, E0907, #1318).
+// (mem.closures/CM4, E0891, E0907, #1318). Nor a part of it: `|| eat(o!)`
+// handed on the payload of `o` and compiled (#2489).
 //
 // It carries the capture into its environment, so consuming it looked
 // legitimate, and it was the same double close as the pointing case:
@@ -42,6 +43,14 @@ func make_giver() -> func() -> Bag {
     let b = Bag(items: [3])
     // ERROR: returning a carried capture gives every caller the same `Bag` [E0907]
     return || b
+}
+
+func gives_payload() {
+    let o: Bag? = Bag(items: [5])
+    // ERROR: the payload is part of `o`, so each call would hand on the same `Bag` [E0891]
+    let f = || eat(o!)
+    f()
+    f()
 }
 
 func consumes_resource() {
