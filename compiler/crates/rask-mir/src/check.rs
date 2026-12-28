@@ -110,16 +110,12 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
         // if a new one is put back on every path; `lent_parts`
         // checks that (E0994). So may the whole value under a second name
         // (`s => state = advance(s)`), which moves out of `state` like
-        // `state` itself would. So may an optional's or result's payload
-        // (`eat(o ?? mk(0)); o = mk(7)`): `lent_parts` traces it back
-        // through the payload read to the parameter (mem.parameters/PM7).
-        // Anything else the caller gets back emptied.
+        // `state` itself would. Anything else the caller gets back emptied.
         let refillable = p.whole
             || matches!(
                 func.moving_locals.get(&l),
                 Some(rask_check::MoveCause::Resource { .. } | rask_check::MoveCause::HeapBox)
-            )
-            || matches!(func.local_ty(p.root), Some(MirType::Option(_) | MirType::Result { .. }));
+            );
         if let Some(q) = func.inlined_params.iter().find(|q| q.local == p.root) {
             let lent = q.mode == ParamMode::Borrow || (q.mode == ParamMode::Mutate && !refillable);
             return lent.then(|| Lender::Part {
@@ -2233,14 +2229,7 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         if !below {
             return None;
         }
-        // A payload read out of a `mutate` parameter (`o!`, `o ?? x`) leaves
-        // the caller's optional empty, whatever it holds: the parameter
-        // lends it until a new value is put back (mem.parameters/PM7).
-        let payload_lender = || {
-            let (d, mode) = frame.declared(cur).filter(|_| unwrapped)?;
-            (mode == ParamMode::Mutate).then_some(Lender::Param { declared_at: d.at, is_mutate: true, of_closure: d.of_closure })
-        };
-        let lender = frame.lender(cur, true).or_else(payload_lender)?;
+        let lender = frame.lender(cur, true)?;
         let (place, at) = block.unwrap_or((cur, at));
         Some((path, Holder::Lent { root: frame.name_of(cur), lender }, place, at))
     };

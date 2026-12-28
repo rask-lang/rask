@@ -2,9 +2,10 @@
 // Rejects: handing on an optional's payload, then reading it again (#2489)
 //
 // `o!` and `o ?? fallback` read the payload out of `o`. Handing that on moves
-// it, so `o` is empty afterwards, and a `mutate` parameter has to put a value
-// back before it returns. Each function below handed on one value twice, or
-// gave the caller back an empty optional, and native freed it twice.
+// it, so `o` is empty afterwards. A `mutate` parameter's payload is the
+// caller's, so it can't be handed on at all, `??` included, the same as
+// `o!`. Each function below handed on one value twice, or gave the caller
+// back an empty optional, and native freed it twice.
 
 import memory.Heap
 
@@ -36,6 +37,14 @@ func through_if() {
     eat(o!)
 }
 
+func fallback_forced() {
+    let o: Bag? = none
+    let p: Bag? = Bag(items: [6])
+    eat(o ?? p!)
+    // ERROR: the fallback's payload went to the first `eat` [E0959]
+    eat(p!)
+}
+
 func heap_payload_twice() {
     let o: Heap<Item>? = Heap(Item(n: 3))
     eat_item(o!)
@@ -43,22 +52,23 @@ func heap_payload_twice() {
     eat_item(o!)
 }
 
-func not_refilled(mutate o: Bag?) {
-    // ERROR: the caller gets `o` back empty [E0994]
+func coalesced_from_mutate(mutate o: Bag?) {
+    // ERROR: the caller gets `o` back empty [E0899]
     eat(o ?? Bag(items: []))
 }
 
-func refilled_on_one_path(mutate o: Bag?, c: bool) {
-    // ERROR: when `c` is false the caller gets `o` back empty [E0994]
+func forced_from_mutate(mutate o: Bag?) {
+    // ERROR: the payload is the caller's [E0899]
     eat(o!)
-    if c { o = Bag(items: [4]) }
+    o = Bag(items: [4])
 }
 
 func main() {
     coalesced_twice()
     through_if()
+    fallback_forced()
     heap_payload_twice()
     mut o: Bag? = Bag(items: [5])
-    not_refilled(mutate o)
-    refilled_on_one_path(mutate o, true)
+    coalesced_from_mutate(mutate o)
+    forced_from_mutate(mutate o)
 }
