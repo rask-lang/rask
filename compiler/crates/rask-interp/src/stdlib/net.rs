@@ -690,6 +690,9 @@ impl Interpreter {
                 })?;
                 match s.shutdown(std::net::Shutdown::Write) {
                     Ok(()) => Ok(Value::int(0)),
+                    // The connection is already over, so the write side is
+                    // gone: what was asked (net/N10), as native counts it.
+                    Err(e) if e.kind() == std::io::ErrorKind::NotConnected => Ok(Value::int(0)),
                     Err(e) => {
                         set_last_os_error(&e);
                         Ok(Value::int(-1))

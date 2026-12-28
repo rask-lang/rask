@@ -464,7 +464,8 @@ int rask_sim_net_close(int64_t fd) {
 
 // Half-close (net/N10): the peer reads what was sent, then end of stream.
 // It's the socket's state, so every dup of this end stops sending. Asking
-// again does nothing, as on Linux.
+// again, or after the peer has gone, succeeds: the native runtime counts
+// Linux's ENOTCONN for a finished connection as done too.
 int rask_sim_net_shutdown_write(int64_t fd) {
     SimSock *s = sock_at((int)fd);
     RASK_SIM_POINT();

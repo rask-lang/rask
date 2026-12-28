@@ -66,7 +66,7 @@ loop {
 | Rule | Description |
 |------|-------------|
 | **N6: Reader/Writer** | `TcpConnection` implements `Reader` and `Writer` (see `std.io`) — TCP is a byte transport. `read_text`/`write_text` (from the interfaces) cover text protocols |
-| **N10: Half close** | `shutdown_write()` stops sending: the peer reads end of stream once what was already written arrives, and this end can still read. It acts on the socket, not the handle, so every dup (N9) stops sending too. A later write returns `IoError`; a second call does nothing. The handle still has to be closed (N7) |
+| **N10: Half close** | `shutdown_write()` stops sending: the peer reads end of stream once what was already written arrives, and this end can still read. It acts on the socket, not the handle, so every dup (N9) stops sending too. A later write returns `IoError.BrokenPipe`. Calling it again, or after the connection is over, succeeds. It doesn't flush a writer wrapped around another dup. The handle still has to be closed (N7) |
 
 <!-- surface -->
 ```rask
@@ -223,9 +223,10 @@ WHY: Another process is already listening on this address.
 | Write through a dup after closing the original | Works; the peer reads it | N9 |
 | Dup never closed | Compile error, like the original | N7, N9 |
 | `dup` with no descriptors left | `IoError` (EMFILE) | N9 |
-| Write after `shutdown_write()` | `IoError` | N10 |
-| `shutdown_write()` twice | Second call is a no-op | N10 |
-| `shutdown_write()` on one dup, write on another | `IoError`: the socket stopped sending | N9, N10 |
+| Write after `shutdown_write()` | `IoError.BrokenPipe` | N10 |
+| `shutdown_write()` twice, or after the peer closed | Succeeds | N10 |
+| `shutdown_write()` on one dup, write on another | `IoError.BrokenPipe`: the socket stopped sending | N9, N10 |
+| `shutdown_write()` while a `BufferedWriter` on another dup holds data | The buffered bytes never arrive; flush the wrapper first | N10, io/B6 |
 | Accept on closed listener | `IoError.Other("listener closed")` | N1 |
 | UDP datagram over 65507 bytes | `IoError` from `send_to`, nothing sent | U3 |
 | UDP datagram to a port nobody bound | Sent; it's gone, and the sender isn't told | U4 |
@@ -250,7 +251,7 @@ WHY: Another process is already listening on this address.
 
 **D1 (string results):** DNS results are IP address strings, consistent with N3's string address philosophy. Parsing into structured types can be added later.
 
-**N10 (half close):** A request–response protocol over a connection whose dup is reading on another task (N9) needs a way to say "that's all I'm sending" without closing: `close` on one dup doesn't end the stream while the reader's copy lives. `shutdown(SHUT_WR)` is that signal. It acts on the socket because that's what the OS does; a per-handle version would need the runtime to count write-capable dups, and nothing asks for it. Only the write side is offered: shutting down reads has no effect the peer can see, and closing the reader's dup already says the same thing locally.
+**N10 (half close):** A server that reads to end of stream before it answers, like the one under N9, can't be talked to without it: a client's only way to end the stream was `close`, and then it can't read the answer. Splitting reads and writes across dups (N9) doesn't help either, since `close` on one copy doesn't end the stream while the reader's copy lives. `shutdown(SHUT_WR)` is that signal. It acts on the socket because that's what the OS does, and a per-handle version would fail the case above: the reader's copy never writes, yet it would hold the stream open. The cost, as with `close` under N9: code handed one copy can end sending for every copy. A connection that's already over counts as shut down, because its write side is gone either way and Linux's ENOTCONN would otherwise make a repeated call fail natively and pass under sim. Only the write side is offered: shutting down reads has no effect the peer can see.
 
 ### Deferred
 

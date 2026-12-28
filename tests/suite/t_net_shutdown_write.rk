@@ -37,7 +37,7 @@ test "the peer sees end of stream while this end still reads" {
     }
 }
 
-test "a write after shutdown_write is an error, a second shutdown isn't" {
+test "a write after shutdown_write is a broken pipe; shutting down again isn't an error" {
     let listener = net.tcp_listen("127.0.0.1:0")!
     ensure listener.close()
     let addr = listener.local_addr()
@@ -58,8 +58,11 @@ test "a write after shutdown_write is an error, a second shutdown isn't" {
         conn.write_text("a")!
         conn.shutdown_write()!
         conn.shutdown_write()!
-        assert conn.write_text("b") is IoError
+        assert conn.write_text("b") is IoError.BrokenPipe
         assert conn.read_text()! == "a"
+        // The server has answered and closed; on Linux a bare shutdown now
+        // fails with ENOTCONN, which the runtime counts as done.
+        conn.shutdown_write()!
         server.join()!
         conn.close()!
     }
