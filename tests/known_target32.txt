@@ -6,6 +6,5 @@
 # and is tracked where it's owned. The last one fails because of the width,
 # and is meant to: a usize literal is checked against the target being built.
 
-tests/suite/p09_simd.rk                            # SIMD vector types unbuilt — pending_features, #1059
 tests/suite/p11_gradual_generalization.rk          # gradual generalization unbuilt — pending_features
 tests/suite/t_usize_literal_fits_the_target.rk # five billion is out of range for a 32-bit usize, by design
