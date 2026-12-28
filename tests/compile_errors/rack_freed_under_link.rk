@@ -114,6 +114,15 @@ func overwritten() {
     reset()
     // ERROR: `e` points into a rack that was freed [E0328]
     println("{e.fd} {w5.len()}")
+
+    // Fed back into itself first: the write frees what it carried.
+    mut r6: Rack<Conn> = Rack.new()
+    let f = r6.insert(Conn(fd: 6))
+    mut w6 = pass(r6)
+    w6 = pass(w6)
+    w6 = Rack.new()
+    // ERROR: `f` points into a rack that was freed [E0328]
+    println("{f.fd} {w6.len()}")
 }
 
 // What a variable held before it received the link's rack is what an
@@ -150,6 +159,34 @@ func not_freed() {
     let back = u.remove(0)
     discard u
     println("{d.fd} {back.len()}")
+
+    // Taken out in a loop: it may have left by then.
+    mut r5: Rack<Conn> = Rack.new()
+    let e = r5.insert(Conn(fd: 5))
+    mut q: Vec<Rack<Conn>> = Vec.new()
+    q.push(r5)
+    mut out: Vec<Rack<Conn>> = Vec.new()
+    while q.len() > 0 {
+        out.push(q.remove(0))
+    }
+    q = Vec.new()
+    println("{e.fd} {out.len()} {q.len()}")
+
+    // A block's value moves out of the block rather than ending with it.
+    mut r6: Rack<Conn> = Rack.new()
+    let f = r6.insert(Conn(fd: 6))
+    let outer = {
+        mut inner: Vec<Rack<Conn>> = Vec.new()
+        inner.push(r6)
+        inner
+    }
+    mut r7: Rack<Conn> = Rack.new()
+    let g = r7.insert(Conn(fd: 7))
+    let w = {
+        let r8 = pass(r7)
+        r8
+    }
+    println("{f.fd} {g.fd} {outer.len()} {w.len()}")
 }
 
 func main() {

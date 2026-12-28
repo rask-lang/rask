@@ -233,6 +233,56 @@ fn overwrites(frame: &Frame, known: &Links, modes: &Modes, edges: &Edges, tracke
 
 type Held = HashMap<LocalId, HashSet<Def>>;
 
+/// Locals still read after their `scope_end`. A block's value is copied out
+/// after the block's `scope_end` (`let w = { mut v = ...; v }` lowers to
+/// `scope_end(v); w = v`), so that end hands the value on instead of
+/// freeing it.
+fn read_after_scope(func: &crate::MirFunction) -> HashSet<LocalId> {
+    let index: HashMap<BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+    // Is `l` read on some path from statement `si` of block `bi` before a
+    // write to it?
+    let read_from = |l: LocalId, bi: usize, si: usize| {
+        let mut seen = HashSet::new();
+        let mut todo = vec![(bi, si)];
+        while let Some((bi, si)) = todo.pop() {
+            let block = &func.blocks[bi];
+            let mut written = false;
+            for stmt in &block.statements[si..] {
+                if uses::stmt_reads(stmt, l) {
+                    return true;
+                }
+                if uses::stmt_def(stmt) == Some(l) {
+                    written = true;
+                    break;
+                }
+            }
+            if written {
+                continue;
+            }
+            if uses::terminator_reads(&block.terminator, l) {
+                return true;
+            }
+            for s in cfg::successors(&block.terminator) {
+                if let Some(&next) = index.get(&s) {
+                    if seen.insert(next) {
+                        todo.push((next, 0));
+                    }
+                }
+            }
+        }
+        false
+    };
+    let mut out = HashSet::new();
+    for (bi, b) in func.blocks.iter().enumerate() {
+        for (si, stmt) in b.statements.iter().enumerate() {
+            if let MirStmtKind::ScopeEnd { locals } = &stmt.kind {
+                out.extend(locals.iter().copied().filter(|&l| read_from(l, bi, si + 1)));
+            }
+        }
+    }
+    out
+}
+
 fn merge_at(out: &mut Overwrites, at: (usize, usize), l: LocalId, old: HashSet<Def>) {
     let here = out.at.entry(at).or_default();
     match here.iter_mut().find(|(x, _)| *x == l) {
@@ -434,7 +484,11 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // A vector's type doesn't say it holds racks; one a rack was pushed
     // into (`v.push(world)`) does.
     let keeps_rack = |root: LocalId| known.holds_moved(root, &|v| is_rack(v) || holds_rack(v));
+    let handed_on = read_after_scope(func);
     let ends_here = |l: LocalId| {
+        if handed_on.contains(&l) {
+            return false;
+        }
         let root = known.root(l);
         let racks_inside = is_container(root) && (keeps_rack(root) || container_racks(root).is_some());
         (is_rack(l) || holds_rack(l) || racks_inside) && owned(root) && known.stays_home(root)
@@ -461,22 +515,43 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // another value points into that one.
     let freed_old = |var: LocalId, old: &HashSet<Def>| -> Vec<(LocalId, LinkLoss)> {
         let d = known.root(var);
+        // A container a rack may have left by any route (`v.remove(0)` in a
+        // loop, a `mutate` helper) frees what it holds no more surely here
+        // than at its scope end or `discard`.
+        if is_container(d) && !known.stays_home(d) {
+            return Vec::new();
+        }
         let mut handed: Vec<LocalId> = Vec::new();
-        // A copy out of another name in the chain (`w = _7` after
-        // `_7 = pass(r)`) carries that name's value: look at its defs.
+        // The definitions the old value came from. A copy out of another
+        // name in the chain (`w = _7` after `_7 = pass(r)`) carries that
+        // name's value, and one fed from the variable itself (`w = pass(w)`)
+        // carries what it held there.
+        let mut olds: HashSet<Def> = old.clone();
         let mut todo: Vec<(usize, usize)> = old.iter().flatten().copied().collect();
         let mut seen_defs = HashSet::new();
         while let Some((bi, si)) = todo.pop() {
             if !seen_defs.insert((bi, si)) {
                 continue;
             }
-            let stmt = &func.blocks[bi].statements[si];
-            if let MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(u)), .. } = &stmt.kind {
-                if *u != var && known.root(*u) == d {
-                    todo.extend(defs_of.get(u).into_iter().flatten().copied());
-                    continue;
+            let mut feed = |u: LocalId, handed: &mut Vec<LocalId>, todo: &mut Vec<(usize, usize)>| {
+                if known.root(u) != d {
+                    handed.push(known.root(u));
+                    // A name defined once (`_9 = pass(w)`) carries what that
+                    // one definition was handed, the variable itself included.
+                    if let Some([only]) = defs_of.get(&u).map(Vec::as_slice) {
+                        todo.push(*only);
+                    }
+                } else if u == var {
+                    let before = overwritten.held.get(&(bi, si)).and_then(|h| h.get(&var));
+                    for def in before.into_iter().flatten() {
+                        olds.insert(*def);
+                        todo.extend(*def);
+                    }
+                } else {
+                    todo.extend(defs_of.get(&u).into_iter().flatten().copied());
                 }
-            }
+            };
+            let stmt = &func.blocks[bi].statements[si];
             match &stmt.kind {
                 MirStmtKind::Call { func: f, args, .. } => {
                     for (i, a) in args.iter().enumerate() {
@@ -486,16 +561,17 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                             None => modes.of(f).and_then(|m| m.get(i)) == Some(&ParamMode::Borrow),
                         };
                         if !borrowed && !func.local_ty(u).is_some_and(|t| program.edges.rack_free(t)) {
-                            handed.push(known.root(u));
+                            feed(u, &mut handed, &mut todo);
                         }
                     }
                 }
                 MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(u)) | MirRValue::WrapSome(MirOperand::Local(u)), .. } => {
-                    handed.push(known.root(*u))
+                    feed(*u, &mut handed, &mut todo)
                 }
                 _ => {}
             }
         }
+        let old = &olds;
         // What a handed value holds, as far as it is traced.
         let mut inside: HashSet<LocalId> = HashSet::new();
         while let Some(h) = handed.pop() {
