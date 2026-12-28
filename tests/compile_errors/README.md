@@ -395,6 +395,8 @@ go down.
 | [simd_struct_lane_count.rk](simd_struct_lane_count.rk) | A generic struct instance, `Buf<3>`, whose field becomes `f32x3` (E1005). Only function bodies were checked, so it ran |
 | [simd_generic_move.rk](simd_generic_move.rk) | A vector used twice in a body generic over its lane count or lane type (E0800). The vector moves there whatever count a call fills in, so `dupl<2>` fails like `dupl<16>` |
 | [simd_lane_type_numeric.rk](simd_lane_type_numeric.rk) | A generic call that makes a vector of a program's own `Numeric` type (E1007). `T: Numeric` admits more than a lane holds; it typechecked and segfaulted |
+| [array_operand.rk](array_operand.rk) | A number times a fixed array (E0382). `k * arr` typechecked and natively multiplied by the array's address |
+| [collection_operand.rk](collection_operand.rk) | A number plus a `Vec<f32>` (E0382). `k + v` typechecked and printed a different garbage number on each backend |
 | [simd_lane_index.rk](simd_lane_index.rk) | A lane index known at compile time past the last lane: a literal, a const, a sum, read, written or `+=` (E1006). It compiled and panicked at run time |
 | [simd_operands.rk](simd_operands.rk) | A scalar on either side of a vector operator that isn't the lane type, a wider integer included (E0401, E0308), a scalar compared with a vector (E0382), and `"{v}"` without `:debug` (E0826) |
 | [simd_lane_type_unbounded.rk](simd_lane_type_unbounded.rk) | `Lanes<T, N>` with `T` unbounded: a lane type has to be a number (E0319) |

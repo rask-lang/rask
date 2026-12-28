@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: arithmetic between a number and a collection.
+//
+// `k + v` with `v: Vec<f32>` typechecked and printed a different garbage
+// number on each backend. A `Vec` is no number, whatever its element type,
+// so the operator has no meaning on it (E0382).
+
+func main() {
+    let k: f32 = 2.0
+    mut v: Vec<f32> = Vec.new()
+    v.push(1.0)
+    // ERROR: cannot apply `+` to `f32` and `Vec<f32>` [E0382]
+    let a = k + v
+    println("{a}")
+}
