@@ -141,7 +141,7 @@ pub struct MonoProgram {
     pub entries: HashMap<String, FuncId>,
     /// Stdlib consts nothing reachable reads, whose initializers don't run
     /// before `main` (`Monomorphizer::unreached_consts`, #1622).
-    pub unreached_consts: std::collections::HashSet<String>,
+    pub unreached_consts: std::collections::HashSet<NodeId>,
 }
 
 /// Everything recorded per node, for the whole program: the checker's records

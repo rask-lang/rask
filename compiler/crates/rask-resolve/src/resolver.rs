@@ -155,6 +155,9 @@ pub struct Resolver {
     /// Kept for an interface default copied into a program type: its body is
     /// the stdlib's code, written against the stdlib's names (#1624).
     stdlib_globals: HashMap<String, SymbolId>,
+    /// The stdlib's top-level declarations not marked `public`. Program code
+    /// can't see them; the stdlib's own bodies and its template copies can.
+    stdlib_private: HashSet<SymbolId>,
     /// Symbols defined during stdlib_mode — imports may override these.
     stdlib_symbols: HashSet<SymbolId>,
     /// The stdlib's own structs and enums by name, so `io.IoError` names the
@@ -240,6 +243,7 @@ impl Resolver {
             dependency_paths: HashMap::new(),
             stdlib_mode: false,
             stdlib_globals: HashMap::new(),
+            stdlib_private: HashSet::new(),
             stdlib_symbols: HashSet::new(),
             stdlib_types: HashMap::new(),
             stdlib_module_symbols: HashMap::new(),
@@ -699,6 +703,11 @@ impl Resolver {
         resolver.check_annotations(stdlib);
         resolver.stdlib_mode = false;
         resolver.stdlib_globals = resolver.scopes.globals();
+        resolver.stdlib_private = stdlib
+            .iter()
+            .filter_map(private_stdlib_name)
+            .filter_map(|name| resolver.stdlib_globals.get(name).copied())
+            .collect();
         resolver.root_has_entry = decls.iter().any(|d| {
             matches!(&d.kind, DeclKind::Fn(f) if is_entry(f)) && !resolver.in_dependency(d)
         });
@@ -1166,6 +1175,12 @@ impl Resolver {
                     }
                     if let Some(symbol) = self.dependency_symbol(decl, &const_decl.name) {
                         self.link_symbols.insert(decl.id, symbol);
+                    } else if self.stdlib_mode && !const_decl.is_pub {
+                        // A program const may share the name; below the
+                        // checker consts are held by symbol, so the stdlib's
+                        // gets one no program can declare.
+                        self.link_symbols
+                            .insert(decl.id, rask_types::conformance_symbol(&const_decl.name, "std"));
                     }
                     return Some(sym_id);
                 }
@@ -2140,7 +2155,9 @@ impl Resolver {
             let globals = std::mem::take(&mut self.stdlib_globals);
             self.stdlib_mode = true;
             self.scopes.set_stdlib_view(Some(&globals));
+            let outer_hidden = self.scopes.set_hidden_symbols(HashSet::new());
             self.resolve_function_body(fn_decl, outer_type_params, fn_sym);
+            self.scopes.set_hidden_symbols(outer_hidden);
             self.scopes.set_stdlib_view(None);
             self.stdlib_mode = false;
             self.stdlib_globals = globals;
@@ -2288,6 +2305,8 @@ impl Resolver {
             && self.package_of(decl.span).is_some_and(|p| Some(p) != self.current_package);
         let hidden = if dependency { self.root_globals.clone() } else { HashSet::new() };
         self.scopes.set_hidden(hidden);
+        let program = !self.stdlib_mode && !self.instances.contains(&decl.id);
+        self.scopes.set_hidden_symbols(if program { self.stdlib_private.clone() } else { HashSet::new() });
         let scope = self.top_level_scope(decl);
         self.scopes.enter(scope);
     }
@@ -4622,5 +4641,22 @@ mod tests {
             "DbError should resolve to Enum, got {:?}",
             sym.kind
         );
+    }
+}
+
+/// The name of a stdlib declaration program code can't see: one not marked
+/// `public`. A module's lowercase namespace struct (`struct fs { }`) stays
+/// visible, because `fs.read_text` names the module through it.
+fn private_stdlib_name(decl: &Decl) -> Option<&str> {
+    match &decl.kind {
+        DeclKind::Fn(f) if !f.is_pub => Some(&f.name),
+        DeclKind::Struct(s) if !s.is_pub && !s.name.starts_with(|c: char| c.is_ascii_lowercase()) => Some(&s.name),
+        DeclKind::Enum(e) if !e.is_pub => Some(&e.name),
+        DeclKind::Const(c) if !c.is_pub => Some(&c.name),
+        DeclKind::TypeAlias(a) if !a.is_pub => Some(&a.name),
+        DeclKind::Union(u) if !u.is_pub => Some(&u.name),
+        DeclKind::Interface(i) if !i.is_pub => Some(&i.name),
+        DeclKind::Extern(e) => Some(&e.name),
+        _ => None,
     }
 }

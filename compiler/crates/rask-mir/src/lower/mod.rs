@@ -508,6 +508,7 @@ mod empty {
         };
     }
     empty_of!(strings, std::collections::HashSet<String>);
+    empty_of!(node_ids, std::collections::HashSet<NodeId>);
     empty_of!(folded, Folded);
     empty_of!(node_names, HashMap<NodeId, String>);
     empty_of!(nominal_map, HashMap<String, Type>);
@@ -614,7 +615,7 @@ impl<'a> MirContext<'a> {
             own_debugs: empty::own_debugs(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
-            unreached_consts: empty::strings(),
+            unreached_consts: empty::node_ids(),
             resource_types: empty::strings(),
             nominal_underlying: empty::nominal_map(),
             const_slot_types: std::cell::RefCell::new(HashMap::new()),
@@ -911,7 +912,7 @@ pub struct MirContext<'a> {
     pub symbols: &'a rask_mono::Symbols,
     /// Stdlib consts nothing reachable reads: `main` doesn't run their
     /// initializers (`MonoProgram::unreached_consts`).
-    pub unreached_consts: &'a std::collections::HashSet<String>,
+    pub unreached_consts: &'a std::collections::HashSet<NodeId>,
     /// Monomorphization's vtables, by (concrete type, interface).
     pub vtables: &'a HashMap<(rask_types::Type, rask_check::BoxedAs), rask_mono::VTable>,
     /// See `TypedProgram::erased_try_errors`.
@@ -1432,7 +1433,7 @@ impl<'a> MirContext<'a> {
             own_debugs: empty::own_debugs(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
-            unreached_consts: empty::strings(),
+            unreached_consts: empty::node_ids(),
             call_targets: NodeMap::of(&EMPTY_TARGETS),
             instance_args: None,
             stand_in: false,
@@ -6006,9 +6007,9 @@ impl<'a> MirLowerer<'a> {
         // const nothing reachable reads isn't run (#1622).
         if is_entry_point {
             let mut seen = std::collections::HashSet::new();
-            for (key, c, _) in &module_consts {
+            for (key, c, decl) in &module_consts {
                 if !lowerer.const_slots.contains_key(key)
-                    || ctx.unreached_consts.contains(key)
+                    || ctx.unreached_consts.contains(decl)
                     || !seen.insert(key.clone())
                 {
                     continue;
@@ -9093,7 +9094,7 @@ mod tests {
             own_debugs: empty::own_debugs(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
-            unreached_consts: empty::strings(),
+            unreached_consts: empty::node_ids(),
             call_targets: NodeMap::of(&empty_targets),
             instance_args: None,
             stand_in: false,
@@ -9210,7 +9211,7 @@ mod tests {
             own_debugs: empty::own_debugs(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
-            unreached_consts: empty::strings(),
+            unreached_consts: empty::node_ids(),
             call_targets: NodeMap::of(&empty_targets),
             instance_args: None,
             stand_in: false,
@@ -9334,7 +9335,7 @@ mod tests {
             own_debugs: empty::own_debugs(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
-            unreached_consts: empty::strings(),
+            unreached_consts: empty::node_ids(),
             call_targets: NodeMap::of(&empty_targets),
             instance_args: None,
             stand_in: false,

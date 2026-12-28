@@ -127,11 +127,11 @@ pub struct Monomorphizer<'a> {
     pub roots: Vec<crate::FuncId>,
     /// The program's entry points by name: `main` and the runner entries.
     pub entries: HashMap<String, crate::FuncId>,
-    /// The stdlib's private consts, by their qualified names, with their
-    /// initializers: run only when reachable code reads one (#1622).
-    stdlib_consts: HashMap<String, Expr>,
+    /// The stdlib's private consts by declaration, with their initializers:
+    /// run only when reachable code reads one (#1622).
+    stdlib_consts: HashMap<NodeId, Expr>,
     /// Those a reachable body has read.
-    reached_consts: HashSet<String>,
+    reached_consts: HashSet<NodeId>,
     /// The key `hash`/`eq` each map-building call needs (`note_map_key_fns`).
     pub map_key_fns: HashMap<NodeId, crate::MapKeyFns>,
     /// The field defaults each decoded struct calls (`note_decode_defaults`).
@@ -652,8 +652,8 @@ impl<'a> Monomorphizer<'a> {
     pub fn add_module_const_roots(&mut self) {
         for decl in self.decls {
             if let DeclKind::Const(c) = &decl.kind {
-                if rask_stdlib::is_stdlib_span(decl.span) && !c.is_pub {
-                    self.stdlib_consts.insert(c.name.clone(), c.init.clone());
+                if rask_stdlib::is_stdlib_span(decl.span) && !c.is_pub && self.typed.is_some() {
+                    self.stdlib_consts.insert(decl.id, c.init.clone());
                     continue;
                 }
                 let init = c.init.clone();
@@ -664,22 +664,21 @@ impl<'a> Monomorphizer<'a> {
 
     /// The stdlib consts nothing reachable reads: their initializers aren't
     /// run at startup. Complete once `run` has finished.
-    pub fn unreached_consts(&self) -> HashSet<String> {
-        self.stdlib_consts
-            .keys()
-            .filter(|name| !self.reached_consts.contains(*name))
-            .cloned()
-            .collect()
+    pub fn unreached_consts(&self) -> HashSet<NodeId> {
+        self.stdlib_consts.keys().filter(|decl| !self.reached_consts.contains(*decl)).copied().collect()
     }
 
-    /// `name` read in a reachable body: a stdlib const is reached, and what
-    /// its initializer calls with it.
-    fn reach_const(&mut self, name: &str) {
-        if self.reached_consts.contains(name) {
+    /// The name at `node` read in a reachable body: the stdlib const it
+    /// resolved to is reached, and what its initializer calls with it.
+    fn reach_const(&mut self, node: NodeId) {
+        let Some(typed) = self.typed else { return };
+        let Some(sym) = typed.resolutions.get(&node).and_then(|s| typed.symbols.get(*s)) else { return };
+        let rask_resolve::SymbolKind::Constant { decl: Some(decl) } = sym.kind else { return };
+        if self.reached_consts.contains(&decl) {
             return;
         }
-        let Some(init) = self.stdlib_consts.get(name).cloned() else { return };
-        self.reached_consts.insert(name.to_string());
+        let Some(init) = self.stdlib_consts.get(&decl).cloned() else { return };
+        self.reached_consts.insert(decl);
         self.visit_expr(&init);
     }
 
@@ -2216,8 +2215,8 @@ impl<'a> Monomorphizer<'a> {
             // nothing emitted it and MIR lowering reported the name as an
             // unresolved variable.
             ExprKind::Ident(_) | ExprKind::GenericName { .. } => {
-                if let ExprKind::Ident(name) = &expr.kind {
-                    self.reach_const(name);
+                if let ExprKind::Ident(_) = &expr.kind {
+                    self.reach_const(expr.id);
                 }
                 // A generic one is instantiated where it's named: the checker
                 // recorded its type arguments under this node, the same as for
