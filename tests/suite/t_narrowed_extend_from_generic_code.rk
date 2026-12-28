@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Generic code over `Bx<T>` that runs at `T = i64` calls the methods
+// `extend Bx<i64>` wrote, as a call on a `Bx<i64>` does anywhere else. It used
+// to keep the derived method the checker named for every `Bx`.
+
+struct Bx<T> { v: T }
+
+extend Bx<i64> {
+    func clone(self) -> Bx<i64> { return Bx(v: self.v + 100) }
+    func compare(self, other: Bx<i64>) -> Ordering { return other.v.compare(self.v) }
+    func eq(self, other: Bx<i64>) -> bool { return true }
+    func hash(self) -> u64 { return 0 }
+}
+
+struct Hold<T> { b: Bx<T> }
+
+func cl<T: Cloneable>(b: Bx<T>) -> Bx<T> { return b.clone() }
+func same<T: Equal>(a: Bx<T>, b: Bx<T>) -> bool { return a == b }
+
+test "a generic function calls the narrowed clone and eq" {
+    assert cl(Bx(v: 1)).v == 101
+    assert Bx(v: 1).clone().v == 101
+    assert same(Bx(v: 1), Bx(v: 2))
+    assert cl(Bx(v: "s")).v == "s"
+    assert !same(Bx(v: "a"), Bx(v: "b"))
+}
+
+test "a generic holder's derived methods use the field's own" {
+    let x: Hold<i64> = Hold(b: Bx(v: 1))
+    let y: Hold<i64> = Hold(b: Bx(v: 2))
+    assert x == y
+    assert !(x < y)
+    assert x.clone().b.v == 101
+    mut m = Map<Hold<i64>, i64>.new()
+    m.insert(Hold(b: Bx(v: 1)), 1)
+    m.insert(Hold(b: Bx(v: 2)), 2)
+    assert m.len() == 1
+}
