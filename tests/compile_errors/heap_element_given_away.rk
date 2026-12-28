@@ -2,8 +2,8 @@
 // An element of a fixed array of heaps stays the array's. A name for it is a
 // view, so dropping or keeping it would leave the array freeing the block
 // again: `drop(c[0])` and `let x = c[0]; drop(x)` compiled and freed twice.
-// A box around a `@resource` owes a consume even inside an array, so an
-// array of them can't be let go unclosed; making `Heap<T>?` slots owe nothing
+// A box around a `@resource` owes a consume even inside a struct, so one
+// holding it can't be let go unclosed; making `Heap<T>?` slots owe nothing
 // briefly let that through too (#2431). So did the unwrapped `c[0]!` and
 // `c[0] ?? …` of a `[Heap<T>?; N]`, and handing the element to a function
 // that frees its `take` parameter. Writing the array while a name views an
@@ -65,7 +65,10 @@ func write_while_viewing() {
     println("{x.n}")
 }
 
+struct Slot { conn: Heap<Conn>?, n: i32 }
+
 func let_go_unclosed() {
-    // ERROR: resource `a` must be consumed before scope exit [E0805]
-    let a: [Heap<Conn>?; 2] = [Heap(Conn(id: 1)), none]
+    let s = Slot(conn: Heap(Conn(id: 1)), n: 0)
+    // ERROR: resource `s.conn` must be consumed before scope exit [E0805]
+    println("{s.n}")
 }
