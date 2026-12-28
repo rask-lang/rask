@@ -37,7 +37,7 @@ pub fn instrument(functions: &mut [MirFunction]) {
 fn step() -> MirStmt {
     MirStmt::dummy(MirStmtKind::Call {
         dst: None,
-        func: FunctionRef::internal(CLAIM_STEP.to_string()),
+        func: FunctionRef::native(CLAIM_STEP.to_string()),
         args: Vec::new(),
     })
 }

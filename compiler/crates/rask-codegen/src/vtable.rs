@@ -37,8 +37,8 @@ pub struct VTableInfo {
 pub struct VTableMethod {
     /// Method name: "draw"
     pub name: String,
-    /// Monomorphized function name: "Button_draw"
-    pub func_name: String,
+    /// The body the slot calls; `None` when the type has none for it.
+    pub func: Option<rask_mir::FuncId>,
     /// Byte offset in the vtable: 32, 40, ...
     pub vtable_offset: u32,
     /// The method takes `self` as a value in a register (a scalar, a

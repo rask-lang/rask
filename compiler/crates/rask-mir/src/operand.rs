@@ -174,7 +174,7 @@ pub enum MirRValue {
     },
     /// The address of a function, as a bare C function pointer — for the
     /// runtime, which calls it with the C ABI. A closure is `ClosureCreate`.
-    FuncAddr(String),
+    FuncAddr(Callee),
     /// A present optional around a plain value: the tag, then the value as
     /// the payload. Only `assign_shapes` writes it, after the passes, so an
     /// assignment into an optional says whether it wraps instead of leaving
@@ -259,12 +259,71 @@ pub enum NodesGone {
     Left(Option<Vec<crate::StructLayoutId>>),
 }
 
+pub use rask_mono::FuncId;
+
+/// What a call runs.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Callee {
+    /// A function the program compiles: a monomorphized instance, or one
+    /// lowering made. Facts about it are found by this id, never by a name.
+    Func(FuncId),
+    /// An operation nothing compiles from Rask: a native stdlib declaration
+    /// (`Vec_push`), a builtin codegen expands (`print`), or a C runtime
+    /// entry lowering calls by its own symbol (`rask_vec_get`). These names
+    /// are one closed namespace the compiler owns, so a program function
+    /// never lands here and can never be mistaken for one.
+    Native(String),
+    /// An `extern "C"` function, by its C symbol. Bypasses stdlib dispatch
+    /// adaptation.
+    Extern(String),
+}
+
+impl Callee {
+    /// The program function called, if that's what this is.
+    pub fn func(&self) -> Option<FuncId> {
+        match self {
+            Callee::Func(id) => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// The native operation called, if that's what this is.
+    pub fn native(&self) -> Option<&str> {
+        match self {
+            Callee::Native(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// Is this the native operation `name`?
+    pub fn is_native(&self, name: &str) -> bool {
+        self.native() == Some(name)
+    }
+
+    /// The name a native or an `extern "C"` callee is called by. A program
+    /// function has none: its link symbol is the backend's business.
+    pub fn symbol(&self) -> Option<&str> {
+        match self {
+            Callee::Func(_) => None,
+            Callee::Native(name) | Callee::Extern(name) => Some(name),
+        }
+    }
+}
+
+impl std::fmt::Display for Callee {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Callee::Func(id) => write!(f, "{id}"),
+            Callee::Native(name) => write!(f, "{name}"),
+            Callee::Extern(name) => write!(f, "extern {name}"),
+        }
+    }
+}
+
 /// Function reference for calls
 #[derive(Debug, Clone)]
 pub struct FunctionRef {
-    pub name: String,
-    /// True for extern "C" functions — bypasses stdlib dispatch adaptation.
-    pub is_extern: bool,
+    pub callee: Callee,
     /// A `.clone()` that runs no code the program wrote, so clone elision may
     /// turn it into a move (comp.clone-elision CE3). Lowering says so from
     /// the receiver's checked type; nothing else may decide it from the name.
@@ -296,36 +355,79 @@ pub struct FunctionRef {
 }
 
 impl FunctionRef {
-    /// A call by symbol. A stdlib symbol takes the shape its declaration gives.
-    /// A runtime symbol (one `rask_runtime.h` declares) is called directly.
-    pub fn internal(name: String) -> Self {
-        let shape = rask_stdlib::mir_metadata::declared_shape(&name);
-        let runtime = rask_stdlib::runtime_header::declares(&name);
-        Self { name, is_extern: false, elidable_clone: false, points_into_args: false, nodes_gone: None, c_macro: None, runtime, shape, abi: Default::default() }
+    fn with_callee(callee: Callee, shape: Option<CallShape>, runtime: bool) -> Self {
+        Self {
+            callee,
+            elidable_clone: false,
+            points_into_args: false,
+            nodes_gone: None,
+            c_macro: None,
+            runtime,
+            shape,
+            abi: Default::default(),
+        }
     }
 
-    /// A call the checker bound to a function with a body in Rask, the
-    /// program's or the stdlib's. A bodiless stdlib declaration under the
-    /// same symbol is a builtin whose name the program reused (`drop`,
-    /// `skip`), so its shape isn't this function's; the passes ask the body.
-    pub fn rask_body(name: String) -> Self {
-        let mut f = Self::internal(name);
-        if rask_stdlib::mir_metadata::lookup(&f.name).is_some_and(|m| m.bodiless) {
-            f.shape = None;
-        }
-        f
+    /// A call of a function the program compiles that has no declaration
+    /// to state its shape: one lowering made. The ownership passes ask its
+    /// body what it does with its arguments.
+    pub fn func(id: FuncId) -> Self {
+        Self::with_callee(Callee::Func(id), None, false)
+    }
+
+    /// A call the checker bound to a function with a body in Rask, compiled
+    /// as `id` and linked as `symbol`. A stdlib function's declaration states
+    /// the shape, so the passes need not look inside. A bodiless stdlib
+    /// declaration under the same symbol is a builtin whose name the program
+    /// reused (`drop`, `skip`): its shape isn't this function's, and the
+    /// passes ask the body.
+    pub fn body(id: FuncId, symbol: &str) -> Self {
+        let shape = match rask_stdlib::mir_metadata::lookup(symbol) {
+            Some(m) if m.bodiless => None,
+            _ => rask_stdlib::mir_metadata::declared_shape(symbol),
+        };
+        Self::with_callee(Callee::Func(id), shape, false)
+    }
+
+    /// A native operation by name. A stdlib declaration's takes the shape
+    /// the declaration gives; a runtime symbol (one `rask_runtime.h`
+    /// declares) is called directly.
+    pub fn native(name: impl Into<String>) -> Self {
+        let name = name.into();
+        let shape = rask_stdlib::mir_metadata::declared_shape(&name);
+        let runtime = rask_stdlib::runtime_header::declares(&name);
+        Self::with_callee(Callee::Native(name), shape, runtime)
     }
 
     /// Extern "C" call.
     pub fn extern_c(name: String) -> Self {
-        Self { name, is_extern: true, elidable_clone: false, points_into_args: false, nodes_gone: None, c_macro: None, runtime: false, shape: None, abi: Default::default() }
+        Self::with_callee(Callee::Extern(name), None, false)
     }
 
     /// A runtime function by its C symbol, which `rask_runtime.h` declares.
-    pub fn runtime(name: String) -> Self {
-        let f = Self::internal(name);
-        debug_assert!(f.runtime, "`{}` isn't declared in rask_runtime.h", f.name);
+    pub fn runtime(name: impl Into<String>) -> Self {
+        let f = Self::native(name);
+        debug_assert!(f.runtime, "`{}` isn't declared in rask_runtime.h", f.callee);
         f
+    }
+
+    /// The program function called, if that's what this is.
+    pub fn func_id(&self) -> Option<FuncId> {
+        self.callee.func()
+    }
+
+    /// Is this a call of the native operation `name`?
+    pub fn is_native(&self, name: &str) -> bool {
+        self.callee.is_native(name)
+    }
+
+    /// The native operation called, if that's what this is.
+    pub fn native_name(&self) -> Option<&str> {
+        self.callee.native()
+    }
+
+    pub fn is_extern(&self) -> bool {
+        matches!(self.callee, Callee::Extern(_))
     }
 
     /// This call, writing a link and recording the edge with its rack.
@@ -374,13 +476,13 @@ impl FunctionRef {
     /// This runtime call, which writes the string it makes through a
     /// `RaskStr *out` in front of its arguments.
     pub fn writing_string(self) -> Self {
-        debug_assert!(self.runtime, "`{}` isn't declared in rask_runtime.h", self.name);
+        debug_assert!(self.runtime, "`{}` isn't declared in rask_runtime.h", self.callee);
         self.with_abi(crate::call_abi::CallAbi::STRING_OUT)
     }
 
     /// A call whose shape lowering states, because no declaration answers for it.
     pub fn shaped(name: impl Into<String>, shape: CallShape) -> Self {
-        Self { shape: Some(shape), ..Self::internal(name.into()) }
+        Self { shape: Some(shape), ..Self::native(name) }
     }
 
     /// A spelling lowering makes up for the stdlib operation `declared_as`
@@ -390,6 +492,12 @@ impl FunctionRef {
         let shape = rask_stdlib::mir_metadata::declared_shape(declared_as)
             .unwrap_or_else(|| panic!("`{declared_as}` is declared nowhere in stdlib/*.rk"));
         Self::shaped(name, shape)
+    }
+
+    /// This call, with `shape` stated where it is emitted.
+    pub fn with_shape(mut self, shape: CallShape) -> Self {
+        self.shape = Some(shape);
+        self
     }
 
     /// An operation that borrows its receiver, keeps nothing and hands back

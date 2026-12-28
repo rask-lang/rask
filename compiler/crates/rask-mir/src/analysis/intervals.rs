@@ -217,7 +217,7 @@ impl IntervalAnalysis {
         for block in &func.blocks {
             for stmt in &block.statements {
                 if let MirStmtKind::Call { dst: Some(dst), func: fref, args } = &stmt.kind {
-                    if fref.name == "Vec_len" || fref.name == "Array_len" {
+                    if fref.is_native("Vec_len") || fref.is_native("Array_len") {
                         if let Some(MirOperand::Local(collection)) = args.first() {
                             len_locals.insert(*dst, LenSource { collection: *collection });
                         }
@@ -254,7 +254,7 @@ impl IntervalAnalysis {
                     MirStmtKind::Call { dst: Some(dst), func: fref, args } => {
                         let _ = dst;
                         // Vec_index(collection, index) — the indexing operation
-                        if fref.name == crate::runtime_ops::VEC_GET {
+                        if fref.is_native(crate::runtime_ops::VEC_GET) {
                             if args.len() >= 2 {
                                 if let (Some(MirOperand::Local(collection)), Some(idx_op)) =
                                     (args.first(), args.get(1))
@@ -524,7 +524,7 @@ fn transfer_stmt(
                 return;
             }
             // Vec_len returns a non-negative value
-            if func.name == "Vec_len" || func.name == "Array_len" {
+            if func.is_native("Vec_len") || func.is_native("Array_len") {
                 state.set(*dst, Interval::new(0, i64::MAX));
             } else {
                 // Unknown call — result is TOP
@@ -687,9 +687,9 @@ fn length_is_stable(func: &MirFunction, collection: LocalId) -> bool {
                 | MirStmtKind::UnwindArm { .. } => {}
                 // Reading the length or an element, or the free at the end.
                 MirStmtKind::Call { func: fref, .. }
-                    if matches!(fref.name.as_str(), "Vec_len" | "Array_len" | "rask_vec_free")
-                        || fref.name == crate::runtime_ops::VEC_GET
-                        || fref.name == crate::runtime_ops::VEC_GET_UNCHECKED => {}
+                    if fref.native_name().is_some_and(|n| matches!(n, "Vec_len" | "Array_len" | "rask_vec_free"))
+                        || fref.is_native(crate::runtime_ops::VEC_GET)
+                        || fref.is_native(crate::runtime_ops::VEC_GET_UNCHECKED) => {}
                 _ => {
                     if stmt_uses(stmt).iter().any(|l| aliases.contains(l)) {
                         return false;
@@ -778,7 +778,7 @@ mod tests {
         MirStmt {
             kind: MirStmtKind::Call {
                 dst: Some(local(dst)),
-                func: FunctionRef::internal("Vec_len".into()),
+                func: FunctionRef::native("Vec_len"),
                 args: vec![MirOperand::Local(local(vec_local))],
             },
             span: sp(),
@@ -861,8 +861,10 @@ mod tests {
         // Simulates: len = vec.len(); x = vec[0]
         // _0: vec (param), _1: len, _2: result, _3: idx
         let func = MirFunction {
+            id: crate::fid("test"),
             name: "test".into(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -955,8 +957,10 @@ mod tests {
         // _5: i_next = i + 1
 
         let func = MirFunction {
+            id: crate::fid("loop_test"),
             name: "loop_test".into(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1106,8 +1110,10 @@ mod tests {
             span: sp(),
         });
         MirFunction {
+            id: crate::fid("range_loop"),
             name: "range_loop".into(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1201,7 +1207,7 @@ mod tests {
         let pop = MirStmt {
             kind: MirStmtKind::Call {
                 dst: None,
-                func: FunctionRef::internal("Vec_pop".into()),
+                func: FunctionRef::native("Vec_pop"),
                 args: vec![MirOperand::Local(local(0))],
             },
             span: sp(),
@@ -1215,8 +1221,10 @@ mod tests {
     #[test]
     fn no_analysis_without_indexing() {
         let func = MirFunction {
+            id: crate::fid("pure"),
             name: "pure".into(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1286,8 +1294,10 @@ mod tests {
         // push-to-infinity rule.
         let (analysis, _) = IntervalAnalysis::from_function(&{
             let func = MirFunction {
+                id: crate::fid("t"),
                 name: "t".into(),
                 moving_locals: Default::default(),
+                unwind_glue: None,
                 declared_params: Default::default(),
                 inlined_params: Default::default(),
                 borrowed_captures: Default::default(),

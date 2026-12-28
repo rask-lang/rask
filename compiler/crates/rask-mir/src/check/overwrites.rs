@@ -193,7 +193,7 @@ pub(super) fn written_over(
         let mutating = |m: Option<&ParamMode>| matches!(m, Some(ParamMode::Mutate));
         match kind {
             MirStmtKind::Call { func: f, args, .. } => {
-                let modes = frame.modes.get(&f.name);
+                let modes = frame.modes.of(f);
                 args.iter()
                     .enumerate()
                     .filter(|(i, _)| mutating(modes.and_then(|m| m.get(*i))))
@@ -268,7 +268,7 @@ pub(super) fn written_over(
                 continue;
             }
             if let MirStmtKind::Call { func: callee, args, .. } = &stmt.kind {
-                if callee.name == crate::runtime_ops::FIELD_TAKE {
+                if callee.is_native(crate::runtime_ops::FIELD_TAKE) {
                     let addr = args.first().and_then(uses::operand_local);
                     let size = match args.get(1) {
                         Some(MirOperand::Constant(MirConst::Int(n))) => Some(*n as u32),
