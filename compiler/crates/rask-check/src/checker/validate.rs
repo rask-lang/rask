@@ -531,6 +531,7 @@ impl TypeChecker {
                             ty: cause,
                             method: "hash",
                             eq_at,
+                            owner: None,
                             span,
                         },
                         None => TypeError::UnhashableKey { key, container, fix, span },
@@ -789,6 +790,7 @@ impl TypeChecker {
                 method: method.unwrap_or_default(),
                 wanted_by,
                 eq_at,
+                owner: None,
                 span,
             };
         }

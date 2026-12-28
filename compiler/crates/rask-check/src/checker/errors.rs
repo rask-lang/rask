@@ -2105,6 +2105,9 @@ pub enum TypeError {
         /// What wanted it, for the label: "`hash` is called here", "a Map key is hashed".
         wanted_by: String,
         eq_at: Span,
+        /// The package that declares `ty`, when it isn't the one using it:
+        /// only it can add the missing method (XC1).
+        owner: Option<String>,
         span: Span,
     },
 

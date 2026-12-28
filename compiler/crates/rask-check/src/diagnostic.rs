@@ -4323,8 +4323,14 @@ impl ToDiagnostic for crate::TypeError {
                         ty = ty,
                     ))
             }
-            EqCancelled { ty, method, wanted_by, eq_at, span } => {
-                let fix = if *method == "hash" {
+            EqCancelled { ty, method, wanted_by, eq_at, owner, span } => {
+                let fix = if let Some(owner) = owner {
+                    format!(
+                        "only `{owner}`, which declares `{ty}`, can give it a `{method}` that agrees with its `eq`; \
+                         until it does, {}",
+                        if *method == "hash" { format!("key on something `{ty}` holds that is Hashable") } else { "pass an order where one is needed: `sort_by(|a, b| …)`".to_string() }
+                    )
+                } else if *method == "hash" {
                     format!(
                         "declare a `hash` that agrees with this `eq`: values it calls equal must hash the same\n\n  \
                          {ty} implements Hashable {{\n      \

@@ -24,6 +24,10 @@ struct Labelled {
     n: i64
 }
 
+struct Bx<T> {
+    v: T
+}
+
 func key_of<T: Hashable>(v: T) -> u64 {
     return v.hash()
 }
@@ -52,5 +56,15 @@ func main() {
     mut v: Vec<Pt> = Vec.new()
 // ERROR: and sort, which needs the order [E1008]
     v.sort()
-    println("{h} {c} {lt} {m.len()} {s.len()} {k} {l}")
+    let la = Labelled(p: a, n: 1)
+    let lb = Labelled(p: b, n: 1)
+// ERROR: an operator on a type that holds a `Pt` [E1008]
+    let llt = la < lb
+// ERROR: a tuple key holding a `Pt` [E1008]
+    let t: Map<(Pt, i64), i64> = Map.new()
+// ERROR: an optional key [E1008]
+    let o: Map<Pt?, i64> = Map.new()
+// ERROR: a generic instance holding a `Pt` [E1008]
+    let w: Map<Bx<Pt>, i64> = Map.new()
+    println("{h} {c} {lt} {m.len()} {s.len()} {k} {l} {llt} {t.len()} {o.len()} {w.len()}")
 }

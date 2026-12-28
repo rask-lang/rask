@@ -3741,9 +3741,27 @@ impl TypeTable {
         self.eq_cancel_cause_in(ty, method, &mut seen)
     }
 
+    /// Only asked once `ty` is known to lack `method`, so reading a generic's
+    /// type arguments as held is safe: it picks the explanation, not the
+    /// verdict.
     fn eq_cancel_cause_in(&self, ty: &Type, method: &str, seen: &mut HashSet<TypeId>) -> Option<(Type, Span)> {
         if let Some(at) = self.eq_cancelled(ty, method) {
             return Some((ty.clone(), at));
+        }
+        let mut find = |t: &Type| self.eq_cancel_cause_in(t, method, seen);
+        match ty {
+            Type::Tuple(elems) | Type::Union(elems) => return elems.iter().find_map(&mut find),
+            Type::Array { elem, .. } => return find(elem),
+            Type::Result { ok, err } => return find(ok).or_else(|| find(err)),
+            _ => {}
+        }
+        if let Type::Generic { args, .. } = ty {
+            let held = args.iter().find_map(|a| match a {
+                rask_types::GenericArg::Type(t) => find(t),
+            });
+            if held.is_some() {
+                return held;
+            }
         }
         let id = match ty {
             Type::Named(id) | Type::Generic { base: id, .. } => *id,
@@ -3764,17 +3782,25 @@ impl TypeTable {
     /// list, since a method can come up missing on many paths.
     pub fn explain_cancelled(&self, error: TypeError) -> TypeError {
         match error {
-            TypeError::NoSuchMethod { ty, method, span } => match self.eq_cancelled(&ty, &method) {
-                Some(eq_at) => TypeError::EqCancelled {
-                    wanted_by: if method == "hash" || method == "compare" {
-                        format!("`{}` is called here", method)
-                    } else {
-                        let op = match method.as_str() { "lt" => "<", "le" => "<=", "gt" => ">", _ => ">=" };
-                        format!("`{}` needs `compare`", op)
+            TypeError::NoSuchMethod { ty, method, span } => match self.eq_cancel_cause(&ty, &method) {
+                Some((cause, eq_at)) => TypeError::EqCancelled {
+                    wanted_by: {
+                        let wanted = if method == "hash" || method == "compare" {
+                            format!("`{}` is called here", method)
+                        } else {
+                            let op = match method.as_str() { "lt" => "<", "le" => "<=", "gt" => ">", _ => ">=" };
+                            format!("`{}` needs `compare`", op)
+                        };
+                        if cause == ty {
+                            wanted
+                        } else {
+                            format!("{}, and `{}` holds a `{}`", wanted, self.display_type(&ty), self.display_type(&cause))
+                        }
                     },
                     method: if method == "hash" { "hash" } else { "compare" },
-                    ty,
+                    ty: cause,
                     eq_at,
+                    owner: None,
                     span,
                 },
                 None => TypeError::NoSuchMethod { ty, method, span },
