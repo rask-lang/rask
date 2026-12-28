@@ -3869,7 +3869,11 @@ impl<'a> MirLowerer<'a> {
                 // The payload is what's read: a `string` out of a `string?`
                 // field is Copy, a `Vec` out of a `Vec?` still views it.
                 let Some(ty) = self.ctx.lookup_raw_type(expr.id) else { return };
-                if self.ctx.is_copy(&ty) || self.ctx.type_defs.is_linear_value(&ty) || self.ctx.is_link_type(&ty) {
+                // A box the container's release covers is lent like any
+                // element (see below): `c[0]!` of a `[Heap<T>?; N]`.
+                let defs = &self.ctx.type_defs;
+                let owes_own = defs.is_linear_value(&ty) && defs.release_loses(&ty);
+                if self.ctx.is_copy(&ty) || owes_own || self.ctx.is_link_type(&ty) {
                     return;
                 }
                 if let Some(mut view) = self.viewing_local(inner).and_then(|v| self.builder.view(v)).cloned() {
@@ -3891,7 +3895,13 @@ impl<'a> MirLowerer<'a> {
         // is a `string?`, which moves. A lending method wraps the element in a
         // fresh `T?`, and only the element inside is lent.
         let elem = if call.is_some() { ty.as_option().unwrap_or(&ty) } else { &ty };
-        if self.ctx.is_copy(elem) || self.ctx.type_defs.is_linear_value(elem) || self.ctx.is_link_type(elem) {
+        // A linear element the container's release covers (a `Heap` in a
+        // fixed array) is lent like any other: taking it would leave the
+        // array freeing it again. One that owes a consume of its own is the
+        // container's type check's to refuse.
+        let defs = &self.ctx.type_defs;
+        let owes_own = defs.is_linear_value(elem) && (call.is_some() || defs.release_loses(elem));
+        if self.ctx.is_copy(elem) || owes_own || self.ctx.is_link_type(elem) {
             return;
         }
         // `rows.skip(1).min_by_key(…)`: adapters that hand on what they were

@@ -500,6 +500,8 @@ impl Modes {
     pub fn written(&self, func: &crate::FunctionRef) -> String {
         match &func.callee {
             crate::Callee::Func(id) => self.name(*id),
+            // What `drop` of a `Heap` lowers to.
+            crate::Callee::Native(n) if n == "rask_free" => "drop".to_string(),
             crate::Callee::Native(n) => rask_stdlib::mir_metadata::lookup(n).map_or_else(|| n.clone(), |m| m.written.clone()),
             crate::Callee::Extern(n) => n.clone(),
         }

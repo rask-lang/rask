@@ -564,6 +564,19 @@ impl<'a> Frame<'a> {
                     None => Place { len: u32::MAX, dynamic: true, loaded, ..p },
                 })
             }
+            // `c[i]` of a fixed array: the element's bytes, at a known offset
+            // when `i` is a constant. Without this a write to `c` never
+            // reached a view of its element.
+            MirRValue::ArrayIndex { base: MirOperand::Local(b), index, elem_size } => {
+                let p = Place { through: self.derefs(*b), ..self.place(*b) };
+                let loaded = *elem_size <= 8;
+                Some(match index {
+                    MirOperand::Constant(MirConst::Int(k)) if *k >= 0 => {
+                        Place { off: p.off.saturating_add(*k as u32 * elem_size), len: *elem_size, loaded, ..p }
+                    }
+                    _ => Place { len: u32::MAX, dynamic: true, loaded, ..p },
+                })
+            }
             // A number plus a number is a number: `p.x + 1` copies the
             // field out first, and the sum points nowhere. Addresses are
             // never number-typed.
@@ -1023,6 +1036,13 @@ impl<'a> Frame<'a> {
     /// capture.
     fn way_in(&self, r: &Region) -> Option<Through> {
         if let Some(i) = self.func.params.iter().position(|p| p.id == r.root) {
+            // A `take` parameter is this function's own: freeing or
+            // writing it changes nothing the caller still holds. Counted,
+            // `eat(c[0])` with `eat` dropping its `h` read as `eat` putting
+            // a new value in `c[0]`, which hid the give-away.
+            if self.func.param_modes.get(i) == Some(&ParamMode::Take) {
+                return None;
+            }
             return Some(Through::Param(i));
         }
         self.borrowed_captures.get(&r.root).map(|&k| Through::Capture(k))
@@ -1311,7 +1331,15 @@ fn refilled_by_its_statement(frame: &Frame, replaces: &Replaces, v: LocalId) -> 
                 && at.end <= s.span.end
                 && s.span != at
                 && read.is_none_or(|(rb, ri)| rb != b.id || i > ri)
-                && frame.refills(s, replaces).iter().any(|w| w.covers(r))
+                // Freeing the old value puts nothing back: `drop(c[0]!)`
+                // releases the box it reads, and is a give-away.
+                && !matches!(s.kind, MirStmtKind::ReleaseSlot { .. })
+                // The read must be the whole of what's refilled: `s.chain =
+                // Link(v, Heap(s.chain))` moves all of the old value into
+                // the new one. `v = [v[1], v[0]]` reads one element of what
+                // it replaces, and the old array's release frees it.
+                && r.len != u32::MAX
+                && frame.refills(s, replaces).iter().any(|w| w.covers(r) && r.covers(*w))
         })
     })
 }
@@ -2141,12 +2169,13 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
             }
         });
     }
-    // Resizing what a loop walks also replaces the element it is on: one
-    // mistake, said once.
+    // Resizing what a loop walks also replaces the element it is on, and
+    // `drop(h)` of an element's box frees what it holds before it hands the
+    // box on: one mistake, said once.
     let held: HashSet<Span> = found
         .iter()
         .filter_map(|f| match f {
-            Finding::HeldChanged { at, .. } => Some(*at),
+            Finding::HeldChanged { at, .. } | Finding::ViewStored { at, .. } => Some(*at),
             _ => None,
         })
         .collect();

@@ -3190,7 +3190,9 @@ impl TypeChecker {
     /// `@resource`, which has no clone at all (mem.unsafe/UT4).
     fn parts_derive(&self, shape: &DeriveShape, method: &str) -> bool {
         let all = |m: &str| shape.parts.iter().all(|ty| self.type_has_method_in(ty, m, &shape.type_params));
-        all(method) && (method != "hash" || all("eq"))
+        // A part whose `clone` is refused can't be copied field by field.
+        let copies = || method != "clone" || !shape.parts.iter().any(|ty| self.types.clone_refused(ty));
+        all(method) && (method != "hash" || all("eq")) && copies()
     }
 
     fn auto_derive_interfaces(&mut self) {

@@ -499,6 +499,10 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
 
             LentValueGivenAway { call, holder, lender, payload_ty, method, clone_form } => {
                 let fix = match clone_form {
+                    _ if method == "drop" => format!(
+                        "leave it to `{holder}`, which frees it when it goes — or put a new value in \
+                         its place with `{call} = …`, which frees the old one"
+                    ),
                     Some(c) => format!(
                         "copy it with `{holder}.{c}(…)`, which hands back a `{payload_ty}` of your own — \
                          or take it out with `{holder}.remove(…)` if `{holder}` is done with it"
