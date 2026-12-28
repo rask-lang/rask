@@ -1921,20 +1921,11 @@ impl TypeChecker {
             .collect();
         // `Debug`'s own block has `debug` held to that shape by the
         // conformance check (E0888); a block for any other interface still
-        // writes the type's `debug`, which `{x:debug}` calls. A block for an
-        // interface that declares `clone` fills that interface's `clone`.
-        let mut filled = Vec::new();
-        if interface.as_ref().is_some_and(|(_, name)| name == "Debug") {
-            filled.push("debug".to_string());
-        }
-        if i.interface.as_ref().is_some_and(|t| {
-            crate::interfaces::InterfaceChecker::new(&self.types)
-                .declared_method_names(t)
-                .is_some_and(|names| names.iter().any(|n| n == "clone"))
-        }) {
-            filled.push("clone".to_string());
-        }
-        self.check_own_shapes(base_name, type_id, &i.methods, &new_methods, &filled);
+        // writes the type's `debug`, which `{x:debug}` calls. A `clone` is
+        // `clone(self) -> Self` in every block: it is also what fills an
+        // interface's `clone(self) -> any I` (type.interfaces/TR11).
+        let debug_filled = interface.as_ref().is_some_and(|(_, name)| name == "Debug");
+        self.check_own_shapes(base_name, type_id, &i.methods, &new_methods, debug_filled);
         // Two `extend` blocks with different headers can declare one method
         // name: `join` on a `Sequence<string>` and on a `Sequence<StringSlice>`.
         // The later block's method is filed under a name of its own, so each
@@ -2337,7 +2328,7 @@ impl TypeChecker {
             field_decls: s.fields.iter().map(rask_types::MemberDecl::of).collect(),
         });
 
-        self.check_own_shapes(&s.name, type_id, &s.methods, &sigs, &[]);
+        self.check_own_shapes(&s.name, type_id, &s.methods, &sigs, false);
         for m in &s.methods {
             self.note_method_access(type_id, m);
         }
@@ -2493,7 +2484,7 @@ impl TypeChecker {
             backing: e.backing_type.as_ref().and_then(|t| resolve_type_expr(t, &self.types).ok()),
             variant_decls: e.variants.iter().map(rask_types::VariantDecl::of).collect(),
         });
-        self.check_own_shapes(&e.name, enum_id, &e.methods, &sigs, &[]);
+        self.check_own_shapes(&e.name, enum_id, &e.methods, &sigs, false);
         for m in &e.methods {
             self.note_method_access(enum_id, m);
         }
@@ -3004,11 +2995,11 @@ impl TypeChecker {
     /// calls `func debug(self) -> string` (stdlib.fmt/G3), and `x.clone()`,
     /// a derived clone and a container's clone call `func clone(self) ->
     /// Self` (type.generics/CL2). A type's own method under either name with
-    /// another shape is refused, except where it fills an interface's method
-    /// (`filled`) and conformance holds it to that shape.
-    fn check_own_shapes(&mut self, ty: &str, owner: rask_types::TypeId, decls: &[FnDecl], sigs: &[MethodSig], filled: &[String]) {
+    /// another shape is refused, except a `debug` in an `implements Debug`
+    /// block (`debug_filled`), which conformance holds to its shape.
+    fn check_own_shapes(&mut self, ty: &str, owner: rask_types::TypeId, decls: &[FnDecl], sigs: &[MethodSig], debug_filled: bool) {
         for (m, sig) in decls.iter().zip(sigs) {
-            if filled.contains(&m.name) {
+            if debug_filled && m.name == "debug" {
                 continue;
             }
             let borrows_alone = sig.self_param == SelfParam::Value && sig.params.is_empty();

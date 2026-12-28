@@ -600,6 +600,11 @@ impl<'a> InterfaceChecker<'a> {
             // reported a mismatch against a method the bound never asked for,
             // so `squared(7)` failed once an unsuffixed literal defaulted to
             // `i64` (#1935). The compiler's own conformance answers first.
+            // TR11: an interface's `clone(self) -> any I` is filled by the
+            // type's own `clone(self) -> Self`; the box's slot boxes the copy.
+            if self.fills_box_clone(required, &by_name, ty) {
+                continue;
+            }
             let exact = by_name.iter().find(|m| self.signatures_match(required, m)).copied();
             let found = match exact {
                 Some(m) => Some(m),
@@ -1428,6 +1433,19 @@ impl<'a> InterfaceChecker<'a> {
     }
 
     /// Check if two method signatures match.
+    /// Is `required` an interface's `func clone(self) -> any I`, and does
+    /// `ty` have its own `func clone(self) -> Self` to fill it
+    /// (type.interfaces/TR11)? A derived clone fills it as well as a written
+    /// one. A type with no clone at all doesn't conform.
+    fn fills_box_clone(&self, required: &MethodSig, found: &[&MethodSig], ty: &Type) -> bool {
+        let Type::InterfaceObject { decl: Some(iface), .. } = &required.ret else { return false };
+        if !TypeTable::is_box_clone(required, *iface) {
+            return false;
+        }
+        let Some(owner) = self.types.conformance_target(ty) else { return false };
+        found.iter().any(|m| self.types.clone_shaped(m, owner))
+    }
+
     fn signatures_match(&self, required: &MethodSig, found: &MethodSig) -> bool {
         if required.self_param != found.self_param {
             return false;

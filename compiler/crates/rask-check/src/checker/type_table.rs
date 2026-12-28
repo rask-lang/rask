@@ -2909,13 +2909,11 @@ impl TypeTable {
     /// An `any I` box counts too (TR11). A copy of whatever holds it would
     /// share the box, so a change through one copy shows in the other, and if
     /// one goes to another task both write it (#2318). Only a bare box whose
-    /// interface declares `clone` clones, by calling that.
+    /// interface declares `func clone(self) -> any I` clones (`box_clones`).
     pub fn uncloneable_handle(&self, ty: &Type) -> Option<Type> {
         if let Type::InterfaceObject { decl: Some(id), .. } = ty {
-            if let Some(TypeDef::Interface { methods, .. }) = self.get(*id) {
-                if methods.iter().any(|m| m.name == "clone") {
-                    return None;
-                }
+            if self.box_clones(*id) {
+                return None;
             }
         }
         self.uncloneable_handle_in(ty, false, &mut Vec::new(), 0)
@@ -2931,13 +2929,29 @@ impl TypeTable {
     /// clones too. An `extend Wrap<i64>` clone is `Wrap<i64>`'s alone.
     pub fn clone_call_handle(&self, ty: &Type) -> Option<Type> {
         if let Type::InterfaceObject { decl: Some(id), .. } = ty {
-            if let Some(TypeDef::Interface { methods, .. }) = self.get(*id) {
-                if methods.iter().any(|m| m.name == "clone") {
-                    return None;
-                }
+            if self.box_clones(*id) {
+                return None;
             }
         }
         self.uncloneable_handle_in(ty, true, &mut Vec::new(), 0)
+    }
+
+    /// Does `any I` clone? Only when the interface declares `func clone(self)
+    /// -> any I`, naming its own box (type.interfaces/TR11). Each type fills
+    /// that slot with its own `clone(self) -> Self`, which the box's slot
+    /// runs and boxes. A `clone` of any other shape in an interface gives the
+    /// box nothing to call.
+    pub fn box_clones(&self, interface: TypeId) -> bool {
+        let Some(TypeDef::Interface { methods, .. }) = self.get(interface) else { return false };
+        methods.iter().any(|m| Self::is_box_clone(m, interface))
+    }
+
+    /// `func clone(self) -> any I` on interface `I`.
+    pub fn is_box_clone(m: &rask_types::MethodSig, interface: TypeId) -> bool {
+        m.name == "clone"
+            && m.self_param == rask_types::SelfParam::Value
+            && m.params.is_empty()
+            && matches!(&m.ret, Type::InterfaceObject { decl: Some(d), .. } if *d == interface)
     }
 
     /// A `clone` the type wrote itself, shaped the way a holder's clone calls
@@ -2950,9 +2964,8 @@ impl TypeTable {
 
     /// `func clone(self) -> Self` on `owner` (type.generics/CL2): the only
     /// `clone` that `x.clone()`, a derived clone and a container's clone can
-    /// call. Another shape is refused where it is written (E1009) unless it
-    /// fills an interface's own `clone`, and either way the type has no clone
-    /// those callers can use.
+    /// call, and the one that fills an interface's `func clone(self) -> any I`.
+    /// Another shape is refused where it is written (E1009).
     pub fn clone_shaped(&self, m: &rask_types::MethodSig, owner: TypeId) -> bool {
         let returns_self = match &m.ret {
             Type::Named(r) | Type::Generic { base: r, .. } => *r == owner,

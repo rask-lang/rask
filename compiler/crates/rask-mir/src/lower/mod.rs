@@ -5656,10 +5656,16 @@ impl<'a> MirLowerer<'a> {
     /// Boxed as `any Debug` or `any Hashable`, these types had an empty slot
     /// and the program didn't link (#2407). `eq` and `compare` take a `Self`,
     /// so they have no slot at all (type.interfaces/TR2).
+    ///
+    /// - `clone` for an interface that declares `clone(self) -> any I`: the
+    ///   type's own `clone(self) -> Self`, boxed again (TR11).
     pub fn lower_written_slot(
         slot: &rask_mono::WrittenSlot,
         ctx: &'a MirContext<'a>,
     ) -> Result<Vec<MirFunction>, LoweringError> {
+        if let Some((boxed, own)) = &slot.reboxed {
+            return Self::lower_reboxing_clone(slot, boxed, *own, ctx);
+        }
         let (ty, method) = (&slot.ty, slot.method.as_str());
         let self_ty = ctx.type_to_mir(ty);
         let ret_ty = if method == "hash" { MirType::U64 } else { MirType::Buffer };
@@ -5693,6 +5699,61 @@ impl<'a> MirLowerer<'a> {
             _ => return Err(unsupported()),
         };
         l.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Return { value: Some(answer) }));
+        let mut out = vec![l.builder.finish()];
+        out.extend(l.synthesized_functions);
+        Ok(out)
+    }
+
+    /// The `clone` slot of a box whose interface declares `func clone(self)
+    /// -> any I` (type.interfaces/TR11): copy the boxed value the way
+    /// `x.clone()` on it does, and box the copy with the same vtable. `own` is
+    /// the type's `clone` body, written or derived. A type with none is a
+    /// built-in one: a Copy value is its own copy, and a `string` shares its
+    /// buffer.
+    fn lower_reboxing_clone(
+        slot: &rask_mono::WrittenSlot,
+        boxed: &rask_check::BoxedAs,
+        own: Option<crate::FuncId>,
+        ctx: &'a MirContext<'a>,
+    ) -> Result<Vec<MirFunction>, LoweringError> {
+        let ty = &slot.ty;
+        let self_ty = ctx.type_to_mir(ty);
+        let box_ty = MirType::InterfaceObject { interface_name: boxed.interface.clone() };
+        let mut l = MirLowerer::blank(ctx, slot.id, slot.symbol.clone(), box_ty);
+        let this = MirOperand::Local(l.builder.add_param(
+            "self".to_string(),
+            self_ty.clone(),
+            rask_ast::ty::ParamMode::Borrow,
+        ));
+        let copy = match own {
+            Some(id) => {
+                let out = l.builder.alloc_temp(self_ty.clone());
+                l.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                    dst: Some(out),
+                    func: FunctionRef::func(id),
+                    args: vec![this],
+                }));
+                MirOperand::Local(out)
+            }
+            None if matches!(self_ty, MirType::Buffer) => {
+                let out = l.builder.alloc_temp(self_ty.clone());
+                l.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                    dst: Some(out),
+                    func: crate::runtime_ops::string_clone(),
+                    args: vec![this],
+                }));
+                MirOperand::Local(out)
+            }
+            None if ctx.type_defs.is_copy(ty) => this,
+            None => {
+                return Err(LoweringError::InvalidConstruct(format!(
+                    "a boxed `{ty}` has no `clone` to fill `any {}`'s",
+                    boxed.interface
+                )))
+            }
+        };
+        let (boxed_copy, _) = l.emit_interface_box(copy, &self_ty, Some(ty), boxed, true)?;
+        l.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Return { value: Some(boxed_copy) }));
         let mut out = vec![l.builder.finish()];
         out.extend(l.synthesized_functions);
         Ok(out)

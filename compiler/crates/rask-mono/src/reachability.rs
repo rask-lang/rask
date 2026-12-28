@@ -596,7 +596,31 @@ impl<'a> Monomorphizer<'a> {
         let Some(methods) = self.interface_methods.get(interface_name).cloned() else { return };
         let name = format!(".vtable.{}.{}", self.vtables.len(), interface_name);
         let mut slots = Vec::with_capacity(methods.len());
+        let box_clone = boxed.decl.is_some_and(|d| typed.types.box_clones(d));
         for method in methods {
+            // TR11: the slot runs the type's own `clone(self) -> Self` and
+            // boxes the copy, so the compiler writes it around that body.
+            if method == "clone" && box_clone {
+                let own = typed
+                    .types
+                    .boxed_method_body(ty, &method, boxed)
+                    .and_then(|decl| self.symbols.by_decl.get(&decl).cloned())
+                    .and_then(|qualified| {
+                        let bindings = self.bindings_for(ty, &qualified);
+                        self.enqueue(qualified, bindings)
+                    });
+                let symbol = format!("{name}.{method}");
+                let id = self.new_id(symbol.clone());
+                self.written_slots.push(crate::WrittenSlot {
+                    id,
+                    symbol,
+                    ty: ty.clone(),
+                    method: method.clone(),
+                    reboxed: Some((boxed.clone(), own)),
+                });
+                slots.push(crate::VTableSlot { method, func: Some(id) });
+                continue;
+            }
             let Some(qualified) = typed
                 .types
                 .boxed_method_body(ty, &method, boxed)
@@ -1717,7 +1741,7 @@ impl<'a> Monomorphizer<'a> {
     /// (`WrittenSlot`), emitted as `symbol`.
     fn written_slot(&mut self, ty: &Type, method: &str, symbol: String) -> crate::FuncId {
         let id = self.new_id(symbol.clone());
-        self.written_slots.push(crate::WrittenSlot { id, symbol, ty: ty.clone(), method: method.to_string() });
+        self.written_slots.push(crate::WrittenSlot { id, symbol, ty: ty.clone(), method: method.to_string(), reboxed: None });
         id
     }
 

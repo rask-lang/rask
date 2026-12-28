@@ -93,6 +93,10 @@ pub struct WrittenSlot {
     /// The boxed type.
     pub ty: Type,
     pub method: String,
+    /// For `clone`: the box the copy goes into, and the type's own
+    /// `clone(self) -> Self` that makes it, if it has a body. An interface's
+    /// `clone(self) -> any I` is filled that way (type.interfaces/TR11).
+    pub reboxed: Option<(rask_check::BoxedAs, Option<FuncId>)>,
 }
 
 pub struct MonoProgram {

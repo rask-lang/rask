@@ -42,6 +42,17 @@ extend Fine {
     func clone(self) -> Fine { return Fine(v: self.v.clone()) }
 }
 
+// A block for an interface whose `clone` answers its box still writes the
+// type's own clone: the box's slot runs that and boxes the copy (TR11).
+interface Copies {
+    func clone(self) -> any Copies
+}
+struct Boxed { v: Vec<i64> }
+Boxed implements Copies {
+    // ERROR: answers the box, not Boxed [E1009]
+    func clone(self) -> any Copies { return Boxed(v: Vec.new()) }
+}
+
 interface Grows {
     func size(self) -> i64
 }

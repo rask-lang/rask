@@ -75,7 +75,7 @@ Creating an `any Interface` value heap-allocates the concrete data.
 |------|-------------|
 | **TR9: Heap allocation** | `any Interface` heap-allocates the concrete value and constructs a fat pointer (data pointer + vtable pointer) |
 | **TR10: Owned data** | `any Interface` owns its heap data — same ownership model as Vec or string |
-| **TR11: Move-only** | `any Interface` is never Copy; assignment moves. Cloneable only if the interface provides a clone method. A `Vec`, `Map`, tuple or struct holding one doesn't clone either: its copy would share the boxed value (E0965). A generic body that clones a `T`, or copies a `Vec<T>`'s elements (`chunks`, `push_all`), is checked again for each type it's called with, and a call that makes `T` such a box is refused there |
+| **TR11: Move-only** | `any Interface` is never Copy; assignment moves. Cloneable only if the interface declares `func clone(self) -> any I`, naming its own box. A type fills that slot with its own `func clone(self) -> Self` (`type.generics/CL2`): the box's `clone` runs it and boxes the copy. A derived clone (CL1) fills it too. On a concrete `T`, or a type parameter bounded by the interface, `x.clone()` is that own clone and gives a `T`; only through the box does it give an `any I`. A `clone` declared to return `Self` has no slot (TR2), so it doesn't make the box Cloneable. A `Vec`, `Map`, tuple or struct holding one doesn't clone either: its copy would share the boxed value (E0965). A generic body that clones a `T`, or copies a `Vec<T>`'s elements (`chunks`, `push_all`), is checked again for each type it's called with, and a call that makes `T` such a box is refused there |
 
 The `as any Interface` cast marks the allocation site (TR5).
 
@@ -159,7 +159,7 @@ Overhead is one pointer indirection per call plus a heap allocation per value. N
 | `Vec<any I>.contains`, `Set<any I>`, `Map<any I, V>` | TR2 | Compile error: no `eq` or `hash` to call; key on a concrete value |
 | `any Equal`, `any Comparable` | TR2 | Compile error: a box of them could call nothing |
 | Generic method | TR3 | Can't call through `any`; other methods still work |
-| Clone of `any` value | TR11 | Not automatic; requires explicit Cloneable interface method |
+| Clone of `any` value | TR11 | Only if the interface declares `clone(self) -> any I`; the type's own `clone(self) -> Self` fills it |
 | Assignment | TR11 | Moves (never copies) |
 | `s = v` on `mutate s: any I` | TR18 | Compile error; return the new value instead |
 | Concurrency | TR17 | A plain `any I` crosses tasks; a task-bound value can't be converted to one. `any I` of a `@local` interface stays on its task |
