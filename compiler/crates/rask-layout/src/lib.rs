@@ -1192,7 +1192,10 @@ fn enum_layout(
                 let (field_ty, from_param) = resolve_field_type(field_ty, &subst);
                 let sized = substitute_inside(&field_ty, &subst);
                 let (size, align) = type_size_align(&sized, cache);
-                let field_ty = if record_arguments { sized } else { field_ty };
+                // As for a struct: a length must be a number for the field to
+                // have a shape, so the shared layout of `Shape<comptime N>`
+                // panicked lowering `Full([f32; N])` (#2498).
+                let field_ty = if record_arguments { sized } else { with_lengths(&field_ty, &subst) };
 
                 payload_align = payload_align.max(align);
                 field_offset = align_up(field_offset, align);

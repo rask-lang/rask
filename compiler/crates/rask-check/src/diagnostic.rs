@@ -123,6 +123,16 @@ impl ToDiagnostic for crate::TypeError {
                     ));
                 }
 
+                // Two lengths: the unify reached the `N` inside two array or
+                // vector types, so "expected `4`, found `3`" named no type at all.
+                if let (crate::Type::Len(want), crate::Type::Len(got)) = (expected, found) {
+                    return Diagnostic::error("lengths don't match")
+                        .with_code("E0308")
+                        .with_primary(*span, format!("a length of {got} where the type says {want}"))
+                        .with_fix(format!("give it {want} values, or write {got} in the type"))
+                        .with_why("an array's or a vector's length is part of its type: `[f32; 3]` is not a `[f32; 4]`");
+                }
+
                 // The found type has its own way to become the expected one:
                 // a slice where a `string` goes offers `.to_string()`. Which
                 // methods those are is read off the type's declaration, and so
