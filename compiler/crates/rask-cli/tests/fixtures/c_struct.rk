@@ -37,6 +37,18 @@ extern "C" func seg_of(s: c.Seg) -> f32 {
     return s.a.x + s.a.y * 10.0f32 + s.b.x * 100.0f32 + s.b.y * 1000.0f32
 }
 
+extern "C" func pair_after_five(a: c_long, b: c_long, c3: c_long, d: c_long, e: c_long, p: c.Pair, f: c_long) -> c_long {
+    return a + 2 * b + 3 * c3 + 4 * d + 5 * e + 100 * p.a + 1000 * p.b + 6 * f
+}
+
+extern "C" func pair_after_seven(a: c_long, b: c_long, c3: c_long, d: c_long, e: c_long, f: c_long, g: c_long, p: c.Pair, h: c_long) -> c_long {
+    return a + 2 * b + 3 * c3 + 4 * d + 5 * e + 6 * f + 7 * g + 100 * p.a + 1000 * p.b + 8 * h
+}
+
+extern "C" func pair_last(a: c_long, b: c_long, c3: c_long, d: c_long, e: c_long, p: c.Pair) -> c_long {
+    return a + 2 * b + 3 * c3 + 4 * d + 5 * e + 100 * p.a + 1000 * p.b
+}
+
 extern "C" func make_rect(w: c_int, h: c_int) -> c.Rect {
     return c.Rect(width: w, height: h)
 }
@@ -78,6 +90,14 @@ func main() {
         println("vec2d {c.rask_test_vec2d_sum(vd)}")
         println("stamp {c.rask_test_stamp(s)}")
         println("triple {c.rask_test_triple(t)}")
+        let p = c.Pair(a: 3i64, b: 4i64)
+        println("pair after five {c.rask_test_pair_after_five(1, 2, 3, 4, 5, p, 6)}")
+        println("pair after seven {c.rask_test_pair_after_seven(1, 2, 3, 4, 5, 6, 7, p, 8)}")
+        println("pair last {c.rask_test_pair_last(1, 2, 3, 4, 5, p)}")
+        let back = c.rask_test_pair_last_back(1, 2, 3, 4, p)
+        println("pair last back {back.a} {back.b} {back.c}")
+        println("stamp no ints {c.rask_test_stamp_no_ints(1, 2, 3, 4, 5, 6, c.Stamp(t: 0.5, id: 9i64), 7)}")
+        println("stamp no floats {c.rask_test_stamp_no_floats(1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, c.Stamp(t: 0.5, id: 9i64), 2.0, 3)}")
         println("rgba {c.rask_test_rgba(col)}")
         println("mixed {c.rask_test_mixed(r, 5, vd)}")
         println("seg {c.rask_test_seg(seg)}")
@@ -119,6 +139,9 @@ func main() {
         println("called make stamp {c.rask_test_call_make_stamp(make_stamp)}")
         println("called make triple {c.rask_test_call_make_triple(make_triple)}")
         println("called make tri {c.rask_test_call_make_tri(make_tri)}")
+        println("called pair after five {c.rask_test_call_pair_after_five(pair_after_five)}")
+        println("called pair after seven {c.rask_test_call_pair_after_seven(pair_after_seven)}")
+        println("called pair last {c.rask_test_call_pair_last(pair_last)}")
         // A closure that captures nothing is a C function too (CB2).
         let built = c.rask_test_call_make(|w: c_int, h: c_int| -> c.Rect {
             return c.Rect(width: w + 1, height: h + 1)
