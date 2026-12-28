@@ -5,6 +5,12 @@
 // a different rack leaves the link good, even once the link's own rack has
 // moved into a struct (#2388), or was lent to a call that keeps nothing
 // (#2391).
+//
+// A rack hidden in something else is freed with it: a tuple, a `Vec` it was
+// pushed into after passing through a call, a `Vec` a call built around it,
+// a variable a closure borrowed. So is the rack a variable held when a new
+// value is written over it (`w = Rack.new()`), but not one that moved out
+// first (#2426).
 import memory.Rack
 
 struct Conn { fd: i64 }
@@ -18,7 +24,90 @@ func count(r: Rack<Conn>) -> usize {
     return r.len()
 }
 
+func pass(take r: Rack<Conn>) -> Rack<Conn> {
+    return r
+}
+
+func wrap(take r: Rack<Conn>) -> Vec<Rack<Conn>> {
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    return v
+}
+
+func hidden() {
+    mut r1: Rack<Conn> = Rack.new()
+    let a = r1.insert(Conn(fd: 1))
+    {
+        let t = (pass(r1), 5)
+        println("{t.1}")
+    }
+    // ERROR: `a` points into a rack that went out of scope [E0328]
+    println("{a.fd}")
+
+    mut r2: Rack<Conn> = Rack.new()
+    let b = r2.insert(Conn(fd: 2))
+    {
+        mut v: Vec<Rack<Conn>> = Vec.new()
+        v.push(pass(r2))
+        println("{v.len()}")
+    }
+    // ERROR: `b` points into a rack that went out of scope [E0328]
+    println("{b.fd}")
+
+    mut r3: Rack<Conn> = Rack.new()
+    let c = r3.insert(Conn(fd: 3))
+    {
+        let v = wrap(r3)
+        println("{v.len()}")
+    }
+    // ERROR: `c` points into a rack that went out of scope [E0328]
+    println("{c.fd}")
+
+    mut r4: Rack<Conn> = Rack.new()
+    let d = r4.insert(Conn(fd: 4))
+    {
+        let w = pass(r4)
+        let f = || w.len()
+        println("{f()}")
+    }
+    // ERROR: `d` points into a rack that went out of scope [E0328]
+    println("{d.fd}")
+}
+
+func overwritten() {
+    mut r1: Rack<Conn> = Rack.new()
+    let a = r1.insert(Conn(fd: 1))
+    mut w = pass(r1)
+    w = Rack.new()
+    // ERROR: `a` points into a rack that was freed [E0328]
+    println("{a.fd} {w.len()}")
+
+    mut r2: Rack<Conn> = Rack.new()
+    let b = r2.insert(Conn(fd: 2))
+    mut p = Pool(conns: r2)
+    p = Pool(conns: Rack.new())
+    // ERROR: `b` points into a rack that was freed [E0328]
+    println("{b.fd} {p.conns.len()}")
+
+    mut r3: Rack<Conn> = Rack.new()
+    let c = r3.insert(Conn(fd: 3))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r3)
+    v = Vec.new()
+    // ERROR: `c` points into a rack that was freed [E0328]
+    println("{c.fd} {v.len()}")
+
+    // Moved out before the write: the old value is someone else's.
+    mut r4: Rack<Conn> = Rack.new()
+    let d = r4.insert(Conn(fd: 4))
+    let kept = pass(r4)
+    r4 = Rack.new()
+    println("{d.fd} {kept.len()} {r4.len()}")
+}
+
 func main() {
+    hidden()
+    overwritten()
     mut r: Rack<Conn> = Rack.new()
     mut s: Rack<Conn> = Rack.new()
     let a = r.insert(Conn(fd: 1))

@@ -298,6 +298,16 @@ impl<'f> Links<'f> {
                 func.local_ty(*dst).is_some_and(|t| t.is_plain_scalar() || t.as_link().is_some())
                     || self.root(*dst) != rack && self.stays_home(self.root(*dst))
             }
+            // Captured by reference (`|| w2.len()`): the closure works on
+            // the variable in place, like a `mutate` lend. It can swap the
+            // rack only with another the closure holds.
+            MirStmtKind::ClosureCreate { captures, .. } => captures.iter().all(|c| {
+                if ours(c.local_id) {
+                    c.by_ref
+                } else {
+                    func.local_ty(c.local_id).is_some_and(|t| self.edges.rack_free(t))
+                }
+            }),
             MirStmtKind::Call { func: f, args, .. } => {
                 let arg = |i: usize| args.get(i).and_then(uses::operand_local);
                 let theirs = |i: usize| arg(i).is_none_or(|u| !ours(u));

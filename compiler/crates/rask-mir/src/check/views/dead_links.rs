@@ -60,6 +60,92 @@ enum Through {
 
 type State = HashMap<LocalId, Death>;
 
+/// The statements that write a new value over a variable still holding a
+/// rack, or a value with racks in it (`w2 = Rack.new()` after
+/// `mut w2 = pass(world)`): the release pass frees the old value there.
+/// A variable holds its value from a write until it is moved, released or
+/// its scope ends. Only uses known to leave the value in place keep it held:
+/// a borrowed receiver, a lend the callee keeps nothing of, a part read, a
+/// store into it, a capture by reference. Anything else counts as a move, so
+/// an unknown use misses a free rather than inventing one.
+fn overwrites(func: &crate::MirFunction, modes: &Modes, tracked: &dyn Fn(LocalId) -> bool) -> HashSet<(usize, usize)> {
+    let stays = |stmt: &MirStmt, l: LocalId| match &stmt.kind {
+        MirStmtKind::Assign { rvalue: MirRValue::Ref(_), .. } => true,
+        MirStmtKind::Assign { dst, rvalue: MirRValue::Field { .. } } => {
+            func.local_ty(*dst).is_some_and(|t| t.is_plain_scalar() || t.as_link().is_some())
+        }
+        MirStmtKind::Store { value, .. } => uses::operand_local(value) != Some(l),
+        MirStmtKind::ZeroAggregate { .. } => true,
+        MirStmtKind::ClosureCreate { captures, .. } => captures.iter().filter(|c| c.local_id == l).all(|c| c.by_ref),
+        MirStmtKind::Call { func: f, args, .. } => {
+            (f.shape.is_some() || modes.of(f).is_some())
+                && args.iter().enumerate().all(|(i, a)| uses::operand_local(a) != Some(l) || !keeps_arg(modes, f, i))
+        }
+        _ => false,
+    };
+    let step = |bi: usize, held: &mut HashSet<LocalId>, found: &mut HashSet<(usize, usize)>| {
+        for (si, stmt) in func.blocks[bi].statements.iter().enumerate() {
+            match &stmt.kind {
+                MirStmtKind::ScopeEnd { locals } => locals.iter().for_each(|l| {
+                    held.remove(l);
+                }),
+                MirStmtKind::Drop { local } => {
+                    held.remove(local);
+                }
+                _ => {
+                    for u in uses::stmt_uses(stmt) {
+                        if held.contains(&u) && !stays(stmt, u) {
+                            held.remove(&u);
+                        }
+                    }
+                }
+            }
+            if let Some(d) = uses::stmt_def(stmt).filter(|&d| tracked(d)) {
+                if !held.insert(d) {
+                    found.insert((bi, si));
+                }
+            }
+        }
+    };
+    let index: HashMap<BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+    let mut entry: Vec<Option<HashSet<LocalId>>> = vec![None; func.blocks.len()];
+    let owned_params = func
+        .params
+        .iter()
+        .enumerate()
+        .filter(|&(i, p)| func.param_modes.get(i) == Some(&ParamMode::Take) && tracked(p.id))
+        .map(|(_, p)| p.id);
+    entry[index[&func.entry_block]] = Some(owned_params.collect());
+    let mut found = HashSet::new();
+    let mut work = vec![func.entry_block];
+    while let Some(b) = work.pop() {
+        let bi = index[&b];
+        let mut held = entry[bi].clone().unwrap_or_default();
+        step(bi, &mut held, &mut found);
+        for t in uses::terminator_uses(&func.blocks[bi].terminator) {
+            held.remove(&t);
+        }
+        for s in cfg::successors(&func.blocks[bi].terminator) {
+            let Some(&si) = index.get(&s) else { continue };
+            let changed = match &mut entry[si] {
+                Some(e) => {
+                    let before = e.len();
+                    e.extend(held.iter().copied());
+                    e.len() != before
+                }
+                slot @ None => {
+                    *slot = Some(held.clone());
+                    true
+                }
+            };
+            if changed && !work.contains(&s) {
+                work.push(s);
+            }
+        }
+    }
+    found
+}
+
 pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
     let func = frame.func;
     let is_link = |l: LocalId| func.local_ty(l).is_some_and(|t| t.as_link().is_some());
@@ -178,10 +264,18 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // inserted into it here (#2388, #2394). A link into a rack kept in
     // such a value is homed at the value, so its root counts too.
     let rack_sources = |r: LocalId| known.sources(r).or_else(|| known.fresh(r).then(|| vec![r]));
+    // A vector or map whose racks all came from such racks
+    // (`v.push(pass(world))`, `v = wrapv(world)`). Its MIR type doesn't
+    // say what it holds, so one that got no rack holds none.
+    let is_container = |l: LocalId| matches!(func.local_ty(l), Some(MirType::Container(ContainerKind::Vec | ContainerKind::Map)));
+    let container_racks = |root: LocalId| known.sources(root).filter(|racks| racks.len() > 1);
     let own_nodes = |l: LocalId| -> Option<Vec<LocalId>> {
         let root = known.root(l);
         if is_rack(l) {
             return rack_sources(root);
+        }
+        if is_container(l) {
+            return container_racks(root);
         }
         if !holds_rack(l) {
             return None;
@@ -242,10 +336,15 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     };
     // A rack, or a value holding racks, still this body's where its scope
     // ends, so `scope_end` frees it.
+    // A vector's type doesn't say it holds racks; one a rack was pushed
+    // into (`v.push(world)`) does.
+    let keeps_rack = |root: LocalId| known.holds_moved(root, &|v| is_rack(v) || holds_rack(v));
     let ends_here = |l: LocalId| {
         let root = known.root(l);
-        (is_rack(l) || holds_rack(l)) && owned(root) && known.stays_home(root)
+        let racks_inside = is_container(root) && (keeps_rack(root) || container_racks(root).is_some());
+        (is_rack(l) || holds_rack(l) || racks_inside) && owned(root) && known.stays_home(root)
     };
+    let overwritten = overwrites(func, modes, &|l| is_rack(l) || holds_rack(l) || is_container(l) && keeps_rack(known.root(l)));
     // Where a death is shown. `scope_end` has no place in the source; the
     // variable's `let` stands in for it.
     let shown_at = |stmt: &MirStmt| match &stmt.kind {
@@ -280,11 +379,13 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             return every(LinkLoss::RackFreed);
         }
         // A vector's type doesn't say it holds racks, but a link into
-        // a rack reached inside this value does.
+        // a rack reached inside this value does. One a rack moved into from
+        // somewhere untraced may hold any rack that doesn't stay put.
         let gone = known.root(local);
+        let untraced = keeps_rack(gone);
         links
             .iter()
-            .filter(|&&l| known.rack_home(l) == Some(gone))
+            .filter(|&&l| known.rack_home(l) == Some(gone) || (untraced && !known.stays_put(l)))
             .map(|&l| (l, LinkLoss::RackFreed))
             .collect()
     };
@@ -367,7 +468,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
 
     let run = |bi: usize, state: &mut State, report: &mut dyn FnMut(LocalId, Span, Death, Option<u32>)| {
         let block = &func.blocks[bi];
-        for stmt in &block.statements {
+        for (si, stmt) in block.statements.iter().enumerate() {
             // A closure holding a dead link may be released or copied, or
             // read back out of what holds it; only calling it, or handing it
             // on, follows the link.
@@ -411,7 +512,10 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             if let Some((dst, d)) = copied {
                 state.insert(dst, d);
             }
-            let killed = kills(stmt);
+            let mut killed = kills(stmt);
+            if let Some(d) = uses::stmt_def(stmt).filter(|_| overwritten.contains(&(bi, si))) {
+                killed.extend(freed(d));
+            }
             let at = if killed.is_empty() { stmt.span } else { shown_at(stmt) };
             for (l, how) in killed {
                 let death = Death { at, maybe: false, how, through: None };
