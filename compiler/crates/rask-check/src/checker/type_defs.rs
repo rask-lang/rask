@@ -245,7 +245,7 @@ impl TypedProgram {
                 }
                 Callee::Free(sym) => {
                     let local = self.symbols.get(*sym).is_some_and(|s| {
-                        matches!(s.kind, SymbolKind::Variable { .. } | SymbolKind::Constant | SymbolKind::Parameter { .. })
+                        matches!(s.kind, SymbolKind::Variable { .. } | SymbolKind::Constant { .. } | SymbolKind::Parameter { .. })
                     });
                     if local {
                         out.value_calls.insert(*node);
@@ -747,8 +747,8 @@ pub struct TypedProgram {
     /// its file id, so this answers "whose code is this?" for anything after
     /// the checker — the merged decl list has no packages left in it.
     pub file_packages: HashMap<u16, String>,
-    /// See `ResolvedProgram::function_symbols`.
-    pub function_symbols: HashMap<NodeId, String>,
+    /// See `ResolvedProgram::link_symbols`.
+    pub link_symbols: HashMap<NodeId, String>,
     /// XC5: `extend` blocks whose methods need the declaring package in their
     /// symbol, because another package declares the same method on the same
     /// type. Impl decl id → package name. Empty in every program without a

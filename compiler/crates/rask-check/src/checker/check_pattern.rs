@@ -518,6 +518,14 @@ impl TypeChecker {
         }
     }
 
+    /// The value of the module constant the name at `node` resolved to,
+    /// when its initializer settled one.
+    pub(super) fn const_value_at(&self, node: rask_ast::NodeId) -> Option<&rask_ast::expr::Literal> {
+        let sym = self.resolved.symbols.get(*self.resolved.resolutions.get(&node)?)?;
+        let rask_resolve::SymbolKind::Constant { decl: Some(decl) } = sym.kind else { return None };
+        self.const_values.get(&decl)
+    }
+
     /// A module constant's value, when its initializer settles it here: a
     /// literal, `u8.MAX`, a nominal type's constructor around one of those
     /// (`Port(80)`), or another constant already known.
@@ -526,7 +534,7 @@ impl TypeChecker {
             return Some(lit);
         }
         match &init.kind {
-            ExprKind::Ident(name) => self.const_values.get(name).cloned(),
+            ExprKind::Ident(_) => self.const_value_at(init.id).cloned(),
             ExprKind::Field { object, field, .. } => match &object.kind {
                 ExprKind::Ident(ty) => self.types.target().numeric_constant(ty, field),
                 _ => None,

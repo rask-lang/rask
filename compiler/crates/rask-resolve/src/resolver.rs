@@ -96,8 +96,8 @@ pub struct Resolver {
     external_packages: HashSet<PackageId>,
     /// The root package declares the entry point itself.
     root_has_entry: bool,
-    /// See `ResolvedProgram::function_symbols`.
-    function_symbols: HashMap<NodeId, String>,
+    /// See `ResolvedProgram::link_symbols`.
+    link_symbols: HashMap<NodeId, String>,
     /// The root package's own top-level declarations, by name. A dependency
     /// doesn't depend on the program, so its code can't see them (#2118).
     root_globals: HashSet<String>,
@@ -217,7 +217,7 @@ impl Resolver {
             symbol_prefixes: HashMap::new(),
             external_packages: HashSet::new(),
             root_has_entry: false,
-            function_symbols: HashMap::new(),
+            link_symbols: HashMap::new(),
             root_globals: HashSet::new(),
             imported_symbols: HashSet::new(),
             unlinked_scopes: HashMap::new(),
@@ -720,7 +720,7 @@ impl Resolver {
                 external_decls,
                 file_packages,
                 package_deps,
-                function_symbols: resolver.function_symbols,
+                link_symbols: resolver.link_symbols,
                 field_type_pattern_names: resolver.field_type_pattern_names,
                 patterns_hiding_constants: resolver.patterns_hiding_constants,
                 unused_locals,
@@ -1004,7 +1004,7 @@ impl Resolver {
                 DeclKind::Const(c) if c.is_pub => {
                     let sym_id = self.symbols.insert(
                         c.name.clone(),
-                        SymbolKind::Constant,
+                        SymbolKind::Constant { decl: None },
                         c.ty.clone(),
                         Span::new(0, 0),
                         true,
@@ -1080,7 +1080,9 @@ impl Resolver {
     /// or extern.
     fn collect_declaration(&mut self, decl: &Decl) -> Option<SymbolId> {
         // A dependency's functions, externs and imports are its own. Its
-        // other declarations still go by merged names in the global scope.
+        // other declarations still go by merged names in the global scope:
+        // a const's name also sizes arrays, which the checker still reads
+        // by name.
         let own_scope = matches!(decl.kind, DeclKind::Fn(_) | DeclKind::Extern(_) | DeclKind::Import(_));
         let scope = if own_scope { self.top_level_scope(decl) } else { ScopeId(0) };
         self.scopes.enter(scope);
@@ -1089,8 +1091,10 @@ impl Resolver {
                 DeclKind::Fn(fn_decl) => {
                     let sym = self.declare_function(fn_decl, decl.span, fn_decl.is_pub);
                     self.decl_symbols.insert(decl.id, sym);
-                    if let Some(symbol) = self.dependency_symbol(decl, fn_decl) {
-                        self.function_symbols.insert(fn_decl.id, symbol);
+                    if !self.links_by_name(decl, fn_decl) {
+                        if let Some(symbol) = self.dependency_symbol(decl, &fn_decl.name) {
+                            self.link_symbols.insert(decl.id, symbol);
+                        }
                     }
                     return Some(sym);
                 }
@@ -1115,13 +1119,16 @@ impl Resolver {
                     self.check_shadows_import(&const_decl.name, decl.span);
                     let sym_id = self.symbols.insert(
                         const_decl.name.clone(),
-                        SymbolKind::Constant,
+                        SymbolKind::Constant { decl: Some(decl.id) },
                         const_decl.ty.clone(),
                         decl.span,
                         const_decl.is_pub,
                     );
                     if let Err(e) = self.scopes.define(const_decl.name.clone(), sym_id, decl.span) {
                         self.errors.push(e);
+                    }
+                    if let Some(symbol) = self.dependency_symbol(decl, &const_decl.name) {
+                        self.link_symbols.insert(decl.id, symbol);
                     }
                 }
                 DeclKind::TypeAlias(alias) => {
@@ -2204,7 +2211,7 @@ impl Resolver {
                 self.symbols.get(*id).is_some_and(|sym| {
                     matches!(
                         sym.kind,
-                        SymbolKind::Constant
+                        SymbolKind::Constant { .. }
                             | SymbolKind::Function { .. }
                             | SymbolKind::ExternFunction { .. }
                             | SymbolKind::Struct { .. }
@@ -2238,19 +2245,25 @@ impl Resolver {
             && self.package_of(decl.span).is_some_and(|p| Some(p) != self.current_package)
     }
 
-    /// The link symbol of a dependency's function: `libpkg.helper`, which no
-    /// identifier can spell, so it meets neither the program's `helper` nor
-    /// another package's. A function C calls keeps its name, and so does
-    /// the entry point of a `src/` layout, where the root declares none.
-    fn dependency_symbol(&self, decl: &Decl, f: &FnDecl) -> Option<String> {
-        if !self.in_dependency(decl) || f.abi.is_some() {
+    /// Whether a dependency's function links under its own name: one C
+    /// calls, and the entry point of a `src/` layout, where the root
+    /// declares none.
+    fn links_by_name(&self, decl: &Decl, f: &FnDecl) -> bool {
+        f.abi.is_some()
+            || (is_entry(f)
+                && !self.root_has_entry
+                && self.package_of(decl.span).is_some_and(|p| !self.external_packages.contains(&p)))
+    }
+
+    /// The link symbol of a dependency's function or const: `libpkg.helper`,
+    /// which no identifier can spell, so it meets neither the program's
+    /// `helper` nor another package's.
+    fn dependency_symbol(&self, decl: &Decl, name: &str) -> Option<String> {
+        if !self.in_dependency(decl) {
             return None;
         }
         let pkg = self.package_of(decl.span)?;
-        if is_entry(f) && !self.root_has_entry && !self.external_packages.contains(&pkg) {
-            return None;
-        }
-        Some(format!("{}.{}", self.symbol_prefixes.get(&pkg)?, f.name))
+        Some(format!("{}.{}", self.symbol_prefixes.get(&pkg)?, name))
     }
 
     /// The top-level scope `decl` is declared in: its package's own when it
@@ -2282,7 +2295,7 @@ impl Resolver {
         // A local with the import's name hides it: in `func f(time: i64)`,
         // reading `time` reads the parameter.
         let local = self.scopes.lookup(root).and_then(|id| self.symbols.get(id)).is_some_and(|sym| {
-            matches!(sym.kind, SymbolKind::Variable { .. } | SymbolKind::Constant | SymbolKind::Parameter { .. })
+            matches!(sym.kind, SymbolKind::Variable { .. } | SymbolKind::Constant { .. } | SymbolKind::Parameter { .. })
         });
         if local {
             return;
@@ -3499,7 +3512,7 @@ impl Resolver {
                     // `MAX_RETRIES => …` compares against the constant
                     // (type.enums/PM9). Capitals never bind, so only a
                     // capitalised name can mean one.
-                    SymbolKind::Variable { mutable: false } | SymbolKind::Constant => {
+                    SymbolKind::Variable { mutable: false } | SymbolKind::Constant { .. } => {
                         !rask_ast::expr::pattern_name_binds(name)
                     }
                     _ => false,
@@ -3572,7 +3585,7 @@ impl Resolver {
     fn note_constant_hidden(&mut self, name: &str, pattern: &Pattern) {
         let Some(id) = self.scopes.lookup(name) else { return };
         let Some(sym) = self.symbols.get(id) else { return };
-        if matches!(sym.kind, SymbolKind::Constant) && self.package_of(sym.span) == self.package_of(pattern.span) {
+        if matches!(sym.kind, SymbolKind::Constant { .. }) && self.package_of(sym.span) == self.package_of(pattern.span) {
             self.patterns_hiding_constants.insert(pattern.id);
         }
     }
@@ -3614,7 +3627,7 @@ impl Resolver {
                     self.note_use(name, pattern.span);
                     // A constant read here is a use like any other.
                     if let Some(id) = self.scopes.lookup(name) {
-                        if matches!(self.symbols.get(id).map(|s| &s.kind), Some(SymbolKind::Variable { .. } | SymbolKind::Constant)) {
+                        if matches!(self.symbols.get(id).map(|s| &s.kind), Some(SymbolKind::Variable { .. } | SymbolKind::Constant { .. })) {
                             self.resolutions.insert(pattern.id, id);
                         }
                     }

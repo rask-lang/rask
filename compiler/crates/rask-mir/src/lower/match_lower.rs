@@ -1689,7 +1689,7 @@ impl<'a> MirLowerer<'a> {
                 }));
             }
             PatternKind::Ident(name) if self.pattern_constant(pattern) => {
-                let is_equal = self.emit_constant_eq(scrutinee_op, name)?;
+                let is_equal = self.emit_constant_eq(scrutinee_op, pattern.id, name)?;
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                     dst: cond_local,
                     rvalue: MirRValue::Use(MirOperand::Local(is_equal)),
@@ -1751,12 +1751,16 @@ impl<'a> MirLowerer<'a> {
     pub(super) fn emit_constant_eq(
         &mut self,
         value: &MirOperand,
+        node: rask_ast::NodeId,
         name: &str,
     ) -> Result<crate::LocalId, LoweringError> {
-        // `u8.MAX` is a numeric type's constant; anything else a module's.
-        let constant = match name.split_once('.') {
-            Some((ty, field)) => super::expr::primitive_type_constant(ty, field, self.ctx.target()),
-            None => self.materialize_module_const(name)?.map(|(local, ty)| (MirOperand::Local(local), ty)),
+        // A dependency's const (`LIMIT` in its own code, `libpkg.LIMIT`
+        // anywhere) by what the name resolved to; `u8.MAX` is a numeric
+        // type's constant; anything else a module's.
+        let constant = match (self.ctx.const_key_at(node), name.split_once('.')) {
+            (Some(key), _) => self.materialize_module_const(key)?.map(|(local, ty)| (MirOperand::Local(local), ty)),
+            (None, Some((ty, field))) => super::expr::primitive_type_constant(ty, field, self.ctx.target()),
+            (None, None) => self.materialize_module_const(name)?.map(|(local, ty)| (MirOperand::Local(local), ty)),
         };
         let Some((constant, ty)) = constant else {
             return Err(LoweringError::InvalidConstruct(format!(

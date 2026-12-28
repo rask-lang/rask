@@ -1382,12 +1382,10 @@ impl<'a> MirLowerer<'a> {
     /// what the closure literal or the named function behind the value
     /// expects. `None` when the callee isn't a function value.
     fn value_call_sig(&self, func: &Expr) -> Option<super::FuncSig> {
-        if let Some(name) = func.name() {
-            // A name that holds no value is a function, a constructor or an
-            // intrinsic, and has its own signature.
-            if !self.name_holds_a_value(name) {
-                return None;
-            }
+        // A name that holds no value is a function, a constructor or an
+        // intrinsic, and has its own signature.
+        if func.name().is_some() && !self.holds_a_value(func) {
+            return None;
         }
         self.fn_type_sig(func.id)
     }
@@ -2357,6 +2355,7 @@ impl<'a> MirLowerer<'a> {
                 self.comptime_len_here(name).and_then(|n| u32::try_from(n).ok())
             }
             ExprKind::Ident(name) => {
+                let name = self.ctx.const_key_at(count.id).unwrap_or(name);
                 let fact = self.const_facts.get(name)?;
                 let still_the_const = self.locals.get(name).is_none_or(|(l, _)| self.builder.is_const(*l));
                 match fact {
@@ -2750,6 +2749,8 @@ impl<'a> MirLowerer<'a> {
     }
 
     fn lower_ident(&mut self, expr: &Expr, name: &str) -> Result<TypedOperand, LoweringError> {
+            // A dependency's const goes by its key, not the name as written.
+            let name = self.ctx.const_key_at(expr.id).unwrap_or(name);
             // A `comptime N` parameter: the number this instance was made for.
             // It shadows a module const of the same name, not a local.
             if let Some(n) = self.comptime_len_here(name) {
@@ -3104,7 +3105,7 @@ impl<'a> MirLowerer<'a> {
             // copy of the callee is lowered under that symbol: the checker's
             // type for the callee is its signature, modes and all.
             let stand_in_sig: Option<super::FuncSig> = (self.ctx.stand_in
-                && func.name().is_some_and(|n| !self.name_holds_a_value(n))
+                && func.name().is_some() && !self.holds_a_value(func)
                 && self.callee_sig(expr.id).is_none())
             .then(|| self.fn_type_sig(func.id))
             .flatten();
@@ -3147,7 +3148,7 @@ impl<'a> MirLowerer<'a> {
             // consts holding a function: lower the callee expression and emit
             // an indirect ClosureCall. A local is called through below.
             let named_function = func.name().filter(|name| {
-                self.locals.contains_key(*name) || !self.name_holds_a_value(name)
+                self.locals.contains_key(*name) || !self.holds_a_value(func)
             });
             // A builtin is a name with no Rask body behind it. `skip`, `drop`
             // and `expect_fail` aren't reserved, so a program's own function
@@ -3866,17 +3867,8 @@ impl<'a> MirLowerer<'a> {
             // enum variant resolution on the resolved type.
             if let Some(name) = object.name() {
                 if self.ctx.package_modules.contains(name) {
-                    // A value first. `libpkg.LIMIT` names the dependency's
-                    // `public const LIMIT`, and everything below this reads
-                    // the field as a *type* — so the const fell through to
-                    // the opaque fallback and every reference to one came
-                    // out as an uninitialised i64, which prints 0 whatever
-                    // the const's type is (#1123).
-                    if self.name_holds_a_value(field) {
-                        if let Some((local_id, ty)) = self.materialize_module_const(field)? {
-                            return Ok((MirOperand::Local(local_id), ty));
-                        }
-                    }
+                    // `libpkg.LIMIT`, a value, arrives as the bare `LIMIT`
+                    // (`call_module_functions_bare`); what's left is a type.
                     // A type reached through the package: what the checker
                     // typed the path as.
                     let named = self.ctx.lookup_raw_type(expr.id).map(|t| self.ctx.type_to_mir(&t));
@@ -3916,7 +3908,7 @@ impl<'a> MirLowerer<'a> {
             // is the middle segment naming an enum that has this variant,
             // with the head naming no local.
             if let ExprKind::Field { object: head, .. } = &object.kind {
-                if matches!(&head.kind, ExprKind::Ident(n) if !self.name_holds_a_value(n)) {
+                if matches!(&head.kind, ExprKind::Ident(_)) && !self.holds_a_value(head) {
                     if let Some(op) = self.enum_type_of_node(expr.id).and_then(|t| self.lower_enum_variant(&t, field)) {
                         return Ok(op);
                     }
@@ -3931,8 +3923,8 @@ impl<'a> MirLowerer<'a> {
             // A module const isn't a local either, and it holds a value:
             // `ORIGIN.y` on `const ORIGIN: Point` read as a variant of a type
             // named `ORIGIN`, came back as the tag stub, and printed 0.
-            if let Some(name) = object.name() {
-                if !self.name_holds_a_value(name) {
+            if object.name().is_some() {
+                if !self.holds_a_value(object) {
                     if let Some(op) = self.enum_type_of_node(expr.id).and_then(|t| self.lower_enum_variant(&t, field)) {
                         return Ok(op);
                     }
@@ -8027,7 +8019,7 @@ impl<'a> MirLowerer<'a> {
         let Some(enum_name) = object.name() else {
             return Ok(None);
         };
-        if self.name_holds_a_value(enum_name) {
+        if self.holds_a_value(object) {
             return Ok(None);
         }
         // `E?`, as the checker typed the call.
@@ -9589,7 +9581,7 @@ impl<'a> MirLowerer<'a> {
         match &pattern.kind {
             PatternKind::Literal(lit) => Ok(Some(self.emit_literal_eq(value, lit)?)),
             PatternKind::Ident(name) if self.pattern_constant(pattern) => {
-                Ok(Some(self.emit_constant_eq(value, name)?))
+                Ok(Some(self.emit_constant_eq(value, pattern.id, name)?))
             }
             PatternKind::Ident(_) => Ok(None),
             PatternKind::Range { start, end } => {

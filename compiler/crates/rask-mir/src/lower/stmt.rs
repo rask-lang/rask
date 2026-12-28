@@ -2098,6 +2098,7 @@ impl<'a> MirLowerer<'a> {
             let answer = match &fact.kind {
                 // A module const with a literal value.
                 ExprKind::Ident(name) => {
+                    let name = self.ctx.const_key_at(fact.id).unwrap_or(name);
                     let fact = self.const_facts.get(name)?;
                     let still_the_const = self.locals.get(name).is_none_or(|(l, _)| self.builder.is_const(*l));
                     return still_the_const.then(|| fact.clone());

@@ -662,8 +662,8 @@ pub struct TypeChecker {
     /// Module constants whose value is known here: a literal, a nominal
     /// type's constructor around one, or another such constant. A constant
     /// pattern with a known value counts as that literal for dead arms and
-    /// bool coverage (type.enums/PM9).
-    pub(super) const_values: HashMap<String, rask_ast::expr::Literal>,
+    /// bool coverage (type.enums/PM9). By the const's `Decl` id.
+    pub(super) const_values: HashMap<NodeId, rask_ast::expr::Literal>,
     /// The module constants an annotation argument may name (type.annotations/AN3).
     pub(super) annotation_consts: HashMap<String, annotations::ConstArg>,
     /// D2: `discard` on a Copy type, checked after literal defaulting.
@@ -1522,7 +1522,7 @@ impl TypeChecker {
                 })
                 .collect(),
             file_packages: self.resolved.file_packages.clone(),
-            function_symbols: self.resolved.function_symbols.clone(),
+            link_symbols: self.resolved.link_symbols.clone(),
             conformance_disambiguation: self.conformance_disambiguation,
             conformance_interfaces: self.conformance_interfaces,
             error_wraps,
@@ -1721,6 +1721,7 @@ fn heap_calls_allocate(resolved: &ResolvedProgram, decls: &mut [Decl]) {
 /// A dependency's function reached through its package, `libpkg.helper()`,
 /// is the same: the resolver's answer says which `helper` it is, so the bare
 /// spelling loses nothing, even when the program has a `helper` of its own.
+/// A package const read as `libpkg.LIMIT` becomes `LIMIT` the same way.
 ///
 /// The call keeps its node id; the callee takes the module name's, resolved
 /// to the function now.
@@ -1741,9 +1742,11 @@ fn call_module_functions_bare(mut resolved: ResolvedProgram, decls: &mut [Decl])
             let is_function = |r: &ResolvedProgram, id| {
                 matches!(kind_of(r, id), Some(SymbolKind::Function { .. } | SymbolKind::ExternFunction { .. }))
             };
-            // `libpkg.helper` as a value: the same function, named bare.
+            // `libpkg.helper` or `libpkg.LIMIT` as a value: the same declaration, named bare.
             if let ExprKind::Field { object, field, .. } = &e.kind {
-                if is_package(self.resolved, object.id) && is_function(self.resolved, e.id) {
+                let is_value = is_function(self.resolved, e.id)
+                    || matches!(kind_of(self.resolved, e.id), Some(SymbolKind::Constant { .. }));
+                if is_package(self.resolved, object.id) && is_value {
                     e.kind = ExprKind::Ident(field.clone());
                 }
                 return;

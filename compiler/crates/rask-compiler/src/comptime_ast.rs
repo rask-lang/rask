@@ -131,7 +131,7 @@ pub(crate) fn fold_on_ast(
             let quota = quota_of(c, decl.span, &mut fold.diags);
             let declared = c.ty.as_ref().map(|t| fold.ctx.resolve_type_expr(t));
             if let Some(v) = fold.fold(&c.init, quota, declared) {
-                fold.folded.consts.insert(c.name.clone(), c.init.id);
+                fold.folded.consts.insert(rask_mir::lower::const_key(&typed.link_symbols, decl, c), c.init.id);
                 fold.interp.define_global(c.name.clone(), v);
             }
         } else {

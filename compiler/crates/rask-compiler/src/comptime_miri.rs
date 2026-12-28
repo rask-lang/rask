@@ -23,7 +23,7 @@ use rask_ast::stmt::Stmt;
 use rask_ast::{NodeId, SourceMap, Span};
 use rask_check::TypedProgram;
 use rask_diagnostics::Diagnostic;
-use rask_mir::lower::{const_init_fn_name, const_slot_name, MirContext};
+use rask_mir::lower::{const_init_fn_name, const_key, const_slot_name, MirContext};
 use rask_mir::{Folded, FoldedNode, FoldedStmt, MirType};
 use rask_miri::{Allowed, Limits, Stop};
 use rask_mono::MonoProgram;
@@ -43,7 +43,8 @@ enum Job<'a> {
     /// A module const. A `comptime` one is recorded and its failure is an
     /// error; any other runs only so compile-time code can read it, and a
     /// failure leaves it to run time (`const S = Shared.new(…)`).
-    Const { decl: &'a ConstDecl, span: Span, comptime: bool },
+    /// `key` is the name it goes by in MIR (`rask_mir::lower::const_key`).
+    Const { key: String, decl: &'a ConstDecl, span: Span, comptime: bool },
     /// A `comptime` value inside a body, as the const `name`.
     Value { name: String, expr: &'a Expr },
     /// A `comptime if`'s condition, as the const `name`.
@@ -160,8 +161,9 @@ fn jobs<'a>(decls: &'a [Decl], typed: &'a TypedProgram, run_tests: bool) -> Vec<
     let comptime_fns = comptime_fn_decls(decls);
     for decl in decls {
         if let DeclKind::Const(c) = &decl.kind {
-            if seen.insert(c.name.as_str()) {
-                jobs.push(Job::Const { decl: c, span: decl.span, comptime: is_comptime_init(&c.init, &comptime_fns, typed) });
+            let key = const_key(&typed.link_symbols, decl, c);
+            if seen.insert(key.clone()) {
+                jobs.push(Job::Const { key, decl: c, span: decl.span, comptime: is_comptime_init(&c.init, &comptime_fns, typed) });
             }
         }
     }
@@ -268,16 +270,16 @@ struct Run<'a, 'c> {
 impl Run<'_, '_> {
     fn job(&mut self, job: &Job) {
         match job {
-            Job::Const { decl, comptime: false, .. } => {
-                if self.slots.contains_key(&decl.name) {
-                    let _ = call(self.program, &const_init_fn_name(&decl.name), DEFAULT_BRANCH_QUOTA);
+            Job::Const { key, comptime: false, .. } => {
+                if self.slots.contains_key(key) {
+                    let _ = call(self.program, &const_init_fn_name(key), DEFAULT_BRANCH_QUOTA);
                 }
             }
-            Job::Const { decl, span, comptime: true } => {
+            Job::Const { key, decl, span, comptime: true } => {
                 let quota = quota_of(decl, *span, &mut self.diags);
                 let declared = decl.ty.as_ref().map(|t| self.prog.ctx.resolve_type_expr(t));
-                if self.value(&decl.name, &decl.init, quota, declared) {
-                    self.folded.consts.insert(decl.name.clone(), decl.init.id);
+                if self.value(key, &decl.init, quota, declared) {
+                    self.folded.consts.insert(key.clone(), decl.init.id);
                 }
             }
             Job::Value { name, expr } => {

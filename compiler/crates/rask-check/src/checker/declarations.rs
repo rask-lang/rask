@@ -3876,7 +3876,7 @@ impl TypeChecker {
                     self.define_local_module_const(c.name.clone(), init_ty);
                 }
                 if let Some(value) = self.constant_initializer_value(&c.init) {
-                    self.const_values.insert(c.name.clone(), value);
+                    self.const_values.insert(decl.id, value);
                 }
 
             }

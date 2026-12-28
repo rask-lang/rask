@@ -1288,7 +1288,7 @@ mod tests {
             catch_block_errors: HashMap::new(),
             arm_widenings: std::collections::HashMap::new(),
             file_packages: std::collections::HashMap::new(),
-            function_symbols: std::collections::HashMap::new(),
+            link_symbols: std::collections::HashMap::new(),
             conformance_disambiguation: std::collections::HashMap::new(),
             conformance_interfaces: std::collections::HashMap::new(),
             error_wraps: std::collections::HashMap::new(),

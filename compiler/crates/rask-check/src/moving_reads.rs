@@ -155,7 +155,7 @@ impl Found<'_> {
         // A module `const` has no owner to take it from: each read is a
         // fresh copy of the value.
         let constant = self.typed.resolutions.get(&e.id).and_then(|s| self.typed.symbols.get(*s));
-        if constant.is_some_and(|s| matches!(s.kind, rask_resolve::SymbolKind::Constant)) {
+        if constant.is_some_and(|s| matches!(s.kind, rask_resolve::SymbolKind::Constant { .. })) {
             return false;
         }
         let Some(ty) = self.typed.node_types.get(&e.id) else { return false };
