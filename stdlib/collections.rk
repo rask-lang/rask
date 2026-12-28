@@ -546,7 +546,7 @@ extend Vec<T> where T: Equal {
     /// is released exactly once.
     @shrinks
     @drops_elements
-    public func remove_adjacent_duplicates(mutate self) {
+    public func remove_adjacent_duplicates(mutate self) -> void {
         let n = self.len()
         if n <= 1 {
             return
