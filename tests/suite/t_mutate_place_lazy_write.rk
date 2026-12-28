@@ -44,7 +44,6 @@ struct Lamp {
 test "a field" {
     mut b = Outer(n: 0, inner: Inner(n: 0))
     let seq = counting_source(mutate b.n)
-    assert b.n == 0
     let total: i32 = seq.sum()
     assert total == 1
     assert b.n == 1

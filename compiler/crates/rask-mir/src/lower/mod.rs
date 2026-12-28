@@ -2748,9 +2748,12 @@ pub struct MirLowerer<'a> {
     /// While a closure body is lowered: its captures that are a `mutate`
     /// parameter of type `any I` of the enclosing function (TR18).
     pub(crate) lent_captures: std::collections::HashSet<String>,
-    /// Replacements of such a capture, handed to the enclosing function
-    /// once the closure body is done.
-    pub(crate) captured_lent_replacements: Vec<crate::LentReplacement>,
+    /// When the declaration being lowered is a copy of a generic body: what
+    /// that copy got wrong at its types, for the call that chose them. Kept
+    /// here, not on the builder, because a closure, `spawn` block or thunk
+    /// in the body is lowered on a builder of its own, and what it does
+    /// belongs to this copy all the same.
+    pub(crate) instance: Option<crate::InstanceOf>,
     /// While a `for` body over a sequence is lowered: its exits to the
     /// enclosing function, each with the loop's variables it moved.
     pub(crate) seq_exits: Option<SeqExits>,
@@ -2918,6 +2921,48 @@ pub(crate) struct CatchFrame {
 }
 
 impl<'a> MirLowerer<'a> {
+    /// This declaration is a copy of a generic body.
+    pub(crate) fn in_instance(&self) -> bool {
+        self.instance.is_some()
+    }
+
+    /// This declaration is a copy of a generic body at a type that must be
+    /// consumed.
+    pub(crate) fn instance_is_linear(&self) -> bool {
+        self.instance.as_ref().is_some_and(|i| i.linear)
+    }
+
+    pub(crate) fn note_element_loss_record(&mut self, loss: crate::ElementLoss) {
+        if let Some(instance) = self.instance.as_mut() {
+            instance.element_losses.push(loss);
+        }
+    }
+
+    /// A `take` on a `Shared` of type parameter `param`, wrong in this
+    /// instance when `param` is no value consumed exactly once here.
+    pub(crate) fn note_generic_take(&mut self, param: &str, at: rask_ast::Span) {
+        let Some(instance) = self.instance.as_mut() else { return };
+        if let Some((_, ty)) = instance.plain_params.iter().find(|(p, _)| p == param) {
+            let take = crate::PlainTake { param: param.to_string(), type_arg: ty.clone(), at };
+            instance.plain_takes.push(take);
+        }
+    }
+
+    /// `param = v` on a `mutate` parameter that is an `any I` in this
+    /// instance. Outside an instance the type checker already refused it.
+    pub(crate) fn note_lent_replacement_record(&mut self, replacement: crate::LentReplacement) {
+        if let Some(instance) = self.instance.as_mut() {
+            instance.lent_replacements.push(replacement);
+        }
+    }
+
+    /// A copy this instance can't make: see `InstanceOf::handle_copies`.
+    pub(crate) fn note_handle_copy_record(&mut self, copy: crate::HandleCopy) {
+        if let Some(instance) = self.instance.as_mut() {
+            instance.handle_copies.push(copy);
+        }
+    }
+
     /// The signature of the program function, stdlib native or C function
     /// `callee` names.
     fn signature(&self, callee: &crate::Callee) -> Option<&FuncSig> {
@@ -4160,8 +4205,7 @@ impl<'a> MirLowerer<'a> {
         let shared = if lc == rc {
             lc
         } else if Self::same_number_family(&lc, &rc) {
-            let target = self.ctx.target();
-            if rask_layout::size_of(&rc, target) > rask_layout::size_of(&lc, target) { rc } else { lc }
+            self.meeting_number(lc, rc)
         } else {
             return (left, right);
         };
@@ -4173,6 +4217,33 @@ impl<'a> MirLowerer<'a> {
         let left = self.wrap_into(site, left, left_ty, &wrapper, true);
         let right = self.wrap_into(site, right, right_ty, &wrapper, true);
         (left, right)
+    }
+
+    /// The number type two of one family compare in: the wider, or for a
+    /// signed and an unsigned integer, a signed type holding every value of
+    /// both. Widened to the larger alone, `-1i32 == u64?(u64::MAX)` read the
+    /// `-1` as `u64::MAX` and answered true, where the bare compare answers
+    /// by value and says false.
+    ///
+    /// Over `u128` no signed type holds both, so that pair still meets at the
+    /// wider (#2419).
+    fn meeting_number(&self, a: MirType, b: MirType) -> MirType {
+        let target = self.ctx.target();
+        let size = |t: &MirType| rask_layout::size_of(t, target);
+        if a.is_int_like() && a.is_unsigned() != b.is_unsigned() {
+            let (signed, unsigned) = if a.is_unsigned() { (b, a) } else { (a, b) };
+            if size(&signed) > size(&unsigned) {
+                return signed;
+            }
+            match size(&unsigned) {
+                1 => return MirType::I16,
+                2 => return MirType::I32,
+                4 => return MirType::I64,
+                8 => return MirType::I128,
+                _ => return unsigned,
+            }
+        }
+        if size(&b) > size(&a) { b } else { a }
     }
 
     /// Both integers or both floats: a pair where the narrower widens into
@@ -5456,7 +5527,7 @@ impl<'a> MirLowerer<'a> {
             assign_loan: None,
             linear_bindings: HashMap::new(),
             lent_captures: std::collections::HashSet::new(),
-            captured_lent_replacements: Vec::new(),
+            instance: None,
             seq_exits: None,
             parent_name: func_name,
             pointer_checks: PointerChecks::of(&fn_decl.attrs),
@@ -5494,7 +5565,7 @@ impl<'a> MirLowerer<'a> {
                 .iter()
                 .find(|b| ctx.type_defs.holds_linear_value(&b.ty))
                 .map(|b| (b.param.clone(), shown(&b.ty)));
-            lowerer.builder.note_instance(crate::InstanceOf {
+            lowerer.instance = Some(crate::InstanceOf {
                 generic: fn_decl.name.clone(),
                 type_args: args.iter().map(|b| format!("{} = {}", b.param, shown(&b.ty))).collect::<Vec<_>>().join(", "),
                 linear: linear_param.is_some(),
@@ -5507,6 +5578,7 @@ impl<'a> MirLowerer<'a> {
                     .collect(),
                 plain_takes: Vec::new(),
                 lent_replacements: Vec::new(),
+                handle_copies: Vec::new(),
             });
         }
         // A stdlib method that hands back a view says so in its declaration;
@@ -5786,6 +5858,7 @@ impl<'a> MirLowerer<'a> {
         };
 
         let mut main_fn = lowerer.builder.finish();
+        main_fn.instance = lowerer.instance.take();
         main_fn.is_extern_c = fn_decl.abi.is_some();
         main_fn.span = decl.span;
         main_fn.inline_hint = fn_decl.attrs.iter().any(|a| a.is("inline"));
@@ -5797,10 +5870,12 @@ impl<'a> MirLowerer<'a> {
         // A function lowering made up on the way (an ensure thunk, a wrapper
         // around a closure) has no declaration of its own; a stack overflow
         // caught at its entry is reported at the function it was made for.
+        let made_for = result[0].id;
         result.extend(lowerer.synthesized_functions.into_iter().map(|mut f| {
             if f.span.end == 0 {
                 f.span = decl.span;
             }
+            f.made_for = Some(made_for);
             f
         }));
         for c in &const_init_thunks {

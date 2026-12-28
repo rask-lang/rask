@@ -820,12 +820,6 @@ impl<'a> MirLowerer<'a> {
             self.seq_exits = saved_exits;
             self.linear_bindings = saved_linear;
             self.lent_captures = saved_lent;
-            // Outside every closure again, the enclosing function owns them.
-            if self.lent_captures.is_empty() {
-                for r in std::mem::take(&mut self.captured_lent_replacements) {
-                    self.builder.note_lent_replacement(r);
-                }
-            }
             self.restore_names(outer_param_names);
 
             let (body_val, _body_ty) = body_result?;
