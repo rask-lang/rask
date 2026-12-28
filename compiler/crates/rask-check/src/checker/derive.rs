@@ -641,7 +641,16 @@ impl TypeChecker {
                         // the stdlib does: `Color.Red` in `terminal.Color`'s
                         // `eq` is the stdlib's `Color`, whatever the program
                         // calls `Color`.
-                        let outer = self.current_self_type.replace(Type::Named(id));
+                        //
+                        // `self` is the type over its parameters too, as in a
+                        // written `extend Bx<T>`. Left as the bare `Bx`, the
+                        // `self.compare(other)` a derived `lt` makes recorded
+                        // a receiver with no arguments, so no instance of it
+                        // could say which `compare` to run: `a < b` on a
+                        // `Bx<string>` reached the unspecialised body and MIR
+                        // refused it.
+                        let own = Self::self_type_with_params(id, self.types.get(id).map(|d| d.type_params()).unwrap_or(&[]));
+                        let outer = self.current_self_type.replace(own);
                         let outer_mode = self.types.stdlib_mode;
                         let outer_pkg = self.types.package;
                         self.types.stdlib_mode = matches!(self.types.declared_by(id), TypeOwner::Stdlib);

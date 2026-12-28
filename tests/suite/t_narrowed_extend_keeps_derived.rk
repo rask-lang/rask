@@ -30,3 +30,29 @@ test "an enum narrowed to one instance" {
     assert "{ps:debug}" == "a pick of strings"
     assert "{pi:debug}" == "Pick.Two(1, 2)"
 }
+
+struct Cx<T> { v: T }
+
+extend Cx<i64> {
+    func eq(self, other: Cx<i64>) -> bool { return self.v % 10 == other.v % 10 }
+    func compare(self, other: Cx<i64>) -> Ordering {
+        if self.v > other.v { return Ordering.Less }
+        if self.v < other.v { return Ordering.Greater }
+        return Ordering.Equal
+    }
+}
+
+test "eq written for Cx<i64> leaves the derived eq to Cx<string>" {
+    assert Cx(v: 3) == Cx(v: 13)
+    assert Cx(v: 3) != Cx(v: 4)
+    assert Cx(v: "a") != Cx(v: "b")
+    assert Cx(v: "a") == Cx(v: "a")
+}
+
+test "compare written for Cx<i64> leaves the derived compare to Cx<string>" {
+    assert Cx(v: 5) < Cx(v: 1)
+    assert Cx(v: "a") < Cx(v: "b")
+    mut xs = Vec.from([Cx(v: 1), Cx(v: 3), Cx(v: 2)])
+    xs.sort()
+    assert xs[0].v == 3
+}

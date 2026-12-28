@@ -3202,7 +3202,7 @@ impl TypeChecker {
     /// bare type constructor. `h == kept` on two `Handle<Entity>` values then
     /// reported "expected `Handle`, found `Handle<Entity>`" — the derived `eq`
     /// took its parameter as bare `Handle` (#661).
-    fn self_type_with_params(id: rask_types::TypeId, type_params: &[String]) -> Type {
+    pub(super) fn self_type_with_params(id: rask_types::TypeId, type_params: &[String]) -> Type {
         if type_params.is_empty() {
             return Type::Named(id);
         }

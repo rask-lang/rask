@@ -73,3 +73,15 @@ test "sort agrees with <" {
     check v[2].r.n == 1
     check v[0] < v[1]
 }
+
+struct Gen<T> { v: T }
+enum Either<T> { Lo(T), Hi(T) }
+
+test "derived < on generic instances" {
+    check Gen(v: "a") < Gen(v: "b")
+    check Gen(v: 2) > Gen(v: 1)
+    check Gen(v: Rev(n: 1)) > Gen(v: Rev(n: 2))
+    let lo: Either<string> = Either.Lo("z")
+    let hi: Either<string> = Either.Hi("a")
+    check lo < hi
+}
