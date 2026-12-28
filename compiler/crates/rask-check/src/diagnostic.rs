@@ -1299,11 +1299,39 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("`take` leaves `none` behind, so the place has to have an absent branch to leave [type.optionals/OPT32]")
             }
 
-            TakeOnImmutablePlace { name, span } => {
-                Diagnostic::error(format!("`take` would empty `{}`, which is a `let` binding", name))
+            TakeOnImmutablePlace { name, kind, span } => {
+                use crate::checker::BindingKind as K;
+                let (what, fix) = match kind {
+                    K::Param => (
+                        "a parameter that borrows".to_string(),
+                        format!("declare it `mutate {name}: …` to empty it for the caller, or `take {name}: …` to own it"),
+                    ),
+                    K::Bound(crate::BoundFrom::Payload) => (
+                        "a binding read out of another value".to_string(),
+                        "`take` the slot in the value it was read out of, which has to be writable".to_string(),
+                    ),
+                    K::Bound(crate::BoundFrom::Element) => (
+                        "a read-only loop element".to_string(),
+                        format!("walk the collection with `for mutate {name} in …`"),
+                    ),
+                    K::Bound(crate::BoundFrom::ReadOnlySource) => (
+                        "an element of a read-only binding".to_string(),
+                        "declare the collection `mut`, or take the parameter as `mutate`".to_string(),
+                    ),
+                    K::WithRead => (
+                        "bound from a shared read lock".to_string(),
+                        format!("with shared.write() as {name} {{ … }}"),
+                    ),
+                    K::ModuleConst => (
+                        "a module `const`".to_string(),
+                        "keep the value somewhere writable: a `mut` local, or a field of a value you own".to_string(),
+                    ),
+                    K::Let | K::Mut | K::MutateParam => ("a `let` binding".to_string(), format!("declare it `mut {name} = …`")),
+                };
+                Diagnostic::error(format!("`take` would empty `{name}`, which is {what}"))
                     .with_code("E0366")
                     .with_primary(*span, "not writable")
-                    .with_fix(format!("declare it `mut {} = …`", name))
+                    .with_fix(fix)
                     .with_why("`take` writes `none` back into the slot — that's a mutation [type.optionals/OPT32]")
             }
 

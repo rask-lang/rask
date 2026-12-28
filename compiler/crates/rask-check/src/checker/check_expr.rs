@@ -2402,6 +2402,7 @@ impl TypeChecker {
                     if kind.is_read_only() {
                         self.errors.push(TypeError::TakeOnImmutablePlace {
                             name,
+                            kind,
                             span: expr.span,
                         });
                     }

@@ -384,7 +384,8 @@ pub enum TypeError {
     TakeOnNonOptional { found: Type, span: Span },
     /// OPT32: `take` empties the slot, so the slot has to be writable.
     #[error("`take` needs a mutable place")]
-    TakeOnImmutablePlace { name: String, span: Span },
+    /// `kind` says what `name` is, which decides the remedy.
+    TakeOnImmutablePlace { name: String, kind: super::BindingKind, span: Span },
     /// std.api/SD4: the wrapper shapes have no methods; the operator replaces it.
     #[error("no method `{method}` on `{receiver}`")]
     WrapperMethodCut {
