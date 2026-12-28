@@ -1065,9 +1065,10 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     (K::LinearWildcardDiscard { position, type_name: p.ty }, p.at)
                 }
                 Finding::GaveAwayBorrowed { name, at, owner, to, again } => match owner {
-                    Lender::Param { declared_at, is_mutate, of_closure, cloneable } => {
+                    Lender::Param { declared_at, is_mutate, of_closure, cloneable, captured } => {
                         let sink = to;
-                        (K::ConsumeBorrowedParam { name, declared_at, is_mutate, sink, of_closure, cloneable, again }, at)
+                        let only_a_copy = again || captured;
+                        (K::ConsumeBorrowedParam { name, declared_at, is_mutate, sink, of_closure, cloneable, only_a_copy }, at)
                     }
                     Lender::Capture { closure_at, ty, linear } => (
                         K::ConsumeBorrowedCapture { name, closure_at, ty: Some(ty).filter(|t| !t.is_empty()), linear },

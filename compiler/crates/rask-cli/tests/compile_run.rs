@@ -12066,7 +12066,7 @@ fn borrowed_param_given_away_suggests_clone() {
          func main() {}\n",
     );
     assert!(looped.contains("E0835") && looped.contains("`p.clone()`"), "{looped}");
-    assert!(looped.contains("this runs again"), "{looped}");
+    assert!(looped.contains("taking `p` wouldn't help here"), "{looped}");
     assert!(!looped.contains("this function should own it"), "{looped}");
 
     let once = check_output(
@@ -12085,4 +12085,35 @@ fn borrowed_param_given_away_suggests_clone() {
     );
     assert!(resource.contains("E0835") && resource.contains("take it"), "{resource}");
     assert!(!resource.contains(".clone()"), "{resource}");
+
+    // `Box<T>` is Cloneable only when its `T` is: with a bare `T` the
+    // caller's `Box<Conn>` would be closed twice through the copy.
+    let open = check_output(
+        "struct Holder<T> { v: T }\n\
+         func keep<T>(b: Holder<T>) -> Vec<Holder<T>> {\n    mut out: Vec<Holder<T>> = Vec.new()\n    out.push(b)\n    return out\n}\n\
+         func main() {}\n",
+    );
+    assert!(open.contains("E0835") && !open.contains(".clone()"), "{open}");
+
+    // A closure can't take what it captured either, so only the copy is offered.
+    let captured = check_output(
+        "struct Pet { name: string }\n\
+         func twice(f: func()) {\n    f()\n    f()\n}\n\
+         func keep(p: Pet) {\n    mut out: Vec<Pet> = Vec.new()\n    twice(|| {\n        out.push(p)\n    })\n}\n\
+         func main() {}\n",
+    );
+    assert!(captured.contains("`p.clone()`") && captured.contains("wouldn't help here"), "{captured}");
+
+    // A field's own type decides, not the parameter's: `Owner` is Cloneable
+    // by hand, `Bag` isn't.
+    let field = check_output(
+        "interface Speak {\n    func say(self) -> string\n}\n\
+         struct Bag { s: any Speak }\n\
+         extend Bag {\n    public func finish(take self) -> string { return self.s.say() }\n}\n\
+         struct Owner { bag: Bag, n: i64 }\n\
+         Owner implements Cloneable {\n    func clone(self) -> Owner { panic(\"no\") }\n}\n\
+         func handle(o: Owner) -> string {\n    return o.bag.finish()\n}\n\
+         func main() {}\n",
+    );
+    assert!(field.contains("E0835") && !field.contains(".clone()"), "{field}");
 }

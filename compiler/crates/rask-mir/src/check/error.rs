@@ -248,9 +248,11 @@ pub enum OwnershipErrorKind {
         of_closure: bool,
         /// Its declared type is Cloneable: handing on a copy is the fix.
         cloneable: bool,
-        /// The give-away can run again in the same call (a loop): taking
-        /// the parameter would only move the error to the second pass.
-        again: bool,
+        /// `take` on the declaration wouldn't fix it: the give-away runs
+        /// again in one call (a loop), so the second pass would find the
+        /// value gone, or it sits in a closure, which can't give away what
+        /// it captured.
+        only_a_copy: bool,
     },
 
     /// mem.parameters/PM2 with PM6: a `mutate` parameter consumed and not

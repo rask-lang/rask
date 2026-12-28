@@ -53,7 +53,9 @@ pub enum Lender {
     /// The caller, through a parameter without `take` declared at
     /// `declared_at`. `cloneable`: its declared type is Cloneable, so a
     /// copy could go where the value can't (false when not known).
-    Param { declared_at: Span, is_mutate: bool, of_closure: bool, cloneable: bool },
+    /// `captured`: a closure captured it from the function that declares
+    /// it, so it can't be taken there either (mem.closures).
+    Param { declared_at: Span, is_mutate: bool, of_closure: bool, cloneable: bool, captured: bool },
     /// The frame that built the closure at `closure_at`: the value is one
     /// of its captures.
     Capture { closure_at: Span, ty: String, linear: bool },
@@ -95,7 +97,13 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
             if let Some((source, loop_at)) = d.lent_by {
                 return func.moving_locals.contains_key(&l).then_some(Lender::SequenceItem { source, loop_at });
             }
-            return Some(Lender::Param { declared_at: d.at, is_mutate: false, of_closure: d.of_closure, cloneable: d.cloneable });
+            return Some(Lender::Param {
+                declared_at: d.at,
+                is_mutate: false,
+                of_closure: d.of_closure,
+                cloneable: d.cloneable,
+                captured: true,
+            });
         }
         return Some(Lender::Capture { closure_at: c.closure_at, ty: c.ty.clone(), linear: c.linear });
     }
@@ -162,6 +170,7 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
             is_mutate: q.mode == ParamMode::Mutate,
             of_closure: true,
             cloneable: false,
+            captured: false,
         });
     }
     let d = func.declared_params.iter().find(|d| d.local == l)?.clone();
@@ -186,6 +195,7 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
         is_mutate: mode == ParamMode::Mutate,
         of_closure: d.of_closure,
         cloneable: d.cloneable,
+        captured: false,
     })
 }
 

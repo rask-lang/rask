@@ -2419,6 +2419,23 @@ impl<'a> MirContext<'a> {
         }
     }
 
+    /// Whether a parameter declared as `ty` can be cloned whatever the
+    /// caller binds: every type parameter it mentions is bounded Cloneable
+    /// or Copy. `Box<T>` with a bare `T` isn't, though its shape alone
+    /// passes, and a caller's `Box<Conn>` would then be closed twice.
+    pub fn declared_cloneable(&self, ty: &Type) -> bool {
+        let bounded = |n: &str| self.copy_params.contains(n) || self.param_bounded_by(n, "Cloneable");
+        let open = ty.contains(&|t| {
+            matches!(t, Type::UnresolvedNamed(n) | Type::UnresolvedGeneric { name: n, .. }
+                if self.is_own_type_param(n) && !bounded(n))
+        });
+        match ty {
+            _ if open => false,
+            Type::UnresolvedNamed(n) if self.is_own_type_param(n) => true,
+            _ => rask_check::implements_interface(self.type_defs, ty, "Cloneable"),
+        }
+    }
+
     /// Whether a value of `ty` can be cloned. In a stand-in a bare type
     /// parameter can when a bound says so: `Cloneable`, or one that makes it
     /// Copy (all Copy types are Cloneable, mem.value).
@@ -5877,8 +5894,7 @@ impl<'a> MirLowerer<'a> {
                 of_closure: false,
                 linear,
                 declared,
-                // As declared, so a `T` without a Cloneable bound isn't.
-                cloneable: declared_ty.is_some_and(|t| ctx.cloneable(t)),
+                cloneable: declared_ty.is_some_and(|t| ctx.declared_cloneable(t)),
                 deleting: param.is_deleting,
                 holds_rack: checked_param.as_ref().is_some_and(|t| ctx.type_defs.holds_rack(t)),
                 pointee: scalar_mutate.then(|| param_ty.clone()),

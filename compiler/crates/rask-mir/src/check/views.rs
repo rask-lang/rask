@@ -2058,7 +2058,14 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
         if let MirStmtKind::Call { func: f, args, .. } = &stmt.kind {
             let field = args.first().and_then(|a| frame.view_op(a)).filter(|&v| !frame.is_element(v));
             if let Some(v) = field.filter(|_| program.consumes_receiver(f) && keeps_arg(modes, f, 0)) {
-                let owner = frame.region(v).and_then(|r| super::lender(func, r.root, true));
+                let owner = frame.region(v).and_then(|r| super::lender(func, r.root, true)).map(|o| match o {
+                    // What's given away is a field: whether the parameter as a
+                    // whole can be cloned says nothing about it.
+                    super::Lender::Param { declared_at, is_mutate, of_closure, captured, .. } => {
+                        super::Lender::Param { declared_at, is_mutate, of_closure, cloneable: false, captured }
+                    }
+                    other => other,
+                });
                 if let Some(owner) = owner {
                     found.push(Finding::GaveAwayBorrowed {
                         name: func.views[&v].path.clone(),
