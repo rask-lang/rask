@@ -1488,6 +1488,9 @@ pub enum TypeError {
         name: String,
         ty: Type,
         carrier: bool,
+        /// The calls that would consume it, spelled on `name` (`b.close()`).
+        /// Empty when the type has no consuming method.
+        consume: Vec<String>,
         span: Span,
     },
 

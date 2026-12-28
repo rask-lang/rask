@@ -783,10 +783,15 @@ impl TypeChecker {
                     // or a `Vec<Tok>` loses the `Tok` with no consume.
                     if self.is_resource_type(&resolved) || self.discard_loses(&resolved) {
                         let carrier = !self.is_resource_type(&resolved);
+                        // The fix names this type's own consuming calls, the
+                        // ones the leak errors offer; it used to say `.close()`
+                        // whether the type had one or not (#2483).
+                        let consume = if carrier { Vec::new() } else { self.types.consume_calls(&resolved, name) };
                         self.errors.push(TypeError::DiscardResourceType {
                             name: name.clone(),
                             ty: resolved,
                             carrier,
+                            consume,
                             span: stmt.span,
                         });
                     }
