@@ -157,6 +157,7 @@ int64_t rask_sim_net_read(int64_t fd, void *buf, size_t n);
 int64_t rask_sim_net_write(int64_t fd, const void *buf, size_t n);
 int     rask_sim_net_close(int64_t fd);
 int64_t rask_sim_net_dup(int64_t fd);
+int     rask_sim_net_shutdown_write(int64_t fd);
 void    rask_sim_net_addr(int64_t fd, int remote, char *out, size_t cap);
 int64_t rask_sim_net_udp_bind(const char *host, const char *port);
 int64_t rask_sim_net_send_to(int64_t fd, const void *buf, size_t n, const char *host, const char *port);

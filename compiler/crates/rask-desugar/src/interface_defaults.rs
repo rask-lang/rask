@@ -12,9 +12,12 @@
 //! than one shared function.
 
 use rask_ast::decl::{Decl, DeclKind, FnDecl};
+use rask_ast::package::Packages;
 use rask_ast::rewrite::{self, Rewrite};
 use rask_ast::ty::TypeExpr;
 use std::collections::{HashMap, HashSet};
+
+use crate::scope::{Key, Owner, Scope};
 
 /// Injected method positions, keyed by declaration index. The caller gives these
 /// bodies fresh NodeIds — a clone carries the interface's own ids, and `node_types`
@@ -28,54 +31,62 @@ pub(crate) type Injected = HashMap<usize, HashSet<usize>>;
 /// which is how resolve and the checker know to read its body under the
 /// stdlib's names: it says `IoError` and calls io.rk's private helpers, and
 /// the program may have neither in scope (#1624).
-pub(crate) fn inject(decls: &mut [Decl], stdlib: &[Decl]) -> Injected {
-    // Interface name → (super-interfaces as written, methods that came with a body).
-    let mut interfaces: HashMap<String, (Vec<TypeExpr>, Vec<FnDecl>)> = HashMap::new();
-    // Interface name → its type parameters (GT1), bound per conformance.
-    let mut params: HashMap<String, Vec<String>> = HashMap::new();
-    // The stdlib's, by the interface's own name: a program names one through
-    // its module (`io.Reader`), the stdlib's own super-interfaces bare.
-    let mut stdlib_interfaces: HashMap<String, (Vec<TypeExpr>, Vec<FnDecl>)> = HashMap::new();
-    let mut stdlib_params: HashMap<String, Vec<String>> = HashMap::new();
+///
+/// Interfaces and conformers are looked up through `packages`: two packages
+/// may each declare a `Shape` with its own defaults, and a conformance takes
+/// the one its package's code means.
+pub(crate) fn inject(decls: &mut [Decl], stdlib: &[Decl], packages: &Packages) -> Injected {
+    let scope = Scope::new(decls, packages);
+    let mut interfaces: HashMap<Key, Interface> = HashMap::new();
     for (decl, from_stdlib) in decls.iter().map(|d| (d, false)).chain(stdlib.iter().map(|d| (d, true))) {
-        let (interfaces, params) = if from_stdlib {
-            (&mut stdlib_interfaces, &mut stdlib_params)
-        } else {
-            (&mut interfaces, &mut params)
-        };
-        if let DeclKind::Interface(t) = &decl.kind {
-            // A `duck interface` is satisfied by shape, so there's no `extend` block
-            // to put a copy in.
-            if t.is_duck {
-                continue;
-            }
-            let defaults: Vec<FnDecl> = t
-                .methods
-                .iter()
-                .filter(|m| !m.body.is_empty())
-                .cloned()
-                .collect();
-            let supers = t.super_interfaces.clone();
-            params.insert(t.name.to_string(), t.type_params.iter().map(|p| p.name.clone()).collect());
-            interfaces.insert(t.name.to_string(), (supers, defaults));
+        let DeclKind::Interface(t) = &decl.kind else { continue };
+        // A `duck interface` is satisfied by shape, so there's no `extend` block
+        // to put a copy in.
+        if t.is_duck {
+            continue;
         }
+        interfaces.insert(
+            scope.key(decl, from_stdlib, &t.name),
+            Interface {
+                supers: t.super_interfaces.clone(),
+                defaults: t.methods.iter().filter(|m| !m.body.is_empty()).cloned().collect(),
+                params: t.type_params.iter().map(|p| p.name.clone()).collect(),
+            },
+        );
     }
-    if interfaces.values().chain(stdlib_interfaces.values()).all(|(_, d)| d.is_empty()) {
+    if interfaces.values().all(|i| i.defaults.is_empty()) {
         return Injected::new();
     }
-    // An interface named in the program is the program's own if it has one
-    // of that name, otherwise the stdlib's by its last segment. One named in
-    // a stdlib interface's header is the stdlib's: io.rk's bare `Reader`
-    // isn't a program's `Reader`.
-    type Found<'a> = (&'a (Vec<TypeExpr>, Vec<FnDecl>), Option<&'a Vec<String>>, bool);
-    let find = |name: &str, in_stdlib: bool| -> Option<Found<'_>> {
-        if !in_stdlib {
-            if let Some(i) = interfaces.get(name) {
-                return Some((i, params.get(name), false));
+    // The interface a name means, read where it was written: in a package's
+    // code (its own, then what it imports, then the stdlib's), or in a stdlib
+    // interface's header, where io.rk's bare `Reader` is the stdlib's.
+    let find = |from: Owner, name: &str| -> Option<Key> {
+        let path: Vec<String> = name.split('.').map(str::to_string).collect();
+        match from {
+            Owner::Stdlib => {
+                let key = (Owner::Stdlib, path.last()?.clone());
+                interfaces.contains_key(&key).then_some(key)
             }
+            Owner::Program(at) => scope.type_at(at, &path, path.len() - 1, |k| interfaces.contains_key(k)),
         }
-        let bare = name.rsplit('.').next().unwrap_or(name);
-        stdlib_interfaces.get(bare).map(|i| (i, stdlib_params.get(bare), true))
+    };
+
+    // The program's own structs and enums, so a conformance block finds the
+    // type it extends.
+    let types: HashSet<Key> = decls
+        .iter()
+        .filter_map(|d| match &d.kind {
+            DeclKind::Struct(s) => Some(scope.key(d, false, &s.name)),
+            DeclKind::Enum(e) => Some(scope.key(d, false, &e.name)),
+            _ => None,
+        })
+        .collect();
+    let type_of = |decl: &Decl, written: &str| -> Key {
+        let at = packages.at(decl.span);
+        let path: Vec<String> = written.split('.').map(str::to_string).collect();
+        scope
+            .type_at(at, &path, path.len() - 1, |k| types.contains(k))
+            .unwrap_or_else(|| scope.key(decl, false, written))
     };
 
     // Every method each type already has, and where: its own declaration or
@@ -85,12 +96,12 @@ pub(crate) fn inject(decls: &mut [Decl], stdlib: &[Decl]) -> Injected {
     // naming the interface. One exception: `Render<Html>` and `Render<Text>`
     // are two conformances, each with its own `render` and so its own copy of
     // a default (type.generics/GT7, #1759).
-    let mut owned: HashMap<(String, String), Vec<Option<TypeExpr>>> = HashMap::new();
+    let mut owned: HashMap<(Key, String), Vec<Option<TypeExpr>>> = HashMap::new();
     for decl in decls.iter() {
         let (ty, methods, header) = match &decl.kind {
-            DeclKind::Struct(s) => (s.name.to_string(), &s.methods, None),
-            DeclKind::Enum(e) => (e.name.to_string(), &e.methods, None),
-            DeclKind::Impl(i) => (i.target_ty.name().unwrap_or_default(), &i.methods, i.interface.clone()),
+            DeclKind::Struct(s) => (scope.key(decl, false, &s.name), &s.methods, None),
+            DeclKind::Enum(e) => (scope.key(decl, false, &e.name), &e.methods, None),
+            DeclKind::Impl(i) => (type_of(decl, &i.target_ty.name().unwrap_or_default()), &i.methods, i.interface.clone()),
             _ => continue,
         };
         for m in methods {
@@ -99,8 +110,8 @@ pub(crate) fn inject(decls: &mut [Decl], stdlib: &[Decl]) -> Injected {
     }
     // Taken unless every block that has it conforms to the same interface as
     // `header` at other arguments.
-    let taken = |owned: &HashMap<(String, String), Vec<Option<TypeExpr>>>, ty: &str, method: &str, header: &Option<TypeExpr>| {
-        owned.get(&(ty.to_string(), method.to_string())).is_some_and(|sites| {
+    let taken = |owned: &HashMap<(Key, String), Vec<Option<TypeExpr>>>, ty: &Key, method: &str, header: &Option<TypeExpr>| {
+        owned.get(&(ty.clone(), method.to_string())).is_some_and(|sites| {
             sites.iter().any(|site| match (site, header) {
                 (Some(site), Some(header)) => site.name() != header.name() || site.args() == header.args(),
                 _ => true,
@@ -110,43 +121,38 @@ pub(crate) fn inject(decls: &mut [Decl], stdlib: &[Decl]) -> Injected {
 
     let mut injected = Injected::new();
     for (decl_index, decl) in decls.iter_mut().enumerate() {
+        let target = match &decl.kind {
+            DeclKind::Impl(block) if block.interface.is_some() => {
+                type_of(decl, &block.target_ty.name().unwrap_or_default())
+            }
+            _ => continue,
+        };
+        let at = packages.at(decl.span);
         let DeclKind::Impl(block) = &mut decl.kind else { continue };
-        if block.interface.is_none() {
-            continue;
-        }
-        let target = block.target_ty.name().unwrap_or_default();
 
         // The header's interfaces and everything above them: a default declared two
         // levels up is still part of what this block promises. Each comes with its
         // parameters bound: `Report implements Render<Html>` binds `Render`'s `F` to
         // `Html` in every default copied from it, and a super-interface's arguments
-        // are read with the sub-interface's bindings applied.
-        let mut claimed: Vec<(String, bool, HashMap<String, TypeExpr>)> = Vec::new();
-        let mut queue: Vec<(TypeExpr, bool)> = block.interface.iter().map(|t| (t.clone(), false)).collect();
-        while let Some((applied, in_stdlib)) = queue.pop() {
+        // are read with the sub-interface's bindings applied. A super-interface's
+        // name is read where its interface was declared.
+        let mut claimed: Vec<(Key, HashMap<String, TypeExpr>)> = Vec::new();
+        let mut queue: Vec<(TypeExpr, Owner)> = block.interface.iter().map(|t| (t.clone(), Owner::Program(at))).collect();
+        while let Some((applied, from)) = queue.pop() {
             let Some(name) = applied.name() else { continue };
-            let found = find(&name, in_stdlib);
-            let from_stdlib = found.is_some_and(|(_, _, s)| s);
-            let bare = name.rsplit('.').next().unwrap_or(&name).to_string();
-            let key = if from_stdlib { bare } else { name };
-            if claimed.iter().any(|(n, s, _)| *n == key && *s == from_stdlib) {
+            let Some(key) = find(from, &name) else { continue };
+            if claimed.iter().any(|(k, _)| *k == key) {
                 continue;
             }
-            let bindings: HashMap<String, TypeExpr> = found
-                .and_then(|(_, p, _)| p)
-                .map(|names| names.iter().cloned().zip(applied.args().iter().cloned()).collect())
-                .unwrap_or_default();
-            if let Some(((supers, _), _, _)) = found {
-                queue.extend(
-                    supers.iter().map(|s| (s.substitute(&|n| bindings.get(n).cloned()), from_stdlib)),
-                );
-            }
-            claimed.push((key, from_stdlib, bindings));
+            let interface = &interfaces[&key];
+            let bindings: HashMap<String, TypeExpr> =
+                interface.params.iter().cloned().zip(applied.args().iter().cloned()).collect();
+            queue.extend(interface.supers.iter().map(|s| (s.substitute(&|n| bindings.get(n).cloned()), key.0)));
+            claimed.push((key, bindings));
         }
 
-        for (interface_name, from_stdlib, bindings) in &claimed {
-            let Some(((_, defaults), _, _)) = find(interface_name, *from_stdlib) else { continue };
-            for method in defaults {
+        for (key, bindings) in &claimed {
+            for method in &interfaces[key].defaults {
                 if taken(&owned, &target, &method.name, &block.interface) {
                     continue;
                 }
@@ -164,6 +170,14 @@ pub(crate) fn inject(decls: &mut [Decl], stdlib: &[Decl]) -> Injected {
         }
     }
     injected
+}
+
+/// An interface's super-interfaces as written, the methods that came with a
+/// body, and its type parameters (GT1), bound per conformance.
+struct Interface {
+    supers: Vec<TypeExpr>,
+    defaults: Vec<FnDecl>,
+    params: Vec<String>,
 }
 
 /// The interface's type parameters, written as the conformance's arguments.

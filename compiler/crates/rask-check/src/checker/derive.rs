@@ -610,7 +610,9 @@ impl TypeChecker {
                         // calls `Color`.
                         let outer = self.current_self_type.replace(Type::Named(id));
                         let outer_mode = self.types.stdlib_mode;
+                        let outer_pkg = self.types.package;
                         self.types.stdlib_mode = matches!(self.types.declared_by(id), TypeOwner::Stdlib);
+                        self.types.package = self.types.type_package(id);
                         let params = super::declarations::header_type_params(&imp, &self.types);
                         // A derived `eq` over a `T` field calls `T`'s `eq`,
                         // which it may: it exists only where `T: Equal`
@@ -645,6 +647,7 @@ impl TypeChecker {
                             this.current_impl_type_param_bounds = std::collections::HashMap::new();
                         });
                         self.types.stdlib_mode = outer_mode;
+                        self.types.package = outer_pkg;
                         self.current_self_type = outer;
                         name_self(&mut imp);
                         Decl { id: decl.id, kind: DeclKind::Impl(imp), span: decl.span }

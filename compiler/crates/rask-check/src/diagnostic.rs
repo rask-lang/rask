@@ -278,7 +278,7 @@ impl ToDiagnostic for crate::TypeError {
             }
 
             ForeignCoreConformance {
-                ty, type_name, interface_name, owner, here, encoding, span, declared_at,
+                ty, written, type_name, interface_name, owner, here, encoding, span, declared_at,
             } => {
                 // A builtin belongs to the standard library, and the program
                 // that extends it belongs to nobody in particular when the
@@ -324,7 +324,7 @@ impl ToDiagnostic for crate::TypeError {
                             "put the behaviour you want on a type of your own:\n\
                              type My{} = {}\n\
                              extend My{} implements {} {{ … }}",
-                            bare, ty, bare, interface_name
+                            bare, written, bare, interface_name
                         ))
                 };
                 if let Some(at) = declared_at {
@@ -3934,7 +3934,15 @@ impl ToDiagnostic for crate::TypeError {
                 let diag = Diagnostic::error(format!("pattern `{}` can't match a `{}`", pattern, scrutinee))
                     .with_code("E0954")
                     .with_why("a pattern is checked against the type of the value it matches; one naming another type's variant, or a variant that doesn't exist, would never match");
-                if *namesake {
+                if let Some(named) = namesake {
+                    let scrutinee_shown = scrutinee.to_string();
+                    if *named != scrutinee_shown {
+                        // Two packages' types: the shown names already differ.
+                        let variant = pattern.rsplit('.').next().unwrap_or(pattern);
+                        return diag
+                            .with_primary(*span, format!("this is `{}`, not `{}`", named, scrutinee_shown))
+                            .with_fix(format!("name the matched type's variant: `{}.{}`", scrutinee_shown, variant));
+                    }
                     return diag
                         .with_primary(*span, format!("this names a different type that is also called `{}`", scrutinee))
                         .with_fix(format!(

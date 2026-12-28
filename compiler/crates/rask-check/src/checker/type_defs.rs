@@ -692,10 +692,6 @@ pub struct TypedProgram {
     /// What each C macro's body does, by the macro's name, for effect
     /// inference. One whose body doesn't parse can't be called and isn't here.
     pub c_macro_bodies: HashMap<String, rask_ast::decl::CMacroBody>,
-    /// XC4: which package wrote each source file, by file id. A span carries
-    /// its file id, so this answers "whose code is this?" for anything after
-    /// the checker — the merged decl list has no packages left in it.
-    pub file_packages: HashMap<u16, String>,
     /// The symbol a function or const links under, by `Decl` id, where it
     /// isn't its name: a dependency's (`ResolvedProgram::link_symbols`), and
     /// a program function whose name a method or C function already links

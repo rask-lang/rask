@@ -13,21 +13,29 @@ use std::collections::{HashMap, HashSet};
 use rask_ast::decl::{Decl, DeclKind, FnDecl};
 use rask_ast::expr::{Expr, ExprKind, FieldInit};
 use rask_ast::stmt::{Stmt, StmtKind};
+use rask_ast::package::{PackageId, Packages};
 use rask_ast::NodeId;
 
-/// Fill omitted struct-literal fields from their defaults. `outer` holds the
+use crate::scope::{Key, Scope};
+
+/// Fill omitted struct-literal fields from their defaults. `stdlib` holds the
 /// stdlib's declarations, whose defaults count where the program declares no
 /// type of that name.
-pub(crate) fn desugar_struct_defaults(decls: &mut [Decl], id_base: u32, outer: &[Decl]) {
-    let lookup = StructDefaults::build(decls);
+pub(crate) fn desugar_struct_defaults(decls: &mut [Decl], id_base: u32, stdlib: &[Decl], packages: &Packages) {
+    let scope = Scope::new(decls, packages);
+    let mut lookup = StructDefaults::default();
+    lookup.add(&scope, stdlib, true);
+    lookup.add(&scope, decls, false);
     let mut ctx = DefaultDesugarer {
-        outer: StructDefaults::build(outer),
+        scope,
         lookup,
+        package: None,
         // Own band, clear of the stdlib's parsed ids and of operator
         // desugaring's. See DESUGAR_ID_BASE for why the bands must not overlap.
         next_id: id_base,
     };
     for decl in decls {
+        ctx.package = packages.at(decl.span);
         ctx.desugar_decl(decl);
     }
 }
@@ -72,39 +80,33 @@ pub fn is_valid_default_expr(expr: &Expr) -> bool {
     }
 }
 
+#[derive(Default)]
 struct StructDefaults {
-    /// Struct field defaults (FD1): base type name -> [(field name, default expr)].
+    /// Struct field defaults (FD1): type -> [(field name, default expr)].
     /// Only structs with at least one defaulted field are recorded.
-    struct_defaults: HashMap<String, Vec<(String, Expr)>>,
-    declared_types: HashSet<String>,
+    struct_defaults: HashMap<Key, Vec<(String, Expr)>>,
+    declared_types: HashSet<Key>,
 }
 
 impl StructDefaults {
-    fn build(decls: &[Decl]) -> Self {
-        let mut struct_defaults: HashMap<String, Vec<(String, Expr)>> = HashMap::new();
-        let mut declared_types: HashSet<String> = HashSet::new();
-
+    fn add(&mut self, scope: &Scope, decls: &[Decl], stdlib: bool) {
         for decl in decls {
             match &decl.kind {
                 DeclKind::Struct(s) => {
-                    declared_types.insert(s.name.clone());
+                    let key = scope.key(decl, stdlib, &s.name);
+                    self.declared_types.insert(key.clone());
                     let defaults: Vec<(String, Expr)> = s.fields.iter()
                         .filter_map(|f| f.default.as_ref().map(|d| (f.name.clone(), d.clone())))
                         .collect();
                     if !defaults.is_empty() {
-                        struct_defaults.insert(s.name.clone(), defaults);
+                        self.struct_defaults.insert(key, defaults);
                     }
                 }
                 DeclKind::Enum(e) => {
-                    declared_types.insert(e.name.clone());
+                    self.declared_types.insert(scope.key(decl, stdlib, &e.name));
                 }
                 _ => {}
             }
-        }
-
-        Self {
-            struct_defaults,
-            declared_types,
         }
     }
 }
@@ -158,15 +160,15 @@ fn clone_expr_kind(
 
 // ---- Desugaring Traversal ----
 
-struct DefaultDesugarer {
+struct DefaultDesugarer<'a> {
+    scope: Scope<'a>,
     lookup: StructDefaults,
-    /// The stdlib's defaulted signatures. Consulted only when the program
-    /// declares nothing of that name — see `desugar_struct_defaults`.
-    outer: StructDefaults,
+    /// The package of the declaration being walked.
+    package: Option<PackageId>,
     next_id: u32,
 }
 
-impl DefaultDesugarer {
+impl DefaultDesugarer<'_> {
     fn desugar_decl(&mut self, decl: &mut Decl) {
         match &mut decl.kind {
             DeclKind::Fn(f) => self.desugar_fn_body(f),
@@ -397,15 +399,12 @@ impl DefaultDesugarer {
 
     /// FD2: fill in defaults for struct-literal fields the caller omitted.
     fn fill_struct_defaults(&mut self, name: &str, fields: &mut Vec<FieldInit>) {
+        let path: Vec<String> = name.split('.').map(str::to_string).collect();
+        let declared = |k: &Key| self.lookup.declared_types.contains(k);
         let Some(defaults) = self
-            .lookup
-            .struct_defaults
-            .get(name)
-            .or_else(|| {
-                (!self.lookup.declared_types.contains(name))
-                    .then(|| self.outer.struct_defaults.get(name))
-                    .flatten()
-            })
+            .scope
+            .type_at(self.package, &path, path.len() - 1, declared)
+            .and_then(|key| self.lookup.struct_defaults.get(&key))
         else {
             return;
         };
@@ -446,7 +445,12 @@ impl DefaultDesugarer {
                 &mut fields[i].value,
                 Expr { id: NodeId(0), kind: ExprKind::Bool(false), span: rask_ast::Span::new(0, 0) },
             );
+            // Read where the default was written: libpkg's `inner: Inner =
+            // Inner()` is libpkg's `Inner`, whoever builds the struct.
+            let outer = self.package;
+            self.package = self.scope.packages.at(value.span).or(outer);
             self.desugar_expr(&mut value);
+            self.package = outer;
             fields[i].value = value;
         }
     }
@@ -546,7 +550,7 @@ mod tests {
         };
 
         let mut decls = vec![struct_decl, main];
-        desugar_struct_defaults(&mut decls, crate::DEFAULT_ARGS_ID_BASE, &[]);
+        desugar_struct_defaults(&mut decls, crate::DEFAULT_ARGS_ID_BASE, &[], &Default::default());
 
         let DeclKind::Fn(f) = &decls[1].kind else { panic!("expected fn") };
         let StmtKind::Expr(e) = &f.body[0].kind else { panic!("expected expr stmt") };
@@ -609,7 +613,7 @@ mod tests {
         };
 
         let mut decls = vec![struct_decl, main];
-        desugar_struct_defaults(&mut decls, crate::DEFAULT_ARGS_ID_BASE, &[]);
+        desugar_struct_defaults(&mut decls, crate::DEFAULT_ARGS_ID_BASE, &[], &Default::default());
 
         let DeclKind::Fn(f) = &decls[1].kind else { panic!("expected fn") };
         let StmtKind::Expr(e) = &f.body[0].kind else { panic!("expected expr stmt") };

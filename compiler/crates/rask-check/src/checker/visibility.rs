@@ -80,13 +80,13 @@ impl TypeChecker {
             let is_static = matches!(sig.self_param, rask_types::SelfParam::None);
             if placed.on_value && is_static {
                 found.push(TypeError::StaticCallOnValue {
-                    ty: self.types.type_name(id),
+                    ty: self.types.shown_name(id),
                     method: method.clone(),
                     span: placed.span,
                 });
             } else if placed.on_type && !is_static {
                 found.push(TypeError::InstanceCallOnType {
-                    ty: self.types.type_name(id),
+                    ty: self.types.shown_name(id),
                     method: method.clone(),
                     span: placed.span,
                 });
@@ -172,7 +172,7 @@ impl TypeChecker {
         if self.in_derived_body {
             return None;
         }
-        let Some(TypeDef::Struct { name, fields, private_fields, field_decls, .. }) = self.types.get(type_id)
+        let Some(TypeDef::Struct { fields, private_fields, field_decls, .. }) = self.types.get(type_id)
         else {
             return None;
         };
@@ -193,7 +193,7 @@ impl TypeChecker {
             }
             Some(owner.describe())
         };
-        Some(TypeError::FieldNotVisible { ty: name.clone(), field: field.to_string(), declared_by, span })
+        Some(TypeError::FieldNotVisible { ty: self.types.shown_name(type_id), field: field.to_string(), declared_by, span })
     }
 
     /// The type whose methods the code being checked sits in.

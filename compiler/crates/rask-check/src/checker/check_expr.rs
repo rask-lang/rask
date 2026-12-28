@@ -1721,7 +1721,7 @@ impl TypeChecker {
             self.pop_scope();
             if type_args.is_empty() && self.types.is_type_param_in_scope(name) {
                 for f in fields {
-                    self.infer_expr(&f.value);
+                    self.in_code_at(f.value.span, |c| c.infer_expr(&f.value));
                 }
                 let ty = self.resolve_written(&TypeExpr::named(name.clone()), expr.span).unwrap_or(Type::Error);
                 return self.settle_expr_kind(expr, ty);
@@ -1798,7 +1798,7 @@ impl TypeChecker {
                                 has_new,
                                 span: expr.span,
                             });
-                            for f in fields { self.infer_expr(&f.value); }
+                            for f in fields { self.in_code_at(f.value.span, |c| c.infer_expr(&f.value)); }
                             return Type::Error;
                         }
                     }
@@ -1819,11 +1819,11 @@ impl TypeChecker {
                         for field_init in fields {
                             match members.iter().find(|(n, _)| n == &field_init.name) {
                                 Some((_, want)) => {
-                                    let got = self.infer_expr_expecting(&field_init.value, want);
+                                    let got = self.in_code_at(field_init.value.span, |c| c.infer_expr_expecting(&field_init.value, want));
                                     self.coerce_into(CoercionSite::StructField, got, want.clone(), Some(field_init.value.id), field_init.value.span);
                                 }
                                 None => {
-                                    self.infer_expr(&field_init.value);
+                                    self.in_code_at(field_init.value.span, |c| c.infer_expr(&field_init.value));
                                     self.errors.push(TypeError::NoSuchField {
                                         ty: ty.clone(),
                                         field: field_init.name.clone(),
@@ -1912,9 +1912,9 @@ impl TypeChecker {
                                 .find(|(n, _)| n == &field_init.name)
                                 .map(|(_, t)| t.clone());
                             let field_ty = if let Some(ref exp) = expected_field {
-                                self.infer_expr_expecting(&field_init.value, exp)
+                                self.in_code_at(field_init.value.span, |c| c.infer_expr_expecting(&field_init.value, exp))
                             } else {
-                                self.infer_expr(&field_init.value)
+                                self.in_code_at(field_init.value.span, |c| c.infer_expr(&field_init.value))
                             };
                             if let Some(expected) = expected_field {
                                 // OPT6: optional fields widen bare values at
@@ -1951,9 +1951,9 @@ impl TypeChecker {
                                 .find(|(n, _)| n == &field_init.name)
                                 .map(|(_, t)| Self::substitute_type_params(t, &subst));
                             let field_ty = if let Some(ref sub) = substituted {
-                                self.infer_expr_expecting(&field_init.value, sub)
+                                self.in_code_at(field_init.value.span, |c| c.infer_expr_expecting(&field_init.value, sub))
                             } else {
-                                self.infer_expr(&field_init.value)
+                                self.in_code_at(field_init.value.span, |c| c.infer_expr(&field_init.value))
                             };
                             if let Some(sub) = substituted {
                                 self.coerce_into(
@@ -1977,7 +1977,15 @@ impl TypeChecker {
                 // Struct-style enum variant literal: `Shape.Circle { radius: 5.0 }`,
                 // or through a module, `b.BinaryParseError.UnexpectedEnd { … }`
                 // — the enum is the segment before the variant (#1461).
-                let enum_name = enum_path.rsplit('.').next().unwrap_or(enum_path);
+                // A dependency's enum keeps its package: `libpkg.Shape` is
+                // libpkg's `Shape`, never the program's.
+                let through_package = enum_path.split_once('.')
+                    .is_some_and(|(head, _)| self.types.names_package(head));
+                let enum_name = if through_package {
+                    enum_path
+                } else {
+                    enum_path.rsplit('.').next().unwrap_or(enum_path)
+                };
                 // The value's type is the enum, not the variant, so methods
                 // declared via `extend Enum` resolve.
                 if let Some(type_id) = self.types.get_type_id(enum_name) {
@@ -2041,7 +2049,7 @@ impl TypeChecker {
                                 .and_then(|i| declared.get(i).cloned());
                             match want {
                                 Some(want) => {
-                                    let got = self.infer_expr_expecting(&field_init.value, &want);
+                                    let got = self.in_code_at(field_init.value.span, |c| c.infer_expr_expecting(&field_init.value, &want));
                                     self.coerce_into(
                                         CoercionSite::StructField,
                                         got,
@@ -2051,7 +2059,7 @@ impl TypeChecker {
                                     );
                                 }
                                 None => {
-                                    self.infer_expr(&field_init.value);
+                                    self.in_code_at(field_init.value.span, |c| c.infer_expr(&field_init.value));
                                     // Counting fields alone let a misspelt
                                     // name stand in for the real one (#1476).
                                     self.errors.push(TypeError::NoSuchField {
@@ -2085,7 +2093,7 @@ impl TypeChecker {
                 // far as lowering and failed there with an internal error.
                 self.errors.push(TypeError::UndefinedName { name: name.clone(), span: expr.span });
                 for field_init in fields {
-                    self.infer_expr(&field_init.value);
+                    self.in_code_at(field_init.value.span, |c| c.infer_expr(&field_init.value));
                 }
                 Type::Error
             }
@@ -5454,10 +5462,17 @@ impl TypeChecker {
             targets: args.iter().map(|a| self.mutate_target_of(&a.expr)).collect(),
         });
         self.note_arg_labels(call_id, written, args, span);
-        // A module (`os.args()`, `cli.Parser.new(…)`) is bound like a local
-        // but names a namespace, not a value.
-        let on_value = Self::root_ident_name(object).is_some_and(|root| {
-            self.lookup_local(&root).is_some() && self.types.module_named(&root).is_none()
+        // A module (`os.args()`, `cli.Parser.new(…)`) or a package
+        // (`libpkg.Cat.named(…)`) is bound like a local but names a
+        // namespace, not a value.
+        let mut root = object;
+        while let ExprKind::Field { object, .. } | ExprKind::Index { object, .. } = &root.kind {
+            root = object;
+        }
+        let on_value = Self::root_ident_name(object).is_some_and(|name| {
+            self.lookup_local(&name).is_some()
+                && self.types.module_named(&name).is_none()
+                && self.package_named_by(root).is_none()
         }) || !matches!(
             object.kind,
             ExprKind::Ident(_) | ExprKind::GenericName { .. } | ExprKind::Field { .. } | ExprKind::Type(_)
@@ -6523,6 +6538,11 @@ impl TypeChecker {
             if let Some(ty) = self.no_such_module_member(object, field, span) {
                 return ty;
             }
+            if let Some(pkg) = self.package_named_by(object) {
+                if let Some(type_id) = self.types.package_type(pkg, field) {
+                    return Type::Named(type_id);
+                }
+            }
             if self.lookup_local(name).is_none() && !self.type_owns_member(name, field) {
                 if let Some(type_id) = self.types.get_type_id(field) {
                     if self.types.get(type_id).is_some() {
@@ -6616,12 +6636,24 @@ impl TypeChecker {
                 if let Some(id) = self.module_member_type(object, field) {
                     return Some(id);
                 }
+                if let Some(pkg) = self.package_named_by(object) {
+                    return self.types.package_type(pkg, field);
+                }
                 let head = object.name()?;
                 if self.lookup_local(head).is_some() || self.type_owns_member(head, field) {
                     return None;
                 }
                 self.types.get_type_id(field)
             }
+            _ => None,
+        }
+    }
+
+    /// The dependency `head` names, when the resolver bound it to one.
+    pub(super) fn package_named_by(&self, head: &Expr) -> Option<rask_resolve::PackageId> {
+        let sym = self.resolved.resolutions.get(&head.id)?;
+        match self.resolved.symbols.get(*sym).map(|s| &s.kind) {
+            Some(SymbolKind::ExternalPackage { package_id }) => Some(*package_id),
             _ => None,
         }
     }
@@ -6736,7 +6768,14 @@ impl TypeChecker {
         // still the real one.
         let caller = self.types.isolate_type_params();
         let _ = self.types.push_type_params(callee_params);
-        let ty = self.get_symbol_type_scoped(sym_id);
+        // Its signature names types the way its own package does: a library's
+        // `func check() -> void or SchemaError` means the library's type
+        // whether or not the caller imported that name.
+        let declared_at = self.resolved.symbols.get(sym_id).map(|s| s.span);
+        let ty = match declared_at {
+            Some(span) => self.in_code_at(span, |this| this.get_symbol_type_scoped(sym_id)),
+            None => self.get_symbol_type_scoped(sym_id),
+        };
         self.types.restore_type_params(caller);
         ty
     }
@@ -7255,7 +7294,7 @@ impl TypeChecker {
             pattern: name,
             scrutinee: ty,
             variants,
-            namesake: false,
+            namesake: None,
             span,
         });
     }
@@ -8309,7 +8348,7 @@ impl TypeChecker {
             // built value's. A guard compares built values.
             if self.pattern_literals.contains(&node) {
                 self.errors.push(TypeError::LiteralPatternOnBuiltType {
-                    ty: self.types.type_name(id),
+                    ty: self.types.shown_name(id),
                     span,
                 });
                 continue;
@@ -9813,7 +9852,7 @@ impl TypeChecker {
         let pointee = match &*inner {
             CType::Char | CType::SignedChar | CType::UnsignedChar => Type::U8,
             CType::Void => Type::Unit,
-            CType::Named(n) => Type::Named(self.types.get_type_id(n)?),
+            CType::Named(n) => Type::Named(self.types.by_def_name(n)?),
             other => scalar_type(rask_c_parse::cexpr::rask_scalar(other, self.types.target())?),
         };
         Some(Type::option(Type::RawPtr(Box::new(pointee))))
@@ -9829,8 +9868,9 @@ impl TypeChecker {
             CType::Void => "void".to_string(),
             CType::Char => "char".to_string(),
             CType::Named(n) => {
-                let short = n.rsplit('.').next().unwrap_or(n);
-                match self.c_names.get(short) {
+                let id = self.types.by_def_name(n);
+                let short = id.map_or_else(|| n.clone(), |id| self.types.shown_name(id));
+                match id.and_then(|id| self.c_names.get(&id)) {
                     Some((CName::Spelled(c), header)) => {
                         if let Some(h) = header {
                             if !headers.contains(h) {
@@ -9873,7 +9913,7 @@ struct CHeader<'a> {
 impl rask_c_parse::cexpr::Header for CHeader<'_> {
     fn field(&self, record: &rask_c_parse::CType, field: &str) -> Option<rask_c_parse::CType> {
         let rask_c_parse::CType::Named(name) = record else { return None };
-        let id = self.checker.types.get_type_id(name)?;
+        let id = self.checker.types.by_def_name(name)?;
         let fields = match self.checker.types.get(id)? {
             rask_types::TypeDef::Struct { fields, .. } | rask_types::TypeDef::Union { fields, .. } => fields,
             _ => return None,

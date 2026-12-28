@@ -12026,3 +12026,43 @@ func main() {
         assert!(out.status.success() && combined.contains("done"), "{args:?}:\n{combined}");
     }
 }
+
+/// A crash on a bad read says where it landed (#2339). Under valgrind a fault
+/// on a mapped-but-protected page is otherwise silent, so this line is the
+/// only record. A wild pointer has no reported address, and must not read as
+/// a null dereference ("at 0x0").
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn a_bad_read_names_its_address() {
+    let rask = rask_binary();
+    let bin_path = std::env::temp_dir()
+        .join(format!("rask_fatal_fault_{}_{}", std::process::id(), next_tmp_id()));
+    let compile_out = Command::new(&rask)
+        .arg("compile")
+        .arg(fixture("fatal_fault.rk"))
+        .arg("-o")
+        .arg(&bin_path)
+        .env("RASK_RUNTIME_DIR", runtime_dir())
+        .output()
+        .expect("failed to run rask compile");
+    assert!(
+        compile_out.status.success(),
+        "rask compile failed:\n{}",
+        String::from_utf8_lossy(&compile_out.stderr)
+    );
+    let run = |which: &str| {
+        use std::os::unix::process::ExitStatusExt;
+        let out = Command::new(&bin_path).arg(which).output().expect("run");
+        (String::from_utf8_lossy(&out.stderr).to_string(), out.status.signal())
+    };
+    let (unmapped, sig) = run("unmapped");
+    let protected = run("protected").0;
+    let wild = run("wild").0;
+    let _ = std::fs::remove_file(&bin_path);
+
+    assert_eq!(sig, Some(11), "still dies of SIGSEGV: {unmapped}");
+    assert!(unmapped.contains("fatal: SIGSEGV at 0x10 (unmapped)"), "{unmapped}");
+    assert!(protected.contains("(mapped, access not permitted)"), "{protected}");
+    assert!(!protected.contains("at 0x0 "), "{protected}");
+    assert!(wild.contains("fatal: SIGSEGV (address not reported"), "{wild}");
+}

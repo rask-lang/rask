@@ -1,0 +1,1 @@
+name the matched type's variant: `libpkg.Mood.Happy`
