@@ -3402,6 +3402,11 @@ impl TypeChecker {
         // is no reading of an operator where the wrapper is the operand —
         // ER16's `try`, `!` or a `match` extracts first — so both are as wrong
         // here as a struct is.
+        //
+        // A fixed array, a function, `()`, a pointer and a boxed interface
+        // value have their shape whatever their parts turn out to be: `k *
+        // arr` with `arr: [f32; 2]` reached the numeric method and printed
+        // garbage (#2495).
         let arg_is_resolved = matches!(
             arg,
             Type::Bool | Type::Char | Type::String | Type::Bytes
@@ -3409,6 +3414,8 @@ impl TypeChecker {
             | Type::Named(_) | Type::Tuple(_)
             | Type::Result { .. } | Type::Union(_)
             | Type::SimdVector { .. }
+            | Type::Array { .. } | Type::Fn { .. } | Type::Unit
+            | Type::RawPtr(_) | Type::InterfaceObject { .. }
         ) || Self::integer_is_signed(&arg).is_some();
         if !arg_is_resolved {
             return Ok(());

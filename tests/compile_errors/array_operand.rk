@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: arithmetic between a number and a fixed array.
+//
+// `k * arr` with `arr: [f32; 2]` typechecked, reached the numeric method and
+// printed garbage natively: it multiplied by the array's address. An array is
+// a row of values, so the operator has no meaning on it (E0382).
+
+func main() {
+    let k: f32 = 2.0
+    let arr: [f32; 2] = [1.0, 2.0]
+    // ERROR: cannot apply `*` to `f32` and `[f32; 2]` [E0382]
+    let a = k * arr
+    println("{a}")
+}
