@@ -1771,7 +1771,7 @@ impl<'a> MirLowerer<'a> {
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: check_block }));
 
                 self.builder.switch_to_block(check_block);
-                let (val, val_ty) = self.lower_expr(expr)?;
+                let (val, val_ty) = self.lower_scrutinee(expr)?;
                 // Same test `if … is` makes: type-context routing, so `while
                 // c() is Reading as r` against `Reading or RecvErr` is the ok
                 // side, and both tags of a flat `T? or E`.

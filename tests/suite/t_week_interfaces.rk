@@ -83,7 +83,7 @@ func biggest(shapes: Vec<any Shape>) -> f64 {
     return best
 }
 
-func as_any_shape(c: Circle) -> any Shape {
+func as_any_shape(take c: Circle) -> any Shape {
     return c as any Shape
 }
 

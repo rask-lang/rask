@@ -928,6 +928,16 @@ impl<'a> MirLowerer<'a> {
         self.ctx.enum_of(&ty).map(|(idx, l)| MirType::Enum(EnumLayoutId::new(idx, l.size, l.align)))
     }
 
+    /// Whether a box made at `site` from `value` owns what it holds. It does
+    /// unless a named value is boxed straight into a borrowing parameter:
+    /// that box lives for the call and lends the value, which stays usable.
+    /// Anywhere else a named value moves into the box (a counted one, a
+    /// string, gives it a reference of its own), so the box can be stored,
+    /// pushed or returned and its release is the only one (#2310, #2311).
+    fn box_owns_value(&self, site: rask_ast::NodeId, value: &ExprKind) -> bool {
+        self.borrowed_arg != Some(site) || Self::builds_its_value(value)
+    }
+
     /// Is the expression a value written right here, which nothing else names?
     /// A box made from one is its only owner. A call's result is the caller's
     /// and has no name, so `pile() as any Keeper` owns its `Pile`; a box
@@ -1442,15 +1452,20 @@ impl<'a> MirLowerer<'a> {
             true => self.lower_mutate_into_any(arg)?,
             false => None,
         };
+        let borrowed = smut.is_none() && !agg_mut && sig.is_some_and(|s| !s.takes.contains(&param));
         let (op, mir_ty) = match lowered {
             Some(r) => r,
-            None => self.lower_call_arg(arg, smut.as_ref(), agg_mut)?,
+            None => {
+                let outer = std::mem::replace(&mut self.borrowed_arg, borrowed.then_some(arg.id));
+                let r = self.lower_call_arg(arg, smut.as_ref(), agg_mut);
+                self.borrowed_arg = outer;
+                r?
+            }
         };
         let declared = sig
             .and_then(|s| s.param_tys.get(param))
             .and_then(|o| o.as_ref())
             .map(|t| self.ctx.type_to_mir(t));
-        let borrowed = smut.is_none() && !agg_mut && sig.is_some_and(|s| !s.takes.contains(&param));
         Ok(match declared {
             Some(dst_ty) => self.coerce_arg(op, mir_ty, &dst_ty, borrowed),
             None => (op, mir_ty),
@@ -1779,7 +1794,7 @@ impl<'a> MirLowerer<'a> {
         if !matches!(ty, MirType::InterfaceObject { .. }) {
             if let Some(boxed) = self.ctx.interface_coercions.get(&expr.id).cloned() {
                 let concrete = self.ctx.lookup_raw_type(expr.id).map(std::borrow::Cow::into_owned);
-                let owns_value = Self::builds_its_value(&expr.kind);
+                let owns_value = self.box_owns_value(expr.id, &expr.kind);
                 return self.emit_interface_box(op, &ty, concrete.as_ref(), &boxed, owns_value);
             }
         }
@@ -2227,7 +2242,7 @@ impl<'a> MirLowerer<'a> {
             if matches!(&pattern.kind, PatternKind::Struct { .. }) || super::match_lower::contains_or(pattern) {
                 return self.lower_cond_value(|this, yes, no| this.lower_cond_to(expr, yes, no));
             }
-            let (val, val_ty) = self.lower_expr(inner)?;
+            let (val, val_ty) = self.lower_scrutinee(inner)?;
             let niche = self.option_niche(inner, &val_ty);
             let test = self.emit_is_test(inner, &val, &val_ty, niche, pattern)?;
             Ok((MirOperand::Local(test.matches), MirType::Bool))
@@ -2543,7 +2558,7 @@ impl<'a> MirLowerer<'a> {
             if let Some(boxed) = self.ctx.interface_casts.get(&cast).cloned() {
                 let (val, concrete_mir_ty) = self.lower_expr(expr)?;
                 let concrete = self.ctx.lookup_raw_type(expr.id).map(std::borrow::Cow::into_owned);
-                let owns_value = Self::builds_its_value(&expr.kind);
+                let owns_value = self.box_owns_value(cast, &expr.kind);
                 return self.emit_interface_box(val, &concrete_mir_ty, concrete.as_ref(), &boxed, owns_value);
             }
 
@@ -3309,11 +3324,15 @@ impl<'a> MirLowerer<'a> {
                     // a box — is freed by name; `rask_mono::drop_names` is
                     // the same table codegen releases a *field* by, which
                     // is the same question about the same handle. Anything
-                    // else spread across the block is walked.
+                    // else spread across the block is walked. Only this
+                    // block's own payload counts: in `Heap<Heap<Vec>>` the
+                    // block holds a Heap, which `ReleaseSlot` frees with
+                    // everything under it.
                     let handle_free = arg_expr
                         .and_then(|e| self.ctx.lookup_raw_type(e.id))
                         .and_then(|t| {
-                            rask_mono::drop_names::container_free_for(t.peel_heap(), self.ctx.type_names, &self.ctx.handle_releases)
+                            let held = t.heap_payload().unwrap_or(&t);
+                            rask_mono::drop_names::container_free_for(held, self.ctx.type_names, &self.ctx.handle_releases)
                                 .map(str::to_string)
                         });
                     match handle_free {
@@ -3901,6 +3920,9 @@ impl<'a> MirLowerer<'a> {
                     if let Some(op) = self.enum_type_of_node(expr.id).and_then(|t| self.lower_enum_variant(&t, field)) {
                         return Ok(op);
                     }
+                    if let Some(op) = self.lower_variant_fn_value(expr, field) {
+                        return Ok(op);
+                    }
                 }
             }
 
@@ -3912,6 +3934,9 @@ impl<'a> MirLowerer<'a> {
             if let Some(name) = object.name() {
                 if !self.name_holds_a_value(name) {
                     if let Some(op) = self.enum_type_of_node(expr.id).and_then(|t| self.lower_enum_variant(&t, field)) {
+                        return Ok(op);
+                    }
+                    if let Some(op) = self.lower_variant_fn_value(expr, field) {
                         return Ok(op);
                     }
                 }
@@ -4785,6 +4810,20 @@ impl<'a> MirLowerer<'a> {
         value: &Expr,
     ) -> Result<(), LoweringError> {
         let (val, val_ty) = self.lower_expr(value)?;
+        self.store_variant_operand(result_local, payload_offset, fields, i, val, &val_ty);
+        Ok(())
+    }
+
+    /// Store an already-lowered value as field `i` of a variant's payload.
+    pub(super) fn store_variant_operand(
+        &mut self,
+        result_local: crate::LocalId,
+        payload_offset: u32,
+        fields: &[rask_layout::FieldLayout],
+        i: usize,
+        val: MirOperand,
+        val_ty: &MirType,
+    ) {
         let (offset, field_size) = match fields.get(i) {
             Some(f) => (payload_offset + f.offset, f.size),
             None => (payload_offset + (i as u32 * 8), 8),
@@ -4797,7 +4836,7 @@ impl<'a> MirLowerer<'a> {
             Some(f) => {
                 let field_ty = self.ctx.niche_option_mir_type(&f.ty).unwrap_or_else(|| self.ctx.type_to_mir(&f.ty));
                 let niche = self.ctx.niche_option_sentinel(&f.ty);
-                self.wrap_sum_field_value(Some(&field_ty), niche, &val_ty, val)
+                self.wrap_sum_field_value(Some(&field_ty), niche, val_ty, val)
             }
             None => val,
         };
@@ -4808,7 +4847,7 @@ impl<'a> MirLowerer<'a> {
         // next payload, and the recursive read came back as a tag used for an
         // address (#705).
         let val = match fields.get(i).and_then(|f| self.owned_payload(&f.ty)) {
-            Some(_) => self.box_into_owned_slot(val, &val_ty),
+            Some(_) => self.box_into_owned_slot(val, val_ty),
             None => val,
         };
         // The field's own width: an aggregate (a string's 16 bytes, an
@@ -4822,7 +4861,6 @@ impl<'a> MirLowerer<'a> {
             store_size,
             field: None,
         }));
-        Ok(())
     }
 
     /// ER23: what a tested pattern binds from `expr`. `Type as v` binds the
@@ -4884,7 +4922,7 @@ impl<'a> MirLowerer<'a> {
                 };
                 return self.lower_if(&cond, then_branch, else_branch, is_stmt);
             }
-            let (val, val_ty) = self.lower_expr(expr)?;
+            let (val, val_ty) = self.lower_scrutinee(expr)?;
 
             // `if p is Point(x: 0, y) { … }` on a plain struct tests fields,
             // not a tag: it's the two-arm struct match `Point(…) => then,
@@ -8602,6 +8640,14 @@ impl<'a> MirLowerer<'a> {
         self.peel_heap_value(MirOperand::Local(local), payload)
     }
 
+    /// The value a pattern is tested against: `lower_expr`, then every `Heap`
+    /// layer off, as `match` does. `if h is Tree.Leaf(xs)` on a `Heap<Tree>`
+    /// read the box's address as the enum and found no payload type.
+    pub(crate) fn lower_scrutinee(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
+        let (op, ty) = self.lower_expr(expr)?;
+        Ok(self.peel_heap_value(op, ty))
+    }
+
     fn heap_payload_ty(&self, operand: &Expr, operand_ty: &MirType) -> MirType {
         let from_checker = self
             .ctx
@@ -11292,21 +11338,7 @@ impl<'a> MirLowerer<'a> {
                 return Ok(Some((obj_op.clone(), MirType::Buffer)));
             }
             if !has_own_to_string && !is_user_aggregate {
-                let func_name = match obj_ty {
-                    MirType::I64 | MirType::I32 | MirType::I16 | MirType::I8 => "rask_i64_to_string",
-                    // Unsigned values print unsigned. Shared with the signed
-                    // helper, `u8` 200 came out as -56 (#326).
-                    MirType::U64 | MirType::U32 | MirType::U16 | MirType::U8 => "rask_u64_to_string",
-                    // 128-bit values need their own renderers: the 64-bit ones
-                    // take the low half and print a different number (#762).
-                    MirType::I128 => "rask_i128_to_string",
-                    MirType::U128 => "rask_u128_to_string",
-                    MirType::F64 => "rask_f64_to_string",
-                    MirType::F32 => "rask_f32_to_string",
-                    MirType::Bool => "rask_bool_to_string",
-                    MirType::Char => "rask_char_to_string",
-                    _ => "rask_i64_to_string",
-                };
+                let func_name = scalar_render_fn(obj_ty);
                 let result_local = self.builder.alloc_temp(MirType::Buffer);
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: Some(result_local),
@@ -11782,6 +11814,20 @@ impl<'a> MirLowerer<'a> {
                     // value, so `r.read(mutate buf)` through an `any Reader`
                     // filled nothing and read `buf.len()` as 0.
                     let mut sig = super::FuncSig::returning(MirType::Void);
+                    // A `take` parameter keeps its argument, so an `any I`
+                    // argument boxed for it must own the value. Read off the
+                    // interface's declaration: the call site doesn't say
+                    // `take`, and with `takes` empty the box only lent the
+                    // value, which the callee then kept past its owner.
+                    let declared = self.ctx.interface_method(interface_name, method).map(|(_, m)| m.params.clone());
+                    sig.takes = declared
+                        .iter()
+                        .flatten()
+                        .enumerate()
+                        .filter(|(_, (_, mode))| *mode == rask_ast::ty::ParamMode::Take)
+                        .map(|(i, _)| i)
+                        .collect();
+                    let mut arg_tys = Vec::with_capacity(args.len());
                     for arg in args {
                         let mode = match arg.mode {
                             rask_ast::expr::ArgMode::Mutate | rask_ast::expr::ArgMode::Deleting => {
@@ -11797,11 +11843,27 @@ impl<'a> MirLowerer<'a> {
                         let (scalar, aggregate) = super::mutate_param_passing(mode, "", &ty);
                         sig.scalar_mutate_params.push(scalar);
                         sig.aggregate_mutate_params.push(aggregate);
+                        arg_tys.push(ty);
                     }
                     let wb_mark = self.elem_writebacks.len();
                     let mut arg_operands = Vec::new();
                     for (i, arg) in args.iter().enumerate() {
                         let (op, _) = self.lower_arg_for_param(&arg.expr, Some(&sig), i)?;
+                        // The callee is behind a vtable, so codegen builds the
+                        // call's signature from the arguments' types, and a
+                        // bare constant has none: `s.flt(0.25)` went in an
+                        // integer register and the body read 0.0 (#2309).
+                        let op = match op {
+                            MirOperand::Constant(_) => {
+                                let typed = self.builder.alloc_temp(arg_tys[i].clone());
+                                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                                    dst: typed,
+                                    rvalue: MirRValue::Use(op),
+                                }));
+                                MirOperand::Local(typed)
+                            }
+                            op => op,
+                        };
                         arg_operands.push(op);
                     }
                     // Resolve return type from type checker or fall back to i64
@@ -12107,7 +12169,7 @@ impl<'a> MirLowerer<'a> {
         on_true: crate::BlockId,
         on_false: crate::BlockId,
     ) -> Result<(), LoweringError> {
-        let (val, val_ty) = self.lower_expr(scrutinee)?;
+        let (val, val_ty) = self.lower_scrutinee(scrutinee)?;
         // An or-pattern first: one nested in a struct pattern's field splits
         // the whole pattern into alternatives (#2116).
         if super::match_lower::contains_or(pattern) {
@@ -12334,3 +12396,23 @@ enum ElemBorrow {
 /// Interfaces the compiler provides for every type: their methods (`clone`,
 /// `hash`, `eq`, `compare`, `to_string`, `debug`) can be called on any value.
 const EVERY_TYPE_INTERFACES: [&str; 6] = ["Equal", "Comparable", "Hashable", "Cloneable", "Displayable", "Debug"];
+
+/// The runtime function that writes a scalar as text, what `x.to_string()`
+/// on a number, `bool` or `char` calls.
+pub(crate) fn scalar_render_fn(ty: &MirType) -> &'static str {
+    match ty {
+        MirType::I64 | MirType::I32 | MirType::I16 | MirType::I8 => "rask_i64_to_string",
+        // Unsigned values print unsigned. Shared with the signed
+        // helper, `u8` 200 came out as -56 (#326).
+        MirType::U64 | MirType::U32 | MirType::U16 | MirType::U8 => "rask_u64_to_string",
+        // 128-bit values need their own renderers: the 64-bit ones
+        // take the low half and print a different number (#762).
+        MirType::I128 => "rask_i128_to_string",
+        MirType::U128 => "rask_u128_to_string",
+        MirType::F64 => "rask_f64_to_string",
+        MirType::F32 => "rask_f32_to_string",
+        MirType::Bool => "rask_bool_to_string",
+        MirType::Char => "rask_char_to_string",
+        _ => "rask_i64_to_string",
+    }
+}

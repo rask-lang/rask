@@ -65,6 +65,10 @@ pub struct VTableSlot {
     pub method: String,
     /// The body the slot calls.
     pub symbol: String,
+    /// A built-in type's `to_string`, which has no Rask body: lowering
+    /// makes `symbol` itself, rendering this type the way a direct
+    /// `x.to_string()` does (#2312).
+    pub rendered: Option<Type>,
 }
 
 pub struct MonoProgram {

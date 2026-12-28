@@ -27,7 +27,7 @@ public func describe_generic(d: interfacepkg.Doc) -> string {
 
 // Boxed as `any Labeled` inside this package: the vtable's slot has to hold
 // this package's body too, not whichever block the program read first (#1771).
-public func describe_boxed(d: interfacepkg.Doc) -> string {
+public func describe_boxed(take d: interfacepkg.Doc) -> string {
     let b: any Labeled = d
     return b.label()
 }

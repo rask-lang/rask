@@ -132,7 +132,17 @@ pub enum Event {
     /// part stops sharing that struct's bytes here: it takes its field out
     /// of the struct, as a hand-over would, and holds a value of its own.
     Rewrite(LocalId),
+    /// The name's scope ends here. When it holds a struct whose only names
+    /// still read are fields read out of it, the struct ends now: those
+    /// fields leave it as values of their own, and the rest is released.
+    Leaves(LocalId),
 }
+
+/// Where a `Facts::moved_parts` name was read from: the struct's root name,
+/// the field's offset in it, and whether the name holds bytes of its own (a
+/// copy, or a field loaded out) rather than the address of the field in the
+/// struct, which dies with the struct.
+pub type PartSlot = (LocalId, u32, bool);
 
 impl Event {
     /// The name the event is about.
@@ -143,7 +153,8 @@ impl Event {
             | Event::HandOver(n)
             | Event::Fill(n)
             | Event::WriteThrough(n)
-            | Event::Rewrite(n) => *n,
+            | Event::Rewrite(n)
+            | Event::Leaves(n) => *n,
             Event::Alias { dst, .. }
             | Event::Remake { dst, .. }
             | Event::Part { dst, .. }
@@ -181,8 +192,10 @@ pub struct Facts {
     /// the struct is the frame's, such a name takes the field with it and
     /// leaves the rest of the struct ours: the pass empties the field's slot
     /// at the hand-over (`Plan::moved_out`), and the struct is released
-    /// where it normally would be, minus that field.
-    pub moved_parts: BTreeSet<LocalId>,
+    /// where it normally would be, minus that field. Each name maps to the
+    /// slot it was read from, so two names read out of one field are known
+    /// to be the same value.
+    pub moved_parts: BTreeMap<LocalId, PartSlot>,
 }
 
 /// A release to insert, under `name`. `made` is the name the value was made
@@ -745,7 +758,7 @@ fn liveness(func: &MirFunction, facts: &Facts, sh: &Shape, updates: &HashSet<(us
 /// out to be the next field of the value already in the slot.
 fn apply(
     st: &mut State,
-    moved: &BTreeSet<LocalId>,
+    moved: &BTreeMap<LocalId, PartSlot>,
     events: &[Event],
     bi: usize,
     si: usize,
@@ -881,6 +894,20 @@ fn apply(
                     make(st, *n, bi, si);
                 }
             }
+            Event::Leaves(n) => {
+                for (taken, alias) in fields_left(st, moved, *n, live_after) {
+                    match alias {
+                        None => {
+                            hand_over(st, moved, taken);
+                            make(st, taken, bi, si);
+                        }
+                        Some(first) => {
+                            let b = st.shared_binds(first);
+                            st.bind.insert(taken, b);
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -919,8 +946,8 @@ fn written_through(st: &mut State, n: LocalId) {
 /// when it is ours on only some paths. A join only narrows a name to one
 /// part of a flagged value when it holds that part wherever the flag is set
 /// (`join`), so the field leaves under the same flag.
-fn field_taken_from(st: &State, moved: &BTreeSet<LocalId>, n: LocalId) -> Option<(Value, Option<GuardKey>)> {
-    if !moved.contains(&n) {
+fn field_taken_from(st: &State, moved: &BTreeMap<LocalId, PartSlot>, n: LocalId) -> Option<(Value, Option<GuardKey>)> {
+    if !moved.contains_key(&n) {
         return None;
     }
     let held = st.binds(n);
@@ -930,7 +957,51 @@ fn field_taken_from(st: &State, moved: &BTreeSet<LocalId>, n: LocalId) -> Option
     st.owned(v).then(|| (v, st.guard.get(&v).copied()))
 }
 
-fn hand_over(st: &mut State, moved: &BTreeSet<LocalId>, n: LocalId) {
+/// The fields that leave the struct `n` holds when `n`'s scope ends: every
+/// name read later holds the struct only as a field read out of it, so the
+/// struct itself is dead and each field becomes a value of its own. Released
+/// whole at the function's end instead, the rest of the struct kept a channel
+/// end open past the scope that made it (#2331).
+///
+/// Each name holding a field comes back with the earlier name holding the
+/// same field, if any, so the two share one value rather than each owning a
+/// copy. Empty when the struct is ours only under a flag, or any name read
+/// later holds the struct whole, a view of it, or a field's address in it.
+fn fields_left(
+    st: &State,
+    moved: &BTreeMap<LocalId, PartSlot>,
+    n: LocalId,
+    live_after: &BTreeSet<LocalId>,
+) -> Vec<(LocalId, Option<LocalId>)> {
+    let Some(v) = st.holds(n) else { return Vec::new() };
+    if !st.owned(v) || st.guard.contains_key(&v) {
+        return Vec::new();
+    }
+    let mut taken = Vec::new();
+    for m in live_after.iter().copied().filter(|m| st.mentions(*m, v)) {
+        match field_taken_from(st, moved, m) {
+            Some((w, None)) if w == v && moved[&m].2 => taken.push(m),
+            _ => return Vec::new(),
+        }
+    }
+    let mut first: BTreeMap<(LocalId, u32), LocalId> = BTreeMap::new();
+    taken
+        .into_iter()
+        .map(|m| {
+            let (root, offset, _) = moved[&m];
+            let slot = (root, offset);
+            match first.get(&slot) {
+                Some(f) => (m, Some(*f)),
+                None => {
+                    first.insert(slot, m);
+                    (m, None)
+                }
+            }
+        })
+        .collect()
+}
+
+fn hand_over(st: &mut State, moved: &BTreeMap<LocalId, PartSlot>, n: LocalId) {
     // A field moved out of a struct the frame owns leaves the rest of it
     // ours: released where the struct would have been, field slot emptied.
     // The name stops standing for the struct, so that what it was handed to
@@ -1514,6 +1585,11 @@ fn fields_moved_out(
             let names: Vec<LocalId> = match ev {
                 Event::HandOver(n) | Event::Rewrite(n) => vec![*n],
                 Event::Remake { srcs, .. } => srcs.clone(),
+                Event::Leaves(n) => fields_left(st, &facts.moved_parts, *n, &live.at[bi][si + 1])
+                    .into_iter()
+                    .filter(|(_, alias)| alias.is_none())
+                    .map(|(m, _)| m)
+                    .collect(),
                 _ => continue,
             };
             for n in names {
@@ -1667,12 +1743,15 @@ fn at_scope_ends(
                     continue;
                 }
                 let inner: Vec<LocalId> = locals.iter().copied().filter(|n| st.mentions(*n, v)).collect();
+                // A field read out of the struct doesn't keep the struct:
+                // read later, it is `needed` above; dead, it holds bytes
+                // nothing releases but the struct (`let f = h.b` in a block
+                // reads `h.b` into a temporary outside the block's names).
                 let kept = st
                     .bind
-                    .keys()
-                    .copied()
-                    .filter(|n| !locals.contains(n) && st.mentions(*n, v))
-                    .any(|n| flowed_out(&inner, n));
+                    .iter()
+                    .filter(|(n, b)| !locals.contains(n) && b.iter().any(|b| matches!(b, Bind::Own(x) | Bind::View(x) if *x == v)))
+                    .any(|(n, _)| flowed_out(&inner, *n));
                 if kept {
                     continue;
                 }

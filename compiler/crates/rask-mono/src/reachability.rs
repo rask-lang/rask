@@ -568,7 +568,12 @@ impl<'a> Monomorphizer<'a> {
                 .boxed_method_body(ty, &method, boxed)
                 .and_then(|decl| self.symbols.by_decl.get(&decl).cloned())
             else {
-                slots.push(crate::VTableSlot { method, symbol: String::new() });
+                if method == "to_string" && renders_builtin(ty) {
+                    let symbol = format!("{ty}_to_string$render");
+                    slots.push(crate::VTableSlot { method, symbol, rendered: Some(ty.clone()) });
+                } else {
+                    slots.push(crate::VTableSlot { method, symbol: String::new(), rendered: None });
+                }
                 continue;
             };
             // The same copy a direct call on this receiver runs, so a body
@@ -580,7 +585,7 @@ impl<'a> Monomorphizer<'a> {
             } else {
                 mangle_name(&qualified, &bindings, Some(&typed.types))
             };
-            slots.push(crate::VTableSlot { method, symbol });
+            slots.push(crate::VTableSlot { method, symbol, rendered: None });
             self.enqueue(qualified, bindings);
         }
         let name = format!(".vtable.{}.{}", self.vtables.len(), interface_name);
@@ -2007,4 +2012,29 @@ pub(crate) fn body_nodes_with_spans(decl: &Decl) -> Vec<(NodeId, rask_ast::Span)
     let mut c = Collect(Vec::new());
     rask_ast::rewrite::rewrite_decl(&mut decl.clone(), &mut c);
     c.0
+}
+
+/// A built-in type whose `to_string` the compiler renders, with no Rask
+/// body to put in a vtable: the numbers, `bool`, `char` and `string`.
+fn renders_builtin(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Bool
+            | Type::I8
+            | Type::I16
+            | Type::I32
+            | Type::I64
+            | Type::I128
+            | Type::Isize
+            | Type::U8
+            | Type::U16
+            | Type::U32
+            | Type::U64
+            | Type::U128
+            | Type::Usize
+            | Type::F32
+            | Type::F64
+            | Type::Char
+            | Type::String
+    )
 }

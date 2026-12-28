@@ -137,6 +137,9 @@ pub struct Resolver {
     /// The stdlib's own structs and enums by name, so `io.IoError` names the
     /// stdlib's even when the program declares an `IoError` of its own.
     stdlib_types: HashMap<String, SymbolId>,
+    /// A module symbol per stdlib module a stdlib body names through its
+    /// namespace struct (`os.Command`), made on first use.
+    stdlib_module_symbols: HashMap<String, SymbolId>,
     /// Stdlib functions registered from the stubs, by name. When the stdlib's
     /// own body for one is declared it takes this symbol rather than a second
     /// one: calls resolve to the stub's, and two symbols for one function left
@@ -208,6 +211,7 @@ impl Resolver {
             stdlib_globals: HashMap::new(),
             stdlib_symbols: HashSet::new(),
             stdlib_types: HashMap::new(),
+            stdlib_module_symbols: HashMap::new(),
             stub_functions: HashMap::new(),
             builtin_enums: HashSet::new(),
             local_bindings: Vec::new(),
@@ -421,6 +425,17 @@ impl Resolver {
     /// nine of `Method`…`HttpClient`, so a program with its own `Response` got
     /// "already in scope from `http`" for a name it never asked for — and adding
     /// a type to a stdlib module broke every program that had one by that name.
+    /// The module symbol a stdlib body's `os.Type` resolves its head to.
+    fn stdlib_module_symbol(&mut self, module: BuiltinModuleKind, span: Span) -> SymbolId {
+        if let Some(&id) = self.stdlib_module_symbols.get(module.name()) {
+            return id;
+        }
+        let id = self.symbols.insert(module.name().to_string(), SymbolKind::BuiltinModule { module }, None, span, false);
+        self.stdlib_symbols.insert(id);
+        self.stdlib_module_symbols.insert(module.name().to_string(), id);
+        id
+    }
+
     fn register_module_functions(&mut self, module: BuiltinModuleKind, span: Span) {
         use crate::symbol::BuiltinFunctionKind;
 
@@ -3004,6 +3019,22 @@ impl Resolver {
                                     self.resolutions.insert(object.id, sym_id);
                                     self.resolutions.insert(expr.id, ty);
                                     return;
+                                }
+                            }
+                            // The same inside a stdlib body, where the head
+                            // is the module's namespace `struct os { }`: the
+                            // stdlib shares one scope, so that struct hides
+                            // the module binding an `import os` makes. Left
+                            // bound to the struct, `os.Command` named nothing
+                            // and lowering read `os` as a variable (#2347).
+                            if self.stdlib_mode && matches!(sym.kind, SymbolKind::Struct { .. }) {
+                                if let Some(module) = BuiltinModuleKind::from_name(name) {
+                                    if let Some(ty) = self.module_type(module.name(), field) {
+                                        let module_sym = self.stdlib_module_symbol(module, object.span);
+                                        self.resolutions.insert(object.id, module_sym);
+                                        self.resolutions.insert(expr.id, ty);
+                                        return;
+                                    }
                                 }
                             }
                         }

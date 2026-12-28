@@ -259,8 +259,10 @@ struct FuncSig {
     /// as the place, or the write lands in a copy. Never set for a native
     /// method, which writes through the receiver value it is handed.
     mutates_self: bool,
-    /// The arguments declared `take`, counted without `self`. Handing a linear
-    /// value to one moves it (mem.linear/L5); a borrowed parameter doesn't.
+    /// The parameters declared `take`, by position, `self` counted like the
+    /// other per-parameter lists. Handing a linear value to one moves it
+    /// (mem.linear/L5); a borrowed parameter doesn't. Counted without `self`,
+    /// a method's `take` argument read as borrowed (`v.push(t)`, #2310).
     takes: Vec<usize>,
 }
 
@@ -318,7 +320,8 @@ fn program_signatures(all_decls: &[Decl], ctx: &MirContext) -> HashMap<String, F
             // value it is (a `Vec` is a pointer to its header), and writes
             // through that. Handing it the place's address instead gives it a
             // pointer to the pointer.
-            sig.takes = m.param_modes.iter().enumerate().filter(|(_, mode)| mode.is_take).map(|(i, _)| i).collect();
+            let first = usize::from(m.takes_self);
+            sig.takes = m.param_modes.iter().enumerate().filter(|(_, mode)| mode.is_take).map(|(i, _)| i + first).collect();
         }
     }
     for d in all_decls {
@@ -2651,6 +2654,11 @@ pub struct MirLowerer<'a> {
     /// The closure being lowered is a C function pointer (CB2): compiled with
     /// no environment, entered the C way, and handed back as its address.
     c_callback: bool,
+    /// The argument being lowered for a borrowing parameter. A box made
+    /// from a named value right there lives for the call and lends the
+    /// value, the way passing the value itself would; boxed anywhere else,
+    /// the value moves into the box (type.interfaces/TR10).
+    borrowed_arg: Option<rask_ast::NodeId>,
     /// Locals that hold an address rather than a value: a capture reached
     /// by address inside a closure body, or a collection element bound in
     /// place (`BindPlace`). A whole-value write to one replaces what the
@@ -4084,15 +4092,16 @@ impl<'a> MirLowerer<'a> {
         // An equality operand is an argument position — `a == v` is `a.eq(v)`
         // after desugaring, and `v` is the argument.
         let site = rask_ast::coercion::CoercionSite::Argument;
-        // Integers of two widths meet at the wider one (CV1a), so `i64? ==
-        // i32` and `i32? == i64` both compare as `i64?`. Matching the payload
-        // exactly sent either straight to a raw compare of a 16-byte optional
-        // against a scalar, which read the scalar as an address (#1981).
+        // Numbers of two widths meet at the wider one (CV1a), so `i64? ==
+        // i32` and `i32? == i64` both compare as `i64?`, and `f64? == f32` as
+        // `f64?`. Matching the payload exactly sent either straight to a raw
+        // compare of a 16-byte optional against a scalar, which read the
+        // scalar as an address (#1981, #2354).
         let core = |ty: &MirType| payload_of(ty).unwrap_or_else(|| ty.clone());
         let (lc, rc) = (core(left_ty), core(right_ty));
         let shared = if lc == rc {
             lc
-        } else if lc.is_int_like() && rc.is_int_like() {
+        } else if Self::same_number_family(&lc, &rc) {
             let target = self.ctx.target();
             if rask_layout::size_of(&rc, target) > rask_layout::size_of(&lc, target) { rc } else { lc }
         } else {
@@ -4108,7 +4117,13 @@ impl<'a> MirLowerer<'a> {
         (left, right)
     }
 
-    /// An optional over a narrower integer rebuilt over the wider one `dst`
+    /// Both integers or both floats: a pair where the narrower widens into
+    /// the wider without a written conversion (CV1a).
+    fn same_number_family(a: &MirType, b: &MirType) -> bool {
+        (a.is_int_like() && b.is_int_like()) || (a.is_float() && b.is_float())
+    }
+
+    /// An optional over a narrower number rebuilt over the wider one `dst`
     /// asks for, at any depth (`i32??` into `i64??`): the tag copied, the
     /// payload widened. `None` when nothing needs converting.
     ///
@@ -4125,8 +4140,7 @@ impl<'a> MirLowerer<'a> {
         if src_layers.len() != dst_layers.len()
             || !all_options(&src_layers)
             || !all_options(&dst_layers)
-            || !src_core.is_int_like()
-            || !dst_core.is_int_like()
+            || !Self::same_number_family(&src_core, &dst_core)
             || src_core == dst_core
         {
             return None;
@@ -5245,6 +5259,29 @@ impl<'a> MirLowerer<'a> {
         Ok(out)
     }
 
+    /// The vtable body of a built-in type's `to_string` (#2312): `self` as
+    /// text, by the runtime renderer a direct `x.to_string()` calls, or for
+    /// a `string` the value itself. Boxed as `any Displayable`, these types
+    /// had an empty slot and the program didn't link.
+    pub fn lower_render_thunk(name: &str, ty: &Type, ctx: &MirContext) -> MirFunction {
+        let self_ty = ctx.type_to_mir(ty);
+        let mut b = BlockBuilder::new(name.to_string(), MirType::Buffer);
+        let this = b.add_param("self".to_string(), self_ty.clone(), rask_ast::ty::ParamMode::Borrow);
+        let text = if matches!(ty, Type::String) {
+            MirOperand::Local(this)
+        } else {
+            let out = b.alloc_temp(MirType::Buffer);
+            b.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: Some(out),
+                func: FunctionRef::borrowing(expr::scalar_render_fn(&self_ty)).writing_string(),
+                args: vec![MirOperand::Local(this)],
+            }));
+            MirOperand::Local(out)
+        };
+        b.terminate(MirTerminator::dummy(MirTerminatorKind::Return { value: Some(text) }));
+        b.finish()
+    }
+
     /// Lower one const initializer in isolation and report its MIR type.
     fn measure_const_init_ty(
         c: &ConstDecl,
@@ -5355,6 +5392,7 @@ impl<'a> MirLowerer<'a> {
             spawn_result_boxed: false,
             task_sources: Vec::new(),
             c_callback: false,
+            borrowed_arg: None,
             addressed_locals: std::collections::HashSet::new(),
             guard_views: HashMap::new(),
             matched_var: None,
@@ -7357,9 +7395,8 @@ fn stdlib_return_mir_type_known(func_name: &str, ctx: Option<&MirContext>) -> Op
 fn take_positions(params: &[rask_ast::decl::Param]) -> Vec<usize> {
     params
         .iter()
-        .filter(|p| p.name != "self")
         .enumerate()
-        .filter(|(_, p)| p.is_take)
+        .filter(|(_, p)| p.name != "self" && p.is_take)
         .map(|(i, _)| i)
         .collect()
 }

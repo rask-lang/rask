@@ -338,8 +338,11 @@ impl<'a> MirLowerer<'a> {
     ) -> Result<TypedOperand, LoweringError> {
         use rask_ast::expr::PatternKind;
 
-        // Tuple pattern matching
-        let has_tuple_patterns = arms.iter().any(|a| matches!(&a.pattern.kind, PatternKind::Tuple(_)));
+        // Tuple pattern matching. An arm `(A(v), _) | (_, A(v))` is an
+        // or-pattern of tuples, and only the tuple path reads its parts.
+        let has_tuple_patterns = arms
+            .iter()
+            .any(|a| expand_or(&a.pattern).iter().any(|alt| matches!(&alt.kind, PatternKind::Tuple(_))));
         if has_tuple_patterns {
             return self.lower_tuple_match(scrutinee, arms, is_stmt);
         }

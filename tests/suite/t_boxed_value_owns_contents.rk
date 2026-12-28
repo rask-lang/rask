@@ -91,24 +91,23 @@ test "type.interfaces — a boxed value per turn, all owned by the container" {
     assert boxes[3].describe() == "value 4, long enough to allocate a buffer:2"
 }
 
-// The shape that segfaulted. Two containers, one set of boxes, and the second
-// release must not free a block the first already gave back. (`clone` itself
-// is refused: a copy that shares its boxes isn't a copy, E0965.)
-test "type.interfaces — skip and take share boxes too" {
+// `skip` and `take` lend the boxes where they sit. Collecting them into a
+// second vector would give each box two owners, and that is refused (E0905,
+// E0965); reading through them is fine, and the boxes are released once.
+test "type.interfaces — skip and take read boxes in place" {
     mut boxes: Vec<any Describes> = []
     boxes.push(made(7))
     boxes.push(made(8))
     boxes.push(made(9))
 
-    let rest: Vec<any Describes> = boxes.skip(1).to_vec()
+    let rest = boxes.skip(1).map(|b| b.describe()).to_vec()
     assert rest.len() == 2
-    assert rest[0].describe() == "value 8, long enough to allocate a buffer:2"
+    assert rest[0] == "value 8, long enough to allocate a buffer:2"
 
-    let first: Vec<any Describes> = boxes.take(1).to_vec()
+    let first = boxes.take(1).map(|b| b.describe()).to_vec()
     assert first.len() == 1
-    assert first[0].describe() == "value 7, long enough to allocate a buffer:2"
+    assert first[0] == "value 7, long enough to allocate a buffer:2"
 
-    // And the original is still readable — sharing, not moving out of it.
     assert boxes[2].describe() == "value 9, long enough to allocate a buffer:2"
 }
 
