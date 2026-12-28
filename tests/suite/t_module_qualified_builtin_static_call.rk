@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A builtin type reached through its module is the same type as the bare
+// spelling (#2491). The constructors of `Vec`, `Map`, `Atomic` and `Rack`
+// take arguments the program never writes (element size, alignment);
+// `collections.Vec.new()` used to be called without them.
+import collections
+import sync
+import memory
+
+test "collections.Vec and collections.Map constructors" {
+    mut v: Vec<i64> = collections.Vec.new()
+    v.push(3)
+    v.push(4)
+    mut w: Vec<string> = collections.Vec.with_capacity(4)
+    w.push("x")
+    let f = collections.Vec.from([1, 2, 3])
+    mut m: Map<string, i64> = collections.Map.new()
+    m.insert("a", 7)
+    assert v.len() == 2
+    assert w[0] == "x"
+    assert f.len() == 3
+    assert m.get("a") == 7
+}
+
+struct Node {
+    v: i64
+}
+
+test "sync.Atomic and memory.Rack constructors" {
+    let a = sync.Atomic.new(5)
+    a.store(9)
+    mut r: memory.Rack<Node> = memory.Rack.new()
+    let l = r.insert(Node(v: 2))
+    assert a.load() == 9
+    assert l.v == 2
+}
+
+test "a local spelled like the type doesn't stand in for it" {
+    let Atomic = 3
+    let a = sync.Atomic.new(Atomic)
+    assert a.load() == 3
+}
