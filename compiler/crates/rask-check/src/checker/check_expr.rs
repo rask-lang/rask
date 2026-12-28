@@ -67,14 +67,16 @@ impl TypeChecker {
     /// against it, the way a bare expression in that slot would be.
     /// A block whose value is discarded: its last expression is a statement.
     pub(super) fn check_block_body_as_stmt(&mut self, body: &[Stmt]) -> Type {
-        self.check_block_tail(body, None, true)
+        self.check_block_tail(body, None, true, false)
     }
 
     pub(super) fn check_block_body_expecting(&mut self, body: &[Stmt], expected: Option<&Type>) -> Type {
-        self.check_block_tail(body, expected, false)
+        self.check_block_tail(body, expected, false, true)
     }
 
-    fn check_block_tail(&mut self, body: &[Stmt], expected: Option<&Type>, as_stmt: bool) -> Type {
+    /// `note` says whether the tail boxes into an interface slot itself, or
+    /// whether whatever holds the block does it (an `if`/`match` arm's block).
+    fn check_block_tail(&mut self, body: &[Stmt], expected: Option<&Type>, as_stmt: bool, note: bool) -> Type {
         let value_stmt_idx = match body.last() {
             Some(last) if matches!(last.kind, StmtKind::Expr(_) | StmtKind::ComptimeIf(_)) => Some(body.len() - 1),
             _ => None,
@@ -93,7 +95,7 @@ impl TypeChecker {
                         self.check_unrolled_comptime_if(last);
                     }
                     let ty = match expected {
-                        Some(want) => self.infer_expr_expecting(e, want),
+                        Some(want) => self.infer_in_slot(e, want, note),
                         None if as_stmt => self.infer_stmt_expr(e),
                         None => self.infer_expr(e),
                     };
@@ -131,6 +133,13 @@ impl TypeChecker {
     /// Infer expression type with an expected type hint for unsuffixed literals.
     /// Falls through to normal inference for non-literal or suffixed expressions.
     pub(super) fn infer_expr_expecting(&mut self, expr: &Expr, expected: &Type) -> Type {
+        self.infer_in_slot(expr, expected, true)
+    }
+
+    /// `infer_expr_expecting`, with `note` false when something outside
+    /// `expr` boxes it into an interface slot: an `if`/`match` arm or a `??`
+    /// fallback hands its value to the whole, which is what gets boxed.
+    fn infer_in_slot(&mut self, expr: &Expr, expected: &Type, note: bool) -> Type {
         if matches!(expected, Type::Error) {
             self.refused_slot(expr);
         }
@@ -156,7 +165,7 @@ impl TypeChecker {
         ) {
             if let Some(inner) = expected.as_option() {
                 let inner = inner.clone();
-                return self.infer_expr_expecting(expr, &inner);
+                return self.infer_in_slot(expr, &inner, note);
             }
         }
         match &expr.kind {
@@ -246,7 +255,12 @@ impl TypeChecker {
                 {
                     let _ = self.unify(&got, &want, expr.span);
                 }
-                self.note_interface_coercion(expr, expected, &got);
+                // An arm of a branch leaves the boxing to the whole branch,
+                // like every other arm: boxed here, a `try` arm next to a
+                // plain one handed lowering two types for one result.
+                if note {
+                    self.note_interface_coercion(expr, expected, &got);
+                }
                 return got;
             }
             // std.collections: `[1, 2, 3]` is a collection literal, and the slot
@@ -365,10 +379,24 @@ impl TypeChecker {
                     }
                 }
             }
+            // A branching expression hands the slot on to whatever produces
+            // its value: each arm, a block's tail, a `??` fallback. Inferred
+            // without it, `if c { [1, 2] } else { [3, 4] }` into `[i64?; 2]`
+            // typed each arm from its own elements and then failed against
+            // the slot (#2494).
+            ExprKind::If { .. } | ExprKind::IfLet { .. } | ExprKind::Match { .. } | ExprKind::Block(_)
+            | ExprKind::NullCoalesce { .. } => {
+                let want = self.ctx.apply(expected);
+                if !matches!(want, Type::Error | Type::Var(_)) {
+                    self.slot_type = Some(want);
+                }
+            }
             _ => {}
         }
         let ty = self.infer_expr(expr);
-        self.note_interface_coercion(expr, expected, &ty);
+        if note {
+            self.note_interface_coercion(expr, expected, &ty);
+        }
         ty
     }
 
@@ -764,6 +792,7 @@ impl TypeChecker {
         // no operand or argument inherits it: `out.push(if b { "1" } else
         // { "0" })` as a statement once typed its argument `void`.
         let is_stmt = std::mem::take(&mut self.in_stmt_expr);
+        let slot = self.slot_type.take();
         if let ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } = &expr.kind {
             self.slot_closures.extend(args.iter()
                 .filter(|a| matches!(a.expr.kind, ExprKind::Closure { .. }))
@@ -777,7 +806,7 @@ impl TypeChecker {
         {
             self.pending_array_values.push((expr.id, expr.span));
         }
-        let ty = self.infer_expr_kind(expr, reach, is_stmt);
+        let ty = self.infer_expr_kind(expr, reach, is_stmt, slot.as_ref());
         self.node_types.insert(expr.id, ty.clone());
         self.note_node_origin(expr);
         ty
@@ -810,11 +839,16 @@ impl TypeChecker {
     }
 
     /// A branch of an `if` or `match`: a statement when the whole is one.
-    fn infer_branch(&mut self, expr: &Expr, is_stmt: bool) -> Type {
-        if is_stmt { self.infer_stmt_expr(expr) } else { self.infer_expr(expr) }
+    /// `slot` is the type the whole `if`/`match` fills, when known.
+    fn infer_branch(&mut self, expr: &Expr, is_stmt: bool, slot: Option<&Type>) -> Type {
+        match slot {
+            _ if is_stmt => self.infer_stmt_expr(expr),
+            Some(want) => self.infer_in_slot(expr, want, false),
+            None => self.infer_expr(expr),
+        }
     }
 
-    fn infer_expr_kind(&mut self, expr: &Expr, reach: super::BindingReach, is_stmt: bool) -> Type {
+    fn infer_expr_kind(&mut self, expr: &Expr, reach: super::BindingReach, is_stmt: bool, slot: Option<&Type>) -> Type {
         let ty = match &expr.kind {
             // Literals
             ExprKind::Int { .. } => return self.infer_int_expr(expr),
@@ -868,15 +902,15 @@ impl TypeChecker {
 
             ExprKind::Index { .. } => return self.infer_index_expr(expr),
 
-            ExprKind::If { .. } => return self.infer_if_expr(expr, is_stmt),
+            ExprKind::If { .. } => return self.infer_if_expr(expr, is_stmt, slot),
 
-            ExprKind::IfLet { .. } => return self.infer_if_let_expr(expr, is_stmt),
+            ExprKind::IfLet { .. } => return self.infer_if_let_expr(expr, is_stmt, slot),
 
             ExprKind::IsPattern { .. } => return self.infer_is_pattern_expr(expr, reach),
 
-            ExprKind::Match { .. } => return self.infer_match_expr(expr, is_stmt),
+            ExprKind::Match { .. } => return self.infer_match_expr(expr, is_stmt, slot),
 
-            ExprKind::Block { .. } => return self.infer_block_expr(expr, is_stmt),
+            ExprKind::Block { .. } => return self.infer_block_expr(expr, is_stmt, slot),
 
             ExprKind::StructLit { .. } => return self.infer_struct_lit_expr(expr),
 
@@ -924,7 +958,7 @@ impl TypeChecker {
             ExprKind::ArrayRepeat { .. } => return self.infer_array_repeat(expr, None),
 
 
-            ExprKind::NullCoalesce { .. } => return self.infer_null_coalesce_expr(expr),
+            ExprKind::NullCoalesce { .. } => return self.infer_null_coalesce_expr(expr, slot),
 
             ExprKind::OptionalField { .. } => return self.infer_optional_field_expr(expr),
 
@@ -983,7 +1017,7 @@ impl TypeChecker {
     }
 
     #[inline(never)]
-    fn infer_if_expr(&mut self, expr: &Expr, is_stmt: bool) -> Type {
+    fn infer_if_expr(&mut self, expr: &Expr, is_stmt: bool, slot: Option<&Type>) -> Type {
         let ExprKind::If { cond, then_branch, else_branch } = &expr.kind else { unreachable!("dispatched on this variant") };
         let ty = {
             // The condition's bindings reach the then-branch and no
@@ -992,11 +1026,11 @@ impl TypeChecker {
             let cond_ty = self.infer_cond(cond, super::BindingReach::Onward);
             self.ctx
                 .add_constraint(TypeConstraint::Equal(Type::Bool, cond_ty, expr.span));
-            let then_ty = self.infer_branch(then_branch, is_stmt);
+            let then_ty = self.infer_branch(then_branch, is_stmt, slot);
             self.pop_scope();
 
             if let Some(else_branch) = else_branch {
-                let else_ty = self.infer_branch(else_branch, is_stmt);
+                let else_ty = self.infer_branch(else_branch, is_stmt, slot);
                 let resolved_then = self.ctx.apply(&then_ty);
                 let resolved_else = self.ctx.apply(&else_ty);
                 // Never coerces to any type (CF32) — don't constrain
@@ -1036,7 +1070,7 @@ impl TypeChecker {
     }
 
     #[inline(never)]
-    fn infer_if_let_expr(&mut self, expr: &Expr, is_stmt: bool) -> Type {
+    fn infer_if_let_expr(&mut self, expr: &Expr, is_stmt: bool, slot: Option<&Type>) -> Type {
         let ExprKind::IfLet { pattern, then_branch, else_branch, expr: value, else_binding } = &expr.kind else { unreachable!("dispatched on this variant") };
         let ty = {
             let value_ty = self.infer_expr(value);
@@ -1051,7 +1085,7 @@ impl TypeChecker {
                     self.define_local_bound(name, ty, super::BoundFrom::Payload);
                 }
             }
-            let then_ty = self.infer_branch(then_branch, is_stmt);
+            let then_ty = self.infer_branch(then_branch, is_stmt, slot);
             self.pop_scope();
             if let Some(else_branch) = else_branch {
                 // ER22: `else as e` binds what the test ruled out — the
@@ -1069,7 +1103,7 @@ impl TypeChecker {
                         span: expr.span,
                     });
                 }
-                let else_ty = self.infer_branch(else_branch, is_stmt);
+                let else_ty = self.infer_branch(else_branch, is_stmt, slot);
                 if else_binding.is_some() {
                     self.pop_scope();
                 }
@@ -1151,14 +1185,14 @@ impl TypeChecker {
     }
 
     #[inline(never)]
-    fn infer_block_expr(&mut self, expr: &Expr, is_stmt: bool) -> Type {
+    fn infer_block_expr(&mut self, expr: &Expr, is_stmt: bool, slot: Option<&Type>) -> Type {
         let ExprKind::Block(stmts) = &expr.kind else { unreachable!("dispatched on this variant") };
         let ty = {
             self.push_scope();
             let result = if is_stmt {
                 self.check_block_body_as_stmt(stmts)
             } else {
-                self.check_block_body(stmts)
+                self.check_block_tail(stmts, slot, false, false)
             };
             self.pop_scope();
             result
@@ -1651,7 +1685,7 @@ impl TypeChecker {
     }
 
     #[inline(never)]
-    fn infer_match_expr(&mut self, expr: &Expr, is_stmt: bool) -> Type {
+    fn infer_match_expr(&mut self, expr: &Expr, is_stmt: bool, slot: Option<&Type>) -> Type {
         let ExprKind::Match { scrutinee, arms } = &expr.kind else { unreachable!("dispatched on this variant") };
         let ty = {
             let scrutinee_ty = self.infer_expr(scrutinee);
@@ -1689,7 +1723,7 @@ impl TypeChecker {
                         expr.span,
                     ));
                 }
-                let arm_ty = self.infer_branch(&arm.body, is_stmt);
+                let arm_ty = self.infer_branch(&arm.body, is_stmt, slot);
                 self.pop_scope();
                 let resolved_arm_ty = self.ctx.apply(&arm_ty);
                 // In statement position, arm types don't need to agree.
@@ -3386,7 +3420,7 @@ impl TypeChecker {
     }
 
     #[inline(never)]
-    fn infer_null_coalesce_expr(&mut self, expr: &Expr) -> Type {
+    fn infer_null_coalesce_expr(&mut self, expr: &Expr, slot: Option<&Type>) -> Type {
         let ExprKind::NullCoalesce { value, default } = &expr.kind else { unreachable!("dispatched on this variant") };
         let ty = {
             // ER16b: `try f() ?? v` is the composite for a flat `T? or E`.
@@ -3415,7 +3449,15 @@ impl TypeChecker {
                 }
             }
 
-            let def_ty = self.infer_expr(default);
+            // The fallback stands in for the payload, so it fills the
+            // payload's slot: `o ?? [0.5; 4]` with `o: f32x4?` is a lane
+            // literal, not an `[f64; 4]` (#2494). The boxing a fallback
+            // needs is pushed below.
+            let payload = resolved_val.as_option().cloned().filter(|t| !matches!(t, Type::Var(_)));
+            let def_ty = match payload.as_ref().or(slot) {
+                Some(want) => self.infer_in_slot(default, want, false),
+                None => self.infer_expr(default),
+            };
 
             // ER12 from the other side: `??` supplies the value for a
             // miss, so an operand that can't miss leaves the fallback

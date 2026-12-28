@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A derived `eq` on a type whose field nests it at a bigger type: stops at
+// the CT68 limit instead of hanging (see compile_run.rs).
+//
+// `Grow<i64>`'s `eq` compares `Vec<Grow<(i64, i64)>>`, which needs
+// `Grow<(i64, i64)>`'s `eq`, and so on with the type doubling each level.
+// It hung `rask check` building copies of ever larger types (#2471 review).
+
+struct Grow<T> {
+    a: T
+    next: Vec<Grow<(T, T)>>
+}
+
+func main() {
+    let g: Grow<i64> = Grow(a: 1, next: [])
+    let h: Grow<i64> = Grow(a: 1, next: [])
+    println("{g == h}")
+}

@@ -757,6 +757,9 @@ pub struct DeclaredParam {
     /// not the instance, so whether it moves depends on the caller (see
     /// `check::lender`).
     pub declared: rask_check::CopyVerdict,
+    /// Its type is Cloneable, so a copy can be handed on where the value
+    /// itself can't. False when that isn't known (a sequence loop's item).
+    pub cloneable: bool,
     /// Declared `deleting`: the function may delete rack nodes through it
     /// that the caller never named (analysis.fourth-option).
     pub deleting: bool,

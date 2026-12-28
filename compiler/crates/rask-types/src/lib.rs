@@ -28,6 +28,16 @@ pub const INSTANTIATION_LIMIT: usize = 64;
 /// so the depth limit is never reached before memory is: 2^40 nodes at level
 /// 40. A type with more nodes than this is past any chain that ends.
 pub const INSTANTIATION_SIZE_LIMIT: usize = 4096;
+
+/// Whether `ty` has more nodes than `INSTANTIATION_SIZE_LIMIT`. Stops counting
+/// there, so a doubled-up type costs no more than the limit to ask about.
+pub fn past_size_limit(ty: &Type) -> bool {
+    let nodes = std::cell::Cell::new(0usize);
+    ty.contains(&|_| {
+        nodes.set(nodes.get() + 1);
+        nodes.get() > INSTANTIATION_SIZE_LIMIT
+    })
+}
 pub use defs::{doc_summary, 
     conformance_symbol, ErrorWrap, FnSignature, InterfaceAssocType, InterfaceTypeParam, MemberDecl, MethodOrigin,
     MethodSig, PatternTarget, SelfParam, TypeBinding, TypeDef, VariantDecl,

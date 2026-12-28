@@ -623,6 +623,21 @@ impl ToDiagnostic for crate::TypeError {
                          silently skipped — native computed on the wrapper's address \
                          instead [type.errors/ER16]"
                     ))
+                } else if let crate::Type::Array { len, .. } = right {
+                    // Nobody extends `[f32; 2]`, and an array has no field to
+                    // reach into. What was meant is one of two element-wise
+                    // forms.
+                    let each = format!("apply it to each element: `out[i] = left {op} right[i]` for `i` in `0..{len}`");
+                    let fix = if left.is_simd_lane() {
+                        format!("{each}, or make it a SIMD vector (`Lanes<{l}, {len}>`), where a scalar operand reaches every lane")
+                    } else {
+                        each
+                    };
+                    diag.with_fix(fix)
+                    .with_why(format!(
+                        "an array is a row of values, not a number, so `{l} {op} {r}` has no meaning of its \
+                         own. Native computed on the array's address instead of saying so [type.operators]"
+                    ))
                 } else if is_primitive(&l) && !is_primitive(&r) {
                     // A struct or enum on the right of a primitive operator.
                     // "convert one side" is no help — there is nothing to

@@ -408,6 +408,15 @@ impl TypeChecker {
                 on_type,
                 span,
                 scope: self.types.type_param_scope.clone(),
+                param_bounds: self
+                    .types
+                    .type_params_in_scope()
+                    .into_iter()
+                    .map(|p| {
+                        let declared = self.current_type_param_bounds.get(&p).cloned().unwrap_or_default();
+                        (p, declared)
+                    })
+                    .collect(),
             });
         }
     }
