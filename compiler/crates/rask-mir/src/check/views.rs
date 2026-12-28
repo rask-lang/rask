@@ -170,6 +170,9 @@ pub struct Program {
     pub deleting: HashMap<FuncId, Vec<bool>>,
     /// What calling each closure body deletes of what its caller holds.
     pub link_kills: HashMap<FuncId, dead_links::Kill>,
+    /// Where each function sends the closures handed to it: back to its
+    /// caller, or through a `mutate` parameter.
+    pub call_flows: dead_links::CallFlows,
     /// Per function, which parameters' declared types hold a rack.
     pub rack_params: HashMap<FuncId, Vec<bool>>,
     /// What each function does with a rack handed to it by `take`.
@@ -210,7 +213,9 @@ impl Program {
             .iter()
             .filter_map(|f| Some((f.func.id, dead_links::closure_kills(f, &deleting, &racks, modes, &edges)?)))
             .collect();
+        let call_flows = dead_links::call_flows_of(&frames);
         Program {
+            call_flows,
             view_captures: node_writes::view_captures_of(fns),
             deleting,
             rack_params,
@@ -1872,6 +1877,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     found.extend(pointers::check(&frame, &known, &program.capture_uses));
     found.extend(deleting::check(&frame, program, modes));
     found.extend(deleting::held_nodes(&frame, program, modes));
+    found.extend(deleting::lent_entries_removed(&frame, program, modes));
     found.extend(dead_links::check(&frame, program, modes));
     found.extend(node_writes::check(&frame, program, modes));
     found.extend(bound_takes(&frame));

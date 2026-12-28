@@ -93,8 +93,9 @@
 // The value here is described by the list being walked, from its start.
 #define RASK_OWNED_SELF 7
 
-// A link inside the element: owns nothing, but the rack has to find it
-// to null it when its node is deleted (`Vec<Cursor>`, #1804).
+// An optional link inside the element (`Link<T>?`): owns nothing, but the
+// rack has to find it to null it when its node is deleted (`Vec<Cursor>`,
+// #1804).
 #define RASK_OWNED_LINK 8
 
 // A handle that frees itself (`@handle(release: …)`). The entry's offset
@@ -109,6 +110,12 @@
 // list, alone. Owns nothing; it lets a container that arrives whole, a
 // clone above all, record its own edges (#1972).
 #define RASK_OWNED_ELEM_LINK 10
+
+// A plain `Link<T>` inside the element. It has no none to be set to, so
+// when its node is deleted the container loses the whole entry, as it
+// would an element that is a link (mem.racks/RK15, #2333). Everything
+// that finds `RASK_OWNED_LINK` slots finds these too.
+#define RASK_OWNED_REQUIRED_LINK 11
 
 // A closure value is a function pointer with its environment after it,
 // and these words in front: block size, owned-entry list, its length,
