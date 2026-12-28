@@ -29,6 +29,7 @@ use super::{Frame, Program};
 use crate::analysis::{cfg, uses};
 use crate::check::{keeps_arg, Finding, LinkLoss, LinkReader, Modes};
 use crate::{BlockId, ContainerKind, LocalId, MirOperand, MirRValue, MirStmt, MirStmtKind, MirType, NodesGone};
+use rask_ast::ty::ParamMode;
 use rask_ast::Span;
 
 /// How a link died: where, whether on every path reaching here, and how.
@@ -173,8 +174,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     };
     // The links into the racks a value handed away holds. A link into a
     // rack of another node type survives, as does one into a rack this
-    // body owns under another name, and one this body didn't insert when
-    // the rack given was made here.
+    // body keeps under another name, and one this body didn't insert when
+    // the rack given was made here. A rack that moved on under a new name
+    // (`w2 = pass(world)` then `eat(w2)`) may be what is given (#2394).
     let gave = |g: LocalId| -> Vec<(LocalId, LinkLoss)> {
         let nodes = func.local_ty(g).map(|t| program.edges.rack_nodes(t)).unwrap_or_default();
         let gone = known.root(g);
@@ -188,12 +190,73 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 if known.rack_home(l) == Some(gone) {
                     return true;
                 }
-                if known.rack_of(l).is_some() {
+                if known.stays_put(l) {
                     return false;
                 }
                 !(known.rack_home(l).is_none() && made_here(g))
             })
             .map(|l| (l, LinkLoss::Revoked))
+            .collect()
+    };
+
+    // A local this frame releases: not a parameter it borrows.
+    let owned = |l: LocalId| match func.params.iter().position(|p| p.id == l) {
+        Some(i) => modes.get(&func.name).and_then(|m| m.get(i)) == Some(&ParamMode::Take),
+        None => true,
+    };
+    // A rack, or a value holding racks, still this body's where its scope
+    // ends, so `scope_end` frees it.
+    let ends_here = |l: LocalId| {
+        let root = known.root(l);
+        (is_rack(l) || holds_rack(l)) && owned(root) && known.stays_home(root)
+    };
+    // Where a death is shown. `scope_end` has no place in the source; the
+    // variable's `let` stands in for it.
+    let shown_at = |stmt: &MirStmt| match &stmt.kind {
+        MirStmtKind::ScopeEnd { locals } => locals
+            .iter()
+            .find(|&&l| ends_here(l))
+            .and_then(|&l| func.blocks.iter().flat_map(|b| &b.statements).find(|s| uses::stmt_def(s) == Some(l)))
+            .map_or(stmt.span, |s| s.span),
+        _ => stmt.span,
+    };
+    // Freeing a rack frees its nodes. Links traced to another rack
+    // local survive; any other link may point into this one. What a
+    // value holding racks holds isn't traced, so freeing one kills all.
+    let freed = |local: LocalId| -> Vec<(LocalId, LinkLoss)> {
+        if is_rack(local) {
+            let gone = known.root(local);
+            // A rack made here that never left holds only the nodes
+            // inserted into it: a link into any other rack, traced or
+            // not, survives (#2388).
+            if known.fresh(gone) {
+                return links
+                    .iter()
+                    .filter(|&&l| known.rack_home(l).is_none_or(|h| h == gone))
+                    .map(|&l| (l, LinkLoss::RackFreed))
+                    .collect();
+            }
+            // The rack freed may itself be one reached inside a
+            // container, which any untraced rack can be. Or it is a rack
+            // that moved here under a new name: `w2 = pass(world)` then
+            // `discard w2` frees `world`'s nodes (#2335), so a link into
+            // a rack that doesn't provably stay home dies too.
+            return links
+                .iter()
+                .filter(|&&l| known.rack_of(l) == Some(gone) || !known.stays_put(l))
+                .map(|&l| (l, LinkLoss::RackFreed))
+                .collect();
+        }
+        if holds_rack(local) {
+            return every(LinkLoss::RackFreed);
+        }
+        // A vector's type doesn't say it holds racks, but a link into
+        // a rack reached inside this value does.
+        let gone = known.root(local);
+        links
+            .iter()
+            .filter(|&&l| known.rack_home(l) == Some(gone))
+            .map(|&l| (l, LinkLoss::RackFreed))
             .collect()
     };
 
@@ -212,43 +275,19 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 None => Vec::new(),
             };
         }
-        // Freeing a rack frees its nodes. Links traced to another rack
-        // local survive; any other link may point into this one. What a
-        // value holding racks holds isn't traced, so freeing one kills all.
         if let MirStmtKind::Drop { local } = &stmt.kind {
-            if is_rack(*local) {
-                let gone = known.root(*local);
-                // A rack made here that never left holds only the nodes
-                // inserted into it: a link into any other rack, traced or
-                // not, survives (#2388).
-                if known.fresh(gone) {
-                    return links
-                        .iter()
-                        .filter(|&&l| known.rack_home(l).is_none_or(|h| h == gone))
-                        .map(|&l| (l, LinkLoss::RackFreed))
-                        .collect();
-                }
-                // The rack freed may itself be one reached inside a
-                // container, which any untraced rack can be. Or it is a rack
-                // that moved here under a new name: `w2 = pass(world)` then
-                // `discard w2` frees `world`'s nodes (#2335), so a link into
-                // a rack that doesn't provably stay home dies too.
-                return links
-                    .iter()
-                    .filter(|&&l| known.rack_of(l).is_none_or(|r| r == gone || !known.stays_home(r)))
-                    .map(|&l| (l, LinkLoss::RackFreed))
-                    .collect();
-            }
-            if holds_rack(*local) {
-                return every(LinkLoss::RackFreed);
-            }
-            // A vector's type doesn't say it holds racks, but a link into
-            // a rack reached inside this value does.
-            let gone = known.root(*local);
-            return links
+            return freed(*local);
+        }
+        // Before the release pass a value's end is `scope_end`, which frees
+        // it when it is still this body's there. A rack that never leaves
+        // (`w2 = pass(world)` read in place) is; one handed on anywhere may
+        // not be, and a miss is safer than a false refusal.
+        if let MirStmtKind::ScopeEnd { locals } = &stmt.kind {
+            return locals
                 .iter()
-                .filter(|&&l| known.rack_home(l) == Some(gone))
-                .map(|&l| (l, LinkLoss::RackFreed))
+                .filter(|&&l| ends_here(l))
+                .flat_map(|&l| freed(l))
+                .map(|(l, _)| (l, LinkLoss::RackOutOfScope))
                 .collect();
         }
         let racks = Racks { params: &program.rack_params, flow: &program.rack_flow };
@@ -261,7 +300,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             // `if`, through a call that returns it) may be what left.
             Some(Deletes::Left(nodes)) => of_nodes(nodes.as_deref(), LinkLoss::RackLeft)
                 .into_iter()
-                .filter(|&(l, _)| known.rack_of(l).is_none_or(|r| !known.stays_home(r)))
+                .filter(|&(l, _)| !known.stays_put(l))
                 .collect(),
             Some(Deletes::Unnamed) => unnamed(),
             Some(Deletes::Gave(given)) => given.iter().flat_map(|&g| gave(g)).collect(),
@@ -343,8 +382,10 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             if let Some((dst, d)) = copied {
                 state.insert(dst, d);
             }
-            for (l, how) in kills(stmt) {
-                let death = Death { at: stmt.span, maybe: false, how, through: None };
+            let killed = kills(stmt);
+            let at = if killed.is_empty() { stmt.span } else { shown_at(stmt) };
+            for (l, how) in killed {
+                let death = Death { at, maybe: false, how, through: None };
                 state.insert(l, death);
                 for &v in views_of.get(&l).into_iter().flatten() {
                     state.insert(v, Death { through: Some(Through::Viewed(l)), ..death });

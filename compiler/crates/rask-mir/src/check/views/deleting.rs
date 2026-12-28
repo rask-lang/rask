@@ -319,6 +319,37 @@ impl<'f> Links<'f> {
         })
     }
 
+    /// Does the rack link `l` points into provably stay where it is for the
+    /// whole body? A traced rack local does when it stays home. A rack read
+    /// out of a parameter the caller keeps (`mutate world: Rack<T>`, read as
+    /// `_3 = world.0`) does when the body never writes that slot and every
+    /// copy read out of it stays home: then it can't be a rack this body
+    /// frees or gives away.
+    pub(super) fn stays_put(&self, l: LocalId) -> bool {
+        if let Some(r) = self.rack_of(l) {
+            return self.stays_home(r);
+        }
+        let Some(slot) = self.rack_home(l) else { return false };
+        let func = self.frame.func;
+        let Some(i) = func.params.iter().position(|p| p.id == slot) else { return false };
+        match self.modes.get(&func.name).and_then(|m| m.get(i)) {
+            Some(ParamMode::Borrow) => return true,
+            Some(ParamMode::Mutate) => {}
+            _ => return false,
+        }
+        let read_out = |stmt: &crate::MirStmt| match &stmt.kind {
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base: MirOperand::Local(b), .. } } if *b == slot => {
+                Some(*dst)
+            }
+            _ => None,
+        };
+        func.blocks.iter().all(|b| {
+            b.statements.iter().all(|s| {
+                !uses::stmt_uses(s).contains(&slot) || read_out(s).is_some_and(|d| self.stays_home(self.root(d)))
+            }) && !uses::terminator_uses(&b.terminator).contains(&slot)
+        })
+    }
+
     /// Was the rack `rack` (a root) made here from nothing (`Rack.new()`),
     /// with nothing moved into it, and does it stay here? Then its storage
     /// is reached through it alone and holds only nodes inserted into it

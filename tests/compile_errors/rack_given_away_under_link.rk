@@ -4,7 +4,9 @@
 // into a struct or a `Vec` keeps the nodes alive, so those links stay good,
 // and so does handing it to a function that stores it and returns the store.
 // A function that hands the rack straight back keeps the links good while the
-// returned rack lives; once that one is dropped they are dead too (#2335).
+// returned rack lives; once that one is dropped, goes out of scope, or is
+// handed to a function that frees it, they are dead too (#2335, #2394).
+// A rack in a slot the caller keeps (`mutate`) isn't one this body frees.
 import memory.Rack
 
 struct Conn { fd: i64 }
@@ -22,6 +24,38 @@ func pool_of(take r: Rack<Conn>, label: string) -> Pool {
 
 func pass(take r: Rack<Conn>) -> Rack<Conn> {
     return r
+}
+
+func scoped() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 6))
+    {
+        let back = pass(r)
+        println("{back.len()}")
+    }
+    // ERROR: `a` lived in a rack freed where `back`'s block ended [E0328]
+    println("{a.fd}")
+}
+
+func handed_on() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    let back = pass(r)
+    close_all(back)
+    // ERROR: `a` lived in a rack `close_all` took and freed [E0328]
+    println("{a.fd}")
+}
+
+// Links into the caller's rack survive a rack of this body's own going.
+func callers_rack(mutate conns: Rack<Conn>) {
+    let a = conns.insert(Conn(fd: 8))
+    {
+        mut tmp: Rack<Conn> = Rack.new()
+        tmp.insert(Conn(fd: 9))
+        let back = pass(tmp)
+        println("{back.len()}")
+    }
+    println("{a.fd}")
 }
 
 func main() {
