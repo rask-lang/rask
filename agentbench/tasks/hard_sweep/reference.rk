@@ -39,7 +39,7 @@ extend Bank {
             self.accounts[account] -= excess
             self.accounts[dest] += excess
             lines.push("sweep {account} {excess} {dest}")
-            if !self.check(sweeps, lines) { return false }
+            if !self.check(mutate sweeps, mutate lines) { return false }
         }
         return true
     }
@@ -68,7 +68,7 @@ extend Bank {
         self.accounts[to] += amount
         mut sweeps: i64 = 0
         mut lines: Vec<string> = Vec.new()
-        if !self.check(sweeps, lines) {
+        if !self.check(mutate sweeps, mutate lines) {
             self.accounts = before
             self.out.push("error: sweep loop")
             return
