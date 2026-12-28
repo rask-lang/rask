@@ -41,6 +41,7 @@ impl<'a> MirLowerer<'a> {
     /// + a `T or JsonError` result.
     pub(super) fn lower_json_decode(
         &mut self,
+        call: rask_ast::NodeId,
         input: MirOperand,
         target: &Type,
         call_ty: Option<&Type>,
@@ -67,10 +68,17 @@ impl<'a> MirLowerer<'a> {
                 ok: Box::new(payload_mir),
                 err: Box::new(err_ty),
             };
+            let parse = self
+                .ctx
+                .call_targets
+                .get(&call)
+                .and_then(|decode| self.ctx.symbols.json_parser(&decode, self.ctx.type_defs))
+                .and_then(|c| c.func)
+                .ok_or_else(|| LoweringError::InvalidConstruct("`json.parse` was not compiled for `json.decode<JsonValue>`".into()))?;
             let out = self.builder.alloc_temp(result_ty.clone());
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: Some(out),
-                func: self.ctx.call_named("json_parse"),
+                func: self.ctx.call_func(parse),
                 args: vec![input],
             }));
             return Ok((MirOperand::Local(out), result_ty));

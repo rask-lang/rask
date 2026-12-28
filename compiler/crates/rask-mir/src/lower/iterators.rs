@@ -2672,10 +2672,10 @@ impl<'a> MirLowerer<'a> {
             }));
             return less;
         }
-        let compare = matches!(ty, MirType::Struct(_) | MirType::Enum(_))
-            .then(|| self.mir_type_name(ty))
-            .flatten()
-            .map(|n| self.ctx.by_symbol(&format!("{n}_compare")))
+        let compare = self
+            .ctx
+            .declared_type(ty)
+            .and_then(|t| self.ctx.method_on(&t, "compare"))
             .and_then(|c| self.signature(&c).map(|s| (c.clone(), s.ret_ty.clone())));
         if let Some((callee, ret)) = compare {
             let ord = self.builder.alloc_temp(ret);

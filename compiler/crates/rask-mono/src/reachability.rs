@@ -1413,17 +1413,20 @@ impl<'a> Monomorphizer<'a> {
     /// spelling, and `json.JsonValue` didn't match one.
     fn note_json_decode(&mut self, id: NodeId) {
         let Some(typed) = self.typed else { return };
+        let Some(decode) = self.call_target(id) else { return };
         let is_decode = matches!(
-            self.call_target(id),
-            Some(Callee::Method { recv, method, .. })
+            &decode,
+            Callee::Method { recv, method, .. }
                 if method == "decode"
-                    && rask_check::receiver_name(&recv, &typed.types).as_deref() == Some("json")
+                    && rask_check::receiver_name(recv, &typed.types).as_deref() == Some("json")
         );
         if !is_decode {
             return;
         }
         if self.decodes_json_value(id) {
-            self.enqueue("json_parse".to_string(), Vec::new());
+            if let Some(call) = self.symbols.json_parser(&decode, &typed.types) {
+                self.enqueue(call.qualified, call.type_args);
+            }
         } else {
             self.note_decode_defaults(id);
         }

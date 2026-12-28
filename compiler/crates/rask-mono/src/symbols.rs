@@ -230,6 +230,14 @@ impl Symbols {
         self.method_call(&callee, Vec::new(), types)
     }
 
+    /// What `json.decode<JsonValue>` runs: the module's own `parse`, the
+    /// untyped parser in stdlib/json.rk. `decode` is the checker's target for
+    /// the call; its receiver is the `json` module the call reached.
+    pub fn json_parser(&self, decode: &rask_check::Callee, types: &rask_check::TypeTable) -> Option<ResolvedCall> {
+        let rask_check::Callee::Method { recv, .. } = decode else { return None };
+        self.member_method(recv, "parse", None, types)
+    }
+
     /// What a `for` over a `Range<T>` held in a value runs: the range's own
     /// `as_sequence` (SEQ48). `None` when `range` isn't a `Range<T>`.
     ///
@@ -242,12 +250,6 @@ impl Symbols {
             return None;
         }
         self.member_method(range, "as_sequence", None, types)
-    }
-
-    /// The instance linked under `symbol`. A bridge for lowering that still
-    /// builds a callee's symbol from its receiver type and method name (#2282).
-    pub fn instance(&self, symbol: &str) -> Option<crate::FuncId> {
-        self.instances.get(symbol).copied()
     }
 
     /// The runtime entry point a native method or module function is called

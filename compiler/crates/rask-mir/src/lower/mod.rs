@@ -1172,21 +1172,31 @@ impl<'a> MirContext<'a> {
         }
     }
 
-    /// The call of what symbol `name` runs (`by_symbol`), shaped as its
-    /// declaration says.
-    pub fn call_named(&self, name: impl Into<String>) -> FunctionRef {
-        let name = name.into();
-        self.call_ref(self.by_symbol(&name))
+    /// What calling `method` on a `recv` runs, for a call lowering makes
+    /// that the checker never saw (a sort's `compare`, an index): the program
+    /// function the method's declaration became at this receiver, else its
+    /// native entry.
+    pub fn method_on(&self, recv: &Type, method: &str) -> Option<crate::Callee> {
+        let callee = rask_check::Callee::Method {
+            recv: recv.clone(),
+            method: method.to_string(),
+            package: None,
+            body: self.type_defs.method_body(recv, method, None),
+        };
+        match self.symbols.method_call(&callee, Vec::new(), self.type_defs) {
+            Some(c) => Some(resolved_callee(c)),
+            None => self.symbols.native(&callee, self.type_defs).map(crate::Callee::Native),
+        }
     }
 
-    /// What symbol `name` runs: the instance linked under it, else the native
-    /// entry of that name. A bridge for lowering that still builds a
-    /// callee's symbol from its receiver type and method name (#2282).
-    pub fn by_symbol(&self, name: &str) -> crate::Callee {
-        match self.symbols.instance(name) {
-            Some(id) => crate::Callee::Func(id),
-            None => crate::Callee::Native(name.to_string()),
-        }
+    /// The checked type a struct or enum MIR type lays out.
+    pub fn declared_type(&self, ty: &MirType) -> Option<Type> {
+        let key = match ty {
+            MirType::Struct(s) => self.struct_layouts.get(s.id as usize)?.key.as_ref(),
+            MirType::Enum(e) => self.enum_layouts.get(e.id as usize)?.key.as_ref(),
+            _ => None,
+        }?;
+        Some(key.ty())
     }
 
     /// The call of `callee`, shaped as its declaration says.
@@ -2904,12 +2914,6 @@ impl<'a> MirLowerer<'a> {
     /// `callee` names.
     fn signature(&self, callee: &crate::Callee) -> Option<&FuncSig> {
         self.ctx.signatures.get()?.get(callee)
-    }
-
-    /// The signature of what symbol `name` runs (`MirContext::by_symbol`).
-    /// A bridge for dispatch that still builds a callee's symbol (#2282).
-    fn signature_named(&self, name: &str) -> Option<&FuncSig> {
-        self.signature(&self.ctx.by_symbol(name))
     }
 
     /// The signature of what the call `call` runs, at this instance: the

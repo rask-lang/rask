@@ -350,13 +350,15 @@ impl<'a> MirLowerer<'a> {
     /// what each per-call-site arm in this file was reaching around. Refusing
     /// the entry here lets the chain fall through to the checker instead
     /// (#1020).
-    fn sig_ret_ty(&self, name: &str) -> Option<MirType> {
-        let stub_says_t = rask_stdlib::mir_metadata::lookup(name)
+    fn sig_ret_ty(&self, callee: &crate::Callee) -> Option<MirType> {
+        let stub_says_t = callee
+            .native()
+            .and_then(rask_stdlib::mir_metadata::lookup)
             .is_some_and(|m| m.ret_category.names_a_type_param());
         if stub_says_t {
             return None;
         }
-        self.signature_named(name).map(|s| s.ret_ty.clone())
+        self.signature(callee).map(|s| s.ret_ty.clone())
     }
 
     /// The return type of a call once the declared signatures have had their
@@ -372,8 +374,10 @@ impl<'a> MirLowerer<'a> {
     ///
     /// When nobody knows, that is a lowering failure naming the site rather
     /// than a slot sized by hope.
-    fn call_ret_ty(&self, qualified: &str, node: rask_ast::NodeId) -> MirType {
-        super::stdlib_return_mir_type_known(qualified, Some(self.ctx))
+    fn call_ret_ty(&self, callee: &crate::Callee, node: rask_ast::NodeId) -> MirType {
+        callee
+            .native()
+            .and_then(|name| super::stdlib_return_mir_type_known(name, Some(self.ctx)))
             .or_else(|| self.ctx.lookup_node_type(node))
             .unwrap_or_else(|| crate::fallback::unknown_type("lower/expr:call-return"))
     }
@@ -498,7 +502,7 @@ impl<'a> MirLowerer<'a> {
         if !matches!(elem, MirType::Struct(_) | MirType::Enum(_)) {
             return None;
         }
-        let callee = self.ctx.by_symbol(&format!("{}_compare", self.mir_type_name(&elem)?));
+        let callee = self.ctx.method_on(&self.ctx.declared_type(&elem)?, "compare")?;
         self.signature(&callee).is_some().then_some(callee)
     }
 
@@ -2664,11 +2668,10 @@ impl<'a> MirLowerer<'a> {
     /// while compiling: a call to the type's conversion with the literal.
     fn lower_literal_conversion(&mut self, conv: &rask_check::LiteralConversion) -> Result<TypedOperand, LoweringError> {
         let typed = self.ctx.typed.ok_or_else(|| LoweringError::InvalidConstruct("a literal conversion with no checked program".into()))?;
-        let symbol = typed
-            .types
-            .method_body(&rask_types::Type::Named(conv.ty), &conv.method, None)
-            .and_then(|decl| self.ctx.symbols.of_decl(decl))
-            .map(|s| self.ctx.by_symbol(s))
+        let symbol = self
+            .ctx
+            .method_on(&rask_types::Type::Named(conv.ty), &conv.method)
+            .filter(|c| c.func().is_some())
             .ok_or_else(|| {
                 LoweringError::InvalidConstruct(format!(
                     "`{}.{}` has no body to run while compiling",
@@ -4296,7 +4299,14 @@ impl<'a> MirLowerer<'a> {
                 Some("Vec") => crate::runtime_ops::vec_index(),
                 // One byte read out of the text; nothing is kept.
                 Some("string") => FunctionRef::borrowing("rask_string_index"),
-                Some(base) => self.ctx.call_named(format!("{base}_index")),
+                Some(_) => match self.checked_type_of(object).and_then(|t| self.ctx.method_on(&t, "index")) {
+                    Some(callee) => self.ctx.call_ref(callee),
+                    None => {
+                        return Err(LoweringError::InvalidConstruct(
+                            "indexing a value whose type has no `index`".into(),
+                        ))
+                    }
+                },
                 None => {
                     return Err(LoweringError::InvalidConstruct(
                         "indexing a value whose type couldn't be worked out".into(),
@@ -6739,7 +6749,7 @@ impl<'a> MirLowerer<'a> {
             let (str_op, _) = self.lower_expr(&args[0].expr)?;
             let target = self.json_decode_target(expr)?;
             let call_ty = self.ctx.lookup_raw_type(expr.id);
-            return self.lower_json_decode(str_op, &target, call_ty.as_deref()).map(Some);
+            return self.lower_json_decode(expr.id, str_op, &target, call_ty.as_deref()).map(Some);
         }
         Ok(None)
     }
@@ -6805,7 +6815,7 @@ impl<'a> MirLowerer<'a> {
                             let ret_ty = self
                                 .signature(&callee)
                                 .map(|s| s.ret_ty.clone())
-                                .unwrap_or_else(|| self.call_ret_ty(callee.native().unwrap_or_default(), expr.id));
+                                .unwrap_or_else(|| self.call_ret_ty(&callee, expr.id));
                             let result_local = self.builder.alloc_temp(ret_ty.clone());
                             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                                 dst: Some(result_local),
@@ -6990,6 +7000,13 @@ impl<'a> MirLowerer<'a> {
                         if is_known_type {
                             let base_name = name;
                             let func_name = format!("{}_{}", base_name, method);
+                            // What the checker resolved the call to. A function
+                            // of the program is called by its id; the stdlib
+                            // rules below key on a native's symbol.
+                            let program = match self.ctx.call_target(expr.id) {
+                                Some(crate::Callee::Func(id)) => Some(id),
+                                _ => None,
+                            };
                             // Arguments go in the same way as a plain call's:
                             // by address for `mutate`, wrapped into the layers a
                             // `T?` parameter declares. Lowering them as bare
@@ -7036,7 +7053,10 @@ impl<'a> MirLowerer<'a> {
                             // the element type the program never wrote — its
                             // size, what it owns — says which and where in its
                             // declaration (`@runtime_args`).
-                            let declared = rask_stdlib::mir_metadata::lookup(&func_name)
+                            let declared = program
+                                .is_none()
+                                .then(|| rask_stdlib::mir_metadata::lookup(&func_name))
+                                .flatten()
                                 .and_then(|m| Some((m, m.runtime_args.as_deref()?)));
                             let mut keyed_map = false;
                             let mut key_ty: Option<MirType> = None;
@@ -7049,37 +7069,30 @@ impl<'a> MirLowerer<'a> {
                                 keyed_map = built.keyed;
                             }
 
-                            let func_name = super::runtime_args::ctor_callee(&func_name, keyed_map, key_ty.as_ref());
-
-                            // A static method on a generic type gets one copy per
-                            // instantiation, and monomorphization named the copy —
-                            // `Box_new$string`. This path built the callee name from
-                            // the source spelling and never asked, so the call went
-                            // to a `Box_new` nobody emits (#820).
-                            let func_name = self
-                                .ctx
-                                .method_call(expr.id)
-                                .map(|c| c.symbol)
-                                .unwrap_or(func_name);
                             // `Shared.new/mutex/local` settle the strategy, so
                             // the constructor call resolves to that strategy's
                             // runtime family (conc.sync/SH2).
-                            let (func_name, shape, abi) =
-                                self.resolve_shared_strategy_call(&func_name, object);
+                            let (callee, shape, abi) = match program {
+                                Some(id) => (crate::Callee::Func(id), None, CallAbi::DIRECT),
+                                None => {
+                                    let name = super::runtime_args::ctor_callee(&func_name, keyed_map, key_ty.as_ref());
+                                    let (name, shape, abi) = self.resolve_shared_strategy_call(&name, object);
+                                    (crate::Callee::Native(name), shape, abi)
+                                }
+                            };
 
                             let ret_ty = self
-                                .sig_ret_ty(&func_name)
-                                .unwrap_or_else(|| self.call_ret_ty(&func_name, expr.id));
+                                .sig_ret_ty(&callee)
+                                .unwrap_or_else(|| self.call_ret_ty(&callee, expr.id));
                             // The runtime's constructor hands back the channel
                             // itself in one word; the pair is built from it below.
-                            let channel_pair = base_name == "Channel"
-                                && (method == "buffered" || method == "unbuffered");
+                            let channel_pair = matches!(callee.native(), Some("Channel_buffered" | "Channel_unbuffered"));
                             let ret_ty = if channel_pair { MirType::I64 } else { ret_ty };
                             // A generic body checked at its own type parameters
                             // calls `GBox$T_swallow`, which no lowered function
                             // carries, so its modes come from the checker (#2194).
                             let shape = shape.or_else(|| {
-                                if !self.ctx.stand_in || self.signature_named(&func_name).is_some() {
+                                if !self.ctx.stand_in || self.signature(&callee).is_some() {
                                     return None;
                                 }
                                 let modes = self.ctx.typed.and_then(|t| t.call_modes.get(&expr.id))?;
@@ -7092,8 +7105,10 @@ impl<'a> MirLowerer<'a> {
                             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                                 dst: Some(result_local),
                                 func: {
-                                    let f = crate::elem_strs::map_ctor_ref(&func_name)
-                                        .unwrap_or_else(|| self.ctx.call_named(func_name));
+                                    let f = callee
+                                        .native()
+                                        .and_then(crate::elem_strs::map_ctor_ref)
+                                        .unwrap_or_else(|| self.ctx.call_ref(callee.clone()));
                                     let mut f = f.with_abi(abi);
                                     f.shape = shape.or(f.shape);
                                     f
@@ -7116,29 +7131,6 @@ impl<'a> MirLowerer<'a> {
     /// the resolved receiver type, then emit the call. Also carries the inline
     /// Result/Option handling, struct/enum clone, and collection element
     /// tracking the plain call path needs.
-    /// XC5: the method name a symbol is built from, carrying the declaring
-    /// package where more than one supplies it on this type.
-    ///
-    /// `Doc_label` becomes `Doc_label_liba`, which is the name monomorphization
-    /// emitted `liba`'s body under. Without it both blocks mangle to one symbol
-    /// and whichever the pass read last wins, so `liba`'s own call ran `libb`'s
-    /// body.
-    fn dispatch_method_name(&self, node: rask_ast::NodeId, prefix: &str, method: &str) -> String {
-        let Some(pkg) = self.ctx.recorded_conformance_package(node) else {
-            return method.to_string();
-        };
-        let suffixed = rask_types::conformance_symbol(method, &pkg);
-        // Only where that package has a body of its own. A block on someone
-        // else's type is emitted under its package; everything else keeps the
-        // plain name, and the calling package asking for a version nobody
-        // emitted just means it wanted the only one there is.
-        if self.signature_named(&format!("{}_{}", prefix, suffixed)).is_some() {
-            suffixed
-        } else {
-            method.to_string()
-        }
-    }
-
     fn lower_regular_method_call(
         &mut self,
         expr: &Expr,
@@ -7188,20 +7180,6 @@ impl<'a> MirLowerer<'a> {
         //
         // which read the handle as the address of one. Natively that was a
         // segfault as soon as any interface rendered into a builder (#693).
-        //
-        // The receiver's name, for asking whether the calling package has a
-        // body of its own for this method.
-        let dispatch_prefix = self
-            .ctx
-            .recorded_prefix(expr.id)
-            .or_else(|| {
-                self.ctx
-                    .lookup_raw_type(object.id)
-                    .and_then(|ty| super::MirContext::type_prefix(&ty, self.ctx.type_names))
-            })
-            .map(|p| p.as_str().trim().to_string())
-            .unwrap_or_default();
-        let dispatch_method = self.dispatch_method_name(expr.id, &dispatch_prefix, &method);
         let callee_params: Vec<Option<Type>> = callee_sig
             .as_ref()
             .map(|s| s.param_tys.clone())
@@ -7392,7 +7370,7 @@ impl<'a> MirLowerer<'a> {
                 // "Vec<T>" → "Vec", "Map<K, V>" → "Map". Otherwise the
                 // call name is `Vec<T>_len` which has no codegen entry.
                 let base = prefix.as_str().trim();
-                format!("{}_{}", base, dispatch_method)
+                format!("{}_{}", base, method)
             });
         let qualified_name = match qualified_name {
             Some(name) => {
@@ -7422,10 +7400,14 @@ impl<'a> MirLowerer<'a> {
         // dispatch has to name the copy rather than the generic body.
         // The declaration, under its own name: a monomorphized copy's symbol
         // isn't one.
-        let declared = rask_stdlib::mir_metadata::lookup(&qualified_name);
-        let qualified_name = self.ctx.method_call(expr.id)
-            .map(|c| c.symbol)
-            .unwrap_or(qualified_name);
+        // What the checker resolved the call to. A function of the program is
+        // called by its id, and every rule below keyed on a stdlib symbol is
+        // for a native only: a program's own `Vec.remove` is none of them.
+        let program = match self.ctx.call_target(expr.id) {
+            Some(crate::Callee::Func(id)) => Some(id),
+            _ => None,
+        };
+        let declared = program.is_none().then(|| rask_stdlib::mir_metadata::lookup(&qualified_name)).flatten();
 
         // `Shared<T, S>` is one type over three runtime families (conc.sync/SH2).
         // The strategy is a type argument, so which family a call lands in is
@@ -7433,7 +7415,15 @@ impl<'a> MirLowerer<'a> {
         // code — a `Local` box calls the no-lock runtime directly.
         // How the C call lines up with this one: the box's runtime call, or
         // one a branch below picks.
-        let (qualified_name, mut shape, mut abi) = self.resolve_shared_strategy_call(&qualified_name, object);
+        let (qualified_name, mut shape, mut abi) = match program {
+            Some(_) => (qualified_name, None, CallAbi::DIRECT),
+            None => self.resolve_shared_strategy_call(&qualified_name, object),
+        };
+        let is_native = |name: &str| program.is_none() && qualified_name == name;
+        let callee_of = |name: &str| match program {
+            Some(id) => crate::Callee::Func(id),
+            None => crate::Callee::Native(name.to_string()),
+        };
 
         // A value going into a container's slot — an element, a key, a box's
         // payload — is an argument position, so it gains wrapper layers the
@@ -7474,7 +7464,7 @@ impl<'a> MirLowerer<'a> {
         // A call whose runtime takes more than the program wrote — the
         // receive buffer's element size — builds its arguments from the
         // declaration (`@runtime_args`). The receiver stays first.
-        if let Some((meta, decl)) = rask_stdlib::mir_metadata::lookup(&qualified_name)
+        if let Some((meta, decl)) = declared
             .and_then(|m| Some((m, m.runtime_args.as_deref()?)))
         {
             if !meta.takes_self {
@@ -7499,8 +7489,8 @@ impl<'a> MirLowerer<'a> {
         // (`handed_over_elem`), so the frame frees a `Vec<Vec<T>>`'s element
         // with `Vec_free`.
         let ret_ty = match self.ctx.lookup_node_type(expr.id) {
-            Some(t) if qualified_name == "Vec_remove" => self.handed_over_elem(object, t),
-            Some(MirType::Option(t)) if qualified_name == "Vec_pop" => {
+            Some(t) if is_native("Vec_remove") => self.handed_over_elem(object, t),
+            Some(MirType::Option(t)) if is_native("Vec_pop") => {
                 super::option_of(self.handed_over_elem(object, *t))
             }
             Some(t) => t,
@@ -7508,9 +7498,10 @@ impl<'a> MirLowerer<'a> {
             // is whatever free function shares it, so it is never asked: when
             // the stub's return names `T`, a program's own `func join(n) -> i64`
             // typed `h.join()` as an `i64` and the `!` after it segfaulted.
-            None => self
-                .sig_ret_ty(&qualified_name)
-                .unwrap_or_else(|| self.call_ret_ty(&qualified_name, expr.id)),
+            None => {
+                let callee = callee_of(&qualified_name);
+                self.sig_ret_ty(&callee).unwrap_or_else(|| self.call_ret_ty(&callee, expr.id))
+            }
         };
 
         // A method on a generic type is lowered once, so its signature says `T`
@@ -7657,12 +7648,12 @@ impl<'a> MirLowerer<'a> {
 
         // Built before the chain below: emitting the wrapper mutates the
         // builder, and the arms are an expression.
-        let sort_scalar = if qualified_name == "Vec_sort" {
+        let sort_scalar = if is_native("Vec_sort") {
             self.collection_elem_of_expr(object).and_then(|elem| self.sort_scalar_key(&elem))
         } else {
             None
         };
-        let sort_comparator = if qualified_name == "Vec_sort" && sort_scalar.is_none() {
+        let sort_comparator = if is_native("Vec_sort") && sort_scalar.is_none() {
             self.vec_elem_compare_fn(object)
                 .and_then(|callee| self.lower_compare_as_comparator(callee))
                 .map(|(op, _)| op)
@@ -7670,7 +7661,7 @@ impl<'a> MirLowerer<'a> {
             None
         };
 
-        let (final_name, final_args) = if let Some(entry) = (qualified_name == "string_parse")
+        let (final_name, final_args) = if let Some(entry) = is_native("string_parse")
             .then(|| match &ret_ty {
                 MirType::Result { ok, .. } => crate::parse_runtime::entry_for_slot(ok),
                 _ => None,
@@ -7690,7 +7681,7 @@ impl<'a> MirLowerer<'a> {
             // inferred call kept the bare 64-bit parse.
             shape = rask_stdlib::mir_metadata::declared_shape("string_parse");
             (entry.to_string(), all_args)
-        } else if qualified_name == "Vec_join" {
+        } else if is_native("Vec_join") {
             // `Vec_join` takes strings. Anything else is written the way it
             // prints, which the runtime can't tell from a width: a one-byte
             // element is a u8, an i8 or a bool.
@@ -7719,7 +7710,7 @@ impl<'a> MirLowerer<'a> {
             args.push(MirOperand::Constant(MirConst::Int(size)));
             shape = rask_stdlib::mir_metadata::declared_shape("Vec_sort");
             ("rask_vec_sort_scalar".to_string(), args)
-        } else if qualified_name == "Vec_sort" && sort_comparator.is_some() {
+        } else if is_native("Vec_sort") && sort_comparator.is_some() {
             // An aggregate with a `compare`: sort by it. The default runtime
             // comparator reads the first eight bytes, which for a struct is
             // whichever field landed there — `sort()` on a `{name, rank}`
@@ -7733,7 +7724,7 @@ impl<'a> MirLowerer<'a> {
             args.push(sort_comparator.expect("checked above"));
             args.push(self.sort_pass_arg(object));
             ("Vec_sort_by".to_string(), args)
-        } else if qualified_name == "Vec_sort" {
+        } else if is_native("Vec_sort") {
             // `sort` is `T: Comparable` (SO3), so one of the two above always
             // answers for a type that was worked out.
             return Err(LoweringError::InvalidConstruct(
@@ -7741,11 +7732,11 @@ impl<'a> MirLowerer<'a> {
                  annotate the vector's type"
                     .into(),
             ));
-        } else if qualified_name == "Vec_sort_by" {
+        } else if is_native("Vec_sort_by") {
             let mut args = all_args;
             args.push(self.sort_pass_arg(object));
             (qualified_name.clone(), args)
-        } else if qualified_name == "Vec_contains" && self.vec_elem_is_buffer(object) {
+        } else if is_native("Vec_contains") && self.vec_elem_is_buffer(object) {
             // The byte-compare runtime can't match two equal heap strings —
             // they hold different pointers. Route strings to a real compare.
             shape = rask_stdlib::mir_metadata::declared_shape("Vec_contains");
@@ -7755,15 +7746,15 @@ impl<'a> MirLowerer<'a> {
         };
 
         let result_local = self.builder.alloc_temp(ret_ty.clone());
-        let container_edge = self.container_edge_call(&final_name, &final_args);
-        let mut func = self.ctx.call_named(final_name.clone()).with_abi(abi);
+        let container_edge = program.is_none().then(|| self.container_edge_call(&final_name, &final_args)).flatten();
+        let mut func = self.ctx.call_ref(callee_of(&final_name)).with_abi(abi);
         func.shape = shape.or(func.shape);
         // A method the compiler provides for every type (`clone`, `hash`, `eq`,
         // `compare`, `to_string`, `debug`) on a receiver no declaration covers
         // — a channel end, a task handle, a link — reads it and hands back
         // something fresh, as the interface it comes from says.
         if func.shape.is_none()
-            && self.signature_named(&final_name).is_none()
+            && self.signature(&callee_of(&final_name)).is_none()
             && EVERY_TYPE_INTERFACES.iter().any(|i| rask_check::interface_requires(i, &method))
         {
             func.shape = Some(rask_stdlib::mir_metadata::CallShape::borrows_receiver());
@@ -7774,7 +7765,7 @@ impl<'a> MirLowerer<'a> {
         // says what it does with what it's handed. Without it,
         // `ensure self.done()` in `extend GBox<T>` read `self` instead of
         // consuming it, and giving `self` away was refused (#2188).
-        if func.shape.is_none() && self.ctx.stand_in && self.signature_named(&final_name).is_none() {
+        if func.shape.is_none() && self.ctx.stand_in && self.signature(&callee_of(&final_name)).is_none() {
             if let Some(modes) = self.ctx.typed.and_then(|t| t.call_modes.get(&expr.id)) {
                 use rask_stdlib::mir_metadata::{CallShape, Receiver};
                 let receiver = if modes.takes_self { Receiver::Consumed } else { Receiver::Borrowed };
@@ -8324,19 +8315,22 @@ impl<'a> MirLowerer<'a> {
         // #400) or a scalar constant (`f64.INFINITY.neg()`) is none of those.
         if let ExprKind::Field { object: inner_obj, field: type_name, .. } = &object.kind {
             if self.ctx.names_a_module(inner_obj.id) && self.ctx.names_a_type(object.id) {
-                let func_name = format!("{}_{}", type_name, method);
+                let callee = self
+                    .ctx
+                    .call_target(expr.id)
+                    .unwrap_or_else(|| crate::Callee::Native(format!("{}_{}", type_name, method)));
                 let mut arg_operands = Vec::new();
                 for arg in args {
                     let (op, _) = self.lower_expr(&arg.expr)?;
                     arg_operands.push(op);
                 }
                 let ret_ty = self
-                    .sig_ret_ty(&func_name)
-                    .unwrap_or_else(|| self.call_ret_ty(&func_name, expr.id));
+                    .sig_ret_ty(&callee)
+                    .unwrap_or_else(|| self.call_ret_ty(&callee, expr.id));
                 let result_local = self.builder.alloc_temp(ret_ty.clone());
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: Some(result_local),
-                    func: self.ctx.call_named(func_name),
+                    func: self.ctx.call_ref(callee),
                     args: arg_operands,
                 }));
                 return Ok(Some((MirOperand::Local(result_local), ret_ty)));
