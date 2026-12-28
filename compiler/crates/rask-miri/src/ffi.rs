@@ -71,10 +71,12 @@ enum Kind {
     F64,
     /// Two eightbytes, as a struct.
     ///
-    /// Workaround: matches `__int128` on x86-64, where both go in a register
-    /// pair or both on the stack. On aarch64 `__int128` wants an even
-    /// register pair and a struct doesn't, so an `i128` crossing to C there
-    /// can land in the wrong registers.
+    /// Workaround: libffi has no 128-bit integer, and this struct is only
+    /// 8-aligned where `__int128` is 16. A user extern's signature makes up
+    /// for it with pad arguments (`rask_mir::c_call::arrange`): one for the
+    /// odd register AAPCS64 skips, one for an odd stack word. Still off: any
+    /// call whose signature `arrange` didn't build, such as a runtime
+    /// function (#2303).
     I128,
 }
 

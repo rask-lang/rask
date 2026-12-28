@@ -879,8 +879,10 @@ mod tests {
 
     fn make_fn(locals: Vec<MirLocal>, blocks: Vec<MirBlock>) -> MirFunction {
         MirFunction {
+            id: crate::fid("test"),
             name: "test".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -890,6 +892,7 @@ mod tests {
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
+            lent_entries: Default::default(),
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
@@ -903,6 +906,7 @@ mod tests {
             linear_writes: Default::default(),
             field_debts: Default::default(),
             instance: None,
+            made_for: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
@@ -1105,8 +1109,10 @@ mod tests {
         // bb2: goto bb3
         // bb3: return p0
         let mut func = MirFunction {
+            id: crate::fid("test"),
             name: "test".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1116,6 +1122,7 @@ mod tests {
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
+            lent_entries: Default::default(),
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
@@ -1129,6 +1136,7 @@ mod tests {
             linear_writes: Default::default(),
             field_debts: Default::default(),
             instance: None,
+            made_for: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),

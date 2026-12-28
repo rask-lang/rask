@@ -19,20 +19,19 @@ use crate::analysis::uses;
 use crate::analysis::dominators::DominatorTree;
 use crate::analysis::liveness;
 
-/// Elide unnecessary clone calls across all functions. `own` is the program's
-/// own function names, for asking which calls hand back a view.
-pub fn elide_clones(fns: &mut [MirFunction], own: &HashSet<String>) {
+/// Elide unnecessary clone calls across all functions.
+pub fn elide_clones(fns: &mut [MirFunction]) {
     for func in fns.iter_mut() {
-        elide_clones_with(func, own);
+        elide_clones_with(func);
     }
 }
 
 #[cfg(test)]
 fn elide_clones_in_function(func: &mut MirFunction) {
-    elide_clones_with(func, &HashSet::new());
+    elide_clones_with(func);
 }
 
-fn elide_clones_with(func: &mut MirFunction, own: &HashSet<String>) {
+fn elide_clones_with(func: &mut MirFunction) {
     // Collect clone sites: (block_idx, stmt_idx, dst_local, source_local)
     let clone_sites: Vec<(usize, usize, LocalId, LocalId)> = func.blocks.iter()
         .enumerate()
@@ -63,7 +62,7 @@ fn elide_clones_with(func: &mut MirFunction, own: &HashSet<String>) {
     for (block_idx, stmt_idx, _dst, source) in &clone_sites {
         // CE3: the clone reads something this frame doesn't own, so the
         // local dying says nothing about the value. See `source_is_borrowed`.
-        if source_is_borrowed(func, *source, own) {
+        if source_is_borrowed(func, *source) {
             continue;
         }
         if is_last_use_with_liveness(func, *block_idx, *stmt_idx, *source, &live) {
@@ -105,7 +104,7 @@ fn elide_clones_with(func: &mut MirFunction, own: &HashSet<String>) {
 ///
 /// A local assigned more than once counts if any assignment does: elision has to
 /// hold on every path.
-fn source_is_borrowed(func: &MirFunction, source: LocalId, own: &HashSet<String>) -> bool {
+fn source_is_borrowed(func: &MirFunction, source: LocalId) -> bool {
     let mut seen = HashSet::new();
     let mut frontier = vec![source];
     while let Some(local) = frontier.pop() {
@@ -134,7 +133,7 @@ fn source_is_borrowed(func: &MirFunction, source: LocalId, own: &HashSet<String>
                     }));
                 }
                 MirStmtKind::Call { dst: Some(dst), func: fref, .. }
-                    if *dst == local && crate::own_names::returns_a_view(fref, own) =>
+                    if *dst == local && crate::own_names::returns_a_view(fref) =>
                 {
                     return true;
                 }
@@ -186,8 +185,10 @@ mod tests {
 
     fn make_fn(blocks: Vec<MirBlock>) -> MirFunction {
         MirFunction {
+            id: crate::fid("test"),
             name: "test".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -197,6 +198,7 @@ mod tests {
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
+            lent_entries: Default::default(),
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
@@ -210,6 +212,7 @@ mod tests {
             linear_writes: Default::default(),
             field_debts: Default::default(),
             instance: None,
+            made_for: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
@@ -255,7 +258,7 @@ mod tests {
     }
 
     fn clone_fn(name: &str) -> FunctionRef {
-        let mut f = FunctionRef::internal(name.to_string());
+        let mut f = FunctionRef::native(name.to_string());
         f.elidable_clone = true;
         f
     }
@@ -309,7 +312,7 @@ mod tests {
             clone_call(1, 0),
             MirStmt::dummy(MirStmtKind::Call {
                 dst: None,
-                func: FunctionRef::internal("print_string".to_string()),
+                func: FunctionRef::native("print_string".to_string()),
                 args: vec![MirOperand::Local(local(0))],
             }),
         ]);
@@ -365,7 +368,7 @@ mod tests {
                 id: BlockId(1),
                 statements: vec![MirStmt::dummy(MirStmtKind::Call {
                     dst: None,
-                    func: FunctionRef::internal("print_string".to_string()),
+                    func: FunctionRef::native("print_string".to_string()),
                     args: vec![MirOperand::Local(local(0))],
                 })],
                 terminator: MirTerminator::dummy(MirTerminatorKind::Return { value: None }),
@@ -399,7 +402,7 @@ mod tests {
                 id: BlockId(2),
                 statements: vec![MirStmt::dummy(MirStmtKind::Call {
                     dst: None,
-                    func: FunctionRef::internal("print_string".to_string()),
+                    func: FunctionRef::native("print_string".to_string()),
                     args: vec![MirOperand::Local(local(0))],
                 })],
                 terminator: MirTerminator::dummy(MirTerminatorKind::Return { value: None }),
@@ -458,7 +461,7 @@ mod tests {
     fn unmarked_call_named_like_a_clone_is_kept() {
         let mut f = single_block_fn(vec![MirStmt::dummy(MirStmtKind::Call {
             dst: Some(local(1)),
-            func: FunctionRef::internal("make_clone".to_string()),
+            func: FunctionRef::native("make_clone".to_string()),
             args: vec![MirOperand::Local(local(0))],
         })]);
         elide_clones_in_function(&mut f);

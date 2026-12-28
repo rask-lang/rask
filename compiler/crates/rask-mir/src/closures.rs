@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::analysis::uses;
 use crate::vtable_layout::VtableBodies;
-use crate::{LocalId, MirFunction, MirOperand, MirStmt, MirStmtKind, MirTerminatorKind};
+use crate::{FuncId, LocalId, MirFunction, MirOperand, MirStmt, MirStmtKind, MirTerminatorKind};
 
 /// Decide, for every closure, whether it lives on the stack or the heap.
 ///
@@ -47,14 +47,14 @@ pub fn optimize_all_closures(fns: &mut [MirFunction], vtables: &VtableBodies) {
 struct LentCells {
     /// (closure body, offset) of a captured variable the body assigns to or
     /// hands on (`captures_holding_heap_closures`).
-    slots: HashSet<(String, u32)>,
+    slots: HashSet<(FuncId, u32)>,
     /// (function, index) of each `mutate` parameter. `setit(mutate g)` lends
     /// `g` itself, and a body that assigns `g = || n` stores through it.
-    mutate_params: HashSet<(String, usize)>,
+    mutate_params: HashSet<(FuncId, usize)>,
 }
 
 impl LentCells {
-    fn build(fns: &[MirFunction], slots: HashSet<(String, u32)>) -> Self {
+    fn build(fns: &[MirFunction], slots: HashSet<(FuncId, u32)>) -> Self {
         let mutate_params = fns
             .iter()
             .flat_map(|f| {
@@ -62,7 +62,7 @@ impl LentCells {
                     .iter()
                     .enumerate()
                     .filter(|(_, m)| **m == rask_ast::ty::ParamMode::Mutate)
-                    .map(|(i, _)| (f.name.clone(), i))
+                    .map(|(i, _)| (f.id, i))
             })
             .collect();
         LentCells { slots, mutate_params }
@@ -88,10 +88,10 @@ impl LentCells {
 /// A body that hands the variable on to a body that does either counts too:
 /// nested loops write the outer function's variable from the inner body, and
 /// the outer body only passes the address along.
-fn captures_holding_heap_closures(fns: &[MirFunction]) -> HashSet<(String, u32)> {
+fn captures_holding_heap_closures(fns: &[MirFunction]) -> HashSet<(FuncId, u32)> {
     let mut out = HashSet::new();
     // (body, offset) the slot came in at, and (inner body, offset) it went to.
-    let mut passed: Vec<((String, u32), (String, u32))> = Vec::new();
+    let mut passed: Vec<((FuncId, u32), (FuncId, u32))> = Vec::new();
     for func in fns {
         let slots: HashMap<LocalId, u32> = func
             .blocks
@@ -162,18 +162,18 @@ fn captures_holding_heap_closures(fns: &[MirFunction]) -> HashSet<(String, u32)>
                     .collect(),
                 _ => Vec::new(),
             };
-            out.extend(handed.into_iter().map(|offset| (func.name.clone(), offset)));
+            out.extend(handed.into_iter().map(|offset| (func.id, offset)));
             // `g = h` with both captured: `h`'s closure now sits in a variable
             // the body writes, so it has to be a heap one as well.
             if let MirStmtKind::Assign { dst, rvalue: crate::MirRValue::Use(op) } = &stmt.kind {
                 if slots.contains_key(dst) {
-                    out.extend(held(op).map(|offset| (func.name.clone(), offset)));
+                    out.extend(held(op).map(|offset| (func.id, offset)));
                 }
             }
-            if let MirStmtKind::ClosureCreate { func_name, captures, .. } = &stmt.kind {
+            if let MirStmtKind::ClosureCreate { func: body, captures, .. } = &stmt.kind {
                 for c in captures.iter().filter(|c| c.by_ref) {
                     if let Some(offset) = slots.get(&c.local_id) {
-                        passed.push(((func.name.clone(), *offset), (func_name.clone(), c.offset)));
+                        passed.push(((func.id, *offset), (*body, c.offset)));
                     }
                 }
             }
@@ -181,7 +181,7 @@ fn captures_holding_heap_closures(fns: &[MirFunction]) -> HashSet<(String, u32)>
                 continue;
             }
             if let Some(offset) = uses::stmt_def(stmt).and_then(|d| slots.get(&d)) {
-                out.insert((func.name.clone(), *offset));
+                out.insert((func.id, *offset));
             }
         }
     }
@@ -225,7 +225,7 @@ pub(crate) struct KeptThroughCalls {
     /// heap closures when the pass that releases them sees the same call
     /// targets.
     plain_targets: crate::closure_targets::ClosureTargets,
-    routes: HashMap<String, Vec<Route>>,
+    routes: HashMap<FuncId, Vec<Route>>,
     any_keeper: bool,
 }
 
@@ -233,18 +233,18 @@ impl KeptThroughCalls {
     pub(crate) fn build(fns: &[MirFunction]) -> Self {
         let targets = crate::closure_targets::ClosureTargets::build_following_returns(fns);
         let routes = build_param_routes(fns, &targets);
-        let bodies: HashSet<&str> = fns
+        let bodies: HashSet<FuncId> = fns
             .iter()
             .flat_map(|f| f.blocks.iter().flat_map(|b| b.statements.iter()))
             .filter_map(|stmt| match &stmt.kind {
-                MirStmtKind::ClosureCreate { func_name, .. } => Some(func_name.as_str()),
+                MirStmtKind::ClosureCreate { func, .. } => Some(*func),
                 _ => None,
             })
             .collect();
-        let any_keeper = fns.iter().filter(|f| bodies.contains(f.name.as_str())).any(|f| {
+        let any_keeper = fns.iter().filter(|f| bodies.contains(&f.id)).any(|f| {
             f.params.iter().enumerate().skip(1).any(|(i, p)| {
                 matches!(p.ty, crate::MirType::FuncPtr(_))
-                    && routes.get(&f.name).and_then(|r| r.get(i)) == Some(&Route::Away)
+                    && routes.get(&f.id).and_then(|r| r.get(i)) == Some(&Route::Away)
             })
         });
         Self {
@@ -259,14 +259,14 @@ impl KeptThroughCalls {
     /// parameter? Only bodies the call is known to reach count: through an
     /// unknown one, the caller's variable isn't taken as owning its closure,
     /// so nothing replaces it.
-    fn lends_to_mutate(&self, func: &str, closure: LocalId, i: usize, lent: &LentCells) -> bool {
+    fn lends_to_mutate(&self, func: FuncId, closure: LocalId, i: usize, lent: &LentCells) -> bool {
         self.plain_targets
             .known(func, closure)
-            .is_some_and(|bodies| bodies.iter().any(|b| lent.mutate_params.contains(&(b.clone(), i + 1))))
+            .is_some_and(|bodies| bodies.iter().any(|b| lent.mutate_params.contains(&(*b, i + 1))))
     }
 
     /// May `closure(args)` in `func` keep argument `i`?
-    fn keeps(&self, func: &str, closure: LocalId, i: usize) -> bool {
+    fn keeps(&self, func: FuncId, closure: LocalId, i: usize) -> bool {
         if !self.any_keeper {
             return false;
         }
@@ -297,7 +297,7 @@ fn uses_up_callback(callee: &crate::FunctionRef) -> bool {
 /// one (#1045).
 fn decide_allocation(
     func: &mut MirFunction,
-    callee_escapes: &HashMap<String, Vec<bool>>,
+    callee_escapes: &HashMap<FuncId, Vec<bool>>,
     vtables: &VtableBodies,
     kept: &KeptThroughCalls,
     lent: &LentCells,
@@ -339,11 +339,11 @@ fn decide_allocation(
 /// of the call — but it hands nothing on, so `total` stays a borrow and the
 /// write lands in `main`'s variable. Copying there answered 0.
 ///
-/// Keyed by function name, because the two flags that have to agree — `by_ref`
-/// on the create and the access on each `LoadCapture` — live in two separate
-/// `MirFunction`s that share nothing but the name. So a closure handed on in one
-/// frame captures by value in all of them.
-pub(crate) fn closures_handed_on(fns: &[MirFunction], vtables: &VtableBodies) -> HashSet<String> {
+/// Keyed by the closure body, because the two flags that have to agree —
+/// `by_ref` on the create and the access on each `LoadCapture` — live in two
+/// separate `MirFunction`s that share nothing but the body. So a closure handed
+/// on in one frame captures by value in all of them.
+pub(crate) fn closures_handed_on(fns: &[MirFunction], vtables: &VtableBodies) -> HashSet<FuncId> {
     let callee_escapes = declared_keeps(fns);
     let kept = KeptThroughCalls::build(fns);
     let routes = &kept.routes;
@@ -358,15 +358,15 @@ pub(crate) fn closures_handed_on(fns: &[MirFunction], vtables: &VtableBodies) ->
         let leaving = leaves_the_frame(func, routes, &kept.targets);
         // Only a closure that actually borrows something has a borrow to
         // withdraw, so the map is built from those creates alone.
-        let borrows: HashMap<LocalId, &str> = func
+        let borrows: HashMap<LocalId, FuncId> = func
             .blocks
             .iter()
             .flat_map(|b| b.statements.iter())
             .filter_map(|stmt| match &stmt.kind {
-                MirStmtKind::ClosureCreate { dst, func_name, captures, .. }
+                MirStmtKind::ClosureCreate { dst, func: body, captures, .. }
                     if captures.iter().any(|c| c.by_ref) =>
                 {
-                    Some((*dst, func_name.as_str()))
+                    Some((*dst, *body))
                 }
                 _ => None,
             })
@@ -374,11 +374,11 @@ pub(crate) fn closures_handed_on(fns: &[MirFunction], vtables: &VtableBodies) ->
         if borrows.is_empty() {
             continue;
         }
-        let name_of = |id: LocalId| -> Vec<String> {
+        let name_of = |id: LocalId| -> Vec<FuncId> {
             aliases
                 .origins(&id)
                 .iter()
-                .filter_map(|origin| borrows.get(origin).map(|n| n.to_string()))
+                .filter_map(|origin| borrows.get(origin).copied())
                 .collect()
         };
 
@@ -387,15 +387,16 @@ pub(crate) fn closures_handed_on(fns: &[MirFunction], vtables: &VtableBodies) ->
                 match &stmt.kind {
                     // A clone keeps nothing: it is another name for what
                     // its source points at, followed through the aliases.
-                    MirStmtKind::Call { func: callee, .. } if callee.name == "rask_closure_clone" => {}
+                    MirStmtKind::Call { func: callee, .. } if callee.is_native("rask_closure_clone") => {}
                     MirStmtKind::Call { dst, func: callee, args } => {
                         for (idx, arg) in args.iter().enumerate() {
                             let Some(id) = uses::operand_local(arg) else { continue };
                             // A callee nobody wrote down might keep it, and
                             // "might" has to mean "does": guessing borrow costs
                             // the buffer, guessing keep costs a copy.
-                            let keeps = callee_escapes
-                                .get(&callee.name)
+                            let keeps = callee
+                                .func_id()
+                                .and_then(|id| callee_escapes.get(&id))
                                 .and_then(|e| e.get(idx))
                                 .copied()
                                 .unwrap_or_else(|| {
@@ -416,8 +417,9 @@ pub(crate) fn closures_handed_on(fns: &[MirFunction], vtables: &VtableBodies) ->
                             // the closure inside it, out of this frame though
                             // `map` only borrows `f`, so `k` can't stay an
                             // address into it.
-                            let only_in_result = routes
-                                .get(&callee.name)
+                            let only_in_result = callee
+                                .func_id()
+                                .and_then(|id| routes.get(&id))
                                 .and_then(|r| r.get(idx))
                                 .is_some_and(|r| *r == Route::IntoResult);
                             let result_stays = dst.is_none_or(|d| !leaving.contains(&d));
@@ -445,7 +447,7 @@ pub(crate) fn closures_handed_on(fns: &[MirFunction], vtables: &VtableBodies) ->
                     MirStmtKind::ClosureCall { closure, args, .. } => {
                         for (i, arg) in args.iter().enumerate() {
                             let Some(id) = uses::operand_local(arg) else { continue };
-                            if kept.keeps(&func.name, *closure, i) {
+                            if kept.keeps(func.id, *closure, i) {
                                 names.extend(name_of(id));
                             }
                         }
@@ -493,10 +495,10 @@ enum Route {
 fn build_param_routes(
     fns: &[MirFunction],
     targets: &crate::closure_targets::ClosureTargets,
-) -> HashMap<String, Vec<Route>> {
-    let mut routes: HashMap<String, Vec<Route>> = fns
+) -> HashMap<FuncId, Vec<Route>> {
+    let mut routes: HashMap<FuncId, Vec<Route>> = fns
         .iter()
-        .map(|f| (f.name.clone(), vec![Route::Stays; f.params.len()]))
+        .map(|f| (f.id, vec![Route::Stays; f.params.len()]))
         .collect();
     // Routes only rise, so this settles.
     loop {
@@ -511,7 +513,7 @@ fn build_param_routes(
                 } else {
                     Route::Stays
                 };
-                let Some(slot) = routes.get_mut(&func.name).and_then(|r| r.get_mut(i)) else {
+                let Some(slot) = routes.get_mut(&func.id).and_then(|r| r.get_mut(i)) else {
                     continue;
                 };
                 if r > *slot {
@@ -530,7 +532,7 @@ fn build_param_routes(
 /// handed on to something that keeps it.
 fn leaves_the_frame(
     func: &MirFunction,
-    routes: &HashMap<String, Vec<Route>>,
+    routes: &HashMap<FuncId, Vec<Route>>,
     targets: &crate::closure_targets::ClosureTargets,
 ) -> HashSet<LocalId> {
     let (into_result, away) = frame_routes(func, routes, targets);
@@ -546,7 +548,7 @@ fn leaves_the_frame(
 /// does, which is the part a plain "does it escape" can't say.
 fn frame_routes(
     func: &MirFunction,
-    routes: &HashMap<String, Vec<Route>>,
+    routes: &HashMap<FuncId, Vec<Route>>,
     targets: &crate::closure_targets::ClosureTargets,
 ) -> (HashSet<LocalId>, HashSet<LocalId>) {
     let mut into_result: HashSet<LocalId> = HashSet::new();
@@ -597,7 +599,7 @@ fn frame_routes(
                 MirStmtKind::Call { dst, func: callee, args } => {
                     for (i, arg) in args.iter().enumerate() {
                         let Some(id) = uses::operand_local(arg) else { continue };
-                        let route = match routes.get(&callee.name) {
+                        let route = match callee.func_id().and_then(|id| routes.get(&id)) {
                             Some(r) => r.get(i).copied().unwrap_or(Route::Away),
                             None if uses_up_callback(callee) => {
                                 Route::Stays
@@ -622,7 +624,7 @@ fn frame_routes(
                 // A call nobody can place is left as staying, the same answer
                 // `KeptThroughCalls::keeps` gives when no body keeps a closure.
                 MirStmtKind::ClosureCall { dst, closure, args, .. } => {
-                    let Some(bodies) = targets.known(&func.name, *closure) else { continue };
+                    let Some(bodies) = targets.known(func.id, *closure) else { continue };
                     for (i, arg) in args.iter().enumerate() {
                         let Some(id) = uses::operand_local(arg) else { continue };
                         let route = bodies
@@ -795,13 +797,13 @@ fn created_closures(func: &MirFunction) -> HashMap<LocalId, bool> {
 ///
 /// Keyed by symbol because closure calls and interface calls reach bodies by
 /// symbol; each symbol is one declaration at one set of type arguments.
-fn declared_keeps(fns: &[MirFunction]) -> HashMap<String, Vec<bool>> {
+fn declared_keeps(fns: &[MirFunction]) -> HashMap<FuncId, Vec<bool>> {
     fns.iter()
         .map(|f| {
             let keeps = (0..f.params.len())
                 .map(|i| f.param_modes.get(i).is_none_or(|m| *m == rask_ast::ty::ParamMode::Take))
                 .collect();
-            (f.name.clone(), keeps)
+            (f.id, keeps)
         })
         .collect()
 }
@@ -813,7 +815,7 @@ fn declared_keeps(fns: &[MirFunction]) -> HashMap<String, Vec<bool>> {
 /// built on this frame's stack.
 fn interface_keeps(
     func: &MirFunction,
-    declared: &HashMap<String, Vec<bool>>,
+    declared: &HashMap<FuncId, Vec<bool>>,
     vtables: &VtableBodies,
     object: LocalId,
     method: &str,
@@ -821,7 +823,7 @@ fn interface_keeps(
 ) -> bool {
     let Some(crate::MirType::InterfaceObject { interface_name }) = func.local_ty(object) else { return true };
     let Some(bodies) = vtables.bodies(interface_name, method) else { return true };
-    bodies.iter().any(|b| declared.get(b).and_then(|k| k.get(i + 1)).copied().unwrap_or(true))
+    bodies.iter().any(|b| b.and_then(|b| declared.get(&b)).and_then(|k| k.get(i + 1)).copied().unwrap_or(true))
 }
 
 /// Scan all blocks to find closure locals that escape.
@@ -847,7 +849,7 @@ fn interface_keeps(
 fn find_escaping_closures(
     func: &MirFunction,
     closure_locals: &HashMap<LocalId, bool>,
-    callee_escapes: &HashMap<String, Vec<bool>>,
+    callee_escapes: &HashMap<FuncId, Vec<bool>>,
     vtables: &VtableBodies,
     kept: &KeptThroughCalls,
     lent: &LentCells,
@@ -874,7 +876,7 @@ fn find_escaping_closures(
             match &stmt.kind {
                 // A clone reads its source and copies the environment into a
                 // block of its own (mem.closures/CV2); the source stays here.
-                MirStmtKind::Call { func: callee, .. } if callee.name == "rask_closure_clone" => {}
+                MirStmtKind::Call { func: callee, .. } if callee.is_native("rask_closure_clone") => {}
                 MirStmtKind::Call { func: callee, args, .. } => {
                     for (arg_idx, arg) in args.iter().enumerate() {
                         if let Some(id) = uses::operand_local(arg) {
@@ -883,7 +885,7 @@ fn find_escaping_closures(
                                 // to read, and "unaccounted for" has to mean
                                 // "might keep it". The ones that demonstrably
                                 // don't are written down instead.
-                                let is_borrow = callee_escapes.get(&callee.name)
+                                let is_borrow = callee.func_id().and_then(|id| callee_escapes.get(&id))
                                     .and_then(|e| e.get(arg_idx))
                                     .map(|escapes| !escapes)
                                     .unwrap_or_else(|| {
@@ -897,7 +899,7 @@ fn find_escaping_closures(
                             // The variable itself lent to a `mutate` parameter:
                             // the callee may replace what it holds.
                             if let Some(var) = addr_of.get(&id) {
-                                if lent.mutate_params.contains(&(callee.name.clone(), arg_idx)) {
+                                if callee.func_id().is_some_and(|id| lent.mutate_params.contains(&(id, arg_idx))) {
                                     escaping.extend(aliases.origins(var).iter().copied());
                                 }
                             }
@@ -907,13 +909,13 @@ fn find_escaping_closures(
                 MirStmtKind::ClosureCall { closure, args, .. } => {
                     for (i, arg) in args.iter().enumerate() {
                         let Some(id) = uses::operand_local(arg) else { continue };
-                        if aliases.holds_closure(&id) && kept.keeps(&func.name, *closure, i) {
+                        if aliases.holds_closure(&id) && kept.keeps(func.id, *closure, i) {
                             escaping.extend(aliases.origins(&id).iter().copied());
                         }
                         // The variable lent to a body's `mutate` parameter, as
                         // with a call by name above (#2017).
                         if let Some(var) = addr_of.get(&id) {
-                            if kept.lends_to_mutate(&func.name, *closure, i, lent) {
+                            if kept.lends_to_mutate(func.id, *closure, i, lent) {
                                 escaping.extend(aliases.origins(var).iter().copied());
                             }
                         }
@@ -957,8 +959,8 @@ fn find_escaping_closures(
                 // The other side of the same trade: what this frame puts in a
                 // variable a body it creates assigns closures to or hands on
                 // (`captures_holding_heap_closures`).
-                MirStmtKind::ClosureCreate { func_name, captures, .. } => {
-                    for c in captures.iter().filter(|c| c.by_ref && lent.slots.contains(&(func_name.clone(), c.offset))) {
+                MirStmtKind::ClosureCreate { func: body, captures, .. } => {
+                    for c in captures.iter().filter(|c| c.by_ref && lent.slots.contains(&(*body, c.offset))) {
                         escaping.extend(aliases.origins(&c.local_id).iter().copied());
                     }
                 }
@@ -1109,7 +1111,7 @@ fn aliases_of(
                             .collect(),
                     ),
                     MirStmtKind::Call { dst: Some(dst), func: callee, args }
-                        if through_clones && callee.name == "rask_closure_clone" =>
+                        if through_clones && callee.is_native("rask_closure_clone") =>
                     {
                         (dst, args.iter().filter_map(uses::operand_local).collect())
                     }
@@ -1170,8 +1172,10 @@ mod tests {
     fn local_only_closure_gets_stack() {
         // Closure used only in ClosureCall → stack, no drop
         let func = MirFunction {
+            id: crate::fid("f"),
             name: "f".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1181,6 +1185,7 @@ mod tests {
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
+            lent_entries: Default::default(),
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
@@ -1194,6 +1199,7 @@ mod tests {
             linear_writes: Default::default(),
             field_debts: Default::default(),
             instance: None,
+            made_for: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
@@ -1219,7 +1225,7 @@ mod tests {
                 block(0, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
                         dst: LocalId(0),
-                        func_name: "f__closure_0".to_string(),
+                        func: crate::fid("f__closure_0"),
                         captures: vec![],
                         heap: true,
                         task_bound: false,
@@ -1251,8 +1257,10 @@ mod tests {
     #[test]
     fn returned_closure_stays_heap() {
         let mut fns = vec![MirFunction {
+            id: crate::fid("make"),
             name: "make".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1262,6 +1270,7 @@ mod tests {
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
+            lent_entries: Default::default(),
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
@@ -1275,6 +1284,7 @@ mod tests {
             linear_writes: Default::default(),
             field_debts: Default::default(),
             instance: None,
+            made_for: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
@@ -1300,7 +1310,7 @@ mod tests {
                 block(0, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
                         dst: LocalId(0),
-                        func_name: "make__closure_0".to_string(),
+                        func: crate::fid("make__closure_0"),
                         captures: vec![],
                         heap: true,
                         task_bound: false,
@@ -1325,8 +1335,10 @@ mod tests {
     fn unknown_callee_assumes_transfer() {
         // Closure passed to a callee not in the fn set → heap, no drop
         let mut fns = vec![MirFunction {
+            id: crate::fid("f"),
             name: "f".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1336,6 +1348,7 @@ mod tests {
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
+            lent_entries: Default::default(),
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
@@ -1349,6 +1362,7 @@ mod tests {
             linear_writes: Default::default(),
             field_debts: Default::default(),
             instance: None,
+            made_for: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
@@ -1374,14 +1388,14 @@ mod tests {
                 block(0, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
                         dst: LocalId(0),
-                        func_name: "f__closure_0".to_string(),
+                        func: crate::fid("f__closure_0"),
                         captures: vec![],
                         heap: true,
                         task_bound: false,
                     }),
                     MirStmt::dummy(MirStmtKind::Call {
                         dst: None,
-                        func: FunctionRef::internal("keep_it".to_string()),
+                        func: FunctionRef::func(crate::fid("keep_it")),
                         args: vec![MirOperand::Local(LocalId(0))],
                     }),
                 ], ret(None)),
@@ -1405,8 +1419,10 @@ mod tests {
         // apply() declares its parameter borrowed, so the closure stays here.
         // Closure doesn't escape, gets stack-allocated. No drop needed.
         let apply_fn = MirFunction {
+            id: crate::fid("apply"),
             name: "apply".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1416,6 +1432,7 @@ mod tests {
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
+            lent_entries: Default::default(),
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
@@ -1429,6 +1446,7 @@ mod tests {
             linear_writes: Default::default(),
             field_debts: Default::default(),
             instance: None,
+            made_for: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
@@ -1469,8 +1487,10 @@ mod tests {
         };
 
         let caller_fn = MirFunction {
+            id: crate::fid("main"),
             name: "main".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1480,6 +1500,7 @@ mod tests {
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
+            lent_entries: Default::default(),
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
@@ -1493,6 +1514,7 @@ mod tests {
             linear_writes: Default::default(),
             field_debts: Default::default(),
             instance: None,
+            made_for: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
@@ -1518,14 +1540,14 @@ mod tests {
                 block(0, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
                         dst: LocalId(0),
-                        func_name: "main__closure_0".to_string(),
+                        func: crate::fid("main__closure_0"),
                         captures: vec![],
                         heap: true,
                         task_bound: false,
                     }),
                     MirStmt::dummy(MirStmtKind::Call {
                         dst: Some(LocalId(1)),
-                        func: FunctionRef::internal("apply".to_string()),
+                        func: FunctionRef::func(crate::fid("apply")),
                         args: vec![MirOperand::Local(LocalId(0))],
                     }),
                 ], ret(Some(MirOperand::Local(LocalId(1))))),
@@ -1550,8 +1572,10 @@ mod tests {
     fn escaping_callee_gets_heap_and_no_drop() {
         // store_it() stores the param → escapes. Heap, ownership transferred, no drop.
         let store_fn = MirFunction {
+            id: crate::fid("store_it"),
             name: "store_it".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1561,6 +1585,7 @@ mod tests {
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
+            lent_entries: Default::default(),
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
@@ -1574,6 +1599,7 @@ mod tests {
             linear_writes: Default::default(),
             field_debts: Default::default(),
             instance: None,
+            made_for: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
@@ -1615,8 +1641,10 @@ mod tests {
         };
 
         let caller_fn = MirFunction {
+            id: crate::fid("main"),
             name: "main".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1626,6 +1654,7 @@ mod tests {
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
+            lent_entries: Default::default(),
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
@@ -1639,6 +1668,7 @@ mod tests {
             linear_writes: Default::default(),
             field_debts: Default::default(),
             instance: None,
+            made_for: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
@@ -1664,14 +1694,14 @@ mod tests {
                 block(0, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
                         dst: LocalId(0),
-                        func_name: "main__closure_0".to_string(),
+                        func: crate::fid("main__closure_0"),
                         captures: vec![],
                         heap: true,
                         task_bound: false,
                     }),
                     MirStmt::dummy(MirStmtKind::Call {
                         dst: None,
-                        func: FunctionRef::internal("store_it".to_string()),
+                        func: FunctionRef::func(crate::fid("store_it")),
                         args: vec![MirOperand::Local(LocalId(0))],
                     }),
                 ], ret(None)),
@@ -1713,8 +1743,10 @@ mod tests {
         //   }
 
         let outer_closure = MirFunction {
+            id: crate::fid("f__closure_0"),
             name: "f__closure_0".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1724,6 +1756,7 @@ mod tests {
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
+            lent_entries: Default::default(),
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
@@ -1737,6 +1770,7 @@ mod tests {
             linear_writes: Default::default(),
             field_debts: Default::default(),
             instance: None,
+            made_for: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
@@ -1766,7 +1800,7 @@ mod tests {
                 block(0, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
                         dst: LocalId(1),
-                        func_name: "f__closure_1".to_string(),
+                        func: crate::fid("f__closure_1"),
                         captures: vec![],
                         heap: true,
                         task_bound: false,
@@ -1788,8 +1822,10 @@ mod tests {
         };
 
         let f_fn = MirFunction {
+            id: crate::fid("f"),
             name: "f".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1799,6 +1835,7 @@ mod tests {
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
+            lent_entries: Default::default(),
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
@@ -1812,6 +1849,7 @@ mod tests {
             linear_writes: Default::default(),
             field_debts: Default::default(),
             instance: None,
+            made_for: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
@@ -1837,7 +1875,7 @@ mod tests {
                 block(0, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
                         dst: LocalId(0),
-                        func_name: "f__closure_0".to_string(),
+                        func: crate::fid("f__closure_0"),
                         captures: vec![],
                         heap: true,
                         task_bound: false,
@@ -1891,8 +1929,10 @@ mod tests {
         //   }
 
         let outer_closure = MirFunction {
+            id: crate::fid("f__closure_0"),
             name: "f__closure_0".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1902,6 +1942,7 @@ mod tests {
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
+            lent_entries: Default::default(),
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
@@ -1915,6 +1956,7 @@ mod tests {
             linear_writes: Default::default(),
             field_debts: Default::default(),
             instance: None,
+            made_for: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
@@ -1943,7 +1985,7 @@ mod tests {
                 block(0, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
                         dst: LocalId(1),
-                        func_name: "f__closure_1".to_string(),
+                        func: crate::fid("f__closure_1"),
                         captures: vec![],
                         heap: true,
                         task_bound: false,
@@ -1959,8 +2001,10 @@ mod tests {
         };
 
         let f_fn = MirFunction {
+            id: crate::fid("f"),
             name: "f".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1970,6 +2014,7 @@ mod tests {
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
+            lent_entries: Default::default(),
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
@@ -1983,6 +2028,7 @@ mod tests {
             linear_writes: Default::default(),
             field_debts: Default::default(),
             instance: None,
+            made_for: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
@@ -2012,7 +2058,7 @@ mod tests {
                 block(0, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
                         dst: LocalId(0),
-                        func_name: "f__closure_0".to_string(),
+                        func: crate::fid("f__closure_0"),
                         captures: vec![],
                         heap: true,
                         task_bound: false,
@@ -2076,8 +2122,10 @@ mod tests {
         //   }
 
         let mut fns = vec![MirFunction {
+            id: crate::fid("f"),
             name: "f".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -2087,6 +2135,7 @@ mod tests {
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
+            lent_entries: Default::default(),
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
@@ -2100,6 +2149,7 @@ mod tests {
             linear_writes: Default::default(),
             field_debts: Default::default(),
             instance: None,
+            made_for: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
@@ -2135,7 +2185,7 @@ mod tests {
                 block(2, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
                         dst: LocalId(1),
-                        func_name: "f__closure_0".to_string(),
+                        func: crate::fid("f__closure_0"),
                         captures: vec![],
                         heap: true,
                         task_bound: false,
@@ -2178,8 +2228,10 @@ mod tests {
         //   block3: return 0
 
         let mut fns = vec![MirFunction {
+            id: crate::fid("f"),
             name: "f".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -2189,6 +2241,7 @@ mod tests {
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
+            lent_entries: Default::default(),
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
@@ -2202,6 +2255,7 @@ mod tests {
             linear_writes: Default::default(),
             field_debts: Default::default(),
             instance: None,
+            made_for: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
@@ -2238,7 +2292,7 @@ mod tests {
                 block(1, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
                         dst: LocalId(1),
-                        func_name: "f__closure_0".to_string(),
+                        func: crate::fid("f__closure_0"),
                         captures: vec![],
                         heap: true,
                         task_bound: false,
@@ -2253,7 +2307,7 @@ mod tests {
                 block(2, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
                         dst: LocalId(3),
-                        func_name: "f__closure_1".to_string(),
+                        func: crate::fid("f__closure_1"),
                         captures: vec![],
                         heap: true,
                         task_bound: false,
@@ -2299,8 +2353,10 @@ mod tests {
         //   block2: return null_ptr
 
         let mut fns = vec![MirFunction {
+            id: crate::fid("f"),
             name: "f".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -2310,6 +2366,7 @@ mod tests {
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
+            lent_entries: Default::default(),
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
@@ -2323,6 +2380,7 @@ mod tests {
             linear_writes: Default::default(),
             field_debts: Default::default(),
             instance: None,
+            made_for: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
@@ -2356,7 +2414,7 @@ mod tests {
                 block(1, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
                         dst: LocalId(1),
-                        func_name: "f__closure_0".to_string(),
+                        func: crate::fid("f__closure_0"),
                         captures: vec![],
                         heap: true,
                         task_bound: false,

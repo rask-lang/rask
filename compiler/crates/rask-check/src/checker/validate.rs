@@ -356,7 +356,7 @@ impl TypeChecker {
             if !super::TypeTable::is_obligation_container(&self.types.type_name(*base)) {
                 continue;
             }
-            if self.copies_into_storage(*base, &method) && !reported.contains(&span) {
+            if self.types.copies_into_storage(*base, &method) && !reported.contains(&span) {
                 let handle = args.iter().find_map(|a| match a {
                     crate::GenericArg::Type(t) => self.types.uncloneable_handle(&self.ctx.apply(t)),
                 });
@@ -400,25 +400,6 @@ impl TypeChecker {
                 span,
             });
         }
-    }
-
-    /// A `@copies_elements` method whose copies outlive the call: they land in
-    /// a new container (`chunks`, `snapshot`) or in `self` (`push_all`).
-    /// `get`, `first`, `values` and `sum` hand out a view of an element, which
-    /// shares nothing. `clone` answers for itself where it's resolved.
-    fn copies_into_storage(&self, base: rask_types::TypeId, method: &str) -> bool {
-        if method == "clone" {
-            return false;
-        }
-        let Some(rask_types::TypeDef::Struct { methods, .. }) = self.types.get(base) else {
-            return false;
-        };
-        let Some(sig) = methods.iter().find(|m| m.name == method && m.effect.copies_elements) else {
-            return false;
-        };
-        let ret = sig.ret.as_option().unwrap_or(&sig.ret);
-        let names = self.types.type_name_map();
-        !matches!(ret, Type::UnresolvedNamed(_)) && ret.head_name(&names) != Some("Sequence")
     }
 
     /// RC5: a `for` over a vector it owns drops the rest on an early exit, so

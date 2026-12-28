@@ -35,11 +35,13 @@ impl BlockBuilder {
         &self.function.ret_ty
     }
 
-    pub fn new(name: String, ret_ty: MirType) -> Self {
+    pub fn new(id: crate::FuncId, name: String, ret_ty: MirType) -> Self {
         let entry_block = BlockId(0);
         let function = MirFunction {
+            id,
             name,
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -49,6 +51,7 @@ impl BlockBuilder {
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
+            lent_entries: Default::default(),
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
@@ -62,6 +65,7 @@ impl BlockBuilder {
             linear_writes: Default::default(),
             field_debts: Default::default(),
             instance: None,
+            made_for: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
@@ -267,41 +271,6 @@ impl BlockBuilder {
         self.function.param_modes.push(mode);
         self.function.locals.push(local);
         id
-    }
-
-    /// This function is a copy of a generic body at some type arguments.
-    pub fn note_instance(&mut self, instance: crate::InstanceOf) {
-        self.function.instance = Some(instance);
-    }
-
-    /// This function is a copy of a generic body at a type that must be
-    /// consumed.
-    pub fn instance_is_linear(&self) -> bool {
-        self.function.instance.as_ref().is_some_and(|i| i.linear)
-    }
-
-    pub fn note_element_loss(&mut self, loss: crate::ElementLoss) {
-        if let Some(instance) = self.function.instance.as_mut() {
-            instance.element_losses.push(loss);
-        }
-    }
-
-    /// A `take` on a `Shared` of type parameter `param`, wrong in this
-    /// instance when `param` is no value consumed exactly once here.
-    pub fn note_generic_take(&mut self, param: &str, at: rask_ast::Span) {
-        let Some(instance) = self.function.instance.as_mut() else { return };
-        if let Some((_, ty)) = instance.plain_params.iter().find(|(p, _)| p == param) {
-            let take = crate::PlainTake { param: param.to_string(), type_arg: ty.clone(), at };
-            instance.plain_takes.push(take);
-        }
-    }
-
-    /// `param = v` on a `mutate` parameter that is an `any I` in this
-    /// instance. Outside an instance the type checker already refused it.
-    pub fn note_lent_replacement(&mut self, replacement: crate::LentReplacement) {
-        if let Some(instance) = self.function.instance.as_mut() {
-            instance.lent_replacements.push(replacement);
-        }
     }
 
     /// `local` holds a value that has to be consumed exactly once.
@@ -652,6 +621,10 @@ impl BlockBuilder {
         }
     }
 
+    pub fn note_lent_entry(&mut self, entry: crate::LentEntry) {
+        self.function.lent_entries.push(entry);
+    }
+
     /// Start a hold: the statements pushed until `close_hold` are its body.
     pub fn open_hold(
         &mut self,
@@ -686,8 +659,8 @@ impl BlockBuilder {
         let block = &mut self.function.blocks[self.current_block.0 as usize];
         for stmt in block.statements.iter_mut().rev() {
             if let MirStmtKind::Call { func, .. } = &mut stmt.kind {
-                if func.name == from {
-                    func.name = to.to_string();
+                if func.is_native(from) {
+                    func.callee = crate::Callee::Native(to.to_string());
                     return true;
                 }
             }
@@ -722,7 +695,7 @@ impl BlockBuilder {
             return false;
         };
         match &mut stmt.kind {
-            MirStmtKind::Call { func, args: call_args, .. } if func.name == name => {
+            MirStmtKind::Call { func, args: call_args, .. } if func.is_native(name) => {
                 *call_args = args;
                 true
             }
@@ -737,7 +710,7 @@ impl BlockBuilder {
         block: BlockId,
         index: usize,
         name: &str,
-        callee: &str,
+        callee: &crate::Callee,
         args: Vec<crate::MirOperand>,
     ) -> bool {
         if !self.set_call_args(block, index, name, args) {
@@ -750,7 +723,7 @@ impl BlockBuilder {
             .and_then(|b| b.statements.get_mut(index))
             .map(|s| &mut s.kind)
         {
-            func.name = callee.to_string();
+            func.callee = callee.clone();
         }
         true
     }

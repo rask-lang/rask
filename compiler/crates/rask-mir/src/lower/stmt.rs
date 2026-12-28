@@ -256,11 +256,7 @@ impl<'a> MirLowerer<'a> {
             .map(|t| self.ctx.type_defs.display_type_names(&t).to_string())
             .unwrap_or_else(|| "any".to_string());
         let replacement = crate::LentReplacement { param: name.clone(), ty: shown, at };
-        if captured {
-            self.captured_lent_replacements.push(replacement);
-        } else {
-            self.builder.note_lent_replacement(replacement);
-        }
+        self.note_lent_replacement_record(replacement);
     }
 
     /// Strip derefs that are borrows through a transparent `Owned`, leaving a
@@ -359,6 +355,21 @@ impl<'a> MirLowerer<'a> {
             size = Some(fsize);
         }
         Some((offset, size?, ty))
+    }
+
+    /// Does `base_ty.f.g…` lie inside `base_ty`'s own bytes? Not when the
+    /// value, or a field before the last, is a link or a `Heap`: what it names
+    /// lives behind the pointer, so a flat offset from `base_ty` is wrong.
+    fn field_path_stays_inline(&self, base_ty: &MirType, fields: &[&str]) -> bool {
+        let mut ty = base_ty.clone();
+        for field in fields {
+            if matches!(ty, MirType::Link(_) | MirType::Heap(_)) {
+                return false;
+            }
+            let Some((_, fty, _)) = self.field_offset_ty_size(&ty, field) else { return false };
+            ty = fty;
+        }
+        true
     }
 
     /// Store `val_op` at `offset` into the aggregate `base` holds the address
@@ -808,11 +819,7 @@ impl<'a> MirLowerer<'a> {
         if !self.builder.local_type(local).is_some_and(|ty| self.ctx.mir_holds_link(&ty, 0)) {
             return;
         }
-        let (lend, release) = if holder.map {
-            ("rask_map_lend_value", "rask_map_release_elem")
-        } else {
-            ("rask_vec_lend_elem", "rask_vec_release_elem")
-        };
+        let (lend, release) = holder.loan_syms();
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: None,
             func: FunctionRef::runtime(lend.to_string()),
@@ -1438,6 +1445,13 @@ impl<'a> MirLowerer<'a> {
                                     .lookup_raw_type(index_base.id)
                                     .map(|t| self.ctx.type_to_mir(&t))
                                     .or_else(|| self.collection_elem_of_expr(coll));
+                                // Only while the path stays in the element's own
+                                // bytes. An element that is a link or a `Heap`, or
+                                // a field on the way that is one, points at the
+                                // value: `links[0].n = 8` wrote into the vector's
+                                // word instead of the node (#2293). `place_addr`
+                                // follows those pointers.
+                                let elem_ty = elem_ty.filter(|t| self.field_path_stays_inline(t, &path));
                                 if let Some(elem_ty) = elem_ty {
                                     if let Some((offset, fsize, fty)) = self.field_path_offset_ty(&elem_ty, &path) {
                                         let slot = self.field_path_slot(&elem_ty, &path);
@@ -1624,7 +1638,7 @@ impl<'a> MirLowerer<'a> {
                                 );
                                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                                     dst: Some(old),
-                                    func: FunctionRef::internal("Vec_replace".to_string()),
+                                    func: FunctionRef::native("Vec_replace".to_string()),
                                     args: vec![obj_op, idx_op, val_op],
                                 }));
                                 // A link written into a slot is an edge its
@@ -1845,7 +1859,7 @@ impl<'a> MirLowerer<'a> {
                 let hook = self.try_reify_ensure_hook(body, else_handler, flag);
                 if let Some((thunk, captures)) = &hook {
                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::EnsureHookRegister {
-                        thunk: thunk.clone(),
+                        thunk: *thunk,
                         captures: captures.clone(),
                     }));
                 }
@@ -3425,7 +3439,7 @@ impl<'a> MirLowerer<'a> {
                 let seq = self.builder.alloc_temp(MirType::Ptr);
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: Some(seq),
-                    func: FunctionRef::internal(call.symbol),
+                    func: self.ctx.call_ref(super::resolved_callee(call)),
                     args: vec![range_op],
                 }));
                 return self.lower_for_sequence_value(label, binding, iter_expr, MirOperand::Local(seq), body, elem, mutate);
@@ -3530,7 +3544,7 @@ impl<'a> MirLowerer<'a> {
         };
         let (iter_op, iter_ty) = if rack_node.is_some() {
             let links = self.builder.alloc_temp(MirType::Container(crate::types::ContainerKind::Vec));
-            let mut func = FunctionRef::internal("Rack_nodes".to_string());
+            let mut func = FunctionRef::native("Rack_nodes".to_string());
             func.shape = rask_stdlib::mir_metadata::declared_shape("Rack_nodes").or(func.shape);
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: Some(links),
@@ -3569,7 +3583,7 @@ impl<'a> MirLowerer<'a> {
         } else {
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: Some(len_local),
-                func: FunctionRef::internal("Vec_len".to_string()),
+                func: FunctionRef::native("Vec_len".to_string()),
                 args: vec![MirOperand::Local(collection)],
             }));
         }
@@ -4896,4 +4910,15 @@ pub(crate) struct ElementHolder {
     pub(crate) map: bool,
     /// The element's address in the container's storage.
     pub(crate) slot: crate::LocalId,
+}
+
+impl ElementHolder {
+    /// The runtime calls that lend this element and release the loan.
+    pub(crate) fn loan_syms(&self) -> (&'static str, &'static str) {
+        if self.map {
+            ("rask_map_lend_value", "rask_map_release_elem")
+        } else {
+            ("rask_vec_lend_elem", "rask_vec_release_elem")
+        }
+    }
 }

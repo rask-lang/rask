@@ -14,6 +14,7 @@ use rask_ast::ty::ParamMode;
 use crate::closure_reach::ClosureReach;
 use crate::closure_targets::ClosureTargets;
 use crate::{
+    FuncId,
     BlockId, FunctionRef, LocalId, MirFunction, MirOperand, MirRValue, MirStmt,
     MirStmtKind, MirTerminatorKind, MirType,
 };
@@ -29,10 +30,10 @@ use crate::{
 ///
 /// Grows to a fixed point: a body may keep its item by handing it to a call
 /// through a closure that reaches another loop body.
-pub(crate) fn settle_loop_item_modes(fns: &mut [MirFunction]) {
+pub(crate) fn settle_loop_item_modes(fns: &mut [MirFunction], vtables: &crate::vtable_layout::VtableBodies) {
     let targets = crate::closure_targets::ClosureTargets::build(fns);
-    let reach = ClosureReach::build(fns);
-    let index: HashMap<String, usize> = fns.iter().enumerate().map(|(i, f)| (f.name.clone(), i)).collect();
+    let reach = ClosureReach::build(fns, vtables);
+    let index: HashMap<FuncId, usize> = fns.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
     // Loop bodies a yield call nobody can place may reach. That call lends
     // its item and frees it once the body returns, so a body behind it can't
     // take the item: one that keeps it keeps a copy instead. A closure item looks like a
@@ -47,11 +48,11 @@ pub(crate) fn settle_loop_item_modes(fns: &mut [MirFunction]) {
     for f in fns.iter() {
         for stmt in f.blocks.iter().flat_map(|b| b.statements.iter()) {
             let MirStmtKind::ClosureCall { closure, args, .. } = &stmt.kind else { continue };
-            if args.len() != 1 || targets.known(&f.name, *closure).is_some() {
+            if args.len() != 1 || targets.known(f.id, *closure).is_some() {
                 continue;
             }
             let bodies: Vec<usize> =
-                reach.may_hold(&f.name, *closure).into_iter().filter_map(|n| index.get(n).copied()).collect();
+                reach.may_hold(f.id, *closure).into_iter().filter_map(|n| index.get(&n).copied()).collect();
             if !bodies.iter().all(|i| fns[*i].item_mode_from_body) {
                 for i in bodies {
                     lent_to[i] |= item_is_closure(&fns[i]);
@@ -80,9 +81,9 @@ pub(crate) fn settle_loop_item_modes(fns: &mut [MirFunction]) {
                 if args.len() != 1 {
                     continue;
                 }
-                let bodies: Vec<usize> = match targets.known(&f.name, *closure) {
+                let bodies: Vec<usize> = match targets.known(f.id, *closure) {
                     Some(b) => b.iter().filter_map(|n| index.get(n).copied()).collect(),
-                    None => reach.may_hold(&f.name, *closure).into_iter().filter_map(|n| index.get(n).copied()).collect(),
+                    None => reach.may_hold(f.id, *closure).into_iter().filter_map(|n| index.get(&n).copied()).collect(),
                 };
                 // Only a call every target of which is a loop body. A closure
                 // taken out of a vector may reach every one-argument closure in
@@ -127,13 +128,13 @@ pub(crate) fn settle_loop_item_modes(fns: &mut [MirFunction]) {
 /// lowering's own as well, and a loop body's item once `settle_loop_item_modes`
 /// has run. This was once worked out from every function's body, grown to a
 /// fixed point, though a declared function's mode already said it (PM6).
-pub(crate) fn params_a_callee_keeps(fns: &[MirFunction]) -> HashMap<String, Vec<bool>> {
+pub(crate) fn params_a_callee_keeps(fns: &[MirFunction]) -> HashMap<FuncId, Vec<bool>> {
     fns.iter()
         .map(|f| {
             let kept = (0..f.params.len())
                 .map(|i| f.param_modes.get(i) == Some(&ParamMode::Take))
                 .collect();
-            (f.name.clone(), kept)
+            (f.id, kept)
         })
         .collect()
 }
@@ -148,7 +149,7 @@ pub(crate) fn params_a_callee_keeps(fns: &[MirFunction]) -> HashMap<String, Vec<
 fn local_is_kept_by(
     func: &MirFunction,
     param: LocalId,
-    kept: &HashMap<String, Vec<bool>>,
+    kept: &HashMap<FuncId, Vec<bool>>,
     targets: &ClosureTargets,
     reach: &ClosureReach,
 ) -> bool {
@@ -248,7 +249,7 @@ fn local_is_kept_by(
                 MirStmtKind::ClosureCall { closure, args, .. } => {
                     for (i, arg) in args.iter().enumerate() {
                         if holds(arg)
-                            && closure_call_keeps_argument(targets, reach, kept, &func.name, *closure, i, args.len())
+                            && closure_call_keeps_argument(targets, reach, kept, func.id, *closure, i, args.len())
                         {
                             return true;
                         }
@@ -300,9 +301,9 @@ fn local_is_kept_by(
 pub(crate) fn call_keeps_argument(
     fref: &FunctionRef,
     index: usize,
-    kept: &HashMap<String, Vec<bool>>,
+    kept: &HashMap<FuncId, Vec<bool>>,
 ) -> bool {
-    if let Some(v) = kept.get(&fref.name) {
+    if let Some(v) = fref.func_id().and_then(|id| kept.get(&id)) {
         return v.get(index).copied().unwrap_or(true);
     }
     fref.gives(index)
@@ -326,20 +327,20 @@ pub(crate) fn call_keeps_argument(
 pub(crate) fn closure_call_keeps_argument(
     targets: &ClosureTargets,
     reach: &ClosureReach,
-    kept: &HashMap<String, Vec<bool>>,
-    func: &str,
+    kept: &HashMap<FuncId, Vec<bool>>,
+    func: FuncId,
     closure: LocalId,
     index: usize,
     arg_count: usize,
 ) -> bool {
-    let body_keeps = |b: &str| kept.get(b).and_then(|v| v.get(index + 1)).copied().unwrap_or(true);
+    let body_keeps = |b: FuncId| kept.get(&b).and_then(|v| v.get(index + 1)).copied().unwrap_or(true);
     match targets.known(func, closure) {
-        Some(bodies) => bodies.iter().any(|b| body_keeps(b)),
+        Some(bodies) => bodies.iter().any(|b| body_keeps(*b)),
         None => {
             // A body taking a different number of arguments can't be behind
             // it; one this pass has no MIR for could be anything.
-            let fits = |b: &&str| kept.get(*b).map_or(true, |v| v.len() == arg_count + 1);
-            let bodies: Vec<&str> = reach.may_hold(func, closure).into_iter().filter(fits).collect();
+            let fits = |b: &FuncId| kept.get(b).map_or(true, |v| v.len() == arg_count + 1);
+            let bodies: Vec<FuncId> = reach.may_hold(func, closure).into_iter().filter(fits).collect();
             // Nothing at all could be behind it: nothing is known either.
             bodies.is_empty() || bodies.into_iter().any(body_keeps)
         }

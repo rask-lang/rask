@@ -283,10 +283,10 @@ impl FuncSig {
     }
 
     /// A function declared in Rask, at the instance `sig` describes.
-    fn declared(f: &rask_ast::decl::FnDecl, sig: Option<rask_types::FnSignature>, ctx: &MirContext) -> Self {
+    fn declared(f: &rask_ast::decl::FnDecl, symbol: &str, sig: Option<rask_types::FnSignature>, ctx: &MirContext) -> Self {
         let (ret_ty, ret_vec_elem) = match &sig {
             Some(s) => (ctx.type_to_mir(&s.ret), ctx.vec_elem_mir(&s.ret)),
-            None => (ctx.fn_ret_ty(&f.name, f.ret_ty.as_ref()), vec_elem_of_type(f.ret_ty.as_ref(), ctx)),
+            None => (ctx.fn_ret_ty(symbol, f.ret_ty.as_ref()), vec_elem_of_type(f.ret_ty.as_ref(), ctx)),
         };
         FuncSig {
             ret_ty,
@@ -301,20 +301,19 @@ impl FuncSig {
     }
 }
 
-/// Every signature a call in this program can reach (`FuncSig`).
-///
-/// The natives go in first and a declaration replaces one of the same symbol:
-/// a stdlib method with a body in Rask is a function of this program, and its
-/// declaration is the whole truth about it.
-fn program_signatures(all_decls: &[Decl], ctx: &MirContext) -> HashMap<String, FuncSig> {
+/// Every signature a call in this program can reach (`FuncSig`): the
+/// program's functions by id, the stdlib natives by runtime symbol, and the
+/// `extern "C"` declarations in `all_decls` by C name.
+fn program_signatures(all_decls: &[Decl], ctx: &MirContext) -> HashMap<crate::Callee, FuncSig> {
+    use crate::Callee;
     let mut sigs = HashMap::new();
     for meta in rask_stdlib::mir_metadata::method_metas() {
-        sigs.insert(meta.qualified_name.clone(), FuncSig::returning(ctx.resolve_type_expr(&meta.ret_ty)));
+        sigs.insert(Callee::Native(meta.qualified_name.clone()), FuncSig::returning(ctx.resolve_type_expr(&meta.ret_ty)));
     }
     let reg = rask_stdlib::stubs::StubRegistry::load();
     for ty in reg.type_names() {
         for m in reg.methods(ty) {
-            let Some(sig) = sigs.get_mut(&format!("{}_{}", ty, m.name)) else { continue };
+            let Some(sig) = sigs.get_mut(&Callee::Native(format!("{}_{}", ty, m.name))) else { continue };
             sig.take_self = m.take_self;
             // `mutates_self` stays false: a native gets its receiver as the
             // value it is (a `Vec` is a pointer to its header), and writes
@@ -324,30 +323,27 @@ fn program_signatures(all_decls: &[Decl], ctx: &MirContext) -> HashMap<String, F
             sig.takes = m.param_modes.iter().enumerate().filter(|(_, mode)| mode.is_take).map(|(i, _)| i + first).collect();
         }
     }
+    for (id, m) in &ctx.instances {
+        if let DeclKind::Fn(f) = &m.body.kind {
+            sigs.insert(Callee::Func(*id), FuncSig::declared(f, &m.name, ctx.instance_sig(f, Some(m)), ctx));
+        }
+    }
     for d in all_decls {
-        match &d.kind {
-            // A monomorphized function's declaration is named by its
-            // instance's symbol.
-            DeclKind::Fn(f) => {
-                sigs.insert(f.name.clone(), FuncSig::declared(f, ctx.instance_sig(f, &f.name), ctx));
-            }
-            DeclKind::Extern(ext) => {
-                let ret = ext.ret_ty.as_ref().map(|t| ctx.resolve_type_expr(t)).unwrap_or(MirType::Void);
-                sigs.insert(ext.name.clone(), FuncSig::returning(ret));
-            }
-            // Only a unit test hands lowering an `extend` block: a real
-            // compile gets every method as a function of its own.
-            DeclKind::Impl(impl_decl) => {
-                for m in &impl_decl.methods {
-                    let symbol = format!("{}_{}", impl_decl.target_ty.name().unwrap_or_default(), m.name);
-                    let sig = ctx.instance_sig(m, &symbol);
-                    sigs.insert(symbol, FuncSig::declared(m, sig, ctx));
-                }
-            }
-            _ => {}
+        if let DeclKind::Extern(ext) = &d.kind {
+            let ret = ext.ret_ty.as_ref().map(|t| ctx.resolve_type_expr(t)).unwrap_or(MirType::Void);
+            sigs.insert(Callee::Extern(ext.name.clone()), FuncSig::returning(ret));
         }
     }
     sigs
+}
+
+/// What a resolved call runs: the instance monomorphization made, or, for a
+/// stdlib declaration the C runtime answers, the runtime entry by its symbol.
+pub fn resolved_callee(c: rask_mono::ResolvedCall) -> crate::Callee {
+    match c.func {
+        Some(id) => crate::Callee::Func(id),
+        None => crate::Callee::Native(c.symbol),
+    }
 }
 
 /// Loop context for break/continue
@@ -504,10 +500,10 @@ mod empty {
     empty_of!(node_names, HashMap<NodeId, String>);
     empty_of!(nominal_map, HashMap<String, Type>);
     empty_of!(map_key_fns, HashMap<NodeId, rask_mono::MapKeyFns>);
-    empty_of!(decode_defaults, HashMap<(rask_layout::LayoutKey, String), String>);
-    empty_of!(claim_generators, HashMap<String, String>);
+    empty_of!(decode_defaults, HashMap<(rask_layout::LayoutKey, String), crate::FuncId>);
+    empty_of!(claim_generators, HashMap<String, crate::FuncId>);
     empty_of!(custom_decodes, HashMap<String, rask_mono::CustomDecodeFn>);
-    empty_of!(custom_encodes, HashMap<String, String>);
+    empty_of!(custom_encodes, HashMap<String, crate::FuncId>);
     empty_of!(vtables, HashMap<(rask_types::Type, rask_check::BoxedAs), rask_mono::VTable>);
     empty_of!(symbols, rask_mono::Symbols);
     empty_of!(erased_try_errors, HashMap<NodeId, rask_check::ErasedError>);
@@ -586,7 +582,9 @@ impl<'a> MirContext<'a> {
             inferred_fn_ret: &typed.inferred_fn_ret,
             fn_sigs: &typed.fn_sigs,
             typed: Some(typed),
-            instance_bindings: HashMap::new(),
+            instances: HashMap::new(),
+            next_func: std::cell::Cell::new(0),
+            const_inits: std::cell::RefCell::new(HashMap::new()),
             signatures: std::cell::OnceCell::new(),
             // Defaults; the `with_*` below set the ones a caller has.
             folded: empty::folded(),
@@ -745,12 +743,8 @@ impl<'a> MirContext<'a> {
     }
 
     pub fn with_mono_calls(mut self, mono: &'a rask_mono::MonoProgram) -> Self {
-        self.instance_bindings = mono
-            .functions
-            .iter()
-            .filter(|f| !f.type_args.is_empty())
-            .map(|f| (f.name.clone(), f))
-            .collect();
+        self.instances = mono.functions.iter().filter(|f| !f.runs_in_runtime()).map(|f| (f.id, f)).collect();
+        self.next_func.set(mono.ids_given);
         self.map_key_fns = CallMap::of(&mono.map_key_fns);
         self.decode_defaults = &mono.decode_defaults;
         self.claim_generators = &mono.claim_generators;
@@ -889,11 +883,11 @@ pub struct MirContext<'a> {
     /// A map-building call → the `hash`/`eq` its keys go through (#1391).
     pub map_key_fns: CallMap<'a, rask_mono::MapKeyFns>,
     /// (struct, field) → the method that builds that field's decode default.
-    pub decode_defaults: &'a HashMap<(rask_layout::LayoutKey, String), String>,
+    pub decode_defaults: &'a HashMap<(rask_layout::LayoutKey, String), crate::FuncId>,
     /// Type → the `generate` that builds it as a claim input (type.claims/IN2).
-    pub claim_generators: &'a HashMap<String, String>,
+    pub claim_generators: &'a HashMap<String, crate::FuncId>,
     pub custom_decodes: &'a HashMap<String, rask_mono::CustomDecodeFn>,
-    pub custom_encodes: &'a HashMap<String, String>,
+    pub custom_encodes: &'a HashMap<String, crate::FuncId>,
     /// Every function's symbol, and what a method call runs, from
     /// monomorphization.
     pub symbols: &'a rask_mono::Symbols,
@@ -961,11 +955,18 @@ pub struct MirContext<'a> {
     pub fn_sigs: &'a HashMap<NodeId, rask_types::FnSignature>,
     /// The checker's output, which an instance's records are read from.
     pub typed: Option<&'a rask_check::TypedProgram>,
-    /// Each generic function's instances, by the instance's symbol.
-    pub instance_bindings: HashMap<String, &'a rask_mono::MonoFunction>,
+    /// Every function monomorphization made whose body is in Rask, by id.
+    pub instances: HashMap<crate::FuncId, &'a rask_mono::MonoFunction>,
+    /// The next id for a function lowering makes itself (a closure body, a
+    /// const's init thunk, a fallible `main`'s body). Monomorphization's ids
+    /// end where this starts.
+    next_func: std::cell::Cell<u32>,
+    /// Each module const's init thunk, by the const. The thunk and main's call
+    /// to it are made apart, so both ask here.
+    const_inits: std::cell::RefCell<HashMap<String, crate::FuncId>>,
     /// Every callable's signature (`program_signatures`), filled by the first
     /// function lowered.
-    signatures: std::cell::OnceCell<HashMap<String, FuncSig>>,
+    signatures: std::cell::OnceCell<HashMap<crate::Callee, FuncSig>>,
 }
 
 /// A per-node record as lowering reads it. Outside a generic instance it is
@@ -1143,45 +1144,99 @@ impl<'a> MirContext<'a> {
     /// its declaration, or a module's function imported bare (`sleep(d)`
     /// after `import time.sleep`), or a native module function by its runtime
     /// name. `None` for a builtin or a closure held in a variable.
-    pub fn call_symbol(&self, call: NodeId) -> Option<String> {
+    pub fn call_target(&self, call: NodeId) -> Option<crate::Callee> {
         let callee = self.call_targets.get(&call)?;
+        let typed = self.typed?;
+        if let rask_check::Callee::Free(sym) = &*callee {
+            if typed.is_extern_fn(*sym) {
+                return Some(crate::Callee::Extern(typed.symbols.get(*sym)?.name.clone()));
+            }
+        }
         let type_args = match &self.node_types.instance {
             Some((inst, _)) => inst.call_type_args(call).unwrap_or_default(),
-            None => self.typed?.call_type_args.get(&call).cloned().unwrap_or_default(),
+            None => typed.call_type_args.get(&call).cloned().unwrap_or_default(),
         };
-        let typed = self.typed?;
-        self.symbols
+        match self
+            .symbols
             .free_call(&callee, type_args.clone(), typed)
             .or_else(|| self.symbols.method_call(&callee, type_args, self.type_defs))
-            .map(|c| c.symbol)
-            .or_else(|| self.symbols.native(&callee, self.type_defs))
+        {
+            Some(c) => Some(resolved_callee(c)),
+            None => self.symbols.native(&callee, self.type_defs).map(crate::Callee::Native),
+        }
     }
 
-    /// Whether the checker bound this call to a function with a body in
-    /// Rask: a native has no symbol in `free_call` or `method_call`.
-    pub fn calls_rask_body(&self, call: NodeId) -> bool {
-        let (Some(callee), Some(typed)) = (self.call_targets.get(&call), self.typed) else { return false };
-        self.symbols.free_call(&callee, Vec::new(), typed).is_some()
-            || self.symbols.method_call(&callee, Vec::new(), self.type_defs).is_some()
+    /// The call of program function `id`, with the ownership shape its
+    /// declaration states.
+    pub fn call_func(&self, id: crate::FuncId) -> FunctionRef {
+        match self.instances.get(&id) {
+            Some(f) => FunctionRef::body(id, &f.name),
+            None => FunctionRef::func(id),
+        }
     }
 
-    /// Whether the checker resolved this call to an `extern "C"` declaration.
-    /// The name alone can't say: a program's own `strlen` and the stdlib's
-    /// private extern of libc's share it, and the program's call ran libc's.
-    pub fn calls_extern(&self, call: NodeId) -> bool {
-        let Some(typed) = self.typed else { return false };
-        matches!(self.call_targets.get(&call).as_deref(), Some(rask_check::Callee::Free(sym)) if typed.is_extern_fn(*sym))
+    /// What calling `method` on a `recv` runs, for a call lowering makes
+    /// that the checker never saw (a sort's `compare`, an index): the program
+    /// function the method's declaration became at this receiver, else its
+    /// native entry.
+    pub fn method_on(&self, recv: &Type, method: &str) -> Option<crate::Callee> {
+        let callee = rask_check::Callee::Method {
+            recv: recv.clone(),
+            method: method.to_string(),
+            package: None,
+            body: self.type_defs.method_body(recv, method, None),
+        };
+        match self.symbols.method_call(&callee, Vec::new(), self.type_defs) {
+            Some(c) => Some(resolved_callee(c)),
+            None => self.symbols.native(&callee, self.type_defs).map(crate::Callee::Native),
+        }
+    }
+
+    /// The checked type a struct or enum MIR type lays out.
+    pub fn declared_type(&self, ty: &MirType) -> Option<Type> {
+        let key = match ty {
+            MirType::Struct(s) => self.struct_layouts.get(s.id as usize)?.key.as_ref(),
+            MirType::Enum(e) => self.enum_layouts.get(e.id as usize)?.key.as_ref(),
+            _ => None,
+        }?;
+        Some(key.ty())
+    }
+
+    /// The call of `callee`, shaped as its declaration says.
+    pub fn call_ref(&self, callee: crate::Callee) -> FunctionRef {
+        match callee {
+            crate::Callee::Func(id) => self.call_func(id),
+            crate::Callee::Native(name) => FunctionRef::native(name),
+            crate::Callee::Extern(name) => FunctionRef::extern_c(name),
+        }
+    }
+
+    /// An id for a function lowering makes itself.
+    pub fn fresh_func(&self) -> crate::FuncId {
+        let id = self.next_func.get();
+        self.next_func.set(id + 1);
+        crate::FuncId(id)
+    }
+
+    /// The init thunk of module const `name`.
+    pub fn const_init_fn(&self, name: &str) -> crate::FuncId {
+        if let Some(id) = self.const_inits.borrow().get(name) {
+            return *id;
+        }
+        let id = self.fresh_func();
+        self.const_inits.borrow_mut().insert(name.to_string(), id);
+        id
     }
 
     /// The function a name used as a value refers to, at this instance: the
     /// copy for the type arguments recorded at the name.
-    pub fn function_value(&self, name_node: NodeId) -> Option<String> {
+    pub fn function_value(&self, name_node: NodeId) -> Option<crate::Callee> {
         let typed = self.typed?;
         let type_args = match &self.node_types.instance {
             Some((inst, _)) => inst.call_type_args(name_node).unwrap_or_default(),
             None => typed.call_type_args.get(&name_node).cloned().unwrap_or_default(),
         };
-        self.symbols.function_value(name_node, type_args, typed).map(|f| f.symbol)
+        self.symbols.function_value(name_node, type_args, typed).map(resolved_callee)
     }
 
     /// A native module function named as a value (`time.sleep`): the runtime
@@ -1198,10 +1253,10 @@ impl<'a> MirContext<'a> {
 
     /// What a method call on a union runs at this instance: one symbol per
     /// member, in member order (`Symbols::union_method_calls`).
-    pub fn union_method_calls(&self, call: NodeId) -> Option<Vec<String>> {
+    pub fn union_method_calls(&self, call: NodeId) -> Option<Vec<crate::Callee>> {
         let callee = self.call_targets.get(&call)?;
         let calls = self.symbols.union_method_calls(&callee, self.type_defs)?;
-        Some(calls.into_iter().map(|c| c.symbol).collect())
+        Some(calls.into_iter().map(resolved_callee).collect())
     }
 
     /// How to call `message()` on each error the result at `node` can carry,
@@ -1243,11 +1298,11 @@ impl<'a> MirContext<'a> {
         }
     }
 
-    /// The checker's signature for `f`, with the type arguments of the instance
-    /// `symbol` names written in. `None` for a function made after checking.
-    pub fn instance_sig(&self, f: &rask_ast::decl::FnDecl, symbol: &str) -> Option<rask_types::FnSignature> {
+    /// The checker's signature for `f`, with the type arguments of `instance`
+    /// written in. `None` for a function made after checking.
+    pub fn instance_sig(&self, f: &rask_ast::decl::FnDecl, instance: Option<&rask_mono::MonoFunction>) -> Option<rask_types::FnSignature> {
         let sig = self.fn_sigs.get(&f.id)?;
-        let (Some(mono), Some(typed)) = (self.instance_bindings.get(symbol), self.typed) else {
+        let (Some(mono), Some(typed)) = (instance.filter(|m| !m.type_args.is_empty()), self.typed) else {
             return Some(sig.clone());
         };
         let inst = rask_mono::Instance::new(&mono.type_args, &mono.projections, typed);
@@ -1367,7 +1422,9 @@ impl<'a> MirContext<'a> {
             inferred_fn_ret: &EMPTY_INFERRED_RET,
             fn_sigs: &EMPTY_FN_SIGS,
             typed: None,
-            instance_bindings: HashMap::new(),
+            instances: HashMap::new(),
+            next_func: std::cell::Cell::new(0),
+            const_inits: std::cell::RefCell::new(HashMap::new()),
             signatures: std::cell::OnceCell::new(),
         }
     }
@@ -2641,7 +2698,7 @@ pub struct MirLowerer<'a> {
     /// type met again inside its own shape points back at it (#2371).
     json_shapes_building: Vec<(MirType, crate::LocalId)>,
     json_encoding: Vec<MirType>,
-    json_encoders: Vec<(MirType, String)>,
+    json_encoders: Vec<(MirType, crate::FuncId)>,
     /// Whether the task block just lowered boxes its result.
     ///
     /// Written by `lower_closure_expecting` and read by `lower_spawn`, right
@@ -2691,9 +2748,12 @@ pub struct MirLowerer<'a> {
     /// While a closure body is lowered: its captures that are a `mutate`
     /// parameter of type `any I` of the enclosing function (TR18).
     pub(crate) lent_captures: std::collections::HashSet<String>,
-    /// Replacements of such a capture, handed to the enclosing function
-    /// once the closure body is done.
-    pub(crate) captured_lent_replacements: Vec<crate::LentReplacement>,
+    /// When the declaration being lowered is a copy of a generic body: what
+    /// that copy got wrong at its types, for the call that chose them. Kept
+    /// here, not on the builder, because a closure, `spawn` block or thunk
+    /// in the body is lowered on a builder of its own, and what it does
+    /// belongs to this copy all the same.
+    pub(crate) instance: Option<crate::InstanceOf>,
     /// While a `for` body over a sequence is lowered: its exits to the
     /// enclosing function, each with the loop's variables it moved.
     pub(crate) seq_exits: Option<SeqExits>,
@@ -2861,17 +2921,60 @@ pub(crate) struct CatchFrame {
 }
 
 impl<'a> MirLowerer<'a> {
-    /// The signature of the program function or stdlib native `symbol` names.
-    fn signature(&self, symbol: &str) -> Option<&FuncSig> {
-        self.ctx.signatures.get()?.get(symbol)
+    /// This declaration is a copy of a generic body.
+    pub(crate) fn in_instance(&self) -> bool {
+        self.instance.is_some()
+    }
+
+    /// This declaration is a copy of a generic body at a type that must be
+    /// consumed.
+    pub(crate) fn instance_is_linear(&self) -> bool {
+        self.instance.as_ref().is_some_and(|i| i.linear)
+    }
+
+    pub(crate) fn note_element_loss_record(&mut self, loss: crate::ElementLoss) {
+        if let Some(instance) = self.instance.as_mut() {
+            instance.element_losses.push(loss);
+        }
+    }
+
+    /// A `take` on a `Shared` of type parameter `param`, wrong in this
+    /// instance when `param` is no value consumed exactly once here.
+    pub(crate) fn note_generic_take(&mut self, param: &str, at: rask_ast::Span) {
+        let Some(instance) = self.instance.as_mut() else { return };
+        if let Some((_, ty)) = instance.plain_params.iter().find(|(p, _)| p == param) {
+            let take = crate::PlainTake { param: param.to_string(), type_arg: ty.clone(), at };
+            instance.plain_takes.push(take);
+        }
+    }
+
+    /// `param = v` on a `mutate` parameter that is an `any I` in this
+    /// instance. Outside an instance the type checker already refused it.
+    pub(crate) fn note_lent_replacement_record(&mut self, replacement: crate::LentReplacement) {
+        if let Some(instance) = self.instance.as_mut() {
+            instance.lent_replacements.push(replacement);
+        }
+    }
+
+    /// A copy this instance can't make: see `InstanceOf::handle_copies`.
+    pub(crate) fn note_handle_copy_record(&mut self, copy: crate::HandleCopy) {
+        if let Some(instance) = self.instance.as_mut() {
+            instance.handle_copies.push(copy);
+        }
+    }
+
+    /// The signature of the program function, stdlib native or C function
+    /// `callee` names.
+    fn signature(&self, callee: &crate::Callee) -> Option<&FuncSig> {
+        self.ctx.signatures.get()?.get(callee)
     }
 
     /// The signature of what the call `call` runs, at this instance: the
-    /// function the checker resolved it to, by the symbol that function is
-    /// emitted under (`MirContext::call_symbol`). `None` for a call through a
-    /// function value, a builtin, and a call the checker has no target for.
+    /// function the checker resolved it to (`MirContext::call_target`).
+    /// `None` for a call through a function value, a builtin, and a call the
+    /// checker has no target for.
     fn callee_sig(&self, call: rask_ast::NodeId) -> Option<&FuncSig> {
-        self.signature(&self.ctx.call_symbol(call)?)
+        self.signature(&self.ctx.call_target(call)?)
     }
 
     /// The checker's type for `node`, as MIR. `what` names the node for the
@@ -4102,8 +4205,7 @@ impl<'a> MirLowerer<'a> {
         let shared = if lc == rc {
             lc
         } else if Self::same_number_family(&lc, &rc) {
-            let target = self.ctx.target();
-            if rask_layout::size_of(&rc, target) > rask_layout::size_of(&lc, target) { rc } else { lc }
+            self.meeting_number(lc, rc)
         } else {
             return (left, right);
         };
@@ -4115,6 +4217,33 @@ impl<'a> MirLowerer<'a> {
         let left = self.wrap_into(site, left, left_ty, &wrapper, true);
         let right = self.wrap_into(site, right, right_ty, &wrapper, true);
         (left, right)
+    }
+
+    /// The number type two of one family compare in: the wider, or for a
+    /// signed and an unsigned integer, a signed type holding every value of
+    /// both. Widened to the larger alone, `-1i32 == u64?(u64::MAX)` read the
+    /// `-1` as `u64::MAX` and answered true, where the bare compare answers
+    /// by value and says false.
+    ///
+    /// Over `u128` no signed type holds both, so that pair still meets at the
+    /// wider (#2419).
+    fn meeting_number(&self, a: MirType, b: MirType) -> MirType {
+        let target = self.ctx.target();
+        let size = |t: &MirType| rask_layout::size_of(t, target);
+        if a.is_int_like() && a.is_unsigned() != b.is_unsigned() {
+            let (signed, unsigned) = if a.is_unsigned() { (b, a) } else { (a, b) };
+            if size(&signed) > size(&unsigned) {
+                return signed;
+            }
+            match size(&unsigned) {
+                1 => return MirType::I16,
+                2 => return MirType::I32,
+                4 => return MirType::I64,
+                8 => return MirType::I128,
+                _ => return unsigned,
+            }
+        }
+        if size(&b) > size(&a) { b } else { a }
     }
 
     /// Both integers or both floats: a pair where the narrower widens into
@@ -4846,7 +4975,7 @@ impl<'a> MirLowerer<'a> {
 
     /// Reify an ensure body as a runtime hook thunk so the cleanup runs if the
     /// scope unwinds on a native panic (ctrl.panic/U1). Returns
-    /// `(thunk_name, captures)` on success; `None` keeps inline-only behavior.
+    /// `(thunk, captures)` on success; `None` keeps inline-only behavior.
     ///
     /// The body may be any statement list, with or without an `else |e|`
     /// handler — both are lowered into the thunk the same way the inline cleanup
@@ -4869,7 +4998,7 @@ impl<'a> MirLowerer<'a> {
         body: &[rask_ast::stmt::Stmt],
         else_handler: &Option<(String, Vec<rask_ast::stmt::Stmt>)>,
         resource: Option<LocalId>,
-    ) -> Option<(String, Vec<crate::stmt::ClosureCapture>)> {
+    ) -> Option<(crate::FuncId, Vec<crate::stmt::ClosureCapture>)> {
         if body.is_empty() {
             return None;
         }
@@ -4929,8 +5058,9 @@ impl<'a> MirLowerer<'a> {
 
         let thunk_name = format!("{}__ensure_thunk_{}", self.parent_name, self.closure_counter);
         self.closure_counter += 1;
+        let thunk_id = self.ctx.fresh_func();
 
-        let mut thunk_builder = BlockBuilder::new(thunk_name.clone(), MirType::Void);
+        let mut thunk_builder = BlockBuilder::new(thunk_id, thunk_name, MirType::Void);
         let env_param = thunk_builder.add_param("__env".to_string(), MirType::Ptr, rask_ast::ty::ParamMode::Borrow);
 
         let captures = crate::stmt::lay_out_captures(
@@ -5039,7 +5169,7 @@ impl<'a> MirLowerer<'a> {
         let thunk_fn = thunk_builder.finish();
         self.synthesized_functions.push(thunk_fn);
 
-        Some((thunk_name, captures))
+        Some((thunk_id, captures))
     }
 
     /// End of a loop body: run the loop-scoped ensures (EN7) and hand control
@@ -5152,18 +5282,20 @@ impl<'a> MirLowerer<'a> {
         all_decls: &[Decl],
         ctx: &MirContext,
     ) -> Result<Vec<MirFunction>, LoweringError> {
-        Self::lower_function_named(decl, all_decls, ctx, None)
+        let DeclKind::Fn(f) = &decl.kind else {
+            return Err(LoweringError::InvalidConstruct("Expected function declaration".to_string()));
+        };
+        Self::lower_function_inner(decl, all_decls, ctx, (ctx.fresh_func(), f.name.clone(), None), None)
     }
 
-    /// `qualified_name` is the instance's symbol, which says which type
-    /// arguments it is for (`MirContext::instance_bindings`).
-    pub fn lower_function_named(
-        decl: &Decl,
+    /// Lower `instance`, the function monomorphization made: its id, its
+    /// symbol, and the type arguments it is for.
+    pub fn lower_instance(
+        instance: &rask_mono::MonoFunction,
         all_decls: &[Decl],
         ctx: &MirContext,
-        qualified_name: Option<&str>,
     ) -> Result<Vec<MirFunction>, LoweringError> {
-        Self::lower_function_inner(decl, all_decls, ctx, qualified_name, None)
+        Self::lower_function_inner(&instance.body, all_decls, ctx, (instance.id, instance.name.clone(), Some(instance)), None)
     }
 
     /// Lower the thunk that fills one module-level const's global slot.
@@ -5175,6 +5307,7 @@ impl<'a> MirLowerer<'a> {
         ctx: &MirContext,
     ) -> Result<Vec<MirFunction>, LoweringError> {
         let name = const_init_fn_name(&c.name);
+        let id = ctx.const_init_fn(&c.name);
         let decl = Decl {
             id: NodeId(0),
             span: Span::new(0, 0),
@@ -5196,13 +5329,7 @@ impl<'a> MirLowerer<'a> {
                 decl_start: 0,
             }),
         };
-        Self::lower_function_inner(
-            &decl,
-            all_decls,
-            ctx,
-            Some(&name),
-            Some((&c.name, &c.init)),
-        )
+        Self::lower_function_inner(&decl, all_decls, ctx, (id, name, None), Some((&c.name, &c.init)))
     }
 
     /// Measure what each module-level const's global slot has to hold, by
@@ -5260,11 +5387,11 @@ impl<'a> MirLowerer<'a> {
     }
 
     /// A lowerer for a function the compiler writes itself, with nothing
-    /// lowered into it yet: `func_name` returning `ret_ty`, ordinary pointer
-    /// checks, no test or const-initializer role.
-    fn blank(ctx: &'a MirContext<'a>, func_name: String, ret_ty: MirType) -> Self {
+    /// lowered into it yet: `func_name` (function `id`) returning `ret_ty`,
+    /// ordinary pointer checks, no test, instance or const-initializer role.
+    fn blank(ctx: &'a MirContext<'a>, id: crate::FuncId, func_name: String, ret_ty: MirType) -> Self {
         MirLowerer {
-            builder: BlockBuilder::new(func_name.clone(), ret_ty),
+            builder: BlockBuilder::new(id, func_name.clone(), ret_ty),
             locals: HashMap::new(),
             field_type_tests: HashMap::new(),
             loop_stack: Vec::new(),
@@ -5286,7 +5413,7 @@ impl<'a> MirLowerer<'a> {
             assign_loan: None,
             linear_bindings: HashMap::new(),
             lent_captures: std::collections::HashSet::new(),
-            captured_lent_replacements: Vec::new(),
+            instance: None,
             seq_exits: None,
             parent_name: func_name,
             pointer_checks: PointerChecks::DebugOnly,
@@ -5319,7 +5446,7 @@ impl<'a> MirLowerer<'a> {
     }
 
     /// The body of a vtable slot whose method has no Rask body behind it
-    /// (`VTableSlot::written`): `ty` boxed as an interface the compiler
+    /// (`WrittenSlot`): `ty` boxed as an interface the compiler
     /// answers for it. Lowered the way a direct call on a `ty` is, so a box
     /// does what the unboxed value does:
     ///
@@ -5332,14 +5459,13 @@ impl<'a> MirLowerer<'a> {
     /// and the program didn't link (#2407). `eq` and `compare` take a `Self`,
     /// so they have no slot at all (type.interfaces/TR2).
     pub fn lower_written_slot(
-        name: &str,
-        ty: &Type,
-        method: &str,
+        slot: &rask_mono::WrittenSlot,
         ctx: &'a MirContext<'a>,
     ) -> Result<Vec<MirFunction>, LoweringError> {
+        let (ty, method) = (&slot.ty, slot.method.as_str());
         let self_ty = ctx.type_to_mir(ty);
         let ret_ty = if method == "hash" { MirType::U64 } else { MirType::Buffer };
-        let mut l = MirLowerer::blank(ctx, name.to_string(), ret_ty.clone());
+        let mut l = MirLowerer::blank(ctx, slot.id, slot.symbol.clone(), ret_ty.clone());
         let this = MirOperand::Local(l.builder.add_param(
             "self".to_string(),
             self_ty.clone(),
@@ -5403,11 +5529,11 @@ impl<'a> MirLowerer<'a> {
         decl: &Decl,
         all_decls: &[Decl],
         ctx: &MirContext,
-        qualified_name: Option<&str>,
+        own: (crate::FuncId, String, Option<&rask_mono::MonoFunction>),
         const_init: Option<(&str, &Expr)>,
     ) -> Result<Vec<MirFunction>, LoweringError> {
         crate::fallback::reset();
-        let result = Self::lower_function_typed(decl, all_decls, ctx, qualified_name, const_init);
+        let result = Self::lower_function_typed(decl, all_decls, ctx, own, const_init);
         let gave_up = crate::fallback::take_hits();
         // An empty node-type map means nobody ran the checker — the lowering unit
         // tests hand-build ASTs to assert block structure, so *every* node is
@@ -5420,11 +5546,13 @@ impl<'a> MirLowerer<'a> {
         result
     }
 
+    /// `own` is the function's id, its symbol, and the instance it is when
+    /// monomorphization made it.
     fn lower_function_typed(
         decl: &Decl,
         all_decls: &[Decl],
         ctx: &MirContext,
-        qualified_name: Option<&str>,
+        (own_id, func_name, instance): (crate::FuncId, String, Option<&rask_mono::MonoFunction>),
         const_init: Option<(&str, &Expr)>,
     ) -> Result<Vec<MirFunction>, LoweringError> {
         let fn_decl = match &decl.kind {
@@ -5439,7 +5567,7 @@ impl<'a> MirLowerer<'a> {
         // The signature the checker gave this function, with this instance's
         // type arguments written in. A function the compiler made after
         // checking (a const initializer, a test runner's `main`) has none.
-        let own_sig = ctx.instance_sig(fn_decl, qualified_name.unwrap_or(&fn_decl.name));
+        let own_sig = ctx.instance_sig(fn_decl, instance);
         let ret_ty = match &own_sig {
             Some(sig) => ctx.type_to_mir(&sig.ret),
             None => ctx.fn_ret_ty(&fn_decl.name, fn_decl.ret_ty.as_ref()),
@@ -5448,10 +5576,6 @@ impl<'a> MirLowerer<'a> {
         // Every callable's signature, by the symbol it is emitted under. Made
         // once for the program: the first function lowered builds it.
         ctx.signatures.get_or_init(|| program_signatures(all_decls, ctx));
-
-        let func_name = qualified_name
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| fn_decl.name.clone());
 
         // Const slots are filled from main, so only main emits the thunk calls.
         let is_entry_point = func_name == "main" && const_init.is_none();
@@ -5468,14 +5592,14 @@ impl<'a> MirLowerer<'a> {
             .as_ref()
             .filter(|_| fallible_entry)
             .and_then(|sig| ctx.symbols.error_messages(&sig.ret, ctx.type_defs));
-        let func_name = if fallible_entry { ENTRY_BODY_FN.to_string() } else { func_name };
+        let (body_id, func_name) = if fallible_entry { (ctx.fresh_func(), ENTRY_BODY_FN.to_string()) } else { (own_id, func_name) };
 
-        let mut lowerer = MirLowerer::blank(ctx, func_name.clone(), ret_ty.clone());
+        let mut lowerer = MirLowerer::blank(ctx, body_id, func_name.clone(), ret_ty.clone());
         lowerer.pointer_checks = PointerChecks::of(&fn_decl.attrs);
         lowerer.const_init_target = const_init.map(|(n, _)| n.to_string());
         lowerer.in_test_body = fn_decl.attrs.iter().any(|a| a.is("test_body"));
         lowerer.keeps_own_items = ["keeps_items", "picks_item"].iter().any(|a| rask_ast::attr::has(&fn_decl.attrs, a));
-        if let Some(mono) = qualified_name.and_then(|q| ctx.instance_bindings.get(q)).filter(|m| !m.type_args.is_empty()) {
+        if let Some(mono) = instance.filter(|m| !m.type_args.is_empty()) {
             let mut args: Vec<&rask_types::TypeBinding> = mono.type_args.iter().collect();
             args.sort_by(|a, b| a.param.cmp(&b.param));
             let shown = |t: &Type| ctx.type_defs.display_type_names(t).to_string();
@@ -5483,7 +5607,7 @@ impl<'a> MirLowerer<'a> {
                 .iter()
                 .find(|b| ctx.type_defs.holds_linear_value(&b.ty))
                 .map(|b| (b.param.clone(), shown(&b.ty)));
-            lowerer.builder.note_instance(crate::InstanceOf {
+            lowerer.instance = Some(crate::InstanceOf {
                 generic: fn_decl.name.clone(),
                 type_args: args.iter().map(|b| format!("{} = {}", b.param, shown(&b.ty))).collect::<Vec<_>>().join(", "),
                 linear: linear_param.is_some(),
@@ -5496,11 +5620,12 @@ impl<'a> MirLowerer<'a> {
                     .collect(),
                 plain_takes: Vec::new(),
                 lent_replacements: Vec::new(),
+                handle_copies: Vec::new(),
             });
         }
         // A stdlib method that hands back a view says so in its declaration;
         // an instance carries the declaration's fact under its own symbol.
-        let declared = qualified_name.and_then(|q| ctx.instance_bindings.get(q)).map_or(fn_decl.name.as_str(), |m| m.declared.as_str());
+        let declared = instance.map_or(fn_decl.name.as_str(), |m| m.declared.as_str());
         if let Some(i) = rask_stdlib::mir_metadata::lookup(declared).and_then(|m| m.viewed_argument()) {
             lowerer.builder.note_lends_from(i);
         }
@@ -5700,7 +5825,7 @@ impl<'a> MirLowerer<'a> {
                 }
                 lowerer.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: None,
-                    func: FunctionRef::internal(const_init_fn_name(&c.name)),
+                    func: FunctionRef::func(ctx.const_init_fn(&c.name)),
                     args: Vec::new(),
                 }));
                 const_init_thunks.push(c.clone());
@@ -5767,14 +5892,15 @@ impl<'a> MirLowerer<'a> {
         );
 
         let wrapper = if fallible_entry {
-            let body = std::mem::replace(&mut lowerer.builder, BlockBuilder::new("main".to_string(), MirType::Void));
-            lowerer.entry_wrapper(&ret_ty, entry_messages.as_deref());
+            let body = std::mem::replace(&mut lowerer.builder, BlockBuilder::new(own_id, "main".to_string(), MirType::Void));
+            lowerer.entry_wrapper(body_id, &ret_ty, entry_messages.as_deref());
             Some(std::mem::replace(&mut lowerer.builder, body).finish())
         } else {
             None
         };
 
         let mut main_fn = lowerer.builder.finish();
+        main_fn.instance = lowerer.instance.take();
         main_fn.is_extern_c = fn_decl.abi.is_some();
         main_fn.span = decl.span;
         main_fn.inline_hint = fn_decl.attrs.iter().any(|a| a.is("inline"));
@@ -5786,10 +5912,12 @@ impl<'a> MirLowerer<'a> {
         // A function lowering made up on the way (an ensure thunk, a wrapper
         // around a closure) has no declaration of its own; a stack overflow
         // caught at its entry is reported at the function it was made for.
+        let made_for = result[0].id;
         result.extend(lowerer.synthesized_functions.into_iter().map(|mut f| {
             if f.span.end == 0 {
                 f.span = decl.span;
             }
+            f.made_for = Some(made_for);
             f
         }));
         for c in &const_init_thunks {
@@ -5802,11 +5930,11 @@ impl<'a> MirLowerer<'a> {
     /// the error side hand its `message()` to the runtime, which prints it
     /// and exits 1 (struct.targets/EX4). `messages` is `None` when the error
     /// has no message to call; the runtime then says only that main failed.
-    fn entry_wrapper(&mut self, result_ty: &MirType, messages: Option<&[rask_mono::MessageCall]>) {
+    fn entry_wrapper(&mut self, body: crate::FuncId, result_ty: &MirType, messages: Option<&[rask_mono::MessageCall]>) {
         let result = self.builder.alloc_temp(result_ty.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(result),
-            func: FunctionRef::internal(ENTRY_BODY_FN.to_string()),
+            func: FunctionRef::func(body),
             args: Vec::new(),
         }));
         let failed = self.emit_option_tag(&MirOperand::Local(result), None);
@@ -8037,7 +8165,7 @@ mod tests {
 
     fn find_call(f: &MirFunction, func_name: &str) -> bool {
         f.blocks.iter().any(|b| {
-            b.statements.iter().any(|s| matches!(&s.kind, MirStmtKind::Call { func, .. } if func.name == func_name))
+            b.statements.iter().any(|s| matches!(&s.kind, MirStmtKind::Call { func, .. } if func.is_native(func_name)))
         })
     }
 
@@ -8562,7 +8690,7 @@ mod tests {
         ]);
         let f = lower_one(&decl);
         let output = format!("{}", f);
-        assert!(output.contains("func factorial"));
+        assert!(output.contains(" factorial("));
         assert!(output.contains("n: i32"));
         assert!(output.contains("-> i32"));
         assert!(output.contains("bb0:"));
@@ -8781,7 +8909,9 @@ mod tests {
             inferred_fn_ret: &EMPTY_INFERRED_RET,
             fn_sigs: &EMPTY_FN_SIGS,
             typed: None,
-            instance_bindings: HashMap::new(),
+            instances: HashMap::new(),
+            next_func: std::cell::Cell::new(0),
+            const_inits: std::cell::RefCell::new(HashMap::new()),
             signatures: std::cell::OnceCell::new(),
         };
 
@@ -8895,7 +9025,9 @@ mod tests {
             inferred_fn_ret: &EMPTY_INFERRED_RET,
             fn_sigs: &EMPTY_FN_SIGS,
             typed: None,
-            instance_bindings: HashMap::new(),
+            instances: HashMap::new(),
+            next_func: std::cell::Cell::new(0),
+            const_inits: std::cell::RefCell::new(HashMap::new()),
             signatures: std::cell::OnceCell::new(),
         };
 
@@ -9016,7 +9148,9 @@ mod tests {
             inferred_fn_ret: &EMPTY_INFERRED_RET,
             fn_sigs: &EMPTY_FN_SIGS,
             typed: None,
-            instance_bindings: HashMap::new(),
+            instances: HashMap::new(),
+            next_func: std::cell::Cell::new(0),
+            const_inits: std::cell::RefCell::new(HashMap::new()),
             signatures: std::cell::OnceCell::new(),
         };
 
@@ -9115,7 +9249,7 @@ mod tests {
         let f = lower(&decl, &[decl.clone(), work]);
         let shuts_down = |b: &crate::MirBlock| {
             b.statements.iter().any(|s| matches!(&s.kind,
-                MirStmtKind::Call { func, .. } if func.name == "rask_threadpool_shutdown"))
+                MirStmtKind::Call { func, .. } if func.is_native("rask_threadpool_shutdown")))
         };
         for b in &f.blocks {
             if matches!(b.terminator.kind, MirTerminatorKind::CleanupReturn { .. }) {

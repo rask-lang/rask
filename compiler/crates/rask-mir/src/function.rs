@@ -81,6 +81,24 @@ pub struct InstanceOf {
     /// `x = v` on a `mutate x: T` where `T` is an `any I` here
     /// (type.interfaces/TR18): the caller lent a value of its own type.
     pub lent_replacements: Vec<LentReplacement>,
+    /// A copy of an `any I` box or a handle with no `clone`, where the type
+    /// is one this copy chose (type.interfaces/TR11): the checker passed the
+    /// generic body, where `T` clones.
+    pub handle_copies: Vec<HandleCopy>,
+}
+
+/// `x.clone()` or `v.chunks(n)` that copies a value with no `clone` here.
+#[derive(Debug, Clone)]
+pub struct HandleCopy {
+    /// `clone`, or the element-copying method.
+    pub method: String,
+    /// The receiver's type here.
+    pub ty: String,
+    /// The handle inside it, or the value itself.
+    pub handle: String,
+    /// The handle is an `any I` box.
+    pub boxed: bool,
+    pub at: rask_ast::Span,
 }
 
 #[derive(Debug, Clone)]
@@ -383,6 +401,21 @@ pub struct Hold {
     pub body: Vec<(BlockId, usize)>,
 }
 
+/// An entry of a collection passed to a call as `mutate v[i]`: the call
+/// writes it where it sits, so nothing else the call is given may remove
+/// it (mem.racks/RK5).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LentEntry {
+    /// The argument the call receives: the entry's address, or a part's.
+    pub arg: LocalId,
+    /// The whole entry's type, whichever part `arg` points at.
+    pub entry: MirType,
+    /// The collection as written, for messages.
+    pub collection: String,
+    /// The argument as written.
+    pub at: rask_ast::Span,
+}
+
 /// A block scope: the variables declared in it end with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Scope {
@@ -416,6 +449,9 @@ pub struct Owed {
 /// MIR function
 #[derive(Debug, Clone)]
 pub struct MirFunction {
+    /// What calls, closures and function addresses name this function by.
+    pub id: crate::FuncId,
+    /// The symbol it is linked under, and how messages name it.
     pub name: String,
     /// The variables whose values move rather than copy: their type isn't
     /// Copy, so handing one on leaves the name empty. Filled where lowering
@@ -423,6 +459,9 @@ pub struct MirFunction {
     /// The ownership check reads it (v0.8 part B), with why each type
     /// moves for the message.
     pub moving_locals: std::collections::BTreeMap<LocalId, rask_check::MoveCause>,
+    /// The function that runs this one's armed cleanups when a panic unwinds
+    /// through it; set by `build_unwind_records`.
+    pub unwind_glue: Option<crate::FuncId>,
     /// The parameters written in the source, with where each is declared.
     /// A parameter lowering adds itself (a closure's environment, a
     /// wrapper's forwarded argument) isn't listed; the ownership check
@@ -455,6 +494,8 @@ pub struct MirFunction {
     pub with_values: Vec<WithValue>,
     /// The `with` blocks and loops holding a place in a collection.
     pub holds: Vec<Hold>,
+    /// Collection entries passed to a call as `mutate v[i]`.
+    pub lent_entries: Vec<LentEntry>,
     /// The names `for` loops bind to elements their collection keeps.
     pub loop_items: Vec<LoopItem>,
     /// Addresses of a part, `a = t + 8`, mapped to the variable holding it
@@ -499,6 +540,11 @@ pub struct MirFunction {
     /// of. A mistake found in a copy whose type arguments must be consumed
     /// is reported at the call that chose them.
     pub instance: Option<InstanceOf>,
+    /// A function lowering made up inside a declaration (a closure, a
+    /// `spawn` body, a thunk): that declaration's function. What a closure
+    /// in a generic copy does is that copy's doing, and the call that chose
+    /// its types answers for it.
+    pub made_for: Option<crate::FuncId>,
     /// Block scopes, by id. Scope 0 is the body.
     pub scopes: Vec<Scope>,
     /// The scope each named variable was declared in. A variable ends with

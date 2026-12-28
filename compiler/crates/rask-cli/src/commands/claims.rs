@@ -124,7 +124,10 @@ fn package_claims_into(path: &str, format: Format, mode: ClaimsMode, results: &m
 
     // A claim nothing it reaches changed in keeps its verdict (D4).
     let keys: Vec<u64> = plan.claims.iter().enumerate()
-        .map(|(i, c)| verdict_key(c, &rask_compiler::emit::reached_from(&lowered, &input, &case_fn(i))))
+        .map(|(i, c)| {
+            let reached = rask_compiler::emit::reached_from(&lowered, &input, lowered.entries[i]);
+            verdict_key(c, &rask_compiler::emit::reached_text(&lowered, &reached))
+        })
         .collect();
     let cache_path = root.join("build").join(".cache").join("claims");
     let mut cache = VerdictCache::load(&cache_path);
@@ -188,15 +191,15 @@ fn package_claims_into(path: &str, format: Format, mode: ClaimsMode, results: &m
 /// the MIR of every function it reaches, the runtime it links against, and
 /// the compiler that made the rest. A comment edit elsewhere in the package
 /// leaves it alone; a change to anything the claim calls doesn't.
-fn verdict_key(claim: &ClaimPlan, reached: &std::collections::BTreeMap<String, Option<&rask_mir::MirFunction>>) -> u64 {
+fn verdict_key(claim: &ClaimPlan, reached: &[(String, Option<String>)]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     claim.name.hash(&mut h);
     claim.seed.hash(&mut h);
     claim.budget.hash(&mut h);
-    for (name, f) in reached {
+    for (name, text) in reached {
         name.hash(&mut h);
-        f.map(|f| f.to_string()).hash(&mut h);
+        text.hash(&mut h);
     }
     runtime_fingerprint().hash(&mut h);
     super::cache::compiler_fingerprint().hash(&mut h);
@@ -785,7 +788,11 @@ fn compile_claims(path: &str, claim_sources: &[(PathBuf, String)], plan: &mut Pl
     }
     let (prepared, root_name) = prepare(path, variant)?;
     let mut pkg = add_claims_package(prepared, &root_name, claim_sources, &plan.runner)?;
-    let output = rask_compiler::compile_package_with(&mut pkg.ctx, &pkg.config, |_, _| {});
+    // Each case is a root the claim runner calls by id.
+    let cases: std::collections::HashSet<String> = (0..plan.claims.len()).map(case_fn).collect();
+    let output = rask_compiler::compile_package_with(&mut pkg.ctx, &pkg.config, |decls, _| {
+        rask_compiler::runners::mark_entries(decls, &cases)
+    });
     if !variant.quiet {
         for diag in &output.diagnostics {
             // The package was compiled, and its warnings shown, by the command
@@ -1594,7 +1601,7 @@ pub(super) fn reach(path: &str) -> Option<(PathBuf, Vec<ReachedClaim>)> {
     };
     let mut out = Vec::new();
     for (i, claim) in plan.claims.iter().enumerate() {
-        let reached = rask_compiler::emit::reached_from(&lowered, &input, &case_fn(i));
+        let reached = rask_compiler::emit::reached_from(&lowered, &input, lowered.entries[i]);
         let mut fns: Vec<SourceFn> = compiled
             .result
             .mono

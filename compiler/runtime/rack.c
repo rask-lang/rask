@@ -669,38 +669,15 @@ static int holder_names(int32_t kind, void *holder, void *target) {
     return c.found;
 }
 
-// Does anything outside a rack's own nodes hold `target` through a slot
-// record? A write through a pointer into a container entry records the slot,
-// not the container, when no loan (below) was open around it: a closure that
-// captured a `with` binding, a `mutate` argument reached through an array
-// inside the element (#1818). Those entries were never counted.
-static int has_slot_records(void *target) {
-    for (RackEdge *e = node_of(target)->heap_in; e; e = e->next) {
-        if (e->kind == RACK_EDGE_SLOT) return 1;
-    }
-    return 0;
-}
-
 // `checked`: the entry that held `target` has really left. A loan (below)
 // takes an entry's count away while the entry still names its targets, so it
 // passes 0 and skips the check.
-//
-// A count that reaches zero drops the record, unless the node also has slot
-// records: then an uncounted entry may still name it, so the container is
-// scanned, and the record stays while one does. Workaround (#2334): the
-// stores that leave those entries uncounted should be counted instead. Popping and deleting nodes
-// nothing else holds stays linear; only nodes some slot also names pay for the
-// scan.
 static void holder_uncount_as(int32_t kind, void *holder, void *target, int checked) {
     if (rask_link_is_none(target)) return;
     RaskRack *r = node_of(target)->rack;
     if (!r) return;
     HeapEdge *h = index_find(r, kind, holder, target);
     if (!h || --h->uses > 0) return;
-    if (checked && has_slot_records(target) && holder_names(kind, holder, target)) {
-        h->uses = 1;
-        return;
-    }
     index_remove(r, h);
     if (checked && rack_check_on() && holder_names(kind, holder, target)) {
         rask_panic("rack: a container's edge record ran out while an entry still names its node");
@@ -791,6 +768,31 @@ typedef struct EntryLoan {
 } EntryLoan;
 
 static __thread EntryLoan *tl_loans;
+
+typedef struct {
+    void **slot;
+    int found;
+} SlotFind;
+
+static void slot_find_cb(void **slot, void *ctx) {
+    SlotFind *f = (SlotFind *)ctx;
+    if (slot == f->slot) f->found = 1;
+}
+
+// Whether `slot` is a link of a lent entry that a delete would remove rather
+// than null: the entry is itself a link, or holds a plain `Link<T>` there.
+static int slot_lent_required(void **slot) {
+    for (EntryLoan *l = tl_loans; l; l = l->prev) {
+        if (!l->structs) {
+            if ((char *)slot == l->entry) return 1;
+            continue;
+        }
+        SlotFind f = { slot, 0 };
+        rask_elem_required_links(l->entry, l->strs, slot_find_cb, &f);
+        if (f.found) return 1;
+    }
+    return 0;
+}
 
 static void entry_slots(char *entry, const RaskElemStrs *strs, int structs,
                         RaskLinkSlotFn fn, void *ctx) {
@@ -1268,7 +1270,38 @@ void *rask_rack_insert(RaskRack *r, const void *value, int64_t elem_size,
 
 static void null_heap_in(RaskRack *r, char *payload);
 
-static int is_link_to(void *value, void *target) { return value == target; }
+// What decides whether a container entry goes when a link it holds dies:
+// `names` picks the link, and `strs` says where an entry's links are.
+typedef struct {
+    int (*names)(void *link, void *ctx);
+    void *ctx;
+    const RaskElemStrs *strs;
+    int found;
+} EntryPick;
+
+static int is_link_to(void *link, void *target) { return link == target; }
+
+// An entry that *is* a link.
+static int entry_is_picked_link(char *entry, void *ctx) {
+    EntryPick *p = (EntryPick *)ctx;
+    void *link;
+    memcpy(&link, entry, sizeof(link));
+    return p->names(link, p->ctx);
+}
+
+static void required_slot_cb(void **slot, void *ctx) {
+    EntryPick *p = (EntryPick *)ctx;
+    if (p->names(*slot, p->ctx)) p->found = 1;
+}
+
+// An entry of struct type that holds a plain `Link<T>` naming it: the link
+// has no none, so the entry goes (mem.racks/RK15, #2333).
+static int entry_requires_picked(char *entry, void *ctx) {
+    EntryPick *p = (EntryPick *)ctx;
+    p->found = 0;
+    rask_elem_required_links(entry, p->strs, required_slot_cb, p);
+    return p->found;
+}
 
 // Null every edge pointing at `payload` and hand the records back.
 static void fix_incoming(RaskRack *r, char *payload) {
@@ -1301,17 +1334,19 @@ static void fix_incoming(RaskRack *r, char *payload) {
 // a struct field, a `Vec` or `Map` element. The records go back to the pool.
 static void null_heap_in(RaskRack *r, char *payload) {
     RackNode *n = node_of(payload);
-    RackEdge *e = n->heap_in;
-    n->heap_in = NULL;
-    while (e) {
-        RackEdge *next = e->next;
+    // The head each time, never a saved `next`: dropping an entry can free a
+    // holder (a `Vec<Link>` inside a removed entry), and that holder takes its
+    // own records off this list as it goes, the next one among them.
+    RackEdge *e;
+    while ((e = n->heap_in)) {
         if (stats_enabled()) g_holders_visited++;
         int64_t fixed = 0;
-        // Out of the index and its holder's chain first: the scan below
+        // Off the list, the index and its holder's chain first: the scan below
         // removes entries, and a removal counts its record down
         // (`rask_link_element_gone`). This record is going whole.
         HeapEdge *h = (HeapEdge *)e;
         index_remove(r, h);
+        list_unlink(&n->heap_in, e);
         chain_unlink(h);
         switch (e->kind) {
         case RACK_EDGE_SLOT: {
@@ -1320,7 +1355,15 @@ static void null_heap_in(RaskRack *r, char *payload) {
             // node, so the mismatch is caught here rather than scribbling on
             // storage that has moved on.
             void **slot = (void **)e->holder;
-            if (*slot == payload) { *slot = RASK_LINK_NONE; fixed = 1; }
+            if (*slot != payload) break;
+            // The entry has to go (mem.racks/RK15), and it can't while it is
+            // lent in place: a `mutate` parameter, or a `with` binding a
+            // closure captured. A `none` there is a plain link naming nothing.
+            if (slot_lent_required(slot)) {
+                rask_panic("rack: delete removes a container entry that is still borrowed in place");
+            }
+            *slot = RASK_LINK_NONE;
+            fixed = 1;
             break;
         }
         case RACK_EDGE_VEC: {
@@ -1328,39 +1371,41 @@ static void null_heap_in(RaskRack *r, char *payload) {
             // `none`. Every match goes, not just the first: one record covers
             // the whole vector however many entries point here.
             RaskVec *v = (RaskVec *)e->holder;
-            // Elements of struct type keep their place and lose the link
+            // Elements of struct type lose an entry holding a plain link to
+            // the node; the rest keep their place and lose the optional links
             // inside them, the way a struct field does.
             if (rask_vec_holds_struct_links(v)) {
+                EntryPick pick = { is_link_to, payload, rask_vec_elem_strs(v), 0 };
+                fixed = rask_vec_drop_where(v, entry_requires_picked, &pick);
                 NullCtx nc = { payload, 0 };
                 for (int64_t i = 0; i < rask_vec_len(v); i++) {
                     rask_elem_links(rask_vec_get_unchecked(v, i), rask_vec_elem_strs(v), null_slot_cb, &nc);
                 }
-                fixed = nc.fixed;
+                fixed += nc.fixed;
                 break;
             }
-            for (int64_t i = rask_vec_len(v) - 1; i >= 0; i--) {
-                void *elem;
-                memcpy(&elem, rask_vec_get_unchecked(v, i), sizeof(elem));
-                if (elem == payload) { rask_vec_remove_at(v, i, NULL); fixed++; }
-            }
+            EntryPick pick = { is_link_to, payload, NULL, 0 };
+            fixed = rask_vec_drop_where(v, entry_is_picked_link, &pick);
             break;
         }
         case RACK_EDGE_MAP: {
             RaskMap *m = (RaskMap *)e->holder;
             if (rask_map_holds_struct_links(m)) {
+                EntryPick pick = { is_link_to, payload, rask_map_val_strs(m), 0 };
+                fixed = rask_map_drop_where(m, entry_requires_picked, &pick);
                 NullCtx nc = { payload, 0 };
                 NullValuesCtx vc = { rask_map_val_strs(m), &nc };
                 rask_map_each_value(m, null_value_cb, &vc);
-                fixed = nc.fixed;
+                fixed += nc.fixed;
                 break;
             }
-            fixed = rask_map_drop_link_values(m, is_link_to, payload);
+            EntryPick pick = { is_link_to, payload, NULL, 0 };
+            fixed = rask_map_drop_where(m, entry_is_picked_link, &pick);
             break;
         }
         }
         if (stats_enabled()) g_edges_fixed += fixed;
         edge_release(r, h);
-        e = next;
     }
 }
 
@@ -1461,27 +1506,29 @@ static void null_foreign_out(RaskRack *r, char *payload) {
             RaskVec *v = (RaskVec *)*slot;
             if (!v) break;
             if (rask_vec_holds_struct_links(v)) {
+                EntryPick pick = { is_foreign_link, r, rask_vec_elem_strs(v), 0 };
+                rask_vec_drop_where(v, entry_requires_picked, &pick);
                 for (int64_t i = 0; i < rask_vec_len(v); i++) {
                     rask_elem_links(rask_vec_get_unchecked(v, i), rask_vec_elem_strs(v), null_foreign_cb, r);
                 }
                 break;
             }
-            for (int64_t i = rask_vec_len(v) - 1; i >= 0; i--) {
-                void *elem;
-                memcpy(&elem, rask_vec_get_unchecked(v, i), sizeof(elem));
-                if (is_foreign_link(elem, r)) rask_vec_remove_at(v, i, NULL);
-            }
+            EntryPick pick = { is_foreign_link, r, NULL, 0 };
+            rask_vec_drop_where(v, entry_is_picked_link, &pick);
             break;
         }
         case RASK_RACK_FIELD_MAP: {
             RaskMap *m = (RaskMap *)*slot;
             if (!m) break;
             if (rask_map_holds_struct_links(m)) {
+                EntryPick pick = { is_foreign_link, r, rask_map_val_strs(m), 0 };
+                rask_map_drop_where(m, entry_requires_picked, &pick);
                 NullForeignCtx c = { rask_map_val_strs(m), r };
                 rask_map_each_value(m, null_foreign_value_cb, &c);
                 break;
             }
-            rask_map_drop_link_values(m, is_foreign_link, r);
+            EntryPick pick = { is_foreign_link, r, NULL, 0 };
+            rask_map_drop_where(m, entry_is_picked_link, &pick);
             break;
         }
         }

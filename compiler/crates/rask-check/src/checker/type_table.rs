@@ -2458,6 +2458,25 @@ impl TypeTable {
         !self.is_linear_value(payload) && self.uncloneable_handle(payload).is_none()
     }
 
+    /// A `@copies_elements` method whose copies outlive the call: they land in
+    /// a new container (`chunks`, `snapshot`) or in `self` (`push_all`).
+    /// `get`, `first`, `values` and `sum` hand out a view of an element, which
+    /// shares nothing. `clone` answers for itself where it's resolved.
+    pub fn copies_into_storage(&self, base: rask_types::TypeId, method: &str) -> bool {
+        if method == "clone" {
+            return false;
+        }
+        let Some(rask_types::TypeDef::Struct { methods, .. }) = self.get(base) else {
+            return false;
+        };
+        let Some(sig) = methods.iter().find(|m| m.name == method && m.effect.copies_elements) else {
+            return false;
+        };
+        let ret = sig.ret.as_option().unwrap_or(&sig.ret);
+        let names = self.type_name_map();
+        !matches!(ret, Type::UnresolvedNamed(_)) && ret.head_name(&names) != Some("Sequence")
+    }
+
     /// A handle that frees itself and has no `clone`, where cloning `ty` would
     /// copy it: the value itself, an element of a container whose clone copies
     /// its elements, a field or a payload. Copying the handle's pointer leaves

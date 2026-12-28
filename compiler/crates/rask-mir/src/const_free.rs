@@ -34,13 +34,13 @@ pub const CONST_FREE_FN: &str = "rask_const_free";
 
 /// Add `rask_const_free` to the program. `thunks` names each const's init
 /// thunk, as lowering made them.
-pub fn add_const_free(fns: &mut Vec<MirFunction>, thunks: &std::collections::HashSet<String>) {
+pub fn add_const_free(fns: &mut Vec<MirFunction>, thunks: &std::collections::HashSet<crate::FuncId>, id: crate::FuncId) {
     if fns.iter().any(|f| f.name == CONST_FREE_FN) {
         return;
     }
     let mut owned: Vec<(String, Release, MirType)> = Vec::new();
     for func in fns.iter() {
-        if !thunks.contains(&func.name) {
+        if !thunks.contains(&func.id) {
             continue;
         }
         if let Some((slot, free_fn, ty)) = const_a_thunk_owns(func) {
@@ -50,7 +50,7 @@ pub fn add_const_free(fns: &mut Vec<MirFunction>, thunks: &std::collections::Has
     // Last declared, first freed — the order a scope exit uses. Thunks come out
     // in declaration order, so reversing them is that.
     owned.reverse();
-    fns.push(build(&owned));
+    fns.push(build(id, &owned));
 }
 
 /// How the value in a const's slot is given back.
@@ -143,7 +143,7 @@ fn const_a_thunk_owns(func: &MirFunction) -> Option<(String, Release, MirType)> 
     // The thunk takes a reference to what it copies in, so the block owns its
     // contents too. Freeing only the block left a string built at startup
     // (`const B = "{A}x = \{"`) held forever (#1542).
-    if ctor.name == "rask_alloc" || ctor.name == "rask_alloc_aligned" {
+    if ctor.is_native("rask_alloc") || ctor.is_native("rask_alloc_aligned") {
         let contents = written
             .get(&value)
             .and_then(|v| func.locals.iter().find(|l| l.id == *v))
@@ -156,7 +156,7 @@ fn const_a_thunk_owns(func: &MirFunction) -> Option<(String, Release, MirType)> 
     Some((slot, Release::Call(free_fn), ty))
 }
 
-fn build(owned: &[(String, Release, MirType)]) -> MirFunction {
+fn build(id: crate::FuncId, owned: &[(String, Release, MirType)]) -> MirFunction {
     let mut locals: Vec<MirLocal> = Vec::new();
     let mut statements: Vec<MirStmt> = Vec::new();
     let mut next = 0u32;
@@ -194,8 +194,10 @@ fn build(owned: &[(String, Release, MirType)]) -> MirFunction {
     }
 
     MirFunction {
+        id,
         name: CONST_FREE_FN.to_string(),
         moving_locals: Default::default(),
+        unwind_glue: None,
         declared_params: Default::default(),
         inlined_params: Default::default(),
         borrowed_captures: Default::default(),
@@ -205,6 +207,7 @@ fn build(owned: &[(String, Release, MirType)]) -> MirFunction {
         views: Default::default(),
         with_values: Default::default(),
         holds: Default::default(),
+        lent_entries: Default::default(),
         loop_items: Default::default(),
         part_addrs: Default::default(),
         parts: Default::default(),
@@ -218,6 +221,7 @@ fn build(owned: &[(String, Release, MirType)]) -> MirFunction {
         linear_writes: Default::default(),
         field_debts: Default::default(),
         instance: None,
+        made_for: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),

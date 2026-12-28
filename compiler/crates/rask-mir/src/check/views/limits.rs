@@ -66,7 +66,7 @@ impl State {
 
 /// Can a value of this type point into a frame: a closure, a sequence (a
 /// closure too) or a link, bare or inside a tuple, optional or result.
-fn can_hold(ty: &MirType) -> Option<bool> {
+pub(super) fn can_hold(ty: &MirType) -> Option<bool> {
     match ty {
         MirType::FuncPtr(_) => Some(false),
         MirType::Link(_) => Some(true),
@@ -162,7 +162,7 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
         if callee.shape.is_some() {
             j == 0 && !keeps_arg(modes, callee, 0)
         } else {
-            modes.get(&callee.name).is_some_and(|m| m.get(j) == Some(&ParamMode::Mutate))
+            modes.of(callee).is_some_and(|m| m.get(j) == Some(&ParamMode::Mutate))
         }
     };
     // `(container, value)` for each kept argument a call may store in each
@@ -300,7 +300,7 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
             }
             // A part moved out (`let (f, _) = p`) points wherever it did
             // inside its holder; it doesn't borrow the holder.
-            MirStmtKind::Call { dst: Some(d), func: callee, args } if callee.name == crate::runtime_ops::FIELD_TAKE => {
+            MirStmtKind::Call { dst: Some(d), func: callee, args } if callee.is_native(crate::runtime_ops::FIELD_TAKE) => {
                 let from = args.first().map(|a| op_of(limits, a)).unwrap_or_default();
                 set(limits, *d, from);
             }
@@ -323,7 +323,7 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
                         // whatever its type: `counter(mutate v)` answers a
                         // closure pointing at `v` (#2343).
                         let lent_itself = callee.shape.is_none()
-                            && modes.get(&callee.name).is_some_and(|m| m.get(j) == Some(&ParamMode::Mutate));
+                            && modes.of(callee).is_some_and(|m| m.get(j) == Some(&ParamMode::Mutate));
                         if let Some(r) = root(*a).filter(|r| link || lent_itself || func.moving_locals.contains_key(r)) {
                             from.insert((r, link, None));
                         }

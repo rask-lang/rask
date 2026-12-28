@@ -10,53 +10,96 @@
 //! (MC4): reading the variable after the last call is how the mutations are
 //! seen. So "while it lives" is liveness of the local holding the closure,
 //! or of any copy of it.
+//!
+//! A closure a call answers holds the same way whatever the call was lent
+//! `mutate`: `c.upto(3)` returning a `Sequence` built over `mutate self`
+//! writes `c` each time it runs, so `c` is held while that sequence lives
+//! (#2400).
 
 use std::collections::{HashMap, HashSet};
 
 use super::{tasks, Frame, Program};
 use crate::analysis::{cfg, uses};
-use crate::check::Finding;
-use crate::{BlockId, LocalId, MirOperand, MirRValue, MirStmtKind};
+use super::limits::can_hold;
+use crate::check::{keeps_arg, Finding, Modes};
+use crate::{BlockId, LocalId, MirOperand, MirStmtKind};
+use rask_ast::ty::ParamMode;
 
-pub(super) fn check(frame: &Frame, program: &Program) -> Vec<Finding> {
+pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
     let func = frame.func;
-    let creates: Vec<(LocalId, rask_ast::Span)> = func
-        .blocks
-        .iter()
-        .flat_map(|b| &b.statements)
-        .filter_map(|s| match &s.kind {
-            MirStmtKind::ClosureCreate { dst, .. } => Some((*dst, s.span)),
-            _ => None,
-        })
-        .collect();
     let written = |closure: LocalId| -> HashSet<LocalId> {
         tasks::footprint(frame, program, closure).0.into_iter().map(|r| r.root).collect()
     };
+    let ty_of = |l: LocalId| func.locals.iter().chain(&func.params).find(|x| x.id == l).map(|x| &x.ty);
+    // The named variable a `mutate` argument lends.
+    let lent = |a: &MirOperand| {
+        let MirOperand::Local(a) = a else { return None };
+        let r = frame.region(*a).map(|r| r.root).unwrap_or_else(|| frame.place(*a).root);
+        frame.name_of(r).map(|_| r)
+    };
+    let creates: Vec<((BlockId, usize), LocalId, rask_ast::Span, HashSet<LocalId>, bool)> = func
+        .blocks
+        .iter()
+        .flat_map(|b| b.statements.iter().enumerate().map(move |(i, s)| ((b.id, i), s)))
+        .filter_map(|(at, s)| match &s.kind {
+            MirStmtKind::ClosureCreate { dst, .. } => Some((at, *dst, s.span, written(*dst), false)),
+            MirStmtKind::Call { dst: Some(dst), func: callee, args }
+                if callee.shape.is_none() && ty_of(*dst).and_then(can_hold) == Some(false) =>
+            {
+                let mutate = modes.of(callee)?;
+                let held: HashSet<LocalId> = args
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| mutate.get(*j) == Some(&ParamMode::Mutate))
+                    .filter_map(|(_, a)| lent(a))
+                    .collect();
+                Some((at, *dst, s.span, held, true))
+            }
+            _ => None,
+        })
+        .collect();
     let mut live_out: Option<HashMap<BlockId, HashSet<LocalId>>> = None;
     let mut found = Vec::new();
-    for (closure, captured_at) in creates {
-        let held = written(closure);
+    for ((made_in, made_at), closure, captured_at, held, lent_by_call) in creates {
         if held.is_empty() {
             continue;
         }
-        let holders = copies_of(frame, closure);
+        let holders = holders_of(frame, program, modes, closure);
         let live_out = live_out.get_or_insert_with(|| live_out_of(frame));
         let holder = holders
             .iter()
             .filter_map(|h| frame.name_of(*h))
             .next()
             .unwrap_or_else(|| "the closure".to_string());
+        // A holder only holds once the closure exists. Liveness alone says
+        // too much: a tuple built by stores into its slot is never defined,
+        // so it reads as live from the function's start.
+        let after = reached_from(func, made_in);
         'blocks: for block in &func.blocks {
+            let from = if after.contains(&block.id) {
+                0
+            } else if block.id == made_in {
+                made_at + 1
+            } else {
+                continue;
+            };
             let mut live = live_out.get(&block.id).cloned().unwrap_or_default();
             live.extend(uses::terminator_uses(&block.terminator));
             // Backwards, so `live` is what is live after each statement.
             let mut hits = Vec::new();
-            for stmt in block.statements.iter().rev() {
+            for (i, stmt) in block.statements.iter().enumerate().rev() {
                 let def = uses::stmt_def(stmt);
                 let used = uses::stmt_uses(stmt);
-                let holding = def.map_or(true, |d| !holders.contains(&d))
+                let holding = i >= from
+                    && def.map_or(true, |d| !holders.contains(&d))
                     && (holders.iter().any(|h| live.contains(h)) || used.iter().any(|u| holders.contains(u)));
-                if holding {
+                // What the lending call runs itself, such as handing back the
+                // loan on `mutate v[1]`'s element, isn't a second name. Only
+                // for a call: a closure literal shares the span of the call
+                // it is passed to, and that call is a second name (#1755).
+                let own = lent_by_call
+                    && stmt.span.start >= captured_at.start && stmt.span.end <= captured_at.end;
+                if holding && !own {
                     let touched = used.iter().copied().chain(def).find(|l| held.contains(l));
                     if let Some(var) = touched {
                         let second_closure = match &stmt.kind {
@@ -75,7 +118,7 @@ pub(super) fn check(frame: &Frame, program: &Program) -> Vec<Finding> {
             // later access is the same mistake.
             if let Some((var, second_closure, at)) = hits.pop() {
                 let name = frame.name_of(var).unwrap_or_else(|| "a captured value".to_string());
-                found.push(Finding::CaptureHeld { name, holder: holder.clone(), captured_at, second_closure, at });
+                found.push(Finding::CaptureHeld { name, holder: holder.clone(), captured_at, second_closure, lent_by_call, at });
                 break 'blocks;
             }
         }
@@ -83,15 +126,55 @@ pub(super) fn check(frame: &Frame, program: &Program) -> Vec<Finding> {
     found
 }
 
-/// `closure` and every local a plain copy of it reaches.
-fn copies_of(frame: &Frame, closure: LocalId) -> HashSet<LocalId> {
+/// `closure` and every value that may carry it on: a copy, a struct, tuple
+/// or optional built from it, a closure capturing it, a closure a call
+/// built from it (`upto(mutate c).filter(…)` runs the sequence each time it
+/// runs), and a collection it was stored in (`v.push(s)`).
+fn holders_of(frame: &Frame, program: &Program, modes: &Modes, closure: LocalId) -> HashSet<LocalId> {
+    let func = frame.func;
+    let ty_of = |l: LocalId| func.locals.iter().chain(&func.params).find(|x| x.id == l).map(|x| &x.ty);
+    let holds = |l: LocalId| ty_of(l).is_some_and(|t| program.edges.holds_fn(t));
     let mut out = HashSet::from([closure]);
     loop {
         let before = out.len();
-        for stmt in frame.func.blocks.iter().flat_map(|b| &b.statements) {
-            if let MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(s)) } = &stmt.kind {
-                if out.contains(s) {
-                    out.insert(*dst);
+        for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+            let from_holder = || uses::stmt_uses(stmt).iter().any(|u| out.contains(u));
+            match &stmt.kind {
+                MirStmtKind::Call { func: callee, args, .. } => {
+                    let kept = |j: usize, a: &MirOperand| {
+                        matches!(a, MirOperand::Local(l) if out.contains(l)) && keeps_arg(modes, callee, j)
+                    };
+                    if !args.iter().enumerate().any(|(j, a)| kept(j, a)) {
+                        continue;
+                    }
+                    // Where the call may keep it: a stdlib receiver it
+                    // doesn't take (`v.push(s)`), or a `mutate` argument.
+                    let into = |j: usize| {
+                        if callee.shape.is_some() {
+                            j == 0 && !keeps_arg(modes, callee, 0)
+                        } else {
+                            modes.of(callee).is_some_and(|m| m.get(j) == Some(&ParamMode::Mutate))
+                        }
+                    };
+                    let mut add: Vec<LocalId> = args
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, _)| into(*j))
+                        .filter_map(|(_, a)| uses::operand_local(a))
+                        .map(|a| frame.place(a).root)
+                        .collect();
+                    add.extend(uses::stmt_def(stmt).filter(|d| holds(*d)));
+                    out.extend(add);
+                }
+                MirStmtKind::Store { addr, value: MirOperand::Local(v), .. } if out.contains(v) => {
+                    out.insert(frame.place(*addr).root);
+                }
+                _ => {
+                    if let Some(d) = uses::stmt_def(stmt).filter(|d| !out.contains(d) && holds(*d)) {
+                        if from_holder() {
+                            out.insert(d);
+                        }
+                    }
                 }
             }
         }
@@ -99,6 +182,20 @@ fn copies_of(frame: &Frame, closure: LocalId) -> HashSet<LocalId> {
             return out;
         }
     }
+}
+
+/// The blocks a path leaving `start` reaches, `start` itself only through a
+/// loop.
+fn reached_from(func: &crate::MirFunction, start: BlockId) -> HashSet<BlockId> {
+    let mut seen = HashSet::new();
+    let block = |id: BlockId| func.blocks.iter().find(|b| b.id == id);
+    let mut work: Vec<BlockId> = block(start).map(|b| cfg::successors(&b.terminator)).unwrap_or_default();
+    while let Some(id) = work.pop() {
+        if seen.insert(id) {
+            work.extend(block(id).map(|b| cfg::successors(&b.terminator)).unwrap_or_default());
+        }
+    }
+    seen
 }
 
 /// What is live where each block ends.

@@ -6,31 +6,31 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::{MirFunction, MirStmtKind};
+use crate::{FuncId, MirFunction, MirStmtKind};
 
 /// Call graph over the MIR program.
 ///
-/// Maps function names to their callees and tracks call counts.
+/// Maps each function to its callees and tracks call counts.
 #[derive(Debug)]
 pub struct CallGraph {
-    /// function name → set of callee names called from it
-    pub callees: HashMap<String, HashSet<String>>,
-    /// callee name → number of call sites across all functions
-    pub call_count: HashMap<String, u32>,
-    /// function name → MIR statement count (for size heuristic)
-    pub stmt_count: HashMap<String, usize>,
+    /// function → the program functions it calls
+    pub callees: HashMap<FuncId, HashSet<FuncId>>,
+    /// callee → number of call sites across all functions
+    pub call_count: HashMap<FuncId, u32>,
+    /// function → MIR statement count (for size heuristic)
+    pub stmt_count: HashMap<FuncId, usize>,
     /// Set of functions that are (mutually) recursive
-    pub recursive: HashSet<String>,
+    pub recursive: HashSet<FuncId>,
 }
 
 impl CallGraph {
     /// Build a call graph from the full set of MIR functions.
     pub fn build(fns: &[MirFunction]) -> Self {
-        let fn_names: HashSet<String> = fns.iter().map(|f| f.name.clone()).collect();
+        let fn_ids: HashSet<FuncId> = fns.iter().map(|f| f.id).collect();
 
-        let mut callees: HashMap<String, HashSet<String>> = HashMap::new();
-        let mut call_count: HashMap<String, u32> = HashMap::new();
-        let mut stmt_count: HashMap<String, usize> = HashMap::new();
+        let mut callees: HashMap<FuncId, HashSet<FuncId>> = HashMap::new();
+        let mut call_count: HashMap<FuncId, u32> = HashMap::new();
+        let mut stmt_count: HashMap<FuncId, usize> = HashMap::new();
 
         for func in fns {
             let mut func_callees = HashSet::new();
@@ -40,17 +40,17 @@ impl CallGraph {
                 total_stmts += block.statements.len();
                 for stmt in &block.statements {
                     if let MirStmtKind::Call { func: callee, .. } = &stmt.kind {
-                        // Only track calls to functions we own (not extern/runtime)
-                        if !callee.is_extern && fn_names.contains(&callee.name) {
-                            func_callees.insert(callee.name.clone());
-                            *call_count.entry(callee.name.clone()).or_insert(0) += 1;
+                        // Only track calls to functions with a body here
+                        if let Some(id) = callee.func_id().filter(|id| fn_ids.contains(id)) {
+                            func_callees.insert(id);
+                            *call_count.entry(id).or_insert(0) += 1;
                         }
                     }
                 }
             }
 
-            stmt_count.insert(func.name.clone(), total_stmts);
-            callees.insert(func.name.clone(), func_callees);
+            stmt_count.insert(func.id, total_stmts);
+            callees.insert(func.id, func_callees);
         }
 
         let recursive = find_recursive(&callees);
@@ -64,18 +64,18 @@ impl CallGraph {
     }
 
     /// True if the function is called exactly once across the entire program.
-    pub fn called_once(&self, name: &str) -> bool {
-        self.call_count.get(name) == Some(&1)
+    pub fn called_once(&self, f: FuncId) -> bool {
+        self.call_count.get(&f) == Some(&1)
     }
 
     /// True if the function is (mutually) recursive.
-    pub fn is_recursive(&self, name: &str) -> bool {
-        self.recursive.contains(name)
+    pub fn is_recursive(&self, f: FuncId) -> bool {
+        self.recursive.contains(&f)
     }
 
     /// MIR statement count for a function.
-    pub fn statement_count(&self, name: &str) -> usize {
-        self.stmt_count.get(name).copied().unwrap_or(0)
+    pub fn statement_count(&self, f: FuncId) -> usize {
+        self.stmt_count.get(&f).copied().unwrap_or(0)
     }
 }
 
@@ -89,15 +89,15 @@ impl CallGraph {
 /// functions from run to run, and the same program compiled to different MIR
 /// (#2168). Tarjan's algorithm gives every member of every cycle, whatever
 /// the visiting order. Iterative, so a deep call chain can't overflow the stack.
-fn find_recursive(callees: &HashMap<String, HashSet<String>>) -> HashSet<String> {
-    let mut names: Vec<&str> = callees.keys().map(String::as_str).collect();
+fn find_recursive(callees: &HashMap<FuncId, HashSet<FuncId>>) -> HashSet<FuncId> {
+    let mut names: Vec<FuncId> = callees.keys().copied().collect();
     names.sort_unstable();
-    let id_of: HashMap<&str, usize> = names.iter().enumerate().map(|(i, n)| (*n, i)).collect();
+    let id_of: HashMap<FuncId, usize> = names.iter().enumerate().map(|(i, n)| (*n, i)).collect();
     let edges: Vec<Vec<usize>> = names
         .iter()
         .map(|n| {
             let mut out: Vec<usize> =
-                callees[*n].iter().filter_map(|c| id_of.get(c.as_str()).copied()).collect();
+                callees[n].iter().filter_map(|c| id_of.get(c).copied()).collect();
             out.sort_unstable();
             out
         })
@@ -156,7 +156,7 @@ fn find_recursive(callees: &HashMap<String, HashSet<String>>) -> HashSet<String>
                 }
                 let cyclic = component.len() > 1 || edges[v].contains(&v);
                 if cyclic {
-                    recursive.extend(component.into_iter().map(|i| names[i].to_string()));
+                    recursive.extend(component.into_iter().map(|i| names[i]));
                 }
             }
         }
@@ -178,13 +178,15 @@ mod tests {
         for callee in calls {
             stmts.push(MirStmt::dummy(MirStmtKind::Call {
                 dst: None,
-                func: FunctionRef::internal(callee.to_string()),
+                func: FunctionRef::func(crate::fid(callee)),
                 args: vec![],
             }));
         }
         MirFunction {
+            id: crate::fid(name),
             name: name.to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -194,6 +196,7 @@ mod tests {
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
+            lent_entries: Default::default(),
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
@@ -207,6 +210,7 @@ mod tests {
             linear_writes: Default::default(),
             field_debts: Default::default(),
             instance: None,
+            made_for: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
@@ -250,17 +254,17 @@ mod tests {
             make_func("utils", &[]),
         ];
         let cg = CallGraph::build(&fns);
-        assert_eq!(cg.call_count.get("helper"), Some(&2));
-        assert_eq!(cg.call_count.get("utils"), Some(&1));
-        assert!(cg.called_once("utils"));
-        assert!(!cg.called_once("helper"));
+        assert_eq!(cg.call_count.get(&crate::fid("helper")), Some(&2));
+        assert_eq!(cg.call_count.get(&crate::fid("utils")), Some(&1));
+        assert!(cg.called_once(crate::fid("utils")));
+        assert!(!cg.called_once(crate::fid("helper")));
     }
 
     #[test]
     fn detects_direct_recursion() {
         let fns = vec![make_func("factorial", &["factorial"])];
         let cg = CallGraph::build(&fns);
-        assert!(cg.is_recursive("factorial"));
+        assert!(cg.is_recursive(crate::fid("factorial")));
     }
 
     #[test]
@@ -270,8 +274,8 @@ mod tests {
             make_func("is_odd", &["is_even"]),
         ];
         let cg = CallGraph::build(&fns);
-        assert!(cg.is_recursive("is_even"));
-        assert!(cg.is_recursive("is_odd"));
+        assert!(cg.is_recursive(crate::fid("is_even")));
+        assert!(cg.is_recursive(crate::fid("is_odd")));
     }
 
     /// Every member of a longer cycle is recursive, wherever the walk starts,
@@ -288,9 +292,9 @@ mod tests {
             fns.push(make_func("leaf", &[]));
             let cg = CallGraph::build(&fns);
             for n in ["a", "b", "c"] {
-                assert!(cg.is_recursive(n), "{n} is on the cycle");
+                assert!(cg.is_recursive(crate::fid(n)), "{n} is on the cycle");
             }
-            assert!(!cg.is_recursive("leaf"));
+            assert!(!cg.is_recursive(crate::fid("leaf")));
         }
     }
 
@@ -301,8 +305,8 @@ mod tests {
             make_func("helper", &[]),
         ];
         let cg = CallGraph::build(&fns);
-        assert!(!cg.is_recursive("main"));
-        assert!(!cg.is_recursive("helper"));
+        assert!(!cg.is_recursive(crate::fid("main")));
+        assert!(!cg.is_recursive(crate::fid("helper")));
     }
 
     #[test]
@@ -313,9 +317,9 @@ mod tests {
             make_func("b", &["a"]),
         ];
         let cg = CallGraph::build(&fns);
-        assert_eq!(cg.statement_count("main"), 2);
-        assert_eq!(cg.statement_count("a"), 0);
-        assert_eq!(cg.statement_count("b"), 1);
+        assert_eq!(cg.statement_count(crate::fid("main")), 2);
+        assert_eq!(cg.statement_count(crate::fid("a")), 0);
+        assert_eq!(cg.statement_count(crate::fid("b")), 1);
     }
 
     #[test]
@@ -328,6 +332,6 @@ mod tests {
             args: vec![],
         }));
         let cg = CallGraph::build(&fns);
-        assert_eq!(cg.call_count.get("puts"), None);
+        assert_eq!(cg.call_count.get(&crate::fid("puts")), None);
     }
 }

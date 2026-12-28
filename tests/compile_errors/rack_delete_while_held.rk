@@ -7,6 +7,10 @@
 // that deletes through a captured rack is that delete at the call, so the link
 // it took is dead afterwards (#1665). Deleting a different node is fine: nodes
 // never move.
+//
+// A `with` or `for mutate` over a container entry that is a link, or holds a
+// plain `Link<T>`, holds a place a delete can take away: the delete removes
+// every entry naming the node, and the rest shift under the binding (#2391).
 
 import memory.Rack
 import memory.Link
@@ -76,10 +80,94 @@ func closure_deletes_another() {
     println(a.v)
 }
 
+func held_entry_removed() {
+    mut r: Rack<Node> = Rack.new()
+    let a = r.insert(Node(v: 1, items: [], next: none))
+    let b = r.insert(Node(v: 2, items: [], next: none))
+    mut es: Vec<(i32, Link<Node>)> = Vec.new()
+    es.push((1, a))
+    es.push((2, b))
+    with es[1] as e {
+        r.delete(a)              // ERROR: E1000
+        e.0 = 7
+    }
+    for mutate e in es {
+        let c = r.insert(Node(v: 3, items: [], next: none))
+        r.delete(c)              // ERROR: E1000
+        e.0 += 1
+    }
+    println(b.v)
+}
+
+struct Task {
+    id: i32
+    deps: Vec<(i32, Link<Task>)>
+}
+
+// The vector lives in a node, and the node stays put, but its entries don't:
+// deleting b removes (10, b) and `e` would sit on d's entry.
+func held_entry_in_a_node() {
+    mut g: Rack<Task> = Rack.new()
+    mut a = g.insert(Task(id: 1, deps: Vec.new()))
+    let b = g.insert(Task(id: 2, deps: Vec.new()))
+    let c = g.insert(Task(id: 3, deps: Vec.new()))
+    a.deps.push((10, b))
+    a.deps.push((20, c))
+    with a.deps[1] as e {
+        g.delete(b)              // ERROR: E1000
+        e.0 += 5
+    }
+    println(a.id)
+}
+
+func bump_and_delete(mutate e: (i32, Link<Task>), mutate g: Rack<Task>, take x: Link<Task>) {
+    g.delete(x)
+    e.0 += 1
+}
+
+func bump_reading(mutate e: (i32, Link<Task>), g: Rack<Task>) {
+    if g.len() > 0 {
+        e.0 += 1
+    }
+}
+
+// A call given an entry to modify and a rack to delete from can remove that
+// entry under itself. Refused at the call, whichever node it deletes. Fine
+// when the rack is only read.
+func lent_to_a_call() {
+    mut g: Rack<Task> = Rack.new()
+    let a = g.insert(Task(id: 1, deps: Vec.new()))
+    let b = g.insert(Task(id: 2, deps: Vec.new()))
+    let lone = g.insert(Task(id: 3, deps: Vec.new()))
+    mut es: Vec<(i32, Link<Task>)> = Vec.new()
+    es.push((1, a))
+    es.push((2, b))
+    bump_and_delete(mutate es[1], mutate g, lone)   // ERROR: E1000
+    bump_reading(mutate es[1], g)
+    println(es[1].0)
+}
+
+// Fine: the entries hold no link, so a delete can't remove one.
+func held_entry_without_links() {
+    mut r: Rack<Node> = Rack.new()
+    let a = r.insert(Node(v: 1, items: [], next: none))
+    mut ns: Vec<i32> = Vec.new()
+    ns.push(1)
+    with ns[0] as n {
+        r.delete(a)
+        n += 1
+    }
+    println(ns[0])
+}
+
 func main() {
     held_node_deleted()
     held_node_cleared()
     through_a_closure()
     cleared_through_a_closure()
     closure_deletes_another()
+    held_entry_removed()
+    held_entry_in_a_node()
+    lent_to_a_call()
+    held_entry_without_links()
 }

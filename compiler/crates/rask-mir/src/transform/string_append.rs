@@ -58,7 +58,7 @@ fn match_self_concat(call_stmt: &MirStmt, assign_stmt: &MirStmt) -> Option<(Loca
             dst: Some(temp),
             func,
             args,
-        } if func.name == "rask_string_concat" && args.len() == 2 => {
+        } if func.is_native("rask_string_concat") && args.len() == 2 => {
             match &args[0] {
                 MirOperand::Local(s) => (*temp, *s, &args[1]),
                 _ => return None,
@@ -125,8 +125,10 @@ mod tests {
 
     fn make_fn(stmts: Vec<MirStmt>) -> MirFunction {
         MirFunction {
+            id: crate::fid("test"),
             name: "test".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -136,6 +138,7 @@ mod tests {
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
+            lent_entries: Default::default(),
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
@@ -149,6 +152,7 @@ mod tests {
             linear_writes: Default::default(),
             field_debts: Default::default(),
             instance: None,
+            made_for: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
@@ -216,7 +220,7 @@ mod tests {
         assert_eq!(stmts.len(), 1);
         match &stmts[0].kind {
             MirStmtKind::Call { dst, func, args } => {
-                assert_eq!(func.name, "rask_string_append");
+                assert!(func.is_native("rask_string_append"));
                 // Return value captured — COW may return a new pointer
                 assert_eq!(*dst, Some(local(0)));
                 assert_eq!(args.len(), 2);
@@ -238,7 +242,7 @@ mod tests {
         assert_eq!(stmts.len(), 1);
         match &stmts[0].kind {
             MirStmtKind::Call { dst, func, .. } => {
-                assert_eq!(func.name, "rask_string_append_cstr");
+                assert!(func.is_native("rask_string_append_cstr"));
                 assert_eq!(*dst, Some(local(0)));
             }
             other => panic!("expected Call, got {:?}", other),
@@ -256,7 +260,7 @@ mod tests {
         let stmts = &f.blocks[0].statements;
         assert_eq!(stmts.len(), 2); // no change
         match &stmts[0].kind {
-            MirStmtKind::Call { func, .. } => assert_eq!(func.name, "rask_string_concat"),
+            MirStmtKind::Call { func, .. } => assert!(func.is_native("rask_string_concat")),
             other => panic!("expected concat Call, got {:?}", other),
         }
     }
@@ -270,7 +274,7 @@ mod tests {
             // _t referenced in another statement
             MirStmt::dummy(MirStmtKind::Call {
                 dst: None,
-                func: FunctionRef::internal("print_string".to_string()),
+                func: FunctionRef::native("print_string".to_string()),
                 args: vec![MirOperand::Local(local(1))],
             }),
         ]);
@@ -278,7 +282,7 @@ mod tests {
         let stmts = &f.blocks[0].statements;
         assert_eq!(stmts.len(), 3); // no change
         match &stmts[0].kind {
-            MirStmtKind::Call { func, .. } => assert_eq!(func.name, "rask_string_concat"),
+            MirStmtKind::Call { func, .. } => assert!(func.is_native("rask_string_concat")),
             other => panic!("expected concat Call, got {:?}", other),
         }
     }
@@ -290,7 +294,7 @@ mod tests {
             concat_call(1, 0, MirOperand::Local(local(2))),
             MirStmt::dummy(MirStmtKind::Call {
                 dst: None,
-                func: FunctionRef::internal("print_i64".to_string()),
+                func: FunctionRef::native("print_i64".to_string()),
                 args: vec![MirOperand::Constant(crate::MirConst::Int(42))],
             }),
             assign_use(0, 1),
@@ -314,14 +318,14 @@ mod tests {
         assert_eq!(stmts.len(), 2);
         match &stmts[0].kind {
             MirStmtKind::Call { dst, func, .. } => {
-                assert_eq!(func.name, "rask_string_append");
+                assert!(func.is_native("rask_string_append"));
                 assert_eq!(*dst, Some(local(0)));
             }
             other => panic!("expected string_append, got {:?}", other),
         }
         match &stmts[1].kind {
             MirStmtKind::Call { dst, func, .. } => {
-                assert_eq!(func.name, "rask_string_append_cstr");
+                assert!(func.is_native("rask_string_append_cstr"));
                 assert_eq!(*dst, Some(local(0)));
             }
             other => panic!("expected string_append_cstr, got {:?}", other),

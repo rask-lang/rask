@@ -39,12 +39,13 @@ pub fn slot_offset(i: u32, target: rask_ast::Target) -> u32 {
 }
 
 /// Arm the strings, then build every function's unwind glue.
-pub fn build_unwind_records(fns: &mut Vec<MirFunction>, target: rask_ast::Target) {
+pub fn build_unwind_records(fns: &mut Vec<MirFunction>, ctx: &mut crate::transform::pass::PassContext) {
     let mut glue = Vec::new();
     for func in fns.iter_mut() {
         arm_strings(func);
         drop_unreleasable_slots(func);
-        if let Some(g) = unwind_glue(func, target) {
+        if let Some(g) = unwind_glue(func, ctx) {
+            func.unwind_glue = Some(g.id);
             glue.push(g);
         }
     }
@@ -235,7 +236,8 @@ fn drop_unreleasable_slots(func: &mut MirFunction) {
 /// `<fn>__unwind(record)`: for each slot, if it holds something, release it
 /// the way the frame would have. `None` for a frame that arms nothing, which
 /// then gets no record at all.
-fn unwind_glue(func: &MirFunction, target: rask_ast::Target) -> Option<MirFunction> {
+fn unwind_glue(func: &MirFunction, ctx: &mut crate::transform::pass::PassContext) -> Option<MirFunction> {
+    let target = ctx.target;
     let mut releases: BTreeMap<u32, &UnwindRelease> = BTreeMap::new();
     for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
         if let MirStmtKind::UnwindArm { slot, release, .. } = &stmt.kind {
@@ -364,8 +366,10 @@ fn unwind_glue(func: &MirFunction, target: rask_ast::Target) -> Option<MirFuncti
 
     let params = vec![record_local];
     Some(MirFunction {
+        id: ctx.fresh_func(),
         name: format!("{}{}", func.name, UNWIND_SUFFIX),
         moving_locals: Default::default(),
+        unwind_glue: None,
         declared_params: Default::default(),
         inlined_params: Default::default(),
         borrowed_captures: Default::default(),
@@ -375,6 +379,7 @@ fn unwind_glue(func: &MirFunction, target: rask_ast::Target) -> Option<MirFuncti
         views: Default::default(),
         with_values: Default::default(),
         holds: Default::default(),
+        lent_entries: Default::default(),
         loop_items: Default::default(),
         part_addrs: Default::default(),
         parts: Default::default(),
@@ -388,6 +393,7 @@ fn unwind_glue(func: &MirFunction, target: rask_ast::Target) -> Option<MirFuncti
         linear_writes: Default::default(),
         field_debts: Default::default(),
         instance: None,
+        made_for: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),

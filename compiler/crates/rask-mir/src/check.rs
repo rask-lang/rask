@@ -197,6 +197,10 @@ pub enum LinkReader {
     Closure { name: String, view: Option<(String, String)> },
     /// A view bound through the link, `let k = a.kids`: it sits in the node.
     View { name: String, path: String },
+    /// A value holding a closure that may have captured the link: a struct
+    /// field or vector element it was stored in, or what a call the link
+    /// went into handed back.
+    Holder { name: String },
 }
 
 /// What ended a local link.
@@ -340,8 +344,9 @@ pub enum Finding {
     SideConflict { name: String, at: Span, other_writes: bool, other_at: Span },
     /// `name` reached at `at` while the closure `holder`, built at
     /// `captured_at`, still holds it for writing; `second_closure` when what
-    /// reaches it is another closure that writes it too.
-    CaptureHeld { name: String, holder: String, captured_at: Span, second_closure: bool, at: Span },
+    /// reaches it is another closure that writes it too; `lent_by_call` when
+    /// the holder is a closure a call answered after being lent it `mutate`.
+    CaptureHeld { name: String, holder: String, captured_at: Span, second_closure: bool, lent_by_call: bool, at: Span },
     /// A task and the code beside it both name something only one thread
     /// may use: a `Local` box, or a function value nothing here can read
     /// (`function_value`), which may be the same closure on both sides.
@@ -380,6 +385,9 @@ pub enum Finding {
     UndeclaredDelete { param: String, how: UnnamedDelete, at: Span },
     /// A delete that can free the node a block holds a place in (E0928).
     HeldNodeDeleted { collection: String, link: String, holder_span: Span, in_loop: bool, at: Span },
+    /// A delete that can remove the container entry a block or a call holds
+    /// in place, because the entry is a link or holds a plain one (E1000).
+    HeldEntryRemoved { collection: String, binding: Option<String>, holder_span: Span, holder: EntryHolder, at: Span },
     /// A link read at `used` after a delete at `deleted_at` freed, or may
     /// have freed, its node (`maybe` when only some paths delete it).
     /// `reader`: what read the node at `used` without naming `name`.
@@ -438,6 +446,16 @@ pub enum PointerSink {
     Task(String),
 }
 
+/// What keeps a container entry in place while a delete could remove it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EntryHolder {
+    With,
+    ForMutate,
+    /// A call given the entry as `mutate v[i]`, and with it something
+    /// that can delete.
+    Call,
+}
+
 /// Whether a call to `func` keeps argument `i`.
 pub(crate) fn keeps_arg(modes: &Modes, func: &crate::FunctionRef, i: usize) -> bool {
     if func.shape.is_some() {
@@ -449,14 +467,44 @@ pub(crate) fn keeps_arg(modes: &Modes, func: &crate::FunctionRef, i: usize) -> b
         }
         return func.gives(i);
     }
-    modes.get(&func.name).is_some_and(|m| m.get(i) == Some(&ParamMode::Take))
+    modes.of(func).is_some_and(|m| m.get(i) == Some(&ParamMode::Take))
 }
 
-/// Each function's declared parameter modes, by name: what a call hands on.
-pub type Modes = HashMap<String, Vec<ParamMode>>;
+/// What the checks need of the functions a body calls: each one's declared
+/// parameter modes (what a call hands on) and the name messages give it.
+pub struct Modes {
+    modes: HashMap<crate::FuncId, Vec<ParamMode>>,
+    names: HashMap<crate::FuncId, String>,
+}
+
+impl Modes {
+    /// The declared parameter modes of the program function `func` calls.
+    pub fn of(&self, func: &crate::FunctionRef) -> Option<&Vec<ParamMode>> {
+        self.modes.get(&func.func_id()?)
+    }
+
+    /// How a message names the program function `id`: as the program
+    /// declared it (`close`), or by its symbol when lowering made it.
+    pub fn name(&self, id: crate::FuncId) -> String {
+        self.names.get(&id).cloned().unwrap_or_else(|| id.to_string())
+    }
+
+    /// How a message names the callee, as `name` does; a stdlib native by
+    /// the name the program wrote (`push`).
+    pub fn written(&self, func: &crate::FunctionRef) -> String {
+        match &func.callee {
+            crate::Callee::Func(id) => self.name(*id),
+            crate::Callee::Native(n) => rask_stdlib::mir_metadata::lookup(n).map_or_else(|| n.clone(), |m| m.written.clone()),
+            crate::Callee::Extern(n) => n.clone(),
+        }
+    }
+}
 
 pub fn modes_of(fns: &[MirFunction]) -> Modes {
-    fns.iter().map(|f| (f.name.clone(), f.param_modes.clone())).collect()
+    Modes {
+        modes: fns.iter().map(|f| (f.id, f.param_modes.clone())).collect(),
+        names: fns.iter().map(|f| (f.id, f.source_name.clone().unwrap_or_else(|| f.name.clone()))).collect(),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -631,7 +679,7 @@ impl Frame<'_> {
     /// slot handed to `rask_field_take`, which leaves it empty.
     fn takes_slot(&self, kind: &MirStmtKind) -> Option<LocalId> {
         match kind {
-            MirStmtKind::Call { func, args, dst } if func.name == crate::runtime_ops::FIELD_TAKE => {
+            MirStmtKind::Call { func, args, dst } if func.is_native(crate::runtime_ops::FIELD_TAKE) => {
                 // A closure reaches a capture it borrows through its
                 // address, so taking the whole value out of that address
                 // gives the capture away.
@@ -893,7 +941,7 @@ impl Frame<'_> {
     /// which is how a closure or loop body takes a frame variable
     /// (`take_through_address`).
     fn gives(&self, func: &crate::FunctionRef, i: usize, arg: &MirOperand) -> bool {
-        keeps_arg(self.modes, func, i) && (func.name == crate::runtime_ops::FIELD_TAKE || !self.is_address(arg))
+        keeps_arg(self.modes, func, i) && (func.is_native(crate::runtime_ops::FIELD_TAKE) || !self.is_address(arg))
     }
 
     /// `gives`, for a closure call: a `take` parameter handed `&s` keeps the
@@ -1142,7 +1190,7 @@ impl Frame<'_> {
             .iter()
             .any(|s| {
                 matches!(&s.kind, MirStmtKind::Call { dst: Some(d), func, .. }
-                    if d == c && func.name == crate::RESOURCE_IS_CONSUMED)
+                    if d == c && func.is_native(crate::RESOURCE_IS_CONSUMED))
             })
             .then_some((*then_block, *else_block))
     }
@@ -2103,7 +2151,7 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
     for (bi, b) in func.blocks.iter().enumerate() {
         for (si, stmt) in b.statements.iter().enumerate() {
             let (handed, to): (Vec<&MirOperand>, Option<String>) = match &stmt.kind {
-                MirStmtKind::Call { func: callee, .. } => (frame.handed_on(&stmt.kind), Some(callee.name.clone())),
+                MirStmtKind::Call { func: callee, .. } => (frame.handed_on(&stmt.kind), Some(frame.modes.written(callee))),
                 MirStmtKind::InterfaceCall { interface_object, takes_receiver: true, .. } => {
                     if let Some((path, holder, root, at)) = holder(*interface_object) {
                         takes.extend(at.map(|at| (bi, si, root, at)));
@@ -2294,6 +2342,7 @@ fn check_moves(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> V
         | Finding::PointerWriteUnderView { at, .. }
         | Finding::UndeclaredDelete { at, .. }
         | Finding::HeldNodeDeleted { at, .. }
+        | Finding::HeldEntryRemoved { at, .. }
         | Finding::LinkDeleted { used: at, .. }
         | Finding::NodeWriteNeedsWritableRack { at, .. }
         | Finding::TaskBoundSent { at, .. }
@@ -2549,7 +2598,7 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
                     read(l, stmt.span, state, report);
                 }
                 if let Some(v) = frame.op_owed(a).filter(|_| frame.gives(func, i, a)) {
-                    frame.give(v, stmt.span, Some(&func.name), state, report);
+                    frame.give(v, stmt.span, Some(&frame.modes.written(func)), state, report);
                 }
             }
         } else {
@@ -2620,7 +2669,7 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
             }
             MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) } if frame.keeps(*dst) => frame.settle_part(op, state),
             MirStmtKind::Call { func, args, dst: Some(d) }
-                if func.name == crate::runtime_ops::FIELD_TAKE && frame.can_hold_linear(*d) =>
+                if func.is_native(crate::runtime_ops::FIELD_TAKE) && frame.can_hold_linear(*d) =>
             {
                 let at = args.first().and_then(uses::operand_local);
                 if let Some(v) = at.and_then(|a| frame.part_at.get(&a)) {

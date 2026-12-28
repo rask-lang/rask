@@ -773,6 +773,15 @@ impl TypeChecker {
             if let Some(inner) = arg.as_option() {
                 if !ty.is_option() && !matches!(ty, Type::Var(_)) && !matches!(inner, Type::Var(_)) {
                     let inner = inner.clone();
+                    // Two numbers of one family compare across widths, as
+                    // `opt == v` lets them: `f32 == f64?` meets at `f64?`
+                    // when lowered. Unifying the payload with the bare side
+                    // only let integers through, by widening (#2387).
+                    let numbers = |t: &Type| Self::integer_is_signed(t).is_some() || matches!(t, Type::F32 | Type::F64);
+                    if numbers(&ty) && numbers(&inner) && inner != ty {
+                        self.reject_incomparable_operand(&method, &inner, &ty, span)?;
+                        return self.resolve_method(arg.clone(), method, args, ret, span, call_node);
+                    }
                     self.unify(&inner, &ty, span)?;
                     return self.resolve_method(Type::option(ty), method, args, ret, span, call_node);
                 }

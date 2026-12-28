@@ -66,15 +66,15 @@ pub const RESOURCE_IS_CONSUMED: &str = "rask_resource_is_consumed";
 pub use transform::clone_elision::elide_clones;
 pub use transform::string_append::optimize_string_concat;
 pub use transform::pass::{MirPass, PassManager, PipelineResult};
-pub use function::{BlockId, BorrowedCapture, BorrowingTask, CarryingTask, ChainBinding, FieldDebt, ElementLoss, LossHolder, FreedBy, InstanceOf, LentReplacement, PlainTake, DeclaredParam, DropPosition, DroppedPart, FieldMove, HandDrop, InlinedParam, Hold, HoldForm, LinearWrite, Through, LoopItem, MirBlock, Part, View, ViewKind, WithValue, MirFunction, MirLocal, Position, Scope, StmtWindow, TaskBoundBox, TaskBoundVar, Owed, WindowKind};
+pub use function::{BlockId, BorrowedCapture, BorrowingTask, CarryingTask, ChainBinding, FieldDebt, ElementLoss, LossHolder, FreedBy, HandleCopy, InstanceOf, LentReplacement, PlainTake, DeclaredParam, DropPosition, DroppedPart, FieldMove, HandDrop, InlinedParam, Hold, HoldForm, LentEntry, LinearWrite, Through, LoopItem, MirBlock, Part, View, ViewKind, WithValue, MirFunction, MirLocal, Position, Scope, StmtWindow, TaskBoundBox, TaskBoundVar, Owed, WindowKind};
 
 pub use transform::inline::InlineRegion;
-pub use operand::{BinOp, FieldAccess, FunctionRef, LocalId, MirConst, MirOperand, MirRValue, NodesGone, UnaryOp};
+pub use operand::{BinOp, Callee, FieldAccess, FuncId, FunctionRef, LocalId, MirConst, MirOperand, MirRValue, NodesGone, UnaryOp};
 pub use rask_ast::expr::ConvertKind;
 pub use stmt::{lay_out_captures, BoxRelease, CaptureAccess, ClosureCapture, FieldSlot, MirStmt, MirStmtKind, MirTerminator, MirTerminatorKind, Span, UnwindRelease};
 pub use lower::{ComptimeGlobalMeta, Folded, FoldedForm, FoldedNode, FoldedStmt, folded_symbol};
 pub use program::MirProgram;
-pub use types::{link_slots, rack_holding_structs, CopyLayouts, spawn_payload_is_boxed, ContainerKind, FieldTypes, LinkSlot, MirType, StructLayoutId, EnumLayoutId};
+pub use types::{link_slots, required_links, required_links_by, rack_holding_structs, CopyLayouts, spawn_payload_is_boxed, ContainerKind, FieldTypes, LinkSlot, MirType, StructLayoutId, EnumLayoutId};
 
 /// What `malloc` and a Cranelift stack slot guarantee without help. A type
 /// aligned past this (`@align(64)`) needs an aligned allocation on the heap
@@ -86,3 +86,12 @@ pub const MALLOC_ALIGN: u32 = 16;
 /// when the task ends.
 pub const TASK_ENTRIES: &[&str] =
     &["rask_green_closure_spawn", "rask_thread_spawn", "rask_threadpool_spawn"];
+
+/// A test's function id for `name`: the same name gives the same id, so a
+/// hand-built call and the function it calls agree.
+#[cfg(test)]
+pub(crate) fn fid(name: &str) -> FuncId {
+    // FNV-1a: stable across runs, and distinct for the handful of names a
+    // test uses.
+    FuncId(name.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193)))
+}
