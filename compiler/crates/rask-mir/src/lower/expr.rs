@@ -12358,6 +12358,11 @@ impl<'a> MirLowerer<'a> {
         if let (Some(checked), MirType::Array { elem: kept_elem, .. }) = (checked_elem, &kept_ty) {
             if self.ctx.type_defs.clone_runs_program_code(&checked) {
                 let kept_elem = (**kept_elem).clone();
+                // Filled only by stores of fresh clones, as an array literal
+                // is: zeroed first, which is what tells the free pass the
+                // frame owns the copy. Without it nothing dropped the copy and
+                // every element clone leaked.
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: result }));
                 self.clone_elems_into(obj_op, result, 0, &kept_elem, &checked, *len)?;
                 return Ok((MirOperand::Local(result), kept_ty));
             }
