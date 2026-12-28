@@ -45,3 +45,35 @@ test "a literal argument boxes, binds and renders as its default type" {
     let d: any Displayable = Pair(a: 4)
     assert "{d}" == "int-pair 8"
 }
+
+enum Box2<T> {
+    Full(T),
+    Empty,
+}
+
+extend Box2<string> {
+    public func to_string(self) -> string {
+        return "string box"
+    }
+}
+
+struct Tag<T> {
+    a: T
+}
+
+extend Tag<string> {
+    public func debug(self) -> string {
+        return "dbg-str len {self.a.len()}"
+    }
+}
+
+test "an instance no block fits renders the derived way" {
+    let b: Box2<bool> = Box2.Full(true)
+    assert "{b}" == "full: true"
+    assert "{Box2.Full(3)}" == "full: 3"
+    assert "{Box2.Full("s")}" == "string box"
+    let t: Tag<i64> = Tag(a: 3)
+    assert "{t:debug}" == "Tag(a: 3)"
+    assert "{Tag(a: 5):debug}" == "Tag(a: 5)"
+    assert "{Tag(a: "xy"):debug}" == "dbg-str len 2"
+}

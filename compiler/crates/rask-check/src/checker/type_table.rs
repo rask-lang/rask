@@ -1934,13 +1934,23 @@ impl TypeTable {
             .filter(|m| m.name == name || filed.is_some_and(|f| f.contains(&m.name)))
             .filter(|m| m.decl.is_some())
             .collect();
-        if candidates.len() < 2 {
-            return candidates.first().copied();
-        }
         let args = match recv {
             Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => args.as_slice(),
             _ => &[],
         };
+        // A lone block used to be taken without asking its header, so
+        // `Box2<bool>` rendered through `extend Box2<string>`'s `to_string`
+        // and `{p:debug}` on a `Pair<i64>` ran `Pair<string>`'s `debug`: the
+        // string body read an integer. A settled instance takes only a block
+        // it fits; an open one (a type parameter, a variable) can't be asked
+        // yet and keeps the lone block, as each instantiation asks again.
+        let settled = !args.is_empty()
+            && args.iter().all(|GenericArg::Type(t)| {
+                !t.has_unsolved_var() && !t.contains(&|t| matches!(t, Type::UnresolvedNamed(_)))
+            });
+        if candidates.len() < 2 && !settled {
+            return candidates.first().copied();
+        }
         candidates.into_iter().find(|m| self.header_fits(m, id, args))
     }
 
