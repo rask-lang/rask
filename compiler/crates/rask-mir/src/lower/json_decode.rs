@@ -729,7 +729,7 @@ impl<'a> MirLowerer<'a> {
     /// says, wrapped in a shape. `None` for any other type.
     fn emit_generated_shape(&mut self, ty: &Type) -> Option<crate::LocalId> {
         let Type::Named(id) = ty else { return None };
-        let method = self.ctx.claim_generators.get(self.ctx.type_names.get(id)?)?.clone();
+        let method = *self.ctx.claim_generators.get(id)?;
         let ty_mir = self.ctx.type_to_mir(ty);
         let choices = self.ctx.type_defs.lang(rask_types::LangItem::Choices)?;
         let choices_mir = self.ctx.type_to_mir(&Type::Named(choices));

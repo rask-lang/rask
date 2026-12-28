@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+import libpkg
+
+enum Mood {
+    Happy
+    Grumpy
+}
+
+func main() {
+    match libpkg.mood() {
+        Mood.Happy => println("x")
+        _ => println("y")
+    }
+}

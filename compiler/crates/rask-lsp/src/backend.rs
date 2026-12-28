@@ -221,7 +221,10 @@ fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOutput {
     // --- Desugar (operators + default/named args) ---
     let desugared = rask_desugar::desugar(
         &mut parse_result.decls,
-        rask_desugar::Desugaring::Program { stdlib: rask_stdlib::StubRegistry::desugar_declarations() },
+        rask_desugar::Desugaring::Program {
+            stdlib: rask_stdlib::StubRegistry::desugar_declarations(),
+            packages: &Default::default(),
+        },
     );
     for e in &desugared.errors {
         diags.push(
@@ -265,7 +268,10 @@ fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOutput {
         rask_compiler::apply_cfg(&mut sibling_decls, &cfg);
         rask_desugar::desugar(
             &mut sibling_decls,
-            rask_desugar::Desugaring::Program { stdlib: rask_stdlib::StubRegistry::desugar_declarations() },
+            rask_desugar::Desugaring::Program {
+            stdlib: rask_stdlib::StubRegistry::desugar_declarations(),
+            packages: &Default::default(),
+        },
         );
         parse_result.decls.extend(sibling_decls);
     }

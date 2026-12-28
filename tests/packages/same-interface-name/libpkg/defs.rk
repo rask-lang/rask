@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// An interface named like one the program declares, with a different default.
+
+public interface Shape {
+    func area(self) -> i64
+    func label(self) -> string {
+        return "lib shape"
+    }
+}
+
+public struct Sq {
+    public s: i64
+}
+
+Sq implements Shape {
+    func area(self) -> i64 {
+        return self.s * self.s
+    }
+}
+
+public func show(q: Sq) -> string {
+    return "{q.label()} {q.area()}"
+}
