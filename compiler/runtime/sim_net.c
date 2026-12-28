@@ -387,9 +387,11 @@ int64_t rask_sim_net_write(int64_t fd, const void *buf, size_t n) {
     }
     if (injected(s, "write")) return -1;
     SimSock *p = s->peer;
-    // A full window waits for the reader, as a real send buffer does.
+    // A full window waits for the reader, as a real send buffer does. A
+    // shutdown_write on any dup ends the wait: the write fails with EPIPE
+    // below, as a blocked send() does on Linux.
     SimWait sw = {0};
-    while (p && !p->closed && !p->reset && !s->closed && !s->reset && p->in_len >= p->window) {
+    while (p && !p->closed && !p->reset && !s->closed && !s->reset && !s->wr_shut && p->in_len >= p->window) {
         if (sim_wait(&sw, p, "room in the peer's receive window")) return cancelled(&sw);
     }
     sim_wait_done(&sw, 0);

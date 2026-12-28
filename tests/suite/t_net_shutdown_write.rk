@@ -4,7 +4,10 @@
 // keeps a dup open for reading could never tell the server it was done
 // sending: closing one copy doesn't end the stream while another lives (#2484).
 
+import io.IoError
 import net
+import time
+import time.Duration
 
 test "the peer sees end of stream while this end still reads" {
     let listener = net.tcp_listen("127.0.0.1:0")!
@@ -63,6 +66,62 @@ test "a write after shutdown_write is a broken pipe; shutting down again isn't a
         // The server has answered and closed; on Linux a bare shutdown now
         // fails with ENOTCONN, which the runtime counts as done.
         conn.shutdown_write()!
+        server.join()!
+        conn.close()!
+    }
+}
+
+test "shutdown_write ends a write that is waiting for room" {
+    let listener = net.tcp_listen("127.0.0.1:0")!
+    ensure listener.close()
+    let addr = listener.local_addr()
+    let (go_tx, go_rx) = Channel<i64>.buffered(1)
+    using Multitasking {
+        // Reads nothing until told to, so the client's write fills the window.
+        let server = spawn {
+            ensure listener.close()
+            mut conn = listener.accept()!
+            ensure conn.close()
+            let _ = go_rx.receive()!
+            let _ = conn.read_bytes()!
+            conn.close()!
+            listener.close()!
+        }
+        ensure server.detach()
+
+        mut conn = net.tcp_connect(addr)!
+        ensure conn.close()
+        mut w = conn.dup()!
+        ensure w.close()
+        let (res_tx, res_rx) = Channel<bool>.buffered(1)
+        let writer = spawn {
+            ensure w.close()
+            mut chunk = "0123456789abcdef"
+            for i in 0..12 {
+                chunk = "{chunk}{chunk}"
+            }
+            // 64 KiB at a time, up to 64 MB: more than any window, so a
+            // write ends up waiting for the reader. The first that fails
+            // must say the pipe broke.
+            mut broke = false
+            for i in 0..1024 {
+                match w.write_text(chunk) {
+                    IoError as e => {
+                        broke = e is IoError.BrokenPipe
+                        break
+                    }
+                    _ => {}
+                }
+            }
+            res_tx.send(broke)!
+        }
+        ensure writer.detach()
+
+        time.sleep(Duration.millis(200))!
+        conn.shutdown_write()!
+        assert res_rx.receive()!
+        go_tx.send(1)!
+        writer.join()!
         server.join()!
         conn.close()!
     }
