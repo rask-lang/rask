@@ -2698,7 +2698,7 @@ impl TypeChecker {
                 _ => false,
             };
             if !ok {
-                self.errors.push(TypeError::NotCCallable { name: symbol.name.clone(), span });
+                self.errors.push(TypeError::NotCCallable { name: Some(symbol.name.clone()), span });
             }
         }
     }

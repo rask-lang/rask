@@ -3245,12 +3245,19 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("an address points at storage: a variable, or a field or element of one. A computed value has none until it's put somewhere")
             }
 
-            NotCCallable { name, span } => {
+            NotCCallable { name: Some(name), span } => {
                 Diagnostic::error(format!("`{name}` can't be handed to C as a function pointer"))
                     .with_code("E0935")
                     .with_primary(*span, "a Rask function, not a C one")
                     .with_help(format!("declare it `extern \"C\" func {name}(…)` so C can call it"))
                     .with_why("C calls a function pointer with C's convention and can't stop a panic; an `extern \"C\"` function stops one at the boundary [struct.c-interop/CB1]")
+            }
+            NotCCallable { name: None, span } => {
+                Diagnostic::error("only a named `extern \"C\"` function or a closure literal can be a C function pointer")
+                    .with_code("E0935")
+                    .with_primary(*span, "picks a function value when it runs")
+                    .with_help("give each choice a `*func` type first (`let a: *func(c_int) -> c_int = add`), then pick between those")
+                    .with_why("a C function pointer is the address of code fixed when it's compiled; a Rask function value is a closure, which C can't call [struct.c-interop/CB1]")
             }
 
             UnionOwningMember { union_name, member, ty, span } => {
