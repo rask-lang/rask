@@ -423,9 +423,13 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
                 if copied.contains(&given) || !given_seen.insert((stmt.span.start, given)) {
                     continue;
                 }
+                // `apply(f, v)` reads `f` inside the call that takes `v`.
                 let live = &live_after[&b.id][si];
+                let here = crate::analysis::uses::stmt_uses(stmt);
                 let holders = state.limits.iter().filter(|(h, lims)| {
-                    **h != given && live.contains(h) && lims.iter().any(|&(l, link, _)| l == given && !link)
+                    **h != given
+                        && (live.contains(h) || here.contains(h))
+                        && lims.iter().any(|&(l, link, _)| l == given && !link)
                 });
                 let mut holder = None;
                 let mut any = false;
@@ -517,15 +521,33 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
 
 /// What is live after each statement of each block. Releasing a value is
 /// not a use of it: a closure whose only use left is its scope-end drop
-/// reads nothing.
+/// reads nothing. Zeroing a struct, tuple or array to build it starts a new
+/// value: one holding a closure, rebuilt each loop turn, would otherwise
+/// seem to live from one turn's use back across the previous turn.
 fn live_after_each(func: &crate::MirFunction) -> BTreeMap<crate::BlockId, Vec<BTreeSet<LocalId>>> {
     use crate::analysis::{cfg, uses};
     let used = |stmt: &crate::MirStmt| -> Vec<LocalId> {
         match &stmt.kind {
             MirStmtKind::Drop { .. } | MirStmtKind::ClosureDrop { .. } | MirStmtKind::InterfaceDrop { .. } => Vec::new(),
-            _ => uses::stmt_uses(stmt).into_iter().collect(),
+            _ => uses::stmt_uses(stmt),
         }
     };
+    let defined = |stmt: &crate::MirStmt| -> Option<LocalId> {
+        match &stmt.kind {
+            MirStmtKind::ZeroAggregate { local } => Some(*local),
+            _ => uses::stmt_def(stmt),
+        }
+    };
+    // Cleanup blocks end in `unreachable`; the order they run in, last
+    // `ensure` first, lives only in each `cleanup_return`'s chain.
+    let mut then: BTreeMap<crate::BlockId, BTreeSet<crate::BlockId>> = BTreeMap::new();
+    for b in &func.blocks {
+        if let MirTerminatorKind::CleanupReturn { cleanup_chain, .. } = &b.terminator.kind {
+            for w in cleanup_chain.windows(2) {
+                then.entry(w[0]).or_default().insert(w[1]);
+            }
+        }
+    }
     let mut live_in: BTreeMap<crate::BlockId, BTreeSet<LocalId>> = BTreeMap::new();
     let mut after: BTreeMap<crate::BlockId, Vec<BTreeSet<LocalId>>> = BTreeMap::new();
     loop {
@@ -533,13 +555,14 @@ fn live_after_each(func: &crate::MirFunction) -> BTreeMap<crate::BlockId, Vec<BT
         for block in func.blocks.iter().rev() {
             let mut live: BTreeSet<LocalId> = cfg::successors(&block.terminator)
                 .into_iter()
+                .chain(then.get(&block.id).into_iter().flatten().copied())
                 .flat_map(|s| live_in.get(&s).into_iter().flatten().copied().collect::<Vec<_>>())
                 .collect();
             live.extend(uses::terminator_uses(&block.terminator));
             let mut each = vec![BTreeSet::new(); block.statements.len()];
             for (i, stmt) in block.statements.iter().enumerate().rev() {
                 each[i] = live.clone();
-                if let Some(d) = uses::stmt_def(stmt) {
+                if let Some(d) = defined(stmt) {
                     live.remove(&d);
                 }
                 live.extend(used(stmt));

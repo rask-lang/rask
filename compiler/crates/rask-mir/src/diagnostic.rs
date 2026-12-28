@@ -2010,7 +2010,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 let fix_who = holder.as_ref().map_or("the closure".to_string(), |h| format!("`{h}`"));
                 Diagnostic::error(format!("`{given}` {verb} while {who} still reads it"))
                     .with_code("E0861")
-                    .with_primary(self.span, format!("this {does} `{given}`, and {who} is used after it"))
+                    .with_primary(self.span, format!("this {does} `{given}` while {who} can still read it"))
                     .with_fix(format!(
                         "finish with {fix_who} before this line, or hand on a copy: `{given}.clone()`"
                     ))

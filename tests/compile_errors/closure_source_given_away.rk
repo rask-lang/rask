@@ -67,6 +67,61 @@ func moved_on_one_path(c: bool) {
     println("{f()}")
 }
 
+func apply(f: func() -> usize, take w: Vec<string>) {
+    discard w
+    println("{f()}")
+}
+
+// `f` runs inside the very call that takes `v`.
+func closure_and_source_to_one_call() {
+    let v = names()
+    let f = || v.len()
+    // ERROR: `v` given away while `f` still reads it [E0861]
+    apply(f, v)
+}
+
+// The task owns `v` and frees it when done.
+func spawned_task_takes_it() {
+    using Multitasking {
+        let v = names()
+        let f = || v.len()
+        // ERROR: `v` given away while `f` still reads it [E0861]
+        let t = spawn { eat(v) }
+        t.join()!
+        println("{f()}")
+    }
+}
+
+// The last `ensure` runs first: `eat(v)`, then `f()`.
+func ensure_order() {
+    let v = names()
+    let f = || v.len()
+    ensure println("{f()}")
+    // ERROR: `v` given away while `f` still reads it [E0861]
+    ensure eat(v)
+    println("mid")
+}
+
+func mutate_parameter(mutate v: Vec<string>) {
+    let f = || v.len()
+    // ERROR: `v` given away while `f` still reads it [E0861]
+    eat(v)
+    println("{f()}")
+    v = names()
+}
+
+// Fine: each turn builds a new array of closures, done before `v` goes.
+func rebuilt_each_turn() {
+    mut i = 0
+    while i < 2 {
+        let v = names()
+        let fs = [|| v.len()]
+        println("{fs[0]()}")
+        eat(v)
+        i += 1
+    }
+}
+
 // Fine: `f` is done before `v` goes.
 func closure_done_first() {
     let v = names()
@@ -98,4 +153,10 @@ func main() {
     let g = keep(names())
     println("{g()}")
     counted_first()
+    closure_and_source_to_one_call()
+    spawned_task_takes_it()
+    ensure_order()
+    mut m = names()
+    mutate_parameter(mutate m)
+    rebuilt_each_turn()
 }
