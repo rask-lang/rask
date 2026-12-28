@@ -2695,6 +2695,11 @@ pub struct MirLowerer<'a> {
     /// node id. The payload already went to the taken value, so the write
     /// releases nothing: releasing the old value freed what the taker holds.
     take_writes: std::collections::HashSet<NodeId>,
+    /// `with` bindings the block may only read: a read lock's payload, or an
+    /// element of a value this frame can't write (`with v[0] as s` on a
+    /// borrowed `v`). `take s.next` is refused there (E0366), so no hint
+    /// offers it.
+    read_only_withs: std::collections::HashSet<LocalId>,
     /// The structs and enums whose json encoder is being written inline right
     /// now, and those written as a function of their own because they hold
     /// themselves (`Tree { kids: Vec<Tree> }`), with that function's name.
@@ -5446,6 +5451,7 @@ impl<'a> MirLowerer<'a> {
             synthesized_functions: Vec::new(),
             closure_counter: 0,
             take_writes: Default::default(),
+            read_only_withs: Default::default(),
             json_encoding: Vec::new(),
             json_shapes_building: Vec::new(),
             json_encoders: Vec::new(),

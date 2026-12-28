@@ -134,3 +134,52 @@ test "take from an array element and a map entry" {
     assert from_map(mutate m) == 7
     assert from_map(mutate m) == 0
 }
+
+struct Slots {
+    slots: [Vec<string>?; 3]
+}
+
+func names(n: i64) -> Vec<string> {
+    mut v: Vec<string> = Vec.new()
+    for i in 0..n {
+        v.push("name {i} long enough to allocate somewhere")
+    }
+    return v
+}
+
+func from_slots(mutate s: Slots, i: usize) -> usize {
+    let t = take s.slots[i]
+    if t? as vs {
+        return vs.len()
+    }
+    return 0
+}
+
+func from_slots_in_vec(mutate ss: Vec<Slots>) -> usize {
+    let t = take ss[0].slots[0]
+    if t? as vs {
+        return vs.len()
+    }
+    return 0
+}
+
+// `take a[i]` on a fixed array moves the element's bytes out too. Read as a
+// value, the taken option was a view of the array: the `none` write freed
+// the Vec the caller then read.
+test "take a fixed array's element" {
+    mut a: [string?; 3] = ["a".to_uppercase(), none, "c".to_uppercase()]
+    assert (take a[2]) ?? "-" == "C"
+    mut i = 0
+    assert (take a[i]) ?? "-" == "A"
+    assert (take a[0]) ?? "-" == "-"
+    assert a[2] is none
+
+    mut s = Slots(slots: [names(1), none, names(3)])
+    assert from_slots(mutate s, 2) == 3
+    assert from_slots(mutate s, 2) == 0
+    assert from_slots(mutate s, 1) == 0
+    mut ss: Vec<Slots> = Vec.new()
+    ss.push(s)
+    assert from_slots_in_vec(mutate ss) == 1
+    assert from_slots_in_vec(mutate ss) == 0
+}

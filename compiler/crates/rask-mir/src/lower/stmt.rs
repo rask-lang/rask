@@ -2648,6 +2648,9 @@ impl<'a> MirLowerer<'a> {
                 let at = match &index.kind {
                     ExprKind::Int(n, _) => n.to_string(),
                     ExprKind::Ident(i) => i.clone(),
+                    ExprKind::String(s) if !s.contains(['"', '\\', '{', '}']) && !s.contains(char::is_control) => {
+                        format!("\"{s}\"")
+                    }
                     _ => "…".to_string(),
                 };
                 Some((format!("{place}[{at}]"), root))
@@ -2678,11 +2681,14 @@ impl<'a> MirLowerer<'a> {
     /// `with a[0] as s`). A `let`, a pattern's binding or a borrowing
     /// parameter refuses it (E0366). Through an element (`v[0].next`), the
     /// collection's variable decides.
-    fn root_is_writable(&self, place: &Expr) -> bool {
+    pub(super) fn root_is_writable(&self, place: &Expr) -> bool {
         use rask_resolve::SymbolKind as K;
         match &place.kind {
             ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => self.root_is_writable(object),
             ExprKind::Ident(n) => {
+                if self.locals.get(n).is_some_and(|(l, _)| self.read_only_withs.contains(l)) {
+                    return false;
+                }
                 matches!(
                     self.ctx.symbol_at(place.id).map(|s| &s.kind),
                     Some(K::Variable { mutable: true } | K::Parameter { is_take: true, .. } | K::Parameter { is_mutate: true, .. })
@@ -2699,8 +2705,10 @@ impl<'a> MirLowerer<'a> {
         // `take` empties an optional slot. A binding that reads its box out of
         // another value (`Link(_, next)`) is a view, not a slot: `take next`
         // is refused (E0366), so only a field is offered it, and only in a
-        // value this function may write.
+        // value this function may write. A path with an index it can't spell
+        // (`v[i + 1].next`) isn't offered either: the hint must paste.
         let takeable = matches!(holder.kind, ExprKind::Field { .. })
+            && !path.contains('…')
             && self.ctx.lookup_raw_type(holder.id).is_some_and(|t| t.as_option().is_some())
             && self.root_is_writable(holder);
         let ty = ty.map(|t| self.ctx.type_defs.display_type_names(t).to_string()).unwrap_or_default();

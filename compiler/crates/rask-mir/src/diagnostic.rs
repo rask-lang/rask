@@ -1542,7 +1542,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         format!("cannot give away `{}` — `{}` is still an element of `{}`", path, root, collection),
                         format!("`{}`", collection),
                     ),
-                    P::Element { container, kind: crate::check::error::Holds::Shared, .. } if container.is_empty() => {
+                    P::Element { container, kind: crate::check::error::Holds::Shared } if container.is_empty() => {
                         (format!("cannot give away `{}` — it's still in the `Shared`", path), "the `Shared`".to_string())
                     }
                     P::Element { container, .. } if container.is_empty() => {
@@ -1587,10 +1587,10 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         d = d.with_secondary(*matched_at, format!("`{}` comes out of `{}`, lent with `mutate`, here", root, from));
                         format!("move the whole of `{from}` out and put a value back before returning: `let held = {from}`, then `{from} = …`")
                     }
-                    P::Element { container, kind, slot } => {
+                    P::Element { container, kind } => {
                         use crate::check::error::Holds as H;
                         let c = container.as_str();
-                        let out = match (kind, c.is_empty()) {
+                        match (kind, c.is_empty()) {
                             (H::Shared, false) => format!(
                                 "take the value out of the `Shared` first: `let v = {}.take()` — then its fields are yours",
                                 c
@@ -1606,12 +1606,6 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                                 c
                             ),
                             _ => "take the element out of its collection first (`remove`, `pop`, or a `consume` walk) — then its fields are yours".to_string(),
-                        };
-                        // An optional field can be emptied where it sits.
-                        if *slot && *kind != H::Shared {
-                            format!("empty the slot where it sits: `take {path}`; or {out}")
-                        } else {
-                            out
                         }
                     }
                     P::Node { link } => format!(

@@ -170,9 +170,8 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
 pub enum Holder {
     /// Inside `root`, which `lender` only lent this frame.
     Lent { root: String, lender: Lender },
-    /// An element of `container`, which still holds it. `slot`: the part
-    /// is an optional, which `take` can empty where it sits.
-    Element { container: String, kind: crate::check::error::Holds, slot: bool },
+    /// An element of `container`, which still holds it.
+    Element { container: String, kind: crate::check::error::Holds },
     /// A node of a rack, reached through link `link`.
     Node { link: String },
 }
@@ -2192,8 +2191,7 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
                     let root = held.map(|c| frame.root.get(&c).copied().unwrap_or(c));
                     let container = root.map(|c| frame.name_of(c)).unwrap_or_default();
                     let kind = crate::check::error::Holds::of(root.and_then(|c| func.local_ty(c)));
-                    let slot = unwrapped && matches!(func.local_ty(part), Some(MirType::Option(_)));
-                    return Some((path, Holder::Element { container, kind, slot }, cur, None));
+                    return Some((path, Holder::Element { container, kind }, cur, None));
                 }
                 _ => match copied_from(cur) {
                     Some(b) => cur = b,

@@ -11789,7 +11789,7 @@ fn take_hint_offers_element_fields() {
     assert_eq!(
         out.matches("the slot first: `take ").count(),
         5,
-        "every writable place is offered `take`, the borrowed `v` isn't: {}",
+        "every writable place is offered `take`; a borrowed `v`, a `with` over it and an index the hint can't spell aren't: {}",
         out
     );
 }

@@ -810,9 +810,8 @@ pub enum LentPlace {
     LoopItem { root: String, collection: String, loop_at: Span },
     /// Inside `root`, a part matched out of borrowed `from`.
     Part { root: String, from: String, matched_at: Span, is_mutate: bool },
-    /// An element of `container`, or inside one. `slot`: an optional that
-    /// `take` can empty where it sits.
-    Element { container: String, kind: Holds, slot: bool },
+    /// An element of `container`, or inside one.
+    Element { container: String, kind: Holds },
     /// Inside the rack node `link` points at.
     Node { link: String },
 }

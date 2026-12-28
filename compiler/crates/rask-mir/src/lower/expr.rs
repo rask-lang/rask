@@ -5371,18 +5371,41 @@ impl<'a> MirLowerer<'a> {
             // wherever the field sits. Read as a plain field, a field of an
             // element (`take v[0].next`) was a view of the element, and the
             // taken value was released by nobody (#2411).
-            let (val, ty) = if matches!(place.kind, ExprKind::Field { .. }) && !self.through_pointer(place) {
+            // A fixed array's element is a slot the same way (`take a[1]`):
+            // read as a value it was a view of the array, and the taken
+            // value went unreleased.
+            let array_slot = match &place.kind {
+                ExprKind::Index { object, .. } if self.is_fixed_array(object) && !self.through_pointer(place) => {
+                    self.place_addr(place)?
+                }
+                _ => None,
+            };
+            let (val, ty) = if let Some((addr, elem_ty)) = array_slot {
+                let size = rask_layout::size_of(&elem_ty, self.ctx.target());
+                let dst = self.builder.alloc_temp(elem_ty.clone());
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                    dst: Some(dst),
+                    func: crate::runtime_ops::field_take(),
+                    args: vec![addr, MirOperand::Constant(MirConst::Int(size as i64))],
+                }));
+                self.builder.note_taking_temp(dst);
+                (MirOperand::Local(dst), elem_ty)
+            } else if matches!(place.kind, ExprKind::Field { .. }) && !self.through_pointer(place) {
                 let (val, ty) = self.lower_field_move_out(place, true)?;
+                if let MirOperand::Local(l) = &val {
+                    self.builder.note_taking_temp(*l);
+                }
                 match (ty, self.ctx.lookup_raw_type(place.id)) {
                     (MirType::Ptr, Some(t)) => (val, self.ctx.type_to_mir(&t)),
                     (ty, _) => (val, ty),
                 }
             } else {
-                self.lower_expr(place)?
+                let (val, ty) = self.lower_expr(place)?;
+                if let (ExprKind::Field { .. }, MirOperand::Local(l)) = (&place.kind, &val) {
+                    self.builder.note_taking_temp(*l);
+                }
+                (val, ty)
             };
-            if let (ExprKind::Field { .. }, MirOperand::Local(l)) = (&place.kind, &val) {
-                self.builder.note_taking_temp(*l);
-            }
             let niche = self.option_niche(place, &ty);
             let is_niche = niche.is_some();
             let payload_ty = match &ty {
@@ -5843,7 +5866,7 @@ impl<'a> MirLowerer<'a> {
                             } else {
                                 strategy.with_syms(method == "write")
                             };
-                            return self.lower_box_with_block(object, binding, method != "staged", body, &syms);
+                            return self.lower_box_with_block(object, binding, method != "staged", method == "read", body, &syms);
                         }
                     }
                 }
@@ -5855,6 +5878,10 @@ impl<'a> MirLowerer<'a> {
             let mut placed: Vec<PlacedElement> = Vec::new();
             let mut holds = Vec::new();
             for binding in bindings {
+                // An element of a value this frame can't write is read-only,
+                // as the checker binds it.
+                let read_only = matches!(binding.source.kind, ExprKind::Index { .. })
+                    && !self.root_is_writable(&binding.source);
                 // Reached through a field (`self.items[0]`) just as much as by
                 // bare name.
                 let element = if let ExprKind::Index { object, index } = &binding.source.kind {
@@ -5909,12 +5936,18 @@ impl<'a> MirLowerer<'a> {
                             holds.push((*c, Self::held_name(&binding.source), binding.source.span, (local, binding.name.clone())));
                         }
                         self.locals.insert(binding.name.clone(), (local, elem_ty));
+                        if read_only {
+                            self.read_only_withs.insert(local);
+                        }
                         let slot = self.bind_element_in_place(local, collection.clone(), at.clone(), map);
                         placed.push(PlacedElement { collection, at, by_slot: map, slot });
                     }
                     (None, Some((addr, elem_ty))) => {
                         let local = self.builder.alloc_local(binding.name.clone(), elem_ty.clone());
                         self.locals.insert(binding.name.clone(), (local, elem_ty));
+                        if read_only {
+                            self.read_only_withs.insert(local);
+                        }
                         let slot = self.offset_address(addr, MirOperand::Constant(MirConst::Int(0)));
                         self.bind_place(local, slot);
                         let none = MirOperand::Constant(MirConst::Int(0));
@@ -5924,6 +5957,9 @@ impl<'a> MirLowerer<'a> {
                         let (val, val_ty) = self.lower_expr(&binding.source)?;
                         let local = self.builder.alloc_local(binding.name.clone(), val_ty.clone());
                         self.locals.insert(binding.name.clone(), (local, val_ty));
+                        if read_only {
+                            self.read_only_withs.insert(local);
+                        }
                         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                             dst: local,
                             rvalue: MirRValue::Use(val),
