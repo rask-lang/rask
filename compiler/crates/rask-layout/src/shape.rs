@@ -108,7 +108,9 @@ pub fn simd_layout(elem_size: u32, lanes: usize) -> (u32, u32) {
         .ok()
         .and_then(|lanes| elem_size.checked_mul(lanes))
         .unwrap_or_else(|| panic!("a {lanes}-lane SIMD vector of {elem_size}-byte lanes overflows its size"));
-    (total, total.min(32))
+    // Zero lanes: the stand-in for a `comptime` lane count in a generic
+    // struct's shared layout. Empty, with alignment 1 rather than 0 (#2559).
+    (total, total.clamp(1, 32))
 }
 
 /// The largest size and strictest alignment among a wrapper's payloads.
@@ -247,6 +249,13 @@ mod tests {
         let p = [Toy::Byte, Toy::Ptr, Toy::Byte];
         assert_eq!(tuple_offsets(&p, arm()), vec![0, 4, 8]);
         assert_eq!(tuple_offsets(&p, X86), vec![0, 8, 16]);
+    }
+
+    #[test]
+    fn a_zero_lane_vector_is_empty_with_alignment_one() {
+        assert_eq!(simd_layout(4, 0), (0, 1));
+        assert_eq!(simd_layout(4, 4), (16, 16));
+        assert_eq!(simd_layout(8, 8), (64, 32));
     }
 
     #[test]
