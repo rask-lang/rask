@@ -588,6 +588,13 @@ struct Frame<'a> {
     /// what is copied or wrapped into it, and the payload stored into a
     /// returned `T or E` built in place. Handing a value into one is returning it.
     returned: std::collections::HashSet<LocalId>,
+    /// A name or branch result a lent part is copied into (`let y = items`,
+    /// `match v[0] { Bag(items, n) => items }`), mapped to that part: the
+    /// part under another name, which copying into it doesn't hand on
+    /// (#2314). Handing it on later or returning it is reported by the
+    /// views check when the part is a view (E0906, E0879, as for
+    /// `let y = v[0].items`), and by `lender` here when it isn't.
+    rebound: HashMap<LocalId, LocalId>,
 }
 
 impl Frame<'_> {
@@ -595,7 +602,21 @@ impl Frame<'_> {
     /// `take` (behind `mutate`, only a linear one can't be handed on, and
     /// `handing_on` says which use this is), or a closure's capture.
     fn lender(&self, l: LocalId, handing_on: bool) -> Option<Lender> {
-        lender(self.func, l, handing_on)
+        // A rebound part the views check doesn't follow (a resource, which
+        // lowering never takes a view of) is lent here, under its new name.
+        match self.rebound.get(&l) {
+            Some(p) if !self.func.views.contains_key(p) => lender(self.func, *p, handing_on),
+            _ => lender(self.func, l, handing_on),
+        }
+    }
+
+    /// `op` holds a part a pattern read out of a value this frame only
+    /// borrows, directly or under a name it was rebound to.
+    fn lent_part(&self, op: &MirOperand) -> Option<LocalId> {
+        let l = uses::operand_local(op)?;
+        let l = self.root.get(&l).copied().unwrap_or(l);
+        let part = self.rebound.get(&l).copied().unwrap_or(l);
+        matches!(lender(self.func, part, true), Some(Lender::Part { .. })).then_some(part)
     }
 
     /// `l` as a parameter the program wrote, with its mode.
@@ -930,7 +951,14 @@ impl Frame<'_> {
             MirStmtKind::Call { func, args, .. } => {
                 args.iter().enumerate().filter(|(i, a)| self.gives(func, *i, a)).map(|(_, a)| a).collect()
             }
-            MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) } if self.keeps(*dst) => vec![op],
+            // Rebinding a lent part hands nothing on (`rebound`).
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) } if self.keeps(*dst) => {
+                if self.rebound.contains_key(dst) && self.lent_part(op).is_some() {
+                    Vec::new()
+                } else {
+                    vec![op]
+                }
+            }
             MirStmtKind::ClosureCall { args, modes, .. } => {
                 args.iter().zip(modes).filter(|(a, m)| self.gives_to_closure(**m, a)).map(|(a, _)| a).collect()
             }
@@ -1774,7 +1802,24 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
         part_at: HashMap::new(),
         path_of: HashMap::new(),
         returned: Default::default(),
+        rebound: HashMap::new(),
     };
+    loop {
+        let mut grew = false;
+        for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
+            let MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) } = &stmt.kind else { continue };
+            if !frame.keeps(*dst) || frame.rebound.contains_key(dst) {
+                continue;
+            }
+            if let Some(part) = frame.lent_part(op) {
+                frame.rebound.insert(*dst, part);
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
     // `let es = match v { T(es) => es, … }; return es`: once the value has
     // a name, the `let` is where it changes hands, not the return.
     let has_name = |l: &LocalId| func.locals.iter().any(|x| x.id == *l && x.name.is_some());
@@ -2650,7 +2695,14 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
                 MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Constant(_)), .. } => true,
                 _ => false,
             };
-            if empty && frame.func.linear_locals.contains_key(&d) {
+            // Nor does a lent part under another name: the lender consumes it.
+            let lent = match &stmt.kind {
+                MirStmtKind::Assign { rvalue: MirRValue::Use(op), .. } => {
+                    frame.rebound.contains_key(&d) && frame.lent_part(op).is_some()
+                }
+                _ => false,
+            };
+            if (empty || lent) && frame.func.linear_locals.contains_key(&d) {
                 state.insert(d, Gone::Settled);
             }
         }

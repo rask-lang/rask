@@ -404,7 +404,14 @@ impl<'a> Frame<'a> {
                         // the way `let x = h.v` does.
                         if let MirRValue::Use(MirOperand::Local(s)) = rvalue {
                             if let Some(v) = frame.view_in(*s) {
-                                if !named(*dst) || !once(*s) || matches!(func.views[&v].kind, ViewKind::Element { .. }) {
+                                // So does a name given a borrowed value's part
+                                // (`let x = match b { Bag(items, n) => items }`):
+                                // nothing can move out of `b` (#2314).
+                                if !named(*dst)
+                                    || !once(*s)
+                                    || matches!(func.views[&v].kind, ViewKind::Element { .. })
+                                    || frame.owner_of(v).is_some()
+                                {
                                     frame.copy_of.insert(*dst, v);
                                     if let Some(more) = frame.other_views.get(s).cloned() {
                                         frame.other_views.insert(*dst, more);
