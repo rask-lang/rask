@@ -103,6 +103,39 @@ func wrapped(p: Pocket) -> Wrap {
     })
 }
 
+// A `match` inside an `if` is copied into the `if`'s value, so handing that
+// on hands on the part.
+func eaten_nested(p: Pocket, c: bool) -> usize {
+    return eat(if c {
+        match p {
+            // ERROR: cannot give away `items` [E0899]
+            Full(items) => items
+            Empty => Vec.new()
+        }
+    } else { Vec.new() })
+}
+
+func returned_nested(p: Pocket, c: bool) -> Vec<i64> {
+    return if c {
+        match p {
+            // ERROR: `items` belongs to the caller [E0872]
+            Full(items) => items
+            Empty => Vec.new()
+        }
+    } else { Vec.new() }
+}
+
+// A `mut` name for the part would let the caller's value change under it.
+func grown(p: Pocket) -> usize {
+    mut x = match p {
+        // ERROR: cannot give away `items` [E0899]
+        Full(items) => items
+        Empty => Vec.new()
+    }
+    x.push(1)
+    return x.len()
+}
+
 func make(n: i32) -> Guard {
     return Guard(id: n)
 }

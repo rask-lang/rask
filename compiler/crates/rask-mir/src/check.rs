@@ -1815,11 +1815,14 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
         returned: Default::default(),
         rebound: HashMap::new(),
     };
+    let mut_joins: std::collections::HashSet<LocalId> = func.mut_joins.iter().map(|(l, ..)| *l).collect();
     loop {
         let mut grew = false;
         for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
             let MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) } = &stmt.kind else { continue };
-            if !frame.keeps(*dst) || frame.rebound.contains_key(dst) {
+            // `mut x = match p { Full(items) => items … }`: a writable name
+            // for the part would let the caller's value change under it.
+            if !frame.keeps(*dst) || frame.rebound.contains_key(dst) || mut_joins.contains(dst) {
                 continue;
             }
             if let Some(part) = frame.lent_part(op) {
@@ -1847,7 +1850,7 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
     // on: `return match p { Full(items) => items … }` and `eat(match p { … })`
     // give `p`'s part away where the arm copies it in, as they did before
     // rebinding (the views check only follows names the program wrote).
-    let given: std::collections::HashSet<LocalId> = func
+    let mut given: std::collections::HashSet<LocalId> = func
         .blocks
         .iter()
         .flat_map(|b| b.statements.iter())
@@ -1855,6 +1858,23 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
         .filter_map(uses::operand_local)
         .chain(frame.returned.iter().copied())
         .collect();
+    // `eat(if c { match p { Full(items) => items … } } else { … })`: the
+    // inner value is copied into the outer one, so handing that on hands
+    // on both.
+    loop {
+        let mut grew = false;
+        for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
+            let MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(src)) } = &stmt.kind else {
+                continue;
+            };
+            if given.contains(dst) && !has_name(dst) && frame.rebound.contains_key(src) && given.insert(*src) {
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
     frame.rebound.retain(|l, _| has_name(l) || !given.contains(l));
     // A resource is one value with one consumer. A name holding the part on
     // one path and a fresh one on another (`let g = match s { Held(guard)
