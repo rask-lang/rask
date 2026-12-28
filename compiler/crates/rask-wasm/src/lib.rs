@@ -63,7 +63,7 @@ impl Playground {
         let checked = frontend(source)?;
         let (mut interpreter, output_buffer) = interpreter_for(&checked);
 
-        let all = rask_compiler::program_decls(&checked.decls, Some(&checked.typed));
+        let all = interpreted_decls(&checked);
         let outcome = interpreter.run(&all);
 
         let output = output_buffer.lock().unwrap().clone();
@@ -89,7 +89,7 @@ impl Playground {
         let checked = frontend(source)?;
         let (mut interpreter, _output) = interpreter_for(&checked);
 
-        let all = rask_compiler::program_decls(&checked.decls, Some(&checked.typed));
+        let all = interpreted_decls(&checked);
         let results = interpreter.run_tests(&all);
         let benchmarks = interpreter.run_benchmarks(&all);
 
@@ -188,6 +188,15 @@ fn interpreter_for(checked: &rask_compiler::CheckResult) -> (Interpreter, Arc<Mu
     interpreter.set_sources(rask_compiler::source_map(&checked.source_files));
     interpreter.register_packages(&checked.package_names);
     (interpreter, output)
+}
+
+/// The stdlib and the program, as the interpreter reads them: every type
+/// under the name it goes by in the checker's table
+/// (`rask_interp::name_types_apart`).
+fn interpreted_decls(checked: &rask_compiler::CheckResult) -> Vec<rask_ast::decl::Decl> {
+    let mut decls = checked.decls.clone();
+    rask_interp::name_types_apart(&mut decls, &checked.typed);
+    rask_compiler::program_decls(&decls, Some(&checked.typed))
 }
 
 /// The file name diagnostics are rendered against. There is no file.

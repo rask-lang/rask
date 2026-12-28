@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An extern's signature names the program's type even when the stdlib has
+// one of the same name (#2437).
+//
+//     struct Duration { quot: i32, rem: i32 }
+//     extern "C" func div(a: i32, b: i32) -> Duration
+//
+// Lowering resolved the written `Duration` after checking, when the name
+// had gone back to the stdlib's empty struct, so the call's result had no
+// fields. Now the backends take the signature the checker resolved.
+
+@copies
+struct Duration {
+    quot: i32
+    rem: i32
+}
+
+extern "C" func div(a: i32, b: i32) -> Duration
+
+test "the extern returns the program's struct" {
+    let d = unsafe { div(17, 5) }
+    assert d.quot == 3
+    assert d.rem == 2
+}

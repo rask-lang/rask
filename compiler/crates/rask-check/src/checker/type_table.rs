@@ -624,21 +624,23 @@ impl TypeTable {
             && self.stdlib_type_names.contains_key(name)
     }
 
-    /// Hand each written name back to the stdlib once the program's own uses
-    /// say the symbol (`TypedProgram::attach_derived`), and return written →
-    /// symbol for that rewrite.
-    ///
-    /// From there on `ParseError` is the stdlib's to every pass, the same as
-    /// inside the stdlib's bodies, and the program's type is `ParseError#57`.
-    pub(super) fn release_written_names(&mut self) -> HashMap<String, String> {
-        let mut renamed = HashMap::new();
-        for (symbol, written) in &self.written_names {
+    /// Hand each written name back to the stdlib once checking is done
+    /// (`TypedProgram::attach_derived`). From there on `ParseError` is the
+    /// stdlib's to every pass, the same as inside the stdlib's bodies, and
+    /// the program's type is `ParseError#57`.
+    pub(super) fn release_written_names(&mut self) {
+        for written in self.written_names.values() {
             if let Some(std) = self.stdlib_type_names.get(written) {
                 self.type_names.insert(written.clone(), *std);
             }
-            renamed.insert(written.clone(), symbol.clone());
         }
-        renamed
+    }
+
+    /// Written name → symbol, for each program type that shares its name
+    /// with a stdlib type. The playground interpreter keys types by name and
+    /// rewrites its copy of the program with this (#2344).
+    pub fn shadowing_symbols(&self) -> HashMap<String, String> {
+        self.written_names.iter().map(|(symbol, written)| (written.clone(), symbol.clone())).collect()
     }
 
     /// `time.Duration`: the type a stdlib module exports under `name`.

@@ -569,6 +569,10 @@ pub struct TypeChecker {
     /// Each checked function's signature, by `FnDecl::id`, with inference
     /// variables still in it until the program is finished.
     pub(super) fn_sigs: HashMap<NodeId, rask_types::FnSignature>,
+    /// Each module const's type and each extern's signature, by `Decl` id,
+    /// with inference variables still in them until the program is finished.
+    pub(super) const_types: HashMap<NodeId, Type>,
+    pub(super) extern_sigs: HashMap<NodeId, rask_types::FnSignature>,
     /// CV1–CV10: cast/convert sites validated after literal defaults resolve
     /// their source types. Deferred so `1 as bool` sees `i32`, not a fresh var.
     pub(super) pending_casts: Vec<check_expr::PendingCast>,
@@ -926,6 +930,8 @@ impl TypeChecker {
             span_types: HashMap::new(),
             mutate_self_fns: std::collections::HashSet::new(),
             fn_sigs: HashMap::new(),
+            const_types: HashMap::new(),
+            extern_sigs: HashMap::new(),
             accumulate_errors: false,
             pending_casts: Vec::new(),
             pending_transmutes: Vec::new(),
@@ -1464,6 +1470,9 @@ impl TypeChecker {
                 (*id, rask_types::FnSignature { params, ret: self.ctx.apply(&sig.ret) })
             })
             .collect();
+        let const_types: HashMap<NodeId, Type> =
+            self.const_types.iter().map(|(id, ty)| (*id, self.ctx.apply(ty))).collect();
+        let extern_sigs = std::mem::take(&mut self.extern_sigs);
 
         let span_types: HashMap<_, _> = self
             .span_types
@@ -1555,6 +1564,8 @@ impl TypeChecker {
             span_types,
             mutate_self_fns: self.mutate_self_fns,
             fn_sigs,
+            const_types,
+            extern_sigs,
             type_test_patterns: self.type_test_patterns,
             struct_shorthand_patterns: self.struct_shorthand_patterns,
             call_modes: self.call_modes,
@@ -1893,7 +1904,8 @@ pub fn typecheck(
     let mut stdlib = rask_stdlib::StubRegistry::compilable();
     write_header_params(&checker.resolved, &mut stdlib.decls);
     checker.operator_calls.extend(stdlib.operator_calls);
-    // A module const goes ahead of the bodies, which read its type.
+    // A module const goes ahead of the bodies, which read its type. An
+    // extern goes in for its signature, which the backends read.
     let (consts, rest): (Vec<Decl>, Vec<Decl>) = stdlib
         .decls
         .into_iter()
@@ -1901,7 +1913,7 @@ pub fn typecheck(
     let bodies: Vec<Decl> = consts
         .into_iter()
         .chain(rest.into_iter().filter(|d| matches!(d.kind,
-            rask_ast::decl::DeclKind::Fn(_) | rask_ast::decl::DeclKind::Impl(_))))
+            rask_ast::decl::DeclKind::Fn(_) | rask_ast::decl::DeclKind::Impl(_) | rask_ast::decl::DeclKind::Extern(_))))
         .collect();
     let (mut typed, mut errors) = checker.check_lenient_with_stdlib(&bodies, decls);
     errors.extend(crate::unused_results::unused_results(decls, &typed));
