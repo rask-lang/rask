@@ -281,12 +281,33 @@ pub fn const_facts_keyed<'a, 'k>(
     table
 }
 
+/// The range a written suffix holds a literal to: `100u8` folds as a `u8`,
+/// so `100u8 * 3` overflows rather than folding to 300. A suffix the
+/// lexer chose for a literal too big for `i64`, or a 128-bit one, leaves it
+/// untyped as before.
+fn suffix_range(suffix: crate::token::IntSuffix) -> Option<(i128, i128)> {
+    use crate::token::IntSuffix::*;
+    int_range(match suffix {
+        I8 => "i8",
+        I16 => "i16",
+        I32 => "i32",
+        I64 => "i64",
+        Isize => "isize",
+        U8 => "u8",
+        U16 => "u16",
+        U32 => "u32",
+        U64 => "u64",
+        Usize => "usize",
+        I128 | U128 | U64ByMagnitude | I128ByMagnitude | U128ByMagnitude => return None,
+    })
+}
+
 /// A literal's value. A negative number is `-n` after desugaring, and is
 /// one too.
 pub fn literal(expr: &Expr) -> Option<Fact> {
     match &expr.kind {
         ExprKind::Bool(b) => Some(Fact::Bool(*b)),
-        ExprKind::Int(n, _) => Some(Fact::int(*n)),
+        ExprKind::Int(n, suffix) => Some(Fact::Int(*n, suffix.and_then(suffix_range))),
         ExprKind::Float(x, _) => Some(Fact::Float(*x)),
         ExprKind::String(s) => Some(Fact::Str(s.clone())),
         ExprKind::MethodCall { object, method, args, .. } if method == "neg" && args.is_empty() => {

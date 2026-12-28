@@ -31,6 +31,25 @@ func label<comptime N: usize>() -> string {
     return s
 }
 
+// Only reads of the parameter become its number. A local, a loop variable
+// and a closure parameter also called `N` are other names, and keep their
+// own values.
+func shadowed<comptime N: usize>() -> usize {
+    comptime if N > 100 {
+        return 0
+    }
+    mut t = 0
+    for N in 0..4 {
+        t = t + N
+    }
+    let f = |N: usize| N * 10
+    let inner = {
+        let N = 100
+        N
+    }
+    return t + f(7) + inner + N
+}
+
 struct Scale {
     by: i64
 }
@@ -64,4 +83,8 @@ test "a method's own comptime parameter" {
     let s = Scale(by: 7)
     assert s.times<0>() == 0
     assert s.times<3>() == 21
+}
+
+test "a local named N is not the parameter" {
+    assert shadowed<3>() == 6 + 70 + 100 + 3
 }

@@ -586,7 +586,7 @@ impl Expander<'_> {
             }),
         };
         let values = comptime_values(&method.type_params, type_args);
-        rewrite::rewrite_decl(&mut decl, &mut TypeParams { written: &written, values: &values, types: &self.typed.types });
+        rewrite::rewrite_decl(&mut decl, &mut TypeParams { written: &written, values: &values, typed: self.typed });
         rewrite::rewrite_decl(&mut decl, &mut Unroll { ex: self, concrete: &concrete, lenient: false });
         decide_instance(&mut decl, self.known);
         let mut fresh = Fresh { next: self.next_id, copied_from: &mut self.copied_from };
@@ -603,7 +603,7 @@ impl Expander<'_> {
         let values = comptime_values(&f.type_params, type_args);
         f.name = name.to_string();
         f.type_params.clear();
-        rewrite::rewrite_decl(&mut decl, &mut TypeParams { written: &written, values: &values, types: &self.typed.types });
+        rewrite::rewrite_decl(&mut decl, &mut TypeParams { written: &written, values: &values, typed: self.typed });
         rewrite::rewrite_decl(&mut decl, &mut Unroll { ex: self, concrete: &concrete, lenient: false });
         decide_instance(&mut decl, self.known);
         let mut fresh = Fresh { next: self.next_id, copied_from: &mut self.copied_from };
@@ -642,10 +642,23 @@ fn comptime_values(params: &[rask_ast::decl::TypeParam], type_args: &[TypeBindin
 /// types, as a call's receiver (`T.zero()`) and as a literal's name (`T(…)`).
 /// A `comptime` value parameter read as a value becomes its number, so a
 /// `comptime if N >= 8` is a condition on literals the instance decides.
+/// Only a read the resolver bound to the parameter does: a local, loop
+/// variable or closure parameter also called `N` is left alone.
 struct TypeParams<'a> {
     written: &'a HashMap<String, TypeExpr>,
     values: &'a HashMap<String, ExprKind>,
-    types: &'a rask_check::TypeTable,
+    typed: &'a TypedProgram,
+}
+
+impl TypeParams<'_> {
+    /// Whether this name resolved to something other than a `comptime`
+    /// parameter: for an `N`, a local of the same name.
+    fn shadowed(&self, e: &Expr) -> bool {
+        self.typed
+            .resolutions
+            .get(&e.id)
+            .is_some_and(|sym| !self.typed.comptime_params.contains(sym))
+    }
 }
 
 impl Rewrite for TypeParams<'_> {
@@ -659,9 +672,10 @@ impl Rewrite for TypeParams<'_> {
                 _ => return None,
             };
             let [arg] = args else { return None };
-            let ty = rask_check::resolve_type_expr(arg, self.types).ok()?;
-            let wire = rask_check::reflect::wire_step(self.types, &ty, decode);
-            Some(self.types.written(&wire))
+            let types = &self.typed.types;
+            let ty = rask_check::resolve_type_expr(arg, types).ok()?;
+            let wire = rask_check::reflect::wire_step(types, &ty, decode);
+            Some(types.written(&wire))
         });
     }
 
@@ -669,7 +683,9 @@ impl Rewrite for TypeParams<'_> {
     /// it has one, so a program type and a stdlib type of the same name
     /// stay apart.
     fn expr(&mut self, e: &mut Expr) {
+        let shadowed = self.shadowed(e);
         match &mut e.kind {
+            ExprKind::Ident(n) if shadowed && self.values.contains_key(n.as_str()) => {}
             ExprKind::Ident(n) => {
                 if let Some(v) = self.values.get(n.as_str()) {
                     e.kind = v.clone();
