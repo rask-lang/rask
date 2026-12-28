@@ -55,3 +55,18 @@ test "a joined task returns the payload" {
     }
     assert n == 2
 }
+
+test "a joined task that only reads a bound payload borrows the optional" {
+    let o: Bag? = Bag(items: [1, 2, 3])
+    mut n: usize = 0
+    using Multitasking {
+        let t = spawn {
+            let x = o!
+            let y = o ?? Bag(items: [])
+            return x.items.len() + y.items.len()
+        }
+        n = t.join() catch _ => 0
+    }
+    assert n == 6
+    assert o!.items.len() == 3
+}

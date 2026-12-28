@@ -317,11 +317,16 @@ impl<'a, 'b> Frame<'a, 'b> {
         if gives.found {
             return true;
         }
-        self.bound_parts(body, &mut symbols);
+        let named_payloads = self.bound_parts(body, &mut symbols);
         let mut taken = false;
         visit::walk_expr(body, &mut |e| {
             // `eat(o!)`, `eat(o ?? fallback)`: the payload is part of `o`.
-            if self.payloads.contains(&e.id) && self.local(e).is_some_and(|s| symbols.contains(&s)) {
+            // `let x = o!` isn't: `x` is the payload under another name,
+            // taken only if `x` is (as the MIR check reads it).
+            if self.payloads.contains(&e.id)
+                && !named_payloads.contains(&e.id)
+                && self.local(e).is_some_and(|s| symbols.contains(&s))
+            {
                 taken = true;
             }
             // The capture, or a part of it: `q.push(b.items)` takes `b`'s
@@ -343,12 +348,15 @@ impl<'a, 'b> Frame<'a, 'b> {
     }
 
     /// Adds to `symbols` the names a pattern binds from one of them: `b` in
-    /// `if o? as b`, `x` in `match p { Pair(x, _) => … }`. Handing `b` on
-    /// hands on part of `o`.
-    fn bound_parts(&self, body: &'a Expr, symbols: &mut HashSet<SymbolId>) {
+    /// `if o? as b`, `x` in `match p { Pair(x, _) => … }`, and `x` in
+    /// `let x = o!` or `let x = o ?? d`. Handing `b` on hands on part of
+    /// `o`. Returns the `o` of each such `let`, whose payload read alone
+    /// hands nothing on.
+    fn bound_parts(&self, body: &'a Expr, symbols: &mut HashSet<SymbolId>) -> HashSet<NodeId> {
         struct Bound<'f, 'a, 'b> {
             frame: &'f Frame<'a, 'b>,
             symbols: &'f mut HashSet<SymbolId>,
+            named: HashSet<NodeId>,
             grew: bool,
         }
         impl<'a> Bound<'_, '_, '_> {
@@ -384,19 +392,41 @@ impl<'a, 'b> Frame<'a, 'b> {
                 true
             }
             fn stmt(&mut self, s: &'a Stmt) -> bool {
-                if let StmtKind::LetPattern { pattern, init, .. } = &s.kind {
-                    self.bind(init, pattern.id);
+                match &s.kind {
+                    StmtKind::LetPattern { pattern, init, .. } => self.bind(init, pattern.id),
+                    // Not `mut x = o!`: a writable copy, which hands it on.
+                    StmtKind::Let { init, .. } => {
+                        let (ExprKind::Unwrap { expr: inner, .. } | ExprKind::NullCoalesce { value: inner, .. }) =
+                            &init.kind
+                        else {
+                            return true;
+                        };
+                        let mut root = &**inner;
+                        while let ExprKind::Field { object, .. } = &root.kind {
+                            root = object;
+                        }
+                        if !self.frame.local(root).is_some_and(|r| self.symbols.contains(&r)) {
+                            return true;
+                        }
+                        self.named.insert(root.id);
+                        if let Some(x) = self.frame.typed.statement_symbols.get(&s.id) {
+                            self.grew |= self.symbols.insert(*x);
+                        }
+                    }
+                    _ => {}
                 }
                 true
             }
         }
         // A binding from a binding (`if o? as b { if b.next? as c … }`)
         // shows up once the outer one is in.
+        let mut named = HashSet::new();
         loop {
-            let mut bound = Bound { frame: self, symbols, grew: false };
+            let mut bound = Bound { frame: self, symbols, named, grew: false };
             visit::visit_expr(body, &mut bound);
+            named = bound.named;
             if !bound.grew {
-                return;
+                return named;
             }
         }
     }

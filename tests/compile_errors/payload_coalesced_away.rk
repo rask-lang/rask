@@ -47,6 +47,23 @@ func writable_name() {
     f()
 }
 
+@resource
+struct Conn { n: i64 }
+
+extend Conn {
+    func close(take self) -> i64 { return self.n }
+}
+
+func resource_fallback() {
+    let o: Conn? = none
+    let f = || {
+        // ERROR: on one path `x` is the capture's `Conn`, closed once per call [E0891]
+        let x = o ?? Conn(n: 7)
+        return x.close()
+    }
+    println("{f()}")
+}
+
 func returned() -> func() -> Bag {
     let o: Bag? = Bag(items: [2])
     // ERROR: every caller would get the same `Bag` [E0907]
@@ -58,5 +75,6 @@ func main() {
     in_closure()
     bound_then_given()
     writable_name()
+    resource_fallback()
     eat(returned()())
 }

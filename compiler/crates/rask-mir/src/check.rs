@@ -730,8 +730,12 @@ impl Frame<'_> {
         // = o ?? d`) is the capture's under a new name, as `let x = h.v` is
         // a view of `h`: reading it hands nothing on, handing `x` on later
         // is reported as handing on `o`. `mut w = o!` isn't rebound
-        // (`mut_joins`), so it still hands the payload on.
-        let of_capture = self.func.parts.iter().any(|p| p.local == part && self.func.borrowed_captures.iter().any(|c| c.local == p.root));
+        // (`mut_joins`), so it still hands the payload on. Not a resource:
+        // `x` would be one the closure must consume, and `let x = o ?? Conn(…)`
+        // is the capture's on one path and a fresh one on the other.
+        let resource = matches!(self.func.moving_locals.get(&part), Some(rask_check::MoveCause::Resource { .. }));
+        let of_capture = !resource
+            && self.func.parts.iter().any(|p| p.local == part && self.func.borrowed_captures.iter().any(|c| c.local == p.root));
         if of_capture {
             return lender(self.func, part, true).is_some().then_some(part);
         }
