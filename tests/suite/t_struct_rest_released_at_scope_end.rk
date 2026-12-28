@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A struct whose field is read out and kept ends with its scope: the field
+// lives on as its own value, and the rest of the struct is released at the
+// brace, not when the function returns. Each test closes a channel end that
+// sat in the rest of the struct and drains its receiver: a sender still open
+// would make the drain wait forever.
+import async.{Receiver, Sender}
+
+func drain(rx: Receiver<i64>) -> i64 {
+    mut total = 0
+    while rx.receive() is i64 as m {
+        total += m
+    }
+    return total
+}
+
+struct Two { a: Sender<i64>, b: Sender<i64> }
+
+extend Two {
+    func split(take self) -> Sender<i64> {
+        return self.a
+    }
+}
+
+func first_field(take h: Two) -> Sender<i64> {
+    return h.a
+}
+
+test "a callee returning one field releases the other" {
+    let (tc, rc) = Channel<i64>.buffered(16)
+    let (td, rd) = Channel<i64>.buffered(16)
+    let c = first_field(Two(a: tc, b: td))
+    try c.send(3)
+    assert drain(rd) == 0
+    discard c
+    assert drain(rc) == 3
+}
+
+test "a method taking self releases the field it keeps out" {
+    let (tc, rc) = Channel<i64>.buffered(16)
+    let (td, rd) = Channel<i64>.buffered(16)
+    let c = Two(a: tc, b: td).split()
+    assert drain(rd) == 0
+    try c.send(4)
+    discard c
+    assert drain(rc) == 4
+}
+
+test "a block result keeps its field and ends the rest" {
+    let (tc, rc) = Channel<i64>.buffered(16)
+    let (td, rd) = Channel<i64>.buffered(16)
+    let c = {
+        let h = Two(a: tc, b: td)
+        h.a
+    }
+    assert drain(rd) == 0
+    try c.send(5)
+    discard c
+    assert drain(rc) == 5
+}
+
+test "a field handed through a second name keeps one owner" {
+    let (tc, rc) = Channel<i64>.buffered(16)
+    let (td, rd) = Channel<i64>.buffered(16)
+    let c = {
+        let h = Two(a: tc, b: td)
+        let f = h.b
+        f
+    }
+    assert drain(rc) == 0
+    try c.send(6)
+    discard c
+    assert drain(rd) == 6
+}
+
+test "both fields kept leave nothing to release" {
+    let (tc, rc) = Channel<i64>.buffered(16)
+    let (td, rd) = Channel<i64>.buffered(16)
+    let (x, y) = {
+        let h = Two(a: tc, b: td)
+        (h.a, h.b)
+    }
+    try x.send(1)
+    try y.send(2)
+    discard x
+    assert drain(rc) == 1
+    discard y
+    assert drain(rd) == 2
+}

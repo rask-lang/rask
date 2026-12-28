@@ -194,6 +194,25 @@ impl TypeChecker {
             takes_self: sig.self_param == rask_types::SelfParam::Take,
             params: sig.params.iter().map(|(_, m)| *m).collect(),
         });
+        if !self.method_call_params.contains_key(&call) {
+            let params = sig
+                .params
+                .iter()
+                .enumerate()
+                .map(|(i, (ty, mode))| super::check_expr::CallParam {
+                    name: sig
+                        .param_names
+                        .get(i)
+                        .cloned()
+                        .unwrap_or_else(|| self.types.display_type_names(ty).to_string()),
+                    is_take: *mode == rask_ast::ty::ParamMode::Take,
+                    is_mutate: *mode == rask_ast::ty::ParamMode::Mutate,
+                    is_deleting: false,
+                    is_link: self.link_node_type(&self.resolve_named(&self.ctx.apply(ty))).is_some(),
+                })
+                .collect();
+            self.method_call_params.insert(call, params);
+        }
         // A call can be resolved more than once; the first placement stands.
         if let Some(placed) = self.arg_places.get(&call) {
             return self.apply_placement(placed, args);

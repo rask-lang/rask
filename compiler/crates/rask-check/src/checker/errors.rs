@@ -417,6 +417,11 @@ pub enum TypeError {
     NoReturnReturns {
         span: Span,
     },
+    /// `return value` in a test or benchmark, which returns nothing.
+    #[error("a test returns nothing, so `return` can't hand back a value")]
+    ValueFromTest {
+        span: Span,
+    },
     #[error("generic argument error: {0}")]
     GenericError(String, Span),
     #[error("cannot mutate `{var}` while borrowed")]
@@ -2574,6 +2579,7 @@ impl TypeError {
             | PublicMissingAnnotation { .. }
             | NoReturnFinishes { .. }
             | NoReturnReturns { .. }
+            | ValueFromTest { .. }
             | ZeroStep { .. }
             | StepDirectionMismatch { .. }
             | UnusedResult { .. }

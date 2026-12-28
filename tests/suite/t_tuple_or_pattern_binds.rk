@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A tuple or-pattern that binds a name, `(Ev.A(v), _) | (_, Ev.A(v))`, went
+// to the wrong matcher: dispatch looked for a tuple pattern at the top of
+// each arm and found an or-pattern, so lowering stopped with "unresolved
+// variable `v`" (#2307). The struct shape had the same bug (#2116).
+
+enum Ev {
+    A(i64)
+    B
+}
+
+enum Msg {
+    Text(string)
+    Quiet
+}
+
+func pick(a: Ev, b: Ev) -> i64 {
+    return match (a, b) {
+        (Ev.A(v), _) | (_, Ev.A(v)) => v,
+        _ => 0,
+    }
+}
+
+func pick_big(a: Ev, b: Ev) -> i64 {
+    return match (a, b) {
+        (Ev.A(v), _) | (_, Ev.A(v)) if v > 5 => v,
+        _ => -1,
+    }
+}
+
+func first_text(pair: (Msg, Msg)) -> string {
+    return match pair {
+        (Msg.Text(s), _) | (_, Msg.Text(s)) => s,
+        _ => "none",
+    }
+}
+
+test "either side of a tuple binds the name" {
+    assert pick(Ev.B, Ev.A(7)) == 7
+    assert pick(Ev.A(3), Ev.A(7)) == 3
+    assert pick(Ev.B, Ev.B) == 0
+}
+
+test "a guard on a tuple or-pattern" {
+    assert pick_big(Ev.A(9), Ev.B) == 9
+    assert pick_big(Ev.A(2), Ev.B) == -1
+}
+
+test "an owned payload bound from a tuple value" {
+    assert first_text((Msg.Quiet, Msg.Text("hi"))) == "hi"
+    assert first_text((Msg.Text("a"), Msg.Text("b"))) == "a"
+    assert first_text((Msg.Quiet, Msg.Quiet)) == "none"
+}

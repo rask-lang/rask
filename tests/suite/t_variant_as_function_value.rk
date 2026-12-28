@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A variant with a payload, named without a call, is a function that builds
+// the variant (#2281). Lowering read `Shape.Circle` as a field of a variable
+// called `Shape` and stopped with "unresolved variable". The function takes
+// its payload: the variant stores it.
+
+import io
+
+enum Shape {
+    Circle(i64)
+    Dot
+}
+
+enum Bag {
+    Items(Vec<i64>, string)
+    Empty
+}
+
+enum Holder<T> {
+    Full(T)
+    Empty
+}
+
+func radius(s: Shape) -> i64 {
+    return match s {
+        Shape.Circle(r) => r,
+        Shape.Dot => -1,
+    }
+}
+
+func build(f: func(take Vec<i64>, string) -> Bag, take v: Vec<i64>) -> Bag {
+    return f(v, "passed")
+}
+
+func count(b: Bag) -> string {
+    return match b {
+        Bag.Items(xs, t) => "{xs.len()} {t}",
+        Bag.Empty => "empty",
+    }
+}
+
+test "a variant named as a value builds the variant" {
+    let f = Shape.Circle
+    assert radius(f(3)) == 3
+    assert radius(f(9)) == 9
+}
+
+test "a variant with an owned payload takes it" {
+    let f = Bag.Items
+    let v = [1, 2, 3].to_vec()
+    assert count(f(v, "local")) == "3 local"
+    assert count(build(Bag.Items, [4].to_vec())) == "1 passed"
+}
+
+test "a generic variant as a value" {
+    let f = Holder.Full
+    let h: Holder<string> = f("s")
+    let got = match h {
+        Holder.Full(x) => x,
+        Holder.Empty => "none",
+    }
+    assert got == "s"
+}
+
+test "a variant reached through a module as a value" {
+    let f = io.IoError.NotFound
+    let got = match f("a.txt") {
+        io.IoError.NotFound(p) => p,
+        _ => "other",
+    }
+    assert got == "a.txt"
+}
