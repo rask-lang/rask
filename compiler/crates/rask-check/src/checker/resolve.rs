@@ -2619,13 +2619,13 @@ impl TypeChecker {
         // that never imports it still reaches its constructors, so they are
         // answered here from the ends' lang items. Declared as a struct, native
         // lowering stopped seeing the constructor and sent on a null handle.
-        match method {
-            "buffered" if args.len() == 1 => {
+        match (type_name, method) {
+            ("Channel", "buffered") if args.len() == 1 => {
                 self.unify(&args[0], &Type::U64, span)?;
                 let ends = self.channel_ends(&inner_args);
                 self.unify(ret, &ends, span)
             }
-            "unbuffered" if args.is_empty() => {
+            ("Channel", "unbuffered") if args.is_empty() => {
                 let ends = self.channel_ends(&inner_args);
                 self.unify(ret, &ends, span)
             }
