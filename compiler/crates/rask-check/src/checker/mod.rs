@@ -1273,6 +1273,7 @@ impl TypeChecker {
         // Wrapper `==` and wrapper map keys, which need the settled types.
         self.settle_derived_wrappers(decls);
         let gradual_copies = self.settle_gradual_copies();
+        self.drop_repeated_copy_errors();
 
         // Every recorded type, with inference's answers substituted in.
         //

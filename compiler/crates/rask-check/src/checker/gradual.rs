@@ -26,9 +26,9 @@ use std::collections::{HashMap, HashSet};
 
 use super::{Callee, TypeChecker, TypeError};
 
-/// More nested copies than this on one chain is a recursion that doesn't
-/// close even though no type visibly grows: each step changes type some other
-/// way. Reported as GC16.
+/// More nested copies than this on one chain, with the function itself on
+/// it, is a recursion that doesn't close even though no type visibly grows:
+/// each step changes type some other way. Reported as GC16.
 const COPY_DEPTH_LIMIT: usize = 64;
 
 #[derive(Default)]
@@ -184,37 +184,70 @@ impl TypeChecker {
         }
 
         // GC16: a recursive call. Growing types never close; a call whose
-        // types only differ where one side is still open is the same copy.
+        // types only differ where one side could still become the other is
+        // the same copy.
         let mut depth = 0;
+        let mut nearest_self = None;
         let mut up = within;
         while let Some(i) = up {
             depth += 1;
             let c = &self.gradual.copies[i];
             let (c_of, parent) = (c.of, c.parent);
             if c_of == of {
+                nearest_self.get_or_insert(i);
                 let above = self.applied(&self.gradual.copies[i].params);
                 if let Some(pos) = (0..key.len()).find(|&p| key[p] != above[p] && type_contains(&key[p], &above[p])) {
                     self.report_growing(of, pos, &above[pos], &key[pos], span);
                     return i;
                 }
-                let open = |t: &Type| TypeChecker::contains_type_var(t);
-                if (0..key.len()).all(|p| key[p] == above[p] || open(&key[p]) || open(&above[p])) {
+                if (0..key.len()).all(|p| self.could_share(&key[p], &above[p])) {
                     self.join_copy(i, &params, ret, span);
                     return i;
                 }
             }
             up = parent;
         }
-        if depth >= COPY_DEPTH_LIMIT {
-            let i = within.expect("depth counts copies above");
+        // A long chain only means recursion when the function is on it.
+        if let Some(i) = nearest_self.filter(|_| depth >= COPY_DEPTH_LIMIT) {
             let above = self.applied(&self.gradual.copies[i].params);
-            let pos = (0..key.len()).find(|&p| key[p] != above.get(p).cloned().unwrap_or(Type::Error)).unwrap_or(0);
-            let from = above.get(pos).cloned().unwrap_or(Type::Error);
-            self.report_growing(of, pos, &from, &key[pos], span);
+            let pos = (0..key.len()).find(|&p| key[p] != above[p]).unwrap_or(0);
+            self.report_growing(of, pos, &above[pos], &key[pos], span);
             return i;
         }
 
         self.new_copy(of, params, (**ret).clone(), span, within)
+    }
+
+    /// Whether a recursive call's argument type and the type of the same
+    /// parameter in a copy above can be the same copy: equal, or one side is
+    /// still open and could become the other. An unsuffixed literal could
+    /// only become a number (or a type built from that literal), never a
+    /// `string`: `swap(y, x)` inside `swap(1, "a")` is a second copy.
+    fn could_share(&self, a: &Type, b: &Type) -> bool {
+        if a == b {
+            return true;
+        }
+        let literal_fits = |lit: &Type, other: &Type| {
+            if self.is_literal_var(other) {
+                // Two open literals: the same kind can be the same type.
+                let kind = |t: &Type| match self.ctx.apply(t) {
+                    Type::Var(id) => self.ctx.literal_vars.get(&id).copied(),
+                    _ => None,
+                };
+                return kind(lit) == kind(other);
+            }
+            if Self::contains_type_var(other) {
+                return true;
+            }
+            self.literal_could_be(lit, other) || self.literal_builds(lit, other)
+        };
+        if self.is_literal_var(a) {
+            return literal_fits(a, b);
+        }
+        if self.is_literal_var(b) {
+            return literal_fits(b, a);
+        }
+        Self::contains_type_var(a) || Self::contains_type_var(b)
     }
 
     fn applied(&self, types: &[Type]) -> Vec<Type> {
@@ -398,6 +431,26 @@ impl TypeChecker {
             i = up;
         }
         TypeError::InCopy { function, with, inner: Box::new(e), span: self.gradual.copies[i].call }
+    }
+
+    /// GC15: an error every copy makes at the same line is reported once.
+    /// Copies whose literals only got their types in the final solve each
+    /// report what defaulting showed about their body, at the body's line,
+    /// so the same error arrives once per copy.
+    pub(super) fn drop_repeated_copy_errors(&mut self) {
+        if self.gradual.copies.is_empty() {
+            return;
+        }
+        let bodies: Vec<Span> = self.gradual.fns.values().map(|d| d.span).collect();
+        let inside = |at: Span| bodies.iter().any(|b| b.file_id == at.file_id && b.start <= at.start && at.end <= b.end);
+        let mut seen = HashSet::new();
+        self.errors.retain(|e| {
+            let d = e.to_diagnostic();
+            let Some(at) = d.labels.iter().find(|l| l.style == rask_diagnostics::LabelStyle::Primary).map(|l| l.span) else {
+                return true;
+            };
+            !inside(at) || seen.insert((format!("{:?}", d.code), d.message.clone(), at.file_id, at.start, at.end))
+        });
     }
 
     /// The program the later passes walk: what was written, less the
