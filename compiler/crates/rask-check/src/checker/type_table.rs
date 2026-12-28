@@ -2678,6 +2678,77 @@ impl TypeTable {
         !self.is_linear_value(payload) && self.uncloneable_handle(payload).is_none()
     }
 
+    /// Is `clone` on a `ty` refused (mem.linear/L8)? A value consumed
+    /// exactly once has no copy, except a `Heap` whose payload clones: its
+    /// clone is a block of its own. So is a value with such a part anywhere
+    /// inside: a struct holding a `Vec<Heap<T>>` owes nothing itself, but
+    /// copying it field by field would clone the vector. Deriving asks the
+    /// same question, so that struct gets no `clone` whose body fails at
+    /// its declaration, and `bag.clone()` is refused where it's written.
+    pub fn clone_refused(&self, ty: &Type) -> bool {
+        self.clone_refusing_part(ty).is_some()
+    }
+
+    /// The part of `ty` whose clone is refused: `ty` itself when it is
+    /// consumed exactly once, else the one found inside (`Vec<Heap<Item>>`
+    /// in a `Bag`).
+    pub fn clone_refusing_part(&self, ty: &Type) -> Option<Type> {
+        self.clone_refused_in(ty, &mut HashSet::new())
+    }
+
+    fn clone_refused_in(&self, ty: &Type, seen: &mut HashSet<TypeId>) -> Option<Type> {
+        // An optional, tuple, array or result clones part by part, so it is
+        // refused only for a part. Asked of the whole, `Heap<T>?` read as
+        // linear with no clonable box and refused every holder of one.
+        if let Some(inner) = ty.as_option() {
+            return self.clone_refused_in(inner, seen);
+        }
+        match ty {
+            Type::Tuple(elems) | Type::Union(elems) => {
+                return elems.iter().find_map(|t| self.clone_refused_in(t, seen));
+            }
+            Type::Array { elem, .. } => return self.clone_refused_in(elem, seen),
+            Type::Result { ok, err } => {
+                return self.clone_refused_in(ok, seen).or_else(|| self.clone_refused_in(err, seen));
+            }
+            _ => {}
+        }
+        // A box's clone is a new block holding a clone of its payload.
+        if let Some(payload) = ty.heap_payload() {
+            if self.uncloneable_handle(payload).is_some() {
+                return Some(ty.clone());
+            }
+            return self.clone_refused_in(payload, seen).map(|_| ty.clone());
+        }
+        if self.is_linear_value(ty) {
+            return Some(ty.clone());
+        }
+        if self.is_nonlinear_wrapper(ty) {
+            return None;
+        }
+        let parts = |id: TypeId, seen: &mut HashSet<TypeId>| {
+            if !seen.insert(id) {
+                return None;
+            }
+            match self.types.get(id.0 as usize) {
+                Some(TypeDef::Struct { fields, .. }) => fields.iter().find_map(|(_, t)| self.clone_refused_in(t, seen)),
+                Some(TypeDef::Enum { variants, .. }) => {
+                    variants.iter().flat_map(|(_, f)| f).find_map(|t| self.clone_refused_in(t, seen))
+                }
+                _ => None,
+            }
+        };
+        match ty {
+            Type::Named(id) => parts(*id, seen),
+            Type::Generic { base, args } => parts(*base, seen).or_else(|| {
+                args.iter().find_map(|a| match a {
+                    GenericArg::Type(t) => self.clone_refused_in(t, seen),
+                })
+            }),
+            _ => None,
+        }
+    }
+
     /// A `@copies_elements` method whose copies outlive the call: they land in
     /// a new container (`chunks`, `snapshot`) or in `self` (`push_all`).
     /// `get`, `first`, `values` and `sum` hand out a view of an element, which
@@ -2818,10 +2889,22 @@ impl TypeTable {
 
     /// A slot inside an aggregate: does it leave the aggregate owing a consume?
     ///
-    /// A `Heap<T>` doesn't — the aggregate's release gives the block back. A
-    /// `@resource` does, and the aggregate is the only name left to charge.
+    /// A `Heap<T>` doesn't when releasing it loses nothing: the aggregate's
+    /// release gives the block back. Neither does a `Heap<T>?`, or `??`, whose
+    /// release gives it back when one is there. Seen only bare, `[Heap<i64>?; 2]`
+    /// owed a consume that `[Heap<i64>; 2]` didn't, and its derived `clone` was
+    /// refused (#2431). A box around a `@resource` does owe: releasing it would
+    /// drop the resource unconsumed. A bare `@resource` owes too, and the
+    /// aggregate is the only name left to charge.
     fn slot_owes(&self, ty: &Type) -> bool {
-        ty.heap_payload().is_none() && self.is_linear_value(ty)
+        let mut slot = ty;
+        while let Some(inner) = slot.as_option() {
+            slot = inner;
+        }
+        if slot.heap_payload().is_some() {
+            return self.release_loses(slot);
+        }
+        self.is_linear_value(ty)
     }
 
     /// Does this type hold a linear value anywhere inside it?

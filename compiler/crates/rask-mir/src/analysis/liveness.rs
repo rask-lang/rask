@@ -193,6 +193,7 @@ mod tests {
             lent_entries: Default::default(),
             loop_items: Default::default(),
             part_addrs: Default::default(),
+            field_addrs: Default::default(),
             parts: Default::default(),
             frees: Default::default(),
             hand_drops: Default::default(),

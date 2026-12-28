@@ -299,6 +299,11 @@ pub struct TypeChecker {
     /// works on the type's author's behalf, so visibility doesn't apply, and
     /// its spans are synthetic: they name no file and so no package.
     pub(super) in_derived_body: bool,
+    /// Where the body being written points: the declaration of the type whose
+    /// method it is, so an error in a compiler-written `clone` names the type
+    /// instead of line 1 (#2431). Empty for the wrapper functions, which
+    /// many types share.
+    pub(super) derive_span: rask_ast::Span,
     /// Spans of field reads written out from `v.(f.name)`. These may read
     /// another package's non-public fields; `private` still applies
     /// (encoding.md).
@@ -852,6 +857,7 @@ impl TypeChecker {
             current_comptime_params: Vec::new(),
             pending_derived: Vec::new(),
             in_derived_body: false,
+            derive_span: rask_ast::Span::new(0, 0),
             reflected_reads: std::collections::HashSet::new(),
             derived_decls: Vec::new(),
             derived_written: std::collections::HashSet::new(),

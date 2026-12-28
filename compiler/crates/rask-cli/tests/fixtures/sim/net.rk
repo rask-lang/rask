@@ -2,20 +2,23 @@
 // A loopback network inside the test: a listener bound here accepts
 // connections from tasks in the same test (sim/B3's v1 surface).
 import net
-import io.IoError
 
 test "a server greets a client" {
     using Multitasking {
         let listener = try net.tcp_listen("127.0.0.1:0")
+        ensure listener.close()
         let addr = listener.local_addr()
         let server = spawn {
+            ensure listener.close()
             mut conn = listener.accept() catch e => { return }
+            ensure conn.close()
             let _ = conn.write_text("hello from the server")
             let _ = conn.close()
             let _ = listener.close()
         }
         ensure server.detach()
         mut conn = try net.tcp_connect(addr)
+        ensure conn.close()
         let text = try conn.read_text()
         try conn.close()
         server.join()!
@@ -26,10 +29,13 @@ test "a server greets a client" {
 test "two clients, arrival order from the seed" {
     using Multitasking {
         let listener = try net.tcp_listen("localhost:7000")
+        ensure listener.close()
         let (tx, rx) = Channel<string>.buffered(2)
         let server = spawn {
+            ensure listener.close()
             for i in 0..2 {
                 mut conn = listener.accept() catch e => { return }
+                ensure conn.close()
                 let text = conn.read_text() catch e => { return }
                 let _ = tx.send(text)
                 let _ = conn.close()
@@ -39,12 +45,14 @@ test "two clients, arrival order from the seed" {
         ensure server.detach()
         let a = spawn {
             mut conn = net.tcp_connect("127.0.0.1:7000") catch e => { return }
+            ensure conn.close()
             let _ = conn.write_text("a")
             let _ = conn.close()
         }
         ensure a.detach()
         let b = spawn {
             mut conn = net.tcp_connect("127.0.0.1:7000") catch e => { return }
+            ensure conn.close()
             let _ = conn.write_text("b")
             let _ = conn.close()
         }
@@ -63,13 +71,14 @@ test "two clients, arrival order from the seed" {
     }
 }
 
+func refused(addr: string) -> bool {
+    let conn = net.tcp_connect(addr) catch e => { return true }
+    ensure conn.close()
+    return false
+}
+
 test "nobody listening is a refused connection" {
-    mut refused = false
-    let r = net.tcp_connect("127.0.0.1:9")
-    if r is IoError as e {
-        refused = true
-    }
-    assert refused
+    assert refused("127.0.0.1:9")
 }
 
 test "the outside world is still refused" {

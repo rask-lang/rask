@@ -57,6 +57,7 @@ Spawning doesn't appear in signatures. No function declares `using Multitasking`
 func main() -> void or Error {
     using Multitasking {
         let listener = try TcpListener.bind("0.0.0.0:8080")
+        ensure listener.close()
 
         loop {
             mut conn = try listener.accept()

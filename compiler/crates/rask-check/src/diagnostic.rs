@@ -3437,7 +3437,7 @@ impl ToDiagnostic for crate::TypeError {
                 .with_why("`discard` exists to end a value's life before its scope does, which only means something when the value owns memory. A Copy type owns none, so the statement reads as a cost it doesn't pay. It does still put the name out of use, so if that was the point, say so with a comment [mem.ownership/D1, D2]")
             }
 
-            DiscardResourceType { name, ty, carrier: true, span } => {
+            DiscardResourceType { name, ty, carrier: true, span, .. } => {
                 Diagnostic::error(format!(
                     "cannot `discard` `{}`: this `{}` holds a value that must be consumed",
                     name, ty
@@ -3448,15 +3448,26 @@ impl ToDiagnostic for crate::TypeError {
                 .with_why("there are no destructors, so freeing a box, a struct or a vector can't consume the resource inside it [mem.ownership/D3]")
             }
 
-            DiscardResourceType { name, ty, span, .. } => {
+            DiscardResourceType { name, ty, consume, span, .. } => {
+                let fix = match consume.as_slice() {
+                    [] => format!(
+                        "`{}` has no consuming method: pass `{}` to something that takes it",
+                        ty, name
+                    ),
+                    [c] => format!("replace `discard {}` with `{}`", name, c),
+                    calls => {
+                        let quoted: Vec<String> = calls.iter().map(|c| format!("`{}`", c)).collect();
+                        let (last, rest) = quoted.split_last().expect("two or more");
+                        format!("replace `discard {}` with {} or {}", name, rest.join(", "), last)
+                    }
+                };
                 Diagnostic::error(format!(
                     "cannot `discard` resource `{}` of type `{}`",
                     name, ty
                 ))
                 .with_code("E0389")
                 .with_primary(*span, "resource types must be consumed properly")
-                .with_help(format!("call `.close()` or another consuming method on `{}`", name))
-                .with_fix(format!("replace `discard {}` with `{}.close()`", name, name))
+                .with_fix(fix)
                 .with_why("resource types must be consumed exactly once — `discard` would silently leak the resource")
             }
 
@@ -3502,13 +3513,17 @@ impl ToDiagnostic for crate::TypeError {
                     .with_fix("assign to a variable (`x = v`), a field (`p.x = v`), an index (`items[i] = v`), or through a pointer (`*p = v`)")
                     .with_why("an assignment stores into a place that already exists; a call or a literal produces a value, and a new one has nowhere to go")
             }
-            CloneLinear { ty, payload, span } => {
-                let (label, fix) = match payload {
-                    Some(inner) => (
+            CloneLinear { ty, part, payload, span } => {
+                let (label, fix) = match (payload, part) {
+                    (None, Some(part)) => (
+                        format!("a `{}` holds a `{}`, which is consumed exactly once, so copying it would copy that too", ty, part),
+                        "pass it on (`take` it), or borrow it where a copy was wanted".to_string(),
+                    ),
+                    (Some(inner), _) => (
                         format!("this `Shared` holds a `{}`, so it has exactly one owner", inner),
                         "pass the `Shared` itself, or `take()` the value out when you're done with it".to_string(),
                     ),
-                    None => (
+                    (None, None) => (
                         format!("a `{}` is consumed exactly once, and a copy would be a second obligation", ty),
                         "pass it on (`take` it), or borrow it where a copy was wanted".to_string(),
                     ),

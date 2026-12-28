@@ -10,9 +10,12 @@ import net.TcpListener
 
 test "a connection's remote address is the other end's address" {
     mut listener = tcp_listen("127.0.0.1:0")!
+    ensure listener.close()
     let addr = listener.local_addr()
     mut client = tcp_connect(addr)!
+    ensure client.close()
     mut server = listener.accept()!
+    ensure server.close()
 
     // The client sees the listener's address; the server sees the client's
     // ephemeral port, on loopback.
@@ -31,6 +34,7 @@ test "a connection's remote address is the other end's address" {
 
 test "connecting where nothing listens is an IoError" {
     mut listener = tcp_listen("127.0.0.1:0")!
+    ensure listener.close()
     let addr = listener.local_addr()
     let _ = listener.close()
     match tcp_connect(addr) {

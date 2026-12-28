@@ -736,8 +736,9 @@ extend BufferedReader<R> {
 
     /// Wrap `inner`, reading `capacity` bytes at a time. 0 reads one.
     public func with_capacity(capacity: usize, take inner: R) -> BufferedReader<R> {
-        let cap = if capacity == 0 { 1 } else { capacity }
-        return BufferedReader(inner, capacity: cap, held: Vec.new(), at: 0)
+        // One expression: `inner` may be a resource, and nothing may run
+        // while it's held and not yet stored (L7).
+        return BufferedReader(inner, capacity: if capacity == 0 { 1 } else { capacity }, held: Vec.new(), at: 0)
     }
 
     /// The next line, without its `\n` or `\r\n`. A last line with no newline

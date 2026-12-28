@@ -85,35 +85,68 @@ impl TypeChecker {
                 self.derived_written.insert(id);
             }
             let program_type = !matches!(self.types.declared_by(id), TypeOwner::Stdlib);
+            self.derive_span = self.types.declared_at(id).filter(|_| program_type).unwrap_or(SP);
             let derived = |methods: &[rask_types::MethodSig], name: &str| {
                 methods.iter().any(|m| m.name == name && m.origin == rask_types::MethodOrigin::Structural)
             };
             let mut written = Vec::new();
             let mut params: &[String] = &[];
             match &def {
-                // A generic type gets its `clone`, written once over its
-                // parameters and instantiated like a hand-written method.
-                // Without one, native copied it in place, and freed the source
-                // before reading the vector it was deep-copying (#1434). `eq`,
-                // `hash` and `compare` say nothing about a bare `T`, so a
-                // generic type has none of them to write.
+                // A generic type's methods are written once over its
+                // parameters and instantiated like hand-written ones. Its
+                // derived `eq`, `hash` or `compare` never reads a bare `T`
+                // (`auto_derive_interfaces` gives none to a type whose fields
+                // need it), but a field like `Vec<string>` still needs its own
+                // `eq`: left structural, codegen compared the vectors by
+                // pointer, and two equal values were unequal. Without a
+                // written `clone`, native copied the value in place and freed
+                // the source before reading the vector it was deep-copying
+                // (#1434).
                 TypeDef::Struct { name, type_params, fields, methods, .. }
                     if !type_params.is_empty() =>
                 {
                     params = type_params;
                     let has_body = program_type || !fields.is_empty();
-                    if has_body && !annotations.contains(name) && derived(methods, "clone") {
-                        let body = self.struct_clone(name, fields, params);
-                        written.push(self.method("clone", false, "Self", body));
+                    if has_body && !annotations.contains(name) {
+                        if derived(methods, "eq") {
+                            let body = self.struct_eq(fields);
+                            written.push(self.method("eq", true, "bool", body));
+                        }
+                        if derived(methods, "hash") {
+                            let body = self.struct_hash(fields);
+                            written.push(self.method("hash", false, "u64", body));
+                        }
+                        if !fields.is_empty() && derived(methods, "compare") {
+                            let body = self.struct_compare(fields);
+                            written.push(self.method("compare", true, "Ordering", body));
+                        }
+                        if derived(methods, "clone") {
+                            let body = self.struct_clone(name, fields, params);
+                            written.push(self.method("clone", false, "Self", body));
+                        }
                     }
                 }
                 TypeDef::Enum { name, type_params, variants, methods, .. }
                     if !type_params.is_empty() =>
                 {
                     params = type_params;
-                    if !variants.is_empty() && derived(methods, "clone") {
-                        let body = self.enum_clone(id, name, variants, params);
-                        written.push(self.method("clone", false, "Self", body));
+                    if !variants.is_empty() {
+                        if derived(methods, "eq") {
+                            let body = self.enum_eq(id, name, variants);
+                            written.push(self.method("eq", true, "bool", body));
+                        }
+                        if derived(methods, "hash") {
+                            let body = self.enum_hash(id, name, variants);
+                            written.push(self.method("hash", false, "u64", body));
+                        }
+                        if variants.iter().any(|(_, tys)| !tys.is_empty()) && derived(methods, "compare") {
+                            let body = self.enum_compare(id, name, variants);
+                            written.push(self.method("compare", true, "Ordering", body));
+                        }
+                        if derived(methods, "clone") {
+                            let body = self.enum_clone(id, name, variants, params);
+                            written.push(self.method("clone", false, "Self", body));
+                        }
                     }
                 }
                 TypeDef::Struct { name, fields, methods, .. } => {
@@ -209,10 +242,11 @@ impl TypeChecker {
                     doc: None,
                     header_params: Some(params.to_vec()),
                 }),
-                span: SP,
+                span: self.derive_span,
             };
             self.pending_derived.push((decl, Some(id)));
         }
+        self.derive_span = SP;
     }
 
     /// `return self.a == other.a && self.b == other.b`
@@ -740,6 +774,13 @@ impl TypeChecker {
         if let Some(found) = self.wrapper_fns.iter().find(|w| &w.ty == ty) {
             return found.clone();
         }
+        let outer_span = std::mem::replace(&mut self.derive_span, SP);
+        let fns = self.write_wrapper_fns(ty);
+        self.derive_span = outer_span;
+        fns
+    }
+
+    fn write_wrapper_fns(&mut self, ty: &Type) -> WrapperFns {
         let n = self.wrapper_fns.len();
         let mut fns = WrapperFns {
             ty: ty.clone(),
@@ -1064,6 +1105,13 @@ impl TypeChecker {
         if let Some((_, name)) = self.generic_wrapper_clones.iter().find(|(t, _)| t == ty) {
             return name.clone();
         }
+        let outer_span = std::mem::replace(&mut self.derive_span, SP);
+        let name = self.write_generic_result_clone(ty, params);
+        self.derive_span = outer_span;
+        name
+    }
+
+    fn write_generic_result_clone(&mut self, ty: &Type, params: &[String]) -> String {
         let name = derived_fn_name("clone_generic", self.generic_wrapper_clones.len());
         self.generic_wrapper_clones.push((ty.clone(), name.clone()));
         let named: Vec<String> = params
@@ -1318,11 +1366,11 @@ impl TypeChecker {
     }
 
     fn expr(&mut self, kind: ExprKind) -> Expr {
-        Expr { id: self.derived_id(), kind, span: SP }
+        Expr { id: self.derived_id(), kind, span: self.derive_span }
     }
 
     fn stmt(&mut self, kind: StmtKind) -> Stmt {
-        Stmt { id: self.derived_id(), kind, span: SP }
+        Stmt { id: self.derived_id(), kind, span: self.derive_span }
     }
 
     fn ident(&mut self, name: &str) -> Expr {

@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A struct whose field can't be cloned gets no derived `clone`. A
+// `Vec<Heap<T>>` is consumed exactly once, so its `clone` is refused; the
+// derive still wrote a `clone` for `Bag` and its body failed E0917 at the
+// struct's declaration (or at line 1 through a tuple field), with nothing in
+// the program cloning anything (#2431). Now only the `clone` call is refused.
+import memory.Heap
+
+struct Item { tag: string, n: i64 }
+
+struct Bag { items: Vec<Heap<Item>>, label: string }
+
+struct Pair { both: (Vec<Heap<Item>>, i64) }
+
+func declared_only() {
+    println("nothing cloned")
+}
+
+func clone_bag(bag: Bag) {
+    // ERROR: `Bag` can't be cloned [E0917]
+    let copy = bag.clone()
+}
+
+func clone_pair(p: Pair) {
+    // ERROR: `Pair` can't be cloned [E0917]
+    let copy = p.clone()
+}

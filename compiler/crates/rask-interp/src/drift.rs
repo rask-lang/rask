@@ -51,8 +51,8 @@ fn dummy_value(type_name: &str) -> Value {
             IndexMap::new(),
             None,
         ),
-        "TcpListener" => Value::TcpListener(Arc::new(Mutex::new(crate::value::Socket::Failed))),
-        "TcpConnection" => Value::TcpConnection(Arc::new(Mutex::new(crate::value::Socket::Failed))),
+        "TcpListener" => Value::TcpListener(Arc::new(Mutex::new(crate::value::Socket::Closed))),
+        "TcpConnection" => Value::TcpConnection(Arc::new(Mutex::new(crate::value::Socket::Closed))),
         "JsonValue" => Value::Enum {
             name: "JsonValue".to_string(),
             variant: "Null".to_string(),

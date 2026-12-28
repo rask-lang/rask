@@ -431,7 +431,7 @@ mod tests {
     /// its symbol. A declared method's entry is read from the header, so it
     /// agrees by construction; an internal row is written by hand and has to
     /// be checked. The two were written separately once and nothing compared
-    /// them: `rask_net_is_invalid` returns an `int8_t`, and its rows took an
+    /// them: a net predicate returned an `int8_t`, and its rows took an
     /// `i64` back, so the answer's upper bytes were whatever the register held.
     #[test]
     fn dispatch_rows_match_the_header() {

@@ -1278,11 +1278,15 @@ static int net_split_addr(const RaskStr *addr, char *host, size_t host_cap,
     return 1;
 }
 
+// The listening fd, or -1 with errno set. `net.tcp_listen` asks
+// `rask_net_resolves` first, so a name that doesn't resolve is reported as
+// such; the errno here covers a name that stopped resolving in between.
 int64_t rask_net_tcp_listen(const RaskStr *addr) {
     char host[256];
     char port_str[16];
     if (!net_split_addr(addr, host, sizeof(host), port_str, sizeof(port_str))) {
-        return -2;
+        errno = EINVAL;
+        return -1;
     }
 #ifdef RASK_SIM
     if (rask_sim_active()) return rask_sim_net_listen(host, port_str);
@@ -1298,7 +1302,8 @@ int64_t rask_net_tcp_listen(const RaskStr *addr) {
     hints.ai_flags = AI_PASSIVE;
 
     if (getaddrinfo(host, port_str, &hints, &result) != 0) {
-        return -2;
+        errno = EADDRNOTAVAIL;
+        return -1;
     }
 
     int fd = socket(result->ai_family, result->ai_socktype, result->ai_protocol);
@@ -1312,31 +1317,20 @@ int64_t rask_net_tcp_listen(const RaskStr *addr) {
     sock_nonblocking(fd);
 
     if (bind(fd, result->ai_addr, result->ai_addrlen) < 0) {
+        int saved = errno;
         close(fd);
         freeaddrinfo(result);
+        errno = saved;
         return -1;
     }
     freeaddrinfo(result);
     if (listen(fd, 128) < 0) {
+        int saved = errno;
         close(fd);
+        errno = saved;
         return -1;
     }
     return (int64_t)fd;
-}
-
-// True when a handle is a failed syscall's -1. The check can't live in the
-// adapter that turns a negative return into the error side, because that
-// adapter has no way to build an `IoError` — it's a Rask enum — and it left the
-// raw -1 in the payload, which traps when matched (#863).
-int8_t rask_net_is_invalid(int64_t handle) {
-    return handle < 0 ? 1 : 0;
-}
-
-// -2 specifically: the address parsed but named nothing that resolves.
-// `getaddrinfo` doesn't set errno, so asking `last_os_error()` about it
-// answered "Success (os error 0)" for a failure (#863).
-int8_t rask_net_is_unresolved(int64_t handle) {
-    return handle == -2 ? 1 : 0;
 }
 
 int64_t rask_net_tcp_accept(int64_t listen_fd) {
@@ -1344,8 +1338,8 @@ int64_t rask_net_tcp_accept(int64_t listen_fd) {
     return (int64_t)client;
 }
 
-// Connect to host:port. The fd, -1 with errno set, or -2 when the name
-// doesn't resolve.
+// Connect to host:port. The fd, or -1 with errno set; as with listen, a name
+// that doesn't resolve was caught by `rask_net_resolves` before this.
 static int64_t net_connect_fd(const char *host, const char *port_str) {
 #ifdef RASK_SIM
     if (rask_sim_active()) return rask_sim_net_connect(host, port_str);
@@ -1356,8 +1350,10 @@ static int64_t net_connect_fd(const char *host, const char *port_str) {
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
 
-    int err = getaddrinfo(host, port_str, &hints, &result);
-    if (err != 0) return -2;
+    if (getaddrinfo(host, port_str, &hints, &result) != 0) {
+        errno = EADDRNOTAVAIL;
+        return -1;
+    }
 
     int fd = socket(result->ai_family, result->ai_socktype, result->ai_protocol);
     if (fd < 0) {
@@ -1400,7 +1396,8 @@ int64_t rask_net_tcp_connect(const RaskStr *addr) {
     char host[256];
     char port_str[16];
     if (!net_split_addr(addr, host, sizeof(host), port_str, sizeof(port_str))) {
-        return -2;
+        errno = EINVAL;
+        return -1;
     }
     return net_connect_fd(host, port_str);
 }
@@ -1495,10 +1492,13 @@ void rask_net_close(int64_t fd) {
     if (fd >= 0) sock_close(fd);
 }
 
-// Clone a socket fd via dup().
-int64_t rask_net_clone(int64_t fd) {
-    if (fd < 0) return -1;
-    return (int64_t)sock_dup(fd);
+// A second descriptor for the same socket, or -1 with errno set.
+int64_t rask_net_dup(int64_t fd) {
+    if (fd < 0) {
+        errno = EBADF;
+        return -1;
+    }
+    return sock_dup(fd);
 }
 
 // Read all available data from a TCP connection into a string.

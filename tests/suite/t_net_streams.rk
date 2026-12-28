@@ -23,9 +23,12 @@ func zeros(n: usize) -> Vec<u8> {
 
 test "a connection reads and writes through the stream interfaces" {
     let listener = tcp_listen("127.0.0.1:0")!
+    ensure listener.close()
     let addr = listener.local_addr()
     mut client = tcp_connect(addr)!
+    ensure client.close()
     mut server = listener.accept()!
+    ensure server.close()
 
     let n: usize = client.write(bytes_of("head"))!
     assert n == 4
@@ -55,8 +58,11 @@ test "a connection reads and writes through the stream interfaces" {
 
 test "read_text decodes what the peer sent before closing" {
     let listener = tcp_listen("127.0.0.1:0")!
+    ensure listener.close()
     mut client = tcp_connect(listener.local_addr())!
+    ensure client.close()
     mut server = listener.accept()!
+    ensure server.close()
     client.write_text("héllo")!
     let _ = client.close()
     assert server.read_text()! == "héllo"
