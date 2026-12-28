@@ -14,8 +14,10 @@ test "a server answers each line through the reader it reads from" {
             ensure listener.close()
             mut reader = BufferedReader.new(listener.accept()!)
             ensure reader.take().close()
-            for line in reader.lines() {
-                let text = line!
+            // read_line, not `for line in reader.lines()`: the sequence holds
+            // the reader for the whole loop, so the body can't write to it.
+            for _ in 0..2 {
+                let text = reader.read_line()!
                 reader.write_text("echo {text}\n")!
             }
             reader.take().close()!
