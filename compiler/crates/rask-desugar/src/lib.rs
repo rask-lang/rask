@@ -17,7 +17,6 @@ mod binary_methods;
 mod construct;
 mod decode_adapters;
 mod defaults;
-mod generalize;
 mod interface_defaults;
 mod ordering_operators;
 mod scope;
@@ -158,12 +157,6 @@ fn desugar_inner_from(
     ordering_operators::inject(decls, &mut injected);
     decode_adapters::inject(decls, &mut injected);
 
-
-    // Before anything rewrites an operator: this reads the body's operators as
-    // written, and turns an inferred parameter that is only ever an operand
-    // into a real type parameter with the operator's bound. Workaround until
-    // type.gradual/GC1's per-type copies land (#1540), which replace it.
-    generalize::generalize_inferred_params(decls);
 
     let mut desugarer = Desugarer::new(id_base);
     desugarer.binary_sizes = binary_methods::sizes(decls);

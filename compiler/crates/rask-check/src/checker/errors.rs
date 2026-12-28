@@ -1464,6 +1464,28 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// GC15: an error inside a copy of a function checked per call,
+    /// reported at the outermost call that made the copy.
+    #[error("`{function}` doesn't check with these argument types: {inner}")]
+    InCopy {
+        function: String,
+        /// The parameters without a written type, with the copy's types.
+        with: Vec<(String, Type)>,
+        inner: Box<TypeError>,
+        span: Span,
+    },
+
+    /// GC16: a function checked per call calls itself with a type that
+    /// contains the one it was called with, so its copies never end.
+    #[error("`{function}` calls itself at a growing type")]
+    GrowingRecursion {
+        function: String,
+        param: String,
+        from: Type,
+        to: Type,
+        span: Span,
+    },
+
     /// GC5: public function missing type annotation
     #[error("public function `{function_name}` requires explicit type annotations")]
     PublicMissingAnnotation {
@@ -2431,6 +2453,16 @@ impl TypeError {
             | VariadicArg { ty, .. } => *ty = f(ty),
 
             FixedArrayGrowth { array, .. } => *array = f(array),
+            InCopy { with, inner, .. } => {
+                for (_, t) in with.iter_mut() {
+                    *t = f(t);
+                }
+                inner.map_types(f);
+            }
+            GrowingRecursion { from, to, .. } => {
+                *from = f(from);
+                *to = f(to);
+            }
             ResourceArray { array, within, .. } => {
                 *array = f(array);
                 if let Some(w) = within {

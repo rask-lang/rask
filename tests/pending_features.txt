@@ -16,6 +16,5 @@
 # The differential harness treats both files as expected-red (non-fatal).
 
 # --- spec-heavy pending features ---
-p11_gradual_generalization.rk # type.gradual GC1 — an untyped parameter takes the caller's type, one checked copy per set of argument types (#1540). Today the first call site pins it (both check)
 
 # --- declared-but-unbuilt stdlib surface ---

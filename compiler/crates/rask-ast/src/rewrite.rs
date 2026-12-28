@@ -27,6 +27,7 @@ use crate::decl::{Decl, DeclKind, FnDecl};
 use crate::expr::{Expr, ExprKind, Pattern, PatternKind, SelectArmKind, StringSegment};
 use crate::stmt::{Stmt, StmtKind};
 use crate::ty::TypeExpr;
+use crate::NodeId;
 
 /// What a rewriter is handed. Implement the parts that matter; the rest are
 /// no-ops.
@@ -53,6 +54,45 @@ pub trait Rewrite {
     /// Whether to walk into an expression's parts, asked after `expr`.
     fn descend(&mut self, _e: &Expr) -> bool {
         true
+    }
+}
+
+/// Fresh ids for every node of a copy, each remembered against the one it was
+/// copied from. A function written out a second time needs ids of its own:
+/// everything the checker records is keyed by node, and two copies sharing a
+/// node would share its type. `copied_from` is how a pass carries what it knew
+/// about the original over to the copy.
+pub struct FreshIds<'a> {
+    pub next: &'a mut u32,
+    pub copied_from: &'a mut Vec<(NodeId, NodeId)>,
+}
+
+impl FreshIds<'_> {
+    pub fn fresh(&mut self, old: NodeId) -> NodeId {
+        let new = NodeId(*self.next);
+        *self.next += 1;
+        self.copied_from.push((old, new));
+        new
+    }
+}
+
+impl Rewrite for FreshIds<'_> {
+    fn expr(&mut self, e: &mut Expr) {
+        e.id = self.fresh(e.id);
+    }
+
+    fn pattern(&mut self, p: &mut Pattern) {
+        p.id = self.fresh(p.id);
+    }
+
+    fn body(&mut self, b: &mut Vec<Stmt>) {
+        for stmt in b.iter_mut() {
+            stmt.id = self.fresh(stmt.id);
+        }
+    }
+
+    fn func(&mut self, f: &mut FnDecl) {
+        f.id = self.fresh(f.id);
     }
 }
 

@@ -1390,11 +1390,20 @@ impl TypeChecker {
                 if let Some(ty) = as_value {
                     return self.settle_expr_kind(expr, ty);
                 }
-                let ty = self.get_symbol_type(sym_id);
-                if self.callee_ident == Some(expr.id) {
-                    return ty;
+                if self.is_gradual(sym_id) {
+                    let callee = self.callee_ident == Some(expr.id);
+                    let ty = self.gradual_reference(expr.id, sym_id, callee, expr.span);
+                    if callee {
+                        return ty;
+                    }
+                    ty
+                } else {
+                    let ty = self.get_symbol_type(sym_id);
+                    if self.callee_ident == Some(expr.id) {
+                        return ty;
+                    }
+                    self.instantiate_fn_value(expr.id, sym_id, ty, expr.span)
                 }
-                self.instantiate_fn_value(expr.id, sym_id, ty, expr.span)
             } else if let Some(type_id) = self.types.get_type_id(name) {
                 // Imported type name (struct/enum) without resolver entry
                 Type::Named(type_id)
@@ -3733,6 +3742,14 @@ impl TypeChecker {
     }
 
     pub(super) fn check_call(&mut self, call_id: NodeId, func: &Expr, args: &[CallArg], span: Span) -> Type {
+        let ty = self.check_call_inner(call_id, func, args, span);
+        // A function checked per call: the arguments have settled its
+        // instance, so the call can be pointed at its copy.
+        self.finish_gradual_call(call_id, func.id, span);
+        ty
+    }
+
+    fn check_call_inner(&mut self, call_id: NodeId, func: &Expr, args: &[CallArg], span: Span) -> Type {
         let written = func.name().unwrap_or("this function").to_string();
         self.check_argument_lending(&written, None, args);
         self.note_arg_labels(call_id, written, args, span);
