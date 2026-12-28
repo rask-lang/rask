@@ -2486,11 +2486,33 @@ impl TypeTable {
     }
 
     fn clone_refused_in(&self, ty: &Type, seen: &mut HashSet<TypeId>) -> Option<Type> {
-        if self.is_linear_value(ty) {
-            let heap_clones = ty.heap_payload().is_some_and(|p| self.heap_payload_clones(p));
-            return (!heap_clones).then(|| ty.clone());
+        // An optional, tuple, array or result clones part by part, so it is
+        // refused only for a part. Asked of the whole, `Heap<T>?` read as
+        // linear with no clonable box and refused every holder of one.
+        if let Some(inner) = ty.as_option() {
+            return self.clone_refused_in(inner, seen);
         }
-        if ty.heap_payload().is_some() || self.is_nonlinear_wrapper(ty) {
+        match ty {
+            Type::Tuple(elems) | Type::Union(elems) => {
+                return elems.iter().find_map(|t| self.clone_refused_in(t, seen));
+            }
+            Type::Array { elem, .. } => return self.clone_refused_in(elem, seen),
+            Type::Result { ok, err } => {
+                return self.clone_refused_in(ok, seen).or_else(|| self.clone_refused_in(err, seen));
+            }
+            _ => {}
+        }
+        // A box's clone is a new block holding a clone of its payload.
+        if let Some(payload) = ty.heap_payload() {
+            if self.uncloneable_handle(payload).is_some() {
+                return Some(ty.clone());
+            }
+            return self.clone_refused_in(payload, seen).map(|_| ty.clone());
+        }
+        if self.is_linear_value(ty) {
+            return Some(ty.clone());
+        }
+        if self.is_nonlinear_wrapper(ty) {
             return None;
         }
         let parts = |id: TypeId, seen: &mut HashSet<TypeId>| {
@@ -2512,9 +2534,6 @@ impl TypeTable {
                     GenericArg::Type(t) => self.clone_refused_in(t, seen),
                 })
             }),
-            Type::Tuple(elems) | Type::Union(elems) => elems.iter().find_map(|t| self.clone_refused_in(t, seen)),
-            Type::Array { elem, .. } => self.clone_refused_in(elem, seen),
-            Type::Result { ok, err } => self.clone_refused_in(ok, seen).or_else(|| self.clone_refused_in(err, seen)),
             _ => None,
         }
     }

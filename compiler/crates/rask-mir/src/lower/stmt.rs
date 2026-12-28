@@ -2818,11 +2818,18 @@ impl<'a> MirLowerer<'a> {
             .filter(|t| !crate::fallback::type_is_open(t));
         // A name for an element the container still holds (`let h = boxes[0]`
         // of a `[Heap<T>; N]`) is a view: the container's release pays for
-        // it, so the name owes nothing (mem.borrowing/E4).
-        let element_view = self
-            .viewing_local(init)
-            .and_then(|v| self.builder.view(v))
-            .is_some_and(|v| matches!(v.kind, crate::ViewKind::Element { .. }));
+        // it, so the name owes nothing (mem.borrowing/E4). Not one that wraps
+        // it (`let o: Heap<T>? = boxes[0]`): the views check doesn't follow
+        // the element into the wrapper, so `v.push(o!)` would go unrefused
+        // and free the box twice (#2489).
+        let wrapped = declared.as_ref().is_some_and(|d| {
+            self.ctx.lookup_raw_type(init.id).is_some_and(|t| d.as_option().is_some() && t.as_option().is_none())
+        });
+        let element_view = !wrapped
+            && self
+                .viewing_local(init)
+                .and_then(|v| self.builder.view(v))
+                .is_some_and(|v| matches!(v.kind, crate::ViewKind::Element { .. }));
         let linear = !element_view && binding_checked.as_ref().is_some_and(|t| self.ctx.type_defs.is_linear_value(t));
         let local_box = binding_checked.as_ref().is_some_and(|t| self.ctx.type_defs.holds_local_box(t));
         let debts = binding_checked.as_ref().filter(|_| linear).map(|t| self.field_debts(t, 0)).unwrap_or_default();

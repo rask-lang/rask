@@ -65,3 +65,19 @@ test "a name for a heap element is a view the array pays for" {
     c[0] = Heap(Item(tag: "three-long-enough-to-allocate", n: 3))
     assert c[0].n == 3
 }
+
+struct List {
+    v: string
+    next: Heap<List>?
+}
+
+test "a struct with an optional heap field clones the chain" {
+    let a = List(v: "head-long-enough-to-allocate", next: Heap(List(v: "tail-long-enough-to-allocate", next: none)))
+    let b = a.clone()
+    if b.next? as t {
+        assert t.v == "tail-long-enough-to-allocate"
+    } else {
+        assert false
+    }
+    assert b.v == a.v
+}
