@@ -15,7 +15,7 @@
 //! - a value handed to a receiver that keeps it (`v.push(n)`) limits the
 //!   receiver.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use rask_ast::ty::ParamMode;
 
@@ -472,12 +472,32 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
             // later: `s` reads `v` where it lives, so it would see the
             // change. A read capture borrows, and a borrowed variable
             // doesn't change while the borrow lasts.
-            for part in frame.changes(stmt, replaces, modes) {
+            // A closure call changes what the closure, or one it's handed
+            // (a `for` body run by a sequence), writes. Those closures and
+            // whatever carries them are the writers, not readers.
+            let mut writers: HashSet<LocalId> = HashSet::new();
+            let parts = match &stmt.kind {
+                MirStmtKind::ClosureCall { closure, args, .. } => {
+                    let mut parts = Vec::new();
+                    let called = std::iter::once(*closure).chain(args.iter().filter_map(crate::analysis::uses::operand_local));
+                    for c in called.filter(|c| frame.closure_fn.contains_key(c)) {
+                        let wrote = super::tasks::footprint(frame, program, c).0;
+                        if !wrote.is_empty() {
+                            writers.extend(super::exclusive::holders_of(frame, program, modes, c));
+                            parts.extend(wrote);
+                        }
+                    }
+                    parts
+                }
+                _ => frame.changes(stmt, replaces, modes),
+            };
+            for part in parts {
                 let changed = part.root;
                 let live = &live_after[&b.id][si];
                 let here = crate::analysis::uses::stmt_uses(stmt);
                 let mut holders = state.limits.iter().filter(|(h, lims)| {
                     **h != changed
+                        && !writers.contains(h)
                         && (live.contains(h) || here.contains(h))
                         && lims.iter().any(|&(l, link, _)| l == changed && !link)
                         && reaches(**h, part)

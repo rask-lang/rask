@@ -86,6 +86,35 @@ func element_field_written() {
     println("{first_x()}")
 }
 
+func for_mutate_written() {
+    mut a = [1, 2, 3]
+    let f = || a[0]
+    for mutate x in a {
+        // ERROR: `a` changed while `f` still reads it [E0868]
+        x = 7
+    }
+    println("{f()}")
+}
+
+func inner_vector_grown() {
+    mut vv = Vec.from([Vec.from([1])])
+    let f = || vv[0][0]
+    // ERROR: `vv` changed while `f` still reads it [E0868]
+    vv[0].push(2)
+    println("{f()}")
+}
+
+func writer_closure_called() {
+    mut n = 1
+    let f = || n
+    let w = || {
+        n = 10
+    }
+    // ERROR: `n` changed while `f` still reads it [E0868]
+    w()
+    println("{f()}")
+}
+
 struct Grid {
     width: i32
     xs: Vec<i32>
@@ -101,6 +130,14 @@ func other_field_written() {
         }
     }
     println("{g.xs[0]}")
+}
+
+// Fine: the loan reaches `g.xs` and nothing else.
+func other_field_lent() {
+    mut g = Grid(width: 10, xs: Vec.new())
+    let fits = |x: i32| x < g.width
+    bump(mutate g.xs)
+    println("{fits(3)}")
 }
 
 // Fine: each closure is done before `v` changes.
@@ -143,7 +180,11 @@ func main() {
     lent_mutate()
     sequence_reassigned()
     element_field_written()
+    for_mutate_written()
+    inner_vector_grown()
+    writer_closure_called()
     other_field_written()
+    other_field_lent()
     done_first()
     rebuilt_each_turn()
     writer_only()

@@ -2353,8 +2353,9 @@ impl<'a> MirLowerer<'a> {
             }
             ExprKind::Field { object, field, .. } => {
                 let Some((base, base_ty)) = self.place_addr(object)? else { return Ok(None) };
-                let Some((foff, fty, _)) = self.field_offset_ty_size(&base_ty, field) else { return Ok(None) };
+                let Some((foff, fty, fsize)) = self.field_offset_ty_size(&base_ty, field) else { return Ok(None) };
                 let at = self.offset_address(base, MirOperand::Constant(MirConst::Int(foff as i64)));
+                self.builder.note_field_addr(at, fsize);
                 Ok(Some(self.held_value(at, fty)))
             }
             ExprKind::Index { object, index } if self.is_fixed_array(object) => {

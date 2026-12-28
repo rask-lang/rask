@@ -319,9 +319,9 @@ struct Frame<'a> {
     answer_slots: HashSet<LocalId>,
     /// An element view, mapped to the bytes of the container it reads from.
     containers: HashMap<LocalId, Region>,
-    /// Locals bound to a place (`with v[0] as e`): assigning one writes
-    /// the place.
-    place_bound: HashSet<LocalId>,
+    /// Locals bound to a place (`with v[0] as e`, `for mutate x in a`),
+    /// with the place's address: assigning one writes the place.
+    place_bound: HashMap<LocalId, LocalId>,
     /// A local assigned once, from another local or a clone of one
     /// (`let g = f.clone()`).
     copied_from: HashMap<LocalId, LocalId>,
@@ -362,7 +362,7 @@ impl<'a> Frame<'a> {
         }
         let once = |l: LocalId| defs.get(&l) == Some(&1);
         let named = |l: LocalId| func.locals.iter().any(|x| x.id == l && x.name.is_some());
-        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashSet::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new() };
+        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new() };
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
             match &stmt.kind {
                 MirStmtKind::InterfaceLend { dst, addr: MirOperand::Local(a), concrete_size, .. } => {
@@ -374,8 +374,8 @@ impl<'a> Frame<'a> {
                 MirStmtKind::LoadCapture { dst, offset, access: crate::CaptureAccess::Borrowed, .. } => {
                     frame.borrowed_captures.insert(*dst, *offset);
                 }
-                MirStmtKind::BindPlace { dst, .. } => {
-                    frame.place_bound.insert(*dst);
+                MirStmtKind::BindPlace { dst, addr } => {
+                    frame.place_bound.insert(*dst, *addr);
                 }
                 _ => {}
             }
@@ -634,12 +634,18 @@ impl<'a> Frame<'a> {
         Some(Region { root: p.root, off: p.off, len: if p.dynamic { u32::MAX } else { p.len } })
     }
 
-    /// `len` bytes at `off` past where `addr` points.
+    /// `len` bytes at `off` past where `addr` points. "All of it" through
+    /// a field is all of that field: a callee handed `g.xs` can't reach
+    /// `g.width`.
     fn written(&self, addr: LocalId, off: u32, len: u32) -> Region {
         let p = self.place(addr);
         if p.dynamic {
             return Region { root: p.root, off: p.off, len: u32::MAX };
         }
+        let len = match (off, len, p.root != addr) {
+            (0, u32::MAX, true) => self.func.field_addrs.get(&addr).copied().filter(|_| p.len == u32::MAX).unwrap_or(p.len),
+            _ => len,
+        };
         Region { root: p.root, off: p.off.saturating_add(off), len }
     }
 
@@ -727,23 +733,27 @@ impl<'a> Frame<'a> {
 
     /// The variables one statement changes where they live: a new value
     /// (`n = 5`, a store over a part), elements written or removed, a
-    /// resize, or a `mutate` loan to a call. A closure call is left out:
-    /// a closure that writes what it captured is MC2's business.
+    /// resize, or a `mutate` loan to a call. A closure call's writes come
+    /// from its footprint (`limits::check`).
     fn changes(&self, stmt: &MirStmt, replaces: &Replaces, modes: &Modes) -> Vec<Region> {
         let mut out: Vec<Region> = Vec::new();
-        // The bytes `l` names: a field of its root, or all of it.
+        // The bytes `l` names: a field of its root, or all of it. A field's
+        // address (`mutate g.xs`) carries its size from lowering.
         let part = |l: LocalId| {
             let p = self.place(l);
-            let whole = p.dynamic || p.len == 0 || p.root == l;
-            Region { root: p.root, off: if whole { 0 } else { p.off }, len: if whole { u32::MAX } else { p.len } }
+            let len = match self.func.field_addrs.get(&l) {
+                Some(n) if p.len == u32::MAX => *n,
+                _ => p.len,
+            };
+            let whole = p.dynamic || len == 0 || p.root == l;
+            Region { root: p.root, off: if whole { 0 } else { p.off }, len: if whole { u32::MAX } else { len } }
         };
         match &stmt.kind {
             MirStmtKind::ClosureCall { .. } => return out,
             MirStmtKind::ArrayStore { base, .. } => out.push(part(*base)),
-            // `es[0].x = 7` writes into an element `es` holds: a change to
-            // `es` for anything reading its elements.
-            MirStmtKind::Store { addr, .. } => out.extend(self.containers.get(&self.place(*addr).root).copied()),
-            MirStmtKind::Assign { dst, .. } if self.func.locals.iter().any(|x| x.id == *dst && x.name.is_some()) => {
+            MirStmtKind::Assign { dst, .. }
+                if self.place_bound.contains_key(dst) || self.func.locals.iter().any(|x| x.id == *dst && x.name.is_some()) =>
+            {
                 out.push(Region { root: *dst, off: 0, len: u32::MAX });
             }
             MirStmtKind::Call { func, args, .. } => {
@@ -758,7 +768,17 @@ impl<'a> Frame<'a> {
         out.extend(self.resizes(stmt, replaces).into_iter().map(|(r, ..)| r));
         out.extend(self.element_writes(stmt, replaces));
         out.extend(self.refills(stmt, replaces));
-        out
+        // A write to an element, or through a name bound to a place
+        // (`for mutate x in v`), changes what holds it.
+        out.into_iter()
+            .map(|r| match self.containers.get(&r.root) {
+                Some(c) => *c,
+                None => match self.place_bound.get(&r.root) {
+                    Some(a) => self.containers.get(a).copied().unwrap_or_else(|| part(*a)),
+                    None => r,
+                },
+            })
+            .collect()
     }
 
     /// The variables whose storage view `v` reads.
@@ -887,7 +907,7 @@ impl<'a> Frame<'a> {
     fn element_stores(&self, stmt: &MirStmt) -> Vec<Region> {
         let at = match &stmt.kind {
             MirStmtKind::Store { addr, .. } => *addr,
-            MirStmtKind::Assign { dst, .. } if self.place_bound.contains(dst) => *dst,
+            MirStmtKind::Assign { dst, .. } if self.place_bound.contains_key(dst) => *dst,
             _ => return Vec::new(),
         };
         self.containers.get(&at).or_else(|| self.containers.get(&self.place(at).root)).copied().into_iter().collect()
