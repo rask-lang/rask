@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+func main() {}
+
+public struct Node {
+    public kids: Vec<Node>
+    public v: u8
+}
+
+public func count(n: Node) -> i64 {
+    mut c = 1
+    for k in n.kids {
+        c += count(k)
+    }
+    return c
+}

@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+import shrinking
+
+// A big first input must not use up the shrinking before the later ones
+// get their turn (#2401).
+claim tree_then_int(n: shrinking.Node, x: u64) {
+    if x >= 1000 {
+        assert shrinking.count(n) < 120
+    }
+}
+
+claim tree_then_vec(n: shrinking.Node, xs: Vec<u8>) {
+    if xs.len() >= 3 {
+        assert shrinking.count(n) < 60
+    }
+}

@@ -424,3 +424,14 @@ fn a_type_with_its_own_generator_is_built_through_it_and_shrinks() {
     // And shrunk like any other input.
     assert!(run.stderr.contains("counterexample: s = Sorted(items: [0]), x = -1"), "{}", run.stderr);
 }
+
+#[test]
+fn every_input_is_shrunk_however_big_the_first_one_is() {
+    let dir = copy_of("shrinking");
+    let run = rask(&dir, &["check", "--claims", "."]);
+    assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+    let stderr = run.stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(stderr.contains("v: 0)], v: 0), x = 1000"), "{}", run.stderr);
+    assert!(stderr.contains("v: 0)], v: 0), xs = [0, 0, 0]"), "{}", run.stderr);
+    assert!(!stderr.contains("v: 1"), "every node's value shrinks to 0:\n{}", run.stderr);
+}

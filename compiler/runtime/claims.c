@@ -649,12 +649,65 @@ static int used_before(const uint8_t *bar, size_t bar_len) {
     return memcmp(ch_used, bar, used) < 0;
 }
 
-// Shrink mode. The file's first line is the smallest failing input so far,
-// each line after it a candidate, smallest first. One record per candidate,
-// up to the first that fails and used fewer or lower bytes than the first
-// line: that's the one the shrinker keeps, so the rest would only cost time.
+// One edit of a shrink pass, applied to `cur` into `out`. 0 when it doesn't
+// fit `cur` any more (an earlier edit in the pass made it shorter).
+//   d <i> <n>        delete n bytes at i
+//   z <i> <n>        zero n bytes at i
+//   s <i> <v>        set byte i to v
+//   w <i> <w> <k>    lower the w-byte big-endian number at i by 2^k
+static int apply_edit(const char *line, const uint8_t *cur, size_t cur_len, uint8_t *out, size_t *out_len) {
+    char op;
+    long long i, a, k = 0;
+    int got = sscanf(line, "%c %lld %lld %lld", &op, &i, &a, &k);
+    if (got < 3 || i < 0 || a < 0) return 0;
+    size_t at = (size_t)i, n = (size_t)a;
+    memcpy(out, cur, cur_len);
+    *out_len = cur_len;
+    switch (op) {
+    case 'd':
+        if (at + n > cur_len) return 0;
+        memmove(out + at, cur + at + n, cur_len - at - n);
+        *out_len = cur_len - n;
+        return 1;
+    case 'z':
+        if (at + n > cur_len) return 0;
+        memset(out + at, 0, n);
+        return 1;
+    case 's':
+        if (at >= cur_len || n > 255) return 0;
+        out[at] = (uint8_t)n;
+        return 1;
+    case 'w': {
+        if (got < 4 || n < 1 || n > 8 || at + n > cur_len || k < 0 || k >= (long long)(8 * n)) return 0;
+        uint64_t v = 0;
+        for (size_t j = 0; j < n; j++) v = (v << 8) | cur[at + j];
+        uint64_t step = 1ULL << k;
+        if (v < step) return 0;
+        v -= step;
+        for (size_t j = n; j-- > 0;) { out[at + j] = (uint8_t)v; v >>= 8; }
+        return 1;
+    }
+    default:
+        return 0;
+    }
+}
+
+// Shorter first, then lower: the order the shrinker keeps.
+static int bytes_before(const uint8_t *a, size_t a_len, const uint8_t *b, size_t b_len) {
+    if (a_len != b_len) return a_len < b_len;
+    return memcmp(a, b, a_len) < 0;
+}
+
+// Shrink mode, one greedy pass. The file's first line is the smallest failing
+// input so far, each line after it an edit. Every edit is applied to the best
+// input the pass has reached, and kept when the result still fails and used
+// fewer or lower bytes. One record per edit kept. A pass over a tree and an
+// integer after it shrinks both, where taking one step per run spent the
+// shrinker's rounds on the tree (#2401).
+//
 // A candidate's input can read more bytes than the candidate holds (a
-// deleted byte read anyway, as a zero), so failing alone isn't enough.
+// deleted byte read anyway, as a zero), so failing alone isn't enough: what
+// it used is compared.
 static int64_t run_candidates(void (*fn)(void), const char *name, uint64_t seed, int64_t budget) {
     FILE *f = fopen(cfg_shrink_path, "r");
     if (!f) {
@@ -662,21 +715,29 @@ static int64_t run_candidates(void (*fn)(void), const char *name, uint64_t seed,
         return 1;
     }
     static char line[2 * SAMPLE_BYTES + 8];
-    static uint8_t bar[SAMPLE_BYTES];
-    size_t bar_len = fgets(line, sizeof line, f) ? parse_hex(line, bar) : 0;
+    static uint8_t cur[SAMPLE_BYTES];
+    static uint8_t cand[SAMPLE_BYTES];
+    size_t cur_len = fgets(line, sizeof line, f) ? parse_hex(line, cur) : 0;
     int64_t j = 0;
     while (fgets(line, sizeof line, f)) {
-        ch_len = parse_hex(line, ch_bytes);
+        size_t cand_len;
+        if (!apply_edit(line, cur, cur_len, cand, &cand_len)) continue;
+        if (!bytes_before(cand, cand_len, cur, cur_len)) continue;
+        memcpy(ch_bytes, cand, cand_len);
+        ch_len = cand_len;
         char *msg;
         int out = run_input(fn, input_sim_seed(seed, cfg_shrink_input), budget, &msg);
-        printf("%s{\"claim\":\"", rask_test_record_mark());
-        rask_test_json_escaped(name);
-        printf("\",\"candidate\":%lld,", (long long)j++);
-        print_input_fields(out, msg);
-        printf("}\n");
-        fflush(stdout);
+        if (out == OUT_FAIL && used_before(cur, cur_len)) {
+            printf("%s{\"claim\":\"", rask_test_record_mark());
+            rask_test_json_escaped(name);
+            printf("\",\"candidate\":%lld,", (long long)j++);
+            print_input_fields(out, msg);
+            printf("}\n");
+            fflush(stdout);
+            cur_len = ch_pos < SAMPLE_BYTES ? ch_pos : SAMPLE_BYTES;
+            memcpy(cur, ch_used, cur_len);
+        }
         free(msg);
-        if (out == OUT_FAIL && used_before(bar, bar_len)) break;
     }
     fclose(f);
     return 0;

@@ -1221,12 +1221,13 @@ fn shrink(bin: &Path, claim: usize, fail: &Record, env: &[(&str, String)]) -> (S
     }
     let mut best = Best { bytes: unhex(&fail.choices), input: fail.input.clone(), error: fail.error.clone() };
     let path = std::env::temp_dir().join(format!("rask_claims_shrink_{}", process::id()));
-    for _round in 0..200 {
-        let candidates = candidates(&best.bytes);
-        // The best so far goes first: the runner stops at the first
-        // candidate that fails and comes before it.
+    // Each pass keeps every edit that still fails, so it ends when one keeps
+    // nothing. Every kept edit makes the input strictly smaller, so passes
+    // can't go on forever; the cap is for an input that shrinks a byte a pass.
+    for _pass in 0..200 {
+        let edits = candidates(&best.bytes);
         let text: String =
-            std::iter::once(&best.bytes).chain(&candidates).map(|c| hex(c) + "\n").collect();
+            std::iter::once(hex(&best.bytes)).chain(edits.iter().map(Edit::line)).map(|l| l + "\n").collect();
         if std::fs::write(&path, text).is_err() {
             break;
         }
@@ -1234,11 +1235,13 @@ fn shrink(bin: &Path, claim: usize, fail: &Record, env: &[(&str, String)]) -> (S
         let mut with = env.to_vec();
         with.push(("RASK_CLAIM_SHRINK", spec));
         let (records, _, _) = run_bin(bin, &with);
+        // The runner reports each edit it kept, each smaller than the last.
         let next = records
             .into_iter()
             .filter(|r| r.result == "fail")
             .map(|r| (unhex(&r.choices), r.input, r.error))
-            .find(|(bytes, _, _)| smaller_than(bytes, &best.bytes));
+            .filter(|(bytes, _, _)| smaller_than(bytes, &best.bytes))
+            .min_by(|a, b| order(&a.0, &b.0));
         let Some(next) = next else { break };
         if std::env::var_os("RASK_CLAIMS_DUMP").is_some() {
             eprintln!("shrink: {} -> {} ({})", hex(&best.bytes), hex(&next.0), next.1);
@@ -1266,10 +1269,54 @@ fn smaller_than(a: &[u8], b: &[u8]) -> bool {
     order(a, b).is_lt()
 }
 
-/// Byte strings a step smaller than `b`: a run deleted or zeroed, a byte
-/// zeroed, halved or lowered by one, a wide integer lowered. Bytes past the
-/// end read as zero, so all of them make the input smaller or leave it alone.
-fn candidates(b: &[u8]) -> Vec<Vec<u8>> {
+/// One step smaller, as the runner applies it to the best input its pass has
+/// reached so far (claims.c `apply_edit`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Edit {
+    Delete { at: usize, len: usize },
+    Zero { at: usize, len: usize },
+    Set { at: usize, to: u8 },
+    /// The `width`-byte big-endian number at `at`, lowered by `1 << bit`.
+    Lower { at: usize, width: usize, bit: u32 },
+}
+
+impl Edit {
+    fn line(&self) -> String {
+        match *self {
+            Edit::Delete { at, len } => format!("d {at} {len}"),
+            Edit::Zero { at, len } => format!("z {at} {len}"),
+            Edit::Set { at, to } => format!("s {at} {to}"),
+            Edit::Lower { at, width, bit } => format!("w {at} {width} {bit}"),
+        }
+    }
+
+    /// What the edit makes of `b`, or `None` where it doesn't fit.
+    fn apply(&self, b: &[u8]) -> Option<Vec<u8>> {
+        let mut c = b.to_vec();
+        match *self {
+            Edit::Delete { at, len } => {
+                c.drain(at..at.checked_add(len).filter(|&e| e <= b.len())?);
+            }
+            Edit::Zero { at, len } => c.get_mut(at..at.checked_add(len)?)?.fill(0),
+            Edit::Set { at, to } => *c.get_mut(at)? = to,
+            Edit::Lower { at, width, bit } => {
+                let run = c.get_mut(at..at.checked_add(width)?)?;
+                let v = run.iter().fold(0u64, |acc, x| (acc << 8) | *x as u64);
+                let lower = v.checked_sub(1u64 << bit)?;
+                run.copy_from_slice(&lower.to_be_bytes()[8 - width..]);
+            }
+        }
+        Some(c)
+    }
+}
+
+/// Edits a step smaller than `b`: a run deleted or zeroed, a byte zeroed,
+/// halved or lowered by one, a wide integer lowered. Bytes past the end read
+/// as zero, so all of them make the input smaller or leave it alone.
+///
+/// A pass applies them in this order, each to whatever the ones before it
+/// left, so the order is the smallest result first, as judged against `b`.
+fn candidates(b: &[u8]) -> Vec<Edit> {
     let mut out = Vec::new();
     // At every offset, not only multiples of the run's length: one list
     // element is a few bytes wherever it starts, and an empty one left behind
@@ -1280,29 +1327,21 @@ fn candidates(b: &[u8]) -> Vec<Vec<u8>> {
         if size == 0 {
             continue;
         }
-        for i in 0..(b.len() + 1).saturating_sub(size) {
-            let mut c = b[..i].to_vec();
-            c.extend_from_slice(&b[i + size..]);
-            out.push(c);
+        for at in 0..(b.len() + 1).saturating_sub(size) {
+            out.push(Edit::Delete { at, len: size });
         }
     }
     // Zeroing a whole run clears the leftover choices of a big input (the
     // values in a hundred-node tree) in a few rounds instead of one per byte.
     for size in [64usize, 16, 4, 2] {
-        for i in 0..(b.len() + 1).saturating_sub(size) {
-            let mut c = b.to_vec();
-            c[i..i + size].fill(0);
-            out.push(c);
+        for at in 0..(b.len() + 1).saturating_sub(size) {
+            out.push(Edit::Zero { at, len: size });
         }
     }
-    for i in 0..b.len() {
-        if b[i] != 0 {
-            for v in [0u8, b[i] / 2, b[i] - 1] {
-                if v < b[i] {
-                    let mut c = b.to_vec();
-                    c[i] = v;
-                    out.push(c);
-                }
+    for (at, &x) in b.iter().enumerate() {
+        for to in [0u8, x / 2, x.wrapping_sub(1)] {
+            if to < x {
+                out.push(Edit::Set { at, to });
             }
         }
     }
@@ -1314,35 +1353,32 @@ fn candidates(b: &[u8]) -> Vec<Vec<u8>> {
     // first, they'd crowd out every step past the input's first bytes.
     let mut wide = Vec::new();
     for width in [2usize, 4, 8] {
-        for i in 0..b.len().saturating_sub(width - 1) {
-            let v = b[i..i + width].iter().fold(0u64, |acc, x| (acc << 8) | *x as u64);
-            for k in 0..(width * 8) as u32 {
-                let Some(lower) = v.checked_sub(1u64 << k) else { break };
-                let mut c = b.to_vec();
-                for (j, byte) in lower.to_be_bytes()[8 - width..].iter().enumerate() {
-                    c[i + j] = *byte;
-                }
-                wide.push(c);
+        for at in 0..b.len().saturating_sub(width - 1) {
+            for bit in 0..(width * 8) as u32 {
+                wide.push(Edit::Lower { at, width, bit });
             }
         }
     }
     out.extend(tidy(wide, b));
     out.truncate(MAX_CANDIDATES);
-    // Smallest first: the runner stops at the first that fails and is smaller.
-    out.sort_by(|x, y| order(x, y));
-    out
+    // Smallest first, as judged against `b`. `tidy` kept only edits that fit.
+    let mut keyed: Vec<(Vec<u8>, Edit)> = out.into_iter().filter_map(|e| Some((e.apply(b)?, e))).collect();
+    keyed.sort_by(|x, y| order(&x.0, &y.0));
+    keyed.into_iter().map(|(_, e)| e).collect()
 }
 
-/// Candidates one run of the claim tries, at most.
+/// Edits one pass tries, at most.
 const MAX_CANDIDATES: usize = 6000;
 
-/// Distinct, smaller than `b`, smallest first, at most `MAX_CANDIDATES`.
-fn tidy(mut v: Vec<Vec<u8>>, b: &[u8]) -> Vec<Vec<u8>> {
-    v.retain(|c| smaller_than(c, b));
-    v.sort_by(|x, y| order(x, y));
-    v.dedup();
+/// Edits that make `b` smaller, each result once, smallest first, at most
+/// `MAX_CANDIDATES`.
+fn tidy(v: Vec<Edit>, b: &[u8]) -> Vec<Edit> {
+    let mut v: Vec<(Vec<u8>, Edit)> =
+        v.into_iter().filter_map(|e| Some((e.apply(b)?, e))).filter(|(c, _)| smaller_than(c, b)).collect();
+    v.sort_by(|x, y| order(&x.0, &y.0));
+    v.dedup_by(|x, y| x.0 == y.0);
     v.truncate(MAX_CANDIDATES);
-    v
+    v.into_iter().map(|(_, e)| e).collect()
 }
 
 fn hex(b: &[u8]) -> String {
