@@ -5,7 +5,7 @@
 use crate::call_abi::CallAbi;
 use crate::FieldAccess;
 use super::{
-    binop_result_type, is_widening_arithmetic, lower_binop,
+    binop_result_type, is_comparison, is_widening_arithmetic, lower_binop,
     lower_unaryop, operator_method_to_binop, operator_method_to_unaryop, LoopContext,
     LoweringError, MirLowerer, TypedOperand,
 };
@@ -2275,7 +2275,10 @@ impl<'a> MirLowerer<'a> {
             // wrap the bare side, which is what every other position does
             // and what the interpreter answers (#834).
             let (left_op, right_op) = if matches!(mir_op, crate::operand::BinOp::Eq | crate::operand::BinOp::Ne) {
-                self.align_optional_compare(left_op, &left_ty, right_op, &right_ty)
+                match self.align_optional_compare(mir_op, left_op, &left_ty, right_op, &right_ty) {
+                    super::OptionalCompare::Operands(l, r) => (l, r),
+                    super::OptionalCompare::Answered(v) => return Ok((v, MirType::Bool)),
+                }
             } else {
                 (left_op, right_op)
             };
@@ -9161,7 +9164,10 @@ impl<'a> MirLowerer<'a> {
                 // `a == v` is `a.eq(v)` after desugaring, so the optional/bare
                 // mismatch arrives here rather than at the `Binary` arm (#834).
                 let (lhs, rhs) = if matches!(mir_binop, crate::operand::BinOp::Eq | crate::operand::BinOp::Ne) {
-                    self.align_optional_compare(obj_op.clone(), obj_ty, rhs, &rhs_ty)
+                    match self.align_optional_compare(mir_binop, obj_op.clone(), obj_ty, rhs, &rhs_ty) {
+                        super::OptionalCompare::Operands(l, r) => (l, r),
+                        super::OptionalCompare::Answered(v) => return Ok(Some((v, MirType::Bool))),
+                    }
                 } else {
                     (obj_op.clone(), rhs)
                 };
@@ -9211,7 +9217,17 @@ impl<'a> MirLowerer<'a> {
         rhs: MirOperand,
         rhs_ty: &MirType,
     ) -> (MirOperand, MirOperand, MirType) {
-        if !is_widening_arithmetic(op) || !lhs_ty.is_int_like() || !rhs_ty.is_int_like() || lhs_ty == rhs_ty {
+        if !lhs_ty.is_int_like() || !rhs_ty.is_int_like() || lhs_ty == rhs_ty {
+            return (lhs, rhs, lhs_ty.clone());
+        }
+        // A compare of one signedness meets at the wider width too; codegen
+        // otherwise read the right side at the left's width and cut it down,
+        // so `1u8 == 257u16` was true. A signed and an unsigned side have no
+        // common type in general (none over `u128`), and codegen answers that
+        // pair by value from each side's own width.
+        let widens = is_widening_arithmetic(op)
+            || (is_comparison(op) && lhs_ty.is_unsigned() == rhs_ty.is_unsigned());
+        if !widens {
             return (lhs, rhs, lhs_ty.clone());
         }
         if rask_layout::size_of(rhs_ty, self.ctx.target()) > rask_layout::size_of(lhs_ty, self.ctx.target()) {

@@ -128,3 +128,45 @@ test "a negative number never equals an unsigned optional" {
     assert seven == s
     assert s == seven
 }
+
+// Over `u128` no signed type holds both sides, so the compare goes tag then
+// payload, and the payload compare is the bare 128-bit mixed one (#2419).
+test "a u128 optional compares with a signed number by value" {
+    let top: u128? = 340282366920938463463374607431768211455
+    let neg: i8 = -1
+    assert top != neg
+    assert neg != top
+    let oneg: i8? = neg
+    assert top != oneg
+    let five: u128? = 5
+    let f: i64 = 5
+    assert five == f
+    assert f == five
+    let gone: u128? = none
+    let also: i8? = none
+    assert gone == also
+    assert gone != neg
+    assert also != five
+}
+
+// The optional's payload narrower than the other side: its compare must not
+// cut the wider value down to the payload's width (#2419).
+test "a narrow optional compares with a wider number by value" {
+    let a: u8? = 1
+    let b: i16 = 257
+    assert a != b
+    assert b != a
+    let c: i16? = 257
+    assert a != c
+    let d: u32? = 5
+    let e: i64 = 4294967301
+    assert d != e
+    let f: i8? = 1
+    let g: u64 = 257
+    assert f != g
+    let h: i8? = -1
+    let i: u16 = 65535
+    assert h != i
+    let j: u32? = 5
+    assert !j.eq(4294967301 as i64)
+}
