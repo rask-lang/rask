@@ -4431,10 +4431,8 @@ impl<'a> MirLowerer<'a> {
         let exit_block = self.builder.create_block();
 
         // CF25: allocate result slot so break-with-value can store to it
-        let result_local = self.builder.alloc_local(
-            "__loop_result".to_string(),
-            MirType::I64,
-        );
+        let result_local = self.builder.alloc_temp(MirType::I64);
+        self.builder.note_branch_result(result_local);
 
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
             target: loop_block,

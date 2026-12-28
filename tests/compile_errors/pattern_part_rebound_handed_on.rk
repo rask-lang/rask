@@ -136,6 +136,39 @@ func grown(p: Pocket) -> usize {
     return x.len()
 }
 
+// A loop's value is where its `break` leaves it: the same as an `if`'s.
+func returned_loop(p: Pocket) -> Vec<i64> {
+    return loop {
+        break match p {
+            // ERROR: `items` belongs to the caller [E0872]
+            Full(items) => items
+            Empty => Vec.new()
+        }
+    }
+}
+
+func eaten_loop(p: Pocket) -> usize {
+    return eat(loop {
+        break match p {
+            // ERROR: cannot give away `items` [E0899]
+            Full(items) => items
+            Empty => Vec.new()
+        }
+    })
+}
+
+func grown_loop(p: Pocket) -> usize {
+    mut x = loop {
+        break match p {
+            // ERROR: cannot give away `items` [E0899]
+            Full(items) => items
+            Empty => Vec.new()
+        }
+    }
+    x.push(1)
+    return x.len()
+}
+
 func make(n: i32) -> Guard {
     return Guard(id: n)
 }

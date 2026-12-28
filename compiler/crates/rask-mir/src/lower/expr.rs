@@ -2623,10 +2623,14 @@ impl<'a> MirLowerer<'a> {
                 .ctx
                 .lookup_node_type(expr.id)
                 .unwrap_or(MirType::I64);
-            let result_local = self.builder.alloc_local(
-                "__loop_result".to_string(),
-                result_ty.clone(),
-            );
+            // The slot is the loop's own value, not a name the program
+            // wrote: what each `break v` puts in it is handed on wherever
+            // the loop's value goes. Named, the move check left it to the
+            // views check, which follows only written names, so
+            // `eat(loop { break match p { Full(items) => items … } })`
+            // gave the caller's vector away unnoticed.
+            let result_local = self.builder.alloc_temp(result_ty.clone());
+            self.builder.note_branch_result(result_local);
             let loop_block = self.builder.create_block();
             let exit_block = self.builder.create_block();
 
