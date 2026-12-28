@@ -716,6 +716,15 @@ pub enum OwnershipErrorKind {
         via: ClosureEscape,
     },
 
+    /// MC1 / MC3: `given` handed to a new owner, or freed (`freed`), while
+    /// `holder`, a closure or sequence that reads it where it lives, is
+    /// still used.
+    PointedAtGiven {
+        given: String,
+        freed: bool,
+        holder: Option<String>,
+    },
+
     /// A spawned task writes a capture nothing reads back. The task works on a
     /// copy that dies with it, so the write goes nowhere.
     TaskWriteLost {

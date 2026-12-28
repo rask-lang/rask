@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A generic struct at a raw-pointer type argument gets its own layout, so
+// the fields beside the pointer keep their size (#2444). Its methods run
+// at that instance too, and a `*T` or `func(T)` field of another generic
+// gets its argument filled in.
+
+struct Two<A, B> {
+    a: A
+    b: B
+}
+
+extend Two<A, B> {
+    func second(take self) -> B {
+        return self.b
+    }
+}
+
+enum Pick<A, B> {
+    L(A)
+    R(B)
+}
+
+extend Pick<A, B> {
+    func is_right(self) -> bool {
+        match self {
+            Pick.L => return false
+            Pick.R => return true
+        }
+    }
+}
+
+struct Wrap<T> {
+    inner: Two<*T, string>
+    tail: string
+}
+
+struct Calls<T> {
+    inner: Two<func(T) -> T, string>
+    tail: string
+}
+
+test "a string beside a raw pointer keeps its length" {
+    let xs: Vec<c_int> = [3, 4, 5]
+    let p = xs.as_ptr()
+    let s = "a long heap string for the struct xxxxxxxxxxxxxxxxxxxxxx".to_uppercase()
+    let two = Two(a: p, b: s)
+    check two.b.len() == 56
+    check two.b.starts_with("A LONG")
+}
+
+test "a pointer in the second slot" {
+    let xs: Vec<c_int> = [7, 8]
+    let two = Two(a: "another long heap string, upper cased".to_uppercase(), b: xs.as_ptr())
+    check two.a.len() == 37
+}
+
+test "a method runs at the pointer instance" {
+    let xs: Vec<c_int> = [3, 4, 5]
+    let two = Two(a: xs.as_ptr(), b: "a heap string handed back by a method".to_uppercase())
+    check two.second().len() == 37
+    let pick: Pick<*c_int, string> = Pick.R("an enum payload on the heap".to_uppercase())
+    check pick.is_right()
+}
+
+test "a pointer to a type parameter inside another generic" {
+    let xs: Vec<i64> = [3, 4, 5]
+    let w = Wrap(inner: Two(a: xs.as_ptr(), b: "inner heap string beside a pointer".to_uppercase()), tail: "tail heap string".to_uppercase())
+    check w.inner.b.len() == 34
+    check w.tail == "TAIL HEAP STRING"
+}
+
+test "a function of a type parameter inside another generic" {
+    let f: func(i64) -> i64 = |x| x + 1
+    let c = Calls(inner: Two(a: f, b: "inner heap string beside a function".to_uppercase()), tail: "tail".to_uppercase())
+    check c.inner.b.len() == 35
+    check (c.inner.a)(1) == 2
+}

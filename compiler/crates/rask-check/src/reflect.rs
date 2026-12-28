@@ -481,13 +481,10 @@ fn satisfies(types: &TypeTable, ty: &Type, iface: &TypeExpr) -> bool {
         .is_ok()
 }
 
-/// `reflect.methods<T>()`: every method a `T` has — what `T.name(…)` or
-/// `t.name(…)` can call. Declared, conformance and derived methods alike, in
-/// the order the checker recorded them. A method from an `extend` block whose
-/// header or `where` clause this instantiation doesn't meet isn't one of its
-/// methods: `Vec<f64>` has no `sort`.
-pub fn methods(types: &TypeTable, ty: &Type) -> Result<Vec<MethodFact>, String> {
-    let c = concrete(types, ty, "methods")?;
+/// The methods an instance has, each with its type parameters bound: those
+/// from an `extend` block whose header and `where` clause it meets. `extend
+/// Bx<i64>` gives a `Bx<string>` nothing.
+fn applicable<'t>(types: &TypeTable, c: &Concrete<'t>) -> Vec<(&'t rask_types::MethodSig, HashMap<String, Type>)> {
     let sigs: &[rask_types::MethodSig] = match c.def {
         TypeDef::Struct { methods, .. }
         | TypeDef::Enum { methods, .. }
@@ -501,7 +498,7 @@ pub fn methods(types: &TypeTable, ty: &Type) -> Result<Vec<MethodFact>, String> 
         .iter()
         .map(|p| GenericArg::Type(Box::new(c.subst[p].clone())))
         .collect();
-    let mut out: Vec<MethodFact> = Vec::new();
+    let mut out = Vec::new();
     for sig in sigs {
         let mut subst = c.subst.clone();
         subst.insert("Self".to_string(), c.ty.clone());
@@ -529,6 +526,28 @@ pub fn methods(types: &TypeTable, ty: &Type) -> Result<Vec<MethodFact>, String> 
         if !meets_where {
             continue;
         }
+        out.push((sig, subst));
+    }
+    out
+}
+
+/// The method `name` a value of `ty` has, by the same reading as `methods`:
+/// a block whose header or `where` clause this instance doesn't meet gives
+/// it nothing. `None` for a type with no declaration.
+pub fn instance_method<'t>(types: &'t TypeTable, ty: &Type, name: &str) -> Option<&'t rask_types::MethodSig> {
+    let c = concrete(types, ty, "methods").ok()?;
+    applicable(types, &c).into_iter().map(|(sig, _)| sig).find(|sig| sig.name == name)
+}
+
+/// `reflect.methods<T>()`: every method a `T` has — what `T.name(…)` or
+/// `t.name(…)` can call. Declared, conformance and derived methods alike, in
+/// the order the checker recorded them. A method from an `extend` block whose
+/// header or `where` clause this instantiation doesn't meet isn't one of its
+/// methods: `Vec<f64>` has no `sort`.
+pub fn methods(types: &TypeTable, ty: &Type) -> Result<Vec<MethodFact>, String> {
+    let c = concrete(types, ty, "methods")?;
+    let mut out: Vec<MethodFact> = Vec::new();
+    for (sig, subst) in applicable(types, &c) {
         let name = rask_stdlib::operators::method_display(&sig.name).to_string();
         let ret = crate::substitute_type(&sig.ret, &subst);
         let fact = MethodFact {

@@ -2004,6 +2004,19 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_why("a closure that outlives its frame carries what it captured (CM1), but a borrow lent by a `with` block or a borrowed parameter isn't the frame's to give, so there is nothing to carry (SL2)")
             }
 
+            PointedAtGiven { given, freed, holder } => {
+                let (verb, does) = if *freed { ("freed", "frees") } else { ("given away", "gives away") };
+                let who = holder.as_ref().map_or("a closure".to_string(), |h| format!("`{h}`"));
+                let fix_who = holder.as_ref().map_or("the closure".to_string(), |h| format!("`{h}`"));
+                Diagnostic::error(format!("`{given}` {verb} while {who} still reads it"))
+                    .with_code("E0861")
+                    .with_primary(self.span, format!("this {does} `{given}` while {who} can still read it"))
+                    .with_fix(format!(
+                        "finish with {fix_who} before this line, or hand on a copy: `{given}.clone()`"
+                    ))
+                    .with_why("a closure that stays in its frame reads what it captured where it lives, rather than copying it, and so does a sequence built over a variable (mem.closures/MC1, MC3). Handing the variable to a new owner, or freeing it, takes that storage away while the closure can still read it")
+            }
+
             TaskWriteLost { name, spawn_span } => {
                 Diagnostic::error(format!(
                     "`{}` is written in a task and nothing reads it back",
