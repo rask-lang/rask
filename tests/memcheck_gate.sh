@@ -76,6 +76,7 @@ broken=0
 died=0
 fixed=()
 failures=()
+new_names=()
 unran=()
 crashed=()
 
@@ -207,6 +208,7 @@ for file in "${FILES[@]}"; do
     else
       bad=$((bad + 1))
       failures+=("$name.rk — $detail")
+      new_names+=("$name")
     fi
   elif [ "$rc" -ge 128 ]; then
     # Killed by a signal with memcheck silent, which is a different thing from
@@ -235,6 +237,13 @@ done
 
 echo "──────────────────────────────────────────────────"
 for f in "${failures[@]}"; do echo "MEMCHECK: $f"; done
+# The first report in full, stack and origin included. A finding that comes
+# and goes may never be seen again, and its first line alone ("Invalid write
+# of size 4") says nothing about where (#2163, #2191).
+for name in "${new_names[@]}"; do
+  echo "── $name.rk, first valgrind report ──"
+  sed -E 's/^==[0-9]+== ?//' "$WORK/$name.vg" | awk 'NR > 1 && $0 == "" { exit } { print "  " $0 }' | head -60
+done
 for f in "${fixed[@]}"; do echo "NO LONGER TRIPS MEMCHECK (delete its line from known_memcheck.txt): $f"; done
 for f in "${crashed[@]}"; do echo "DIED WITH NOTHING FROM MEMCHECK: $f"; done
 for f in "${unran[@]}"; do echo "NOT MEASURED: $f"; done

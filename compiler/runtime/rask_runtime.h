@@ -491,8 +491,6 @@ void     rask_vec_sort_by(RaskVec *v, int64_t comparator, int64_t pass);
 RASK_PANICS void rask_vec_sort_by_keys(RaskVec *v, RaskVec *keys, int64_t comparator, int64_t pass);
 void     rask_vec_reverse(RaskVec *v);
 void     rask_vec_swap(RaskVec *v, int64_t i, int64_t j);
-int64_t  rask_vec_contains(const RaskVec *v, const void *elem);
-void     rask_vec_dedup(RaskVec *v);
 void    *rask_vec_first(const RaskVec *v);
 void    *rask_vec_last(const RaskVec *v);
 
@@ -844,7 +842,6 @@ void     rask_vec_join(RaskStr *out, const RaskVec *src, const RaskStr *sep);
 void     rask_vec_join_scalar(RaskStr *out, const RaskVec *src, const RaskStr *sep,
                               int64_t kind);
 void     rask_vec_debug(RaskStr *out, const RaskVec *src, int64_t kind);
-int64_t  rask_vec_contains_str(const RaskVec *v, const RaskStr *needle);
 
 // ─── Map ────────────────────────────────────────────────────
 // Open-addressing hash map with linear probing.

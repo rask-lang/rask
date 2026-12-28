@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `Vec.contains` and `remove_adjacent_duplicates` compare with `==`, the
+// element type's own `eq` (#2454). Both used to compare raw bytes natively,
+// which said an enum with a payload, a Vec of Vecs, or two equal strings held
+// in a struct were different. The interpreter got the enum right and the
+// nested Vec wrong.
+
+enum Col { Red, Rgb(i64) }
+
+struct Named { name: string }
+
+struct Loose { a: i64 }
+extend Loose { func eq(self, other: Loose) -> bool { return true } }
+
+test "an enum with a payload" {
+    let e = Vec.from([Col.Rgb(5), Col.Red])
+    assert e.contains(Col.Rgb(5))
+    assert e.contains(Col.Red)
+    assert !e.contains(Col.Rgb(6))
+}
+
+test "a vector of vectors" {
+    let f = Vec.from([Vec.from([1]), Vec.from([2])])
+    assert f.contains(Vec.from([2]))
+    assert !f.contains(Vec.from([3]))
+}
+
+test "strings, alone and inside a struct" {
+    let c = "c"
+    let x = "x"
+    let s = Vec.from(["ab", "cd"])
+    assert s.contains("{c}d")
+    let n = Vec.from([Named(name: "{x}y")])
+    assert n.contains(Named(name: "xy"))
+}
+
+test "a type's own eq decides" {
+    let l = Vec.from([Loose(a: 1)])
+    assert l.contains(Loose(a: 2))
+}
+
+test "removing adjacent duplicates compares with eq" {
+    mut v = Vec.from([Vec.from([1]), Vec.from([1]), Vec.from([2]), Vec.from([1])])
+    v.remove_adjacent_duplicates()
+    assert v == Vec.from([Vec.from([1]), Vec.from([2]), Vec.from([1])])
+    mut c = Vec.from([Col.Rgb(1), Col.Rgb(1), Col.Red, Col.Red, Col.Rgb(2)])
+    c.remove_adjacent_duplicates()
+    assert c.len() == 3
+    let a = "a"
+    mut s = Vec.from(["{a}b", "ab", "c"])
+    s.remove_adjacent_duplicates()
+    assert s == Vec.from(["ab", "c"])
+}
