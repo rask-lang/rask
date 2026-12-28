@@ -209,7 +209,7 @@ impl TypeChecker {
             let Some(id) = self.types.get_type_id(owner) else { continue };
             for m in methods.iter().filter(|m| !m.is_comptime) {
                 let builds = self.types.literal_conversion_method() == Some(m.name.as_str())
-                    && [false, true].into_iter().any(|float| self.types.builds_from_literal(id, float));
+                    && [false, true].into_iter().any(|float| self.types.builds_from_literal(&Type::Named(id), id, float));
                 if builds {
                     self.errors.push(TypeError::LiteralConversionNotComptime {
                         ty: owner.to_string(),
@@ -1731,15 +1731,19 @@ impl TypeChecker {
             .collect();
         if let Some(interface_name) = &interface_name {
             self.types.record_conformance(type_id, interface_name);
-            // `Pair<string> implements Marker` holds for that instance only.
+            // `Pair<string> implements Marker` holds for that instance only,
+            // and so does `Two<A, A>` for the instances whose two match.
             let decl_params = self.types.get(type_id).map(|d| d.type_params().to_vec()).unwrap_or_default();
             let header_args = i.target_ty.args();
             let header_params = header_type_params(i, &self.types);
-            let concrete = header_args.len() == decl_params.len()
-                && header_args.iter().any(|a| !a.bare_name().is_some_and(|n| header_params.iter().any(|h| h == n)));
-            if concrete {
-                self.types.record_conformance_header(type_id, interface_name, header_args.to_vec(), header_params);
-            }
+            let bare: Vec<&str> = header_args
+                .iter()
+                .filter_map(|a| a.bare_name().filter(|n| header_params.iter().any(|h| h == n)))
+                .collect();
+            let distinct = bare.iter().collect::<std::collections::HashSet<_>>().len() == bare.len();
+            let concrete = header_args.len() == decl_params.len() && (bare.len() < header_args.len() || !distinct);
+            let patterns = if concrete { header_args.to_vec() } else { Vec::new() };
+            self.types.record_conformance_header(type_id, interface_name, patterns, header_params);
             // XC1: six interfaces belong to the package that declares the type.
             // Checked before the duplicate rule below, because a foreign block
             // claiming one of them is wrong whether or not the owner wrote one.

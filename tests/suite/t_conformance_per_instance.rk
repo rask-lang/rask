@@ -38,6 +38,47 @@ struct Holder<T> {
 
 Holder<Vec<T>> implements Marker {}
 
+struct Opt<T> {
+    a: T
+}
+
+Opt<T?> implements Marker {}
+
+struct Arr<T> {
+    a: T
+}
+
+Arr<[T; 2]> implements Marker {}
+
+struct Two<A, B> {
+    a: A
+    b: B
+}
+
+extend Two<A, A> {
+    public func shout(self) -> string {
+        return "same"
+    }
+}
+
+Two<A, A> implements Shout {}
+
+struct Tag<T> {
+    n: i64
+}
+
+Tag<string> implements FromLiteral<i64> {
+    public comptime func from_literal(n: i64) -> Self {
+        return Tag(n: n * 1000)
+    }
+}
+
+Tag<string> implements Add<i64> {
+    public func add(self, other: i64) -> Self {
+        return Tag(n: self.n + other)
+    }
+}
+
 func marked<M: Marker>(m: M) -> i64 {
     return 1
 }
@@ -55,4 +96,12 @@ test "a conformance on an instance holds for the instances it fits" {
     assert w.shout() == "str 3"
     let v: Vec<i64> = Vec.new()
     assert marked(Holder(h: v)) == 1
+    let o: i64? = 3
+    assert marked(Opt(a: o)) == 1
+    assert marked(Arr(a: [1, 2])) == 1
+    assert loud(Two(a: 1, b: 2)) == "same"
+    let t: Tag<string> = 5
+    assert t.n == 5000
+    let u: Tag<string> = t + 7
+    assert u.n == 5007
 }

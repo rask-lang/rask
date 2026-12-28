@@ -9,7 +9,7 @@ use rask_ast::ty::TypeExpr;
 use rask_types::{MethodSig, SelfParam, TypeDef};
 use super::errors::{KeyFix, TypeError};
 
-use rask_types::{GenericArg, Type, TypeId, TypeVarId};
+use rask_types::{ArrayLen, GenericArg, Type, TypeId, TypeVarId};
 use rask_resolve::PackageId;
 
 /// What keeps a value on its task. See `TypeTable::task_bound`.
@@ -331,7 +331,7 @@ pub struct TypeTable {
     /// The header a conformance was declared on, when it names a concrete
     /// argument: `Pair<string> implements Marker` holds for `Pair<string>`
     /// only. (patterns as written, the header's own parameter names.)
-    pub(super) conformance_headers: HashMap<(TypeId, ConformanceKey), (Vec<TypeExpr>, Vec<String>)>,
+    pub(super) conformance_headers: HashMap<(TypeId, ConformanceKey), Vec<(Vec<TypeExpr>, Vec<String>)>>,
     /// XC4/XC5: which package's `extend` block each method on a type came from,
     /// and which block that was. `(TypeId, method name) → [(package, impl decl)]`.
     ///
@@ -2112,12 +2112,19 @@ impl TypeTable {
 
     /// GT3: every applied form of `iface` this type conforms to.
     pub fn applied_conformances(&self, type_id: TypeId, iface: &InterfaceIdent) -> Vec<TypeExpr> {
+        self.applied_conformances_at(&Type::Named(type_id), type_id, iface)
+    }
+
+    /// `applied_conformances` counting only the declarations whose header
+    /// fits the instance `ty`: `Tag<string> implements Add<i64>` gives
+    /// `Tag<bool>` no `+`.
+    pub fn applied_conformances_at(&self, ty: &Type, type_id: TypeId, iface: &InterfaceIdent) -> Vec<TypeExpr> {
         self.conformances
             .get(&type_id)
             .map(|set| {
                 let mut v: Vec<TypeExpr> = set
                     .iter()
-                    .filter(|k| k.iface == *iface)
+                    .filter(|k| k.iface == *iface && self.header_admits(ty, type_id, k))
                     .map(|k| k.applied.clone())
                     .collect();
                 v.sort_by_key(|k| k.to_string());
@@ -2299,9 +2306,11 @@ impl TypeTable {
 
     /// Does the type build itself from a number literal through the stdlib's
     /// `FromLiteral<f64>` (`float`) or `FromLiteral<i64>` (type.primitives/L9)?
-    pub fn builds_from_literal(&self, type_id: TypeId, float: bool) -> bool {
+    /// `ty` is the instance the literal lands in: `Tag<string> implements
+    /// FromLiteral<i64>` builds no `Tag<bool>`.
+    pub fn builds_from_literal(&self, ty: &Type, type_id: TypeId, float: bool) -> bool {
         let iface = self.stdlib_interface_ident("FromLiteral");
-        self.declares_conformance_to(type_id, iface, &Self::from_literal_interface(float))
+        self.declares_conformance_to_at(ty, type_id, iface, &Self::from_literal_interface(float))
     }
 
     /// The conversion `FromLiteral` requires, read from its declaration in
@@ -2348,6 +2357,17 @@ impl TypeTable {
         interface: &TypeExpr,
     ) -> bool {
         self.declares_conformance_filtered(type_id, iface, interface, &|_| true)
+    }
+
+    /// `declares_conformance_to` for the instance `ty`.
+    pub fn declares_conformance_to_at(
+        &self,
+        ty: &Type,
+        type_id: TypeId,
+        iface: InterfaceIdent,
+        interface: &TypeExpr,
+    ) -> bool {
+        self.declares_conformance_filtered(type_id, iface, interface, &|k| self.header_admits(ty, type_id, k))
     }
 
     /// `declares_conformance_to` counting only the declarations `admits`
@@ -2420,9 +2440,9 @@ impl TypeTable {
         self.conformance_conditions.get(&(type_id, self.written_interface_ident(interface)))
     }
 
-    /// Record the header of a conformance declared on a concrete instance
-    /// (`Pair<string> implements Marker`). A header of bare parameters holds
-    /// for every instance and records nothing.
+    /// Record the header a conformance was declared on: the instance's
+    /// patterns (`Pair<string> implements Marker`), or none when the header
+    /// is distinct bare parameters and holds for every instance.
     pub fn record_conformance_header(
         &mut self,
         type_id: TypeId,
@@ -2431,7 +2451,7 @@ impl TypeTable {
         header_params: Vec<String>,
     ) {
         let key = self.applied_conformance_key(interface, &self.type_name(type_id));
-        self.conformance_headers.insert((type_id, key), (patterns, header_params));
+        self.conformance_headers.entry((type_id, key)).or_default().push((patterns, header_params));
     }
 
     /// Does the declaration filed as `key` hold for `ty`? Its conformance
@@ -2443,7 +2463,7 @@ impl TypeTable {
     /// literals default, and so is a box. A type parameter doesn't: nothing
     /// says a `Pair<T>` is a `Pair<string>`.
     fn header_admits(&self, ty: &Type, type_id: TypeId, key: &ConformanceKey) -> bool {
-        let Some((patterns, header_params)) = self.conformance_headers.get(&(type_id, key.clone())) else {
+        let Some(headers) = self.conformance_headers.get(&(type_id, key.clone())) else {
             return true;
         };
         let args = match ty {
@@ -2453,7 +2473,7 @@ impl TypeTable {
         if args.iter().any(|GenericArg::Type(t)| t.has_unsolved_var()) {
             return true;
         }
-        self.patterns_fit(patterns, header_params, type_id, args)
+        headers.iter().any(|(patterns, header_params)| self.patterns_fit(patterns, header_params, type_id, args))
     }
 
     /// Check if a name is registered.
@@ -2639,22 +2659,45 @@ impl TypeTable {
         }
         let params = self.get(base).map(|d| d.type_params().to_vec()).unwrap_or_default();
         let is_param = |n: &str| header_params.iter().any(|p| p == n) || params.iter().any(|p| p == n);
+        let mut binds = HashMap::new();
         patterns
             .iter()
             .zip(args)
-            .all(|(pattern, GenericArg::Type(actual))| self.pattern_fits(pattern, actual, &is_param))
+            .all(|(pattern, GenericArg::Type(actual))| self.pattern_fits(pattern, actual, &is_param, &mut binds))
     }
 
     /// One header argument against the receiver's. Compared as written
     /// types, not as their text: `Wrap<[i64; 2]>` and `Wrap<i64?>` used to
     /// look their leaf up as a type *named* `[i64; 2]`, find none, and refuse
     /// every receiver, so the block's methods existed for no instance at all.
-    fn pattern_fits(&self, pattern: &TypeExpr, actual: &Type, is_param: &dyn Fn(&str) -> bool) -> bool {
+    ///
+    /// A parameter binds what it meets, and meets the same type everywhere
+    /// it appears: `Two<A, A>` is not `Two<i64, string>`. Wrappers are taken
+    /// apart, so `Box2<T?>` fits `Box2<i64?>` and not `Box2<i64>`.
+    fn pattern_fits(
+        &self,
+        pattern: &TypeExpr,
+        actual: &Type,
+        is_param: &dyn Fn(&str) -> bool,
+        binds: &mut HashMap<String, Type>,
+    ) -> bool {
+        let mut all = |parts: Vec<(&TypeExpr, &Type)>, binds: &mut HashMap<String, Type>| {
+            parts.into_iter().all(|(p, a)| self.pattern_fits(p, a, is_param, binds))
+        };
         match pattern {
+            TypeExpr::Named { path, args } if args.is_empty() && path.len() == 1 && is_param(&path[0]) => {
+                let actual = self.resolve_type_names(actual);
+                match binds.get(&path[0]) {
+                    Some(bound) => *bound == actual || bound.has_unsolved_var() || actual.has_unsolved_var(),
+                    None => {
+                        binds.insert(path[0].clone(), actual);
+                        true
+                    }
+                }
+            }
             TypeExpr::Tuple(parts) => {
                 let Type::Tuple(elems) = actual else { return false };
-                parts.len() == elems.len()
-                    && parts.iter().zip(elems).all(|(p, a)| self.pattern_fits(p, a, is_param))
+                parts.len() == elems.len() && all(parts.iter().zip(elems).collect(), binds)
             }
             TypeExpr::Named { path, args } if !args.is_empty() => {
                 let (head, actual_args) = match actual {
@@ -2664,12 +2707,27 @@ impl TypeTable {
                 };
                 head.trim() == path.join(".")
                     && args.len() == actual_args.len()
-                    && args
-                        .iter()
-                        .zip(actual_args)
-                        .all(|(p, GenericArg::Type(a))| self.pattern_fits(p, a, is_param))
+                    && all(args.iter().zip(actual_args.iter().map(|GenericArg::Type(a)| &**a)).collect(), binds)
             }
-            // A part that names a parameter (`T`, `[T; 2]`, `T?`) binds
+            TypeExpr::Optional(inner) => {
+                actual.as_option().is_some_and(|a| self.pattern_fits(inner, a, is_param, binds))
+            }
+            TypeExpr::Result { ok, err } => match actual {
+                Type::Result { ok: a_ok, err: a_err } if **a_err != Type::None => {
+                    self.pattern_fits(ok, a_ok, is_param, binds) && self.pattern_fits(err, a_err, is_param, binds)
+                }
+                _ => false,
+            },
+            TypeExpr::Array { elem, len } => {
+                let Type::Array { elem: a_elem, len: a_len } = actual else { return false };
+                let len_fits = match (len.trim().parse::<usize>(), a_len) {
+                    (Ok(n), ArrayLen::Known(m)) => n == *m,
+                    (Ok(_), ArrayLen::Of(_)) => true,
+                    (Err(_), _) => true,
+                };
+                len_fits && self.pattern_fits(elem, a_elem, is_param, binds)
+            }
+            // Any other part that names a parameter (a function type) binds
             // whatever is there.
             _ if pattern.mentions(is_param) => true,
             _ => super::parse_type::resolve_type_expr(pattern, self)
