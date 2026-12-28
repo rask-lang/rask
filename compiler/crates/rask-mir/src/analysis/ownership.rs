@@ -138,9 +138,11 @@ pub enum Event {
     Leaves(LocalId),
 }
 
-/// Where a `Facts::moved_parts` name was read from: the struct's root name
-/// and the field's offset in it.
-pub type PartSlot = (LocalId, u32);
+/// Where a `Facts::moved_parts` name was read from: the struct's root name,
+/// the field's offset in it, and whether the name holds bytes of its own (a
+/// copy, or a field loaded out) rather than the address of the field in the
+/// struct, which dies with the struct.
+pub type PartSlot = (LocalId, u32, bool);
 
 impl Event {
     /// The name the event is about.
@@ -964,7 +966,7 @@ fn field_taken_from(st: &State, moved: &BTreeMap<LocalId, PartSlot>, n: LocalId)
 /// Each name holding a field comes back with the earlier name holding the
 /// same field, if any, so the two share one value rather than each owning a
 /// copy. Empty when the struct is ours only under a flag, or any name read
-/// later holds the struct whole or a view of it.
+/// later holds the struct whole, a view of it, or a field's address in it.
 fn fields_left(
     st: &State,
     moved: &BTreeMap<LocalId, PartSlot>,
@@ -978,15 +980,16 @@ fn fields_left(
     let mut taken = Vec::new();
     for m in live_after.iter().copied().filter(|m| st.mentions(*m, v)) {
         match field_taken_from(st, moved, m) {
-            Some((w, None)) if w == v => taken.push(m),
+            Some((w, None)) if w == v && moved[&m].2 => taken.push(m),
             _ => return Vec::new(),
         }
     }
-    let mut first: BTreeMap<PartSlot, LocalId> = BTreeMap::new();
+    let mut first: BTreeMap<(LocalId, u32), LocalId> = BTreeMap::new();
     taken
         .into_iter()
         .map(|m| {
-            let slot = moved[&m];
+            let (root, offset, _) = moved[&m];
+            let slot = (root, offset);
             match first.get(&slot) {
                 Some(f) => (m, Some(*f)),
                 None => {

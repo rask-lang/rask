@@ -1062,7 +1062,10 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         caller_slots: slots.iter().chain(held_captures.iter()).chain(held_aggregates.iter()).copied().collect(),
         moved_parts: parts
             .iter()
-            .map(|(n, p)| (*n, slot_of(&read_from, p.root, p.offset)))
+            .map(|(n, p)| {
+                let (root, offset) = slot_of(&read_from, p.root, p.offset);
+                (*n, (root, offset, copy_dsts.contains(n) || !p.by_address))
+            })
             .collect(),
     };
     let mut def_count: HashMap<LocalId, usize> = HashMap::new();
@@ -1286,7 +1289,10 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         // that hands it on reads them, so they're emptied after it. At a
         // `return` the value handed back is a copy lowering made already.
         let len = func.blocks[*bi].statements.len();
-        let at = if by_address && *si < len { si + 1 } else { *si };
+        // A copy of such a part has bytes of its own, so its slot is emptied
+        // ahead of the statement, like any other part's: ahead of the struct's
+        // release too, where a scope's end splits the field off.
+        let at = if by_address && !copy_dsts.contains(name) && *si < len { si + 1 } else { *si };
         clears.push((*bi, at, guards.wrap(*guard, empty)));
     }
 
