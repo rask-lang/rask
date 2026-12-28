@@ -3392,9 +3392,11 @@ impl TypeChecker {
         // enum and a string are all as wrong here as a `char` is.
         //
         // `Named` is a resolved nominal type: a struct, an enum, an alias that
-        // has already been followed. `UnresolvedNamed` and `Generic` are not —
-        // they may still turn into something that fits — so they, and every
-        // inference variable, are left to the rest of inference.
+        // has already been followed. `Generic` is one too, with arguments:
+        // whatever they turn out to be, `Vec<f32>` is no number, and `k + v`
+        // printed a different garbage number on each backend.
+        // `UnresolvedNamed` may still turn into something that fits, so it,
+        // and every inference variable, is left to the rest of inference.
         //
         // A `T or E` and a `T?` are resolved too, and they were the ones that
         // survived the first pass: `total + rx.receive()` type-checked and
@@ -3411,7 +3413,7 @@ impl TypeChecker {
             arg,
             Type::Bool | Type::Char | Type::String | Type::Bytes
             | Type::F32 | Type::F64
-            | Type::Named(_) | Type::Tuple(_)
+            | Type::Named(_) | Type::Generic { .. } | Type::Tuple(_)
             | Type::Result { .. } | Type::Union(_)
             | Type::SimdVector { .. }
             | Type::Array { .. } | Type::Fn { .. } | Type::Unit
