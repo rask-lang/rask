@@ -80,6 +80,37 @@ func view_hidden_by_an_item(b: Bag) -> Sequence<i64> {
     return items.filter(|x| x > 0)
 }
 
+struct Src { items: Sequence<i64> }
+enum Feed { Some(Sequence<i64>), Empty }
+
+func in_a_field() -> Src {
+    let v: Vec<i64> = [1, 2]
+    // ERROR: E0862 — the field becomes a sequence over `v` (SEQ48)
+    return Src(items: v)
+}
+
+func in_an_element() -> Vec<Sequence<i64>> {
+    let v: Vec<i64> = [1, 2]
+    // ERROR: E0862 — so does an element
+    return [v]
+}
+
+func in_a_payload() -> Feed {
+    let v: Vec<i64> = [1, 2]
+    // ERROR: E0862 — and a variant payload
+    return Feed.Some(v)
+}
+
+func pushed_past_its_source(mutate out: Vec<Src>) {
+    let v: Vec<i64> = [1, 2]
+    // ERROR: E0862 — `out` outlives `v`
+    out.push(Src(items: v))
+}
+
+func in_a_field_over_a_param(v: Vec<i64>) -> Src {
+    return Src(items: v)
+}
+
 func make_seq(v: Vec<i64>) -> Sequence<i64> {
     return v.filter(|x| x > 0)
 }

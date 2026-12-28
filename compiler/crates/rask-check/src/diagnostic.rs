@@ -1299,11 +1299,39 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("`take` leaves `none` behind, so the place has to have an absent branch to leave [type.optionals/OPT32]")
             }
 
-            TakeOnImmutablePlace { name, span } => {
-                Diagnostic::error(format!("`take` would empty `{}`, which is a `let` binding", name))
+            TakeOnImmutablePlace { name, kind, span } => {
+                use crate::checker::BindingKind as K;
+                let (what, fix) = match kind {
+                    K::Param => (
+                        "a parameter that borrows".to_string(),
+                        format!("declare it `mutate {name}: …` to empty it for the caller, or `take {name}: …` to own it"),
+                    ),
+                    K::Bound(crate::BoundFrom::Payload | crate::BoundFrom::Chain) => (
+                        "a binding read out of another value".to_string(),
+                        "`take` the slot in the value it was read out of, which has to be writable".to_string(),
+                    ),
+                    K::Bound(crate::BoundFrom::Element) => (
+                        "a read-only loop element".to_string(),
+                        format!("walk the collection with `for mutate {name} in …`"),
+                    ),
+                    K::Bound(crate::BoundFrom::ReadOnlySource) => (
+                        "an element of a read-only binding".to_string(),
+                        "declare the collection `mut`, or take the parameter as `mutate`".to_string(),
+                    ),
+                    K::WithRead => (
+                        "bound from a shared read lock".to_string(),
+                        format!("with shared.write() as {name} {{ … }}"),
+                    ),
+                    K::ModuleConst => (
+                        "a module `const`".to_string(),
+                        "keep the value somewhere writable: a `mut` local, or a field of a value you own".to_string(),
+                    ),
+                    K::Let | K::Mut | K::MutateParam => ("a `let` binding".to_string(), format!("declare it `mut {name} = …`")),
+                };
+                Diagnostic::error(format!("`take` would empty `{name}`, which is {what}"))
                     .with_code("E0366")
                     .with_primary(*span, "not writable")
-                    .with_fix(format!("declare it `mut {} = …`", name))
+                    .with_fix(fix)
                     .with_why("`take` writes `none` back into the slot — that's a mutation [type.optionals/OPT32]")
             }
 
@@ -1575,7 +1603,7 @@ impl ToDiagnostic for crate::TypeError {
                 ))
                     .with_code("E0372");
                 match from {
-                    BoundFrom::Payload => d
+                    BoundFrom::Payload | BoundFrom::Chain => d
                         .with_primary(*span, format!(
                             "`{}` is the value the test proved was there, read out of the original",
                             name
@@ -1605,6 +1633,34 @@ impl ToDiagnostic for crate::TypeError {
                         .with_fix("declare the collection `mut`, or take the parameter as `mutate`")
                         .with_why("`let` is deep and a plain parameter is read-only, element by element; `with` is a way to reach an element, not a way around that [mem.borrowing]"),
                 }
+            }
+
+            MutateThroughChain { receiver, method, span } => {
+                let call = match receiver {
+                    Some(r) => format!("{r}?.{method}(…)"),
+                    None => format!("?.{method}(…)"),
+                };
+                let from = match receiver {
+                    Some(r) => format!("`{r}`"),
+                    None => "the optional".to_string(),
+                };
+                // The rewrite's names must not shadow the receiver's root.
+                let root = receiver.as_deref().map(|r| r.split('.').next().unwrap_or(r)).unwrap_or("o");
+                let pick = |a: &'static str, b: &'static str| if root == a { b } else { a };
+                let (val, copy) = (pick("val", "found"), pick("copy", "changed"));
+                let fix = match receiver {
+                    Some(r) => format!(
+                        "take the value out, change it, and put it back:\n    if (take {r})? as {val} {{\n        mut {copy} = {val}\n        {copy}.{method}(…)\n        {r} = {copy}\n    }}"
+                    ),
+                    None => format!(
+                        "keep the optional in a `mut` local first, then take the value out, change it, and put it back:\n    if (take o)? as {val} {{\n        mut {copy} = {val}\n        {copy}.{method}(…)\n        o = {copy}\n    }}"
+                    ),
+                };
+                Diagnostic::error(format!("`{call}` would change a copy read out of {from}"))
+                    .with_code("E0336")
+                    .with_primary(*span, format!("`{method}` takes `mutate self`, and `?.` hands it the value read out of {from}"))
+                    .with_fix(fix)
+                    .with_why("`?.` reads the payload out the way `if x? as v` does, so a change made through it would land on the copy and be lost. The compiler refuses it rather than drop the write silently [type.optionals/OPT10, OPT19]")
             }
 
             WriteThroughForce { span } => {
@@ -2684,6 +2740,14 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("a type has one method per name (type.generics/MN1), and the block read last used to win without a word, so reordering two files changed what a program did. This is a rule about one name, not about who owns the type or the interface: there is no orphan rule [type.generics/MN2]")
             }
 
+            BuiltinMethodClash { ty, method, interface, span } => {
+                Diagnostic::error(format!("`{}` already has `{}` from the standard library", ty, method))
+                    .with_code("E0806")
+                    .with_primary(*span, format!("a second `{}` for `{}`", method, ty))
+                    .with_fix(format!("rename the method in `{i}` if the interface is yours, or conform a nominal type of your own: `type … = {t}` then `… implements {i}`", i = interface, t = ty))
+                    .with_why(format!("a type has one method per name (type.generics/MN2), and the standard library is part of every program. With two, `x.{m}()` ran the standard library's while `{i}`'s was never called [type.generics/MN3]", m = method, i = interface))
+            }
+
             StaticCallOnInterface { interface_name, method, span } => {
                 Diagnostic::error(format!("`{}` is an interface, and an interface has no static methods", interface_name))
                     .with_code("E0897")
@@ -3291,12 +3355,19 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("an address points at storage: a variable, or a field or element of one. A computed value has none until it's put somewhere")
             }
 
-            NotCCallable { name, span } => {
+            NotCCallable { name: Some(name), span } => {
                 Diagnostic::error(format!("`{name}` can't be handed to C as a function pointer"))
                     .with_code("E0935")
                     .with_primary(*span, "a Rask function, not a C one")
                     .with_help(format!("declare it `extern \"C\" func {name}(…)` so C can call it"))
                     .with_why("C calls a function pointer with C's convention and can't stop a panic; an `extern \"C\"` function stops one at the boundary [struct.c-interop/CB1]")
+            }
+            NotCCallable { name: None, span } => {
+                Diagnostic::error("only a named `extern \"C\"` function or a closure literal can be a C function pointer")
+                    .with_code("E0935")
+                    .with_primary(*span, "picks a function value when it runs")
+                    .with_help("give each choice a `*func` type first (`let a: *func(c_int) -> c_int = add`), then pick between those")
+                    .with_why("a C function pointer is the address of code fixed when it's compiled; a Rask function value is a closure, which C can't call [struct.c-interop/CB1]")
             }
 
             UnionOwningMember { union_name, member, ty, span } => {

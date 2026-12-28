@@ -189,11 +189,11 @@ fn run_passes(
 ) -> Result<Lowered, Vec<String>> {
     // A `@bits` field shares its storage unit; its stores become
     // read-modify-write before anything reasons about them.
-    rask_mir::bitfields::expand_stores(&mut functions, &input.mono.struct_layouts);
+    let target = ctx.target();
+    rask_mir::bitfields::expand_stores(&mut functions, &input.mono.struct_layouts, target);
 
     // A captured scalar has to live in memory before SSA runs, or SSA builds
     // phis over a variable whose real home is a stack slot (#1038).
-    let target = ctx.target();
     // Which body each vtable slot can land in, for the passes that follow a
     // call through one to the body it reaches.
     let mut vtable_bodies = rask_mir::vtable_layout::VtableBodies::default();
@@ -940,7 +940,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 .iter()
                 .filter_map(|x| match x {
                     Finding::ViewStored { view, into: Owner::Variable(name), .. }
-                        if matches!(view.kind, rask_mir::ViewKind::Box) =>
+                        if matches!(view.kind, rask_mir::ViewKind::Box { .. }) =>
                     {
                         Some(name.clone())
                     }
@@ -1167,7 +1167,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         element: matches!(view.kind, ViewKind::Element { .. }),
                         path: match view.kind {
                             ViewKind::Element { holder, .. } => holder,
-                            ViewKind::Field | ViewKind::Box => view.path,
+                            ViewKind::Field | ViewKind::Box { .. } => view.path,
                         },
                     },
                     at,
@@ -1250,7 +1250,8 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         at,
                     )
                 }
-                Finding::ViewStored { view, into, at, .. } if matches!(view.kind, ViewKind::Box) => {
+                Finding::ViewStored { view, into, at, .. } if matches!(view.kind, ViewKind::Box { .. }) => {
+                    let takeable = matches!(view.kind, ViewKind::Box { takeable: true });
                     use rask_mir::check::views::Owner;
                     let (name, bound_at) = view.bound.unwrap_or((view.path.clone(), view.at));
                     let sink = match into {
@@ -1258,7 +1259,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         Owner::Variable(binding) => Some(binding),
                         _ => None,
                     };
-                    (K::GiveAwayHeldPart { name, from: view.path, bound_at, sink }, at)
+                    (K::GiveAwayHeldPart { name, from: view.path, bound_at, sink, takeable }, at)
                 }
                 Finding::EnsureNeedsMoved { name, needs, ensure_at, at } => {
                     use rask_mir::check::EnsureNeeds;
@@ -1350,6 +1351,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         LinkLoss::Revoked => MoveReason::LinkRevoked,
                         LinkLoss::RackLeft => MoveReason::LinkRackLeft,
                         LinkLoss::RackFreed => MoveReason::LinkRackFreed,
+                        LinkLoss::RackOutOfScope => MoveReason::LinkRackOutOfScope,
                     };
                     let kind = if let Some(reader) = reader {
                         K::LinkReaderDead { reader, link: name, deleted_at, maybe, reason }

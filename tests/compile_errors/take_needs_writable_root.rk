@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `take` empties a slot, so the value it lives in has to be writable. A
+// parameter that borrows and a binding read out of another value are not.
+import memory.Heap
+
+struct Node {
+    v: i64
+    next: Heap<Node>?
+}
+
+enum Lst {
+    Holder(Node)
+    End
+}
+
+func eatn(take n: Heap<Node>) -> i64 {
+    drop(n)
+    return 0
+}
+
+func from_borrowed(s: Node) -> i64 {
+    // ERROR: `s` borrows; declare it `mutate` or `take` [E0366]
+    let t = take s.next
+    if t? as n {
+        return eatn(n)
+    }
+    return 0
+}
+
+func from_payload(mutate l: Lst) -> i64 {
+    match l {
+        Lst.Holder(node) => {
+            // ERROR: `node` was read out of `l` [E0366]
+            let t = take node.next
+            if t? as n {
+                return eatn(n)
+            }
+            return 0
+        }
+        Lst.End => return 0
+    }
+}
+
+func main() {}

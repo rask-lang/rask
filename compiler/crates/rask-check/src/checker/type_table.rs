@@ -185,6 +185,12 @@ pub struct TypeTable {
     /// those into every conformer, so by the time a type declares the
     /// interface it has them; a type that doesn't declare it never needs them.
     pub(super) interface_defaults: HashMap<TypeId, std::collections::HashSet<String>>,
+    /// The methods stdlib/sync.rk's `extend Shared<T, S>` declares. `Shared`
+    /// is compiler-provided and has no entry of its own to hang them on, so
+    /// they wait here for `resolve_shared_method`, read like any declaration.
+    pub(super) shared_methods: Vec<MethodSig>,
+    /// The block header's names for `Shared`'s value and strategy.
+    pub(super) shared_params: Vec<String>,
     /// A method name that two `extend` blocks with different headers both
     /// declare on one type → the names the later blocks' methods are filed
     /// under (`extend Sequence<string>` and `extend Sequence<StringSlice>`
@@ -320,6 +326,10 @@ pub struct TypeTable {
     /// is nearly all of them — the use-site check reads this first and does
     /// nothing when it's empty.
     pub(super) ambiguous_conformances: std::collections::HashSet<(TypeId, ConformanceKey)>,
+    /// MN2 across the stdlib boundary: each method a stdlib block gives a
+    /// type, with the interface the block conforms to (`None` for a plain
+    /// `extend`). A program conformance writing one of these is E0806.
+    pub(super) stdlib_block_methods: HashMap<(TypeId, String), Option<InterfaceIdent>>,
     /// XC1: who declares each type. Anything unrecorded is a builtin, and
     /// builtins are the stdlib's.
     pub(super) declared_by: HashMap<TypeId, TypeOwner>,
@@ -406,10 +416,13 @@ impl TypeTable {
             declared_param_bounds: HashMap::new(),
             declared_by: HashMap::new(),
             ambiguous_conformances: std::collections::HashSet::new(),
+            stdlib_block_methods: HashMap::new(),
             impl_method_packages: HashMap::new(),
             primitive_ids: HashMap::new(),
             filed_methods: HashMap::new(),
             interface_defaults: HashMap::new(),
+            shared_methods: Vec::new(),
+            shared_params: Vec::new(),
             conformance_methods: HashMap::new(),
             builtin_methods: std::collections::HashSet::new(),
             conformers_by_pair: HashMap::new(),
@@ -573,13 +586,9 @@ impl TypeTable {
         let mut def = def;
         if self.stdlib_mode {
             // `@lang(…)`: one of the declarations the compiler relies on.
-            for attr in def.attrs().iter().filter(|a| a.is("lang")) {
-                let item = attr
-                    .args
-                    .iter()
-                    .flatten()
-                    .find_map(|a| a.value.ident())
-                    .and_then(rask_types::LangItem::from_attr)
+            if def.attrs().iter().any(|a| a.is("lang")) {
+                let item = def
+                    .lang_item()
                     .unwrap_or_else(|| panic!("`@lang` on `{name}` names no lang item"));
                 let previous = self.lang.insert(item, id);
                 assert!(previous.is_none(), "two stdlib declarations claim {item:?}");

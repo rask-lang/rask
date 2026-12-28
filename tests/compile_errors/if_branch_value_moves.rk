@@ -40,14 +40,14 @@ enum Val {
     Num(i64)
 }
 
-// A branch that ends in a part of a value on loan, a borrowed parameter or a
-// loop's element hands out a second owner, the same as `let q = part` does.
+// A branch that ends in a part of a value on loan names that part again
+// (#2314); returning the name hands the caller's value back as a second owner.
 func entries_of(v: Val) -> Vec<string> {
     let es = match v {
-        // ERROR: `es` is part of `v`, which is borrowed [E0899]
         Val.Table(es) => es
         _ => Vec.new()
     }
+    // ERROR: `es` belongs to the caller [E0872]
     return es
 }
 

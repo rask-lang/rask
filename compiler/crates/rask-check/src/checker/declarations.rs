@@ -1602,6 +1602,10 @@ impl TypeChecker {
             }
             return;
         }
+        if self.types.stdlib_mode && i.interface.is_none() && base_name == "Shared" {
+            self.register_shared_methods(i);
+            return;
+        }
         let type_id = match self.impl_target_id(&i.target_ty) {
             Some(id) => id,
             None => {
@@ -1932,6 +1936,42 @@ impl TypeChecker {
                 });
             }
         }
+        // MN2 across the stdlib boundary (#2313). The stdlib registers first
+        // and remembers each method it gives a type. A program conformance
+        // that then writes a method the type already has gave it a second
+        // body under one name: a direct `e.sqrt()` ran the stdlib's, and
+        // boxing or a bound found the stdlib's too, since both are looked up
+        // by name. The stdlib is in every program, so this is the same clash
+        // as two blocks of the program's own (E0898), reported at the block.
+        // A block conforming to the interface the stdlib's block does is an
+        // override that takes the slot (XC2), not a second meaning.
+        let iface_ident = i.interface.as_ref().map(|t| self.types.written_interface_ident(t));
+        if self.types.stdlib_mode {
+            for sig in &new_methods {
+                self.types
+                    .stdlib_block_methods
+                    .entry((type_id, sig.name.clone()))
+                    .or_insert_with(|| iface_ident.clone());
+            }
+        } else if let (Some(ident), Some((_, iface))) = (&iface_ident, &interface) {
+            for (m, sig) in i.methods.iter().zip(new_methods.iter()) {
+                let builtin = match self.types.stdlib_block_methods.get(&(type_id, sig.name.clone())) {
+                    Some(owner) => owner.as_ref() != Some(ident),
+                    None => self_ty.as_ref().is_some_and(|ty| {
+                        self.provided_signature(ty, &m.name).is_some()
+                            && !self.provided_conformances(ty).contains(&iface.as_str())
+                    }),
+                };
+                if builtin {
+                    self.errors.push(TypeError::BuiltinMethodClash {
+                        ty: i.target_ty.to_string(),
+                        method: m.name.clone(),
+                        interface: iface.clone(),
+                        span: m.span,
+                    });
+                }
+            }
+        }
         // MN2: one definition per name. Keyed on the filed name so `Mul<f64>`
         // and `Mul<Meters>` keep their separate `mul`s (OR4). Only the
         // program's own blocks count; the stdlib registers first, in its own
@@ -2252,7 +2292,7 @@ impl TypeChecker {
         if has_disc {
             let mut seen = std::collections::HashMap::new();
             for v in &e.variants {
-                if let Some(val) = v.discriminant {
+                if let Some(val) = v.discriminant.map(|d| d.value) {
                     if let Some(prev) = seen.insert(val, v.name.clone()) {
                         self.errors.push(TypeError::DuplicateDiscriminant {
                             enum_name: e.name.clone(),
@@ -2698,7 +2738,7 @@ impl TypeChecker {
                 _ => false,
             };
             if !ok {
-                self.errors.push(TypeError::NotCCallable { name: symbol.name.clone(), span });
+                self.errors.push(TypeError::NotCCallable { name: Some(symbol.name.clone()), span });
             }
         }
     }
@@ -2839,6 +2879,17 @@ impl TypeChecker {
             }
         }
         changed
+    }
+
+    /// stdlib/sync.rk's `extend Shared<T, S>`: compiler-provided, so there is
+    /// no type to register on; the signatures are kept for the resolver.
+    fn register_shared_methods(&mut self, i: &ImplDecl) {
+        let owner_params: Vec<String> = i.target_ty.args().iter().filter_map(|a| a.name()).collect();
+        for m in &i.methods {
+            let sig = self.method_signature(m, &owner_params, &[], &[]);
+            self.types.shared_methods.push(sig);
+        }
+        self.types.shared_params = owner_params;
     }
 
     pub(super) fn method_signature(

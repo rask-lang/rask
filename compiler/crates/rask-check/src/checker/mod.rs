@@ -94,6 +94,9 @@ pub enum BoundFrom {
     /// `with v[i] as p` where `v` itself is read-only: a `let`, a plain
     /// parameter. Writing `p` writes back into `v`.
     ReadOnlySource,
+    /// The receiver of `x?.m(…)` (OPT10), read out of `x` like a payload.
+    /// The user never named it, so errors talk about the chain instead.
+    Chain,
 }
 
 /// One enclosing loop, innermost last in `loop_forms`.
@@ -409,6 +412,8 @@ pub struct TypeChecker {
     /// them, and only the first has to resolve against a declared conformance.
     /// Desugar is the last pass that knows, so it says.
     pub(super) operator_calls: std::collections::HashSet<NodeId>,
+    /// A `x?.m(…)` receiver binding → how `x` was written, when it's a path.
+    pub(super) chain_receivers: HashMap<String, Option<String>>,
     /// SymbolId → type param names for generic functions.
     /// Keyed by SymbolId (not name) to avoid collisions between
     /// same-named functions in different scopes.
@@ -625,6 +630,11 @@ pub struct TypeChecker {
     /// is checked, so an unannotated parameter has its type while the body is
     /// checked rather than only after.
     pub(super) closure_param_expectations: HashMap<NodeId, Vec<FnParam>>,
+    /// The slot a generic struct literal fills, keyed by the literal. Its
+    /// type arguments come from there when none are written: `Gen(v: one)`
+    /// into `Gen<*func()>` is a `Gen<*func()>`, so `one` is coerced to the
+    /// pointer instead of fixing `T` as `func()` first (#2429).
+    pub(super) struct_lit_expectations: HashMap<NodeId, Type>,
     /// A closure parameter with neither a mode nor a type written, checked
     /// before its slot was known (`v.take_all().reduce(|a, b| …)`: the method
     /// resolves after its arguments). Keyed by the parameter's type variable,
@@ -769,23 +779,15 @@ impl TypeChecker {
     /// The decision is deferred: whether a value needs wrapping depends on the
     /// target's shape, and at an argument or a field the target is often still
     /// an inference variable when the position is first visited.
-    pub(super) fn coerce_into(
-        &mut self,
-        site: rask_ast::coercion::CoercionSite,
-        value: Type,
-        target: Type,
-        span: rask_ast::Span,
-    ) {
-        self.coerce_into_node(site, value, target, None, span)
-    }
-
-    /// `coerce_into`, naming the expression being coerced.
     ///
-    /// Needed where the decision has to reach a backend: ER32's error branch
-    /// erases a concrete error into `any Interface`, and MIR boxes at the
-    /// value, keyed by its node; a collection filling a `Sequence<T>` slot
-    /// gets its `as_sequence()` written around that node (SEQ48).
-    pub(super) fn coerce_into_node(
+    /// `value_node` is the expression going in; only a bare `return` has
+    /// none. Some decisions reach a backend keyed by it: ER32's error branch
+    /// boxes a concrete error into `any Interface` at the value, a collection
+    /// filling a `Sequence<T>` slot gets `as_sequence()` written around it
+    /// (SEQ48), and a function filling a `*func` slot passes its code address
+    /// (CB1). Struct fields and array elements once went in without it, and
+    /// C got a closure block where it wanted code (#2421).
+    pub(super) fn coerce_into(
         &mut self,
         site: rask_ast::coercion::CoercionSite,
         value: Type,
@@ -873,6 +875,7 @@ impl TypeChecker {
             conformance_calls: HashMap::new(),
             waiting_conformance_calls: HashMap::new(),
             operator_calls: std::collections::HashSet::new(),
+            chain_receivers: HashMap::new(),
             fn_type_params: HashMap::new(),
             fn_comptime_params: HashMap::new(),
             fn_defaults: HashMap::new(),
@@ -948,6 +951,7 @@ impl TypeChecker {
             labeled_calls: Vec::new(),
             method_calls: Vec::new(),
             closure_param_expectations: HashMap::new(),
+            struct_lit_expectations: HashMap::new(),
             open_closure_params: HashMap::new(),
             slot_closures: HashSet::new(),
             closure_params_taken: HashSet::new(),

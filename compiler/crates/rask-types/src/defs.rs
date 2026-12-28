@@ -80,7 +80,7 @@ impl VariantDecl {
     pub fn of(variant: &rask_ast::decl::Variant) -> Self {
         VariantDecl {
             attrs: variant.attrs.clone(),
-            discriminant: variant.discriminant,
+            discriminant: variant.discriminant.map(|d| d.value),
             field_names: variant.fields.iter().map(|f| f.name.clone()).collect(),
             fields: variant.fields.iter().map(MemberDecl::of).collect(),
         }

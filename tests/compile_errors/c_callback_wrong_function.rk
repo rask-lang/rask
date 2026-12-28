@@ -6,6 +6,21 @@ extern "C" func atexit(f: *func()) -> i32
 func bye() {
 }
 
+extern "C" func one() {
+}
+
+extern "C" func two() {
+}
+
+@layout(C)
+struct Exit {
+    f: *func()
+}
+
+struct Hold {
+    cb: func()
+}
+
 func main() {
     let n = 3
     unsafe {
@@ -13,5 +28,12 @@ func main() {
         atexit(bye)
         // ERROR: a capturing closure isn't a C callback [E0936]
         atexit(|| println(n))
+        // ERROR: an `if` picks a function when it runs [E0935]
+        atexit(if n > 1 { one } else { two })
+        // ERROR: the same in a struct field [E0935]
+        let _e = Exit(f: if n > 1 { one } else { two })
+        // ERROR: a closure read out of a field [E0935]
+        let h = Hold(cb: one)
+        atexit(h.cb)
     }
 }

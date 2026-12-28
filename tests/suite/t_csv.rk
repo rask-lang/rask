@@ -249,7 +249,7 @@ struct BrokenReader {
     why: string
 }
 
-BrokenReader implements Reader {
+BrokenReader implements io.Reader {
     public func read(mutate self, mutate buf: Vec<u8>) -> usize or io.IoError {
         return io.IoError.Other(self.why)
     }

@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A value fills a tuple element, a repeat array's element or a generic
+// struct's field the way it fills a listed array element: it gains an
+// optional layer, widens, or starts a sequence (#2429).
+
+import sequence.Sequence
+
+struct Boxed<T> {
+    v: T
+}
+
+func total(s: Sequence<i64>) -> i64 {
+    mut n = 0
+    for x in s { n += x }
+    return n
+}
+
+func main() {
+    let v: Vec<i64> = [1, 2, 3]
+    let so: Sequence<i64>? = v
+    if so? as s { println("optional sequence: {total(s)}") }
+    let st: (Sequence<i64>, i64) = (v, 4)
+    println("tuple sequence: {total(st.0)} {st.1}")
+    let sb: Boxed<Sequence<i64>> = Boxed(v: v)
+    println("boxed sequence: {total(sb.v)}")
+
+    let w: (i64?, i64) = (5, 3)
+    if w.0? as x { println("tuple optional: {x} {w.1}") }
+    let r: [i64?; 3] = [7; 3]
+    if r[2]? as x { println("repeat optional: {x}") }
+    let b: u8 = 200
+    let wide: [i64; 2] = [b; 2]
+    println("repeat widened: {wide[0] + wide[1]}")
+    let wt: (i64, i32) = (b, 7)
+    println("tuple widened: {wt.0} {wt.1}")
+    let bo: Boxed<i64?> = Boxed(v: 9)
+    if bo.v? as x { println("boxed optional: {x}") }
+}

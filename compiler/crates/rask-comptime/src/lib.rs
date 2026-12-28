@@ -1906,7 +1906,7 @@ impl ComptimeInterpreter {
         then_branch: &Expr,
         else_branch: Option<&Expr>,
     ) -> ComptimeResult<Option<ControlFlow>> {
-        let ExprKind::IsPresent { expr: inner, binding: Some(name) } = &cond.kind else {
+        let ExprKind::IsPresent { expr: inner, binding: Some(name), .. } = &cond.kind else {
             return Ok(None);
         };
         let value = self.eval_expr(inner)?;

@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `Ordering` is registered by the compiler, not declared in source. A struct
+// holding one was laid out before `Ordering` had a layout, so the field got a
+// word and "no layout for type" warnings (#1802).
+
+import std.reflect
+
+struct Cmp {
+    a: u8
+    o: Ordering
+    b: u8
+}
+
+test "an Ordering field is one byte" {
+    assert reflect.size_of<Cmp>() == 3
+    for f in reflect.fields<Cmp>() {
+        assert f.size == 1
+    }
+}
+
+test "an Ordering field keeps its value and its neighbours" {
+    mut c = Cmp(a: 7, o: (1).compare(2), b: 9)
+    assert c.o == Ordering.Less
+    c.o = (3).compare(2)
+    assert c.o == Ordering.Greater
+    assert c.a == 7
+    assert c.b == 9
+}
+
+func main() {}

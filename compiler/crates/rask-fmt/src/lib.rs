@@ -306,6 +306,37 @@ mod tests {
         assert!(output.contains("Red"), "should preserve variants");
     }
 
+    // The backing type and the `= N` values were dropped, so `SIX = 6` came
+    // back as the second variant, numbered 1 (#2350).
+    #[test]
+    fn an_enum_keeps_its_backing_type_and_values() {
+        let input = "enum Tagged: u8 {\n    ZERO = 0\n    SIX = 6\n    NEG = -3\n}\n";
+        let output = format_source(input);
+        assert_eq!(output, input, "{}", output);
+        let inline = format_source("enum Bit: u8 { Lo = 0, Hi = 1 }\n");
+        assert_eq!(inline, "enum Bit: u8 { Lo = 0, Hi = 1 }\n", "{}", inline);
+    }
+
+    // Bit-flag values are written in hex or binary; printing the parsed
+    // number turned `Top = 0x80` into `Top = 128`.
+    #[test]
+    fn an_enum_value_keeps_its_spelling() {
+        let input = "enum Bits: u8 {\n    Top = 0x80\n    Low = 0b0000_0001\n}\n";
+        let output = format_source(input);
+        assert_eq!(output, input, "{}", output);
+        let inline = format_source("enum Bit: u8 { Lo = 0x0, Hi = 0x1 }\n");
+        assert_eq!(inline, "enum Bit: u8 { Lo = 0x0, Hi = 0x1 }\n", "{}", inline);
+    }
+
+    // A comment inside the value was copied with its spaces squeezed out and
+    // then printed again as the variant's trailing comment.
+    #[test]
+    fn a_comment_inside_an_enum_value_is_printed_once() {
+        let input = "enum Bits: i8 {\n    C = -/* x y */4  // trailing\n    D = 1\n}\n";
+        let output = format_source(input);
+        assert_eq!(output, input, "{}", output);
+    }
+
     // `format_source` still falls back for callers with nowhere to put a
     // diagnostic — the LSP formats mid-keystroke, when the buffer often doesn't
     // parse and returning the text unchanged is the only sane answer.
@@ -327,6 +358,20 @@ mod tests {
         let input = "extern \"C\" func alloc(n: i64) -> i64\n";
         let output = format_source(input);
         assert_eq!(output, input, "the single form has no braces to add: {}", output);
+    }
+
+    #[test]
+    fn a_c_callable_definition_stays_extern() {
+        let input = "extern \"C\" func one() -> i32 {\n    return 1\n}\n";
+        let output = format_source(input);
+        assert_eq!(output, input, "a C-callable body must not become `public func`: {}", output);
+    }
+
+    #[test]
+    fn an_optional_function_pointer_keeps_its_parentheses() {
+        let input = "func f(cb: (*func() -> i32)?) {}\n";
+        let output = format_source(input);
+        assert_eq!(output, input, "without parentheses the `?` belongs to the return type: {}", output);
     }
 
     #[test]

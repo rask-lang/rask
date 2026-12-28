@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Giving away a box an optional field still holds suggests `take` on the
+// field, wherever the frame may write it: a `mutate` parameter, or an
+// element of a collection it may change (#2411). Not where `take` would be
+// refused (a borrowed value, a `with` over one) or the index can't be
+// written back (`v[i + 1]`).
+import memory.Heap
+
+struct Step {
+    label: string
+    next: Heap<Step>?
+}
+
+func in_loop(mutate v: Vec<Step>) {
+    for mutate s in v {
+        if s.next? as n {
+            // ERROR: `s.next` still holds it; `take s.next` empties it [E0956]
+            drop(n)
+        }
+    }
+}
+
+func by_index(mutate v: Vec<Step>) {
+    if v[0].next? as n {
+        // ERROR: `v[0].next` still holds it; `take v[0].next` empties it [E0956]
+        drop(n)
+    }
+}
+
+func in_map(mutate m: Map<string, Step>) {
+    for mutate (k, s) in m {
+        if s.next? as n {
+            // ERROR: `s.next` still holds it; `take s.next` empties it [E0956]
+            drop(n)
+        }
+    }
+}
+
+func in_array(mutate a: [Step; 2]) {
+    with a[0] as s {
+        if s.next? as n {
+            // ERROR: `s.next` still holds it; `take s.next` empties it [E0956]
+            drop(n)
+        }
+    }
+}
+
+func in_place(mutate s: Step) {
+    if s.next? as n {
+        // ERROR: `s.next` still holds it; `take s.next` empties it [E0956]
+        drop(n)
+    }
+}
+
+func borrowed(v: Vec<Step>) {
+    if v[0].next? as n {
+        // ERROR: `v[0].next` still holds it, and `v` is only borrowed [E0956]
+        drop(n)
+    }
+}
+
+func with_borrowed(v: Vec<Step>) {
+    with v[0] as s {
+        if s.next? as n {
+            // ERROR: `s.next` still holds it [E0956]
+            drop(n)
+        }
+    }
+}
+
+func unspellable_index(mutate v: Vec<Step>, i: usize) {
+    if v[i + 1].next? as n {
+        // ERROR: `v[…].next` still holds it [E0956]
+        drop(n)
+    }
+}

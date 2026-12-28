@@ -421,7 +421,7 @@ impl Interpreter {
                     .enums
                     .get(name)
                     .and_then(|decl| decl.variants.iter().find(|v| &v.name == variant))
-                    .and_then(|v| v.discriminant)
+                    .and_then(|v| v.discriminant.map(|d| d.value))
                     .unwrap_or(*variant_index as i128);
                 return Ok(Value::int(disc as i64));
             }

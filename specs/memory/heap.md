@@ -176,20 +176,28 @@ enum Bad {
 
 ## Pattern Matching
 
-Pattern matching on `Heap<T>` can destructure and consume:
+A pattern reads a `Heap<T>`'s payload where it sits. A box bound out of it (`left` below) is a name for the box inside the value, not a second owner, so it is passed on borrowed; HP5 lets `eval(left)` take a `Heap<Expr>` where an `Expr` is asked for. The outer box's `drop` frees the whole tree.
 
-<!-- test: parse -->
+<!-- test: run | 5 -->
 ```rask
+import memory.Heap
+
 enum Expr {
     Num(i32)
     Add(Heap<Expr>, Heap<Expr>)
 }
 
-func eval(take expr: Heap<Expr>) -> i32 {
-    match *expr {
+func eval(expr: Expr) -> i32 {
+    match expr {
         Expr.Num(n) => return n,
         Expr.Add(left, right) => return eval(left) + eval(right),
     }
+}
+
+func main() {
+    let e = Heap(Expr.Add(Heap(Expr.Num(2)), Heap(Expr.Num(3))))
+    ensure drop(e)
+    println("{eval(e)}")
 }
 ```
 

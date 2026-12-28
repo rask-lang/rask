@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `break v` out of a loop used as a statement hands `v` nowhere: the loop has
+// no value, so the variable keeps it and its `ensure` still runs at scope
+// end. The break was counted as consuming `v`, which stood the ensure down:
+// a resource was never closed and a box leaked (#2416).
+
+import memory.Heap
+import sync.Atomic
+
+const CLOSED: Atomic<i64> = Atomic<i64>.new(0)
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) {
+        CLOSED.fetch_add(self.id)
+    }
+}
+
+func statement_loop(id: i64) {
+    let c = Conn(id: id)
+    ensure c.close()
+    loop {
+        break c
+    }
+}
+
+func labelled_outer(id: i64) {
+    let c = Conn(id: id)
+    ensure c.close()
+    outer: while true {
+        loop {
+            break outer c
+        }
+    }
+}
+
+func boxed() -> i64 {
+    let h = Heap(7)
+    ensure drop(h)
+    loop {
+        break h
+    }
+    return *h
+}
+
+// A loop whose value is used does carry the value out: the ensure stands
+// down and the receiver closes it.
+func expression_loop(id: i64) {
+    let c = Conn(id: id)
+    ensure c.close()
+    let d = loop {
+        break c
+    }
+    d.close()
+}
+
+test "a statement loop's break leaves the ensure to run" {
+    CLOSED.store(0)
+    statement_loop(1)
+    assert CLOSED.load() == 1
+    labelled_outer(10)
+    assert CLOSED.load() == 11
+    expression_loop(100)
+    assert CLOSED.load() == 111
+    assert boxed() == 7
+}

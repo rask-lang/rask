@@ -52,3 +52,16 @@ impl LangItem {
         })
     }
 }
+
+impl crate::TypeDef {
+    /// The lang item this declaration is marked as, `@lang(…)`. Only the
+    /// stdlib may write the attribute, so a program's type answers `None`.
+    pub fn lang_item(&self) -> Option<LangItem> {
+        self.attrs()
+            .iter()
+            .filter(|a| a.is("lang"))
+            .flat_map(|a| a.args.iter().flatten())
+            .find_map(|a| a.value.ident())
+            .and_then(LangItem::from_attr)
+    }
+}

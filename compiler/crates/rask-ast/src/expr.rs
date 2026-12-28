@@ -167,6 +167,9 @@ pub enum ExprKind {
     IsPresent {
         expr: Box<Expr>,
         binding: Option<String>,
+        /// Written as `x?.m(…)` and desugared into this test (OPT10): the
+        /// binding is the chain's receiver, which the user never named.
+        chain: bool,
     },
     /// Unwrap expression (postfix !) - panics if None/Err
     Unwrap {

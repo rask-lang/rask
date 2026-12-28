@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a borrowed value's part, rebound, then handed on
+// Rejects: still holds
+//
+// Spec: mem.parameters (PM1), mem.borrowing (S1)
+//
+// Rebinding a part a pattern read out of a borrowed value is reading it
+// (#2314), so `let x = match v[0] { Bag(items, n) => items }` compiles. The
+// new name is still the caller's storage: handing it to a `take` or a `push`
+// would give the caller's value a second owner.
+
+struct Bag {
+    items: Vec<i64>
+    n: usize
+}
+
+@resource
+struct Guard {
+    id: i32
+}
+
+extend Guard {
+    func release(take self) -> i32 {
+        return self.id
+    }
+}
+
+enum Pocket {
+    Full(Vec<i64>)
+    Empty
+}
+
+struct Wrap {
+    items: Vec<i64>
+}
+
+enum Slot {
+    Held(Guard)
+    Free
+}
+
+func eat(take v: Vec<i64>) -> usize {
+    return v.len()
+}
+
+func pushed(v: Vec<Bag>, mutate q: Vec<Vec<i64>>) {
+    let x = match v[0] {
+        Bag(items, n) => items
+    }
+    // ERROR: `push` takes `v[0].items`, which `v` still holds [E0906]
+    q.push(x)
+}
+
+func eaten(b: Bag) -> usize {
+    let x = match b {
+        Bag(items, n) => items
+    }
+    // ERROR: `eat` takes `b.items`, which `b` still holds [E0909]
+    return eat(x)
+}
+
+func released(s: Slot) -> i32 {
+    match s {
+        Held(guard) => {
+            let g = guard
+            // ERROR: cannot give away `g` [E0899]
+            return g.release()
+        }
+        Free => { return 0 }
+    }
+}
+
+// A `match` value never named is handed on where the arm copies the part in.
+func returned(p: Pocket) -> Vec<i64> {
+    return match p {
+        // ERROR: `items` belongs to the caller [E0872]
+        Full(items) => items
+        Empty => Vec.new()
+    }
+}
+
+func eaten_unnamed(p: Pocket) -> usize {
+    return eat(match p {
+        // ERROR: cannot give away `items` [E0899]
+        Full(items) => items
+        Empty => Vec.new()
+    })
+}
+
+func pushed_unnamed(p: Pocket, mutate q: Vec<Vec<i64>>) {
+    q.push(match p {
+        // ERROR: cannot give away `items` [E0899]
+        Full(items) => items
+        Empty => Vec.new()
+    })
+}
+
+func wrapped(p: Pocket) -> Wrap {
+    return Wrap(items: match p {
+        // ERROR: cannot give away `items` [E0899]
+        Full(items) => items
+        Empty => Vec.new()
+    })
+}
+
+// A `match` inside an `if` is copied into the `if`'s value, so handing that
+// on hands on the part.
+func eaten_nested(p: Pocket, c: bool) -> usize {
+    return eat(if c {
+        match p {
+            // ERROR: cannot give away `items` [E0899]
+            Full(items) => items
+            Empty => Vec.new()
+        }
+    } else { Vec.new() })
+}
+
+func returned_nested(p: Pocket, c: bool) -> Vec<i64> {
+    return if c {
+        match p {
+            // ERROR: `items` belongs to the caller [E0872]
+            Full(items) => items
+            Empty => Vec.new()
+        }
+    } else { Vec.new() }
+}
+
+// A `mut` name for the part would let the caller's value change under it.
+func grown(p: Pocket) -> usize {
+    mut x = match p {
+        // ERROR: cannot give away `items` [E0899]
+        Full(items) => items
+        Empty => Vec.new()
+    }
+    x.push(1)
+    return x.len()
+}
+
+// A loop's value is where its `break` leaves it: the same as an `if`'s.
+func returned_loop(p: Pocket) -> Vec<i64> {
+    return loop {
+        break match p {
+            // ERROR: `items` belongs to the caller [E0872]
+            Full(items) => items
+            Empty => Vec.new()
+        }
+    }
+}
+
+func eaten_loop(p: Pocket) -> usize {
+    return eat(loop {
+        break match p {
+            // ERROR: cannot give away `items` [E0899]
+            Full(items) => items
+            Empty => Vec.new()
+        }
+    })
+}
+
+func grown_loop(p: Pocket) -> usize {
+    mut x = loop {
+        break match p {
+            // ERROR: cannot give away `items` [E0899]
+            Full(items) => items
+            Empty => Vec.new()
+        }
+    }
+    x.push(1)
+    return x.len()
+}
+
+func make(n: i32) -> Guard {
+    return Guard(id: n)
+}
+
+// A resource that is the part on one path and fresh on the other has no one
+// consumer: the part is given away into it, and the fresh one is owed.
+func mixed(s: Slot) -> i32 {
+    let g = match s {
+        // ERROR: cannot give away `guard` [E0899]
+        Held(guard) => guard
+        Free => make(7)
+    }
+    // ERROR: resource `g` must be consumed [E0805]
+    return g.id
+}
+
+func main() {
+}

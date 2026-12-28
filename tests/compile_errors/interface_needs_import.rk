@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a stdlib interface named with no import for its module
+// Rejects: is not in scope
+//
+// Spec: struct.modules (IM1)
+//
+// `Reader` and `Writer` resolved bare while `Duration` needed `import time`:
+// the list of stdlib names held structs and enums but not interfaces (#2379).
+// The language's own interfaces (`Equal`, `Add`, `Displayable`, …) stay in
+// scope; `io`'s are an ordinary module's.
+
+// ERROR: `Reader` is not in scope [E0210]
+func count(r: Reader) -> i64 {
+    return 1
+}
+
+// ERROR: `Writer` is not in scope [E0210]
+func emit<W: Writer>(w: W) -> i64 {
+    return 2
+}
+
+func main() {
+    println("x")
+}

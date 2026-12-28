@@ -389,7 +389,8 @@ pub enum TypeError {
     TakeOnNonOptional { found: Type, span: Span },
     /// OPT32: `take` empties the slot, so the slot has to be writable.
     #[error("`take` needs a mutable place")]
-    TakeOnImmutablePlace { name: String, span: Span },
+    /// `kind` says what `name` is, which decides the remedy.
+    TakeOnImmutablePlace { name: String, kind: super::BindingKind, span: Span },
     /// std.api/SD4: the wrapper shapes have no methods; the operator replaces it.
     #[error("no method `{method}` on `{receiver}`")]
     WrapperMethodCut {
@@ -534,6 +535,14 @@ pub enum TypeError {
     MutateBoundName {
         name: String,
         from: crate::checker::BoundFrom,
+        span: Span,
+    },
+    /// `c?.bump(…)` with `bump(mutate self)`: the call would change a copy
+    /// read out of `c` (OPT10, OPT19).
+    #[error("a `mutate self` call through `?.` would change a copy")]
+    MutateThroughChain {
+        receiver: Option<String>,
+        method: String,
         span: Span,
     },
     /// `x!.f = v` where the payload is a value: `x!` reads it out, so the
@@ -1065,6 +1074,16 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// MN2 across the stdlib boundary: a program conformance writes a method
+    /// the stdlib already gives the type.
+    #[error("`{ty}` already has `{method}` from the standard library")]
+    BuiltinMethodClash {
+        ty: String,
+        method: String,
+        interface: String,
+        span: Span,
+    },
+
     /// MN1: an interface names what a type can do; its methods run on a value
     /// of a conforming type, never on the interface's own name.
     #[error("`{interface_name}` is an interface, and an interface has no static methods")]
@@ -1394,9 +1413,11 @@ pub enum TypeError {
     },
 
     /// CB1: a function C can't call, handed to C as a function pointer.
-    #[error("`{name}` isn't a function C can call")]
+    /// `name` is `None` for an expression that only picks a function at run
+    /// time (an `if`, a field read): C needs code fixed when it's compiled.
+    #[error("not a function C can call")]
     NotCCallable {
-        name: String,
+        name: Option<String>,
         span: Span,
     },
 
@@ -2544,6 +2565,7 @@ impl TypeError {
             | TakeSelfThroughLink { .. }
             | MutateWithBinding { .. }
             | MutateBoundName { .. }
+            | MutateThroughChain { .. }
             | WriteThroughForce { .. }
             | StringIsImmutable { .. }
             | StringNewRemoved { .. }
@@ -2592,6 +2614,7 @@ impl TypeError {
             | MethodOutsideInterface { .. }
             | StaticCallOnInterface { .. }
             | DuplicateMethod { .. }
+            | BuiltinMethodClash { .. }
             | TypeArgCount { .. }
             | MissingAssocType { .. }
             | UnknownAssocType { .. }

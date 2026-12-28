@@ -360,3 +360,43 @@ test "type.primitives — 128-bit intermediates in a fixed-point multiply" {
     let neg_two: i64 = -2 << 32
     assert (fixed_mul(neg_two, three) >> 32) == -6
 }
+
+// A signed and an unsigned 128-bit integer compare by value: a negative one
+// is below every unsigned one. Native widened both to i64 first, which a
+// 128-bit value can't do (#2419).
+test "i128 and u128 compare by value" {
+    let neg: i128 = -1
+    let top: u128 = 340282366920938463463374607431768211455
+    assert neg != top
+    assert neg < top
+    assert top > neg
+    let small: u128 = 5
+    let five: i64 = 5
+    assert small == five
+    assert five <= small
+    let wide: u64 = 18446744073709551615
+    assert wide > neg
+    assert neg < wide
+}
+
+// The narrower side on the left: codegen read the right side at the left's
+// width and cut it down, so `1u8 == 257i128` answered true (#2419).
+test "a narrow integer compares with a wider one on its right by value" {
+    let one: u8 = 1
+    let big: i128 = 257
+    assert one != big
+    assert one < big
+    let low: i128 = -255
+    assert one != low
+    assert one > low
+    let small: i64 = 5
+    let huge: u128 = 18446744073709551621
+    assert small != huge
+    assert small < huge
+    let m: u32 = 4294967295
+    let k: i128 = 4294967295
+    assert m == k
+    let same: u16 = 257
+    assert one != same
+    assert one < same
+}
