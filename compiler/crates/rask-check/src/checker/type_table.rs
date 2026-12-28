@@ -397,14 +397,16 @@ pub struct TypeTable {
     pub(super) eq_cancels: HashMap<TypeId, EqCancels>,
 }
 
-/// OC1: what a type's written `eq` took away. Each flag is set only where the
+/// OC1: what a type's written `eq` took away. An entry exists only where the
 /// fields would have given the type that method.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct EqCancels {
     /// The written `eq`.
     pub eq_at: rask_ast::Span,
-    pub hash: bool,
-    pub compare: bool,
+    /// Each cancelled method, with the stdlib interface that requires it.
+    /// A use of any method that interface declares (`<` reads `lt`, which
+    /// Comparable declares over `compare`) was cancelled with it.
+    pub cancelled: Vec<(TypeId, &'static str)>,
 }
 
 impl TypeTable {
@@ -3717,26 +3719,25 @@ impl TypeTable {
         }
     }
 
-    /// OC1: where `ty`'s written `eq` is, when it cancelled the derived
-    /// `method` (`hash`, or `compare` and the operators read from it).
-    pub fn eq_cancelled(&self, ty: &Type, method: &str) -> Option<Span> {
+    /// OC1: where `ty`'s written `eq` is, and which derived method it
+    /// cancelled, when `method` is declared by an interface that lost one
+    /// (`hash`; `compare` and the `lt`/`le`/`gt`/`ge` Comparable reads from it).
+    pub fn eq_cancelled(&self, ty: &Type, method: &str) -> Option<(Span, &'static str)> {
         let id = match ty {
             Type::Named(id) | Type::Generic { base: id, .. } => *id,
             _ => return None,
         };
         let c = self.eq_cancels.get(&id)?;
-        let cancelled = match method {
-            "hash" => c.hash,
-            "compare" | "lt" | "le" | "gt" | "ge" => c.compare,
-            _ => false,
-        };
-        cancelled.then_some(c.eq_at)
+        c.cancelled.iter().find_map(|(iface, lost)| {
+            let Some(TypeDef::Interface { methods, .. }) = self.get(*iface) else { return None };
+            methods.iter().any(|m| m.name == method).then_some((c.eq_at, *lost))
+        })
     }
 
     /// OC1 through a field: the type, `ty` itself or one it holds, whose
     /// written `eq` cancelled `method`, and where that `eq` is. A struct
     /// holding a `Pt` derives `hash` from `Pt`'s, so it lost one too.
-    pub fn eq_cancel_cause(&self, ty: &Type, method: &str) -> Option<(Type, Span)> {
+    pub fn eq_cancel_cause(&self, ty: &Type, method: &str) -> Option<(Type, Span, &'static str)> {
         let mut seen = HashSet::new();
         self.eq_cancel_cause_in(ty, method, &mut seen)
     }
@@ -3744,9 +3745,9 @@ impl TypeTable {
     /// Only asked once `ty` is known to lack `method`, so reading a generic's
     /// type arguments as held is safe: it picks the explanation, not the
     /// verdict.
-    fn eq_cancel_cause_in(&self, ty: &Type, method: &str, seen: &mut HashSet<TypeId>) -> Option<(Type, Span)> {
-        if let Some(at) = self.eq_cancelled(ty, method) {
-            return Some((ty.clone(), at));
+    fn eq_cancel_cause_in(&self, ty: &Type, method: &str, seen: &mut HashSet<TypeId>) -> Option<(Type, Span, &'static str)> {
+        if let Some((at, lost)) = self.eq_cancelled(ty, method) {
+            return Some((ty.clone(), at, lost));
         }
         let mut find = |t: &Type| self.eq_cancel_cause_in(t, method, seen);
         match ty {
@@ -3783,13 +3784,15 @@ impl TypeTable {
     pub fn explain_cancelled(&self, error: TypeError) -> TypeError {
         match error {
             TypeError::NoSuchMethod { ty, method, span } => match self.eq_cancel_cause(&ty, &method) {
-                Some((cause, eq_at)) => TypeError::EqCancelled {
+                Some((cause, eq_at, lost)) => TypeError::EqCancelled {
                     wanted_by: {
-                        let wanted = if method == "hash" || method == "compare" {
-                            format!("`{}` is called here", method)
-                        } else {
-                            let op = match method.as_str() { "lt" => "<", "le" => "<=", "gt" => ">", _ => ">=" };
-                            format!("`{}` needs `compare`", op)
+                        let op = rask_ast::expr::BinOp::ALL
+                            .into_iter()
+                            .find(|op| rask_ast::expr::binary_op_method(*op) == Some(method.as_str()));
+                        let wanted = match op {
+                            _ if method == lost => format!("`{}` is called here", method),
+                            Some(op) => format!("`{}` needs `{}`", op.symbol(), lost),
+                            None => format!("`{}` needs `{}`", method, lost),
                         };
                         if cause == ty {
                             wanted
@@ -3797,7 +3800,7 @@ impl TypeTable {
                             format!("{}, and `{}` holds a `{}`", wanted, self.display_type(&ty), self.display_type(&cause))
                         }
                     },
-                    method: if method == "hash" { "hash" } else { "compare" },
+                    method: lost,
                     ty: cause,
                     eq_at,
                     owner: None,

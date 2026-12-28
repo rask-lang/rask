@@ -3371,7 +3371,12 @@ impl TypeChecker {
                     .and_then(|d| self.method_spans.get(&d).copied())
                     .or_else(|| self.types.declared_at(id))
                     .unwrap_or(rask_ast::Span::new(0, 0));
-                self.types.eq_cancels.insert(id, super::type_table::EqCancels { eq_at, hash: cancel_hash, compare: cancel_cmp });
+                let cancelled = [(cancel_hash, "Hashable", "hash"), (cancel_cmp, "Comparable", "compare")]
+                    .into_iter()
+                    .filter(|(cancelled, ..)| *cancelled)
+                    .filter_map(|(_, iface, method)| Some((self.types.stdlib_interface(iface)?, method)))
+                    .collect();
+                self.types.eq_cancels.insert(id, super::type_table::EqCancels { eq_at, cancelled });
             }
             let hash_ok = hash_ok && !cancel_hash;
             let cmp_ok = cmp_ok && !cancel_cmp;

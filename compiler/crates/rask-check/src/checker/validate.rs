@@ -517,7 +517,7 @@ impl TypeChecker {
                     bad_key_reported.push(span);
                     let what = if container == "Set" { "a Set value" } else { "a Map key" };
                     let err = match self.types.eq_cancel_cause(&key, "hash") {
-                        Some((cause, eq_at)) => TypeError::EqCancelled {
+                        Some((cause, eq_at, _)) => TypeError::EqCancelled {
                             wanted_by: if cause == key {
                                 format!("{} is hashed", what)
                             } else {
@@ -774,7 +774,7 @@ impl TypeChecker {
             "Comparable" => Some("compare"),
             _ => None,
         };
-        if let Some((cause, eq_at)) = method.and_then(|m| self.types.eq_cancel_cause(ty, m)) {
+        if let Some((cause, eq_at, _)) = method.and_then(|m| self.types.eq_cancel_cause(ty, m)) {
             let wanted_by = if cause == *ty {
                 format!("this needs `{}` to be `{}`", ty_name, interface_name)
             } else {
