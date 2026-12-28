@@ -184,10 +184,10 @@ pub enum MirStmtKind {
         /// The vtable's name in monomorphization's table, which says what
         /// its slots hold.
         vtable_name: String,
-        /// The value is a literal written where it is boxed: nothing else
-        /// names it, so the box is its only owner and releases what is inside.
-        /// Any other value is a name the frame goes on holding, or one a
-        /// caller handed it, and the box only borrows it.
+        /// The box owns the value and releases what is inside: it moved in
+        /// (type.interfaces/TR10, TR11). False only for a box made for a
+        /// borrowing `any I` argument, which lends the value for the call
+        /// and leaves it with its name.
         owns_value: bool,
     },
     /// Lend a value the caller holds as an interface object: the fat

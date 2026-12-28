@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a copy of an `any I` box would share the boxed value
+// Rejects: `chunks`, `push_all` and `to_vec` copying `any Grows` elements
+//
+// Each copy would point at the same `Bag`, so growing it through the copy grew
+// the original too (#2381). `clone` was refused already; these copy the
+// elements the same way.
+
+struct Bag {
+    public items: Vec<i64>
+}
+
+interface Grows {
+    func grow(mutate self, n: i64)
+    func size(self) -> i64
+}
+
+Bag implements Grows {}
+
+extend Bag {
+    public func grow(mutate self, n: i64) {
+        for i in 0..n {
+            self.items.push(i)
+        }
+    }
+
+    public func size(self) -> i64 {
+        return self.items.len().to<i64>()!
+    }
+}
+
+func main() {
+    mut v: Vec<any Grows> = Vec.new()
+    v.push(Bag(items: Vec.new()))
+    // ERROR: each chunk would share the boxes [E0965]
+    let c = v.chunks(1)
+    mut w: Vec<any Grows> = Vec.new()
+    // ERROR: push_all copies what it pushes [E0965]
+    w.push_all(v)
+    // ERROR: the sequence lends its boxes [E0905]
+    let t: Vec<any Grows> = v.skip(0).to_vec()
+    println("{c.len()} {w.len()} {t.len()}")
+}
