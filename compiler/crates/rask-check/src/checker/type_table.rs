@@ -573,13 +573,9 @@ impl TypeTable {
         let mut def = def;
         if self.stdlib_mode {
             // `@lang(…)`: one of the declarations the compiler relies on.
-            for attr in def.attrs().iter().filter(|a| a.is("lang")) {
-                let item = attr
-                    .args
-                    .iter()
-                    .flatten()
-                    .find_map(|a| a.value.ident())
-                    .and_then(rask_types::LangItem::from_attr)
+            if def.attrs().iter().any(|a| a.is("lang")) {
+                let item = def
+                    .lang_item()
                     .unwrap_or_else(|| panic!("`@lang` on `{name}` names no lang item"));
                 let previous = self.lang.insert(item, id);
                 assert!(previous.is_none(), "two stdlib declarations claim {item:?}");

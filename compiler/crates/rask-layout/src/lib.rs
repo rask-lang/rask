@@ -3,7 +3,7 @@
 //! Memory layout: sizes, alignments and field offsets. The one size model;
 //! the checker's copy rule, monomorphization and the backends all read it.
 
-use rask_types::{ArrayLen, GenericArg, Type, TypeDef, TypeId};
+use rask_types::{ArrayLen, GenericArg, Type, LangItem, TypeDef, TypeId};
 use std::collections::HashMap;
 
 mod shape;
@@ -174,6 +174,13 @@ impl LayoutCache {
             if handle.niche {
                 self.niches.insert(id);
             }
+            let w = self.word();
+            self.insert(LayoutKey::of(id), (w, w));
+            return true;
+        }
+        // A sequence is nominal in the checker and a closure at run time:
+        // one code pointer, as MIR's `FuncPtr` for it says.
+        if matches!(def.lang_item(), Some(LangItem::Sequence | LangItem::SequenceMut)) {
             let w = self.word();
             self.insert(LayoutKey::of(id), (w, w));
             return true;
@@ -1648,6 +1655,20 @@ mod tests {
         let mut cache = LayoutCache::new(rask_ast::Target::LP64);
         assert!(cache.note_declared_size(id, &link));
         (cache, Type::Generic { base: id, args: vec![GenericArg::Type(Box::new(Type::I32))] })
+    }
+
+    /// A sequence is a closure at run time, so a `Sequence<T>` field is one
+    /// word by its declaration, not a guess (#2417).
+    #[test]
+    fn sequence_is_one_word() {
+        for item in ["sequence", "sequence_mut"] {
+            let lang = rask_ast::attr::AttrArg { label: None, value: rask_ast::attr::AttrValue::synthetic_name(item) };
+            let seq = make_struct_with_attrs("Sequence", vec![], vec![rask_ast::attr::Attr::synthetic("lang", Some(vec![lang]))]);
+            let mut cache = LayoutCache::new(rask_ast::Target::LP64);
+            assert!(cache.note_declared_size(TypeId(100), &seq));
+            let ty = Type::Generic { base: TypeId(100), args: vec![GenericArg::Type(Box::new(Type::I64))] };
+            assert_eq!(type_size_align(&ty, &cache), (8, 8));
+        }
     }
 
     #[test]
