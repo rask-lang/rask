@@ -630,6 +630,8 @@ pub struct TypedProgram {
     /// The symbols each `ensure` body or closure declares
     /// (`ResolvedProgram::body_locals`).
     pub body_locals: HashMap<NodeId, std::ops::Range<u32>>,
+    /// `ResolvedProgram::pattern_bindings`.
+    pub pattern_bindings: HashMap<NodeId, std::ops::Range<u32>>,
     /// `ResolvedProgram::statement_symbols`.
     pub statement_symbols: HashMap<NodeId, SymbolId>,
     /// Type table with all type definitions.

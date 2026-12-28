@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: handing on the payload of `o ?? fallback` where `o!` is refused (#2489)
+//
+// `o ?? fallback` reads the payload out of `o` just as `o!` does, so it is
+// part of `o`. A borrowed parameter's payload is the caller's, and a
+// closure's capture is there for the next call: each function below handed
+// on the same value twice, and native freed it twice.
+
+struct Bag { items: Vec<i64> }
+
+func eat(take b: Bag) {
+    println("ate {b.items.len()}")
+}
+
+func borrowed(o: Bag?) {
+    // ERROR: the caller still owns the payload [E0899]
+    eat(o ?? Bag(items: []))
+}
+
+func in_closure() {
+    let o: Bag? = Bag(items: [1])
+    // ERROR: each call would hand on the same `Bag` [E0891]
+    let f = || eat(o ?? Bag(items: []))
+    f()
+    f()
+}
+
+func returned() -> func() -> Bag {
+    let o: Bag? = Bag(items: [2])
+    // ERROR: every caller would get the same `Bag` [E0907]
+    return || o ?? Bag(items: [])
+}
+
+func main() {
+    borrowed(Bag(items: [3]))
+    in_closure()
+    eat(returned()())
+}

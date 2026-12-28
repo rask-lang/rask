@@ -100,8 +100,9 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
         if let Some(h) = func.loop_items.iter().find(|h| h.local == p.root) {
             return Some(Lender::LoopItem { collection: h.collection.clone(), loop_at: h.at });
         }
-        // `o!` of a capture is the capture's: the frame that built the
-        // closure still holds it (`|mutate w| w.push(o!)`).
+        // `o!` or `o ?? x` of a capture is the capture's: the frame that
+        // built the closure still holds it (`|mutate w| w.push(o!)`). A task
+        // that hands it on carries `o` instead, so its captures aren't here.
         if func.borrowed_captures.iter().any(|c| c.local == p.root) {
             return lender(func, p.root, handing_on);
         }

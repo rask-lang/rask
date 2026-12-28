@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A task block runs once, so it may hand on the payload of an optional it
+// captures (`eat(o!)`, `o ?? fallback`, `if o? as b { eat(b) }`). Doing so
+// makes it carry `o` rather than borrow it (#2489): these were refused as
+// "a closure can't give away what it captured".
+
+struct Bag { items: Vec<i64> }
+
+func count(take b: Bag) -> usize {
+    return b.items.len()
+}
+
+test "a joined task hands on a forced payload" {
+    let o: Bag? = Bag(items: [1, 2, 3])
+    mut n: usize = 0
+    using Multitasking {
+        let t = spawn { return count(o!) }
+        n = t.join() catch _ => 0
+    }
+    assert n == 3
+}
+
+test "a joined task hands on a coalesced payload" {
+    let o: Bag? = Bag(items: [1, 2])
+    mut n: usize = 0
+    using Multitasking {
+        let t = spawn { return count(o ?? Bag(items: [])) }
+        n = t.join() catch _ => 0
+    }
+    assert n == 2
+}
+
+test "a joined task hands on a bound payload" {
+    let o: Bag? = Bag(items: [4])
+    mut n: usize = 0
+    using Multitasking {
+        let t = spawn {
+            if o? as b {
+                return count(b)
+            }
+            return 0
+        }
+        n = t.join() catch _ => 0
+    }
+    assert n == 1
+}
+
+test "a joined task returns the payload" {
+    let o: Bag? = Bag(items: [5, 6])
+    mut n: usize = 0
+    using Multitasking {
+        let t = spawn { return o! }
+        let b = t.join() catch _ => Bag(items: [])
+        n = count(b)
+    }
+    assert n == 2
+}

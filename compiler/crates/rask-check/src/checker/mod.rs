@@ -1521,6 +1521,7 @@ impl TypeChecker {
             symbols: self.resolved.symbols,
             resolutions: self.resolved.resolutions,
             body_locals: self.resolved.body_locals,
+            pattern_bindings: self.resolved.pattern_bindings,
             statement_symbols: self.resolved.statement_symbols,
             types: self.types,
             node_types,
@@ -1954,10 +1955,10 @@ pub fn typecheck(
     let mut bodies = bodies;
     typed.rewrite_checked_nodes(&mut bodies);
     let all: [&[Decl]; 2] = [&decls[..], &bodies[..]];
-    let (moving_reads, consumed) = crate::moving_reads::find(&typed, &all);
+    let (moving_reads, consumed, payloads) = crate::moving_reads::find(&typed, &all);
     typed.moving_reads = moving_reads;
     let ensures = crate::ensure_cancels::find(&typed, &consumed, &all);
-    let closures = crate::closures::find(&typed, &typed.moving_reads, &consumed, &ensures.subject_symbols, &all);
+    let closures = crate::closures::find(&typed, &typed.moving_reads, &consumed, &payloads, &ensures.subject_symbols, &all);
     typed.ensure_cancels = ensures.cancels;
     typed.ensure_subjects = ensures.subjects;
     typed.escaping_closures = closures.escaping;

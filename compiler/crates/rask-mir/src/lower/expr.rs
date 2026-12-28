@@ -2405,7 +2405,8 @@ impl<'a> MirLowerer<'a> {
                 .unwrap_or_else(|| crate::fallback::unknown_type("lower/expr:2073"));
             let result_local = self.emit_option_payload(val, payload_ty.clone(), is_niche);
             let checked_payload = self.ctx.lookup_raw_type(expr.id);
-            self.note_forced_part(inner, result_local, checked_payload.as_deref(), expr.span);
+            let shown = format!("{}!", Self::held_name(inner));
+            self.note_payload_part(inner, result_local, checked_payload.as_deref(), expr.span, shown);
             Ok((MirOperand::Local(result_local), payload_ty))
         }
 
@@ -5676,6 +5677,11 @@ impl<'a> MirLowerer<'a> {
                         self.retain_bound_copy(payload, &inner);
                     }
                 }
+                // The payload is part of `value`, as with `value!`: a closure
+                // or a borrowed parameter can't hand it on (#2489).
+                let checked = self.ctx.lookup_raw_type(expr.id);
+                let shown = format!("{} ?? …", Self::held_name(value));
+                self.note_payload_part(value, payload, checked.as_deref(), expr.span, shown);
                 payload
             };
             self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
