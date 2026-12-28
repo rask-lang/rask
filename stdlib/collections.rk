@@ -522,18 +522,50 @@ extend Vec<T> where T: Cloneable {
 // hash from their elements the same way a derived struct hashes its fields
 // (EQ1/HA1). Written here, element by element through `T`'s own `eq` and
 // `hash`, so a map keyed by `Vec<Name>` and `==` on two of them agree on both
-// backends.
+// backends. `contains` and `remove_adjacent_duplicates` go through `==` for
+// the same reason: comparing raw bytes said two equal strings, enums with
+// payloads or vectors differed (#2454).
 extend Vec<T> where T: Equal {
     /// True if the vector contains the given value.
-    @native("rask_vec_contains")
-    public func contains(self, value: T) -> bool {}
+    public func contains(self, value: T) -> bool {
+        mut i: usize = 0
+        while i < self.len() {
+            if self[i] == value {
+                return true
+            }
+            i = i + 1
+        }
+        return false
+    }
 
     /// Remove consecutive duplicate elements. Only runs of equal neighbors
     /// collapse — sort first for full dedup.
-    @native("rask_vec_dedup")
+    ///
+    /// Same shape as `remove_where`: each survivor is swapped down to the next
+    /// free slot and the duplicates gathered at the end are popped, so each
+    /// is released exactly once.
     @shrinks
     @drops_elements
-    public func remove_adjacent_duplicates(mutate self) {}
+    public func remove_adjacent_duplicates(mutate self) {
+        let n = self.len()
+        if n <= 1 {
+            return
+        }
+        mut kept: usize = 1
+        mut i: usize = 1
+        while i < n {
+            if self[i] != self[kept - 1] {
+                if kept != i {
+                    self.swap(kept.wrap<i64>(), i.wrap<i64>())
+                }
+                kept = kept + 1
+            }
+            i = i + 1
+        }
+        while self.len() > kept {
+            self.pop()
+        }
+    }
 
     public func eq(self, other: Vec<T>) -> bool {
         if self.len() != other.len() {
