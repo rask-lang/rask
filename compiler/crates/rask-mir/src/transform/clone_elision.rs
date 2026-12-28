@@ -173,7 +173,7 @@ fn is_last_use_with_liveness(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BlockId, FunctionRef, MirConst, MirTerminator, MirTerminatorKind, MirType};
+    use crate::{BlockId, FunctionRef, MirStmt, MirConst, MirTerminator, MirTerminatorKind, MirType};
     use crate::function::{MirBlock, MirLocal};
 
     fn local(id: u32) -> LocalId {

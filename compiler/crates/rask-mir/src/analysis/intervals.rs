@@ -751,66 +751,51 @@ mod tests {
     }
 
     fn assign_const(dst: u32, val: i64) -> MirStmt {
-        MirStmt {
-            kind: MirStmtKind::Assign {
+        MirStmt::new(MirStmtKind::Assign {
                 dst: local(dst),
                 rvalue: MirRValue::Use(MirOperand::Constant(MirConst::Int(val))),
-            },
-            span: sp(),
-        }
+            }, sp())
     }
 
     fn assign_add(dst: u32, left: u32, right_val: i64) -> MirStmt {
-        MirStmt {
-            kind: MirStmtKind::Assign {
+        MirStmt::new(MirStmtKind::Assign {
                 dst: local(dst),
                 rvalue: MirRValue::BinaryOp {
                     op: BinOp::Add,
                     left: MirOperand::Local(local(left)),
                     right: MirOperand::Constant(MirConst::Int(right_val)),
                 },
-            },
-            span: sp(),
-        }
+            }, sp())
     }
 
     fn call_vec_len(dst: u32, vec_local: u32) -> MirStmt {
-        MirStmt {
-            kind: MirStmtKind::Call {
+        MirStmt::new(MirStmtKind::Call {
                 dst: Some(local(dst)),
                 func: FunctionRef::internal("Vec_len".into()),
                 args: vec![MirOperand::Local(local(vec_local))],
-            },
-            span: sp(),
-        }
+            }, sp())
     }
 
     fn call_vec_get(dst: u32, vec_local: u32, idx_local: u32) -> MirStmt {
-        MirStmt {
-            kind: MirStmtKind::Call {
+        MirStmt::new(MirStmtKind::Call {
                 dst: Some(local(dst)),
                 func: crate::runtime_ops::vec_index(),
                 args: vec![
                     MirOperand::Local(local(vec_local)),
                     MirOperand::Local(local(idx_local)),
                 ],
-            },
-            span: sp(),
-        }
+            }, sp())
     }
 
     fn cmp_lt(dst: u32, left: u32, right: u32) -> MirStmt {
-        MirStmt {
-            kind: MirStmtKind::Assign {
+        MirStmt::new(MirStmtKind::Assign {
                 dst: local(dst),
                 rvalue: MirRValue::BinaryOp {
                     op: BinOp::Lt,
                     left: MirOperand::Local(local(left)),
                     right: MirOperand::Local(local(right)),
                 },
-            },
-            span: sp(),
-        }
+            }, sp())
     }
 
     fn term_goto(target: u32) -> MirTerminator {
@@ -1033,13 +1018,11 @@ mod tests {
                     statements: vec![
                         call_vec_get(4, 0, 2),     // result = vec[i]
                         assign_add(5, 2, 1),       // i_next = i + 1
-                        MirStmt {                   // i = i_next (copy)
-                            kind: MirStmtKind::Assign {
+                        // i = i_next (copy)
+                        MirStmt::new(MirStmtKind::Assign {
                                 dst: local(2),
                                 rvalue: MirRValue::Use(MirOperand::Local(local(5))),
-                            },
-                            span: sp(),
-                        },
+                            }, sp()),
                     ],
                     terminator: term_goto(1), // back to header
                 },
@@ -1101,10 +1084,7 @@ mod tests {
     fn range_loop(extra: Vec<MirStmt>) -> MirFunction {
         let mut body = vec![call_vec_get(4, 0, 2), assign_add(5, 2, 1)];
         body.extend(extra);
-        body.push(MirStmt {
-            kind: MirStmtKind::Assign { dst: local(2), rvalue: MirRValue::Use(MirOperand::Local(local(5))) },
-            span: sp(),
-        });
+        body.push(MirStmt::new(MirStmtKind::Assign { dst: local(2), rvalue: MirRValue::Use(MirOperand::Local(local(5))) }, sp()));
         MirFunction {
             name: "range_loop".into(),
             moving_locals: Default::default(),
@@ -1170,10 +1150,7 @@ mod tests {
                     id: block(4),
                     statements: vec![
                         call_vec_len(1, 0),
-                        MirStmt {
-                            kind: MirStmtKind::Assign { dst: local(6), rvalue: MirRValue::Use(MirOperand::Local(local(1))) },
-                            span: sp(),
-                        },
+                        MirStmt::new(MirStmtKind::Assign { dst: local(6), rvalue: MirRValue::Use(MirOperand::Local(local(1))) }, sp()),
                         assign_const(2, 0),
                     ],
                     terminator: term_goto(1),
@@ -1198,14 +1175,11 @@ mod tests {
 
     #[test]
     fn a_vector_the_loop_can_resize_keeps_its_check() {
-        let pop = MirStmt {
-            kind: MirStmtKind::Call {
+        let pop = MirStmt::new(MirStmtKind::Call {
                 dst: None,
                 func: FunctionRef::internal("Vec_pop".into()),
                 args: vec![MirOperand::Local(local(0))],
-            },
-            span: sp(),
-        };
+            }, sp());
         let func = range_loop(vec![pop]);
         let (analysis, ops, results) = analyze(&func).expect("an index to analyze");
         assert!(ops[0].len_locals.is_empty());
