@@ -619,6 +619,16 @@ impl<'a> InterfaceChecker<'a> {
                     });
                 }
             } else {
+                // The type has the method, in a block whose header this
+                // instance doesn't fit: it doesn't conform, rather than
+                // missing a method its declaration plainly has.
+                if self.declared_for_other_instances(ty, &required.name) {
+                    return Err(InterfaceError::NotSatisfied {
+                        ty: self.type_name(ty),
+                        interface_name: interface_name.clone(),
+                        span,
+                    });
+                }
                 // Check for primitive/builtin methods
                 if !self.has_builtin_method(ty, &required.name) {
                     return Err(InterfaceError::MissingMethod {
@@ -1286,7 +1296,28 @@ impl<'a> InterfaceChecker<'a> {
     }
 }
 
+/// Are an instance's arguments known well enough to rule a block header out?
+/// An inference variable could still turn out to be the argument the header
+/// names, so it fits every header here, the way an unresolved type passes the
+/// rest of this check. A type parameter is different: inside `func via<R:
+/// Reader>(r: BufferedReader<R>)` nothing says `R` is a connection, so the
+/// connection's block doesn't hold there, the same answer a method call gives
+/// (E0981). Letting it fit took a reader over a File through a `W: Writer`
+/// bound and ran the connection's `write` on it.
+fn args_settled(args: &[GenericArg]) -> bool {
+    args.iter().all(|a| match a {
+        GenericArg::Type(t) => !t.has_unsolved_var(),
+    })
+}
+
 impl<'a> InterfaceChecker<'a> {
+    /// Does `ty`'s generic type declare `method` only in blocks whose header
+    /// this instance doesn't fit (`get_type_methods` leaves those out)?
+    fn declared_for_other_instances(&self, ty: &Type, method: &str) -> bool {
+        let Type::Generic { base, args } = ty else { return false };
+        args_settled(args) && self.types.declares_method_in_any_block(*base, method)
+    }
+
     /// Get methods available on a type.
     /// Whether an instance with these arguments meets `m`'s `where` clause.
     /// The clause is in the block's names for the parameters (`extend
@@ -1333,17 +1364,31 @@ impl<'a> InterfaceChecker<'a> {
         // (AT10): `get(self) -> U` in `Boxed<U> implements Unwrap` is
         // `-> f64` on a `Boxed<f64>`, whatever the header called it.
         //
-        // A method whose block has a `where` the instance doesn't meet isn't
-        // there: `Bx<f64>`'s derived `hash` needs `f64: Hashable`. Kept, a
-        // `T: Hashable` bound took `Bx<f64>` on the strength of a method no
-        // call could reach.
+        // A method on an instance must be one this instance has. Two ways it
+        // isn't:
+        // - A block whose header names a concrete argument holds only for that
+        //   instance: `BufferedReader<TcpConnection> implements Writer` gives a
+        //   `BufferedReader<File>` no `write`. A method call already refused it
+        //   (E0981), but this list didn't, so a `W: Writer` bound or an `any
+        //   Writer` took the reader over a File and ran the connection's
+        //   `write` on it, writing to whatever its fields held as a descriptor.
+        // - A block with a `where` the instance doesn't meet: `Bx<f64>`'s
+        //   derived `hash` needs `f64: Hashable`. Kept, a `T: Hashable` bound
+        //   took `Bx<f64>` on the strength of a method no call could reach.
         let on_instance = |methods: &Vec<MethodSig>| -> Vec<MethodSig> {
             let Type::Generic { base, args } = ty else { return methods.clone() };
+            let settled = args_settled(args);
             let decl_params = self.types.get(*base).map(|d| d.type_params().to_vec()).unwrap_or_default();
             methods
                 .iter()
+                .filter(|m| !settled || self.types.header_fits(m, *base, args))
                 .filter(|m| self.meets_owner_bounds(m, &decl_params, args))
                 .map(|m| {
+                    // The second of two blocks declaring `to_string` files it
+                    // under a name of its own; the interface asks for the
+                    // written one.
+                    let mut m = m.clone();
+                    m.name = self.types.written_method_name(*base, &m.name).to_string();
                     let map: HashMap<String, Type> = m
                         .owner_patterns
                         .iter()
@@ -1353,7 +1398,7 @@ impl<'a> InterfaceChecker<'a> {
                             _ => None,
                         })
                         .collect();
-                    substitute_signature(m, &map)
+                    substitute_signature(&m, &map)
                 })
                 .collect()
         };
@@ -1723,6 +1768,9 @@ pub(crate) fn shape_of(types: &TypeTable, ty: &Type) -> Option<Shape> {
         // is Cloneable by construction (mem.closures/CV4), and two closures
         // have no equality to compare.
         Type::Fn { .. } => Some(Shape { conformances: &["Cloneable"], parts: Vec::new() }),
+        // A vector's lanes are machine numbers or `bool` (types.simd/T2), so
+        // it always clones. Not Equal: `==` gives a lane mask (CMP1).
+        Type::SimdVector { .. } => Some(Shape { conformances: &["Cloneable"], parts: Vec::new() }),
         // `T?` is `T or none`: one part.
         Type::Result { ok, err } if **err == Type::None => {
             Some(Shape { conformances: THROUGH_PARTS, parts: vec![(**ok).clone()] })

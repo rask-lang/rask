@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: writing through a BufferedReader over anything but a TcpConnection
+//
+// A BufferedReader over a connection answers on it (io/B7, #2485), because a
+// socket's two directions are separate streams. Over a File, the reader's
+// read-ahead has moved the file's position, so a write would land after
+// bytes the program hasn't seen yet, silently. Buffer and File get no write,
+// and no Writer either: a `W: Writer` bound or an `any Writer` took them once
+// and ran the connection's write on them, to whatever fd their fields held.
+
+import fs
+import io
+import io.Buffer
+import io.BufferedReader
+import io.IoError
+import io.Writer
+
+func over_file(path: string) -> void or IoError {
+    mut r = BufferedReader.new(try fs.open(path))
+    ensure r.take().close()
+    let first = try r.read_line()
+    // ERROR: no write through a reader over a File [E0981]
+    try r.write_text("after {first}\n")
+    return
+}
+
+func over_buffer() -> void or IoError {
+    mut r = BufferedReader.new(Buffer.new())
+    // ERROR: no write through a reader over a Buffer [E0981]
+    try r.write_text("x")
+    return
+}
+
+func put<W: Writer>(mutate w: W) -> void or IoError {
+    try w.write_text("x")
+    return
+}
+
+func through_a_bound() -> void or IoError {
+    mut r = BufferedReader.new(io.stdin())
+    ensure r.take().close()
+    // ERROR: a reader over Stdin doesn't meet a Writer bound [E0333]
+    try put(mutate r)
+    return
+}
+
+func via<R: io.Reader>(mutate r: BufferedReader<R>) -> void or IoError {
+    // ERROR: inside a generic body nothing says R is a connection [E0333]
+    try put(mutate r)
+    return
+}
+
+func through_a_box() {
+    // ERROR: nor box into one [E0333]
+    let w: any Writer = BufferedReader.new(Buffer.new())
+}
+
+// The same rule for a program's own type: a block for one instance gives
+// no other instance the conformance.
+interface Shout {
+    func shout(self) -> string
+}
+
+struct Wrap<T> {
+    v: T
+}
+
+Wrap<i64> implements Shout {
+    public func shout(self) -> string {
+        return "i64 {self.v}"
+    }
+}
+
+func loud<S: Shout>(s: S) -> string {
+    return s.shout()
+}
+
+func other_instance() -> string {
+    // ERROR: Wrap<string> isn't Wrap<i64> [E0333]
+    return loud(Wrap(v: "text"))
+}
+
+func any_instance<T>(w: Wrap<T>) -> string {
+    // ERROR: nor does anything say T is i64 [E0333]
+    return loud(w)
+}
+
+func main() {
+}

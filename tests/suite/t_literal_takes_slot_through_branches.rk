@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A literal in an `if`/`match` arm, a block's tail or on the right of `??`
+// fills the slot the whole expression lands in. It used to type itself from
+// its own elements and then fail against the slot: `if c { [1, 2] } else
+// { [3, 4] }` into `[i64?; 2]` gave "expected `[i64?; 2]`, found `[i64; 2]`",
+// and `o ?? [0.5; 4]` with `o: f32x4?` came out an `[f64; 4]` (#2494).
+
+import math.f32x4
+
+func pick(c: bool) -> [i64?; 2] {
+    let e: [i64?; 2] = if c { [1, 2] } else { [3, 4] }
+    return e
+}
+
+func by_match(n: i64) -> [i64?; 2] {
+    let m: [i64?; 2] = match n {
+        3 => [7, 8]
+        _ => [9, none]
+    }
+    return m
+}
+
+func fallback(o: Option<[i64?; 2]>) -> i64 {
+    let c = o ?? [5, 6]
+    return c[1]!
+}
+
+func absent_or(c: bool) -> i64? {
+    let n: i64? = if c { none } else { 5 }
+    return n
+}
+
+func lanes(o: f32x4?, c: bool) -> f32 {
+    let a = o ?? [0.5; 4]
+    let b: f32x4 = if c { [1.0; 4] } else { [2.0, 3.0, 4.0, 5.0] }
+    let d: f32x4 = { [3.0, 1.0, 2.0, 4.0] }
+    return a[0] + b[3] + d[3]
+}
+
+test "an if or match arm's list literal fills the slot" {
+    assert pick(true)[0]! == 1
+    assert pick(false)[1]! == 4
+    assert by_match(3)[1]! == 8
+    assert by_match(1)[1] == none
+    assert absent_or(true) == none
+    assert absent_or(false)! == 5
+}
+
+test "a ?? fallback fills the operand's payload" {
+    assert fallback(none) == 6
+    assert fallback([1, 2]) == 2
+}
+
+test "a lane literal in an arm, a block or a ?? fallback" {
+    assert lanes(none, true) == 5.5
+    assert lanes(none, false) == 9.5
+    assert lanes([2.0; 4], true) == 7.0
+}
