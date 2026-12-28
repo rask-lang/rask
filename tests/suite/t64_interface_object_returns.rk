@@ -81,7 +81,7 @@ test "scalars and an optional come back through a vtable call" {
 
 test "the same method dispatches the same statically and dynamically" {
     let e = Echo(n: 3)
-    let h = e as any Handler
+    let h = Echo(n: 3) as any Handler
     assert status_name(e.code()) == status_name(h.code())
     assert e.pair().b == h.pair().b
     assert e.text() == h.text()

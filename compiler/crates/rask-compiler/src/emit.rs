@@ -958,6 +958,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
             },
             Owner::TakeArg(callee) => Sink::TakeArg { callee: as_written(callee) },
             Owner::Closure => Sink::Closure,
+            Owner::Boxed(interface) => Sink::Boxed { interface },
             Owner::WithValue(binding) => Sink::WithValue { binding },
             Owner::Returned => Sink::Return,
         }

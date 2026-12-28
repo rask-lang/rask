@@ -862,6 +862,8 @@ pub enum Sink {
     TakeArg { callee: String },
     /// A closure that outlives its frame, carrying the value (mem.closures/CM2).
     Closure,
+    /// An `any I` box, which owns what it is made from (type.interfaces/TR10).
+    Boxed { interface: String },
     /// The value of a `with` block, which outlives the binding it reads.
     WithValue { binding: String },
 }

@@ -294,6 +294,10 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         format!("the closure would carry `{}`, which `{}` still holds", shown, root),
                         "the closure".to_string(),
                     ),
+                    Sink::Boxed { interface } => (
+                        format!("boxing `{}` as `any {}` moves it, but `{}` still holds it", path, interface, root),
+                        format!("the `any {}` box", interface),
+                    ),
                     Sink::WithValue { binding } => (
                         format!("the `with` block would hand out `{}`, which ends with `{}`", path, binding),
                         "the block's result".to_string(),
@@ -445,6 +449,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     Sink::Heap => "a `Heap` holding it would be a second owner".to_string(),
                     Sink::TakeArg { callee } => format!("`{}` would take it as a second owner", callee),
                     Sink::Closure => "a closure carrying it would be a second owner".to_string(),
+                    Sink::Boxed { interface } => format!("an `any {}` box owns what it holds, so it would be a second owner", interface),
                     Sink::WithValue { binding } => format!("the `with` block's result would go on reading it after `{}` ends", binding),
                 };
                 let primary = match into {
@@ -717,6 +722,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     Some(Sink::Payload { variant }) => format!("`{handed}` moved into `{variant}` here"),
                     Some(Sink::Heap) => format!("`{handed}` moved into a `Heap` here"),
                     Some(Sink::Closure) => format!("`{handed}` moved into the closure here"),
+                    Some(Sink::Boxed { interface }) => format!("`{handed}` moved into an `any {interface}` box here"),
                     Some(Sink::WithValue { .. }) => format!("`{handed}` moved out as the `with` block's value here"),
                     Some(Sink::Return) | None => format!("`{handed}` moved out here"),
                 };

@@ -11779,6 +11779,19 @@ impl<'a> MirLowerer<'a> {
                     // value, so `r.read(mutate buf)` through an `any Reader`
                     // filled nothing and read `buf.len()` as 0.
                     let mut sig = super::FuncSig::returning(MirType::Void);
+                    // A `take` parameter keeps its argument, so an `any I`
+                    // argument boxed for it must own the value. Read off the
+                    // interface's declaration: the call site doesn't say
+                    // `take`, and with `takes` empty the box only lent the
+                    // value, which the callee then kept past its owner.
+                    let declared = self.ctx.interface_method(interface_name, method).map(|(_, m)| m.params.clone());
+                    sig.takes = declared
+                        .iter()
+                        .flatten()
+                        .enumerate()
+                        .filter(|(_, (_, mode))| *mode == rask_ast::ty::ParamMode::Take)
+                        .map(|(i, _)| i)
+                        .collect();
                     let mut arg_tys = Vec::with_capacity(args.len());
                     for arg in args {
                         let mode = match arg.mode {
