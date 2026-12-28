@@ -2944,7 +2944,7 @@ impl TypeChecker {
                 _ => self.ctx.fresh_var(),
             };
             let args = vec![GenericArg::Type(Box::new(result))];
-            match self.types.get_type_id("Handle") {
+            match self.types.stdlib_type("Handle") {
                 Some(base) => Type::Generic { base, args },
                 None => Type::UnresolvedGeneric { name: "Handle".to_string(), args },
             }
@@ -3696,7 +3696,7 @@ impl TypeChecker {
                     Type::UnresolvedGeneric { name, .. } => name == "Map",
                     Type::Generic { base, .. } => self
                         .types
-                        .get_type_id("Map")
+                        .stdlib_type("Map")
                         .map_or(false, |id| id == *base),
                     _ => false,
                 };
@@ -8720,7 +8720,7 @@ impl TypeChecker {
     /// `stdlib/builtins.rk`, which is always in scope — a conversion is core
     /// language, so its error can't need an import.
     pub(super) fn convert_error_type(&self) -> Type {
-        match self.types.get_type_id("ConvertError") {
+        match self.types.stdlib_type("ConvertError") {
             Some(id) => Type::Named(id),
             None => Type::UnresolvedNamed("ConvertError".to_string()),
         }
@@ -8746,7 +8746,7 @@ impl TypeChecker {
     /// In `stdlib/builtins.rk` beside `ConvertError`, for the same reason:
     /// `select` is syntax, so its error can't depend on an import.
     fn select_error_type(&self) -> Type {
-        match self.types.get_type_id("SelectError") {
+        match self.types.stdlib_type("SelectError") {
             Some(id) => Type::Named(id),
             None => Type::UnresolvedNamed("SelectError".to_string()),
         }

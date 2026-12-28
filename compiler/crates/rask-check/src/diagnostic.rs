@@ -2922,9 +2922,8 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("joining strings allocates, and Rask keeps allocation visible at the call. `+` reads as free, so it's spelled out instead: interpolation shows the whole result being built in one place, and StringBuilder shows one allocation reused across many appends")
             }
 
-            NominalMismatch { expected, found, nominal_name, span } => {
-                let expected_is_nominal = format!("{}", expected) == *nominal_name;
-                let (label, fix, why) = if expected_is_nominal {
+            NominalMismatch { expected, found, nominal_name, expected_is_nominal, span } => {
+                let (label, fix, why) = if *expected_is_nominal {
                     // Expected nominal, found raw: wrap with constructor
                     (
                         format!("expected `{}`, found `{}`", expected, found),
@@ -3996,7 +3995,7 @@ impl ToDiagnostic for crate::TypeError {
                     "`@{}` is not in scope — `{}` declares it, but `import {}` brings in the package, not its names",
                     name, binding, binding
                 ))
-                .with_code("E0210")
+                .with_code("E0228")
                 .with_primary(*span, format!("`{}` here means `{}.{}`", name, binding, name))
                 .with_fix(format!("@{}.{}", binding, name))
                 .with_help(format!(

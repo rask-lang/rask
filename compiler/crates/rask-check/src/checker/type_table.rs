@@ -4026,9 +4026,10 @@ impl TypeTable {
     }
 
     /// Get the name of a nominal alias, if this type ID is one.
+    /// A nominal type's name as written, for a message.
     pub fn get_nominal_name(&self, id: TypeId) -> Option<String> {
         match self.get(id) {
-            Some(TypeDef::NominalAlias { name, .. }) => Some(name.clone()),
+            Some(TypeDef::NominalAlias { name, .. }) => Some(self.written_name(name).to_string()),
             _ => None,
         }
     }

@@ -1242,7 +1242,11 @@ pub enum TypeError {
     NominalMismatch {
         expected: Type,
         found: Type,
+        /// The nominal type, as written.
         nominal_name: String,
+        /// The expected side is the nominal one: the fix wraps rather than
+        /// unwraps.
+        expected_is_nominal: bool,
         span: Span,
     },
 

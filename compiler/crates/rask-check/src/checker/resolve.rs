@@ -2463,7 +2463,7 @@ impl TypeChecker {
     /// `[i32; 3].push(4)` type-check (#901), so the array receiver is filtered
     /// through this before the shared lookup runs.
     fn changes_length(&self, method: &str) -> bool {
-        let Some(Type::Named(id) | Type::Generic { base: id, .. }) = self.types.lookup("Vec") else {
+        let Some(id) = self.types.stdlib_type("Vec") else {
             return false;
         };
         match self.types.get(id) {
