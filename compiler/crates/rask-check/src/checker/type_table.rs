@@ -624,21 +624,23 @@ impl TypeTable {
             && self.stdlib_type_names.contains_key(name)
     }
 
-    /// Hand each written name back to the stdlib once the program's own uses
-    /// say the symbol (`TypedProgram::attach_derived`), and return written →
-    /// symbol for that rewrite.
-    ///
-    /// From there on `ParseError` is the stdlib's to every pass, the same as
-    /// inside the stdlib's bodies, and the program's type is `ParseError#57`.
-    pub(super) fn release_written_names(&mut self) -> HashMap<String, String> {
-        let mut renamed = HashMap::new();
-        for (symbol, written) in &self.written_names {
+    /// Hand each written name back to the stdlib once checking is done
+    /// (`TypedProgram::attach_derived`). From there on `ParseError` is the
+    /// stdlib's to every pass, the same as inside the stdlib's bodies, and
+    /// the program's type is `ParseError#57`.
+    pub(super) fn release_written_names(&mut self) {
+        for written in self.written_names.values() {
             if let Some(std) = self.stdlib_type_names.get(written) {
                 self.type_names.insert(written.clone(), *std);
             }
-            renamed.insert(written.clone(), symbol.clone());
         }
-        renamed
+    }
+
+    /// Written name → symbol, for each program type that shares its name
+    /// with a stdlib type. The playground interpreter keys types by name and
+    /// rewrites its copy of the program with this (#2344).
+    pub fn shadowing_symbols(&self) -> HashMap<String, String> {
+        self.written_names.iter().map(|(symbol, written)| (written.clone(), symbol.clone())).collect()
     }
 
     /// `time.Duration`: the type a stdlib module exports under `name`.
@@ -2247,8 +2249,25 @@ impl TypeTable {
     /// error exit. Private helpers (`Process.finish`) are left out, and so is
     /// a method from a narrower `extend`: `extend Vec<u8>`'s `freeze` isn't a
     /// way to consume a `Vec<Conn>`.
+    ///
+    /// A method that hands back another resource only moves the obligation,
+    /// so it's chained to what consumes that: `lines.take().close()`, not
+    /// `lines.take()`, which would leave the socket unclosed.
     pub fn consume_calls(&self, ty: &Type, name: &str) -> Vec<String> {
-        if ty.heap_payload().is_some() {
+        self.consume_calls_from(ty, name, &[])
+    }
+
+    /// `consume_calls` for a value reached through the calls that returned
+    /// the types in `chain`. A method that returns a type already on the
+    /// chain gets no closer to consuming it (`c.renamed(…).close()` is only
+    /// `c.close()` with more steps), so it's skipped; three calls deep is
+    /// the backstop.
+    fn consume_calls_from(&self, ty: &Type, name: &str, chain: &[Type]) -> Vec<String> {
+        if let Some(payload) = ty.heap_payload() {
+            // Freeing a box that holds a resource loses the resource.
+            if self.type_is_transitive_resource(payload) {
+                return Vec::new();
+            }
             return vec![format!("drop({})", name)];
         }
         let (id, args) = match ty {
@@ -2259,17 +2278,42 @@ impl TypeTable {
             _ => return Vec::new(),
         };
         let Some(id) = id else { return Vec::new() };
-        let methods = match self.get(id) {
-            Some(TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. }) => methods,
+        let (methods, params) = match self.get(id) {
+            Some(def @ (TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. })) => (methods, def.type_params()),
             _ => return Vec::new(),
         };
+        let declared: HashMap<String, Type> = params
+            .iter()
+            .cloned()
+            .zip(args.iter().map(|a| match a {
+                GenericArg::Type(t) => (**t).clone(),
+            }))
+            .collect();
+        let mut chain = chain.to_vec();
+        chain.push(self.resolve_type_names(ty));
         methods
             .iter()
             .filter(|m| m.self_param == SelfParam::Take && m.is_public)
             .filter(|m| self.header_fits(m, id, &args))
-            .map(|m| {
-                let args = if m.params.is_empty() { "" } else { "…" };
-                format!("{}.{}({})", name, m.name, args)
+            .flat_map(|m| {
+                let call = format!("{}.{}({})", name, m.name, if m.params.is_empty() { "" } else { "…" });
+                // The method's types are spelled with its `extend` header's
+                // names (`extend Reader<T>` on a `struct Reader<R>`), bound
+                // against the receiver's arguments on top of the declaration's.
+                let mut subst = declared.clone();
+                if let Some(bound) = super::bind_header_patterns(self, &m.owner_patterns, &args) {
+                    subst.extend(bound.into_iter().filter(|(leaf, _)| m.header_params.contains(leaf)));
+                }
+                let ret = crate::interfaces::substitute_type(&m.ret, &subst);
+                if !self.type_is_transitive_resource(&ret) {
+                    return vec![call];
+                }
+                // Nothing to chain to (a loop, too deep, or no public
+                // consumer): offering the bare call would advise a leak.
+                if chain.len() >= 3 || chain.contains(&self.resolve_type_names(&ret)) {
+                    return Vec::new();
+                }
+                self.consume_calls_from(&ret, &call, &chain)
             })
             .collect()
     }
@@ -2467,6 +2511,77 @@ impl TypeTable {
         !self.is_linear_value(payload) && self.uncloneable_handle(payload).is_none()
     }
 
+    /// Is `clone` on a `ty` refused (mem.linear/L8)? A value consumed
+    /// exactly once has no copy, except a `Heap` whose payload clones: its
+    /// clone is a block of its own. So is a value with such a part anywhere
+    /// inside: a struct holding a `Vec<Heap<T>>` owes nothing itself, but
+    /// copying it field by field would clone the vector. Deriving asks the
+    /// same question, so that struct gets no `clone` whose body fails at
+    /// its declaration, and `bag.clone()` is refused where it's written.
+    pub fn clone_refused(&self, ty: &Type) -> bool {
+        self.clone_refusing_part(ty).is_some()
+    }
+
+    /// The part of `ty` whose clone is refused: `ty` itself when it is
+    /// consumed exactly once, else the one found inside (`Vec<Heap<Item>>`
+    /// in a `Bag`).
+    pub fn clone_refusing_part(&self, ty: &Type) -> Option<Type> {
+        self.clone_refused_in(ty, &mut HashSet::new())
+    }
+
+    fn clone_refused_in(&self, ty: &Type, seen: &mut HashSet<TypeId>) -> Option<Type> {
+        // An optional, tuple, array or result clones part by part, so it is
+        // refused only for a part. Asked of the whole, `Heap<T>?` read as
+        // linear with no clonable box and refused every holder of one.
+        if let Some(inner) = ty.as_option() {
+            return self.clone_refused_in(inner, seen);
+        }
+        match ty {
+            Type::Tuple(elems) | Type::Union(elems) => {
+                return elems.iter().find_map(|t| self.clone_refused_in(t, seen));
+            }
+            Type::Array { elem, .. } => return self.clone_refused_in(elem, seen),
+            Type::Result { ok, err } => {
+                return self.clone_refused_in(ok, seen).or_else(|| self.clone_refused_in(err, seen));
+            }
+            _ => {}
+        }
+        // A box's clone is a new block holding a clone of its payload.
+        if let Some(payload) = ty.heap_payload() {
+            if self.uncloneable_handle(payload).is_some() {
+                return Some(ty.clone());
+            }
+            return self.clone_refused_in(payload, seen).map(|_| ty.clone());
+        }
+        if self.is_linear_value(ty) {
+            return Some(ty.clone());
+        }
+        if self.is_nonlinear_wrapper(ty) {
+            return None;
+        }
+        let parts = |id: TypeId, seen: &mut HashSet<TypeId>| {
+            if !seen.insert(id) {
+                return None;
+            }
+            match self.types.get(id.0 as usize) {
+                Some(TypeDef::Struct { fields, .. }) => fields.iter().find_map(|(_, t)| self.clone_refused_in(t, seen)),
+                Some(TypeDef::Enum { variants, .. }) => {
+                    variants.iter().flat_map(|(_, f)| f).find_map(|t| self.clone_refused_in(t, seen))
+                }
+                _ => None,
+            }
+        };
+        match ty {
+            Type::Named(id) => parts(*id, seen),
+            Type::Generic { base, args } => parts(*base, seen).or_else(|| {
+                args.iter().find_map(|a| match a {
+                    GenericArg::Type(t) => self.clone_refused_in(t, seen),
+                })
+            }),
+            _ => None,
+        }
+    }
+
     /// A `@copies_elements` method whose copies outlive the call: they land in
     /// a new container (`chunks`, `snapshot`) or in `self` (`push_all`).
     /// `get`, `first`, `values` and `sum` hand out a view of an element, which
@@ -2637,10 +2752,22 @@ impl TypeTable {
 
     /// A slot inside an aggregate: does it leave the aggregate owing a consume?
     ///
-    /// A `Heap<T>` doesn't — the aggregate's release gives the block back. A
-    /// `@resource` does, and the aggregate is the only name left to charge.
+    /// A `Heap<T>` doesn't when releasing it loses nothing: the aggregate's
+    /// release gives the block back. Neither does a `Heap<T>?`, or `??`, whose
+    /// release gives it back when one is there. Seen only bare, `[Heap<i64>?; 2]`
+    /// owed a consume that `[Heap<i64>; 2]` didn't, and its derived `clone` was
+    /// refused (#2431). A box around a `@resource` does owe: releasing it would
+    /// drop the resource unconsumed. A bare `@resource` owes too, and the
+    /// aggregate is the only name left to charge.
     fn slot_owes(&self, ty: &Type) -> bool {
-        ty.heap_payload().is_none() && self.is_linear_value(ty)
+        let mut slot = ty;
+        while let Some(inner) = slot.as_option() {
+            slot = inner;
+        }
+        if slot.heap_payload().is_some() {
+            return self.release_loses(slot);
+        }
+        self.is_linear_value(ty)
     }
 
     /// Does this type hold a linear value anywhere inside it?

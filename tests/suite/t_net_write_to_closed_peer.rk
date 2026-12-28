@@ -12,8 +12,11 @@ import io.IoError
 
 func write_until_it_fails() -> bool or IoError {
     let listener = try net.tcp_listen("127.0.0.1:0")
+    ensure listener.close()
     mut client = try net.tcp_connect(listener.local_addr())
+    ensure client.close()
     let server = try listener.accept()
+    ensure server.close()
     let _ = server.close()
     let _ = listener.close()
 

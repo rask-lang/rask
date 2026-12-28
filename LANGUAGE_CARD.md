@@ -363,6 +363,7 @@ import net
 func main() -> void or Error {
     using Multitasking {                          // green-task runtime; block drains on exit
         let listener = try net.tcp_listen("0.0.0.0:8080")
+        ensure listener.close()
         loop {
             let conn = try listener.accept()
             spawn { handle(conn) }.detach()  // handles MUST be joined or detached

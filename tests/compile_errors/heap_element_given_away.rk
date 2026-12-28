@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An element of a fixed array of heaps stays the array's. A name for it is a
+// view, so dropping or keeping it would leave the array freeing the block
+// again: `drop(c[0])` and `let x = c[0]; drop(x)` compiled and freed twice.
+// A box around a `@resource` owes a consume even inside a struct, so one
+// holding it can't be let go unclosed; making `Heap<T>?` slots owe nothing
+// briefly let that through too (#2431). So did the unwrapped `c[0]!` and
+// `c[0] ?? …` of a `[Heap<T>?; N]`, and handing the element to a function
+// that frees its `take` parameter. Writing the array while a name views an
+// element frees the block that name reads.
+import memory.Heap
+
+struct Item { tag: string, n: i64 }
+
+@resource
+struct Conn { id: i64 }
+
+extend Conn {
+    func close(take self) {}
+}
+
+func eat(take h: Heap<Item>) {
+    ensure drop(h)
+    println("{h.n}")
+}
+
+func drop_element() {
+    let c: [Heap<Item>; 2] = [Heap(Item(tag: "one", n: 1)), Heap(Item(tag: "two", n: 2))]
+    // ERROR: `drop` takes `c[0]`, which `c` still holds [E0906]
+    drop(c[0])
+}
+
+func drop_named_element() {
+    let c: [Heap<Item>?; 2] = [Heap(Item(tag: "one", n: 1)), none]
+    let x = c[0]
+    if x? as h {
+        // ERROR: `drop` takes `c[0]`, which `c` still holds [E0906]
+        drop(h)
+    }
+}
+
+func drop_unwrapped() {
+    let c: [Heap<Item>?; 2] = [Heap(Item(tag: "one", n: 1)), none]
+    // ERROR: `drop` takes `c[0]`, which `c` still holds [E0906]
+    drop(c[0]!)
+}
+
+func take_element() {
+    let c: [Heap<Item>; 2] = [Heap(Item(tag: "one", n: 1)), Heap(Item(tag: "two", n: 2))]
+    // ERROR: `eat` takes `c[0]`, which `c` still holds [E0906]
+    eat(c[0])
+}
+
+func take_coalesced() {
+    let c: [Heap<Item>?; 2] = [Heap(Item(tag: "one", n: 1)), none]
+    // ERROR: `eat` takes `c[0]`, which `c` still holds [E0906]
+    eat(c[0] ?? Heap(Item(tag: "two", n: 2)))
+}
+
+func write_while_viewing() {
+    mut c: [Heap<Item>; 2] = [Heap(Item(tag: "one", n: 1)), Heap(Item(tag: "two", n: 2))]
+    let x = c[0]
+    // ERROR: `c` written while `x` views one of its elements [E0958]
+    c[0] = Heap(Item(tag: "three", n: 3))
+    println("{x.n}")
+}
+
+struct Slot { conn: Heap<Conn>?, n: i32 }
+
+func let_go_unclosed() {
+    let s = Slot(conn: Heap(Conn(id: 1)), n: 0)
+    // ERROR: resource `s.conn` must be consumed before scope exit [E0805]
+    println("{s.n}")
+}

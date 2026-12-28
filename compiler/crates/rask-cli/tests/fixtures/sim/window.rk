@@ -14,9 +14,12 @@ func big() -> string {
 test "both sides write before reading" {
     using Multitasking {
         let listener = try net.tcp_listen("127.0.0.1:0")
+        ensure listener.close()
         let addr = listener.local_addr()
         let server = spawn {
+            ensure listener.close()
             mut conn = listener.accept() catch e => { return }
+            ensure conn.close()
             let _ = conn.write_text(big())
             let _ = conn.read_text()
             let _ = conn.close()
@@ -24,6 +27,7 @@ test "both sides write before reading" {
         }
         ensure server.detach()
         mut conn = try net.tcp_connect(addr)
+        ensure conn.close()
         try conn.write_text(big())
         let _ = conn.read_text()
         try conn.close()

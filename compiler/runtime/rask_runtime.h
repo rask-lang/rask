@@ -1222,7 +1222,7 @@ int64_t rask_net_udp_try_receive(int64_t fd);
 int64_t rask_net_tcp_connect(const RaskStr *addr);
 int64_t rask_net_tcp_accept(int64_t listen_fd);
 void    rask_net_close(int64_t fd);
-int64_t rask_net_clone(int64_t fd);
+int64_t rask_net_dup(int64_t fd);
 int64_t rask_net_read_all(int64_t fd, int64_t out_ptr);
 int64_t rask_net_write_all(int64_t fd, int64_t str_ptr);
 int64_t rask_net_read_bytes(int64_t fd);
@@ -1230,8 +1230,6 @@ int64_t rask_net_read_some(int64_t fd, int64_t max);
 int64_t rask_net_write_bytes(int64_t fd, int64_t vec_ptr);
 void    rask_net_remote_addr(RaskStr *out, int64_t fd);
 void    rask_net_local_addr(RaskStr *out, int64_t fd);
-int8_t  rask_net_is_invalid(int64_t handle);
-int8_t  rask_net_is_unresolved(int64_t handle);
 
 // ─── Process ────────────────────────────────────────────────
 void    rask_exit(int64_t code);

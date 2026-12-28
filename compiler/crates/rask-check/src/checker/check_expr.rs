@@ -5171,7 +5171,7 @@ impl TypeChecker {
                     || rask_stdlib::StubRegistry::load().get_type(base_name).is_some())
             {
                 let base_name = base_name.to_string();
-                return Some(self.static_call_on_stdlib_type(call_id, &base_name, type_args, object.span, method, args, span));
+                return Some(self.static_call_on_stdlib_type(call_id, None, &base_name, type_args, object.span, method, args, span));
             }
         }
 
@@ -5179,7 +5179,26 @@ impl TypeChecker {
         // methods resolve by name all the same (#2369).
         if let ExprKind::Type(TypeExpr::Declared { name, args: type_args, .. }) = &object.kind {
             if Self::resolved_by_name(name) {
-                return Some(self.static_call_on_stdlib_type(call_id, name, type_args, object.span, method, args, span));
+                return Some(self.static_call_on_stdlib_type(call_id, None, name, type_args, object.span, method, args, span));
+            }
+        }
+
+        // `io.BufferedReader.new(src)`: a static call on a type a stdlib
+        // module exports, written through the module. Pinned to the module's
+        // declaration like the bare spelling; left to the general path, the
+        // receiver was a bare `Named(id)` with no type arguments and the call
+        // recorded no target, so a generic type's instance was never made
+        // (#2472). An enum variant (`net.Shutdown.Read`) is the branch below.
+        if let ExprKind::Field { object: head, field, .. } = &object.kind {
+            if let Some(id) = self.module_member_type(head, field) {
+                let is_variant = matches!(
+                    self.types.get(id),
+                    Some(TypeDef::Enum { variants, .. }) if variants.iter().any(|(v, _)| v == method)
+                );
+                if !is_variant {
+                    let field = field.clone();
+                    return Some(self.static_call_on_stdlib_type(call_id, Some(id), &field, &[], object.span, method, args, span));
+                }
             }
         }
 
@@ -5288,6 +5307,7 @@ impl TypeChecker {
     fn static_call_on_stdlib_type(
         &mut self,
         call_id: NodeId,
+        declared_id: Option<rask_types::TypeId>,
         base_name: &str,
         type_args: &[TypeExpr],
         object_span: Span,
@@ -5302,10 +5322,8 @@ impl TypeChecker {
         // copied into a program that declares its own `StringBuilder`
         // called the program's (#2145). The types `resolve_method`
         // answers by name keep the bare spelling it matches on.
-        let declared = self
-            .types
-            .get_type_id(base_name)
-            .filter(|_| !Self::resolved_by_name(base_name))
+        let declared = declared_id
+            .or_else(|| self.types.get_type_id(base_name).filter(|_| !Self::resolved_by_name(base_name)))
             .map(|id| {
                 self.static_receiver(id, base_name, type_args, object_span)
                     .unwrap_or(Type::Named(id))

@@ -1524,6 +1524,9 @@ pub enum TypeError {
     #[error("`{ty}` can't be cloned — it's consumed exactly once")]
     CloneLinear {
         ty: String,
+        /// The part consumed exactly once, when it is inside `ty` rather
+        /// than `ty` itself (a `Vec<Heap<Item>>` field of a `Bag`).
+        part: Option<String>,
         /// The value inside, when the receiver is a `Shared` that holds one.
         payload: Option<String>,
         span: Span,

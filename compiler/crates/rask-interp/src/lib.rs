@@ -13,6 +13,9 @@ mod interp;
 mod builtins;
 mod stdlib;
 mod float_math;
+mod type_names;
+
+pub use type_names::name_types_apart;
 
 /// Spawn a thread to run interpreted Rask code.
 ///

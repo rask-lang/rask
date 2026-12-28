@@ -464,35 +464,14 @@ impl TypedProgram {
 
         // A program type sharing a stdlib type's name has gone by its symbol
         // in the table since it was registered (`TypeTable::written_names`).
-        // Its declaration and every use the program wrote say that symbol from
-        // here, and the written name means the stdlib's type to every pass
-        // after this one — so neither backend can mistake one for the other
+        // From here the written name means the stdlib's type, the way it
+        // does inside the stdlib's bodies; the backends read the checker's
+        // types by declaration, so the program's never reaches them by name
         // (#1333). What the checker wrote itself is named from the table
         // already, which is why this runs before those are added.
-        let renamed = self.types.release_written_names();
-        rename_types(decls, &renamed, &self.type_test_patterns);
+        self.types.release_written_names();
 
-        // `is json.JsonError as e` kept its module through checking, which is
-        // what said the stdlib's type was meant (#1470). The bare name means
-        // that type from here, and the backends read a dotted pattern name as
-        // `Enum.Variant`.
-        struct ModuleTypePatterns<'a>(&'a super::type_table::TypeTable);
-        impl rask_ast::rewrite::Rewrite for ModuleTypePatterns<'_> {
-            fn pattern(&mut self, p: &mut rask_ast::expr::Pattern) {
-                let rask_ast::expr::PatternKind::TypePat {
-                    ty: rask_ast::ty::TypeExpr::Named { path, .. }, ..
-                } = &mut p.kind
-                else {
-                    return;
-                };
-                if path.len() > 1 && self.0.module_named(&path[0]).is_some() {
-                    path.remove(0);
-                }
-            }
-        }
-        rask_ast::rewrite::rewrite_decls(decls, &mut ModuleTypePatterns(&self.types));
-
-        // A program function the same way, when its name is a symbol the
+        // A program function gets a symbol of its own when its name is one the
         // backends already use for a method: `func Vec_len(v)` and `v.len()`
         // were one `Vec_len` to native, and the method call ran the program's
         // body (#1307). By declaration, not by name: a dependency's `extern
@@ -503,38 +482,6 @@ impl TypedProgram {
         let mut derived = std::mem::take(&mut self.derived_decls);
         rask_ast::rewrite::rewrite_decls(&mut derived, &mut Calls(&self.wrapper_calls, &self.copied_clones));
         decls.extend(derived);
-
-        // A transparent alias is the type it names. The checker resolves one
-        // through its alias table; mono, lowering and the interpreter read the
-        // written types and have no table, so a field or parameter typed
-        // `Names` reached them as a type nobody declared (#1316). Writing the
-        // target in its place hands them what the checker already knew.
-        struct Aliases<'a>(&'a super::type_table::TypeTable);
-        impl rask_ast::rewrite::Rewrite for Aliases<'_> {
-            fn ty(&mut self, t: &mut rask_ast::ty::TypeExpr) {
-                *t = self.0.expand_aliases(t);
-            }
-        }
-        rask_ast::rewrite::rewrite_decls(decls, &mut Aliases(&self.types));
-
-        // The backends know an interface by its symbol, one per declaration
-        // (`TypeTable::interface_symbol`). A program interface shadowing a
-        // stdlib one has a symbol that isn't its name, so the program's `any
-        // Writer` is written out as that symbol here — the stdlib's own
-        // `any Writer` keeps the plain name and means the stdlib's (#1426).
-        struct AnySymbols<'a>(&'a super::type_table::TypeTable);
-        impl rask_ast::rewrite::Rewrite for AnySymbols<'_> {
-            fn ty(&mut self, t: &mut rask_ast::ty::TypeExpr) {
-                let rask_ast::ty::TypeExpr::Any(inner) = t else { return };
-                let Some(name) = inner.name() else { return };
-                let Type::InterfaceObject { decl, .. } = self.0.interface_object(&name) else { return };
-                let symbol = self.0.interface_symbol(&name, decl);
-                if symbol != name {
-                    **inner = rask_ast::ty::TypeExpr::Named { path: vec![symbol], args: inner.args().to_vec() };
-                }
-            }
-        }
-        rask_ast::rewrite::rewrite_decls(decls, &mut AnySymbols(&self.types));
     }
 }
 
@@ -865,13 +812,20 @@ pub struct TypedProgram {
     /// Each checked function's signature, by `FnDecl::id`. A generic one's
     /// types mention its parameters.
     pub fn_sigs: HashMap<NodeId, rask_types::FnSignature>,
+    /// Each module const's type, by `Decl` id. Later passes read this, not
+    /// the written annotation: after checking a written `ParseError` means
+    /// the stdlib's, even where the program declared its own (#2437).
+    pub const_types: HashMap<NodeId, Type>,
+    /// Each extern's signature, by `Decl` id, for the same reason. A
+    /// parameter or return the checker couldn't resolve is `Error`.
+    pub extern_sigs: HashMap<NodeId, rask_types::FnSignature>,
     /// Bare names in a pattern that the checker read as a type test rather
     /// than as a variant or a binding — `r is ParseError` — by pattern, with
     /// the name.
     ///
     /// A bare `ParseError` can be any of the three, and only the scrutinee's
-    /// type says which. Renaming a type has to rename the first kind and leave
-    /// `AppError`'s `ParseError` variant alone (`attach_derived`).
+    /// type says which. The playground interpreter renames the first kind
+    /// and leaves `AppError`'s `ParseError` variant alone (#2344).
     pub type_test_patterns: HashMap<NodeId, String>,
     /// Bare `Pair(a, b)` patterns that matched a struct, by pattern. Some
     /// enum also has a `Pair` variant, so the desugarer left the pattern as
@@ -935,14 +889,6 @@ pub struct TypedProgram {
     pub derived_generic_methods: std::collections::HashSet<String>,
 }
 
-/// Give each type in `map` its new name, in its declaration and everywhere the
-/// program names it.
-///
-/// `rask_ast::qualify` renames every bare name in a pattern, which is right
-/// for a package's declarations and wrong here: a bare `ParseError` in a
-/// pattern is just as often `AppError`'s variant of that name. Only the ones
-/// the checker read as a type test are the type (`type_test_patterns`); a bare
-/// constructor pattern is always a variant.
 /// Bare `Pair(a, b)` patterns the checker matched against a struct become
 /// that struct's pattern. Spans are the ones `check_pattern` was handed.
 fn struct_shorthands(
@@ -978,78 +924,3 @@ fn struct_shorthands(
     rask_ast::rewrite::rewrite_decls(decls, &mut Shorthands(found));
 }
 
-fn rename_types(
-    decls: &mut [rask_ast::decl::Decl],
-    map: &HashMap<String, String>,
-    type_tests: &HashMap<NodeId, String>,
-) {
-    use rask_ast::expr::{Expr, ExprKind, Pattern, PatternKind};
-
-    if map.is_empty() {
-        return;
-    }
-
-    struct Types<'a> {
-        map: &'a HashMap<String, String>,
-        type_tests: &'a HashMap<NodeId, String>,
-        locals: std::collections::HashSet<String>,
-    }
-
-    impl rask_ast::rewrite::Rewrite for Types<'_> {
-        fn ty(&mut self, t: &mut rask_ast::ty::TypeExpr) {
-            t.rename(&|name| self.map.get(name).cloned());
-        }
-
-        fn expr(&mut self, e: &mut Expr) {
-            let span = e.span;
-            // A default argument the stdlib wrote, copied into the call: its
-            // `MemoryOrder` is the stdlib's, as the checker read it.
-            if rask_stdlib::is_stdlib_span(span) {
-                return;
-            }
-            match &mut e.kind {
-                ExprKind::Ident(name) | ExprKind::GenericName { name, .. } => {
-                    if !self.locals.contains(name.as_str()) {
-                        if let Some(to) = self.map.get(name.as_str()) {
-                            *name = to.clone();
-                        }
-                    }
-                }
-                ExprKind::StructLit { name, .. } => {
-                    rask_ast::qualify::rename_path_head(name, |n| self.map.get(n).cloned())
-                }
-                _ => {}
-            }
-        }
-
-        fn pattern(&mut self, p: &mut Pattern) {
-            // A bare name the checker read as a type test names the type; in
-            // the stdlib's own bodies it names the stdlib's.
-            if let PatternKind::Ident(name) = &mut p.kind {
-                if !name.contains('.') {
-                    if self.type_tests.contains_key(&p.id) && !rask_stdlib::is_stdlib_span(p.span) {
-                        if let Some(to) = self.map.get(name.as_str()) {
-                            *name = to.clone();
-                        }
-                    }
-                    return;
-                }
-            }
-            // `ParseError.Plain` and `ParseError { .. }` name the type.
-            let name = match &mut p.kind {
-                PatternKind::Ident(name) | PatternKind::Constructor { name, .. } if name.contains('.') => name,
-                PatternKind::Struct { name, .. } => name,
-                _ => return,
-            };
-            rask_ast::qualify::rename_path_head(name, |n| self.map.get(n).cloned());
-        }
-    }
-
-    for decl in decls.iter_mut() {
-        // A bare type test reads as a binding to a syntactic walk; it isn't one.
-        let mut locals = rask_ast::qualify::names_bound_in(decl);
-        locals.retain(|n| !type_tests.values().any(|t| t == n));
-        rask_ast::rewrite::rewrite_decl(decl, &mut Types { map, type_tests, locals });
-        rask_ast::qualify::rename_declaration(decl, map);
-    }
-}
