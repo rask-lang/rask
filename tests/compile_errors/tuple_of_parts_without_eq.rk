@@ -25,6 +25,6 @@ func main() {
     println((1, "a") == (1, "a"))
     let a = Circle(r: 1.0) as any Shape
     let b = Circle(r: 1.0) as any Shape
-    // ERROR: `any Shape` has no `eq` [E1001]
+    // ERROR: `any Shape` has no `eq` [E1003]
     println((a, 1) == (b, 1))
 }

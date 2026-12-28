@@ -2329,7 +2329,7 @@ impl ToDiagnostic for crate::TypeError {
             }
 
             MethodlessBox { interface, span } => Diagnostic::error(format!("`any {}` has no method a box can call", interface))
-                .with_code("E1002")
+                .with_code("E1004")
                 .with_primary(*span, format!("every method of `{}` takes or returns `Self`, or is generic", interface))
                 .with_why("a box has erased its concrete type, so a method that names `Self` has nothing to name, and a generic one has no single body to put in the vtable. A box with no callable method can only be moved and dropped [type.interfaces/TR2]")
                 .with_fix(format!("take a generic `T: {}` instead, or box as an interface with a method that doesn't name `Self`", interface)),
@@ -2337,7 +2337,7 @@ impl ToDiagnostic for crate::TypeError {
             NoEquality { ty, part, span } => {
                 let boxed = matches!(part, crate::Type::InterfaceObject { .. });
                 let d = Diagnostic::error(format!("`{}` can't be compared with `==`", ty))
-                    .with_code("E1001")
+                    .with_code("E1003")
                     .with_primary(*span, format!("`{}` has no `eq`", part));
                 if boxed {
                     d.with_why("a tuple or optional compares part by part, and an `any` box can't run `eq`: the other box could hold a different type")

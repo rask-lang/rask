@@ -10,7 +10,7 @@ func same<T: Equal>(a: T, b: T) -> bool {
     return a == b
 }
 
-// ERROR: every method of `Equal` takes or returns `Self` [E1002]
+// ERROR: every method of `Equal` takes or returns `Self` [E1004]
 func boxed_same(a: any Equal, b: any Equal) -> bool {
     return true
 }
