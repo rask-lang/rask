@@ -340,6 +340,9 @@ pub enum Finding {
         carried: bool,
         at: Span,
     },
+    /// `given` handed to a new owner (or freed, `freed`) while `holder`, a
+    /// closure or sequence that points at it, is still used later.
+    PointedAtGiven { given: String, freed: bool, holder: Option<String>, at: Span },
     /// A task that borrows its frame and the code before its join touch
     /// one variable, and the side at `at` writes it; `other_writes`: the
     /// side at `other_at` writes it too.
@@ -697,8 +700,7 @@ impl Frame<'_> {
     /// slot (one that isn't an aggregate): reading it loads through the
     /// pointer, and giving it a new value stores through it.
     fn by_pointer(&self, l: LocalId) -> bool {
-        matches!(self.declared(l), Some((_, ParamMode::Mutate)))
-            && self.func.params.iter().any(|p| p.id == l && p.ty == MirType::Ptr)
+        by_pointer(self.func, l)
     }
 
     /// The parameter whose slot `l` addresses, when it is one.
@@ -721,14 +723,8 @@ impl Frame<'_> {
                 let p = self.slot(a).or_else(|| {
                     self.variable(a).filter(|v| self.func.borrowed_captures.iter().any(|c| c.local == *v))
                 })?;
-                // An aggregate parameter's slot is its first field too; the
-                // take is of the whole only when it comes back as the
-                // parameter's own type.
-                if !self.by_pointer(p) {
-                    let ty = |l: LocalId| self.func.locals.iter().chain(&self.func.params).find(|x| x.id == l).map(|x| &x.ty);
-                    if dst.is_none_or(|d| ty(d) != ty(p)) {
-                        return None;
-                    }
+                if !takes_all_of(self.func, p, *dst) {
+                    return None;
                 }
                 self.variable(p)
             }
@@ -2470,10 +2466,28 @@ fn check_moves(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> V
         | Finding::NodeWriteNeedsWritableRack { at, .. }
         | Finding::TaskBoundSent { at, .. }
         | Finding::TaskBoundBoxed { at, .. }
+        | Finding::PointedAtGiven { at, .. }
         | Finding::OutlivesLimit { at, .. } => (at.start, 0),
         Finding::ViewMutable { view, .. } => (view.bound.as_ref().map_or(view.at, |b| b.1).start, 0),
     });
     found
+}
+
+/// A `mutate` parameter passed as a pointer to the caller's slot (one
+/// that isn't an aggregate): reading it loads through the pointer, and
+/// giving it a new value stores through it.
+pub(crate) fn by_pointer(func: &MirFunction, l: LocalId) -> bool {
+    func.params.iter().position(|p| p.id == l && p.ty == MirType::Ptr).is_some_and(|i| {
+        func.declared_params.iter().any(|d| d.local == l) && func.param_modes.get(i) == Some(&ParamMode::Mutate)
+    })
+}
+
+/// Whether `rask_field_take` out of `p`'s slot, answering `dst`, takes all
+/// of `p`. An aggregate's slot is its first field too, so that take is of
+/// the whole only when it comes back as `p`'s own type.
+pub(crate) fn takes_all_of(func: &MirFunction, p: LocalId, dst: Option<LocalId>) -> bool {
+    let ty = |l: LocalId| func.locals.iter().chain(&func.params).find(|x| x.id == l).map(|x| &x.ty);
+    by_pointer(func, p) || dst.is_some_and(|d| ty(d) == ty(p))
 }
 
 /// mem.linear/L7: nothing may stand between acquiring a linear value and
