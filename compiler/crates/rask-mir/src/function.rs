@@ -515,6 +515,9 @@ pub struct MirFunction {
     /// and the field indices down to it: `let ((x, y), n) = t` takes each
     /// part out through one, which pays that part's debt (`field_debts`).
     pub part_addrs: std::collections::BTreeMap<LocalId, (LocalId, Vec<u32>)>,
+    /// Addresses of a field, `a = g + 8`, with the field's size in bytes. A
+    /// call handed `mutate g.xs` writes those bytes and no others.
+    pub field_addrs: std::collections::BTreeMap<LocalId, u32>,
     /// Names a pattern bound out of another variable's storage.
     pub parts: Vec<Part>,
     /// Where `discard x` or `drop(x)` released a value: the span of the

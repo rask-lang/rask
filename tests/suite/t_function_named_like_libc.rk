@@ -38,8 +38,11 @@ func strlen(s: string) -> i64 {
 
 test "a socket write reaches libc, not the program's write" {
     let listener = net.tcp_listen("127.0.0.1:0")!
+    ensure listener.close()
     mut client = net.tcp_connect(listener.local_addr())!
+    ensure client.close()
     mut server = listener.accept()!
+    ensure server.close()
     assert write(mutate client, "ping")
     client.close()!
     assert server.read_text()! == "ping"

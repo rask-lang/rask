@@ -15,7 +15,6 @@
 use std::collections::{BTreeMap, HashMap};
 
 use rask_ast::decl::{Decl, DeclKind};
-use rask_ast::ty::TypeExpr;
 use rask_types::Type;
 use rask_mir::{MirConst, MirFunction, MirOperand, MirStmtKind, MirType};
 
@@ -63,17 +62,20 @@ pub struct Wrapper {
 
 /// Point each variadic call in `functions` at a fixed-arity wrapper, and
 /// answer the wrappers (one per distinct shape).
-/// `types` is the checker's table, which turns the extern's written result
-/// type into the type codegen declares the wrapper with.
+/// The wrapper is declared with the extern's result type as the checker
+/// resolved it.
 pub fn route_calls(
     functions: &mut [MirFunction],
     decls: &[Decl],
-    types: &rask_check::TypeTable,
+    typed: &rask_check::TypedProgram,
 ) -> Result<Vec<Wrapper>, Vec<String>> {
-    let variadic: HashMap<&str, (usize, Option<&TypeExpr>, String)> = decls
+    let variadic: HashMap<&str, (usize, Option<Type>, String)> = decls
         .iter()
         .filter_map(|d| match &d.kind {
-            DeclKind::Extern(e) if e.is_variadic => Some((e.name.as_str(), (e.params.len(), e.ret_ty.as_ref(), e.c_symbol()))),
+            DeclKind::Extern(e) if e.is_variadic => {
+                let ret = crate::emit::extern_sig(d, typed).1;
+                Some((e.name.as_str(), (e.params.len(), ret, e.c_symbol())))
+            }
             _ => None,
         })
         .collect();
@@ -90,7 +92,7 @@ pub fn route_calls(
                 let rask_mir::Callee::Extern(callee) = &func.callee else { continue };
                 let callee = callee.clone();
                 let Some((fixed, ret_te, target)) = variadic.get(callee.as_str()) else { continue };
-                let (fixed, ret_te) = (*fixed, *ret_te);
+                let (fixed, ret_te) = (*fixed, ret_te.clone());
                 let mut parts = Vec::new();
                 for a in args.iter() {
                     match operand_type(&f_ro, a).as_ref().and_then(scalar) {
@@ -143,7 +145,7 @@ pub fn route_calls(
                                 name: name.clone(),
                                 link_name: None,
                                 param_types: parts.iter().map(|p| p.2.clone()).collect(),
-                                ret_ty: ret_te.map(|t| crate::emit::checked_extern_type(t, types)),
+                                ret_ty: ret_te,
                             },
                         },
                     );

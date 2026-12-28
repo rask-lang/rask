@@ -47,7 +47,8 @@ fn sig_type(ty: &rask_c_parse::CType, types: &rask_check::TypeTable) -> Option<r
     match cexpr::canonical(ty) {
         rask_c_parse::CType::Pointer(_) => Some(rask_types::Type::RawPtr(Box::new(rask_types::Type::Unit))),
         other => cexpr::rask_scalar(&other, types.target())
-            .map(|name| crate::emit::checked_extern_type(&TypeExpr::named(name), types)),
+            .and_then(|name| rask_check::resolve_type_expr(&TypeExpr::named(name), types).ok())
+            .map(|ty| crate::emit::c_abi_type(ty, types)),
     }
 }
 

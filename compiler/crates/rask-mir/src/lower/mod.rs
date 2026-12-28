@@ -330,7 +330,10 @@ fn program_signatures(all_decls: &[Decl], ctx: &MirContext) -> HashMap<crate::Ca
     }
     for d in all_decls {
         if let DeclKind::Extern(ext) = &d.kind {
-            let ret = ext.ret_ty.as_ref().map(|t| ctx.resolve_type_expr(t)).unwrap_or(MirType::Void);
+            let ret = match ctx.typed.and_then(|t| t.extern_sigs.get(&d.id)) {
+                Some(sig) if sig.ret != Type::Unit => ctx.type_to_mir(&sig.ret),
+                _ => MirType::Void,
+            };
             sigs.insert(Callee::Extern(ext.name.clone()), FuncSig::returning(ret));
         }
     }
@@ -1311,6 +1314,13 @@ impl<'a> MirContext<'a> {
             Some((inst, _)) => inst.ty(error),
             None => Some(error.clone()),
         }
+    }
+
+    /// The checker's type for the module const declared by `decl`. `None`
+    /// without checker data, or where checking failed.
+    pub fn const_type(&self, decl: NodeId) -> Option<MirType> {
+        let ty = self.typed?.const_types.get(&decl)?;
+        (!ty.contains(&|t| matches!(t, Type::Error))).then(|| self.type_to_mir(ty))
     }
 
     /// The checker's signature for `f`, with the type arguments of `instance`
@@ -2903,7 +2913,7 @@ pub struct MirLowerer<'a> {
     /// itself, which then called itself forever — the binary died on a stack
     /// overflow before reaching main's first line (#463). Materializing at the
     /// use site keeps them out of functions that never mention them.
-    pending_module_consts: HashMap<String, (Expr, Option<TypeExpr>)>,
+    pending_module_consts: HashMap<String, Expr>,
     /// Module consts whose initializer is a literal, with its value. Injected
     /// at a function's entry, and again by `materialize_module_const` in a
     /// closure body, which has its own locals.
@@ -3189,7 +3199,7 @@ impl<'a> MirLowerer<'a> {
         }
         let (op, ty) = if let Some((op, ty)) = self.literal_consts.get(name).cloned() {
             (op, ty)
-        } else if let Some((init, _)) = self.pending_module_consts.get(name).cloned() {
+        } else if let Some(init) = self.pending_module_consts.get(name).cloned() {
             self.lower_expr(&init)?
         } else {
             return Ok(None);
@@ -5897,15 +5907,15 @@ impl<'a> MirLowerer<'a> {
         }
 
         // Module consts under their keys (`const_key`).
-        let module_consts: Vec<(String, &ConstDecl)> = all_decls
+        let module_consts: Vec<(String, &ConstDecl, NodeId)> = all_decls
             .iter()
             .filter_map(|d| match &d.kind {
-                DeclKind::Const(c) => Some((ctx.const_key(d, c), c)),
+                DeclKind::Const(c) => Some((ctx.const_key(d, c), c, d.id)),
                 _ => None,
             })
             .collect();
         lowerer.const_facts = rask_ast::comptime_if::const_facts_keyed(
-            module_consts.iter().map(|(key, c)| (key.as_str(), &c.init, c.ty.as_ref().and_then(|t| t.bare_name()))),
+            module_consts.iter().map(|(key, c, _)| (key.as_str(), &c.init, c.ty.as_ref().and_then(|t| t.bare_name()))),
             &|node| ctx.const_key_at(node),
         )
         .into_iter()
@@ -5914,11 +5924,11 @@ impl<'a> MirLowerer<'a> {
         // Inject module-level constants as locals so functions can reference them.
         // Literal consts are evaluated directly; complex initializers (constructor
         // calls, etc.) are lowered as regular expressions at function entry.
-        for (key, c) in &module_consts {
+        for (key, c, decl) in &module_consts {
             if lowerer.locals.contains_key(key) {
                 continue;
             }
-            if let Some((op, ty)) = lowerer.try_eval_const_init(&c.init, c.ty.as_ref()) {
+            if let Some((op, ty)) = lowerer.try_eval_const_init(&c.init, c.ty.as_ref().and_then(|_| ctx.const_type(*decl))) {
                 lowerer.literal_consts.insert(key.clone(), (op.clone(), ty.clone()));
                 let local_id = lowerer.builder.alloc_local(key.clone(), ty.clone());
                 lowerer.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
@@ -5949,7 +5959,7 @@ impl<'a> MirLowerer<'a> {
                     // Type not pinned down: fall back to re-running the
                     // initializer at the first reference in this function.
                     None => {
-                        lowerer.pending_module_consts.insert(key.clone(), (c.init.clone(), c.ty.clone()));
+                        lowerer.pending_module_consts.insert(key.clone(), c.init.clone());
                     }
                 }
             }
@@ -5960,7 +5970,7 @@ impl<'a> MirLowerer<'a> {
         // const nothing reachable reads isn't run (#1622).
         if is_entry_point {
             let mut seen = std::collections::HashSet::new();
-            for (key, c) in &module_consts {
+            for (key, c, _) in &module_consts {
                 if !lowerer.const_slots.contains_key(key)
                     || ctx.unreached_consts.contains(key)
                     || !seen.insert(key.clone())
@@ -6118,14 +6128,14 @@ impl<'a> MirLowerer<'a> {
 
     /// Evaluate a module-level constant initializer to a MIR constant.
     /// Only handles simple literals; complex expressions fall through.
-    fn try_eval_const_init(&self, expr: &Expr, ty_hint: Option<&TypeExpr>) -> Option<(MirOperand, MirType)> {
+    fn try_eval_const_init(&self, expr: &Expr, checked: Option<MirType>) -> Option<(MirOperand, MirType)> {
         if !const_init_is_literal(expr, self.ctx) {
             return None;
         }
         match &expr.kind {
             ExprKind::Int(val, suffix) => {
-                let ty = if let Some(hint) = ty_hint {
-                    self.ctx.resolve_type_expr(hint)
+                let ty = if let Some(ty) = checked {
+                    ty
                 } else {
                     match suffix {
                         Some(rask_ast::token::IntSuffix::I8) => MirType::I8,
@@ -6153,11 +6163,7 @@ impl<'a> MirLowerer<'a> {
                 Some((MirOperand::Constant(konst), ty))
             }
             ExprKind::Float(val, _) => {
-                let ty = if let Some(hint) = ty_hint {
-                    self.ctx.resolve_type_expr(hint)
-                } else {
-                    MirType::F64
-                };
+                let ty = checked.unwrap_or(MirType::F64);
                 Some((MirOperand::Constant(MirConst::Float(*val)), ty))
             }
             ExprKind::String(s) => Some((MirOperand::Constant(MirConst::String(s.clone())), MirType::Buffer)),

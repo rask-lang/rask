@@ -85,6 +85,7 @@ impl TypeChecker {
                 self.derived_written.insert(id);
             }
             let program_type = !matches!(self.types.declared_by(id), TypeOwner::Stdlib);
+            self.derive_span = self.types.declared_at(id).filter(|_| program_type).unwrap_or(SP);
             let derived = |methods: &[rask_types::MethodSig], name: &str| {
                 methods.iter().any(|m| m.name == name && m.origin == rask_types::MethodOrigin::Structural)
             };
@@ -209,10 +210,11 @@ impl TypeChecker {
                     doc: None,
                     header_params: Some(params.to_vec()),
                 }),
-                span: SP,
+                span: self.derive_span,
             };
             self.pending_derived.push((decl, Some(id)));
         }
+        self.derive_span = SP;
     }
 
     /// `return self.a == other.a && self.b == other.b`
@@ -737,6 +739,13 @@ impl TypeChecker {
         if let Some(found) = self.wrapper_fns.iter().find(|w| &w.ty == ty) {
             return found.clone();
         }
+        let outer_span = std::mem::replace(&mut self.derive_span, SP);
+        let fns = self.write_wrapper_fns(ty);
+        self.derive_span = outer_span;
+        fns
+    }
+
+    fn write_wrapper_fns(&mut self, ty: &Type) -> WrapperFns {
         let n = self.wrapper_fns.len();
         let mut fns = WrapperFns {
             ty: ty.clone(),
@@ -1061,6 +1070,13 @@ impl TypeChecker {
         if let Some((_, name)) = self.generic_wrapper_clones.iter().find(|(t, _)| t == ty) {
             return name.clone();
         }
+        let outer_span = std::mem::replace(&mut self.derive_span, SP);
+        let name = self.write_generic_result_clone(ty, params);
+        self.derive_span = outer_span;
+        name
+    }
+
+    fn write_generic_result_clone(&mut self, ty: &Type, params: &[String]) -> String {
         let name = derived_fn_name("clone_generic", self.generic_wrapper_clones.len());
         self.generic_wrapper_clones.push((ty.clone(), name.clone()));
         let named: Vec<String> = params
@@ -1315,11 +1331,11 @@ impl TypeChecker {
     }
 
     fn expr(&mut self, kind: ExprKind) -> Expr {
-        Expr { id: self.derived_id(), kind, span: SP }
+        Expr { id: self.derived_id(), kind, span: self.derive_span }
     }
 
     fn stmt(&mut self, kind: StmtKind) -> Stmt {
-        Stmt { id: self.derived_id(), kind, span: SP }
+        Stmt { id: self.derived_id(), kind, span: self.derive_span }
     }
 
     fn ident(&mut self, name: &str) -> Expr {

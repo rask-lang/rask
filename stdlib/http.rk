@@ -749,10 +749,6 @@ func _send_request_impl(method: Method, url: string, body: string, extra_headers
     let (host, port, path) = try parse_url(url)
     let addr = "{host}:{port}"
 
-    mut conn = net.tcp_connect(addr) catch e => {
-        return HttpError.ConnectionFailed("cannot connect to {addr}: {e.message()}")
-    }
-
     mut req = Request.new(method, path)
     for (name, value) in extra_headers.entries {
         req = req.with_header(name, value)
@@ -760,15 +756,18 @@ func _send_request_impl(method: Method, url: string, body: string, extra_headers
     if body.len() > 0 {
         req = req.with_body(body)
     }
-    conn.write_text(format_http_request(req, host)) catch e => {
-        let _ = conn.close()
+    let text = format_http_request(req, host)
+
+    mut conn = net.tcp_connect(addr) catch e => {
+        return HttpError.ConnectionFailed("cannot connect to {addr}: {e.message()}")
+    }
+    ensure conn.close()
+    conn.write_text(text) catch e => {
         return HttpError.ConnectionFailed("could not send the request to {addr}: {e.message()}")
     }
     let raw_resp = read_message(conn, 1048576, true) catch e => {
-        let _ = conn.close()
         return e.http_error()
     }
-    let _ = conn.close()
     return parse_http_response(raw_resp)
 }
 
@@ -885,15 +884,13 @@ extend HttpServer {
         let conn = self.listener.accept() catch e => {
             return HttpError.Io(e)
         }
-        // No responder is handed out on the failure paths, so nothing
-        // downstream would ever close this connection. Close it here or the
-        // descriptor is held until the process ends.
+        // Closes it on the failure paths, where no responder is handed out;
+        // handing one out cancels it.
+        ensure conn.close()
         let raw = read_message(conn, 65536, false) catch e => {
-            let _ = conn.close()
             return e.http_error()
         }
         let request = parse_http_request(raw) catch e => {
-            let _ = conn.close()
             return e
         }
         return (request, Responder(conn))
@@ -973,6 +970,7 @@ extend http {
         let listener = net.tcp_listen(addr) catch _ => {
             return HttpError.ConnectionFailed("failed to bind {addr}")
         }
+        ensure listener.close()
         // The address the listener got, not the one asked for: `:0` asks the
         // OS for a port, and handing back `:0` sent clients nowhere.
         let bound = listener.local_addr()

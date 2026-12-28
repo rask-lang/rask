@@ -54,8 +54,10 @@ test "a cut connection is an error, never a short message" {
     using Multitasking {
         for i in 0..10 {
             let listener = try net.tcp_listen("127.0.0.1:0")
+            ensure listener.close()
             let addr = listener.local_addr()
             let server = spawn {
+                ensure listener.close()
                 let _ = greet_once(listener)
                 let _ = listener.close()
             }
@@ -64,6 +66,7 @@ test "a cut connection is an error, never a short message" {
                 server.join()!
                 continue
             }
+            ensure conn.close()
             let got = conn.read_text()
             let _ = conn.close()
             server.join()!

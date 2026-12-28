@@ -15,9 +15,12 @@ import http.{Request, Response, Method}
 // Send `raw` from a client, close it, and read it back as a request.
 func request_from(raw: string) -> Request or IoError {
     mut listener = try net.tcp_listen("127.0.0.1:0")
+    ensure listener.close()
     let addr = listener.local_addr()
     mut client = try net.tcp_connect(addr)
+    ensure client.close()
     mut server = try listener.accept()
+    ensure server.close()
 
     try client.write_text(raw)
     let _ = client.close()
@@ -53,9 +56,12 @@ test "a request too large to read is an error, not a truncated request" {
 
 test "a response goes out whole and the connection closes" {
     mut listener = net.tcp_listen("127.0.0.1:0")!
+    ensure listener.close()
     let addr = listener.local_addr()
     mut client = net.tcp_connect(addr)!
+    ensure client.close()
     let server = listener.accept()!
+    ensure server.close()
 
     server.write_http_response(Response.new(201, "made"))!
     let text = client.read_text()!

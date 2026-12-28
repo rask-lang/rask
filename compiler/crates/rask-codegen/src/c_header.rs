@@ -5,7 +5,7 @@
 //! A runtime function's register signature is written once, in the header the
 //! C compiler checks the definition against. Native codegen reads it from
 //! there rather than keeping a second copy: a copy is what let
-//! `rask_net_is_invalid` return an `int8_t` while its row took an `i64` back,
+//! a net predicate return an `int8_t` while its row took an `i64` back,
 //! upper bytes and all.
 
 use cranelift::prelude::types;

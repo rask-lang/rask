@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A generic program type named like a stdlib generic type gets one copy of
+// each method per receiver type, like any other generic type.
+//
+//     struct Staged<T> { item: T, n: i64 }
+//     extend Staged<T> { func get(take self) -> T { return self.item } }
+//     Staged(item: 3.5, n: 1).get()
+//
+// printed 4615063718147916000: the methods were filed under the program
+// type's symbol, but the parameters to copy them at were filed under the
+// written name `Staged`, which the stdlib's `Staged<T>` also has. The call
+// found no parameters, so one body served every `T` with `T` a word.
+
+struct Staged<T> {
+    item: T
+    n: i64
+}
+
+extend Staged<T> {
+    func get(take self) -> T { return self.item }
+}
+
+// The header leaves the parameter out; the declaration supplies it.
+extend Staged {
+    func count(self) -> i64 { return self.n }
+}
+
+enum GrowError<T> {
+    Full(T)
+    Closed
+}
+
+extend GrowError<T> {
+    func payload(take self, take fallback: T) -> T {
+        match self {
+            GrowError.Full(v) => return v
+            GrowError.Closed => return fallback
+        }
+    }
+}
+
+test "each receiver type gets its own copy" {
+    let s = Staged(item: 3.5, n: 1)
+    assert s.count() == 1
+    assert s.get() == 3.5
+    let t: Staged<string> = Staged(item: "str", n: 2)
+    assert t.get() == "str"
+    mut v: Vec<Staged<i64>> = Vec.new()
+    v.push(Staged(item: 9, n: 4))
+    assert v[0].count() == 4
+    assert v[0].item == 9
+}
+
+test "a generic enum named like a stdlib one" {
+    let e: GrowError<f64> = GrowError.Full(2.5)
+    assert e.payload(0.0) == 2.5
+    let c: GrowError<string> = GrowError.Closed
+    assert c.payload("closed") == "closed"
+}

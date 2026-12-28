@@ -130,7 +130,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
 /// or optional built from it, a closure capturing it, a closure a call
 /// built from it (`upto(mutate c).filter(…)` runs the sequence each time it
 /// runs), and a collection it was stored in (`v.push(s)`).
-fn holders_of(frame: &Frame, program: &Program, modes: &Modes, closure: LocalId) -> HashSet<LocalId> {
+pub(super) fn holders_of(frame: &Frame, program: &Program, modes: &Modes, closure: LocalId) -> HashSet<LocalId> {
     let func = frame.func;
     let ty_of = |l: LocalId| func.locals.iter().chain(&func.params).find(|x| x.id == l).map(|x| &x.ty);
     let holds = |l: LocalId| ty_of(l).is_some_and(|t| program.edges.holds_fn(t));
