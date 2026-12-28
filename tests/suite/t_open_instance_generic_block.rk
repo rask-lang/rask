@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A temporary whose type argument nothing settles is fine where every
+// instance shares one body: a block written for all of them (#2568).
+
+interface Shout {
+    func shout(self) -> string
+}
+
+enum Opt<T> {
+    Some(T)
+    Nothing
+}
+
+extend Opt<T> {
+    public func shout(self) -> string {
+        return "any"
+    }
+}
+
+Opt<T> implements Shout {}
+
+test "an open temporary takes the block every instance shares" {
+    assert Opt.Nothing.shout() == "any"
+    let s: any Shout = Opt.Nothing
+    assert s.shout() == "any"
+}

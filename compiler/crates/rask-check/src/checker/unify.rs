@@ -589,8 +589,28 @@ impl TypeChecker {
         for (ty, method, candidates, span) in waiting {
             self.errors.push(TypeError::AmbiguousConformanceCall { ty, method, candidates, span });
         }
-        // Anything still deferred has nothing left to wait for. Those were
-        // silently dropped before this existed, and reporting them is a
+        // A call on an instance whose argument nothing settled, where the
+        // method comes from blocks written for particular instances: no
+        // telling which body runs. A named binding is reported as
+        // unresolved; a temporary (`Opt.Nothing.greet()`) only here (#2568).
+        for constraint in std::mem::take(&mut self.deferred_methods) {
+            if let TypeConstraint::HasMethod { ty, method, span, .. } = &constraint {
+                let headers = self.open_instance_blocks(ty, Some(std::slice::from_ref(method)));
+                if !headers.is_empty() {
+                    let shown = self.resolve_named(&self.ctx.apply(ty));
+                    self.errors.push(TypeError::UnsettledInstance {
+                        ty: self.instance_base_name(&shown),
+                        used_as: format!("`{method}` has a body"),
+                        headers,
+                        span: *span,
+                    });
+                    continue;
+                }
+            }
+            self.deferred_methods.push(constraint);
+        }
+        // Anything else still deferred has nothing left to wait for. Those
+        // were silently dropped before this existed, and reporting them is a
         // separate question from reporting a real no-such-method — leave them.
         self.ctx.constraints.clear();
     }

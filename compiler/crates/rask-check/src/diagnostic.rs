@@ -1030,6 +1030,16 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("every value needs a known type before it can be compiled — guessing one would silently pick the wrong size for a float, a string, or a struct")
             }
 
+            UnsettledInstance { ty, used_as, headers, span } => {
+                let written = headers.iter().map(|h| format!("`{h}`")).collect::<Vec<_>>().join(" and ");
+                let example = headers.first().cloned().unwrap_or_else(|| format!("{ty}<…>"));
+                Diagnostic::error(format!("couldn't work out which `{}` this is", ty))
+                    .with_code("E0361")
+                    .with_primary(*span, format!("its type argument is still open, and {used_as} only for {written}"))
+                    .with_fix(format!("say which: bind it with a type, `let v: {example} = …`"))
+                    .with_why("each of those blocks has its own body; with the argument open, nothing says which one runs")
+            }
+
             SingleLetterTypeName { name, kind, span } => {
                 Diagnostic::error(format!(
                     "single-letter type name `{}` is reserved for type parameters",

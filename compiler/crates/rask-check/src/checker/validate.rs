@@ -117,7 +117,28 @@ impl TypeChecker {
         for (found, interface_name, decl, args, span) in std::mem::take(&mut self.pending_box_checks) {
             let found = self.resolve_named(&self.ctx.apply(&found));
             let args: Vec<Type> = args.iter().map(|a| self.ctx.apply(a)).collect();
-            if found.has_unsolved_var() || matches!(found, Type::Error) {
+            if found.has_unsolved_var() {
+                // Inference has had its say. A temporary nothing settled
+                // (`let s: any Shout = Opt.Nothing`) where the interface's
+                // methods come from per-instance blocks has no body to box;
+                // a named one was reported as unresolved (#2568).
+                let required: Vec<String> = crate::interfaces::InterfaceChecker::new(&self.types)
+                    .interface_object_methods(&interface_name, decl)
+                    .into_iter()
+                    .map(|m| m.name)
+                    .collect();
+                let headers = self.open_instance_blocks(&found, Some(&required));
+                if !headers.is_empty() {
+                    self.errors.push(TypeError::UnsettledInstance {
+                        ty: self.instance_base_name(&found),
+                        used_as: format!("`any {interface_name}`'s methods have a body"),
+                        headers,
+                        span,
+                    });
+                }
+                continue;
+            }
+            if matches!(found, Type::Error) {
                 continue;
             }
             if !self.boxes_as(&found, &interface_name, decl, &args) {

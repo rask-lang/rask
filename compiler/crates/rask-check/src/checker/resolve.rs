@@ -3750,6 +3750,56 @@ impl TypeChecker {
         }
     }
 
+    /// The headers of the blocks written for particular instances that
+    /// supply `names` on `ty` (any of its methods, for `None`), when `ty`'s
+    /// arguments are still open. Which of those bodies runs depends on the
+    /// argument, so an open one at the end of inference is an error rather
+    /// than a pick (#2568). Empty when `ty` is settled or nothing depends on
+    /// its arguments.
+    pub(super) fn open_instance_blocks(&self, ty: &Type, names: Option<&[String]>) -> Vec<String> {
+        let ty = self.resolve_named(&self.ctx.apply(ty));
+        let Type::Generic { base, args } = &ty else { return Vec::new() };
+        let open = args.iter().any(|GenericArg::Type(t)| t.has_unsolved_var());
+        if !open || ty.contains(&|t| matches!(t, Type::Error)) {
+            return Vec::new();
+        }
+        let methods = match self.types.get(*base) {
+            Some(TypeDef::Struct { methods, .. })
+            | Some(TypeDef::Enum { methods, .. })
+            | Some(TypeDef::NominalAlias { methods, .. }) => methods,
+            _ => return Vec::new(),
+        };
+        let wanted = |m: &MethodSig| {
+            names.is_none_or(|names| {
+                names.iter().any(|n| {
+                    m.name == *n
+                        || self.types.filed_methods.get(&(*base, n.clone())).is_some_and(|f| f.contains(&m.name))
+                })
+            })
+        };
+        let base_name = self.types.type_name(*base);
+        let mut headers: Vec<String> = methods
+            .iter()
+            .filter(|m| wanted(m) && Self::header_has_shape(m))
+            .map(|m| {
+                let pats: Vec<String> = m.owner_patterns.iter().map(|p| p.to_string()).collect();
+                format!("{}<{}>", base_name.trim(), pats.join(", "))
+            })
+            .collect();
+        headers.sort();
+        headers.dedup();
+        headers
+    }
+
+    /// `Opt` for an `Opt<?>`: the name to show when the argument is the
+    /// part nobody knows.
+    pub(super) fn instance_base_name(&self, ty: &Type) -> String {
+        match ty {
+            Type::Generic { base, .. } => self.types.type_name(*base).trim().to_string(),
+            other => self.types.display_type(other),
+        }
+    }
+
     /// Does the block's header say more than "any argument" anywhere: a
     /// tuple, a generic, or a concrete type in place of a parameter?
     fn header_has_shape(sig: &MethodSig) -> bool {
