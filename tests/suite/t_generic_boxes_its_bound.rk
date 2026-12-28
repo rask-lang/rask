@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A generic body boxes its parameter into the interface its bound names, or
+// one that bound extends; each instance boxes its own concrete type (#2323).
+
+interface Bump {
+    func bump(self) -> i64
+}
+
+interface Big: Bump {
+    func big(self) -> i64
+}
+
+struct Plain {
+    n: i64
+}
+
+Plain implements Bump {
+    func bump(self) -> i64 {
+        return self.n
+    }
+}
+
+struct Named {
+    name: string
+}
+
+Named implements Big {
+    func bump(self) -> i64 {
+        return self.name.len().to<i64>()!
+    }
+    func big(self) -> i64 {
+        return 100
+    }
+}
+
+func cast<T: Bump>(take t: T) -> any Bump {
+    return t as any Bump
+}
+
+func implicit<T: Big>(take t: T) -> any Bump {
+    return t
+}
+
+test "a bounded parameter boxes into its bound" {
+    assert cast(Plain(n: 3)).bump() == 3
+    assert cast(Named(name: "four")).bump() == 4
+}
+
+test "a parameter boxes into a super-interface of its bound" {
+    let b = implicit(Named(name: "hello"))
+    assert b.bump() == 5
+}
+
+test "boxes of different instances sit in one vec" {
+    mut v: Vec<any Bump> = Vec.new()
+    v.push(cast(Plain(n: 1)))
+    v.push(implicit(Named(name: "ab")))
+    mut total = 0
+    for b in v {
+        total += b.bump()
+    }
+    assert total == 3
+}

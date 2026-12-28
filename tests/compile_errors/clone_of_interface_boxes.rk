@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A clone of anything holding an `any I` box would share the boxed value, so
+// a write through one copy would show in the other, and with a rack inside,
+// two tasks could write it at once (#2318). The interface has no `clone`, so
+// neither the box nor what holds it clones (TR11).
+import memory.Rack
+
+struct Conn { public fd: i64 }
+
+struct World { public conns: Rack<Conn> }
+
+interface Sized {
+    func size(self) -> i64
+}
+
+World implements Sized {}
+
+extend World {
+    public func size(self) -> i64 {
+        return 1
+    }
+}
+
+func main() {
+    mut v: Vec<any Sized> = Vec.new()
+    v.push(World(conns: Rack.new()))
+    // ERROR: a copy would share each boxed World [E0965]
+    let v2 = v.clone()
+    let b: any Sized = World(conns: Rack.new())
+    // ERROR: the box itself has no `clone` [E0965]
+    let b2 = b.clone()
+    println("{v2.len()} {b2.size()}")
+}

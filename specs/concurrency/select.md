@@ -54,14 +54,16 @@ select_priority {
 | Rule | Description |
 |------|-------------|
 | **OW1: Selected arm** | Ownership transfers as normal |
-| **OW2: Non-selected send** | Value returned to caller (not consumed) |
+| **OW2: Non-selected send** | The select consumes the value either way. A send arm that doesn't fire releases it |
 
 <!-- test: skip -->
 ```rask
 result = select {
-    tx1 <- msg => "sent to tx1",
-    tx2 <- msg => "sent to tx2",  // msg reused if tx1 selected
-}!
+    tx <- msg => "sent",
+    _ => "full",          // msg is released here
+}
+// msg is moved on both paths
+
 ```
 
 ## Result Type
@@ -128,7 +130,7 @@ ERROR [conc.select/P3]: select requires at least one arm
 | Cancelled while waiting | CL4 | `SelectError.Cancelled` |
 | `_:` arm present | CL1 | Plain `T`; the default arm runs instead of an error |
 | Timer in select | A1 | Regular receive arm — `Timer.after()` returns `Receiver<void>` |
-| Non-selected send value | OW2 | Value returned to caller, not consumed |
+| Non-selected send value | OW2 | Released by the select |
 
 ---
 

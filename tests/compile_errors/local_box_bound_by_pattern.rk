@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `Local` box takes no lock, so a joined task and the code beside it may
+// not both name one (conc.async/B3, E0961). A box bound by a `for` loop or a
+// tuple pattern is the same box as one bound by `let` (#2328).
+import sync.Shared
+import sync.Local
+import thread.ThreadPool
+
+func from_loop(boxes: Vec<Shared<i64, Local>>) {
+    for c in boxes {
+        let t = ThreadPool.spawn(requires_pool: false) { with c.write() as v { v += 1 } }
+        // ERROR: both sides write the unlocked box [E0961]
+        with c.write() as v { v += 1 }
+        t.join()!
+    }
+}
+
+func from_tuple(pairs: Vec<(Shared<i64, Local>, i64)>) {
+    for (c, n) in pairs {
+        let t = ThreadPool.spawn(requires_pool: false) { with c.write() as v { v += n } }
+        // ERROR: both sides write the unlocked box [E0961]
+        with c.write() as v { v += 1 }
+        t.join()!
+    }
+}
+
+func main() {}
