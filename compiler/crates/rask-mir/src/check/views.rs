@@ -725,6 +725,42 @@ impl<'a> Frame<'a> {
         ops.into_iter().filter_map(uses::operand_local).filter_map(|l| self.whole(l)).collect()
     }
 
+    /// The variables one statement changes where they live: a new value
+    /// (`n = 5`, a store over a part), elements written or removed, a
+    /// resize, or a `mutate` loan to a call. A closure call is left out:
+    /// a closure that writes what it captured is MC2's business.
+    fn changes(&self, stmt: &MirStmt, replaces: &Replaces, modes: &Modes) -> Vec<Region> {
+        let mut out: Vec<Region> = Vec::new();
+        // The bytes `l` names: a field of its root, or all of it.
+        let part = |l: LocalId| {
+            let p = self.place(l);
+            let whole = p.dynamic || p.len == 0 || p.root == l;
+            Region { root: p.root, off: if whole { 0 } else { p.off }, len: if whole { u32::MAX } else { p.len } }
+        };
+        match &stmt.kind {
+            MirStmtKind::ClosureCall { .. } => return out,
+            MirStmtKind::ArrayStore { base, .. } => out.push(part(*base)),
+            // `es[0].x = 7` writes into an element `es` holds: a change to
+            // `es` for anything reading its elements.
+            MirStmtKind::Store { addr, .. } => out.extend(self.containers.get(&self.place(*addr).root).copied()),
+            MirStmtKind::Assign { dst, .. } if self.func.locals.iter().any(|x| x.id == *dst && x.name.is_some()) => {
+                out.push(Region { root: *dst, off: 0, len: u32::MAX });
+            }
+            MirStmtKind::Call { func, args, .. } => {
+                if let Some(m) = modes.of(func) {
+                    for (a, _) in args.iter().zip(m).filter(|(_, m)| **m == ParamMode::Mutate) {
+                        out.extend(uses::operand_local(a).map(part));
+                    }
+                }
+            }
+            _ => {}
+        }
+        out.extend(self.resizes(stmt, replaces).into_iter().map(|(r, ..)| r));
+        out.extend(self.element_writes(stmt, replaces));
+        out.extend(self.refills(stmt, replaces));
+        out
+    }
+
     /// The variables whose storage view `v` reads.
     fn roots(&self, v: LocalId) -> Vec<LocalId> {
         [self.region(v), self.slot_region(v)].into_iter().flatten().map(|r| r.root).collect()
@@ -1902,14 +1938,23 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     let mut found = held_changes(&frame, replaces, modes);
     found.extend(box_holder_changes(&frame, replaces, modes));
     found.extend(part_moves(&frame, modes, program));
-    found.extend(limits::check(&frame, modes));
+    found.extend(limits::check(&frame, program, replaces, modes));
     found.extend(tasks::check(&frame, program, modes));
     found.extend(tasks::bound_sides(&frame, program));
     found.extend(tasks::lost_writes(&frame, program));
     found.extend(tasks::carried_loans(&frame, program));
     found.extend(tasks::task_bound(&frame, program));
     found.extend(tasks::task_bound_boxes(&frame));
-    found.extend(exclusive::check(&frame, program, modes));
+    let held = exclusive::check(&frame, program, modes);
+    // A closure that writes `n` holds it outright: changing `n` while it
+    // lives is MC2's report, not a second one about reading.
+    found.retain(|f| match f {
+        Finding::PointedAtChanged { changed, holder: Some(h), .. } => !held.iter().any(
+            |c| matches!(c, Finding::CaptureHeld { name, holder, .. } if name == changed && holder == h),
+        ),
+        _ => true,
+    });
+    found.extend(held);
     found.extend(at_once::check(&frame, program));
     found.extend(graph::check(&frame, program));
     found.extend(graph::deferred_holds_link(&frame));

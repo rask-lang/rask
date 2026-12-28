@@ -108,8 +108,25 @@ fn set(limits: &mut Limits, to: LocalId, from: BTreeSet<Limit>) {
     }
 }
 
-pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
+pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::Replaces, modes: &Modes) -> Vec<Finding> {
     let func = frame.func;
+    // What the closure `h` touches of what it captured.
+    let footprints: std::cell::RefCell<std::collections::HashMap<LocalId, Vec<super::Region>>> = Default::default();
+    // Whether `h` reaches `part`: a closure reading `w.width` doesn't hold
+    // `w.xs` (mem.borrowing/F4). A holder that isn't a closure, or one whose
+    // footprint says nothing of that variable, holds all of it.
+    let reaches = |h: LocalId, part: super::Region| {
+        if !frame.closure_fn.contains_key(&h) {
+            return true;
+        }
+        let mut cache = footprints.borrow_mut();
+        let touched = cache.entry(h).or_insert_with(|| {
+            let (w, r) = super::tasks::footprint(frame, program, h);
+            w.into_iter().chain(r).collect()
+        });
+        let mine: Vec<&super::Region> = touched.iter().filter(|x| x.root == part.root).collect();
+        mine.is_empty() || mine.iter().any(|x| x.overlaps(part))
+    };
     let ty_of = |l: LocalId| func.locals.iter().chain(&func.params).find(|x| x.id == l).map(|x| &x.ty);
     let named = |l: LocalId| func.locals.iter().chain(&func.params).any(|x| x.id == l && x.name.is_some());
     // The variable a local reads or points into, when it has a name.
@@ -414,6 +431,7 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
     };
     let live_after = live_after_each(func);
     let mut given_seen = BTreeSet::new();
+    let mut changed_seen = BTreeSet::new();
     for (bi, b) in func.blocks.iter().enumerate() {
         let Some(mut state) = entry[bi].clone() else { continue };
         for (si, stmt) in b.statements.iter().enumerate() {
@@ -449,6 +467,33 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
                         at: stmt.span,
                     });
                 }
+            }
+            // `v.clear()` while `s`, a sequence over `v`, is still walked
+            // later: `s` reads `v` where it lives, so it would see the
+            // change. A read capture borrows, and a borrowed variable
+            // doesn't change while the borrow lasts.
+            for part in frame.changes(stmt, replaces, modes) {
+                let changed = part.root;
+                let live = &live_after[&b.id][si];
+                let here = crate::analysis::uses::stmt_uses(stmt);
+                let mut holders = state.limits.iter().filter(|(h, lims)| {
+                    **h != changed
+                        && (live.contains(h) || here.contains(h))
+                        && lims.iter().any(|&(l, link, _)| l == changed && !link)
+                        && reaches(**h, part)
+                });
+                let Some(first) = holders.next() else { continue };
+                let name = |(h, lims): (&LocalId, &BTreeSet<Limit>)| {
+                    let via = lims.iter().find(|&&(l, _, _)| l == changed).and_then(|&(_, _, via)| via);
+                    frame.name_of(*h).or_else(|| via.and_then(|v| frame.name_of(v)))
+                };
+                let holder = std::iter::once(first).chain(holders).find_map(name);
+                // Once per variable and holder: every later change is the
+                // same mistake.
+                if !changed_seen.insert((changed, holder.clone())) {
+                    continue;
+                }
+                found.push(Finding::PointedAtChanged { changed: frame.name_of(changed).unwrap_or_default(), holder, at: stmt.span });
             }
             let stored: Vec<(LocalId, LocalId)> = match &stmt.kind {
                 MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) } => vec![(*dst, *v)],

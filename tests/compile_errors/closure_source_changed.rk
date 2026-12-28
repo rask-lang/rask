@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure that stays in its frame reads what it captured where it lives,
+// and so does a sequence built over a variable: both borrow it
+// (mem.closures/MC1), and a borrowed variable can't change while the borrow
+// lasts (mem.borrowing/A2). A sequence over `v` walked after `v.clear()`
+// printed what was pushed afterwards, not what it was built over (#2460).
+
+import sequence.Sequence
+
+func bump(mutate v: Vec<i32>) {
+    v.push(1)
+}
+
+func sequence_then_clear() {
+    mut v: Vec<string> = []
+    v.push("alpha")
+    let s: Sequence<string> = v
+    // ERROR: `v` changed while `s` still reads it [E0868]
+    v.clear()
+    v.push("gamma")
+    for x in s {
+        println("{x}")
+    }
+}
+
+func closure_then_push() {
+    mut v: Vec<i32> = []
+    let f = || v.len()
+    // ERROR: `v` changed while `f` still reads it [E0868]
+    v.push(1)
+    println("{f()}")
+}
+
+func scalar_reassigned() {
+    mut n = 0
+    let f = || n
+    // ERROR: `n` changed while `f` still reads it [E0868]
+    n = 5
+    println("{f()}")
+}
+
+func element_written() {
+    mut a = [1, 2, 3]
+    let f = || a[0]
+    // ERROR: `a` changed while `f` still reads it [E0868]
+    a[0] = 9
+    println("{f()}")
+}
+
+func field_written() {
+    mut p = (1, 2)
+    let f = || p.0
+    // ERROR: `p` changed while `f` still reads it [E0868]
+    p.0 = 7
+    println("{f()}")
+}
+
+func lent_mutate() {
+    mut v: Vec<i32> = []
+    let f = || v.len()
+    // ERROR: `v` changed while `f` still reads it [E0868]
+    bump(mutate v)
+    println("{f()}")
+}
+
+func sequence_reassigned() {
+    mut v = Vec.from([1, 2])
+    let s: Sequence<i32> = v
+    // ERROR: `v` changed while `s` still reads it [E0868]
+    v = Vec.from([3])
+    for x in s {
+        println("{x}")
+    }
+}
+
+struct Spot {
+    x: i32
+    y: i32
+}
+
+func element_field_written() {
+    mut es = Vec.from([Spot(x: 1, y: 2)])
+    let first_x = || es[0].x
+    // ERROR: `es` changed while `first_x` still reads it [E0868]
+    es[0].x = 7
+    println("{first_x()}")
+}
+
+struct Grid {
+    width: i32
+    xs: Vec<i32>
+}
+
+// Fine: the closure reads `g.width`, the loop writes `g.xs`.
+func other_field_written() {
+    mut g = Grid(width: 10, xs: Vec.from([1, 2]))
+    let ok = |x: i32| x < g.width
+    for i in 0..g.xs.len() {
+        if ok(g.xs[i]) {
+            g.xs[i] = g.xs[i] + 1
+        }
+    }
+    println("{g.xs[0]}")
+}
+
+// Fine: each closure is done before `v` changes.
+func done_first() {
+    mut v: Vec<i32> = []
+    let f = || v.len()
+    println("{f()}")
+    v.push(1)
+    let g = || v.len()
+    println("{g()}")
+}
+
+// Fine: a new closure each turn, finished before the push.
+func rebuilt_each_turn() {
+    mut v = Vec.from([1, 2])
+    for i in 0..3 {
+        let f = || v.len()
+        println("{f()}")
+        v.push(i)
+    }
+}
+
+// Fine: a closure that writes `n` is the one name for it (MC2).
+func writer_only() {
+    mut n = 0
+    let add = || {
+        n = n + 1
+    }
+    add()
+    add()
+    println("{n}")
+}
+
+func main() {
+    sequence_then_clear()
+    closure_then_push()
+    scalar_reassigned()
+    element_written()
+    field_written()
+    lent_mutate()
+    sequence_reassigned()
+    element_field_written()
+    other_field_written()
+    done_first()
+    rebuilt_each_turn()
+    writer_only()
+}

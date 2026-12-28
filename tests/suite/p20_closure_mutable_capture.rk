@@ -177,7 +177,8 @@ test "mem.closures/MC1 — pushing into a captured Vec is visible outside" {
 
 // --- Outliving the frame is the whole difference ---
 // A closure that outlives the frame that built it carries its captures, so it
-// reads what they held when it was built. One that stays reads the live value.
+// reads what they held when it was built. One that stays borrows what it reads
+// where it lives, so that can't change until the closure's last use (E0868).
 // Both halves went in together and only the borrow half was wired on the
 // interpreter, so the carrying kind aliased: `snapshot_of(0)` below answered 42
 // on interp and 0 on native.
@@ -194,11 +195,20 @@ test "mem.closures/CM1 — a closure that outlives its frame carries what it cap
     assert snapshot() == 0
 }
 
-test "mem.closures/MC1 — a scope-limited closure reads the live value" {
-    mut n = 0
-    let live = || { return n }
-    n = 42
-    assert live() == 42
+struct Board {
+    width: i32
+    placed: i32
+}
+
+test "mem.closures/MC1 — a scope-limited closure borrows only the fields it reads" {
+    mut b = Board(width: 3, placed: 0)
+    let fits = |x: i32| { return x < b.width }
+    for x in 0..5 {
+        if fits(x) {
+            b.placed += 1
+        }
+    }
+    assert b.placed == 3
 }
 
 // --- the capture outlives the closure's last use ---

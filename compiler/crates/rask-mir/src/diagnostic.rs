@@ -2004,6 +2004,18 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_why("a closure that outlives its frame carries what it captured (CM1), but a borrow lent by a `with` block or a borrowed parameter isn't the frame's to give, so there is nothing to carry (SL2)")
             }
 
+            PointedAtChanged { changed, holder } => {
+                let who = holder.as_ref().map_or("a closure".to_string(), |h| format!("`{h}`"));
+                let fix_who = holder.as_ref().map_or("the closure".to_string(), |h| format!("`{h}`"));
+                Diagnostic::error(format!("`{changed}` changed while {who} still reads it"))
+                    .with_code("E0868")
+                    .with_primary(self.span, format!("this changes `{changed}`, and {who} would see the change"))
+                    .with_fix(format!(
+                        "if {fix_who} should see the change, hand it `{changed}` as a parameter instead of capturing it; if it should keep the value from before, finish with it before this line"
+                    ))
+                    .with_why("a closure that stays in its frame reads what it captured where it lives, and so does a sequence built over a variable: both borrow it (mem.closures/MC1). A borrowed variable can't change while the borrow lasts (mem.borrowing/A2), and this borrow lasts until the closure's last use")
+            }
+
             PointedAtGiven { given, freed, holder } => {
                 let (verb, does) = if *freed { ("freed", "frees") } else { ("given away", "gives away") };
                 let who = holder.as_ref().map_or("a closure".to_string(), |h| format!("`{h}`"));
