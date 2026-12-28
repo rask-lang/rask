@@ -2108,6 +2108,13 @@ impl TypeChecker {
             if !matches!(found, Type::InterfaceObject { .. } | Type::Error)
                 && self.boxes_as(&found, &interface_name, decl, &args)
             {
+                // `Wrap(v: 7)` is a `Wrap<_>` here, and an open argument fits
+                // every block header, so `Wrap<string> implements Shout`
+                // answered yes. The literal becomes i64 later, and nothing
+                // asked again: the string block's body ran on an integer.
+                if found.has_unsolved_var() {
+                    self.pending_box_checks.push((found, interface_name, decl, args, span));
+                }
                 return Ok(false);
             }
             // A settled value that doesn't implement the interface: say that,

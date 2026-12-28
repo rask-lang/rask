@@ -107,6 +107,23 @@ impl TypeChecker {
         }
     }
 
+    /// A box made while the value's type arguments were open, asked again
+    /// now that literals have their types. Still open means nothing settles
+    /// it, and the rest of inference reports that.
+    pub(super) fn validate_pending_box_checks(&mut self) {
+        for (found, interface_name, decl, args, span) in std::mem::take(&mut self.pending_box_checks) {
+            let found = self.resolve_named(&self.ctx.apply(&found));
+            let args: Vec<Type> = args.iter().map(|a| self.ctx.apply(a)).collect();
+            if found.has_unsolved_var() || matches!(found, Type::Error) {
+                continue;
+            }
+            if !self.boxes_as(&found, &interface_name, decl, &args) {
+                let err = self.not_boxable(&found, &interface_name, &args, span);
+                self.errors.push(err);
+            }
+        }
+    }
+
     fn check_bound_obligation(&mut self, ob: BoundObligation, reported: &mut Vec<(String, String, Span)>) {
         let BoundObligation { ty: var, bounds, args, on_type, span, scope: _ } = ob;
         // Resolve `UnresolvedNamed("Foo")` to `Named(id)` so `check_satisfies`

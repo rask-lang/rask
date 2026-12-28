@@ -1890,6 +1890,24 @@ impl TypeTable {
         }
     }
 
+    /// Is `method` declared in a block whose header names a concrete argument
+    /// (`extend Pair<string>`)? Then which instances have it depends on their
+    /// arguments, and an instance whose arguments are still open has no answer.
+    pub fn declares_method_per_instance(&self, id: TypeId, method: &str) -> bool {
+        let Some(TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. } | TypeDef::NominalAlias { methods, .. }) =
+            self.get(id)
+        else {
+            return false;
+        };
+        let params = self.get(id).map(|d| d.type_params().to_vec()).unwrap_or_default();
+        methods.iter().any(|m| {
+            rask_stdlib::operators::method_display(self.written_method_name(id, &m.name)) == method
+                && m.owner_patterns.iter().any(|p| {
+                    !p.bare_name().is_some_and(|n| m.header_params.iter().any(|h| h == n) || params.iter().any(|q| q == n))
+                })
+        })
+    }
+
     /// The name a method was written under, when it's one a later block's
     /// clashing declaration was filed under (`to_string__…` → `to_string`). Anything else comes back as it is.
     pub fn written_method_name<'n>(&'n self, id: TypeId, name: &'n str) -> &'n str {
