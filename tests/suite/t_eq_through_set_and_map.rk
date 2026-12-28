@@ -45,3 +45,36 @@ test "structs holding them derive eq" {
     assert Mx(m: map_of("a", 1)) == Mx(m: map_of("a", 1))
     assert Mx(m: map_of("a", 1)) != Mx(m: map_of("b", 1))
 }
+
+// A generic struct's derived eq calls each field's own eq. Its written body
+// used to be skipped, so codegen compared the Vec<string> handles' pointers.
+struct Gv<T> { v: Vec<string> }
+struct Gs<T> { s: Set<i64> }
+
+test "generic structs compare field contents" {
+    assert Gv<i64>(v: ["a"]) == Gv<i64>(v: ["a"])
+    assert Gv<i64>(v: ["a"]) != Gv<i64>(v: ["b"])
+    assert Gs<i64>(s: set_of(1)) == Gs<i64>(s: set_of(1))
+}
+
+// The element type is declared after the struct holding the set, and the
+// tree holds a map of itself: neither may decide "no eq" too early.
+struct Bag { s: Set<Hue> }
+enum Hue { Red, Green }
+struct Pt { x: i64 }
+struct Mp { m: Map<string, Pt> }
+struct Tree { name: string, kids: Map<string, Tree> }
+
+test "declaration order and recursion" {
+    mut s1: Set<Hue> = Set.new()
+    s1.insert(Hue.Red)
+    mut s2: Set<Hue> = Set.new()
+    s2.insert(Hue.Red)
+    assert Bag(s: s1) == Bag(s: s2)
+    mut a: Map<string, Pt> = Map.new()
+    a.insert("k", Pt(x: 1))
+    mut b: Map<string, Pt> = Map.new()
+    b.insert("k", Pt(x: 1))
+    assert Mp(m: a) == Mp(m: b)
+    assert Tree(name: "r", kids: Map.new()) == Tree(name: "r", kids: Map.new())
+}

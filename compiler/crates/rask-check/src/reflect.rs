@@ -481,6 +481,38 @@ fn satisfies(types: &TypeTable, ty: &Type, iface: &TypeExpr) -> bool {
         .is_ok()
 }
 
+/// The type parameters `sig`'s `extend` block binds for an instance of `def`
+/// whose declaration parameters are bound as `decl_subst` (and listed in
+/// order as `args`), or `None` when the block's header doesn't fit it. A
+/// block may name the parameters its own way, `extend Boxy<U> where U:
+/// Equal`, so its `where` clause is read in its own names.
+pub(crate) fn header_subst(
+    types: &TypeTable,
+    def: &TypeDef,
+    decl_subst: &HashMap<String, Type>,
+    args: &[GenericArg],
+    sig: &rask_types::MethodSig,
+) -> Option<HashMap<String, Type>> {
+    let mut subst = decl_subst.clone();
+    if !sig.owner_patterns.is_empty() {
+        let bound = crate::bind_header_patterns(types, &sig.owner_patterns, args)?;
+        // The matcher binds every leaf, a concrete one too: `extend
+        // Vec<u8>` "binds" `u8` to whatever a `Vec<f64>` holds. A concrete
+        // leaf has to *be* the argument.
+        let fits = bound.iter().all(|(leaf, actual)| {
+            sig.header_params.iter().any(|p| p == leaf)
+                || def.type_params().iter().any(|p| p == leaf)
+                || resolve_type_expr(&TypeExpr::named(leaf), types)
+                    .is_ok_and(|t| named(types, t) == named(types, actual.clone()))
+        });
+        if !fits {
+            return None;
+        }
+        subst.extend(bound);
+    }
+    Some(subst)
+}
+
 /// The methods an instance has, each with its type parameters bound: those
 /// from an `extend` block whose header and `where` clause it meets. `extend
 /// Bx<i64>` gives a `Bx<string>` nothing.
@@ -500,26 +532,10 @@ fn applicable<'t>(types: &TypeTable, c: &Concrete<'t>) -> Vec<(&'t rask_types::M
         .collect();
     let mut out = Vec::new();
     for sig in sigs {
-        let mut subst = c.subst.clone();
+        let Some(mut subst) = header_subst(types, c.def, &c.subst, &args, sig) else {
+            continue;
+        };
         subst.insert("Self".to_string(), c.ty.clone());
-        if !sig.owner_patterns.is_empty() {
-            let Some(bound) = crate::bind_header_patterns(types, &sig.owner_patterns, &args) else {
-                continue;
-            };
-            // The matcher binds every leaf, a concrete one too: `extend
-            // Vec<u8>` "binds" `u8` to whatever a `Vec<f64>` holds. A concrete
-            // leaf has to *be* the argument.
-            let fits = bound.iter().all(|(leaf, actual)| {
-                sig.header_params.iter().any(|p| p == leaf)
-                    || c.def.type_params().iter().any(|p| p == leaf)
-                    || resolve_type_expr(&TypeExpr::named(leaf), types)
-                        .is_ok_and(|t| named(types, t) == named(types, actual.clone()))
-            });
-            if !fits {
-                continue;
-            }
-            subst.extend(bound);
-        }
         let meets_where = sig.owner_bounds.iter().all(|(param, bounds)| {
             subst.get(param).is_none_or(|t| bounds.iter().all(|b| satisfies(types, t, b)))
         });

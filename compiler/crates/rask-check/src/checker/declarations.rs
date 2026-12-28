@@ -3128,7 +3128,7 @@ impl TypeChecker {
                 if shape.methods.iter().any(|s| s.name == m) {
                     continue;
                 }
-                if m != "clone" && self.compares_through_field(id) {
+                if m != "clone" && self.no_structural_compare(id) {
                     continue;
                 }
                 if m == "clone" && self.frees_itself(id) {
@@ -3161,11 +3161,20 @@ impl TypeChecker {
         self.types.get(id).and_then(|d| d.runtime_handle()).is_some_and(|h| h.release.is_some())
     }
 
+    /// Whether a type gets no structural `eq`, `hash` or `compare` of its own.
+    ///
     /// type.reads-as/RA6: comparing a value is reading it, so a type that
-    /// reads as a field compares and hashes as that field rather than getting
-    /// a structural `eq`, `hash` or `compare` of its own.
-    fn compares_through_field(&self, id: rask_types::TypeId) -> bool {
+    /// reads as a field compares and hashes as that field.
+    ///
+    /// A `Sequence` or `SequenceMut` is declared as an empty struct, but its
+    /// value is a closure: there is nothing to compare, and deriving from the
+    /// empty field list claimed `hash` and `compare` that codegen then
+    /// couldn't find, for the sequence and for any struct holding one.
+    fn no_structural_compare(&self, id: rask_types::TypeId) -> bool {
+        let ty = Type::Named(id);
         matches!(self.types.get(id), Some(TypeDef::Struct { reads_as: Some(_), .. }))
+            || self.types.is_lang(&ty, rask_types::LangItem::Sequence)
+            || self.types.is_lang(&ty, rask_types::LangItem::SequenceMut)
     }
 
     /// What deriving reads off a struct or enum: its fields' (or payloads')
@@ -3225,7 +3234,7 @@ impl TypeChecker {
             // EQ1/EQ3, HA1, CL1/CL2, CO1/ORD2: each when every field or
             // payload has it (`parts_derive`). No `default`: there is no
             // Default interface (type.generics, "No Default Interface").
-            let reads = self.compares_through_field(id);
+            let reads = self.no_structural_compare(id);
             let eq_ok = !reads && self.parts_derive(&shape, "eq");
             let hash_ok = !reads && self.parts_derive(&shape, "hash");
             let clone_ok = !self.frees_itself(id) && self.parts_derive(&shape, "clone");
@@ -3459,16 +3468,40 @@ impl TypeChecker {
             let supplied = methods.iter().any(|m| m.name == method) || self.derive_assumed.contains(&(base, family));
             return supplied && args_have();
         }
-        let subst = Self::build_type_param_subst(type_params, args);
+        let decl_subst: std::collections::HashMap<String, Type> = Self::build_type_param_subst(type_params, args)
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
         written.iter().any(|sig| {
+            let Some(subst) = crate::reflect::header_subst(&self.types, def, &decl_subst, args, sig) else {
+                return false;
+            };
             sig.owner_bounds.iter().all(|(param, bounds)| {
-                subst.get(param.as_str()).is_none_or(|t| {
-                    bounds.iter().all(|b| {
-                        crate::InterfaceChecker::new(&self.types).check_satisfies(t, b, rask_ast::Span::new(0, 0)).is_ok()
-                    })
-                })
+                subst
+                    .get(param.as_str())
+                    .is_none_or(|t| bounds.iter().all(|b| self.meets_bound(t, b, params)))
             })
         })
+    }
+
+    /// Whether `ty` meets the bound `iface` while derives are still being
+    /// worked out. `Equal`, `Hashable` and `Comparable` are answered from the
+    /// methods `ty` has or is assumed to derive, so a `Map<string, Pt>` field
+    /// counts whether `Pt` is declared before the struct or after, and a
+    /// `Tree` holding `Map<string, Tree>` counts too. The conformance table
+    /// only has what is already recorded.
+    fn meets_bound(&self, ty: &Type, iface: &TypeExpr, params: &[String]) -> bool {
+        let needs: &[&str] = match iface.bare_name() {
+            Some("Equal") => &["eq"],
+            Some("Hashable") => &["eq", "hash"],
+            Some("Comparable") => &["eq", "compare"],
+            _ => {
+                return crate::InterfaceChecker::new(&self.types)
+                    .check_satisfies(ty, iface, rask_ast::Span::new(0, 0))
+                    .is_ok();
+            }
+        };
+        needs.iter().all(|m| self.type_has_method_in(ty, m, params))
     }
 
     // ------------------------------------------------------------------------
