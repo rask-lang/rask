@@ -226,6 +226,10 @@ pub struct TypeChecker {
         std::collections::HashSet<(rask_types::TypeId, String, String)>,
     /// Current function's return type (for checking return statements).
     pub(super) current_return_type: Option<Type>,
+    /// The shape of a written return type that was refused and reported
+    /// (RC6, VS12): `current_return_type` is then `Error`, and a `return`
+    /// value is still read against this, so it isn't blamed again (#2500).
+    pub(super) refused_return_shape: Option<Type>,
     /// Checking a `test` or `benchmark` body, outside any closure. It has no
     /// return type either, but unlike a constant's initializer it has
     /// somewhere for a `try` to go: the error ends the test (std.testing/T20).
@@ -842,6 +846,7 @@ impl TypeChecker {
             symbol_types: HashMap::new(),
             errors: Vec::new(),
             current_return_type: None,
+            refused_return_shape: None,
             in_test_body: false,
             loop_forms: Vec::new(),
             ensure_floor: None,
