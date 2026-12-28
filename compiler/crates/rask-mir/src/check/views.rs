@@ -1307,8 +1307,12 @@ fn kept_whole(frame: &Frame, root: LocalId) -> Option<KeptWhole> {
     // `self` is only ever a method's receiver, so a `take self` one is a
     // method of the resource's own type.
     let own_take_self = param == Some(0) && func.params[0].name.as_deref() == Some("self");
+    // An optional's or result's payload is all it holds, so handing it on
+    // is handing on the value, which the frame may do with its own
+    // (`eat(o!)` with `o: Heap<T>?`); a second read finds it gone.
+    let wrapper = matches!(frame.ty_of(root), Some(MirType::Option(_) | MirType::Result { .. }));
     if let Some(rask_check::MoveCause::Resource { type_name }) = func.moving_locals.get(&root) {
-        if !own_take_self {
+        if !own_take_self && !wrapper {
             return Some(KeptWhole::Resource { ty: type_name.clone() });
         }
     }
@@ -1482,6 +1486,57 @@ fn taker(frame: &Frame, modes: &Modes, t: LocalId) -> Option<Owner> {
     })
 }
 
+/// The part of a variable `l` holds as it's handed on, and the bytes it was
+/// read from. A temporary assigned on several paths holds one when a path
+/// assigns it one: `eat(o ?? mk(0))` hands on `o`'s payload when `o` is
+/// present, and so does `eat(if c { o! } else { mk(0) })`. Missing those
+/// let a second `o ?? …` or `o!` read what the first had given away.
+fn handed_part<'f>(frame: &Frame<'f>, l: LocalId, depth: usize) -> Option<(&'f crate::Part, Region, bool)> {
+    let func = frame.func;
+    let part = func.parts.iter().find(|p| p.local == l).filter(|_| func.moving_locals.contains_key(&l));
+    if let Some(part) = part {
+        // `match t { (x, n) => … }` reads `t.0` into a temporary and gives
+        // `x` a copy of it: `x` holds what the temporary read.
+        let held = if frame.region(l).is_some() { l } else { frame.copied_from.get(&l).copied().unwrap_or(l) };
+        if let Some(region) = frame.region(held) {
+            return Some((part, region, frame.place(held).through));
+        }
+    }
+    // A name given a new value later (`mut x = o!`, then `x = mk(0)`) holds
+    // whichever it was given last, so only a temporary joins its paths.
+    let temporary = func.locals.iter().any(|x| x.id == l && x.name.is_none());
+    if depth > 4 || !temporary {
+        return None;
+    }
+    let defs: Vec<&MirRValue> = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::Assign { dst, rvalue } if *dst == l => Some(rvalue),
+            _ => None,
+        })
+        .collect();
+    if defs.len() < 2 {
+        return None;
+    }
+    defs.into_iter().find_map(|rvalue| match rvalue {
+        MirRValue::Field { .. } => {
+            let p = frame.place_of_rvalue(rvalue, false)?;
+            let region = Region { root: p.root, off: p.off, len: if p.dynamic { u32::MAX } else { p.len } };
+            part.map(|part| (part, region, p.through))
+        }
+        // A `Heap<T>?` keeps `none` in the pointer, so its payload is the
+        // whole optional.
+        MirRValue::Use(MirOperand::Local(s)) => handed_part(frame, *s, depth + 1).or_else(|| {
+            let part = part.filter(|p| frame.place(*s).root == p.root)?;
+            let p = frame.place(*s);
+            Some((part, Region { root: p.root, off: p.off, len: if p.dynamic { u32::MAX } else { p.len } }, p.through))
+        }),
+        _ => None,
+    })
+}
+
 /// Parts moved out of a value and then read, or the value used whole,
 /// before the part is assigned again (mem.ownership/O12, O13,
 /// mem.parameters/PM7). The part holds nothing in between.
@@ -1523,16 +1578,9 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
             // a value this frame owns, handed on.
             for (l, into) in handed_on(frame, stmt, modes) {
                 // A part that copies (`let l = t.at!`, a link) leaves the
-                // original where it was.
-                if !func.moving_locals.contains_key(&l) {
-                    continue;
-                }
-                let Some(part) = func.parts.iter().find(|p| p.local == l) else { continue };
-                // `match t { (x, n) => … }` reads `t.0` into a temporary
-                // and gives `x` a copy of it: `x` holds what the temporary
-                // read.
-                let held = if frame.region(l).is_some() { l } else { frame.copied_from.get(&l).copied().unwrap_or(l) };
-                let Some(region) = frame.region(held).filter(|r| r.root == part.root && owns_parts(frame, r.root) && !frame.place(held).through) else { continue };
+                // original where it was, so `handed_part` skips it.
+                let Some((part, region, through)) = handed_part(frame, l, 0) else { continue };
+                let Some(region) = Some(region).filter(|r| r.root == part.root && owns_parts(frame, r.root) && !through) else { continue };
                 let path = part.shown.clone().or_else(|| frame.name_of(l)).unwrap_or_else(|| part.from.clone());
                 let named = frame.name_of(l).filter(|n| part.shown.is_some() && *n != path);
                 here.push(Take { region, path, at: stmt.span, into: Some(into), named });
@@ -1555,7 +1603,11 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
 
     // What a statement reads, with every argument of a call read whole: a
     // value handed to a call is used whole, whatever the callee then reads.
-    let whole = |l: LocalId| frame.region(l).unwrap_or(Region { root: l, off: 0, len: u32::MAX });
+    // A temporary that holds a part on one path (`o ?? mk(0)`) reads that
+    // part when it's used.
+    let whole = |l: LocalId| {
+        frame.region(l).or_else(|| handed_part(frame, l, 0).map(|(_, r, _)| r)).unwrap_or(Region { root: l, off: 0, len: u32::MAX })
+    };
     let reads_of = |stmt: &MirStmt| -> Vec<Region> {
         // `discard t` releases what `t` still holds; nothing reads it.
         if matches!(stmt.kind, MirStmtKind::Drop { .. }) {

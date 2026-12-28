@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `mutate` parameter may hand on its optional's payload (`o!`, `o ?? x`) as
+// long as it puts a value back on every path before returning, `none`
+// included (#2489). The caller then reads whatever was put back.
+
+struct Bag { items: Vec<i64> }
+
+func count(take b: Bag) -> usize {
+    return b.items.len()
+}
+
+func swap_forced(mutate o: Bag?, keep: bool) -> usize {
+    let n = count(o!)
+    if keep { o = Bag(items: [7, 8]) } else { o = none }
+    return n
+}
+
+func swap_coalesced(mutate o: Bag?) -> usize {
+    let n = count(o ?? Bag(items: []))
+    o = Bag(items: [9])
+    return n
+}
+
+test "a forced payload is replaced on both paths" {
+    mut o: Bag? = Bag(items: [1, 2, 3])
+    assert swap_forced(mutate o, true) == 3
+    assert o!.items.len() == 2
+    assert swap_forced(mutate o, false) == 2
+    assert o == none
+}
+
+test "a coalesced payload is replaced" {
+    mut o: Bag? = Bag(items: [1])
+    assert swap_coalesced(mutate o) == 1
+    assert swap_coalesced(mutate o) == 1
+    assert o!.items[0] == 9
+    mut empty: Bag? = none
+    assert swap_coalesced(mutate empty) == 0
+    assert empty!.items[0] == 9
+}
