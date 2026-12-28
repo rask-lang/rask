@@ -3,7 +3,9 @@
 // block is copied, and the struct holding one gets its derived `clone`.
 // Declaring the struct used to fail E0917 at line 1: the array's
 // optional-heap slot was taken to owe a consume, so its clone was refused
-// inside the compiler-written `clone` (#2431). The leak gate runs this.
+// inside the compiler-written `clone` (#2431). A name for one of its
+// elements is a view the array pays for, so it owes no `drop`. The leak
+// gate runs this.
 import memory.Heap
 
 struct Item { tag: string, n: i64 }
@@ -39,4 +41,27 @@ test "a struct holding one derives clone" {
     }
     assert c.boxes[0] is none
     assert c.label == "bag-label-long-enough"
+}
+
+struct Deep {
+    boxes: [Heap<Item>??; 2]
+}
+
+func first_n(c: [Heap<Item>; 2]) -> i64 {
+    let x = c[0]
+    return x.n
+}
+
+test "two optional layers declare like one" {
+    let d = Deep(boxes: [none, none])
+    assert d.boxes[0] == none
+}
+
+test "a name for a heap element is a view the array pays for" {
+    mut c: [Heap<Item>; 2] = [Heap(Item(tag: "one-long-enough-to-allocate", n: 1)), Heap(Item(tag: "two-long-enough-to-allocate", n: 2))]
+    let x = c[1]
+    assert x.n == 2
+    assert first_n(c) == 1
+    c[0] = Heap(Item(tag: "three-long-enough-to-allocate", n: 3))
+    assert c[0].n == 3
 }

@@ -3882,7 +3882,13 @@ impl<'a> MirLowerer<'a> {
         // is a `string?`, which moves. A lending method wraps the element in a
         // fresh `T?`, and only the element inside is lent.
         let elem = if call.is_some() { ty.as_option().unwrap_or(&ty) } else { &ty };
-        if self.ctx.is_copy(elem) || self.ctx.type_defs.is_linear_value(elem) || self.ctx.is_link_type(elem) {
+        // A linear element the container's release covers (a `Heap` in a
+        // fixed array) is lent like any other: taking it would leave the
+        // array freeing it again. One that owes a consume of its own is the
+        // container's type check's to refuse.
+        let defs = &self.ctx.type_defs;
+        let owes_own = defs.is_linear_value(elem) && (call.is_some() || defs.release_loses(elem));
+        if self.ctx.is_copy(elem) || owes_own || self.ctx.is_link_type(elem) {
             return;
         }
         // `rows.skip(1).min_by_key(…)`: adapters that hand on what they were

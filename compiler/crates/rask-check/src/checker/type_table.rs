@@ -2607,14 +2607,22 @@ impl TypeTable {
 
     /// A slot inside an aggregate: does it leave the aggregate owing a consume?
     ///
-    /// A `Heap<T>` doesn't — the aggregate's release gives the block back —
-    /// and neither does a `Heap<T>?`, whose release gives it back when one is
-    /// there. Seen only bare, `[Heap<i64>?; 2]` owed a consume that
-    /// `[Heap<i64>; 2]` didn't, and its derived `clone` was refused (#2431).
-    /// A `@resource` does, and the aggregate is the only name left to charge.
+    /// A `Heap<T>` doesn't when releasing it loses nothing: the aggregate's
+    /// release gives the block back. Neither does a `Heap<T>?`, or `??`, whose
+    /// release gives it back when one is there. Seen only bare, `[Heap<i64>?; 2]`
+    /// owed a consume that `[Heap<i64>; 2]` didn't, and its derived `clone` was
+    /// refused (#2431). A box around a `@resource` does owe: releasing it would
+    /// drop the resource unconsumed. A bare `@resource` owes too, and the
+    /// aggregate is the only name left to charge.
     fn slot_owes(&self, ty: &Type) -> bool {
-        let slot = ty.as_option().unwrap_or(ty);
-        slot.heap_payload().is_none() && self.is_linear_value(ty)
+        let mut slot = ty;
+        while let Some(inner) = slot.as_option() {
+            slot = inner;
+        }
+        if slot.heap_payload().is_some() {
+            return self.release_loses(slot);
+        }
+        self.is_linear_value(ty)
     }
 
     /// Does this type hold a linear value anywhere inside it?

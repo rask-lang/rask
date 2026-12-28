@@ -2031,12 +2031,13 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
             }
         });
     }
-    // Resizing what a loop walks also replaces the element it is on: one
-    // mistake, said once.
+    // Resizing what a loop walks also replaces the element it is on, and
+    // `drop(h)` of an element's box frees what it holds before it hands the
+    // box on: one mistake, said once.
     let held: HashSet<Span> = found
         .iter()
         .filter_map(|f| match f {
-            Finding::HeldChanged { at, .. } => Some(*at),
+            Finding::HeldChanged { at, .. } | Finding::ViewStored { at, .. } => Some(*at),
             _ => None,
         })
         .collect();

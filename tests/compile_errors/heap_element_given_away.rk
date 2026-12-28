@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An element of a fixed array of heaps stays the array's. A name for it is a
+// view, so dropping or keeping it would leave the array freeing the block
+// again: `drop(c[0])` and `let x = c[0]; drop(x)` compiled and freed twice.
+// A box around a `@resource` owes a consume even inside an array, so an
+// array of them can't be let go unclosed; making `Heap<T>?` slots owe nothing
+// briefly let that through too (#2431).
+import memory.Heap
+
+struct Item { tag: string, n: i64 }
+
+@resource
+struct Conn { id: i64 }
+
+extend Conn {
+    func close(take self) {}
+}
+
+func drop_element() {
+    let c: [Heap<Item>; 2] = [Heap(Item(tag: "one", n: 1)), Heap(Item(tag: "two", n: 2))]
+    // ERROR: `drop` takes `c[0]`, which `c` still holds [E0906]
+    drop(c[0])
+}
+
+func drop_named_element() {
+    let c: [Heap<Item>?; 2] = [Heap(Item(tag: "one", n: 1)), none]
+    let x = c[0]
+    if x? as h {
+        // ERROR: `drop` takes `c[0]`, which `c` still holds [E0906]
+        drop(h)
+    }
+}
+
+func let_go_unclosed() {
+    // ERROR: resource `a` must be consumed before scope exit [E0805]
+    let a: [Heap<Conn>?; 2] = [Heap(Conn(id: 1)), none]
+}

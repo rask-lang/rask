@@ -2816,7 +2816,14 @@ impl<'a> MirLowerer<'a> {
             .clone()
             .or_else(|| self.ctx.lookup_raw_type(init.id).map(std::borrow::Cow::into_owned))
             .filter(|t| !crate::fallback::type_is_open(t));
-        let linear = binding_checked.as_ref().is_some_and(|t| self.ctx.type_defs.is_linear_value(t));
+        // A name for an element the container still holds (`let h = boxes[0]`
+        // of a `[Heap<T>; N]`) is a view: the container's release pays for
+        // it, so the name owes nothing (mem.borrowing/E4).
+        let element_view = self
+            .viewing_local(init)
+            .and_then(|v| self.builder.view(v))
+            .is_some_and(|v| matches!(v.kind, crate::ViewKind::Element { .. }));
+        let linear = !element_view && binding_checked.as_ref().is_some_and(|t| self.ctx.type_defs.is_linear_value(t));
         let local_box = binding_checked.as_ref().is_some_and(|t| self.ctx.type_defs.holds_local_box(t));
         let debts = binding_checked.as_ref().filter(|_| linear).map(|t| self.field_debts(t, 0)).unwrap_or_default();
         let consume = binding_checked.as_ref().filter(|_| linear).map(|t| self.owed(t, name)).unwrap_or_default();
