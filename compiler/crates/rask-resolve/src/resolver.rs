@@ -1244,10 +1244,15 @@ impl Resolver {
                     // there. Agreeing redeclarations stay legal: a program
                     // shouldn't have to know std.fs already declared `strlen`.
                     // Another package's extern of the name is its own binding;
-                    // only the C symbol they share has to agree, below.
+                    // only the C symbol they share has to agree, below. The
+                    // stdlib counts as another package to a program: its
+                    // externs are private to it, so sharing its binding would
+                    // hide the program's own declaration along with it.
                     let same_package = |r: &Self, id: SymbolId| {
-                        r.stdlib_symbols.contains(&id)
-                            || r.symbols.get(id).is_some_and(|p| r.package_of(p.span) == r.package_of(decl.span))
+                        r.symbols.get(id).is_some_and(|p| {
+                            rask_stdlib::stubs::is_stdlib_span(p.span) == r.stdlib_mode
+                                && r.package_of(p.span) == r.package_of(decl.span)
+                        })
                     };
                     if let Some(prev_id) = self.scopes.lookup(&extern_decl.name).filter(|id| same_package(self, *id)) {
                         if let Some(prev) = self.symbols.get(prev_id) {
