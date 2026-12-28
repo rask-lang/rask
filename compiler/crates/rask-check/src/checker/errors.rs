@@ -760,6 +760,9 @@ pub enum TypeError {
         lender: String,
         /// The lender is a collection, which still holds every item.
         collection: bool,
+        /// The item has a `clone` to offer; an `any I` box and a runtime
+        /// handle don't.
+        cloneable: bool,
         span: Span,
     },
     /// type.sequence/SEQ47: `Vec.zip` over elements that aren't Copy. It
@@ -1467,9 +1470,13 @@ pub enum TypeError {
 
     /// `clone` on a value holding a handle that frees itself and has no
     /// `clone` of its own: the copy would be a second owner of one block.
-    #[error("`{ty}` can't be cloned — `{handle}` has no `clone`")]
+    /// Also a method that copies a container's elements into something that
+    /// outlives the call (`chunks`, `push_all`, `snapshot`).
+    #[error("`{ty}` can't be copied by `{method}` — `{handle}` has no `clone`")]
     CloneHandle {
         ty: String,
+        /// `clone`, or the element-copying method.
+        method: String,
         /// The handle inside, or the value itself.
         handle: String,
         /// The handle is an `any I` box, which shares rather than frees twice.

@@ -888,6 +888,7 @@ impl TypeChecker {
             if let Some(handle) = self.types.uncloneable_handle(&settled) {
                 self.errors.push(TypeError::CloneHandle {
                     ty: self.types.display_type(&settled),
+                    method,
                     handle: self.types.display_type(&handle),
                     boxed: matches!(handle, Type::InterfaceObject { .. }),
                     span,

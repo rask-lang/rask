@@ -1931,7 +1931,7 @@ impl ToDiagnostic for crate::TypeError {
                 ))
             }
 
-            KeepsLentItems { terminal, elem, lender, collection, span } => {
+            KeepsLentItems { terminal, elem, lender, collection, cloneable, span } => {
                 let args = if terminal == "to_vec" || terminal == "to_map" { "()" } else { "(…)" };
                 let (label, why) = if *collection {
                     (
@@ -1953,10 +1953,17 @@ impl ToDiagnostic for crate::TypeError {
                 Diagnostic::error(format!("`{}` has nothing it may keep — `{}` is lent, not owned", terminal, elem))
                     .with_code("E0905")
                     .with_primary(*span, label)
-                    .with_fix(format!(
-                        "clone where you mean it, and a `map` makes values the chain owns: `.map(|x| x.clone()).{}{}`",
-                        terminal, args
-                    ))
+                    .with_fix(if *cloneable {
+                        format!(
+                            "clone where you mean it, and a `map` makes values the chain owns: `.map(|x| x.clone()).{}{}`",
+                            terminal, args
+                        )
+                    } else {
+                        format!(
+                            "`{}` has no `clone`, so take the items out of `{}` instead (`take_all`, `pop`), or keep indices into it",
+                            elem, lender
+                        )
+                    })
                     .with_why(why)
             }
 
@@ -3389,7 +3396,19 @@ impl ToDiagnostic for crate::TypeError {
                     .with_fix(fix)
                     .with_why("a value that must be consumed exactly once can't have two copies: one of them would be closed twice or never [mem.linear/L8]")
             }
-            CloneHandle { ty, handle, boxed: true, span } => {
+            CloneHandle { ty, method, handle, boxed, span } if method != "clone" => {
+                let why = if *boxed {
+                    "each copy would share the boxed value with the original, so a change through one would show in the other, and two tasks could write it at once [type.interfaces/TR11]"
+                } else {
+                    "a copy duplicates the handle's pointer, and then both copies would free the same block"
+                };
+                Diagnostic::error(format!("`{}` can't copy the elements of a `{}`", method, ty))
+                    .with_code("E0965")
+                    .with_primary(*span, format!("`{}` has no `clone`, and the elements hold it", handle))
+                    .with_fix("move the elements where they're wanted (`pop`, `remove`, `take_all`), or index into the original")
+                    .with_why(why)
+            }
+            CloneHandle { ty, handle, boxed: true, span, .. } => {
                 let label = if ty == handle {
                     "a box holds one value, and its interface has no `clone`".to_string()
                 } else {
@@ -3401,7 +3420,7 @@ impl ToDiagnostic for crate::TypeError {
                     .with_fix("move it, or borrow it where a copy was wanted")
                     .with_why("the copy would share each boxed value, so a change through one copy would show in the other, and two tasks could write it at once [type.interfaces/TR11]")
             }
-            CloneHandle { ty, handle, boxed: false, span } => {
+            CloneHandle { ty, handle, boxed: false, span, .. } => {
                 let label = if ty == handle {
                     format!("a `{}` owns state the runtime frees, and it can't be copied", ty)
                 } else {
