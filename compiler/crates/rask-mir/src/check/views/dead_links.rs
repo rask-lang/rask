@@ -29,7 +29,7 @@ use super::tasks::footprint_closures;
 use super::{Frame, Program};
 use crate::analysis::{cfg, uses};
 use crate::check::{keeps_arg, Finding, LinkLoss, LinkReader, Modes};
-use crate::{BlockId, ContainerKind, LocalId, MirOperand, MirRValue, MirStmt, MirStmtKind, MirType, NodesGone};
+use crate::{BlockId, ContainerKind, LocalId, MirConst, MirOperand, MirRValue, MirStmt, MirStmtKind, MirType, NodesGone};
 use rask_ast::ty::ParamMode;
 use rask_ast::Span;
 
@@ -96,7 +96,9 @@ fn overwrites(frame: &Frame, known: &Links, modes: &Modes, edges: &Edges, tracke
         MirStmtKind::ZeroAggregate { .. } => true,
         MirStmtKind::ClosureCreate { captures, .. } => captures.iter().filter(|c| c.local_id == l).all(|c| c.by_ref),
         MirStmtKind::Call { dst, func: f, args, .. } => {
-            let takes_out = f.moves_out() && args.first().and_then(uses::operand_local) == Some(l) && !dst.is_some_and(rack_free);
+            let takes_out = f.moves_out()
+                && args.first().and_then(uses::operand_local) == Some(l)
+                && !dst.is_some_and(|d| rack_free(d) || known.only_released(d));
             !takes_out
                 && (f.shape.is_some() || modes.of(f).is_some())
                 && args.iter().enumerate().all(|(i, a)| uses::operand_local(a) != Some(l) || !keeps_arg(modes, f, i))
@@ -305,7 +307,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     if func.blocks.is_empty() || !func.locals.iter().any(|l| is_link(l.id) || is_holder(l.id)) {
         return Vec::new();
     }
-    let known = Links::of(frame, modes, &program.edges, &program.capture_writes);
+    let known = Links::of(frame, modes, &program.edges, &program.capture_writes, &program.rack_flow);
     // A holder built here dies with the links stored into it. One whose
     // links came some other way (a call's result, a parameter, a holder
     // stored inside it) is a link this body can't vouch for.
@@ -483,17 +485,20 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // ends, so `scope_end` frees it.
     // A vector's type doesn't say it holds racks; one a rack was pushed
     // into (`v.push(world)`) does.
-    let keeps_rack = |root: LocalId| known.holds_moved(root, &|v| is_rack(v) || holds_rack(v));
+    // So does a struct a vector of racks moved into (`Bag(racks: v)`).
+    let keeps_rack = |root: LocalId| known.keeps_rack(root, &|v| is_rack(v) || holds_rack(v));
     let handed_on = read_after_scope(func);
+    let racks_in = |l: LocalId| {
+        let root = known.root(l);
+        keeps_rack(root) || is_container(root) && container_racks(root).is_some()
+    };
     let ends_here = |l: LocalId| {
         if handed_on.contains(&l) {
             return false;
         }
         let root = known.root(l);
-        let racks_inside = is_container(root) && (keeps_rack(root) || container_racks(root).is_some());
-        (is_rack(l) || holds_rack(l) || racks_inside) && owned(root) && known.stays_home(root)
+        (is_rack(l) || holds_rack(l) || racks_in(l)) && owned(root) && known.stays_home(root)
     };
-    let racks_in = |l: LocalId| is_container(l) && (keeps_rack(known.root(l)) || container_racks(known.root(l)).is_some());
     let overwritten = overwrites(frame, &known, modes, &program.edges, &|l| is_rack(l) || holds_rack(l) || racks_in(l));
     let mut defs_of: HashMap<LocalId, Vec<(usize, usize)>> = HashMap::new();
     for (bi, b) in func.blocks.iter().enumerate() {
@@ -518,7 +523,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         // A container a rack may have left by any route (`v.remove(0)` in a
         // loop, a `mutate` helper) frees what it holds no more surely here
         // than at its scope end or `discard`.
-        if is_container(d) && !known.stays_home(d) {
+        if is_container(d) && !known.stays_whole(d) {
             return Vec::new();
         }
         let mut handed: Vec<LocalId> = Vec::new();
@@ -667,6 +672,98 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             .collect()
     };
 
+    // The element a call took out of a container (`v[0] = r2` hands back
+    // the old `v[0]`), with the index or key it was taken at. Freeing it
+    // kills links into a rack read out at the same index or key; one read
+    // elsewhere, or at an index not provably the same, is left alone.
+    let mut taken_out: HashMap<LocalId, (LocalId, &MirOperand)> = HashMap::new();
+    let mut read_at: HashMap<LocalId, (LocalId, &MirOperand)> = HashMap::new();
+    let mut used: HashSet<LocalId> = HashSet::new();
+    for b in &func.blocks {
+        for s in &b.statements {
+            used.extend(uses::stmt_uses(s));
+            let MirStmtKind::Call { dst: Some(d), func: f, args } = &s.kind else { continue };
+            let (Some(recv), Some(at)) = (args.first().and_then(uses::operand_local), args.get(1)) else { continue };
+            if f.moves_out() {
+                taken_out.insert(*d, (known.root(recv), at));
+            } else if f.returns_a_view() && f.viewed_argument() == Some(0) {
+                read_at.insert(*d, (known.root(recv), at));
+            }
+        }
+        uses::visit_terminator_operands(&b.terminator, &mut |op| used.extend(uses::operand_local(op)));
+    }
+    let same_index = |a: &MirOperand, b: &MirOperand| match (a, b) {
+        (MirOperand::Constant(x), MirOperand::Constant(y)) => match (x, y) {
+            (MirConst::Int(x), MirConst::Int(y)) => x == y,
+            (MirConst::Bool(x), MirConst::Bool(y)) => x == y,
+            (MirConst::Char(x), MirConst::Char(y)) => x == y,
+            (MirConst::String(x), MirConst::String(y)) => x == y,
+            _ => false,
+        },
+        (MirOperand::Local(x), MirOperand::Local(y)) => known.root(*x) == known.root(*y),
+        _ => false,
+    };
+    let element_freed = |d: LocalId| -> Vec<(LocalId, LinkLoss)> {
+        let Some(&(recv, at)) = taken_out.get(&d) else { return Vec::new() };
+        links
+            .iter()
+            .filter(|&&l| {
+                known.inserted_into(l).and_then(|r| read_at.get(&r)).is_some_and(|&(c, i)| c == recv && same_index(i, at))
+            })
+            .map(|&l| (l, LinkLoss::RackFreed))
+            .collect()
+    };
+
+    // Overwriting a slot (`p.conns = Rack.new()`) frees the rack it held:
+    // one stored there by a write that may come before, with whatever was
+    // moved into that, or one read out of it. A slot behind a pointer or
+    // at an index known only at run time isn't traced.
+    let slot_freed = |at: (usize, usize), addr: LocalId, offset: u32, ty: &MirType| -> Vec<(LocalId, LinkLoss)> {
+        let place = frame.place(addr);
+        if place.dynamic || place.through {
+            return Vec::new();
+        }
+        let holder = known.root(place.root);
+        let lo = place.off.saturating_add(offset);
+        let hi = lo.saturating_add(rask_layout::size_of(ty, frame.target));
+        let overlaps = |off: u32, len: u32| off < hi && lo < off.saturating_add(len);
+        let after_entry: Vec<HashSet<BlockId>> = func
+            .blocks
+            .iter()
+            .map(|b| cfg::successors(&b.terminator).into_iter().flat_map(|s| cfg::reachable_from(func, s)).collect())
+            .collect();
+        let comes_before = |(bi, si): (usize, usize)| (bi == at.0 && si < at.1) || after_entry[bi].contains(&func.blocks[at.0].id);
+        let mut held: HashSet<LocalId> = HashSet::new();
+        for (bi, b) in func.blocks.iter().enumerate() {
+            for (si, s) in b.statements.iter().enumerate() {
+                let MirStmtKind::Store { addr: a, offset: o, value: MirOperand::Local(v), store_size, .. } = &s.kind else { continue };
+                let p = frame.place(*a);
+                if known.root(p.root) == holder && !p.dynamic && !p.through && overlaps(p.off.saturating_add(*o), *store_size) && comes_before((bi, si)) {
+                    held.insert(known.root(*v));
+                }
+            }
+        }
+        for l in func.locals.iter().map(|l| l.id) {
+            let p = frame.place(l);
+            if l != addr && p.root != l && known.root(p.root) == holder && !p.dynamic && is_rack(l) && overlaps(p.off, p.len) {
+                held.insert(known.root(l));
+            }
+        }
+        let mut todo: Vec<LocalId> = held.iter().copied().collect();
+        while let Some(h) = todo.pop() {
+            for (_, v) in known.kept_into(h) {
+                if held.insert(v) {
+                    todo.push(v);
+                }
+            }
+        }
+        links
+            .iter()
+            .filter(|&&l| known.inserted_into(l).is_some_and(|r| held.contains(&r)))
+            .map(|&l| (l, LinkLoss::RackFreed))
+            .collect()
+    };
+
     // The links a statement kills, after it has read its operands.
     let kills = |stmt: &MirStmt| -> Vec<(LocalId, LinkLoss)> {
         if let MirStmtKind::ClosureCall { closure, .. } = &stmt.kind {
@@ -689,7 +786,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             if is_container(known.root(*local)) && !ends_here(*local) {
                 return Vec::new();
             }
-            return freed(*local);
+            let mut killed = freed(*local);
+            killed.extend(element_freed(*local));
+            return killed;
         }
         // Before the release pass a value's end is `scope_end`, which frees
         // it when it is still this body's there. A rack that never leaves
@@ -699,7 +798,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             return locals
                 .iter()
                 .filter(|&&l| ends_here(l))
-                .flat_map(|&l| freed(l))
+                .flat_map(|&l| freed(l).into_iter().chain(element_freed(l)))
                 .map(|(l, _)| (l, LinkLoss::RackOutOfScope))
                 .collect();
         }
@@ -798,6 +897,15 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             let mut killed = kills(stmt);
             for (d, old) in overwritten.at.get(&(bi, si)).into_iter().flatten() {
                 killed.extend(freed_old(*d, old));
+            }
+            if let MirStmtKind::ReleaseSlot { addr, offset, ty } = &stmt.kind {
+                killed.extend(slot_freed((bi, si), *addr, *offset, ty));
+            }
+            // A taken-out element nothing reads is released right here.
+            if let MirStmtKind::Call { dst: Some(d), func: f, .. } = &stmt.kind {
+                if f.moves_out() && !used.contains(d) {
+                    killed.extend(element_freed(*d));
+                }
             }
             let at = if killed.is_empty() { stmt.span } else { shown_at(stmt) };
             for (l, how) in killed {
@@ -1297,7 +1405,7 @@ pub(super) fn closure_kills(
         _ => None,
     };
     let holds_rack = |l: LocalId| func.local_ty(l).is_some_and(|t| edges.holds_rack(t));
-    let known = Links::of(frame, modes, edges, capture_writes);
+    let known = Links::of(frame, modes, edges, capture_writes, racks.flow);
     let capture_of = |mut l: LocalId| {
         for _ in 0..16 {
             if let Some(&o) = captured.get(&l) {
