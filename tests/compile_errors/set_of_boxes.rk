@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a `Set` of `any` boxes
+//
+// A Set keeps its values as hashed keys, so it asks what a Map key does: the
+// value has to be Hashable. A box isn't. Hashing and comparing it would call
+// an `eq` that takes the `Self` the box erased, and nothing can implement
+// `Hashable` for a box. A `Map<any Shape, V>` was already refused; a Set got
+// through and treated every box as different. A Set of a key the interface
+// gives works.
+
+interface Shape {
+    func area(self) -> f64
+    func key(self) -> string
+}
+
+func main() {
+    let names: Set<string> = Set.new()
+    println(names.len())
+    // ERROR: `any Shape` is not Hashable [E0834]
+    let shapes: Set<any Shape> = Set.new()
+    println(shapes.len())
+}

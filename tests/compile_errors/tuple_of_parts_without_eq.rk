@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: `==` on a tuple with a part that has no `eq`
+//
+// A tuple or optional compares part by part, through each part's own `eq`.
+// An `any Shape` box has none it can call (its `eq` would take the `Self` the
+// box erased), and neither does a struct holding a closure. Both used to
+// compile and answer `false` for two equal values. Tuples of comparable
+// parts still compare.
+
+interface Shape {
+    func area(self) -> f64
+}
+
+struct Circle {
+    r: f64
+}
+
+Circle implements Shape {
+    func area(self) -> f64 {
+        return 3.0 * self.r * self.r
+    }
+}
+
+func main() {
+    println((1, "a") == (1, "a"))
+    let a = Circle(r: 1.0) as any Shape
+    let b = Circle(r: 1.0) as any Shape
+    // ERROR: `any Shape` has no `eq` [E1001]
+    println((a, 1) == (b, 1))
+}

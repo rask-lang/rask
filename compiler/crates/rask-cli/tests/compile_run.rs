@@ -7615,7 +7615,7 @@ fn a_map_key_that_is_not_hashable_is_rejected_per_kind() {
     assert!(out.contains("`Id` is not Hashable"), "{}", out);
     assert!(out.contains("implements Equal, Hashable"), "{}", out);
     assert!(out.contains("`f64` is not Hashable"), "{}", out);
-    assert!(out.contains("`map.insert(x.to_bits(), v)`"), "{}", out);
+    assert!(out.contains("`x.to_bits()`"), "{}", out);
     assert!(out.contains("`Floaty` is not Hashable"), "{}", out);
     assert!(out.contains("Floaty implements Hashable"), "{}", out);
     // The two good keys stay good.

@@ -417,7 +417,10 @@ go down.
 | [call_site_markers_and_strategies.rk](call_site_markers_and_strategies.rk) | A `deleting` parameter called with `mutate` (E0330), a `Local` `Shared` where `Readers` is expected (E0381), and `using` an unknown context (E0342) |
 | [optional_operators.rk](optional_operators.rk) | `!x` on a `bool?` (E0830), and `else as e` after an enum variant test, which leaves no error to bind (E0397) |
 | [interface_object_self.rk](interface_object_self.rk) | A `Self`-returning method called through `any Shape` (E0332); the same call on the concrete type is fine |
-| [interface_object_self_param.rk](interface_object_self_param.rk) | `==` on two `any Equal` values (E0332): `eq` takes a `Self`, which the box has erased; the concrete values and a generic `T: Equal` compare fine |
+| [interface_object_self_param.rk](interface_object_self_param.rk) | `==` on two `any Shape` boxes with `Shape: Equal` (E0332): `eq` takes a `Self`, which the box has erased; the boxes' other methods, the concrete values and a generic `T: Shape` work |
+| [tuple_of_parts_without_eq.rk](tuple_of_parts_without_eq.rk) | `==` on a tuple holding an `any` box (E1001, #2407): the box has no `eq` to call, so the tuple has none; it used to answer `false` for equal values |
+| [box_with_nothing_to_call.rk](box_with_nothing_to_call.rk) | `any Equal` (E1002, #2407): every method of `Equal` takes a `Self`, so the box could call nothing; a generic `T: Equal` compares |
+| [set_of_boxes.rk](set_of_boxes.rk) | `Set<any Shape>` (E0834, #2407): a Set value has to be Hashable like a Map key, and a box isn't |
 | [union_rules.rk](union_rules.rk) | A `union` member that owns memory (E0934), and a union built from two members at once (E0938) |
 | [literal_operand_ambiguous.rk](literal_operand_ambiguous.rk) | `3 * tick` when both `i64` and `i32` multiply a `Tick` (E0895); a suffix picks one |
 | [enum_discriminants.rk](enum_discriminants.rk) | Explicit discriminants: some variants state one and some don't (E0391), a payload variant claims a number (E0393), two variants share one (E0394) |
