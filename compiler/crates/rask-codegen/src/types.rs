@@ -6,34 +6,6 @@ use cranelift::prelude::*;
 use rask_mir::MirType;
 use crate::CodegenResult;
 
-/// The MIR type of a checked type in an extern function signature.
-///
-/// Handles primitive types and raw pointers used in FFI declarations. A C
-/// scalar name (`c_int`) and a nominal newtype over one have been resolved to
-/// the primitive before the signature gets here (`checked_extern_type`).
-/// Anything else crosses as a word.
-pub fn extern_type_to_mir(ty: &rask_types::Type) -> MirType {
-    use rask_types::Type;
-    match ty {
-        Type::RawPtr(_) => MirType::RawPtr,
-        Type::Unit | Type::Never => MirType::Void,
-        Type::I8 => MirType::I8,
-        Type::I16 => MirType::I16,
-        Type::I32 => MirType::I32,
-        Type::I64 => MirType::I64,
-        Type::I128 => MirType::I128,
-        Type::U8 => MirType::U8,
-        Type::U16 => MirType::U16,
-        Type::U32 => MirType::U32,
-        Type::U64 => MirType::U64,
-        Type::U128 => MirType::U128,
-        Type::F32 => MirType::F32,
-        Type::F64 => MirType::F64,
-        Type::Bool => MirType::Bool,
-        _ => MirType::I64, // default to pointer-sized
-    }
-}
-
 /// Translate MirType to Cranelift IR type.
 ///
 /// Rule B3: Structs/enums become pointers in function signatures.
@@ -81,3 +53,28 @@ pub fn mir_to_cranelift_type(ty: &MirType) -> CodegenResult<Type> {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rask_mir::c_call::ScalarKind;
+
+    /// The C-call planner counts Apple's packed stack in these widths; the
+    /// signature Cranelift and libffi lay out uses the Cranelift type's.
+    #[test]
+    fn the_call_planner_sizes_a_scalar_as_its_cranelift_type() {
+        let scalars = [
+            MirType::Bool, MirType::I8, MirType::U8, MirType::I16, MirType::U16,
+            MirType::I32, MirType::U32, MirType::Char, MirType::I64, MirType::U64,
+            MirType::I128, MirType::U128, MirType::F32, MirType::F64,
+            MirType::Ptr, MirType::RawPtr,
+        ];
+        for ty in scalars {
+            let bytes = match ScalarKind::of_mir(&ty) {
+                ScalarKind::Int { bytes } | ScalarKind::Float { bytes } => u32::from(bytes),
+                ScalarKind::Int128 => 16,
+            };
+            assert_eq!(bytes, mir_to_cranelift_type(&ty).unwrap().bytes(), "{ty:?}");
+        }
+    }
+}

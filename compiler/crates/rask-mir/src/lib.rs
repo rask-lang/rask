@@ -69,7 +69,7 @@ pub use transform::pass::{MirPass, PassManager, PipelineResult};
 pub use function::{BlockId, BorrowedCapture, BorrowingTask, CarryingTask, ChainBinding, FieldDebt, ElementLoss, LossHolder, FreedBy, HandleCopy, InstanceOf, LentReplacement, PlainTake, DeclaredParam, DropPosition, DroppedPart, FieldMove, HandDrop, InlinedParam, Hold, HoldForm, LinearWrite, Through, LoopItem, MirBlock, Part, View, ViewKind, WithValue, MirFunction, MirLocal, Position, Scope, StmtWindow, TaskBoundBox, TaskBoundVar, Owed, WindowKind};
 
 pub use transform::inline::InlineRegion;
-pub use operand::{BinOp, FieldAccess, FunctionRef, LocalId, MirConst, MirOperand, MirRValue, NodesGone, UnaryOp};
+pub use operand::{BinOp, Callee, FieldAccess, FuncId, FunctionRef, LocalId, MirConst, MirOperand, MirRValue, NodesGone, UnaryOp};
 pub use rask_ast::expr::ConvertKind;
 pub use stmt::{lay_out_captures, BoxRelease, CaptureAccess, ClosureCapture, FieldSlot, MirStmt, MirStmtKind, MirTerminator, MirTerminatorKind, Span, UnwindRelease};
 pub use lower::{ComptimeGlobalMeta, Folded, FoldedForm, FoldedNode, FoldedStmt, folded_symbol};
@@ -86,3 +86,12 @@ pub const MALLOC_ALIGN: u32 = 16;
 /// when the task ends.
 pub const TASK_ENTRIES: &[&str] =
     &["rask_green_closure_spawn", "rask_thread_spawn", "rask_threadpool_spawn"];
+
+/// A test's function id for `name`: the same name gives the same id, so a
+/// hand-built call and the function it calls agree.
+#[cfg(test)]
+pub(crate) fn fid(name: &str) -> FuncId {
+    // FNV-1a: stable across runs, and distinct for the handful of names a
+    // test uses.
+    FuncId(name.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193)))
+}

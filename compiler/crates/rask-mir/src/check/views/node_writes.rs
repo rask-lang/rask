@@ -17,6 +17,7 @@
 //! }
 //! ```
 
+use crate::FuncId;
 use std::collections::HashMap;
 
 use rask_ast::ty::ParamMode;
@@ -44,7 +45,7 @@ pub struct View {
 /// Each closure body's captures that hold a view, by offset in the
 /// environment. A closure made inside another closure can capture the outer
 /// one's link parameter, so this settles from the outside in.
-pub type ViewCaptures = HashMap<String, HashMap<u32, View>>;
+pub type ViewCaptures = HashMap<FuncId, HashMap<u32, View>>;
 
 pub(super) fn view_captures_of(fns: &[MirFunction]) -> ViewCaptures {
     let mut caps = ViewCaptures::new();
@@ -56,10 +57,10 @@ pub(super) fn view_captures_of(fns: &[MirFunction]) -> ViewCaptures {
                 continue;
             }
             for stmt in f.blocks.iter().flat_map(|b| &b.statements) {
-                let MirStmtKind::ClosureCreate { func_name, captures, .. } = &stmt.kind else { continue };
+                let MirStmtKind::ClosureCreate { func, captures, .. } = &stmt.kind else { continue };
                 for c in captures {
                     if let Some(v) = views.get(&c.local_id) {
-                        let slot = caps.entry(func_name.clone()).or_default();
+                        let slot = caps.entry(*func).or_default();
                         if !slot.contains_key(&c.offset) {
                             slot.insert(c.offset, v.clone());
                             grew = true;
@@ -93,7 +94,7 @@ fn views_of(func: &MirFunction, caps: &ViewCaptures) -> HashMap<LocalId, View> {
         let Some(name) = p.name.clone() else { continue };
         views.insert(p.id, View { param: name, of_closure: d.of_closure });
     }
-    let held = caps.get(&func.name);
+    let held = caps.get(&func.id);
     let mut flows: Vec<(LocalId, LocalId)> = Vec::new();
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
         match &stmt.kind {
@@ -260,9 +261,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             // method the field's address, and `p.kids.push(k)` the list's
             // handle, whose buffer the node shares.
             MirStmtKind::Call { func: callee, args, .. } => {
-                let callee_modes = modes.get(&callee.name);
-                let deleting = program.deleting.get(&callee.name);
-                let stdlib = rask_stdlib::mir_metadata::lookup(&callee.name).filter(|m| m.takes_self);
+                let callee_modes = modes.of(callee);
+                let deleting = callee.func_id().and_then(|id| program.deleting.get(&id));
+                let stdlib = callee.native_name().and_then(rask_stdlib::mir_metadata::lookup).filter(|m| m.takes_self);
                 for (i, a) in args.iter().enumerate() {
                     let MirOperand::Local(a) = a else { continue };
                     let lends = callee_modes.and_then(|m| m.get(i)) == Some(&ParamMode::Mutate)

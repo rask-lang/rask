@@ -197,8 +197,10 @@ mod tests {
 
     fn func_with(locals: Vec<(u32, MirType)>, statements: Vec<MirStmt>) -> MirFunction {
         MirFunction {
+            id: crate::fid("t"),
             name: "t".into(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -327,7 +329,7 @@ mod tests {
         let call = |dst: u32, args: Vec<MirOperand>| {
             MirStmt::dummy(MirStmtKind::Call {
                 dst: Some(LocalId(dst)),
-                func: crate::FunctionRef { points_into_args: true, ..crate::FunctionRef::internal("f".into()) },
+                func: crate::FunctionRef { points_into_args: true, ..crate::FunctionRef::native("f") },
                 args,
             })
         };

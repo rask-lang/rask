@@ -21,6 +21,7 @@
 //! or callee that keeps it, gives it away. When it's unclear, the answer is
 //! "frees": a link the caller can no longer read is the safe mistake.
 
+use crate::FuncId;
 use std::collections::{BTreeSet, HashMap};
 
 use rask_ast::ty::ParamMode;
@@ -33,20 +34,20 @@ use crate::{BlockId, LocalId, MirFunction, MirRValue, MirStmt, MirStmtKind, MirT
 #[derive(Default)]
 pub struct RackFlow {
     /// The rack is, or may be, freed before the call returns.
-    pub frees: HashMap<String, Vec<bool>>,
+    pub frees: HashMap<FuncId, Vec<bool>>,
     /// The rack may come back in the return value.
-    pub returns: HashMap<String, Vec<bool>>,
+    pub returns: HashMap<FuncId, Vec<bool>>,
 }
 
 impl RackFlow {
     /// Does `func` free the rack handed to it as argument `i`? `None` for a
     /// function with no body to follow.
-    pub fn frees(&self, func: &str, i: usize) -> Option<bool> {
-        self.frees.get(func).map(|f| f.get(i).copied().unwrap_or(true))
+    pub fn frees(&self, func: FuncId, i: usize) -> Option<bool> {
+        self.frees.get(&func).map(|f| f.get(i).copied().unwrap_or(true))
     }
 
-    fn returns(&self, func: &str, i: usize) -> bool {
-        self.returns.get(func).is_some_and(|r| r.get(i) == Some(&true))
+    fn returns(&self, func: FuncId, i: usize) -> bool {
+        self.returns.get(&func).is_some_and(|r| r.get(i) == Some(&true))
     }
 }
 
@@ -55,18 +56,18 @@ impl RackFlow {
 /// settles.
 pub(super) fn rack_flow_of(
     fns: &[MirFunction],
-    rack_params: &HashMap<String, Vec<bool>>,
-    deleting: &HashMap<String, Vec<bool>>,
+    rack_params: &HashMap<FuncId, Vec<bool>>,
+    deleting: &HashMap<FuncId, Vec<bool>>,
     modes: &Modes,
 ) -> RackFlow {
     let bodies: Vec<&MirFunction> = fns.iter().filter(|f| !f.blocks.is_empty()).collect();
     let mut flow = RackFlow::default();
     for f in &bodies {
-        flow.frees.insert(f.name.clone(), vec![false; f.params.len()]);
-        flow.returns.insert(f.name.clone(), vec![false; f.params.len()]);
+        flow.frees.insert(f.id, vec![false; f.params.len()]);
+        flow.returns.insert(f.id, vec![false; f.params.len()]);
     }
     let followed = |f: &MirFunction, i: usize| {
-        rack_params.get(&f.name).is_some_and(|p| p.get(i) == Some(&true))
+        rack_params.get(&f.id).is_some_and(|p| p.get(i) == Some(&true))
             && f.param_modes.get(i) == Some(&ParamMode::Take)
     };
     loop {
@@ -75,7 +76,7 @@ pub(super) fn rack_flow_of(
             for i in (0..f.params.len()).filter(|&i| followed(f, i)) {
                 let out = follow(f, f.params[i].id, &flow, deleting, modes);
                 for (table, now) in [(&mut flow.frees, out.frees), (&mut flow.returns, out.returns)] {
-                    let slot = &mut table.get_mut(&f.name).expect("every body has an entry")[i];
+                    let slot = &mut table.get_mut(&f.id).expect("every body has an entry")[i];
                     if now && !*slot {
                         *slot = true;
                         changed = true;
@@ -98,7 +99,7 @@ struct Out {
 /// The locals that may hold the rack here, or `None` once it was given away.
 type Held = Option<BTreeSet<LocalId>>;
 
-fn follow(func: &MirFunction, param: LocalId, flow: &RackFlow, deleting: &HashMap<String, Vec<bool>>, modes: &Modes) -> Out {
+fn follow(func: &MirFunction, param: LocalId, flow: &RackFlow, deleting: &HashMap<FuncId, Vec<bool>>, modes: &Modes) -> Out {
     let index: HashMap<BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
     let mut entry: Vec<Option<Held>> = vec![None; func.blocks.len()];
     entry[index[&func.entry_block]] = Some(Some(BTreeSet::from([param])));
@@ -190,7 +191,7 @@ fn step(
     held: &mut Held,
     out: &mut Out,
     flow: &RackFlow,
-    deleting: &HashMap<String, Vec<bool>>,
+    deleting: &HashMap<FuncId, Vec<bool>>,
     modes: &Modes,
 ) {
     let Some(h) = held.as_mut() else { return };
@@ -276,7 +277,7 @@ fn step(
             // `delete`, a crossing to another task, a callee that deletes.
             let kills_nodes = f.nodes_gone.is_some()
                 || (arg_held(0) && f.shape.is_some_and(|s| s.empties() || s.shrinks()))
-                || deleting.get(&f.name).is_some_and(|d| d.iter().enumerate().any(|(i, &del)| del && arg_held(i)));
+                || f.func_id().and_then(|id| deleting.get(&id)).is_some_and(|d| d.iter().enumerate().any(|(i, &del)| del && arg_held(i)));
             if any_held && kills_nodes {
                 out.frees = true;
             }
@@ -305,9 +306,9 @@ fn step(
                 }
                 return;
             }
-            match flow.frees(&f.name, given) {
+            match f.func_id().and_then(|id| flow.frees(id, given)) {
                 Some(false) => {
-                    let back = flow.returns(&f.name, given);
+                    let back = f.func_id().is_some_and(|id| flow.returns(id, given));
                     *held = match dst {
                         Some(d) if back => Some(BTreeSet::from([*d])),
                         _ => None,

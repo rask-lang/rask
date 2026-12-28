@@ -10,7 +10,8 @@ use rask_ast::decl::{Decl, DeclKind, FnDecl};
 use rask_ast::stmt::Stmt;
 use rask_ast::{NodeId, Span};
 
-/// Turn `test` blocks into `__test_N` functions. Returns `(display name,
+/// Turn `test` blocks into `test#N` functions, named so no program
+/// function can be spelled the same. Returns `(display name,
 /// function name)` for each test that matches `filter`.
 pub fn extract_tests(decls: &mut Vec<Decl>, filter: Option<&str>) -> Vec<(String, String)> {
     let mut tests = Vec::new();
@@ -25,7 +26,7 @@ pub fn extract_tests(decls: &mut Vec<Decl>, filter: Option<&str>) -> Vec<(String
                 if t.is_comptime || filter.is_some_and(|pat| !t.name.contains(pat)) {
                     continue;
                 }
-                let fn_name = format!("__test_{}", tests.len());
+                let fn_name = format!("test#{}", tests.len());
                 tests.push((t.name.clone(), fn_name.clone()));
                 // Marked so MIR can tell a test body from any other function
                 // that happens to return nothing. `try` inside one has no
@@ -69,17 +70,22 @@ pub fn with_every_entry(decls: &[Decl]) -> Vec<Decl> {
         .into_iter()
         .filter(|d| matches!(&d.kind, DeclKind::Fn(f) if f.attrs.iter().any(|a| a.is(rask_mono::RUNNER_ENTRY))))
         .collect();
-    let entry_named = |name: &str| entries.iter().any(|e| matches!(&e.kind, DeclKind::Fn(f) if f.name == name));
-    let mut out: Vec<Decl> = decls
-        .iter()
-        .filter(|d| match &d.kind {
-            DeclKind::Fn(f) => !entry_named(&f.name),
-            _ => true,
-        })
-        .cloned()
-        .collect();
+    // An `@test` function is in both, under its own id.
+    let mut out: Vec<Decl> = decls.iter().filter(|d| !entries.iter().any(|e| e.id == d.id)).cloned().collect();
     out.extend(entries);
     out
+}
+
+/// Mark the functions in `names` as ones the runner calls, for a runner
+/// written as source (the claims runner) rather than made from `test` blocks.
+pub fn mark_entries(decls: &mut [Decl], names: &std::collections::HashSet<String>) {
+    for d in decls {
+        if let DeclKind::Fn(f) = &mut d.kind {
+            if names.contains(&f.name) && !f.attrs.iter().any(|a| a.is(rask_mono::RUNNER_ENTRY)) {
+                f.attrs.push(entry_marker());
+            }
+        }
+    }
 }
 
 /// Marks a function the runner calls. Monomorphization takes each as a root
@@ -88,7 +94,7 @@ pub(crate) fn entry_marker() -> rask_ast::attr::Attr {
     rask_ast::attr::Attr::synthetic(rask_mono::RUNNER_ENTRY, None)
 }
 
-/// Turn `benchmark` blocks into `__bench_N` functions. Returns `(display
+/// Turn `benchmark` blocks into `bench#N` functions, named as tests are. Returns `(display
 /// name, function name)` for each benchmark that matches `filter`.
 pub fn extract_benchmarks(decls: &mut Vec<Decl>, filter: Option<&str>) -> Vec<(String, String)> {
     let mut benchmarks = Vec::new();
@@ -99,7 +105,7 @@ pub fn extract_benchmarks(decls: &mut Vec<Decl>, filter: Option<&str>) -> Vec<(S
             if filter.is_some_and(|pat| !b.name.contains(pat)) {
                 continue;
             }
-            let fn_name = format!("__bench_{}", benchmarks.len());
+            let fn_name = format!("bench#{}", benchmarks.len());
             benchmarks.push((b.name.clone(), fn_name.clone()));
             bench_fns.push(body_fn(decl.id, decl.span, fn_name, b.body.clone(), vec![entry_marker()]));
         }

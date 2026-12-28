@@ -121,8 +121,8 @@ pub(super) fn footprint(frame: &Frame, program: &Program, closure: LocalId) -> (
             }
             Through::Param(_) => None,
         };
-        writes.extend(program.replaces.get(body).into_iter().flatten().filter_map(|&(via, off, len, _)| through(via, off, len)));
-        reads.extend(program.reads.get(body).into_iter().flatten().filter_map(|&(via, off, len)| through(via, off, len)));
+        writes.extend(program.replaces.get(&body).into_iter().flatten().filter_map(|&(via, off, len, _)| through(via, off, len)));
+        reads.extend(program.reads.get(&body).into_iter().flatten().filter_map(|&(via, off, len)| through(via, off, len)));
     }
     (writes, reads)
 }
@@ -229,7 +229,7 @@ pub(super) fn closure_bound(frame: &Frame, program: &Program, opaque: &HashSet<L
                 return Some((frame.name_of(l).unwrap_or_default(), true));
             }
         }
-        if program.opaque_fn_use.contains_key(body) {
+        if program.opaque_fn_use.contains_key(&body) {
             return Some((String::new(), true));
         }
     }
@@ -302,7 +302,7 @@ pub(super) fn lost_writes(frame: &Frame, program: &Program) -> Vec<Finding> {
     for task in &frame.func.carrying_tasks {
         for c in footprint_closures(frame, task.closure) {
             let body = frame.closure_fn[&c].0;
-            for (name, at) in program.lost_writes.get(body).into_iter().flatten() {
+            for (name, at) in program.lost_writes.get(&body).into_iter().flatten() {
                 found.push(Finding::TaskWriteLost { name: name.clone(), at: *at, spawn_at: task.at });
             }
         }
@@ -327,7 +327,7 @@ pub(super) fn task_bound(frame: &Frame, program: &Program) -> Vec<Finding> {
             for cap in captures.iter() {
                 let Some(var) = func.task_bound.get(&cap.local_id) else { continue };
                 let Some(name) = frame.name_of(cap.local_id) else { continue };
-                let at = program.capture_uses.get(body).and_then(|u| u.get(&cap.offset)).copied().unwrap_or(task.at);
+                let at = program.capture_uses.get(&body).and_then(|u| u.get(&cap.offset)).copied().unwrap_or(task.at);
                 let finding = Finding::TaskBoundSent { name, var: var.clone(), at };
                 if !found.contains(&finding) {
                     found.push(finding);
@@ -383,7 +383,7 @@ pub(super) fn carried_loans(frame: &Frame, program: &Program) -> Vec<Finding> {
             let Some(lender) = loaner(func, src).or(instance_ty.as_ref().map(|_| Loaner::Caller)) else { continue };
             let Some(name) = func.locals.iter().find(|l| l.id == src).and_then(|l| l.name.clone()) else { continue };
             let at = body
-                .and_then(|b| program.capture_uses.get(b))
+                .and_then(|b| program.capture_uses.get(&b))
                 .and_then(|u| u.get(&offset))
                 .copied()
                 .unwrap_or(task.at);

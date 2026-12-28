@@ -79,8 +79,10 @@ mod tests {
     fn add_and_access_function() {
         let mut prog = empty_program();
         prog.functions.push(MirFunction {
+            id: crate::fid("main"),
             name: "main".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -166,8 +168,10 @@ mod tests {
     fn mutable_function_access() {
         let mut prog = empty_program();
         prog.functions.push(MirFunction {
+            id: crate::fid("foo"),
             name: "foo".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),

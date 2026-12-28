@@ -5,7 +5,7 @@
 #[cfg(test)]
 mod tests {
     use rask_mir::{
-        BlockId, FieldAccess, FunctionRef, LocalId, MirConst, MirFunction, MirLocal, MirBlock,
+        BlockId, FieldAccess, FuncId, FunctionRef, LocalId, MirConst, MirFunction, MirLocal, MirBlock,
         MirOperand, MirRValue, MirStmt, MirStmtKind, MirTerminator, MirTerminatorKind,
         MirType, BinOp,
     };
@@ -40,7 +40,23 @@ mod tests {
     fn call(dst: Option<u32>, name: &str, args: Vec<MirOperand>) -> MirStmt {
         MirStmt::dummy(MirStmtKind::Call {
             dst: dst.map(LocalId),
-            func: FunctionRef::internal(name.to_string()),
+            func: FunctionRef::native(name.to_string()),
+            args,
+        })
+    }
+
+    /// A program function's id, from its name.
+    fn fid(name: &str) -> FuncId {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        name.hash(&mut h);
+        FuncId(h.finish() as u32)
+    }
+
+    fn call_fn(dst: Option<u32>, name: &str, args: Vec<MirOperand>) -> MirStmt {
+        MirStmt::dummy(MirStmtKind::Call {
+            dst: dst.map(LocalId),
+            func: FunctionRef::func(fid(name)),
             args,
         })
     }
@@ -70,7 +86,9 @@ mod tests {
         // func f() -> i32 { return 42 }
         let mir = MirFunction {
             name: "f".to_string(),
+            id: fid("f"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -137,7 +155,9 @@ mod tests {
         // func f() { return }
         let mir = MirFunction {
             name: "f".to_string(),
+            id: fid("f"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -204,7 +224,9 @@ mod tests {
         // func add(a: i32, b: i32) -> i32 { return a + b }
         let mir = MirFunction {
             name: "add".to_string(),
+            id: fid("add"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -289,7 +311,9 @@ mod tests {
         // func main() -> i32 { return add(1, 2) }
         let add_fn = MirFunction {
             name: "add".to_string(),
+            id: fid("add"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -360,7 +384,9 @@ mod tests {
 
         let main_fn = MirFunction {
             name: "main".to_string(),
+            id: fid("main"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -409,7 +435,7 @@ mod tests {
             ],
             blocks: vec![
                 block(0, vec![
-                    call(Some(0), "add", vec![i32_const(1), i32_const(2)]),
+                    call_fn(Some(0), "add", vec![i32_const(1), i32_const(2)]),
                 ], ret(Some(local_op(0)))),
             ],
             entry_block: BlockId(0),
@@ -433,7 +459,9 @@ mod tests {
         // func main() { noop(); return }
         let noop_fn = MirFunction {
             name: "noop".to_string(),
+            id: fid("noop"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -489,7 +517,9 @@ mod tests {
 
         let main_fn = MirFunction {
             name: "caller".to_string(),
+            id: fid("caller"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -536,7 +566,7 @@ mod tests {
             locals: vec![],
             blocks: vec![
                 block(0, vec![
-                    call(None, "noop", vec![]),
+                    call_fn(None, "noop", vec![]),
                 ], ret(None)),
             ],
             entry_block: BlockId(0),
@@ -562,7 +592,9 @@ mod tests {
         // }
         let mir = MirFunction {
             name: "countdown".to_string(),
+            id: fid("countdown"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -630,7 +662,7 @@ mod tests {
                         left: local_op(0),
                         right: i32_const(1),
                     }),
-                    call(Some(3), "countdown", vec![local_op(2)]),
+                    call_fn(Some(3), "countdown", vec![local_op(2)]),
                 ], ret(Some(local_op(3)))),
             ],
             entry_block: BlockId(0),
@@ -661,7 +693,9 @@ mod tests {
         // }
         let mir = MirFunction {
             name: "sum_to_n".to_string(),
+            id: fid("sum_to_n"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -771,7 +805,9 @@ mod tests {
         // }
         let add_fn = MirFunction {
             name: "add".to_string(),
+            id: fid("add"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -842,7 +878,9 @@ mod tests {
 
         let run_fn = MirFunction {
             name: "run".to_string(),
+            id: fid("run"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -907,7 +945,7 @@ mod tests {
                     }),
                 ], branch(local_op(3), 2, 3)),
                 block(2, vec![
-                    call(Some(4), "add", vec![local_op(1), local_op(2)]),
+                    call_fn(Some(4), "add", vec![local_op(1), local_op(2)]),
                     assign(1, MirRValue::Use(local_op(4))),
                     assign(5, MirRValue::BinaryOp {
                         op: BinOp::Add,
@@ -942,7 +980,9 @@ mod tests {
         // Full pipeline: create a simple function, generate code, emit .o file
         let mir = MirFunction {
             name: "answer".to_string(),
+            id: fid("answer"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1021,7 +1061,9 @@ mod tests {
         // func f(x: i32) -> i64 { return x as i64 }
         let mir = MirFunction {
             name: "f".to_string(),
+            id: fid("f"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1100,7 +1142,9 @@ mod tests {
         // func main() { rask_print_i64(42) }
         let mir = MirFunction {
             name: "caller".to_string(),
+            id: fid("caller"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1173,7 +1217,9 @@ mod tests {
         // Calling a function that was never declared should produce FunctionNotFound
         let mir = MirFunction {
             name: "f".to_string(),
+            id: fid("f"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1243,7 +1289,9 @@ mod tests {
         // Source location is now tracked via stmt.span — no SourceLocation statement
         let mir = MirFunction {
             name: "f".to_string(),
+            id: fid("f"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1323,7 +1371,9 @@ mod tests {
 
         let mir = MirFunction {
             name: "get_y".to_string(),
+            id: fid("get_y"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1404,7 +1454,9 @@ mod tests {
 
         let mir = MirFunction {
             name: "make_point".to_string(),
+            id: fid("make_point"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1488,7 +1540,9 @@ mod tests {
 
         let mir = MirFunction {
             name: "get_tag".to_string(),
+            id: fid("get_tag"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1570,7 +1624,9 @@ mod tests {
 
         let mir = MirFunction {
             name: "unwrap_ok".to_string(),
+            id: fid("unwrap_ok"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1666,7 +1722,9 @@ mod tests {
 
         let mir = MirFunction {
             name: "ref_struct".to_string(),
+            id: fid("ref_struct"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1742,7 +1800,9 @@ mod tests {
         //   return _1
         let mir = MirFunction {
             name: "ref_scalar".to_string(),
+            id: fid("ref_scalar"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1819,7 +1879,9 @@ mod tests {
         //   return _2
         let mir = MirFunction {
             name: "deref_test".to_string(),
+            id: fid("deref_test"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1898,7 +1960,9 @@ mod tests {
         // func greet() { rask_print_string("hello") }
         let mir = MirFunction {
             name: "greet".to_string(),
+            id: fid("greet"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1971,7 +2035,9 @@ mod tests {
         // Same string used twice should not cause errors (deduplication).
         let mir = MirFunction {
             name: "greet2".to_string(),
+            id: fid("greet2"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -2048,7 +2114,9 @@ mod tests {
         // return _0  (as i64 pointer)
         let mir = MirFunction {
             name: "str_val".to_string(),
+            id: fid("str_val"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -2133,7 +2201,9 @@ mod tests {
 
         let mir = MirFunction {
             name: "alloc_struct".to_string(),
+            id: fid("alloc_struct"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -2213,7 +2283,9 @@ mod tests {
 
         let mir = MirFunction {
             name: "alloc_enum".to_string(),
+            id: fid("alloc_enum"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -2292,7 +2364,9 @@ mod tests {
         // Verify that I/O runtime functions can be called from generated code.
         let mir = MirFunction {
             name: "io_test".to_string(),
+            id: fid("io_test"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -2385,7 +2459,9 @@ mod tests {
         // EnsurePush/Pop should compile without error (no-ops).
         let mir = MirFunction {
             name: "f".to_string(),
+            id: fid("f"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -2459,7 +2535,9 @@ mod tests {
         // CleanupReturn with empty cleanup_chain = plain return.
         let mir = MirFunction {
             name: "f".to_string(),
+            id: fid("f"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -2532,7 +2610,9 @@ mod tests {
         // bb1 (cleanup): call rask_print_i64(0)  (side effect)
         let mir = MirFunction {
             name: "f".to_string(),
+            id: fid("f"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -2611,7 +2691,9 @@ mod tests {
         // Vec_push(_0, 42)
         let mir = MirFunction {
             name: "f".to_string(),
+            id: fid("f"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -2684,7 +2766,9 @@ mod tests {
         // return _1
         let mir = MirFunction {
             name: "f".to_string(),
+            id: fid("f"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -2756,7 +2840,9 @@ mod tests {
         // User-defined "push" function should shadow stdlib "push".
         let push_fn = MirFunction {
             name: "push".to_string(),
+            id: fid("push"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -2812,7 +2898,9 @@ mod tests {
 
         let caller_fn = MirFunction {
             name: "caller".to_string(),
+            id: fid("caller"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -2859,7 +2947,7 @@ mod tests {
             locals: vec![],
             blocks: vec![
                 block(0, vec![
-                    call(None, "push", vec![i32_const(1)]),
+                    call_fn(None, "push", vec![i32_const(1)]),
                 ], ret(None)),
             ],
             entry_block: BlockId(0),
@@ -2921,7 +3009,9 @@ mod tests {
 
         let closure_fn = MirFunction {
             name: "main__closure_0".to_string(),
+            id: fid("main__closure_0"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -2985,7 +3075,9 @@ mod tests {
 
         let main_fn = MirFunction {
             name: "main".to_string(),
+            id: fid("main"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -3037,7 +3129,7 @@ mod tests {
                 block(0, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
                         dst: LocalId(0),
-                        func_name: "main__closure_0".to_string(),
+                        func: fid("main__closure_0"),
                         captures: vec![],
                         heap: false,
                         task_bound: false,
@@ -3083,7 +3175,9 @@ mod tests {
 
         let closure_fn = MirFunction {
             name: "main__closure_0".to_string(),
+            id: fid("main__closure_0"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -3153,7 +3247,9 @@ mod tests {
 
         let main_fn = MirFunction {
             name: "main".to_string(),
+            id: fid("main"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -3207,7 +3303,7 @@ mod tests {
                     assign(0, MirRValue::Use(MirOperand::Constant(MirConst::Int(10)))),
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
                         dst: LocalId(1),
-                        func_name: "main__closure_0".to_string(),
+                        func: fid("main__closure_0"),
                         captures: vec![
                             ClosureCapture {
                                 local_id: LocalId(0),
@@ -3268,7 +3364,9 @@ mod tests {
 
         let closure_fn = MirFunction {
             name: "make_closure__closure_0".to_string(),
+            id: fid("make_closure__closure_0"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -3336,7 +3434,9 @@ mod tests {
 
         let make_fn = MirFunction {
             name: "make_closure".to_string(),
+            id: fid("make_closure"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -3389,7 +3489,7 @@ mod tests {
                     assign(0, MirRValue::Use(MirOperand::Constant(MirConst::Int(99)))),
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
                         dst: LocalId(1),
-                        func_name: "make_closure__closure_0".to_string(),
+                        func: fid("make_closure__closure_0"),
                         captures: vec![
                             ClosureCapture { local_id: LocalId(0), offset: 0, size: 8, by_ref: false, copy: true, lent: false, owns: None },
                         ],
@@ -3408,7 +3508,9 @@ mod tests {
 
         let main_fn = MirFunction {
             name: "main".to_string(),
+            id: fid("main"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -3458,7 +3560,7 @@ mod tests {
             ],
             blocks: vec![
                 block(0, vec![
-                    call(Some(0), "make_closure", vec![]),
+                    call_fn(Some(0), "make_closure", vec![]),
                     MirStmt::dummy(MirStmtKind::ClosureCall {
                         dst: Some(LocalId(1)),
                         closure: LocalId(0),
@@ -3501,7 +3603,9 @@ mod tests {
 
         let closure_fn = MirFunction {
             name: "main__closure_0".to_string(),
+            id: fid("main__closure_0"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -3563,7 +3667,9 @@ mod tests {
 
         let main_fn = MirFunction {
             name: "main".to_string(),
+            id: fid("main"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -3616,7 +3722,7 @@ mod tests {
                     assign(0, MirRValue::Use(MirOperand::Constant(MirConst::Int(99)))),
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
                         dst: LocalId(1),
-                        func_name: "main__closure_0".to_string(),
+                        func: fid("main__closure_0"),
                         captures: vec![
                             ClosureCapture { local_id: LocalId(0), offset: 0, size: 8, by_ref: false, copy: true, lent: false, owns: None },
                         ],
@@ -3672,7 +3778,9 @@ mod tests {
 
         let inner_fn = MirFunction {
             name: "main__closure_1".to_string(),
+            id: fid("main__closure_1"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -3735,7 +3843,9 @@ mod tests {
 
         let outer_fn = MirFunction {
             name: "main__closure_0".to_string(),
+            id: fid("main__closure_0"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -3790,7 +3900,7 @@ mod tests {
                     MirStmt::dummy(MirStmtKind::LoadCapture { dst: LocalId(1), env_ptr: LocalId(0), offset: 0, access: rask_mir::CaptureAccess::Value }),
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
                         dst: LocalId(2),
-                        func_name: "main__closure_1".to_string(),
+                        func: fid("main__closure_1"),
                         captures: vec![
                             ClosureCapture { local_id: LocalId(1), offset: 0, size: 8, by_ref: false, copy: true, lent: false, owns: None },
                         ],
@@ -3815,7 +3925,9 @@ mod tests {
 
         let main_fn = MirFunction {
             name: "main".to_string(),
+            id: fid("main"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -3869,7 +3981,7 @@ mod tests {
                     assign(0, MirRValue::Use(MirOperand::Constant(MirConst::Int(42)))),
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
                         dst: LocalId(1),
-                        func_name: "main__closure_0".to_string(),
+                        func: fid("main__closure_0"),
                         captures: vec![
                             ClosureCapture { local_id: LocalId(0), offset: 0, size: 8, by_ref: false, copy: true, lent: false, owns: None },
                         ],
@@ -3919,7 +4031,9 @@ mod tests {
 
         let closure_fn = MirFunction {
             name: "main__closure_0".to_string(),
+            id: fid("main__closure_0"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -3983,7 +4097,9 @@ mod tests {
 
         let main_fn = MirFunction {
             name: "main".to_string(),
+            id: fid("main"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -4050,7 +4166,7 @@ mod tests {
                 block(2, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
                         dst: LocalId(1),
-                        func_name: "main__closure_0".to_string(),
+                        func: fid("main__closure_0"),
                         captures: vec![],
                         heap: false,
                         task_bound: false,
@@ -4101,7 +4217,9 @@ mod tests {
 
         let add_fn = MirFunction {
             name: "main__closure_0".to_string(),
+            id: fid("main__closure_0"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -4172,7 +4290,9 @@ mod tests {
 
         let sub_fn = MirFunction {
             name: "main__closure_1".to_string(),
+            id: fid("main__closure_1"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -4243,7 +4363,9 @@ mod tests {
 
         let main_fn = MirFunction {
             name: "main".to_string(),
+            id: fid("main"),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -4299,7 +4421,7 @@ mod tests {
                 block(1, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
                         dst: LocalId(1),
-                        func_name: "main__closure_0".to_string(),
+                        func: fid("main__closure_0"),
                         captures: vec![],
                         heap: false,
                         task_bound: false,
@@ -4309,7 +4431,7 @@ mod tests {
                 block(2, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
                         dst: LocalId(1),
-                        func_name: "main__closure_1".to_string(),
+                        func: fid("main__closure_1"),
                         captures: vec![],
                         heap: false,
                         task_bound: false,
@@ -4355,8 +4477,11 @@ mod tests {
     fn dummy_mono() -> rask_mono::MonoProgram {
         rask_mono::MonoProgram {
         vtables: Default::default(),
+        render_thunks: Vec::new(),
         symbols: Default::default(),
         roots: Vec::new(),
+        entries: Default::default(),
+        ids_given: 0,
         unreached_consts: Default::default(),
             functions: vec![],
             struct_layouts: vec![],
@@ -4375,8 +4500,11 @@ mod tests {
     fn mono_with_point_struct() -> rask_mono::MonoProgram {
         rask_mono::MonoProgram {
         vtables: Default::default(),
+        render_thunks: Vec::new(),
         symbols: Default::default(),
         roots: Vec::new(),
+        entries: Default::default(),
+        ids_given: 0,
         unreached_consts: Default::default(),
             functions: vec![],
             struct_layouts: vec![
@@ -4437,8 +4565,11 @@ mod tests {
             type_names: Default::default(),
             handle_releases: Default::default(),
         vtables: Default::default(),
+        render_thunks: Vec::new(),
         symbols: Default::default(),
         roots: Vec::new(),
+        entries: Default::default(),
+        ids_given: 0,
         unreached_consts: Default::default(),
             functions: vec![],
             struct_layouts: vec![],
