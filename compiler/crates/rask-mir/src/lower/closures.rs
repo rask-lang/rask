@@ -929,7 +929,9 @@ impl<'a> MirLowerer<'a> {
                 }
             }
         }
-        let clone = if carries {
+        // A task's block is handed to the task and never cloned, and it may
+        // carry what has no clone at all (an `any Job` with no clone slot).
+        let clone = if carries && !for_spawn {
             self.synthesize_closure_clone(&closure_name, body.span, &captures, &capture_types)?
         } else {
             None

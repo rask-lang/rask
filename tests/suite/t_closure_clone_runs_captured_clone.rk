@@ -5,6 +5,8 @@
 // closures shared one boxed `Bag`, so growing it through one showed in the
 // other. Other carried values (a string, a Vec) are still copied as before.
 
+import sync.Shared
+
 struct Bag {
     public items: Vec<i64>
 }
@@ -93,4 +95,22 @@ test "a carried closure and a carried array clone through their contents" {
     let a2 = a.clone()
     assert a2() == 0
     assert a() == 3
+}
+
+func with_shared() -> func() -> i64 {
+    let s = Shared.new(Vec.from([5, 6]))
+    mut w = Wrap(b: Bag(items: Vec.new()))
+    w.b.grow(2)
+    return || {
+        mut n = 0
+        with s.read() as v { n = v.len().to<i64>()! }
+        return n * 10 + w.b.size()
+    }
+}
+
+test "a carried Shared is shared by the copy, the Wrap beside it is not" {
+    let f = with_shared()
+    let g = f.clone()
+    assert g() == 20
+    assert f() == 22
 }

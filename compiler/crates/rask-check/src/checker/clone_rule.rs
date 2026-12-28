@@ -61,6 +61,10 @@ impl TypeTable {
             Type::Union(members) => any(&mut members.iter(), seen),
             Type::Named(id) => self.def_clone_runs_program_code(ty, *id, &[], seen, depth),
             Type::Generic { base, args } => self.def_clone_runs_program_code(ty, *base, args, seen, depth),
+            // A `Shared` clone hands back another reference to the same
+            // cell: nothing inside is cloned, and its mode argument
+            // (`Readers`, `Mutex`) isn't a value at all.
+            Type::UnresolvedGeneric { name, .. } if name == "Shared" => false,
             // A stdlib container named but not entered in the table: its clone
             // is the runtime's, and what it holds decides the rest.
             Type::UnresolvedGeneric { args, .. } => {
