@@ -3498,7 +3498,7 @@ impl<'a> MirLowerer<'a> {
                     _ => unreachable!("range_sequence answers only for Range<T>"),
                 };
                 let (range_op, _) = self.lower_expr(iter_expr)?;
-                let seq = self.builder.alloc_temp(MirType::Ptr);
+                let seq = self.builder.alloc_temp(MirType::FuncPtr(crate::types::SignatureId(0)));
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: Some(seq),
                     func: self.ctx.call_ref(super::resolved_callee(call)),
@@ -3525,7 +3525,7 @@ impl<'a> MirLowerer<'a> {
         // collection's `iter()` returns a `Sequence<T>`. That is the language's
         // most common loop, so the fast path wins the tie.
         if !mutate {
-            if let Some(chain) = self.try_parse_iter_chain(iter_expr) {
+            if let Some(chain) = self.try_parse_iter_chain(iter_expr).filter(|c| !self.adapters_name_mutable(c)) {
                 let quiet = self.ctx.quiet_loops.contains(&iter_expr.id);
                 return self.lower_for_iter_chain(label, single_name, &chain, body, binding, quiet);
             }

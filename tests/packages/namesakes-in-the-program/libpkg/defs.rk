@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+public interface Show {
+    func show(self) -> string
+}
+public struct Cat {
+    public n: i64
+
+    public func named(n: i64) -> Cat { return Cat(n: n) }
+}
+public Cat implements Show {
+    public func show(self) -> string { return "libcat {self.n}" }
+}
+public func show_it<T: Show>(x: T) -> string { return x.show() }
+public func boxed(x: any Show) -> string { return x.show() }
+
+public enum Mode {
+    Fast
+    Slow
+}
+func seed() -> i64 { return 11 }
+public struct Cfg {
+    public mode: Mode = Mode.Slow
+    public k: i64 = seed()
+}
+public func describe(c: Cfg) -> string {
+    match c.mode {
+        Mode.Fast => return "fast"
+        Mode.Slow => return "slow"
+    }
+}
+public struct Box<T> {
+    public item: T
+}

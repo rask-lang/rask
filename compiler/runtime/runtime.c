@@ -703,6 +703,17 @@ static int64_t sock_dup(int64_t fd) {
     return (int64_t)dup((int)fd);
 }
 
+static int sock_shutdown_write(int64_t fd) {
+#ifdef RASK_SIM
+    if (rask_sim_net_owns(fd)) return rask_sim_net_shutdown_write(fd);
+#endif
+    // ENOTCONN means the connection is already over (the peer finished and
+    // the socket moved on, or it was reset): the write side is gone, which
+    // is what was asked, so it counts as done (net/N10).
+    if (shutdown((int)fd, SHUT_WR) < 0 && errno != ENOTCONN) return -1;
+    return 0;
+}
+
 static int sock_accept(int64_t listen_fd) {
 #ifdef RASK_SIM
     if (rask_sim_net_owns(listen_fd)) return (int)rask_sim_net_accept(listen_fd);
@@ -1501,6 +1512,16 @@ int64_t rask_net_dup(int64_t fd) {
     return sock_dup(fd);
 }
 
+// Half-close: no more sending, reads still work (net/N10). 0, or -1 with
+// errno set.
+int64_t rask_net_shutdown_write(int64_t fd) {
+    if (fd < 0) {
+        errno = EBADF;
+        return -1;
+    }
+    return (int64_t)sock_shutdown_write(fd);
+}
+
 // Read all available data from a TCP connection into a string.
 // Reads until EOF or error. Returns Result-encoded value:
 // >=0 = success (string written to out), <0 = error.
@@ -2104,9 +2125,56 @@ int rask_runtime_checks_enabled = 0;
 // lost — which puts the crash earlier than it really was, every time (#605).
 // Reset to the default handler and re-raise rather than exiting, so the parent
 // still sees "died on signal N".
-static void rask_fatal_signal(int sig) {
+//
+// A bad memory access also says where it landed, and whether that address was
+// unmapped or mapped without the access it needed (a guard page, read-only
+// data). Under valgrind the second kind is silent: memcheck reports only on
+// memory it considers unaddressable, and the re-raised signal ends the run
+// without its usual "Process terminating" note, so this line is the only
+// record of where such a crash happened (#2339).
+static void fatal_fault_note(int sig, const siginfo_t *info) {
+    // Only these codes carry the faulting address. A wild pointer on x86-64
+    // (high bits not canonical, as in a 0xAA-poisoned slot) is a general
+    // protection fault: SI_KERNEL with si_addr 0, which would read as a null
+    // dereference. A signal some process sent carries none either.
+    const char *why;
+    if (sig == SIGSEGV && info->si_code == SEGV_MAPERR) why = " (unmapped)\n";
+    else if (sig == SIGSEGV && info->si_code == SEGV_ACCERR) why = " (mapped, access not permitted)\n";
+    else if (sig == SIGBUS && (info->si_code == BUS_ADRALN || info->si_code == BUS_ADRERR
+                               || info->si_code == BUS_OBJERR)) why = "\n";
+#ifdef SI_KERNEL
+    else if (sig == SIGSEGV && info->si_code == SI_KERNEL) why = NULL;
+#endif
+    else return;
+    char buf[128];
+    size_t n = 0;
+    const char *head = sig == SIGSEGV ? "fatal: SIGSEGV" : "fatal: SIGBUS";
+    while (*head) buf[n++] = *head++;
+    if (!why) {
+        const char *rest = " (address not reported: a pointer outside any possible mapping)\n";
+        while (*rest) buf[n++] = *rest++;
+    } else {
+        const char *at = " at 0x";
+        while (*at) buf[n++] = *at++;
+        uintptr_t addr = (uintptr_t)info->si_addr;
+        char hex[2 * sizeof addr];
+        size_t h = 0;
+        do {
+            hex[h++] = "0123456789abcdef"[addr & 0xf];
+            addr >>= 4;
+        } while (addr);
+        while (h) buf[n++] = hex[--h];
+        while (*why) buf[n++] = *why++;
+    }
+    ssize_t ignored = write(2, buf, n);
+    (void)ignored;
+}
+
+static void rask_fatal_signal(int sig, siginfo_t *info, void *uctx) {
+    (void)uctx;
     fflush(stdout);
     fflush(stderr);
+    if (info) fatal_fault_note(sig, info);
     signal(sig, SIG_DFL);
     raise(sig);
 }
@@ -2114,11 +2182,16 @@ static void rask_fatal_signal(int sig) {
 int main(int argc, char **argv) {
     rask_fp_reset();
     signal(SIGPIPE, SIG_IGN);
-    signal(SIGSEGV, rask_fatal_signal);
-    signal(SIGILL, rask_fatal_signal);
-    signal(SIGBUS, rask_fatal_signal);
-    signal(SIGFPE, rask_fatal_signal);
-    signal(SIGABRT, rask_fatal_signal);
+    struct sigaction fatal;
+    memset(&fatal, 0, sizeof fatal);
+    fatal.sa_sigaction = rask_fatal_signal;
+    fatal.sa_flags = SA_SIGINFO;
+    sigemptyset(&fatal.sa_mask);
+    sigaction(SIGSEGV, &fatal, NULL);
+    sigaction(SIGILL, &fatal, NULL);
+    sigaction(SIGBUS, &fatal, NULL);
+    sigaction(SIGFPE, &fatal, NULL);
+    sigaction(SIGABRT, &fatal, NULL);
     const char *checks_env = getenv("RASK_RUNTIME_CHECKS");
     if (checks_env && checks_env[0] == '1') {
         rask_runtime_checks_enabled = 1;

@@ -11,9 +11,7 @@ use std::fs;
 
 use rask_ast::decl::{Decl, DeclKind, DepDecl, PackageDecl};
 
-/// Unique identifier for a package.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PackageId(pub u32);
+pub use rask_ast::package::PackageId;
 
 /// A discovered package.
 #[derive(Debug)]
@@ -1063,5 +1061,79 @@ impl ImportIndex {
             }
             candidates.into_iter().find_map(|k| self.by_key.get(&k).map(|id| (*id, n)))
         })
+    }
+}
+
+/// The names a package's declarations make public: what `import pa.Name`
+/// and `import pa.*` can bind. A public enum's variants count, so
+/// `import pa.Circle` works.
+fn public_names<'a>(decls: impl IntoIterator<Item = &'a Decl>) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for d in decls {
+        let public = match &d.kind {
+            DeclKind::Fn(f) => f.is_pub,
+            DeclKind::Extern(_) => true,
+            DeclKind::Struct(s) => s.is_pub,
+            DeclKind::Enum(e) => {
+                if e.is_pub {
+                    names.extend(e.variants.iter().map(|v| v.name.clone()));
+                }
+                e.is_pub
+            }
+            DeclKind::Interface(i) => i.is_pub,
+            DeclKind::Const(c) => c.is_pub,
+            DeclKind::Annotation(a) => a.is_pub,
+            DeclKind::TypeAlias(a) => a.is_pub,
+            DeclKind::Union(u) => u.is_pub,
+            _ => false,
+        };
+        if let (true, Some(name)) = (public, d.name()) {
+            names.insert(name.to_string());
+        }
+    }
+    names
+}
+
+impl PackageRegistry {
+    /// Each file's package, and what each package's `import` lines bind:
+    /// `import pa` binds the package `pa`, `import pa.Cat as C` the name `C`
+    /// for `pa`'s `Cat`, `import pa.*` every public name of `pa`. A stdlib
+    /// module, or a name the package doesn't make public, binds nothing here.
+    /// Desugar, the resolver and the checker all read this one table.
+    pub fn scopes(&self, index: &ImportIndex) -> rask_ast::package::Packages {
+        let file_package: HashMap<u16, PackageId> =
+            self.packages().iter().flat_map(|p| p.files.iter().map(|f| (f.file_id, p.id))).collect();
+        let public: HashMap<PackageId, HashSet<String>> = self
+            .packages()
+            .iter()
+            .map(|p| (p.id, public_names(p.all_decls())))
+            .collect();
+        let mut imports: HashMap<PackageId, rask_ast::package::PackageImports> = HashMap::new();
+        for p in self.packages() {
+            for decl in p.all_decls() {
+                let DeclKind::Import(import) = &decl.kind else { continue };
+                let path = &import.path;
+                let Some((pkg, len)) = index.package(path, Some(p.id)) else { continue };
+                let entry = imports.entry(p.id).or_default();
+                let names = public.get(&pkg);
+                if len == path.len() {
+                    if import.is_glob {
+                        for name in names.into_iter().flatten() {
+                            entry.names.insert(name.clone(), (pkg, name.clone()));
+                        }
+                    } else {
+                        let binding = import.alias.clone().unwrap_or_else(|| path[len - 1].clone());
+                        entry.packages.insert(binding, pkg);
+                    }
+                } else if len == path.len() - 1 {
+                    let name = &path[len];
+                    if names.is_some_and(|n| n.contains(name)) {
+                        let binding = import.alias.clone().unwrap_or_else(|| name.clone());
+                        entry.names.insert(binding, (pkg, name.clone()));
+                    }
+                }
+            }
+        }
+        rask_ast::package::Packages { file_package, imports }
     }
 }

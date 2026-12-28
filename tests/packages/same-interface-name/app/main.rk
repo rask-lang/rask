@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// Two packages each declare `Shape`, each with its own default `label`. A
+// conformer inherits the default of the `Shape` its own package means.
+// A program `Duration` doesn't answer `time.Duration`.
+
+import libpkg
+import time
+
+interface Shape {
+    func area(self) -> i64
+    func label(self) -> string {
+        return "app shape"
+    }
+}
+
+struct Box {
+    w: i64
+}
+
+Box implements Shape {
+    func area(self) -> i64 {
+        return self.w
+    }
+}
+
+// Conforms to the library's `Shape`, so takes its default.
+struct Tri {
+    b: i64
+}
+
+Tri implements libpkg.Shape {
+    func area(self) -> i64 {
+        return self.b / 2
+    }
+}
+
+struct Duration {
+    days: i64
+}
+
+func main() {
+    println("{Box(w: 3).label()} {Box(w: 3).area()}")
+    println(libpkg.show(libpkg.Sq(s: 2)))
+    println("{Tri(b: 8).label()} {Tri(b: 8).area()}")
+    let d = Duration(days: 2)
+    let t = time.Duration.millis(1500)
+    println("{d.days} {t.as_millis()}")
+    return
+}

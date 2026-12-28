@@ -680,6 +680,25 @@ impl Interpreter {
                     }
                 }
             }
+            // `rask_net_shutdown_write`: 0, or -1 with the OS error recorded.
+            // It acts on the socket, so every dup stops sending (net/N10).
+            "shutdown_write_raw" => {
+                let guard = stream.lock().unwrap();
+                let s = guard.as_ref().ok_or_else(|| RuntimeError::ResourceClosed {
+                    resource_type: "TcpConnection".to_string(),
+                    operation: "shut down".to_string(),
+                })?;
+                match s.shutdown(std::net::Shutdown::Write) {
+                    Ok(()) => Ok(Value::int(0)),
+                    // The connection is already over, so the write side is
+                    // gone: what was asked (net/N10), as native counts it.
+                    Err(e) if e.kind() == std::io::ErrorKind::NotConnected => Ok(Value::int(0)),
+                    Err(e) => {
+                        set_last_os_error(&e);
+                        Ok(Value::int(-1))
+                    }
+                }
+            }
             _ => Err(RuntimeError::NoSuchMethod {
                 ty: "TcpConnection".to_string(),
                 method: method.to_string(),

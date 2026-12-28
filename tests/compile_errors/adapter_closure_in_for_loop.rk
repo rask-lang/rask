@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure handed to `filter`, `map`, `take_while` or `skip_while` in a for
+// loop's header lives as long as the loop. The loop over a `Vec` used to be
+// fused into an index loop with the closure inlined, so the checks never saw
+// it: a filter reading `seen` while the body pushed to it, or writing it
+// while the body read it, compiled (#2487).
+
+func main() {
+    let lines = Vec.from(["a", "b", "a", "c", "b"])
+
+    mut seen: Vec<string> = []
+    // ERROR: `seen` changed while the filter still reads it [E0868]
+    for l in lines.filter(|l| !seen.contains(l)) {
+        seen.push(l)
+    }
+
+    mut log: Vec<string> = []
+    // ERROR: `log` read while the filter writes it [E0878]
+    for l in lines.filter(|l| {
+        log.push(l)
+        return true
+    }) {
+        println("{log.len()}")
+    }
+
+    mut limit = 2
+    // ERROR: `limit` changed while take_while still reads it [E0868]
+    for l in lines.take_while(|l| l.len() < limit) {
+        limit += 1
+    }
+
+    println("{seen.len()} {limit}")
+}

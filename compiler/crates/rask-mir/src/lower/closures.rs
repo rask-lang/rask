@@ -1033,7 +1033,9 @@ impl<'a> MirLowerer<'a> {
     ) -> Result<(), LoweringError> {
         use rask_ast::stmt::ForBinding;
 
-        let seq_local = self.builder.alloc_temp(MirType::Ptr);
+        // A sequence is a closure; typed as one so the checks see it
+        // carry what that closure captured (#2487).
+        let seq_local = self.builder.alloc_temp(MirType::FuncPtr(crate::types::SignatureId(0)));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
             dst: seq_local,
             rvalue: MirRValue::Use(seq_op),
