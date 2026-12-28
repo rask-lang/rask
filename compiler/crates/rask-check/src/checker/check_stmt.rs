@@ -166,6 +166,7 @@ impl TypeChecker {
                         let init_ty = self.infer_expr_expecting(init, &declared);
                         (init_ty, Some(declared))
                     } else {
+                        self.refused_slot(init);
                         (self.infer_expr(init), None)
                     }
                 } else {
@@ -216,6 +217,7 @@ impl TypeChecker {
                         let init_ty = self.infer_expr_expecting(init, &declared);
                         (init_ty, Some(declared))
                     } else {
+                        self.refused_slot(init);
                         (self.infer_expr(init), None)
                     }
                 } else {

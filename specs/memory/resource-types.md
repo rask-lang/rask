@@ -225,6 +225,7 @@ func read_config(file: File) -> Config or FileError {
 | **RC3** | `Map<K, Resource>` | Yes, and the `Map` is owed | Same as `Vec`. `insert` hands back the value it replaces, so that one is owed too |
 | **RC4** | `Resource?` | Yes | Must match and consume |
 | **RC5: Nothing loses an element** | `Vec`, `Map`, `Rack` | | A method that would drop an element (`clear`, `remove_where`, writing over `v[i]`, a rack's `delete`) or hand out a copy of one (`get`, `first`, `clone`, a rack's `snapshot`) is refused, and so is a `for` over `take_all()`, which drops the rest on an early exit. The method says which it does (`@drops_elements`, `@copies_elements`); the element's linearity rules it out. A generic body is checked against each type it's called with |
+| **RC6: No fixed arrays** | `[Resource; N]` | No | Nothing moves one element out of an array, so the array could only be dropped whole. Refused wherever the type turns up, nested ones included: `[Pair; 3]` where `Pair` has a resource field, `[Vec<File>; 2]`, a `Heap` of one, and `Box<File>` when `Box<T>` has a `[T; 2]` field. Use a `Vec` (E0860) |
 
 A container of things that must be consumed must be consumed itself, the way a
 `Heap` must. Elements come out one at a time with `pop` and `remove`, which hand
@@ -384,6 +385,8 @@ ERROR [mem.linear/L2]: resource already consumed
 | Conditional consumption | L1 | Both branches must consume |
 | Loop with resource | L1 | Can't create resource in loop without consuming each iteration |
 | `rack.delete(n)` on a `Rack<Resource>` | RC5 | Compile error (E0823); `rack.take(n)` hands it back |
+| `[conn_a, conn_b]` as a fixed array | RC6 | Compile error (E0860), and so is `Vec.from([conn_a, conn_b])`, whose parameter is an array. The same literal builds a `Vec` in a `Vec` slot: `let conns: Vec<Conn> = [conn_a, conn_b]` |
+| `[a, b]` in a generic body, `T` a resource at the call | RC6 | Not refused in the body: the type is `[T; 2]`. Each instance is checked the RC5 way, so dropping it is E0904 at the call that makes `T = File`; passing it on whole is fine |
 | `@local` value in a `spawn` | RL1 | Compile error at the spawn |
 
 **Conditional consumption:**
@@ -462,6 +465,8 @@ func serve_all(take conns: Vec<Connection>) -> void or Error {
 **RC1–RC5 (a container of obligations is an obligation):** a drop can't return errors and there are no destructors, so a `Vec` holding linear elements can't be allowed to drop them. RC1 used to say it can't hold them either, which made "a variable number of open files" a program the language couldn't write. `Heap` already had the answer: the box is linear because what it holds is. A `Vec` is the same, and the methods that would lose an element are the ones that go. I chose `pop` as the drain over `for x in v.take_all()`: an early exit from a `pop` loop leaves the rest in `v`, where the `ensure` or the caller still sees them. With `take_all` they'd be in a temporary nobody can name.
 
 A rack was the last one out, because `delete` answers nothing and so no call consumed a node. `take` is that call. It also turned out to be the answer to a question I'd been asking about C bindings: how do two things share a handle that has to be freed exactly once, visibly, with nobody left holding a dead copy? I looked at a handle type that frees itself, which is a destructor with a C function in it (rask-lang/rask#2206), and it broke what `ensure` is for. A rack already does the hard half: it knows every link, and nulls them. All it lacked was a way to get the node back.
+
+**RC6 (no fixed arrays):** an array of resources could be built but never taken apart. `pop` and `remove` are what make a `Vec` of them work, and an array has neither: its length is its type. I looked at giving it a way out (`for take x in a`, or destructuring `let [x, y] = a`) and at checking element writes the way field writes are checked. Both buy a second container of obligations with its own rules, for a case `Vec` already covers with a heap allocation as the only cost (a build with no heap has no `Vec`; a tuple is the stand-in there until it gets a fixed-capacity one). So the type is refused, and anything that holds one. The fix at a literal is the annotation: `let conns: Vec<Conn> = [a, b]`.
 
 **RL1–RL3 (`@local`):** I said in `mem.unsafe` that Rask needs no `Send`, and I still think so: a value has one owner, so moving it moves all of it. The gap is two values that are secretly one. `@local` closes it from the binding's side, by keeping the whole family where it was made. It's the rule `Shared<T, Local>` and `Link` already follow, with a name a struct can ask for. It is one task at a time and not thread affinity (RL3): a task the frame waits for may borrow one. It refuses some programs that would have been fine, like moving a connection together with everything made from it. Telling those apart means tracking which values belong together, and that is the machinery I left out.
 
