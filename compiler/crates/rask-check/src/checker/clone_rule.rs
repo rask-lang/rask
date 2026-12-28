@@ -11,6 +11,7 @@ use std::collections::HashSet;
 
 use super::type_table::{TypeOwner, TypeTable};
 use crate::{GenericArg, Type, TypeId};
+use rask_types::INSTANTIATION_LIMIT;
 use rask_types::{MethodOrigin, TypeDef};
 
 impl TypeTable {
@@ -20,7 +21,7 @@ impl TypeTable {
     /// A type the table can't place answers yes: the safe direction, since
     /// the answer only ever stops an optimisation.
     pub fn clone_runs_program_code(&self, ty: &Type) -> bool {
-        self.clone_runs_program_code_in(ty, &mut HashSet::new())
+        self.clone_runs_program_code_in(ty, &mut HashSet::new(), 0)
     }
 
     /// Can `.clone()` on this type be the runtime's one-pass copy
@@ -39,10 +40,10 @@ impl TypeTable {
         container && !self.clone_runs_program_code(ty)
     }
 
-    fn clone_runs_program_code_in(&self, ty: &Type, seen: &mut HashSet<TypeId>) -> bool {
-        let any = |tys: &mut dyn Iterator<Item = &Type>, seen: &mut HashSet<TypeId>| {
+    fn clone_runs_program_code_in(&self, ty: &Type, seen: &mut HashSet<Type>, depth: usize) -> bool {
+        let any = |tys: &mut dyn Iterator<Item = &Type>, seen: &mut HashSet<Type>| {
             for t in tys {
-                if self.clone_runs_program_code_in(t, seen) {
+                if self.clone_runs_program_code_in(t, seen, depth) {
                     return true;
                 }
             }
@@ -54,12 +55,12 @@ impl TypeTable {
             | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::U128 | Type::Usize
             | Type::F32 | Type::F64
             | Type::RawPtr(_) | Type::Fn { .. } | Type::SimdVector { .. } | Type::Len(_) | Type::Error => false,
-            Type::Array { elem, .. } => self.clone_runs_program_code_in(elem, seen),
+            Type::Array { elem, .. } => self.clone_runs_program_code_in(elem, seen, depth),
             Type::Tuple(elems) => any(&mut elems.iter(), seen),
             Type::Result { ok, err } => any(&mut [ok.as_ref(), err.as_ref()].into_iter(), seen),
             Type::Union(members) => any(&mut members.iter(), seen),
-            Type::Named(id) => self.def_clone_runs_program_code(*id, &[], seen),
-            Type::Generic { base, args } => self.def_clone_runs_program_code(*base, args, seen),
+            Type::Named(id) => self.def_clone_runs_program_code(ty, *id, &[], seen, depth),
+            Type::Generic { base, args } => self.def_clone_runs_program_code(ty, *base, args, seen, depth),
             // A stdlib container named but not entered in the table: its clone
             // is the runtime's, and what it holds decides the rest.
             Type::UnresolvedGeneric { args, .. } => {
@@ -74,13 +75,31 @@ impl TypeTable {
 
     fn def_clone_runs_program_code(
         &self,
+        ty: &Type,
         id: TypeId,
         args: &[GenericArg],
-        seen: &mut HashSet<TypeId>,
+        seen: &mut HashSet<Type>,
+        depth: usize,
     ) -> bool {
-        // A type reached again through its own fields adds nothing new.
-        if !seen.insert(id) {
+        // The same instance reached again through its own fields adds nothing
+        // new. Keyed by the whole type: `Vec<Pack>` inside `Vec<Wrap>` is a
+        // different question. A type that grows at every level (`Vec<Grow<(T,
+        // T)>>`) never repeats; past the instantiation limit, answer yes.
+        if depth > INSTANTIATION_LIMIT {
+            return true;
+        }
+        if !seen.insert(ty.clone()) {
             return false;
+        }
+        let depth = depth + 1;
+        // A `clone` the program wrote for this instance, including one in a
+        // narrowed block (`extend Bx<i64>`), which is stored under its own
+        // name.
+        if self.declared_by(id) != TypeOwner::Stdlib
+            && crate::reflect::instance_method(self, ty, "clone")
+                .is_some_and(|m| m.origin == MethodOrigin::Declared)
+        {
+            return true;
         }
         let Some(def) = self.get(id) else { return true };
         let (methods, type_params, parts): (&[rask_types::MethodSig], &[String], Vec<&Type>) = match def {
@@ -110,11 +129,11 @@ impl TypeTable {
             return args
                 .iter()
                 .filter_map(type_arg)
-                .any(|t| self.clone_runs_program_code_in(t, seen));
+                .any(|t| self.clone_runs_program_code_in(t, seen, depth));
         }
         parts
             .into_iter()
-            .any(|t| self.clone_runs_program_code_in(&Self::substitute_generic_field(t, &subst), seen))
+            .any(|t| self.clone_runs_program_code_in(&Self::substitute_generic_field(t, &subst), seen, depth))
     }
 }
 

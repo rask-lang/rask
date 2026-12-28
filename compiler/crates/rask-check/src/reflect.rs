@@ -552,7 +552,12 @@ fn applicable<'t>(types: &TypeTable, c: &Concrete<'t>) -> Vec<(&'t rask_types::M
 /// it nothing. `None` for a type with no declaration.
 pub fn instance_method<'t>(types: &'t TypeTable, ty: &Type, name: &str) -> Option<&'t rask_types::MethodSig> {
     let c = concrete(types, ty, "methods").ok()?;
-    applicable(types, &c).into_iter().map(|(sig, _)| sig).find(|sig| types.plain_method_name(c.id, &sig.name) == name)
+    // `extend Bx<i64> { func clone }` and the derived `clone` both fit a
+    // Bx<i64>; the one written for it is its own (#2464).
+    let fitting = || {
+        applicable(types, &c).into_iter().map(|(sig, _)| sig).filter(|sig| types.plain_method_name(c.id, &sig.name) == name)
+    };
+    fitting().find(|sig| sig.origin == rask_types::MethodOrigin::Declared).or_else(|| fitting().next())
 }
 
 /// `reflect.methods<T>()`: every method a `T` has — what `T.name(…)` or

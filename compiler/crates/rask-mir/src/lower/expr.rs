@@ -359,20 +359,17 @@ impl<'a> MirLowerer<'a> {
     /// somebody wrote, or one the checker derived and wrote (`eq`, `hash`,
     /// `clone`). A `Structural` method has no body, and the call is answered
     /// in place.
+    ///
+    /// Asked of this instance: a method written in `extend Gx<i64>` is filed
+    /// under a name of its own (`clone__i64`) and is `Gx<i64>`'s alone.
+    /// Matched by plain name across the declaration, `g.clone()` on a
+    /// `Gx<i64>` missed that body and copied the fields (#2464).
     fn receiver_declares_method(&self, call: rask_ast::NodeId, method: &str) -> bool {
-        self.ctx
-            .call_targets
-            .get(&call)
-            .and_then(|target| target.recv_type_id())
-            .and_then(|id| self.ctx.type_defs.get(id))
-            .is_some_and(|def| match def {
-                rask_types::TypeDef::Struct { methods, .. }
-                | rask_types::TypeDef::Enum { methods, .. }
-                | rask_types::TypeDef::NominalAlias { methods, .. } => {
-                    methods.iter().any(|m| m.name == method && m.origin.has_body())
-                }
-                _ => false,
-            })
+        let Some(target) = self.ctx.call_targets.get(&call) else { return false };
+        let rask_check::Callee::Method { recv, .. } = &*target else { return false };
+        target.recv_type_id().is_some()
+            && rask_check::reflect::instance_method(self.ctx.type_defs, recv, method)
+                .is_some_and(|m| m.origin.has_body())
     }
 
     /// Is this receiver a Copy scalar — a number, a bool, a char?
