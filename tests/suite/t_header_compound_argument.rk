@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A block whose header argument is an array, a tuple or an optional holds
+// for exactly that instance. The header used to be compared as text, looked
+// up as a type named `[i64; 2]`, and fit no receiver at all: a direct call
+// said the method didn't exist, and so did a bound and a box.
+interface Shout {
+    func shout(self) -> string
+}
+
+struct Wrap<T> {
+    v: T
+}
+
+Wrap<[i64; 2]> implements Shout {
+    public func shout(self) -> string {
+        return "pair {self.v[0] + self.v[1]}"
+    }
+}
+
+struct Held<T> {
+    v: T
+}
+
+Held<(i64, string)> implements Shout {
+    public func shout(self) -> string {
+        return "tuple {self.v.1}"
+    }
+}
+
+func loud<S: Shout>(s: S) -> string {
+    return s.shout()
+}
+
+test "an array header holds for that instance" {
+    let w: Wrap<[i64; 2]> = Wrap(v: [1, 2])
+    assert w.shout() == "pair 3"
+    assert loud(w) == "pair 3"
+    let a: any Shout = Wrap(v: [3, 4])
+    assert a.shout() == "pair 7"
+}
+
+test "a tuple header holds for that instance" {
+    let w: Held<(i64, string)> = Held(v: (1, "x"))
+    assert loud(w) == "tuple x"
+}

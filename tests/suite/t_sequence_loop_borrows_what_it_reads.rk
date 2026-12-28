@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `for` loop over a sequence whose closure reads one field of a variable
+// while the body writes another. The closure borrows only the field it
+// reads, so this used to be refused with E0868 and isn't (#2528).
+
+struct St {
+    items: Vec<i64>,
+    n: i64,
+    tag: string,
+}
+
+test "the body writes a field the filter doesn't read" {
+    let xs = Vec.from([1, 2, 3])
+    mut w = St(items: Vec.from([5]), n: 1, tag: "u")
+    for y in xs.filter(|x| x > w.n) {
+        w.tag = "v{y}"
+    }
+    assert w.tag == "v3"
+}
+
+test "a sequence over one field, a filter reading another" {
+    mut w = St(items: Vec.from([1, 2, 3]), n: 1, tag: "u")
+    for y in w.items.filter(|x| x > w.n) {
+        w.tag = "{w.tag}{y}"
+    }
+    assert w.tag == "u23"
+}

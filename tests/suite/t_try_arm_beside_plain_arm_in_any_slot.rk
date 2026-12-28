@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A `try` arm next to a plain arm, the whole `if` or `match` filling an
+// `any I` slot: the whole branch gets boxed once. The `try` arm used to be
+// boxed on its own, so lowering got `any Shape` from one arm and `Circle`
+// from the other and stopped with an internal error.
+
+interface Shape { func area(self) -> f64 }
+
+struct Circle { r: f64 }
+
+extend Circle {
+    func area(self) -> f64 { return self.r }
+}
+
+Circle implements Shape {}
+
+struct Boom { n: i64 }
+
+Boom implements Error {
+    func message(self) -> string { return "boom {self.n}" }
+}
+
+func make(r: f64) -> Circle or Boom {
+    return Circle(r: r)
+}
+
+func by_if(c: bool) -> f64 or Boom {
+    let s: any Shape = if c { try make(1.0) } else { Circle(r: 2.0) }
+    return s.area()
+}
+
+func by_match(k: i64) -> f64 or Boom {
+    let s: any Shape = match k {
+        0 => Circle(r: 3.0)
+        _ => try make(4.0)
+    }
+    return s.area()
+}
+
+test "a try arm and a plain arm fill an any slot together" {
+    assert try by_if(true) == 1.0
+    assert try by_if(false) == 2.0
+    assert try by_match(0) == 3.0
+    assert try by_match(1) == 4.0
+}

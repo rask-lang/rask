@@ -1144,7 +1144,7 @@ impl<'a> Monomorphizer<'a> {
     /// accident away and `sort()` fell back to comparing raw bytes — the
     /// elements came out ordered by whichever field landed in the first eight
     /// (#1062).
-    fn sort_comparator_fn(&self, recv_id: NodeId) -> Option<String> {
+    fn sort_comparator_fn(&self, recv_id: NodeId) -> Option<(String, Vec<TypeBinding>)> {
         let typed = self.typed?;
         let ty = self.node_type(recv_id)?;
         let ty = &ty;
@@ -1156,9 +1156,16 @@ impl<'a> Monomorphizer<'a> {
         let elem = match args.first()? {
             rask_types::GenericArg::Type(inner) => inner,
         };
-        let name = rask_check::receiver_name(elem, &typed.types)?;
-        let mangled = format!("{}_compare", name);
-        self.method_table.contains_key(&mangled).then_some(mangled)
+        // Asked the way MIR asks (`method_on`), so a generic instance's
+        // `compare` is queued at its arguments: `Bx<string>`'s, not `Bx`'s.
+        let callee = Callee::Method {
+            recv: Type::clone(elem),
+            method: "compare".to_string(),
+            package: None,
+            body: typed.types.method_body(elem, "compare", None),
+        };
+        let call = self.symbols.method_call(&callee, Vec::new(), &typed.types)?;
+        self.method_table.contains_key(&call.qualified).then_some((call.qualified, call.type_args))
     }
 
     /// A call that hands back a `Map` whose key compares through its own `eq`
@@ -1217,6 +1224,23 @@ impl<'a> Monomorphizer<'a> {
                 }
                 Type::Generic { base, .. } if typed.types.type_name(*base) == "Vec" => {
                     let qualified = format!("Vec_{method}");
+                    let bindings = reach.bindings_for(key, &qualified);
+                    if bindings.is_empty() {
+                        return None;
+                    }
+                    reach.enqueue(qualified, bindings)
+                }
+                // A generic struct or enum: its `hash` and `eq` at this
+                // instance. Without them the runtime hashed the key's bytes,
+                // so two equal keys holding separate heap strings missed.
+                Type::Generic { base, .. } if matches!(
+                    typed.types.get(*base),
+                    Some(rask_types::TypeDef::Struct { .. } | rask_types::TypeDef::Enum { .. })
+                ) => {
+                    let qualified = format!("{}_{method}", rask_check::receiver_name(key, &typed.types)?);
+                    if !reach.method_table.contains_key(&qualified) {
+                        return None;
+                    }
                     let bindings = reach.bindings_for(key, &qualified);
                     if bindings.is_empty() {
                         return None;
@@ -1708,6 +1732,26 @@ impl<'a> Monomorphizer<'a> {
     /// instance's id. `None` when the chain of generic instances has run too
     /// deep (CT68).
     fn enqueue(&mut self, name: String, type_args: Vec<TypeBinding>) -> Option<crate::FuncId> {
+        // The size half of CT68: `Grow<T>` holding `Grow<(T, T)>` doubles its
+        // argument each step, so memory ran out long before the depth limit
+        // (`rask_types::INSTANTIATION_SIZE_LIMIT`). Asked before the name is
+        // spelled out, which is as big as the type.
+        if type_args.iter().any(|b| rask_types::past_size_limit(&b.ty)) {
+            if self.too_deep.is_none() {
+                let mut chain = Vec::new();
+                let mut at = self.current.as_ref().map(|(k, _)| k.clone());
+                while let Some(k) = at {
+                    if let Some(shown) = self.shown.get(&k) {
+                        chain.push(shown.clone());
+                    }
+                    at = self.demanded_by.get(&k).cloned();
+                }
+                chain.reverse();
+                chain.push(format!("{}<…>", name));
+                self.too_deep = Some(chain);
+            }
+            return None;
+        }
         let key = mangle_name(&name, &type_args, self.typed.map(|t| &t.types));
         // A template instance written out as a plain function of its own
         // (`rask-template`) is that function: `gather$Moving`, not `gather`
@@ -1927,8 +1971,8 @@ impl<'a> Monomorphizer<'a> {
                 // `Vec` receiver resolves through the first one and a
                 // still-generic one through the second.
                 if method == "sort" {
-                    if let Some(cmp) = self.sort_comparator_fn(object.id) {
-                        self.enqueue(cmp, Vec::new());
+                    if let Some((cmp, type_args)) = self.sort_comparator_fn(object.id) {
+                        self.enqueue(cmp, type_args);
                     }
                 }
                 // A fixed array's clone calls each element's own clone where

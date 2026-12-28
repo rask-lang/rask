@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An escaping closure carries a SIMD vector: a 16-byte one that copies and a
+// 32-byte one that moves (#2511). The checker called both "can't be cloned".
+
+import math.f32x4
+import math.f32x8
+
+func small() -> func() -> f32 {
+    let v: f32x4 = [1.0, 2.0, 3.0, 4.0]
+    return || v[3]
+}
+
+func wide() -> func() -> f32 {
+    let v: f32x8 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    return || v[7] + v[0]
+}
+
+func twice(v: f32x8) -> func() -> f32 {
+    return || v[1] * 2.0
+}
+
+test "a closure returned from a function carries a copying vector" {
+    let f = small()
+    assert f() == 4.0
+    assert f() == 4.0
+}
+
+test "a closure carries a moving vector" {
+    let g = wide()
+    assert g() == 9.0
+    let w: f32x8 = [0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let h = twice(w)
+    assert h() == 6.0
+}
