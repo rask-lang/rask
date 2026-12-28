@@ -9,8 +9,8 @@
 // A rack hidden in something else is freed with it: a tuple, a `Vec` it was
 // pushed into after passing through a call, a `Vec` a call built around it,
 // a variable a closure borrowed. So is the rack a variable held when a new
-// value is written over it (`w = Rack.new()`), but not one that moved out
-// first (#2426).
+// value is written over it (`w = Rack.new()`, also from inside a closure),
+// but not one that moved out first (#2426).
 import memory.Rack
 
 struct Conn { fd: i64 }
@@ -103,11 +103,59 @@ func overwritten() {
     let kept = pass(r4)
     r4 = Rack.new()
     println("{d.fd} {kept.len()} {r4.len()}")
+
+    // A closure that writes over a variable it borrowed frees the old rack.
+    mut r5: Rack<Conn> = Rack.new()
+    let e = r5.insert(Conn(fd: 5))
+    mut w5 = pass(r5)
+    let reset = || {
+        w5 = Rack.new()
+    }
+    reset()
+    // ERROR: `e` points into a rack that was freed [E0328]
+    println("{e.fd} {w5.len()}")
+}
+
+// What a variable held before it received the link's rack is what an
+// overwrite frees, and a rack taken back out of a `Vec` isn't freed with it.
+func not_freed() {
+    mut r1: Rack<Conn> = Rack.new()
+    let a = r1.insert(Conn(fd: 1))
+    mut w: Rack<Conn> = Rack.new()
+    w = r1
+    println("{a.fd} {w.len()}")
+
+    mut r2: Rack<Conn> = Rack.new()
+    let b = r2.insert(Conn(fd: 2))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r2)
+    let kept = v.remove(0)
+    v = Vec.new()
+    println("{b.fd} {kept.len()} {v.len()}")
+
+    mut r3: Rack<Conn> = Rack.new()
+    let c = r3.insert(Conn(fd: 3))
+    mut held: Vec<Rack<Conn>> = Vec.new()
+    {
+        mut tmp: Vec<Rack<Conn>> = Vec.new()
+        tmp.push(r3)
+        held.push(tmp.remove(0))
+    }
+    println("{c.fd} {held.len()}")
+
+    mut r4: Rack<Conn> = Rack.new()
+    let d = r4.insert(Conn(fd: 4))
+    mut u: Vec<Rack<Conn>> = Vec.new()
+    u.push(r4)
+    let back = u.remove(0)
+    discard u
+    println("{d.fd} {back.len()}")
 }
 
 func main() {
     hidden()
     overwritten()
+    not_freed()
     mut r: Rack<Conn> = Rack.new()
     mut s: Rack<Conn> = Rack.new()
     let a = r.insert(Conn(fd: 1))
