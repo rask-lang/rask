@@ -2247,8 +2247,25 @@ impl TypeTable {
     /// error exit. Private helpers (`Process.finish`) are left out, and so is
     /// a method from a narrower `extend`: `extend Vec<u8>`'s `freeze` isn't a
     /// way to consume a `Vec<Conn>`.
+    ///
+    /// A method that hands back another resource only moves the obligation,
+    /// so it's chained to what consumes that: `lines.take().close()`, not
+    /// `lines.take()`, which would leave the socket unclosed.
     pub fn consume_calls(&self, ty: &Type, name: &str) -> Vec<String> {
-        if ty.heap_payload().is_some() {
+        self.consume_calls_from(ty, name, &[])
+    }
+
+    /// `consume_calls` for a value reached through the calls that returned
+    /// the types in `chain`. A method that returns a type already on the
+    /// chain gets no closer to consuming it (`c.renamed(…).close()` is only
+    /// `c.close()` with more steps), so it's skipped; three calls deep is
+    /// the backstop.
+    fn consume_calls_from(&self, ty: &Type, name: &str, chain: &[Type]) -> Vec<String> {
+        if let Some(payload) = ty.heap_payload() {
+            // Freeing a box that holds a resource loses the resource.
+            if self.type_is_transitive_resource(payload) {
+                return Vec::new();
+            }
             return vec![format!("drop({})", name)];
         }
         let (id, args) = match ty {
@@ -2259,17 +2276,42 @@ impl TypeTable {
             _ => return Vec::new(),
         };
         let Some(id) = id else { return Vec::new() };
-        let methods = match self.get(id) {
-            Some(TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. }) => methods,
+        let (methods, params) = match self.get(id) {
+            Some(def @ (TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. })) => (methods, def.type_params()),
             _ => return Vec::new(),
         };
+        let declared: HashMap<String, Type> = params
+            .iter()
+            .cloned()
+            .zip(args.iter().map(|a| match a {
+                GenericArg::Type(t) => (**t).clone(),
+            }))
+            .collect();
+        let mut chain = chain.to_vec();
+        chain.push(self.resolve_type_names(ty));
         methods
             .iter()
             .filter(|m| m.self_param == SelfParam::Take && m.is_public)
             .filter(|m| self.header_fits(m, id, &args))
-            .map(|m| {
-                let args = if m.params.is_empty() { "" } else { "…" };
-                format!("{}.{}({})", name, m.name, args)
+            .flat_map(|m| {
+                let call = format!("{}.{}({})", name, m.name, if m.params.is_empty() { "" } else { "…" });
+                // The method's types are spelled with its `extend` header's
+                // names (`extend Reader<T>` on a `struct Reader<R>`), bound
+                // against the receiver's arguments on top of the declaration's.
+                let mut subst = declared.clone();
+                if let Some(bound) = super::bind_header_patterns(self, &m.owner_patterns, &args) {
+                    subst.extend(bound.into_iter().filter(|(leaf, _)| m.header_params.contains(leaf)));
+                }
+                let ret = crate::interfaces::substitute_type(&m.ret, &subst);
+                if !self.type_is_transitive_resource(&ret) {
+                    return vec![call];
+                }
+                // Nothing to chain to (a loop, too deep, or no public
+                // consumer): offering the bare call would advise a leak.
+                if chain.len() >= 3 || chain.contains(&self.resolve_type_names(&ret)) {
+                    return Vec::new();
+                }
+                self.consume_calls_from(&ret, &call, &chain)
             })
             .collect()
     }
@@ -2639,6 +2681,64 @@ impl TypeTable {
                 .iter()
                 .any(|a| matches!(a, GenericArg::Type(t) if self.release_loses(t))),
             _ => self.holds_linear_value(ty),
+        }
+    }
+
+    /// RC6: the first fixed array inside `ty` whose elements must be
+    /// consumed. Nothing moves one element out of an array, so it could only
+    /// be dropped whole, losing them.
+    ///
+    /// A generic type is followed into its fields at these arguments, since
+    /// `Pair<Conn>` makes a `[T; 2]` field an array of resources that its
+    /// declaration didn't have. A plain named type was checked where it was
+    /// declared.
+    pub fn resource_array(&self, ty: &Type) -> Option<Type> {
+        self.resource_array_in(ty, &mut Vec::new())
+    }
+
+    fn resource_array_in(&self, ty: &Type, open: &mut Vec<Type>) -> Option<Type> {
+        let type_args = |args: &[GenericArg]| -> Vec<Type> {
+            args.iter().map(|a| match a {
+                GenericArg::Type(t) => (**t).clone(),
+            }).collect()
+        };
+        match ty {
+            Type::Array { elem, .. } if self.release_loses(elem) => Some(ty.clone()),
+            Type::Array { elem, .. } => self.resource_array_in(elem, open),
+            Type::Tuple(elems) | Type::Union(elems) => elems.iter().find_map(|t| self.resource_array_in(t, open)),
+            Type::Result { ok, err } => {
+                self.resource_array_in(ok, open).or_else(|| self.resource_array_in(err, open))
+            }
+            Type::UnresolvedGeneric { args, .. } => {
+                type_args(args).iter().find_map(|t| self.resource_array_in(t, open))
+            }
+            Type::Generic { base, args } => {
+                let args = type_args(args);
+                if let Some(found) = args.iter().find_map(|t| self.resource_array_in(t, open)) {
+                    return Some(found);
+                }
+                // A recursive generic (`Node<T>` holding a `Node<T>?`) is walked once.
+                if open.contains(ty) || !args.iter().any(|t| self.release_loses(t)) {
+                    return None;
+                }
+                let (params, slots): (&Vec<String>, Vec<&Type>) = match self.get(*base) {
+                    Some(TypeDef::Struct { type_params, fields, .. }) => {
+                        (type_params, fields.iter().map(|(_, t)| t).collect())
+                    }
+                    Some(TypeDef::Enum { type_params, variants, .. }) => {
+                        (type_params, variants.iter().flat_map(|(_, ts)| ts.iter()).collect())
+                    }
+                    _ => return None,
+                };
+                let subst: HashMap<String, Type> = params.iter().cloned().zip(args).collect();
+                open.push(ty.clone());
+                let found = slots
+                    .into_iter()
+                    .find_map(|t| self.resource_array_in(&crate::interfaces::substitute_type(t, &subst), open));
+                open.pop();
+                found
+            }
+            _ => None,
         }
     }
 

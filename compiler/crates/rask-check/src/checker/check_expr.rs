@@ -111,6 +111,9 @@ impl TypeChecker {
     /// Infer expression type with an expected type hint for unsuffixed literals.
     /// Falls through to normal inference for non-literal or suffixed expressions.
     pub(super) fn infer_expr_expecting(&mut self, expr: &Expr, expected: &Type) -> Type {
+        if matches!(expected, Type::Error) {
+            self.refused_slot(expr);
+        }
         // A bare number filling a `T?` slot is the payload, not the slot. An
         // optional expectation says nothing an integer literal can take, so the
         // literal stayed open and defaulted to `i32`: `a[1] = 5` into an
@@ -715,6 +718,14 @@ impl TypeChecker {
             self.slot_closures.extend(args.iter()
                 .filter(|a| matches!(a.expr.kind, ExprKind::Closure { .. }))
                 .map(|a| a.expr.id));
+        }
+        // RC6 judges values where they're made. A read of a binding, field
+        // or element is one whose maker was judged already.
+        if !self.types.stdlib_mode
+            && !matches!(expr.kind, ExprKind::Ident(..) | ExprKind::GenericName { .. } | ExprKind::Field { .. }
+                | ExprKind::OptionalField { .. } | ExprKind::Index { .. })
+        {
+            self.pending_array_values.push((expr.id, expr.span));
         }
         let ty = self.infer_expr_kind(expr, reach, is_stmt);
         self.node_types.insert(expr.id, ty.clone());
@@ -5160,7 +5171,7 @@ impl TypeChecker {
                     || rask_stdlib::StubRegistry::load().get_type(base_name).is_some())
             {
                 let base_name = base_name.to_string();
-                return Some(self.static_call_on_stdlib_type(call_id, &base_name, type_args, object.span, method, args, span));
+                return Some(self.static_call_on_stdlib_type(call_id, None, &base_name, type_args, object.span, method, args, span));
             }
         }
 
@@ -5168,7 +5179,26 @@ impl TypeChecker {
         // methods resolve by name all the same (#2369).
         if let ExprKind::Type(TypeExpr::Declared { name, args: type_args, .. }) = &object.kind {
             if Self::resolved_by_name(name) {
-                return Some(self.static_call_on_stdlib_type(call_id, name, type_args, object.span, method, args, span));
+                return Some(self.static_call_on_stdlib_type(call_id, None, name, type_args, object.span, method, args, span));
+            }
+        }
+
+        // `io.BufferedReader.new(src)`: a static call on a type a stdlib
+        // module exports, written through the module. Pinned to the module's
+        // declaration like the bare spelling; left to the general path, the
+        // receiver was a bare `Named(id)` with no type arguments and the call
+        // recorded no target, so a generic type's instance was never made
+        // (#2472). An enum variant (`net.Shutdown.Read`) is the branch below.
+        if let ExprKind::Field { object: head, field, .. } = &object.kind {
+            if let Some(id) = self.module_member_type(head, field) {
+                let is_variant = matches!(
+                    self.types.get(id),
+                    Some(TypeDef::Enum { variants, .. }) if variants.iter().any(|(v, _)| v == method)
+                );
+                if !is_variant {
+                    let field = field.clone();
+                    return Some(self.static_call_on_stdlib_type(call_id, Some(id), &field, &[], object.span, method, args, span));
+                }
             }
         }
 
@@ -5277,6 +5307,7 @@ impl TypeChecker {
     fn static_call_on_stdlib_type(
         &mut self,
         call_id: NodeId,
+        declared_id: Option<rask_types::TypeId>,
         base_name: &str,
         type_args: &[TypeExpr],
         object_span: Span,
@@ -5291,10 +5322,8 @@ impl TypeChecker {
         // copied into a program that declares its own `StringBuilder`
         // called the program's (#2145). The types `resolve_method`
         // answers by name keep the bare spelling it matches on.
-        let declared = self
-            .types
-            .get_type_id(base_name)
-            .filter(|_| !Self::resolved_by_name(base_name))
+        let declared = declared_id
+            .or_else(|| self.types.get_type_id(base_name).filter(|_| !Self::resolved_by_name(base_name)))
             .map(|id| {
                 self.static_receiver(id, base_name, type_args, object_span)
                     .unwrap_or(Type::Named(id))
@@ -8346,6 +8375,50 @@ impl TypeChecker {
             if let Some(bytes) = too_large {
                 self.errors.push(TypeError::ValueTooLarge { ty, bytes, span });
             }
+        }
+    }
+
+    /// `expr` fills a slot whose written type was refused and reported.
+    /// A fixed array of resources made there is the same mistake.
+    pub(super) fn refused_slot(&mut self, expr: &Expr) {
+        self.refused_slots.push(expr.span);
+    }
+
+    /// RC6: values that came out a fixed array of things that must be
+    /// consumed. Read after inference, since the slot a literal lands in can
+    /// make it a `Vec`. One mistake is one error: a value inside another
+    /// that is reported (an `if` arm, a struct literal's field), inside a
+    /// refused slot or under a refused written type isn't reported again.
+    pub(super) fn validate_pending_array_values(&mut self) {
+        let mut found: Vec<(Span, Type)> = Vec::new();
+        for (id, span) in std::mem::take(&mut self.pending_array_values) {
+            let Some(ty) = self.node_types.get(&id) else { continue };
+            let ty = self.ctx.apply(ty);
+            if self.types.resource_array(&ty).is_some() {
+                found.push((span, ty));
+            }
+        }
+        let inside = |a: &Span, b: &Span| a.file_id == b.file_id && b.start <= a.start && a.end <= b.end;
+        let refused = std::mem::take(&mut self.refused_slots);
+        // A type written inside the value, already reported:
+        // `Channel<[Conn; 1]>.buffered(1)`.
+        let written: Vec<Span> = self.errors.iter().filter_map(|e| match e {
+            TypeError::ResourceArray { span, .. } => Some(*span),
+            _ => None,
+        }).collect();
+        let mut reported = std::collections::HashSet::new();
+        for (span, ty) in &found {
+            let nested = found.iter().any(|(outer, _)| outer != span && inside(span, outer));
+            if nested
+                || refused.iter().any(|r| inside(span, r))
+                || written.iter().any(|w| inside(w, span))
+                || !reported.insert(*span)
+            {
+                continue;
+            }
+            let Some(array) = self.types.resource_array(ty) else { continue };
+            let within = (array != *ty).then(|| ty.clone());
+            self.errors.push(TypeError::ResourceArray { array, within, span: *span });
         }
     }
 

@@ -21,10 +21,11 @@ impl TypeChecker {
     /// those stay quiet: each position the program writes a type in reports
     /// through here exactly once.
     ///
-    /// Three things can be wrong: the shape (`Box2<i64, string>` on a
+    /// Four things can be wrong: the shape (`Box2<i64, string>` on a
     /// one-parameter `Box2`), which resolution itself refuses; a name that
-    /// names nothing (PC2); and a value past the size cap (VS12). Resolution
-    /// can't judge the last two, because an unknown name and a type parameter
+    /// names nothing (PC2); a value past the size cap (VS12); and a fixed
+    /// array of values that must be consumed (RC6). Resolution
+    /// can't judge the name or the size, because an unknown name and a type parameter
     /// come out the same, so they're asked here against the parameters in
     /// scope at this position. Resolution outside the checker (MIR's
     /// signatures) has no such scope and would size `Pair<T>` with `T` read
@@ -46,6 +47,11 @@ impl TypeChecker {
         }
         if let Some((ty, bytes)) = self.types.first_too_large(&resolved) {
             self.errors.push(TypeError::ValueTooLarge { ty, bytes, span });
+            return None;
+        }
+        if let Some(array) = self.types.resource_array(&resolved) {
+            let within = (array != resolved).then_some(resolved);
+            self.errors.push(TypeError::ResourceArray { array, within, span });
             return None;
         }
         Some(resolved)
