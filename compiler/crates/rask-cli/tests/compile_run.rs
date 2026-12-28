@@ -11793,3 +11793,65 @@ fn take_hint_offers_element_fields() {
         out
     );
 }
+
+// A `test` block becomes a function the runner calls. It used to be named
+// `__test_0`, which a program can write too: its own `__test_0` was then
+// dropped as a duplicate of the runner's, and every call to it failed to
+// lower, in `rask run` as well as `rask test`.
+#[test]
+fn a_program_function_named_like_a_test_body_is_kept() {
+    let src = "\
+func __test_0() -> i64 {
+    return 41
+}
+
+test \"calls it\" {
+    assert __test_0() == 41
+}
+
+func main() {
+    println(\"{__test_0() + 1}\")
+}
+";
+    let file = std::env::temp_dir().join(format!("rask_test_name_{}_{}.rk", std::process::id(), next_tmp_id()));
+    std::fs::write(&file, src).unwrap();
+    for args in [vec!["test"], vec!["test", "--interp"], vec!["run"]] {
+        let out = Command::new(rask_binary())
+            .args(&args)
+            .arg(&file)
+            .env("RASK_RUNTIME_DIR", runtime_dir())
+            .output()
+            .expect("failed to run rask");
+        let combined = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{args:?}:\n{combined}");
+        let expected = if args[0] == "run" { "42" } else { "1 passed" };
+        assert!(combined.contains(expected), "{args:?}:\n{combined}");
+    }
+}
+
+// A program's own empty `func drop` shares its name with a body-less stdlib
+// native. Whether a function is compiled was decided by that name, so the
+// program's was skipped and the call failed in codegen.
+#[test]
+fn a_program_function_named_like_a_stdlib_native_is_compiled() {
+    let src = "\
+func drop(x: i64) {}
+
+func main() {
+    drop(3)
+    println(\"done\")
+}
+";
+    let file = std::env::temp_dir().join(format!("rask_native_name_{}_{}.rk", std::process::id(), next_tmp_id()));
+    std::fs::write(&file, src).unwrap();
+    for args in [vec!["run"], vec!["run", "--interp"]] {
+        let out = Command::new(rask_binary())
+            .args(&args)
+            .arg(&file)
+            .env("RASK_RUNTIME_DIR", runtime_dir())
+            .output()
+            .expect("failed to run rask");
+        let combined = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && combined.contains("done"), "{args:?}:\n{combined}");
+    }
+}

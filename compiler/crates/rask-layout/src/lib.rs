@@ -36,6 +36,17 @@ impl LayoutKey {
     pub fn instance(id: TypeId, args: Vec<Type>) -> Self {
         Self { id, args }
     }
+
+    /// The checked type this key lays out.
+    pub fn ty(&self) -> Type {
+        if self.args.is_empty() {
+            return Type::Named(self.id);
+        }
+        Type::Generic {
+            base: self.id,
+            args: self.args.iter().map(|t| GenericArg::Type(Box::new(t.clone()))).collect(),
+        }
+    }
 }
 
 /// What `settle` does with a part of a type that has no layout: a type

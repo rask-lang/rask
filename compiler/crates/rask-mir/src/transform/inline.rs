@@ -25,6 +25,7 @@ use rask_ast::ty::ParamMode;
 use crate::analysis::call_graph::CallGraph;
 use crate::operand::{BinOp, MirConst};
 use crate::{
+    FuncId,
     BlockId, LocalId, MirBlock, MirFunction, MirLocal, MirOperand,
     MirRValue, MirStmt, MirStmtKind, MirTerminator, MirTerminatorKind, MirType, Span,
 };
@@ -53,8 +54,8 @@ const MAX_INLINE_DEPTH: usize = 8;
 ///
 /// Returns DI5 inline region metadata as a side-channel (caller name → regions).
 /// This keeps debug concerns out of MirFunction.
-pub fn inline_functions(fns: &mut Vec<MirFunction>, target: rask_ast::Target) -> HashMap<String, Vec<InlineRegion>> {
-    let mut inline_metadata: HashMap<String, Vec<InlineRegion>> = HashMap::new();
+pub fn inline_functions(fns: &mut Vec<MirFunction>, target: rask_ast::Target) -> HashMap<FuncId, Vec<InlineRegion>> {
+    let mut inline_metadata: HashMap<FuncId, Vec<InlineRegion>> = HashMap::new();
 
     // Build call graph for heuristics
     let cg = CallGraph::build(fns);
@@ -67,13 +68,13 @@ pub fn inline_functions(fns: &mut Vec<MirFunction>, target: rask_ast::Target) ->
     // body, so the writeback would land in the fresh local instead of the
     // caller's storage.
     let writers = params_written_through(fns);
-    let callee_bodies: HashMap<String, MirFunction> = fns
+    let callee_bodies: HashMap<FuncId, MirFunction> = fns
         .iter()
-        .filter(|f| should_inline(&cg, &f.name) || (f.inline_hint && !cg.is_recursive(&f.name)))
-        .filter(|f| !writers.get(&f.name).is_some_and(|s| !s.is_empty()))
+        .filter(|f| should_inline(&cg, f.id) || (f.inline_hint && !cg.is_recursive(f.id)))
+        .filter(|f| !writers.get(&f.id).is_some_and(|s| !s.is_empty()))
         .filter(|f| !builds_borrowing_closure(f))
         .filter(|f| locals_size(f, target) <= crate::FRAME_CHECKED_IN_PLACE)
-        .map(|f| (f.name.clone(), f.clone()))
+        .map(|f| (f.id, f.clone()))
         .collect();
 
     if callee_bodies.is_empty() {
@@ -253,11 +254,11 @@ fn placed_locals(f: &MirFunction) -> std::collections::HashSet<LocalId> {
 /// shape only because it is a pointer *value*, which still points at the
 /// caller's variable after being copied; an aggregate's local *is* the
 /// storage, so copying it is what loses the write.
-pub(crate) fn params_written_through(fns: &[MirFunction]) -> HashMap<String, std::collections::HashSet<usize>> {
+pub(crate) fn params_written_through(fns: &[MirFunction]) -> HashMap<FuncId, std::collections::HashSet<usize>> {
     use std::collections::HashSet;
 
-    let known: HashMap<&str, &MirFunction> =
-        fns.iter().map(|f| (f.name.as_str(), f)).collect();
+    let known: HashMap<FuncId, &MirFunction> =
+        fns.iter().map(|f| (f.id, f)).collect();
 
     // What each body writes, parameters and by-reference captures alike. A
     // `for` body over a sequence is a closure that reaches the loop's
@@ -266,7 +267,7 @@ pub(crate) fn params_written_through(fns: &[MirFunction]) -> HashMap<String, std
     // function looked like it left `w` alone, the caller kept freeing its own
     // copy of the old value, and the value the loop handed on was freed
     // twice (#2182).
-    let mut written: HashMap<String, HashSet<Root>> = HashMap::new();
+    let mut written: HashMap<FuncId, HashSet<Root>> = HashMap::new();
 
     // Seed with direct stores. An element store is one: `a[0] = x` on a
     // `mutate a: [string; 2]` writes the caller's array, and inlined onto a
@@ -293,7 +294,7 @@ pub(crate) fn params_written_through(fns: &[MirFunction]) -> HashMap<String, std
                 }
             }
         }
-        written.insert(f.name.clone(), set);
+        written.insert(f.id, set);
     }
 
     // Propagate through forwarding and through closures made over the
@@ -311,8 +312,8 @@ pub(crate) fn params_written_through(fns: &[MirFunction]) -> HashMap<String, std
                 for s in &b.statements {
                     // A closure made here over the storage by reference
                     // writes it wherever its body writes that capture.
-                    if let MirStmtKind::ClosureCreate { func_name, captures, .. } = &s.kind {
-                        let body = known.get(func_name.as_str()).map(|_| written.get(func_name));
+                    if let MirStmtKind::ClosureCreate { func: body_id, captures, .. } = &s.kind {
+                        let body = known.get(body_id).map(|_| written.get(body_id));
                         for c in captures.iter().filter(|c| c.by_ref) {
                             let Some(&r) = alias.get(&c.local_id) else { continue };
                             let writes = match body {
@@ -330,7 +331,7 @@ pub(crate) fn params_written_through(fns: &[MirFunction]) -> HashMap<String, std
                     // closure or an interface method has no body here to
                     // inspect, so it is an unknown callee.
                     let (callee, args, receiver) = match &s.kind {
-                        MirStmtKind::Call { func, args, .. } => (Some(func.name.as_str()), args, None),
+                        MirStmtKind::Call { func, args, .. } => (func.func_id(), args, None),
                         MirStmtKind::ClosureCall { args, .. } => (None, args, None),
                         // The receiver too: a `mutate self` method writes
                         // through it, and a lent one is the caller's storage.
@@ -351,8 +352,8 @@ pub(crate) fn params_written_through(fns: &[MirFunction]) -> HashMap<String, std
                         if !shaped(&id, r) {
                             continue;
                         }
-                        let callee_writes = match callee.filter(|name| known.contains_key(name)) {
-                            Some(name) => written.get(name).is_some_and(|s| s.contains(&Root::Param(j))),
+                        let callee_writes = match callee.filter(|id| known.contains_key(id)) {
+                            Some(id) => written.get(&id).is_some_and(|s| s.contains(&Root::Param(j))),
                             // Nothing to inspect — assume the worst.
                             None => true,
                         };
@@ -362,7 +363,7 @@ pub(crate) fn params_written_through(fns: &[MirFunction]) -> HashMap<String, std
                     }
                 }
             }
-            if let Some(set) = written.get_mut(&f.name) {
+            if let Some(set) = written.get_mut(&f.id) {
                 for r in add {
                     changed |= set.insert(r);
                 }
@@ -414,15 +415,15 @@ fn locals_size(f: &MirFunction, target: rask_ast::Target) -> u32 {
     f.locals.iter().fold(0u32, |sum, l| sum.saturating_add(rask_layout::size_of(&l.ty, target)))
 }
 
-fn should_inline(cg: &CallGraph, callee_name: &str) -> bool {
-    if cg.is_recursive(callee_name) {
+fn should_inline(cg: &CallGraph, callee: FuncId) -> bool {
+    if cg.is_recursive(callee) {
         return false;
     }
 
-    let stmt_count = cg.statement_count(callee_name);
+    let stmt_count = cg.statement_count(callee);
 
     // IN3: called once → always inline
-    if cg.called_once(callee_name) {
+    if cg.called_once(callee) {
         return true;
     }
 
@@ -437,10 +438,10 @@ fn should_inline(cg: &CallGraph, callee_name: &str) -> bool {
 /// merge block receives post-call statements.
 fn inline_into_function(
     func: &mut MirFunction,
-    callee_bodies: &HashMap<String, MirFunction>,
+    callee_bodies: &HashMap<FuncId, MirFunction>,
     cg: &CallGraph,
     depth: usize,
-    inline_metadata: &mut HashMap<String, Vec<InlineRegion>>,
+    inline_metadata: &mut HashMap<FuncId, Vec<InlineRegion>>,
 ) {
     if depth >= MAX_INLINE_DEPTH {
         return;
@@ -450,7 +451,7 @@ fn inline_into_function(
     // sets how deep it can go. A callee with locals in memory would add them
     // to every level, even when it only runs at the bottom: a 4.8K array in
     // a base-case helper overflowed `rec(3000)` natively.
-    let caller_recursive = cg.is_recursive(&func.name);
+    let caller_recursive = cg.is_recursive(func.id);
 
     // Process block by block. We may add new blocks during iteration,
     // but only process the original ones for inlining candidates.
@@ -462,8 +463,7 @@ fn inline_into_function(
                 let stmt = &func.blocks[block_idx].statements[stmt_idx];
                 match &stmt.kind {
                     MirStmtKind::Call { func: callee_ref, .. } => {
-                        !callee_ref.is_extern
-                            && callee_bodies.get(&callee_ref.name).is_some_and(|callee| {
+                        callee_ref.func_id().and_then(|id| callee_bodies.get(&id)).is_some_and(|callee| {
                                 !caller_recursive || !callee.locals.iter().any(|l| l.ty.needs_slot())
                             })
                     }
@@ -493,29 +493,30 @@ fn try_inline_call(
     caller: &mut MirFunction,
     block_idx: usize,
     stmt_idx: usize,
-    callee_bodies: &HashMap<String, MirFunction>,
+    callee_bodies: &HashMap<FuncId, MirFunction>,
     _cg: &CallGraph,
     _depth: usize,
-    inline_metadata: &mut HashMap<String, Vec<InlineRegion>>,
+    inline_metadata: &mut HashMap<FuncId, Vec<InlineRegion>>,
 ) -> bool {
     // Extract call info
-    let (dst, callee_name, args, call_span) = {
+    let (dst, callee_id, args, call_span) = {
         let stmt = &caller.blocks[block_idx].statements[stmt_idx];
         match &stmt.kind {
             MirStmtKind::Call { dst, func, args } => {
-                (dst.clone(), func.name.clone(), args.clone(), stmt.span)
+                let Some(id) = func.func_id() else { return false };
+                (dst.clone(), id, args.clone(), stmt.span)
             }
             _ => return false,
         }
     };
 
-    let callee = match callee_bodies.get(&callee_name) {
+    let callee = match callee_bodies.get(&callee_id) {
         Some(c) => c,
         None => return false,
     };
 
     // Don't inline into self
-    if caller.name == callee_name {
+    if caller.id == callee_id {
         return false;
     }
 
@@ -759,10 +760,10 @@ fn try_inline_call(
     let callee_body_span = compute_body_span(callee);
     if callee_body_span.end > 0 {
         inline_metadata
-            .entry(caller.name.clone())
+            .entry(caller.id)
             .or_default()
             .push(InlineRegion {
-                callee_name: callee_name.clone(),
+                callee_name: callee.name.clone(),
                 call_site: call_span,
                 callee_body_span,
             });
@@ -927,14 +928,14 @@ fn remap_stmt(
         MirStmtKind::EnsurePop => MirStmtKind::EnsurePop,
         MirStmtKind::ClosureCreate {
             dst,
-            func_name,
+            func,
             captures,
             heap,
             task_bound,
         } => MirStmtKind::ClosureCreate {
             task_bound: *task_bound,
             dst: local_map.get(dst).copied().unwrap_or(*dst),
-            func_name: func_name.clone(),
+            func: *func,
             captures: captures
                 .iter()
                 .map(|c| crate::ClosureCapture {
@@ -1368,8 +1369,10 @@ mod tests {
     fn make_simple_callee() -> MirFunction {
         // func double(x: i32) -> i32 { return x * 2 }
         MirFunction {
+            id: crate::fid("double"),
             name: "double".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1443,8 +1446,10 @@ mod tests {
     fn make_caller() -> MirFunction {
         // func main() -> i32 { let y = double(5); return y }
         MirFunction {
+            id: crate::fid("main"),
             name: "main".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1493,7 +1498,7 @@ mod tests {
                 statements: vec![
                     MirStmt::dummy(MirStmtKind::Call {
                         dst: Some(LocalId(0)),
-                        func: FunctionRef::internal("double".to_string()),
+                        func: FunctionRef::func(crate::fid("double")),
                         args: vec![MirOperand::Constant(MirConst::Int(5))],
                     }),
                 ],
@@ -1516,12 +1521,13 @@ mod tests {
     fn big_callee_still_called(hint: bool) -> bool {
         let mut callee = make_simple_callee();
         callee.name = "big".to_string();
+        callee.id = crate::fid("big");
         callee.inline_hint = hint;
         let stmt = callee.blocks[0].statements[0].clone();
         callee.blocks[0].statements = vec![stmt; MAX_INLINE_STMTS + 10];
         let call = MirStmt::dummy(MirStmtKind::Call {
             dst: Some(LocalId(0)),
-            func: FunctionRef::internal("big".to_string()),
+            func: FunctionRef::func(crate::fid("big")),
             args: vec![MirOperand::Constant(MirConst::Int(5))],
         });
         let mut caller = make_caller();
@@ -1529,7 +1535,7 @@ mod tests {
         let mut fns = vec![caller, callee];
         let _ = inline_functions(&mut fns, rask_ast::Target::LP64);
         fns[0].blocks.iter().flat_map(|b| &b.statements).any(|s| {
-            matches!(&s.kind, MirStmtKind::Call { func, .. } if func.name == "big")
+            matches!(&s.kind, MirStmtKind::Call { func, .. } if func.func_id() == Some(crate::fid("big")))
         })
     }
 
@@ -1561,8 +1567,10 @@ mod tests {
     /// nothing wrote the tag at all.
     fn inline_bare_return(ret_ty: MirType) -> Option<(LocalId, i64)> {
         let callee = MirFunction {
+            id: crate::fid("check"),
             name: "check".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1619,8 +1627,10 @@ mod tests {
             item_mode_from_body: false,
         };
         let caller = MirFunction {
+            id: crate::fid("main"),
             name: "main".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1668,7 +1678,7 @@ mod tests {
                 id: BlockId(0),
                 statements: vec![MirStmt::dummy(MirStmtKind::Call {
                     dst: Some(LocalId(0)),
-                    func: FunctionRef::internal("check".to_string()),
+                    func: FunctionRef::func(crate::fid("check")),
                     args: vec![],
                 })],
                 terminator: MirTerminator::dummy(MirTerminatorKind::Return { value: None }),
@@ -1726,8 +1736,10 @@ mod tests {
     fn no_inline_recursive() {
         let mut fns = vec![
             MirFunction {
+                id: crate::fid("factorial"),
                 name: "factorial".to_string(),
                 moving_locals: Default::default(),
+                unwind_glue: None,
                 declared_params: Default::default(),
                 inlined_params: Default::default(),
                 borrowed_captures: Default::default(),
@@ -1778,7 +1790,7 @@ mod tests {
                     id: BlockId(0),
                     statements: vec![MirStmt::dummy(MirStmtKind::Call {
                         dst: Some(LocalId(1)),
-                        func: FunctionRef::internal("factorial".to_string()),
+                        func: FunctionRef::func(crate::fid("factorial")),
                         args: vec![MirOperand::Local(LocalId(0))],
                     })],
                     terminator: MirTerminator::dummy(MirTerminatorKind::Return {
@@ -1806,8 +1818,10 @@ mod tests {
     fn forwards_param_to(call: MirStmtKind) -> MirFunction {
         let cell = MirType::Struct(crate::types::StructLayoutId::new(0, 8, 8));
         MirFunction {
+            id: crate::fid("write"),
             name: "write".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1880,8 +1894,8 @@ mod tests {
             modes: vec![rask_ast::ty::ParamMode::Borrow; 1],
         });
         let written = params_written_through(&[f]);
-        assert!(written["write"].contains(&0), "self goes to the closure by address");
-        assert!(!written["write"].contains(&1), "the closure value itself is only read");
+        assert!(written[&crate::fid("write")].contains(&0), "self goes to the closure by address");
+        assert!(!written[&crate::fid("write")].contains(&1), "the closure value itself is only read");
     }
 
     #[test]
@@ -1896,14 +1910,16 @@ mod tests {
             mutated: vec![false],
         });
         let written = params_written_through(&[f]);
-        assert!(written["write"].contains(&0));
+        assert!(written[&crate::fid("write")].contains(&0));
     }
 
     #[test]
     fn no_inline_extern() {
         let mut fns = vec![MirFunction {
+            id: crate::fid("main"),
             name: "main".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -1973,7 +1989,7 @@ mod tests {
     fn should_inline_called_once_even_if_large() {
         let cg_call_count = {
             let mut m = HashMap::new();
-            m.insert("big_helper".to_string(), 1u32);
+            m.insert(crate::fid("big_helper"), 1u32);
             m
         };
         // A function called once with 50 statements should still be inlined (IN3)
@@ -1982,12 +1998,12 @@ mod tests {
             call_count: cg_call_count,
             stmt_count: {
                 let mut m = HashMap::new();
-                m.insert("big_helper".to_string(), 50);
+                m.insert(crate::fid("big_helper"), 50);
                 m
             },
             recursive: std::collections::HashSet::new(),
         };
-        assert!(should_inline(&cg, "big_helper"));
+        assert!(should_inline(&cg, crate::fid("big_helper")));
     }
 
     #[test]
@@ -1996,16 +2012,16 @@ mod tests {
             callees: HashMap::new(),
             call_count: {
                 let mut m = HashMap::new();
-                m.insert("big_fn".to_string(), 3u32);
+                m.insert(crate::fid("big_fn"), 3u32);
                 m
             },
             stmt_count: {
                 let mut m = HashMap::new();
-                m.insert("big_fn".to_string(), 50);
+                m.insert(crate::fid("big_fn"), 50);
                 m
             },
             recursive: std::collections::HashSet::new(),
         };
-        assert!(!should_inline(&cg, "big_fn"));
+        assert!(!should_inline(&cg, crate::fid("big_fn")));
     }
 }

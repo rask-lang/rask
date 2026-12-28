@@ -131,7 +131,7 @@ impl<'a> MirLowerer<'a> {
         self.builder.switch_to_block(block);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: None,
-            func: FunctionRef::internal("panic".to_string()),
+            func: FunctionRef::native("panic".to_string()),
             args: vec![MirOperand::Constant(MirConst::String("no matching arm in match".to_string()))],
         }));
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Unreachable));
