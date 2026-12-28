@@ -1839,7 +1839,9 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
         let mut grew = false;
         for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
             let MirStmtKind::Assign { dst, rvalue } = &stmt.kind else { continue };
-            if named(*dst) || root.contains_key(dst) {
+            // A copy is its own value, not another name for its source:
+            // `let c = *hb` on a `Heap<i64?>` reads the box and leaves it.
+            if named(*dst) || root.contains_key(dst) || func.copies_in.contains(dst) {
                 continue;
             }
             let (src, by_address) = match rvalue {

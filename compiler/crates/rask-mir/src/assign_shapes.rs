@@ -98,7 +98,7 @@ fn make_wraps_explicit_in(func: &mut MirFunction, mismatches: &mut Vec<String>) 
                 out.push(stmt);
                 continue;
             };
-            if !wraps(rvalue, &types) {
+            if !wraps(rvalue, types.get(&dst).expect("matched above"), &types) {
                 out.push(stmt);
                 continue;
             }
@@ -135,10 +135,18 @@ fn make_wraps_explicit_in(func: &mut MirFunction, mismatches: &mut Vec<String>) 
 
 /// Whether an assignment into an optional builds one around its value, as
 /// opposed to copying one the rvalue already is.
-fn wraps(rvalue: &MirRValue, types: &HashMap<LocalId, MirType>) -> bool {
+fn wraps(rvalue: &MirRValue, dst: &MirType, types: &HashMap<LocalId, MirType>) -> bool {
     match rvalue {
         MirRValue::WrapSome(_) => false,
-        MirRValue::Use(MirOperand::Local(src)) => !matches!(types.get(src), Some(MirType::Option(_))),
+        MirRValue::Use(MirOperand::Local(src)) => match types.get(src) {
+            Some(MirType::Option(_)) => false,
+            // `*hb` on a `Heap<i64?>` reads the optional in the block: a copy.
+            // Wrapping the box makes a `Heap<i64?>?`, never the payload's own
+            // type. Read as a wrap, `let c = *hb` came back present with the
+            // block's address as its payload (#2432).
+            Some(MirType::Heap(payload)) => **payload != *dst,
+            _ => true,
+        },
         MirRValue::Use(MirOperand::Constant(_)) => true,
         // A field read of an optional field hands back the field's address.
         MirRValue::Field { .. } => false,

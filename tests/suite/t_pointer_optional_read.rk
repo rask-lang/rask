@@ -5,6 +5,8 @@
 // `*q` on a `*i64?` the same, and `take p.s` handed back an empty string
 // while emptying the slot (#2432).
 
+import memory.Heap
+
 struct Step {
     label: string
     s: string?
@@ -51,4 +53,34 @@ test "take through a pointer hands back what was there" {
     assert st.s is none
     assert st.n is none
     assert st.label == "a"
+}
+
+test "read and write through a pointer to an optional" {
+    mut o: i64? = 33
+    let po = &o
+    unsafe {
+        let r = po.read()
+        assert (r ?? -1) == 33
+        po.write(5)
+    }
+    assert (o ?? -1) == 5
+    mut s: string? = "a".to_uppercase()
+    let ps = &s
+    unsafe {
+        ps.write("b".to_uppercase())
+        assert (ps.read() ?? "-") == "B"
+    }
+}
+
+test "a deref of a box holding an optional" {
+    let i5: i64? = 5
+    let hb: Heap<i64?> = Heap(i5)
+    ensure drop(hb)
+    let c = *hb
+    assert (c ?? -1) == 5
+    assert (*hb ?? -1) == 5
+    let s: string? = "s".to_uppercase()
+    let hs: Heap<string?> = Heap(s)
+    ensure drop(hs)
+    assert (*hs ?? "-") == "S"
 }

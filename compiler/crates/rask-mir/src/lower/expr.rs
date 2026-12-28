@@ -3059,6 +3059,28 @@ impl<'a> MirLowerer<'a> {
                         unreachable!("just matched")
                     };
                     let payload = payload.as_ref().clone();
+                    // A relabelled box can't stand in for an optional: a
+                    // later `tag(..)` or `??` would read the box's own address
+                    // as the optional (`*hs ?? "-"` gave ""). Read into a
+                    // temporary of the payload's type, it reads the block
+                    // (see `assign_shapes::wraps`). A payload that copies is a
+                    // copy and leaves the box with its owner; one that moves
+                    // is still the box's to the move check.
+                    if let MirType::Option(_) = payload {
+                        let dst = self.builder.alloc_temp(payload.clone());
+                        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                            dst,
+                            rvalue: MirRValue::Use(operand_op),
+                        }));
+                        let copies = self
+                            .ctx
+                            .lookup_raw_type(operand.id)
+                            .is_some_and(|t| self.ctx.is_copy(t.peel_heap()));
+                        if copies {
+                            self.builder.note_copy_in(dst);
+                        }
+                        return Ok((MirOperand::Local(dst), payload));
+                    }
                     if payload.passed_by_address() {
                         return Ok((operand_op, payload));
                     }
@@ -8776,12 +8798,17 @@ impl<'a> MirLowerer<'a> {
         let (addr, ty) = self.pointer_place_address(expr)?;
         if ty.passed_by_address() {
             self.emit_pointer_check(&addr, false, rask_layout::size_of(&ty, self.ctx.target()) as i64);
-            let dst = self.builder.alloc_temp(ty.clone());
-            let rvalue = self.aggregate_at(addr, &ty);
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst, rvalue }));
-            return Ok((MirOperand::Local(dst), ty));
+            return Ok((self.copy_aggregate_at(addr, &ty), ty));
         }
         Ok(self.emit_pointee_load(addr, ty))
+    }
+
+    /// A temporary holding a copy of the aggregate at `addr`.
+    fn copy_aggregate_at(&mut self, addr: MirOperand, ty: &MirType) -> MirOperand {
+        let dst = self.builder.alloc_temp(ty.clone());
+        let rvalue = self.aggregate_at(addr, ty);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst, rvalue }));
+        MirOperand::Local(dst)
     }
 
     /// The aggregate of type `ty` lying at `addr`, for an assignment to copy.
@@ -8790,8 +8817,9 @@ impl<'a> MirLowerer<'a> {
     /// "wrap this word": a plain value assigned to a `T?` is a present one,
     /// and `assign_shapes` writes it as `Some(addr)`. Reading `p.n` on an
     /// `n: i64?` came back present with the address as its payload, and
-    /// `take p.s` handed back an empty string (#2432). A field read at offset
-    /// zero is the copy-from-here form an optional destination keeps.
+    /// `take p.s` handed back an empty string (#2432); so did `p.read()`. A
+    /// field read at offset zero is the copy-from-here form an optional
+    /// destination keeps.
     pub(crate) fn aggregate_at(&self, addr: MirOperand, ty: &MirType) -> MirRValue {
         match ty {
             MirType::Option(_) => MirRValue::Field {
@@ -9020,6 +9048,9 @@ impl<'a> MirLowerer<'a> {
                 }
                 if let Some(want) = self.aggregate_pointee(object) {
                     self.emit_pointer_check(obj_op, false, rask_layout::size_of(&want, self.ctx.target()) as i64);
+                    if let MirType::Option(_) = want {
+                        return Ok(Some((self.copy_aggregate_at(obj_op.clone(), &want), want)));
+                    }
                     return Ok(Some((obj_op.clone(), want)));
                 }
             }
@@ -9029,7 +9060,10 @@ impl<'a> MirLowerer<'a> {
                 .or_else(|| self.aggregate_pointee(object));
             if let Some(want) = stored {
                 if method == "write" && args.len() == 1 {
-                    let (val, _) = self.lower_expr(&args[0].expr)?;
+                    // `po.write(5)` on a `*i64?` stores a present optional,
+                    // not 16 bytes copied from address 5.
+                    let (val, val_ty) = self.lower_expr(&args[0].expr)?;
+                    let (val, _) = self.coerce_arg(val, val_ty, &want, false);
                     let val = self.as_slot_value(val, &want);
                     let addr = match obj_op {
                         MirOperand::Local(id) => *id,
