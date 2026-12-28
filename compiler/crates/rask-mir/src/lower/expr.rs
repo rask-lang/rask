@@ -6714,10 +6714,6 @@ impl<'a> MirLowerer<'a> {
             return Ok(r);
         }
 
-        if let Some(r) = self.try_lower_module_type_method(expr, object, method, args)? {
-            return Ok(r);
-        }
-
         if let Some(r) = self.try_lower_type_name_call(expr, object, method, args)? {
             return Ok(r);
         }
@@ -7082,8 +7078,21 @@ impl<'a> MirLowerer<'a> {
         // A template copy names its type by declaration (#2369). The checker
         // resolved the call against that declaration; the name is only the
         // fallback spelling of the callee.
+        //
+        // A type reached through its module (`collections.Vec`, `sync.Atomic`)
+        // is the same type as the bare spelling, so it takes the same road:
+        // the builtin constructors below fill in arguments the program never
+        // wrote (element size, alignment), keyed on the type's name. A path
+        // that only called `Vec_new` with the written arguments left those
+        // out (#2491). Its name is settled by the resolver, so neither a
+        // local nor an alias of the same spelling stands in for it.
         let (name, declared) = match &object.kind {
             ExprKind::Type(rask_ast::ty::TypeExpr::Declared { name, .. }) => (Some(name.as_str()), true),
+            ExprKind::Field { object: head, field, .. }
+                if self.ctx.names_a_module(head.id) && self.ctx.names_a_type(object.id) =>
+            {
+                (Some(field.as_str()), true)
+            }
             _ => (object.name(), false),
         };
         if let Some(name) = name {
@@ -7109,7 +7118,7 @@ impl<'a> MirLowerer<'a> {
                 None => self.ctx.type_defs.module_named(name).unwrap_or(name),
             };
             // A `comptime N` is the number this instance binds, not a type.
-            if !self.locals.contains_key(name) && self.comptime_len_here(name).is_none() {
+            if declared || (!self.locals.contains_key(name) && self.comptime_len_here(name).is_none()) {
                         // Cross-package call: pkg.func() → direct call to func
                         // Skip builtin stdlib modules — they use prefixed names
                         // (e.g. net.tcp_listen → net_tcp_listen) handled by
@@ -8617,44 +8626,6 @@ impl<'a> MirLowerer<'a> {
         let mut variants = self.ctx.enum_variants_at(object.id)?;
         (variants.any(|v| v == method) || rask_ast::decl::GENERATED_ENUM_STATICS.contains(&method))
             .then(|| type_name.clone())
-    }
-
-    /// `module.Type.method()` → flattened `Type_method` qualified call.
-    fn try_lower_module_type_method(
-        &mut self,
-        expr: &Expr,
-        object: &Expr,
-        method: &String,
-        args: &[CallArg],
-    ) -> Result<Option<TypedOperand>, LoweringError> {
-        // Module.Type.method() pattern: time.Instant.now() → Instant_now.
-        // The resolver bound the qualifier to a module and the whole to a
-        // type; a local, a module const, an enum value (`Level.Low.label()`,
-        // #400) or a scalar constant (`f64.INFINITY.neg()`) is none of those.
-        if let ExprKind::Field { object: inner_obj, field: type_name, .. } = &object.kind {
-            if self.ctx.names_a_module(inner_obj.id) && self.ctx.names_a_type(object.id) {
-                let callee = self
-                    .ctx
-                    .call_target(expr.id)
-                    .unwrap_or_else(|| crate::Callee::Native(format!("{}_{}", type_name, method)));
-                let mut arg_operands = Vec::new();
-                for arg in args {
-                    let (op, _) = self.lower_expr(&arg.expr)?;
-                    arg_operands.push(op);
-                }
-                let ret_ty = self
-                    .sig_ret_ty(&callee)
-                    .unwrap_or_else(|| self.call_ret_ty(&callee, expr.id));
-                let result_local = self.builder.alloc_temp(ret_ty.clone());
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
-                    dst: Some(result_local),
-                    func: self.ctx.call_ref(callee),
-                    args: arg_operands,
-                }));
-                return Ok(Some((MirOperand::Local(result_local), ret_ty)));
-            }
-        }
-        Ok(None)
     }
 
     /// Byte size of what `expr`'s pointer points at — `*u8` → 1, `*i64` → 8.
