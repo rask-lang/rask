@@ -1064,6 +1064,7 @@ impl Resolver {
                 DeclKind::Interface(i) => i.is_pub,
                 DeclKind::TypeAlias(a) => a.is_pub,
                 DeclKind::Union(u) => u.is_pub,
+                DeclKind::Const(c) => c.is_pub,
                 _ => false,
             };
             public && r.in_dependency(d)
@@ -1102,6 +1103,7 @@ impl Resolver {
                 | DeclKind::Interface(_)
                 | DeclKind::TypeAlias(_)
                 | DeclKind::Union(_)
+                | DeclKind::Const(_)
         );
         let scope = if own_scope { self.top_level_scope(decl) } else { ScopeId(0) };
         self.scopes.enter(scope);
@@ -1155,6 +1157,7 @@ impl Resolver {
                     if let Some(symbol) = self.dependency_symbol(decl, &const_decl.name) {
                         self.link_symbols.insert(decl.id, symbol);
                     }
+                    return Some(sym_id);
                 }
                 DeclKind::TypeAlias(alias) => {
                     self.check_shadows_import(&alias.name, decl.span);
@@ -2366,13 +2369,17 @@ impl Resolver {
         let root = name.split('.').next().unwrap_or(name);
         // A local with the import's name hides it: in `func f(time: i64)`,
         // reading `time` reads the parameter.
-        let local = self.scopes.lookup(root).and_then(|id| self.symbols.get(id)).is_some_and(|sym| {
-            matches!(sym.kind, SymbolKind::Variable { .. } | SymbolKind::Constant { .. } | SymbolKind::Parameter { .. })
+        // Another package's constant is what `import pkg.{LIMIT}` bound, so
+        // reading it is a use of that import.
+        let pkg = self.package_of(span);
+        let local = self.scopes.lookup(root).and_then(|id| self.symbols.get(id)).is_some_and(|sym| match sym.kind {
+            SymbolKind::Variable { .. } | SymbolKind::Parameter { .. } => true,
+            SymbolKind::Constant { .. } => self.package_of(sym.span) == pkg,
+            _ => false,
         });
         if local {
             return;
         }
-        let pkg = self.package_of(span);
         self.used_names.insert((pkg, root.to_string()));
     }
 
@@ -3709,8 +3716,14 @@ impl Resolver {
                 // names a variant or a type; a binding is one identifier.
                 if name.contains('.') || self.pattern_name_is_not_a_binding(name) {
                     self.note_use(name, pattern.span);
-                    // A constant read here is a use like any other.
-                    if let Some(id) = self.scopes.lookup(name) {
+                    // A constant read here is a use like any other, also one
+                    // reached through its package: `libpkg.LIMIT => …`.
+                    let through_package = name.split_once('.').and_then(|(head, member)| {
+                        let sym = self.symbols.get(self.scopes.lookup(head)?)?;
+                        let SymbolKind::ExternalPackage { package_id } = sym.kind else { return None };
+                        self.package_exports.get(&package_id)?.get(member).copied()
+                    });
+                    if let Some(id) = through_package.or_else(|| self.scopes.lookup(name)) {
                         if matches!(self.symbols.get(id).map(|s| &s.kind), Some(SymbolKind::Variable { .. } | SymbolKind::Constant { .. })) {
                             self.resolutions.insert(pattern.id, id);
                         }

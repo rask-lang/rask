@@ -1798,8 +1798,11 @@ fn call_module_functions_bare(mut resolved: ResolvedProgram, decls: &mut [Decl])
             let ExprKind::MethodCall { object, method, args, type_args } = &mut e.kind else {
                 return;
             };
+            // `libpkg.PICK()` calls the function a package's constant holds.
             let through_module = matches!(kind_of(self.resolved, object.id), Some(SymbolKind::BuiltinModule { .. }))
-                || (is_package(self.resolved, object.id) && is_function(self.resolved, e.id));
+                || (is_package(self.resolved, object.id)
+                    && (is_function(self.resolved, e.id)
+                        || matches!(kind_of(self.resolved, e.id), Some(SymbolKind::Constant { .. }))));
             if !through_module {
                 return;
             }

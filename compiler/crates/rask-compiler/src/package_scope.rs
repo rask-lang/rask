@@ -82,7 +82,8 @@ pub fn qualify_declarations(decls: &mut [Decl], pkg: &str) -> HashMap<String, St
             | DeclKind::Enum(_)
             | DeclKind::Interface(_)
             | DeclKind::TypeAlias(_)
-            | DeclKind::Union(_) => {
+            | DeclKind::Union(_)
+            | DeclKind::Const(_) => {
                 if let Some(name) = decl.name() {
                     kept.insert(name.to_string(), name.to_string());
                 }
