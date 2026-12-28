@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a Rask closure type in a C signature (#2408). C wants a
+// function pointer, `*func(...)`; handed a closure, it jumped into the
+// closure's heap block as if it were code and crashed.
+
+struct Handlers {
+    cb: func(i64) -> i64
+}
+
+struct Boxed<T> {
+    v: T
+}
+
+struct Ops {
+    cb: *func(i64) -> i64
+}
+
+type Cmp = func(i64) -> i64
+
+type CmpPtr = *func(i64) -> i64
+
+// ERROR: a closure parameter where C wants a function pointer [E1001]
+extern "C" func k_call(f: func(i64) -> i64) -> i64
+
+// ERROR: a closure among a function pointer's own parameters [E1001]
+extern "C" func k_nested(f: *func(func(i64) -> i64) -> i64) -> i64
+
+// ERROR: a struct field that is a closure, passed by value [E1001]
+extern "C" func k_struct(h: Handlers) -> i64
+
+// ERROR: a closure returned to C [E1001]
+extern "C" func make() -> func(i64) -> i64 {
+    return |x: i64| -> i64 { return x }
+}
+
+// ERROR: a struct C reads through a pointer [E1001]
+extern "C" func k_by_ptr(h: *Handlers) -> i64
+
+// ERROR: a newtype over a closure [E1001]
+extern "C" func k_named(f: Cmp) -> i64
+
+// ERROR: a closure as a generic struct's type argument [E1001]
+extern "C" func k_generic(h: Boxed<func(i64) -> i64>) -> i64
+
+// Function pointers are fine, however they're reached.
+extern "C" func k_ptr(f: *func(i64) -> i64) -> i64
+extern "C" func k_ptr_named(f: CmpPtr) -> i64
+extern "C" func k_ops(o: *Ops, b: Boxed<*func(i64) -> i64>) -> i64
+
+extern "C" func twice(x: i64) -> i64 {
+    return x * 2
+}
+
+func main() {
+    unsafe {
+        println("{k_call(twice)} {k_ptr(twice)}")
+    }
+}
