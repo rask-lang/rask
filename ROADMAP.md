@@ -61,8 +61,8 @@ neighbours.
 
 **Green gates don't mean sound.** Three of the new reports (#2394, #2426, #2430)
 are programs the checker accepts that then use freed memory. All three were
-re-run on `c8ac4c8` and still compile and run. No suite file holds those shapes
-yet, which is why leak and memcheck are clean.
+re-run on `c8ac4c8` and still compile and run. The suite doesn't exercise those shapes,
+so leak and memcheck stay clean.
 
 ## Shipped
 
@@ -172,7 +172,7 @@ packages are still told apart by renaming `Cat` to `Cat_libpkg`
    program's `IoError` with `io.IoError`.
 
 The playground was second last week because it was a large job. Now it's a merge,
-and it closes more issues than any other single step.
+and the only step here that deletes a whole second implementation.
 
 **What came off this list since 2026-11-30:**
 
