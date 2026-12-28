@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: writing through a BufferedReader over anything but a TcpConnection
+//
+// A BufferedReader over a connection answers on it (io/B7, #2485), because a
+// socket's two directions are separate streams. Over a File, the reader's
+// read-ahead has moved the file's position, so a write would land after
+// bytes the program hasn't seen yet, silently. Buffer and File get no write.
+
+import fs
+import io
+import io.Buffer
+import io.BufferedReader
+import io.IoError
+
+func over_file(path: string) -> void or IoError {
+    mut r = BufferedReader.new(try fs.open(path))
+    ensure r.take().close()
+    let first = try r.read_line()
+    // ERROR: no write through a reader over a File [E0981]
+    try r.write_text("after {first}\n")
+    return
+}
+
+func over_buffer() -> void or IoError {
+    mut r = BufferedReader.new(Buffer.new())
+    // ERROR: no write through a reader over a Buffer [E0981]
+    try r.write_text("x")
+    return
+}
+
+func main() {
+}

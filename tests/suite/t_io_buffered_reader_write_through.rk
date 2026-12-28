@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// A BufferedReader is also a Writer when what it wraps is one (io/B7): a line
+// A BufferedReader over a connection writes to it too (io/B7): a line
 // protocol reads a request and answers on the same handle, with no dup (#2485).
 
 import io.BufferedReader
-import io.Buffer
 import net
 
 test "a server answers each line through the reader it reads from" {
@@ -32,14 +31,4 @@ test "a server answers each line through the reader it reads from" {
         client.take().close()!
         server.join()!
     }
-}
-
-test "writes through a reader over a Buffer land in the buffer" {
-    mut buf = Buffer.new()
-    buf.write_text("abc\n")!
-    mut reader = BufferedReader.new(buf)
-    assert reader.read_line()! == "abc"
-    reader.write_text("xyz")!
-    reader.flush()!
-    assert reader.take().to_bytes().len() == 7
 }

@@ -126,7 +126,7 @@ Past the end is legal — the position moves and a read from there gives nothing
 | **B2: BufferedWriter** | Wraps `Writer` with internal buffer (default 8KB). Flushes on full buffer, explicit `flush()`, or drop (best-effort) |
 | **B3: Linearity inherited** | Buffered wrappers inherit linearity from their inner type |
 | **B6: Take** | `take()` consumes the wrapper and hands back the inner stream, which is how a wrapped `File` gets closed. A `BufferedWriter` flushes first, best-effort as B2's drop does: call `flush()` before it when the error matters. Bytes a `BufferedReader` read ahead and didn't hand out go with it |
-| **B7: Write-through** | A `BufferedReader<R>` is a `Writer` when `R` is. Writes go straight to the inner stream, unbuffered, so a line protocol reads a request and answers on the same connection without a second handle |
+| **B7: Write-through** | A `BufferedReader<TcpConnection>` is a `Writer`. Writes go straight to the socket, unbuffered, so a line protocol reads a request and answers on the same connection without a second handle. Only a connection: over a `File` or a `Buffer`, `write` is a compile error |
 
 <!-- surface -->
 ```rask
@@ -147,7 +147,7 @@ BufferedReader<R> implements Reader {
     func read_exact(mutate self, mutate buf: Vec<u8>) -> void or IoError
 }
 
-BufferedReader<R> implements Writer where R: Writer {
+BufferedReader<TcpConnection> implements Writer {   // declared in net
     func write(mutate self, data: Vec<u8>) -> usize or IoError
     func write_bytes(mutate self, data: Vec<u8>) -> void or IoError
     func write_text(mutate self, data: string) -> void or IoError
@@ -346,7 +346,7 @@ extend io {
 | `File` (from `fs`) | Yes | Yes | Yes | Yes |
 | `TcpConnection` (from `net`) | Yes | Yes | -- | Yes |
 | `Buffer` | Yes | Yes | Yes | No |
-| `BufferedReader<R>` | Yes | if R: Writer | -- | Inherits from R |
+| `BufferedReader<R>` | Yes | if R is `TcpConnection` | -- | Inherits from R |
 | `BufferedWriter<W>` | -- | Yes | -- | Inherits from W |
 
 ## Error Messages
@@ -384,8 +384,7 @@ WHY: read_text() requires valid UTF-8. Use read_bytes() for raw bytes.
 | `Stdout` not closed | Compile error | S1 |
 | `Buffer` overflow | Grows like `Vec` (fallible allocation) | B4 |
 | Zero-length read/write | Returns `0`, no-op | R1, W1 |
-| Write through a `BufferedReader` over a `File` | Lands at the file's own position, past any bytes read ahead, not after the last line handed out | B7 |
-| `BufferedReader<R>` with `R` not a `Writer` | Calling `write` is a compile error | B7 |
+| Write through a `BufferedReader` over a `File`, `Buffer` or `Stdin` | Compile error: no `write` on that instantiation | B7 |
 
 ---
 
@@ -397,7 +396,7 @@ WHY: read_text() requires valid UTF-8. Use read_bytes() for raw bytes.
 
 **B2 (flush on drop):** Best-effort flush on drop avoids silent data loss in the common case. For critical writes, call `flush()` explicitly and handle the error.
 
-**B7 (write-through):** A line protocol reads a request and answers on the same socket. `BufferedReader.new` takes the connection, so without B7 the answer needs a second handle from `dup()`, and two handles mean two closes to get right. Writes aren't buffered because the reader can't know when to flush: a reply that sat in a buffer while the reader waited for the next request would deadlock both ends. Wrap the other way, `BufferedWriter` over a `BufferedReader`, when replies are many small writes. The cost is the `File` case: writes go to the file's position, which read-ahead has moved, so mixing reads and writes on one wrapped file rarely does what you want.
+**B7 (write-through):** A line protocol reads a request and answers on the same socket. `BufferedReader.new` takes the connection, so without B7 the answer needs a second handle from `dup()`, and two handles mean two closes to get right. Writes aren't buffered because the reader can't know when to flush: a reply that sat in a buffer while the reader waited for the next request would deadlock both ends. It's a connection and not every `Writer` because a socket's two directions are separate streams. A `File` has one position, which read-ahead has moved, so a write through the wrapper would land after bytes the program hasn't seen, and generic code taking a `Writer` would do it without a word at the call. The cost is a single owner: when reading and writing run on different tasks, each still needs its own handle from `dup()` (net/N9).
 
 **C1 (convenience functions):** `io.read_line()` covers the "ask user for input" case without acquiring a Stdin handle. Most simple programs don't need direct stream access.
 
