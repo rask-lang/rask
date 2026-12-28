@@ -10259,11 +10259,11 @@ impl<'a> MirLowerer<'a> {
         obj_op: &MirOperand,
         obj_ty: &MirType,
     ) -> Result<MirOperand, LoweringError> {
-        if let Some(own) = self.ctx.method_call(call.id) {
+        if let Some(own) = self.ctx.method_call(call.id).map(super::resolved_callee) {
             let dst = self.builder.alloc_temp(MirType::Buffer);
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: Some(dst),
-                func: FunctionRef::borrowing(&own.symbol),
+                func: self.ctx.call_ref(own),
                 args: vec![obj_op.clone()],
             }));
             return Ok(MirOperand::Local(dst));
