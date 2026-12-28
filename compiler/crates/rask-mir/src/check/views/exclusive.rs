@@ -64,7 +64,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         if held.is_empty() {
             continue;
         }
-        let holders = copies_of(frame, modes, closure);
+        let holders = holders_of(frame, program, modes, closure);
         let live_out = live_out.get_or_insert_with(|| live_out_of(frame));
         let holder = holders
             .iter()
@@ -111,29 +111,56 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     found
 }
 
-/// `closure` and every local a plain copy of it reaches, and every closure
-/// a call built keeping one of those: `upto(mutate c).filter(…)` runs the
-/// sequence it kept each time it runs.
-fn copies_of(frame: &Frame, modes: &Modes, closure: LocalId) -> HashSet<LocalId> {
+/// `closure` and every value that may carry it on: a copy, a struct, tuple
+/// or optional built from it, a closure capturing it, a closure a call
+/// built from it (`upto(mutate c).filter(…)` runs the sequence each time it
+/// runs), and a collection it was stored in (`v.push(s)`).
+fn holders_of(frame: &Frame, program: &Program, modes: &Modes, closure: LocalId) -> HashSet<LocalId> {
     let func = frame.func;
     let ty_of = |l: LocalId| func.locals.iter().chain(&func.params).find(|x| x.id == l).map(|x| &x.ty);
+    let holds = |l: LocalId| ty_of(l).is_some_and(|t| program.edges.holds_fn(t));
     let mut out = HashSet::from([closure]);
     loop {
         let before = out.len();
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+            let from_holder = || uses::stmt_uses(stmt).iter().any(|u| out.contains(u));
             match &stmt.kind {
-                MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(s)) } if out.contains(s) => {
-                    out.insert(*dst);
+                MirStmtKind::Call { func: callee, args, .. } => {
+                    let kept = |j: usize, a: &MirOperand| {
+                        matches!(a, MirOperand::Local(l) if out.contains(l)) && keeps_arg(modes, callee, j)
+                    };
+                    if !args.iter().enumerate().any(|(j, a)| kept(j, a)) {
+                        continue;
+                    }
+                    // Where the call may keep it: a stdlib receiver it
+                    // doesn't take (`v.push(s)`), or a `mutate` argument.
+                    let into = |j: usize| {
+                        if callee.shape.is_some() {
+                            j == 0 && !keeps_arg(modes, callee, 0)
+                        } else {
+                            modes.get(&callee.name).is_some_and(|m| m.get(j) == Some(&ParamMode::Mutate))
+                        }
+                    };
+                    let mut add: Vec<LocalId> = args
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, _)| into(*j))
+                        .filter_map(|(_, a)| uses::operand_local(a))
+                        .map(|a| frame.place(a).root)
+                        .collect();
+                    add.extend(uses::stmt_def(stmt).filter(|d| holds(*d)));
+                    out.extend(add);
                 }
-                MirStmtKind::Call { dst: Some(dst), func: callee, args }
-                    if ty_of(*dst).and_then(can_hold) == Some(false)
-                        && args.iter().enumerate().any(|(j, a)| {
-                            matches!(a, MirOperand::Local(l) if out.contains(l)) && keeps_arg(modes, callee, j)
-                        }) =>
-                {
-                    out.insert(*dst);
+                MirStmtKind::Store { addr, value: MirOperand::Local(v), .. } if out.contains(v) => {
+                    out.insert(frame.place(*addr).root);
                 }
-                _ => {}
+                _ => {
+                    if let Some(d) = uses::stmt_def(stmt).filter(|d| !out.contains(d) && holds(*d)) {
+                        if from_holder() {
+                            out.insert(d);
+                        }
+                    }
+                }
             }
         }
         if out.len() == before {

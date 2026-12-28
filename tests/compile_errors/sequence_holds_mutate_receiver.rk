@@ -32,6 +32,19 @@ extend Counter {
     }
 }
 
+extend Counter {
+    func maybe(mutate self, last: i64) -> Sequence<i64>? {
+        if last < 0 {
+            return none
+        }
+        return self.upto(last)
+    }
+}
+
+struct Holder {
+    seq: Sequence<i64>
+}
+
 func upto(mutate c: Counter, last: i64) -> Sequence<i64> {
     return c.upto(last)
 }
@@ -61,4 +74,50 @@ func main() {
     for v in evens {
         println("got {v}")
     }
+
+    // Whatever carries the Sequence on holds `c` too: a struct, a tuple, a
+    // collection it was pushed into, an optional, a closure capturing it.
+    mut f = Counter(n: 0, log: Vec.new())
+    let h = Holder(seq: f.upto(3))
+    // ERROR: `f` freed while the struct holding its Sequence lives [E0878]
+    discard f
+    for v in h.seq {
+        println("got {v}")
+    }
+
+    mut g = Counter(n: 0, log: Vec.new())
+    let pair = (g.upto(3), 5)
+    // ERROR: `g` freed while the tuple holding its Sequence lives [E0878]
+    discard g
+    for v in pair.0 {
+        println("got {v}")
+    }
+
+    mut k = Counter(n: 0, log: Vec.new())
+    mut seqs: Vec<Sequence<i64>> = Vec.new()
+    seqs.push(k.upto(3))
+    // ERROR: `k` freed while the Vec holding its Sequence lives [E0878]
+    discard k
+    for v in seqs[0] {
+        println("got {v}")
+    }
+
+    mut m = Counter(n: 0, log: Vec.new())
+    let unwrapped = m.maybe(3)!
+    // ERROR: `m` freed while the Sequence from its optional lives [E0878]
+    discard m
+    for v in unwrapped {
+        println("got {v}")
+    }
+
+    mut p = Counter(n: 0, log: Vec.new())
+    let s2 = p.upto(3)
+    let run = || {
+        for v in s2 {
+            println("got {v}")
+        }
+    }
+    // ERROR: `p` freed while a closure capturing its Sequence lives [E0878]
+    discard p
+    run()
 }

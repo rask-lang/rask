@@ -21,15 +21,58 @@ use rask_ast::Span;
 
 use crate::{link_slots, rack_holding_structs, ContainerKind, FieldTypes, LocalId, MirStmt, MirStmtKind, MirType};
 
+fn fn_in(ty: &MirType, structs: &HashSet<u32>, enums: &HashSet<u32>) -> bool {
+    match ty {
+        MirType::FuncPtr(_) => true,
+        MirType::Struct(id) => structs.contains(&id.id),
+        MirType::Enum(id) => enums.contains(&id.id),
+        MirType::Tuple(parts) | MirType::Union(parts) => parts.iter().any(|p| fn_in(p, structs, enums)),
+        MirType::Array { elem, .. } | MirType::Option(elem) | MirType::Heap(elem) => fn_in(elem, structs, enums),
+        MirType::Result { ok, err } => fn_in(ok, structs, enums) || fn_in(err, structs, enums),
+        _ => false,
+    }
+}
+
+fn fn_holding_layouts(fields: &FieldTypes) -> (HashSet<u32>, HashSet<u32>) {
+    let (mut structs, mut enums) = (HashSet::new(), HashSet::new());
+    loop {
+        let before = structs.len() + enums.len();
+        for (id, tys) in fields.structs.iter().enumerate() {
+            if tys.iter().any(|t| fn_in(t, &structs, &enums)) {
+                structs.insert(id as u32);
+            }
+        }
+        for (id, variants) in fields.variants.iter().enumerate() {
+            if variants.iter().flatten().any(|t| fn_in(t, &structs, &enums)) {
+                enums.insert(id as u32);
+            }
+        }
+        if structs.len() + enums.len() == before {
+            return (structs, enums);
+        }
+    }
+}
+
 /// What tells a value that reaches a rack from one that doesn't.
 pub struct Edges {
     fields: FieldTypes,
     rack_holders: HashSet<u32>,
+    /// Struct and enum layouts holding a function value by value.
+    fn_structs: HashSet<u32>,
+    fn_enums: HashSet<u32>,
 }
 
 impl Edges {
     pub fn new(fields: FieldTypes) -> Self {
-        Edges { rack_holders: rack_holding_structs(&fields), fields }
+        let (fn_structs, fn_enums) = fn_holding_layouts(&fields);
+        Edges { rack_holders: rack_holding_structs(&fields), fn_structs, fn_enums, fields }
+    }
+
+    /// Whether a value of this type can hold a closure inline: bare, or in a
+    /// field, variant, tuple, array, optional or result. A collection's
+    /// elements don't show in its type, so a `Vec` answers no.
+    pub(super) fn holds_fn(&self, ty: &MirType) -> bool {
+        fn_in(ty, &self.fn_structs, &self.fn_enums)
     }
 
     /// A link, or a value holding one where a store would record it.
