@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A `helper` of the library's own, next to the consumer's `helper`. Both keep
+// their written name; each package resolves it in its own scope, and the
+// library's links as `libpkg.helper`. The return type is left to inference,
+// which is filed by declaration, so neither one's answer reaches the other.
+
+func helper() {
+    return 41
+}
+
+public func answer() -> i64 {
+    return helper() + 1
+}
+
+public func twice(n: i64) -> i64 {
+    return n * 2
+}

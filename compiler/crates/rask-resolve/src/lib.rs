@@ -85,6 +85,11 @@ pub struct ResolvedProgram {
     /// using its own `Labeled` for `Doc` even when the program linking it also
     /// pulls in `libb`'s. Empty outside a package build.
     pub package_deps: HashMap<String, HashSet<String>>,
+    /// The link symbol of each dependency function that can't go by its
+    /// name, by declaration id: `libpkg.helper` (see the resolver's
+    /// `dependency_symbol`). Each package keeps its own spellings, so the
+    /// name alone doesn't say which function it is.
+    pub function_symbols: HashMap<NodeId, String>,
     /// Names a `field: Type` pattern declared tentatively, by symbol.
     ///
     /// In `Cash(amount: i32)` the colon could mean a rename or a type test,

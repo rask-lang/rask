@@ -497,14 +497,6 @@ impl TypedProgram {
         // body (#1307).
         let renamed = self.functions_needing_symbols(decls);
         rask_ast::qualify::qualify_in_place(decls, &renamed);
-        for (written, symbol) in &renamed {
-            if let Some(ret) = self.inferred_fn_ret.remove(written) {
-                self.inferred_fn_ret.insert(symbol.clone(), ret);
-            }
-            if let Some(params) = self.inferred_fn_params.remove(written) {
-                self.inferred_fn_params.insert(symbol.clone(), params);
-            }
-        }
 
         let mut derived = std::mem::take(&mut self.derived_decls);
         rask_ast::rewrite::rewrite_decls(&mut derived, &mut Calls(&self.wrapper_calls, &self.copied_clones));
@@ -755,6 +747,8 @@ pub struct TypedProgram {
     /// its file id, so this answers "whose code is this?" for anything after
     /// the checker — the merged decl list has no packages left in it.
     pub file_packages: HashMap<u16, String>,
+    /// See `ResolvedProgram::function_symbols`.
+    pub function_symbols: HashMap<NodeId, String>,
     /// XC5: `extend` blocks whose methods need the declaring package in their
     /// symbol, because another package declares the same method on the same
     /// type. Impl decl id → package name. Empty in every program without a
@@ -886,19 +880,19 @@ pub struct TypedProgram {
     pub call_modes: HashMap<NodeId, CallModes>,
     /// Placed calls whose arguments are bound first, by call.
     pub arg_hoists: HashMap<NodeId, ArgHoist>,
-    /// Function name → inferred return type, for functions that don't declare one
+    /// Function declaration → inferred return type, for functions that don't declare one
     /// (`func f() { return 41 }`). An absent annotation is not the same as
     /// returning nothing, and the declaration string is the only thing lowering
     /// can otherwise see — so without this the signature came out `void` while
     /// the body returned a value.
-    pub inferred_fn_ret: HashMap<String, Type>,
-    /// Function name → the types inferred for its untyped parameters
+    pub inferred_fn_ret: HashMap<NodeId, Type>,
+    /// Function declaration → the types inferred for its untyped parameters
     /// (`func greet(name) { … }`), in declaration order and paired with the
     /// parameter name. The declaration string is empty for those, and empty
     /// reads as `void` everywhere downstream — which is how an inferred
     /// `string` parameter reached MIR as a void and printed as an address
     /// (#905). Written back into the declarations after checking.
-    pub inferred_fn_params: HashMap<String, Vec<(String, Type)>>,
+    pub inferred_fn_params: HashMap<NodeId, Vec<(String, Type)>>,
     /// Declarations the checker wrote and checked (`checker/derive.rs`).
     /// `attach_derived` moves them into the program.
     pub derived_decls: Vec<rask_ast::decl::Decl>,

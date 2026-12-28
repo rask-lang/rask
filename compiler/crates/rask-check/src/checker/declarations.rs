@@ -635,7 +635,7 @@ impl TypeChecker {
                 }
 
                 // Store for check_fn to reuse
-                self.inferred_fn_types.insert(f.name.clone(), (param_vars, ret_ty));
+                self.inferred_fn_types.insert(f.id, (param_vars, ret_ty));
             }
         }
     }

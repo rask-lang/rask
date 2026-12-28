@@ -1102,16 +1102,11 @@ fn check_package_scoped(
     // its names are reached only through it (IM1, #1744). Its entry point
     // keeps its name, since that's what the program starts from.
     let index = rask_resolve::ImportIndex::new(&pkg_ctx.registry, pkg_ctx.root_id);
-    // A sub-package's `main` is the entry point only when the root has none,
-    // as in a `src/` layout. Otherwise it's an ordinary name of its package.
     // PC4 against the root package's own types.
     diags.extend(package_scope::type_params_named_like_types(
         &pkg_ctx.all_decls,
         &package_scope::declared_type_names(&pkg_ctx.all_decls),
     ));
-    let root_has_entry = pkg_ctx.all_decls.iter().any(|d| {
-        matches!(&d.kind, DeclKind::Fn(f) if f.name == "main" || f.attrs.iter().any(|a| a.is("entry")))
-    });
     // Each package's suffix, unique however its path and name are spelled:
     // `pa/sub` and `pa_sub/` would both be `_pa_sub` otherwise.
     let mut suffixes: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -1141,7 +1136,7 @@ fn check_package_scoped(
             .filter(|d| !is_public_decl(d))
             .filter_map(|d| Some((d.name()?.to_string(), d.span)))
             .collect();
-        let map = package_scope::qualify_declarations(&mut decls, &suffix, !pkg.is_external && !root_has_entry);
+        let map = package_scope::qualify_declarations(&mut decls, &suffix);
         // By the name as written, for a bare use that resolve can't find, and
         // as qualified, for `pa.hidden()` that it can.
         for (name, span) in written {
@@ -1542,7 +1537,7 @@ pub fn compile_package_with(
 /// function actually takes.
 pub(crate) fn write_back_inferred_params(decls: &mut [Decl], typed: &TypedProgram) {
     fn fill(f: &mut rask_ast::decl::FnDecl, typed: &TypedProgram) {
-        let Some(solved) = typed.inferred_fn_params.get(&f.name) else {
+        let Some(solved) = typed.inferred_fn_params.get(&f.id) else {
             return;
         };
         for p in f.params.iter_mut().filter(|p| p.ty.is_none()) {

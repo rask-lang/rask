@@ -311,11 +311,13 @@ fn register_method(
 impl<'a> Monomorphizer<'a> {
     /// `conformance_interfaces` is the checker's: each `implements` block's
     /// interface by its own name, which decides how an operator conformance's
-    /// methods are filed (OR4).
+    /// methods are filed (OR4). `function_symbols` is the resolver's: the
+    /// symbol of each dependency function that can't go by its name.
     pub fn new(
         decls: &'a [Decl],
         call_type_args: &'a HashMap<NodeId, Vec<TypeBinding>>,
         conformance_interfaces: &HashMap<NodeId, String>,
+        function_symbols: &HashMap<NodeId, String>,
     ) -> Self {
         let mut fn_table: HashMap<String, &Decl> = HashMap::new();
         let mut method_table = HashMap::new();
@@ -343,6 +345,9 @@ impl<'a> Monomorphizer<'a> {
 
         for decl in decls {
             match &decl.kind {
+                DeclKind::Fn(f) if function_symbols.contains_key(&f.id) => {
+                    fn_table.insert(function_symbols[&f.id].clone(), decl);
+                }
                 DeclKind::Fn(f) => {
                     // One entry per declaration. A program function named like
                     // a stdlib one keeps the plain name and the stdlib's goes
@@ -470,7 +475,7 @@ impl<'a> Monomorphizer<'a> {
     /// entry, and calls on the other type reach the wrong body. The checker
     /// already bound every method to a TypeId; this rebinds the table to match.
     pub fn with_typed_program(decls: &'a [Decl], typed: &'a TypedProgram) -> Self {
-        let mut mono = Self::new(decls, &typed.call_type_args, &typed.conformance_interfaces);
+        let mut mono = Self::new(decls, &typed.call_type_args, &typed.conformance_interfaces, &typed.function_symbols);
         mono.typed = Some(typed);
         // One method list per interface declaration, keyed the way MIR and the
         // vtables name it. Read off the declarations by name, a program's

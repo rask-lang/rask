@@ -136,7 +136,7 @@ impl TypeChecker {
         }
 
         // GC1/GC2: Reuse pre-registered type vars for inferred params/return
-        let inferred = self.inferred_fn_types.get(&f.name).cloned();
+        let inferred = self.inferred_fn_types.get(&f.id).cloned();
 
         let ret_ty = if let Some(ok) = inferred_error_ok {
             // Resolved here either way: the pre-registration doesn't report.

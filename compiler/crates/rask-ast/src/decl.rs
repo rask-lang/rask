@@ -217,7 +217,7 @@ pub struct FnDecl {
 
 impl ExternDecl {
     /// The C symbol it links to: its `@c_name` when the program knows it by
-    /// another name (a package qualifies its externs like its functions),
+    /// another name (a translated C header qualifies its externs, `labs_c`),
     /// else its name.
     pub fn c_symbol(&self) -> String {
         match crate::attr::c_name(&self.attrs) {

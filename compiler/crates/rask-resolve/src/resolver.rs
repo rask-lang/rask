@@ -14,6 +14,11 @@ use crate::symbol::{BuiltinModuleKind, SymbolTable, SymbolId, SymbolKind};
 use crate::package::PackageId;
 use crate::ResolvedProgram;
 
+/// `main`, or a function marked `@entry`.
+fn is_entry(f: &FnDecl) -> bool {
+    f.name == "main" || f.attrs.iter().any(|a| a.is("entry"))
+}
+
 /// Levenshtein distance, for "did you mean" on a misspelled import.
 fn edit_distance(a: &str, b: &str) -> usize {
     let b_len = b.chars().count();
@@ -81,6 +86,18 @@ pub struct Resolver {
     /// See [`crate::PackageBuild::written_uses`].
     written_uses: HashMap<crate::PackageId, HashSet<String>>,
     file_package_ids: HashMap<u16, PackageId>,
+    /// Each dependency's top-level scope, where its functions, externs and
+    /// imports are bound. Two packages may each declare `helper`.
+    package_scopes: HashMap<PackageId, ScopeId>,
+    /// What a dependency's link symbols start with: its import key, made
+    /// unique.
+    symbol_prefixes: HashMap<PackageId, String>,
+    /// Packages from outside the project, whose `main` is never the entry.
+    external_packages: HashSet<PackageId>,
+    /// The root package declares the entry point itself.
+    root_has_entry: bool,
+    /// See `ResolvedProgram::function_symbols`.
+    function_symbols: HashMap<NodeId, String>,
     /// The root package's own top-level declarations, by name. A dependency
     /// doesn't depend on the program, so its code can't see them (#2118).
     root_globals: HashSet<String>,
@@ -196,6 +213,11 @@ impl Resolver {
             written_uses: HashMap::new(),
             extern_symbols: HashMap::new(),
             file_package_ids: HashMap::new(),
+            package_scopes: HashMap::new(),
+            symbol_prefixes: HashMap::new(),
+            external_packages: HashSet::new(),
+            root_has_entry: false,
+            function_symbols: HashMap::new(),
             root_globals: HashSet::new(),
             imported_symbols: HashSet::new(),
             unlinked_scopes: HashMap::new(),
@@ -669,9 +691,13 @@ impl Resolver {
         resolver.check_annotations(stdlib);
         resolver.stdlib_mode = false;
         resolver.stdlib_globals = resolver.scopes.globals();
+        resolver.root_has_entry = decls.iter().any(|d| {
+            matches!(&d.kind, DeclKind::Fn(f) if is_entry(f)) && !resolver.in_dependency(d)
+        });
         resolver.collect_declarations(decls);
         resolver.note_root_globals();
         resolver.check_annotations(decls);
+        resolver.scopes.enter(ScopeId(0));
 
         resolver.stdlib_mode = true;
         let stdlib_globals = std::mem::take(&mut resolver.stdlib_globals);
@@ -694,6 +720,7 @@ impl Resolver {
                 external_decls,
                 file_packages,
                 package_deps,
+                function_symbols: resolver.function_symbols,
                 field_type_pattern_names: resolver.field_type_pattern_names,
                 patterns_hiding_constants: resolver.patterns_hiding_constants,
                 unused_locals,
@@ -724,9 +751,22 @@ impl Resolver {
         self.current_package = Some(current_package);
 
         self.import_index = crate::ImportIndex::new(registry, current_package);
+        let mut prefixes_taken = HashSet::new();
         for pkg in registry.packages() {
             for file in &pkg.files {
                 self.file_package_ids.insert(file.file_id, pkg.id);
+            }
+            if pkg.is_external {
+                self.external_packages.insert(pkg.id);
+            }
+            if let Some(key) = self.import_index.key(pkg.id) {
+                let mut prefix = key.to_string();
+                let mut n = 1;
+                while !prefixes_taken.insert(prefix.clone()) {
+                    n += 1;
+                    prefix = format!("{key}#{n}");
+                }
+                self.symbol_prefixes.insert(pkg.id, prefix);
             }
         }
 
@@ -1011,11 +1051,48 @@ impl Resolver {
 
     fn collect_declarations(&mut self, decls: &[Decl]) {
         self.reject_duplicate_declarations(decls);
-        for decl in decls {
+        // A dependency's functions come first, so what an `import` of one
+        // binds is the declaration itself, whatever order the packages'
+        // files were merged in. The export `collect_package_exports` made
+        // from the registry stands in only where the program doesn't carry
+        // the package's declarations (the editor and `rask phase`, which
+        // resolve the root package's files alone).
+        let exported = |r: &Self, d: &Decl| match &d.kind {
+            DeclKind::Fn(f) => f.is_pub && r.in_dependency(d),
+            DeclKind::Extern(e) => rask_ast::attr::c_macro(&e.attrs).is_none() && r.in_dependency(d),
+            _ => false,
+        };
+        let (first, rest): (Vec<&Decl>, Vec<&Decl>) = decls.iter().partition(|d| exported(self, d));
+        for decl in first {
+            if let Some(sym) = self.collect_declaration(decl) {
+                let pkg = self.package_of(decl.span).expect("a dependency's declaration has a package");
+                let name = decl.name().expect("functions and externs are named").to_string();
+                self.package_exports.entry(pkg).or_default().insert(name, sym);
+            }
+        }
+        for decl in rest {
+            self.collect_declaration(decl);
+        }
+        self.scopes.enter(ScopeId(0));
+    }
+
+    /// Declare one top-level declaration. Returns the symbol of a function
+    /// or extern.
+    fn collect_declaration(&mut self, decl: &Decl) -> Option<SymbolId> {
+        // A dependency's functions, externs and imports are its own. Its
+        // other declarations still go by merged names in the global scope.
+        let own_scope = matches!(decl.kind, DeclKind::Fn(_) | DeclKind::Extern(_) | DeclKind::Import(_));
+        let scope = if own_scope { self.top_level_scope(decl) } else { ScopeId(0) };
+        self.scopes.enter(scope);
+        {
             match &decl.kind {
                 DeclKind::Fn(fn_decl) => {
                     let sym = self.declare_function(fn_decl, decl.span, fn_decl.is_pub);
                     self.decl_symbols.insert(decl.id, sym);
+                    if let Some(symbol) = self.dependency_symbol(decl, fn_decl) {
+                        self.function_symbols.insert(fn_decl.id, symbol);
+                    }
+                    return Some(sym);
                 }
                 DeclKind::Struct(struct_decl) => {
                     self.declare_struct(struct_decl, decl.span);
@@ -1105,7 +1182,13 @@ impl Resolver {
                     // file, pointing at a line and column that didn't exist
                     // there. Agreeing redeclarations stay legal: a program
                     // shouldn't have to know std.fs already declared `strlen`.
-                    if let Some(prev_id) = self.scopes.lookup(&extern_decl.name) {
+                    // Another package's extern of the name is its own binding;
+                    // only the C symbol they share has to agree, below.
+                    let same_package = |r: &Self, id: SymbolId| {
+                        r.stdlib_symbols.contains(&id)
+                            || r.symbols.get(id).is_some_and(|p| r.package_of(p.span) == r.package_of(decl.span))
+                    };
+                    if let Some(prev_id) = self.scopes.lookup(&extern_decl.name).filter(|id| same_package(self, *id)) {
                         if let Some(prev) = self.symbols.get(prev_id) {
                             if let SymbolKind::ExternFunction { abi, params, ret_ty } = &prev.kind {
                                 let same = *abi == extern_decl.abi
@@ -1126,7 +1209,7 @@ impl Resolver {
                                 }
                                 // Either way the existing binding stands, so the
                                 // declaration that's already in use keeps working.
-                                continue;
+                                return Some(prev_id);
                             }
                         }
                     }
@@ -1167,9 +1250,11 @@ impl Resolver {
                     if let Err(e) = self.scopes.define(extern_decl.name.clone(), sym_id, decl.span) {
                         self.errors.push(e);
                     }
+                    return Some(sym_id);
                 }
             }
         }
+        None
     }
 
     /// Two top-level declarations with one name. `define` lets a binding
@@ -1182,7 +1267,7 @@ impl Resolver {
         if self.stdlib_mode {
             return;
         }
-        let mut seen: HashMap<&str, Span> = HashMap::new();
+        let mut seen: HashMap<(Option<PackageId>, &str), Span> = HashMap::new();
         for decl in decls {
             let name = match &decl.kind {
                 DeclKind::Fn(f) => f.name.as_str(),
@@ -1199,14 +1284,15 @@ impl Resolver {
                 DeclKind::Extern(e) if rask_ast::attr::c_macro(&e.attrs).is_some() => e.name.as_str(),
                 _ => continue,
             };
-            match seen.get(name) {
+            let package = if self.instances.contains(&decl.id) { self.current_package } else { self.package_of(decl.span) };
+            match seen.get(&(package, name)) {
                 Some(&previous) => self.errors.push(ResolveError::duplicate(
                     name.to_string(),
                     decl.span,
                     previous,
                 )),
                 None => {
-                    seen.insert(name, decl.span);
+                    seen.insert((package, name), decl.span);
                 }
             }
         }
@@ -2140,6 +2226,44 @@ impl Resolver {
             && self.package_of(decl.span).is_some_and(|p| Some(p) != self.current_package);
         let hidden = if dependency { self.root_globals.clone() } else { HashSet::new() };
         self.scopes.set_hidden(hidden);
+        let scope = self.top_level_scope(decl);
+        self.scopes.enter(scope);
+    }
+
+    /// Whether `decl` belongs to a package other than the one being built.
+    /// A template's copy belongs to the program that reached it.
+    fn in_dependency(&self, decl: &Decl) -> bool {
+        !self.stdlib_mode
+            && !self.instances.contains(&decl.id)
+            && self.package_of(decl.span).is_some_and(|p| Some(p) != self.current_package)
+    }
+
+    /// The link symbol of a dependency's function: `libpkg.helper`, which no
+    /// identifier can spell, so it meets neither the program's `helper` nor
+    /// another package's. A function C calls keeps its name, and so does
+    /// the entry point of a `src/` layout, where the root declares none.
+    fn dependency_symbol(&self, decl: &Decl, f: &FnDecl) -> Option<String> {
+        if !self.in_dependency(decl) || f.abi.is_some() {
+            return None;
+        }
+        let pkg = self.package_of(decl.span)?;
+        if is_entry(f) && !self.root_has_entry && !self.external_packages.contains(&pkg) {
+            return None;
+        }
+        Some(format!("{}.{}", self.symbol_prefixes.get(&pkg)?, f.name))
+    }
+
+    /// The top-level scope `decl` is declared in: its package's own when it
+    /// belongs to a dependency, the global one otherwise. A template's copy
+    /// belongs to the program that reached it.
+    fn top_level_scope(&mut self, decl: &Decl) -> ScopeId {
+        if self.stdlib_mode || self.instances.contains(&decl.id) {
+            return ScopeId(0);
+        }
+        match self.package_of(decl.span).filter(|p| Some(*p) != self.current_package) {
+            Some(pkg) => *self.package_scopes.entry(pkg).or_insert_with(|| self.scopes.package_scope()),
+            None => ScopeId(0),
+        }
     }
 
     /// The package a span's file belongs to; `None` outside a package build.

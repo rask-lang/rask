@@ -16,17 +16,18 @@
 //! origin: `Cat` in `libpkg` becomes `Cat_libpkg` everywhere, before anything
 //! reads it.
 //!
+//! Functions and externs no longer go through this: the resolver gives each
+//! package a scope of its own for them, and they link under a symbol it picks
+//! (`libpkg.helper`). Types, consts and annotations still do, until the
+//! checker scopes them per package too (#2282).
+//!
 //! An underscore is what the naming conventions leave free. A type is
 //! UpperCamel (`style/pascal-case-type`), so `Cat_libpkg` is a spelling no
-//! type can legitimately have; a function is snake_case, so `greet_libpkg` is
-//! one a function *could* have, and if a program declares it the collision is
-//! an ordinary duplicate declaration, reported by name.
+//! type can legitimately have.
 //!
 //! A subdirectory of the program is a package too (modules/PO1, PO3), and is
-//! qualified the same way, by its path from the root: `pa/sub`'s `f` is
-//! `f_pa_sub`. What something outside the program calls by name keeps it: a
-//! C symbol, a function with a foreign ABI, and the entry point when a
-//! sub-package holds it (`src/main.rk`).
+//! qualified the same way, by its path from the root: `pa/sub`'s `Cat` is
+//! `Cat_pa_sub`.
 
 use std::collections::HashMap;
 
@@ -57,16 +58,12 @@ pub fn qualified(pkg: &str, name: &str) -> String {
 /// resolver's export table and the consumer's own references can be pointed at
 /// the same place.
 ///
-/// A name something outside the program calls keeps it, and is in the map as
-/// itself, so `pkg.name` still reaches it: a function with a foreign ABI,
-/// which C calls, and, in one of the project's own packages, the entry point
-/// (`main`, or `@entry`). A `src/` layout puts `main` in a sub-package.
-///
-/// An extern is the package's own like a function, `labs_pkg`, and links to
-/// the C symbol its `@c_name` keeps (#1754). A C macro is no symbol at all:
-/// it's `pkg.F`, a dotted name no Rask declaration can take, so the
+/// Functions and externs keep their names, and are in the map as themselves:
+/// the resolver gives each package a scope of its own for them, and its
+/// `dependency_symbol` names what they link as. A C macro is no symbol at
+/// all: it's `pkg.F`, a dotted name no Rask declaration can take, so the
 /// program's own `F_pkg` can't meet it.
-pub fn qualify_declarations(decls: &mut [Decl], pkg: &str, keeps_entry: bool) -> HashMap<String, String> {
+pub fn qualify_declarations(decls: &mut [Decl], pkg: &str) -> HashMap<String, String> {
     let mut map: HashMap<String, String> = HashMap::new();
     let mut kept: HashMap<String, String> = HashMap::new();
     for decl in decls.iter() {
@@ -76,15 +73,12 @@ pub fn qualify_declarations(decls: &mut [Decl], pkg: &str, keeps_entry: bool) ->
                 continue;
             }
             DeclKind::Extern(e) => {
-                map.insert(e.name.clone(), qualified(pkg, &e.name));
+                kept.insert(e.name.clone(), e.name.clone());
                 continue;
             }
             DeclKind::Fn(f) => {
-                let entry = f.name == "main" || f.attrs.iter().any(|a| a.is("entry"));
-                if f.abi.is_some() || (keeps_entry && entry) {
-                    kept.insert(f.name.clone(), f.name.clone());
-                    continue;
-                }
+                kept.insert(f.name.clone(), f.name.clone());
+                continue;
             }
             _ => {}
         }
@@ -256,7 +250,10 @@ pub fn unqualified_imports(
                 });
                 continue;
             }
-            out.insert(local, q.clone());
+            // A name that kept its own is bound by the resolver's import.
+            if *q != name {
+                out.insert(local, q.clone());
+            }
         }
     }
     (out, clashes)
@@ -431,8 +428,10 @@ struct ReferenceQualifier<'a> {
 }
 
 impl<'a> ReferenceQualifier<'a> {
+    /// The merged name `pkg.name` stands for. `None` for a name that kept
+    /// its own: the resolver reaches that one through the package itself.
     fn resolve(&self, pkg: &str, name: &str) -> Option<&'a String> {
-        let q = self.exports.get(pkg)?.get(name)?;
+        let q = self.exports.get(pkg)?.get(name).filter(|q| *q != name)?;
         self.used.borrow_mut().insert(pkg.to_string());
         Some(q)
     }

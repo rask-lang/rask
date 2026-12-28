@@ -286,7 +286,7 @@ impl FuncSig {
     fn declared(f: &rask_ast::decl::FnDecl, symbol: &str, sig: Option<rask_types::FnSignature>, ctx: &MirContext) -> Self {
         let (ret_ty, ret_vec_elem) = match &sig {
             Some(s) => (ctx.type_to_mir(&s.ret), ctx.vec_elem_mir(&s.ret)),
-            None => (ctx.fn_ret_ty(symbol, f.ret_ty.as_ref()), vec_elem_of_type(f.ret_ty.as_ref(), ctx)),
+            None => (ctx.fn_ret_ty(f.id, f.ret_ty.as_ref()), vec_elem_of_type(f.ret_ty.as_ref(), ctx)),
         };
         FuncSig {
             ret_ty,
@@ -950,7 +950,7 @@ pub struct MirContext<'a> {
     pub const_slot_types: std::cell::RefCell<HashMap<String, MirType>>,
     /// Function name → return type the checker inferred, for the ones that don't
     /// declare it. Only consulted when there's no annotation to read.
-    pub inferred_fn_ret: &'a HashMap<String, Type>,
+    pub inferred_fn_ret: &'a HashMap<NodeId, Type>,
     /// Each checked function's signature, by `FnDecl::id`.
     pub fn_sigs: &'a HashMap<NodeId, rask_types::FnSignature>,
     /// The checker's output, which an instance's records are read from.
@@ -1063,7 +1063,7 @@ pub static EMPTY_FN_SIGS: std::sync::LazyLock<HashMap<NodeId, rask_types::FnSign
 
 /// For contexts built without checker data (tests, comptime): no function has an
 /// inferred return type, so every signature comes from its annotation.
-pub static EMPTY_INFERRED_RET: std::sync::LazyLock<HashMap<String, Type>> =
+pub static EMPTY_INFERRED_RET: std::sync::LazyLock<HashMap<NodeId, Type>> =
     std::sync::LazyLock::new(HashMap::new);
 
 impl<'a> MirContext<'a> {
@@ -1320,11 +1320,11 @@ impl<'a> MirContext<'a> {
     /// — `func f() { }`. A missing annotation on `func f() { return 41 }` used to
     /// land there too, so the signature said void while the body returned an i64
     /// and Cranelift rejected the function (#571).
-    pub fn fn_ret_ty(&self, name: &str, declared: Option<&TypeExpr>) -> MirType {
+    pub fn fn_ret_ty(&self, decl: NodeId, declared: Option<&TypeExpr>) -> MirType {
         if let Some(s) = declared {
             return self.resolve_type_expr(s);
         }
-        match self.inferred_fn_ret.get(name) {
+        match self.inferred_fn_ret.get(&decl) {
             Some(ty) => self.type_to_mir(ty),
             None => MirType::Void,
         }
@@ -5409,7 +5409,7 @@ impl<'a> MirLowerer<'a> {
         let own_sig = ctx.instance_sig(fn_decl, instance);
         let ret_ty = match &own_sig {
             Some(sig) => ctx.type_to_mir(&sig.ret),
-            None => ctx.fn_ret_ty(&fn_decl.name, fn_decl.ret_ty.as_ref()),
+            None => ctx.fn_ret_ty(fn_decl.id, fn_decl.ret_ty.as_ref()),
         };
 
         // Every callable's signature, by the symbol it is emitted under. Made
