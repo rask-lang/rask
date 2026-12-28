@@ -1293,16 +1293,16 @@ impl<'a> InterfaceChecker<'a> {
 }
 
 /// Are an instance's arguments known well enough to rule a block header out?
-/// An inference variable, or a type parameter of the generic body being
-/// checked, could still turn out to be the argument the header names, so it
-/// fits every header here, the way an unresolved type passes the rest of this
-/// check. `show<T>(p: Pair<T>)` rendering `{p}` picks its block per
-/// instantiation; refusing it here broke that.
+/// An inference variable could still turn out to be the argument the header
+/// names, so it fits every header here, the way an unresolved type passes the
+/// rest of this check. A type parameter is different: inside `func via<R:
+/// Reader>(r: BufferedReader<R>)` nothing says `R` is a connection, so the
+/// connection's block doesn't hold there, the same answer a method call gives
+/// (E0981). Letting it fit took a reader over a File through a `W: Writer`
+/// bound and ran the connection's `write` on it.
 fn args_settled(args: &[GenericArg]) -> bool {
     args.iter().all(|a| match a {
-        GenericArg::Type(t) => {
-            !t.contains(&|t| matches!(t, Type::Var(_) | Type::UnresolvedNamed(_)))
-        }
+        GenericArg::Type(t) => !t.has_unsolved_var(),
     })
 }
 
@@ -1311,16 +1311,7 @@ impl<'a> InterfaceChecker<'a> {
     /// this instance doesn't fit (`get_type_methods` leaves those out)?
     fn declared_for_other_instances(&self, ty: &Type, method: &str) -> bool {
         let Type::Generic { base, args } = ty else { return false };
-        if !args_settled(args) {
-            return false;
-        }
-        let methods = match self.types.get(*base) {
-            Some(TypeDef::Struct { methods, .. })
-            | Some(TypeDef::Enum { methods, .. })
-            | Some(TypeDef::NominalAlias { methods, .. }) => methods,
-            _ => return false,
-        };
-        methods.iter().any(|m| rask_stdlib::operators::method_display(&m.name) == method)
+        args_settled(args) && self.types.declares_method_in_any_block(*base, method)
     }
 
     /// Get methods available on a type.

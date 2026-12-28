@@ -44,6 +44,12 @@ func through_a_bound() -> void or IoError {
     return
 }
 
+func via<R: io.Reader>(mutate r: BufferedReader<R>) -> void or IoError {
+    // ERROR: inside a generic body nothing says R is a connection [E0333]
+    try put(mutate r)
+    return
+}
+
 func through_a_box() {
     // ERROR: nor box into one [E0333]
     let w: any Writer = BufferedReader.new(Buffer.new())
@@ -72,6 +78,11 @@ func loud<S: Shout>(s: S) -> string {
 func other_instance() -> string {
     // ERROR: Wrap<string> isn't Wrap<i64> [E0333]
     return loud(Wrap(v: "text"))
+}
+
+func any_instance<T>(w: Wrap<T>) -> string {
+    // ERROR: nor does anything say T is i64 [E0333]
+    return loud(w)
 }
 
 func main() {
