@@ -616,6 +616,7 @@ impl<'a> MirContext<'a> {
             vtables: empty::vtables(),
             symbols: empty::symbols(),
             unreached_consts: empty::node_ids(),
+            entry: None,
             resource_types: empty::strings(),
             nominal_underlying: empty::nominal_map(),
             const_slot_types: std::cell::RefCell::new(HashMap::new()),
@@ -769,6 +770,7 @@ impl<'a> MirContext<'a> {
         self.vtables = &mono.vtables;
         self.symbols = &mono.symbols;
         self.unreached_consts = &mono.unreached_consts;
+        self.entry = mono.entry;
         self
     }
 
@@ -913,6 +915,8 @@ pub struct MirContext<'a> {
     /// Stdlib consts nothing reachable reads: `main` doesn't run their
     /// initializers (`MonoProgram::unreached_consts`).
     pub unreached_consts: &'a std::collections::HashSet<NodeId>,
+    /// The program's entry point (`MonoProgram::entry`).
+    pub entry: Option<crate::FuncId>,
     /// Monomorphization's vtables, by (concrete type, interface).
     pub vtables: &'a HashMap<(rask_types::Type, rask_check::BoxedAs), rask_mono::VTable>,
     /// See `TypedProgram::erased_try_errors`.
@@ -1434,6 +1438,7 @@ impl<'a> MirContext<'a> {
             vtables: empty::vtables(),
             symbols: empty::symbols(),
             unreached_consts: empty::node_ids(),
+            entry: None,
             call_targets: NodeMap::of(&EMPTY_TARGETS),
             instance_args: None,
             stand_in: false,
@@ -5769,21 +5774,23 @@ impl<'a> MirLowerer<'a> {
         // once for the program: the first function lowered builds it.
         ctx.signatures.get_or_init(|| program_signatures(all_decls, ctx));
 
-        // Const slots are filled from main, so only main emits the thunk calls.
-        let is_entry_point = func_name == "main" && const_init.is_none();
+        // Const slots are filled from the entry point, so only it emits the
+        // thunk calls.
+        let is_entry_point = const_init.is_none() && ctx.entry.is_some_and(|e| e == own_id);
         let mut const_init_thunks: Vec<(String, ConstDecl)> = Vec::new();
 
-        // A `main` that can return an error is lowered as an ordinary function
-        // under another name, and `main` becomes a wrapper that calls it and
-        // reports the error (`entry_wrapper`). C calls `main` as `void
-        // rask_main(void)`, so the error has to be dealt with before it gets
-        // there, and by then the body's `ensure`s have run.
+        // An entry point that can return an error is lowered as an ordinary
+        // function under another name, and the entry becomes a wrapper that
+        // calls it and reports the error (`entry_wrapper`). C calls the entry
+        // as `void rask_main(void)`, so the error has to be dealt with before
+        // it gets there, and by then the body's `ensure`s have run.
         let fallible_entry = is_entry_point
             && matches!(own_sig.as_ref().map(|s| &s.ret), Some(Type::Result { err, .. }) if **err != Type::None);
         let entry_messages = own_sig
             .as_ref()
             .filter(|_| fallible_entry)
             .and_then(|sig| ctx.symbols.error_messages(&sig.ret, ctx.type_defs));
+        let entry_name = func_name.clone();
         let (body_id, func_name) = if fallible_entry { (ctx.fresh_func(), ENTRY_BODY_FN.to_string()) } else { (own_id, func_name) };
 
         let mut lowerer = MirLowerer::blank(ctx, body_id, func_name.clone(), ret_ty.clone());
@@ -6083,9 +6090,11 @@ impl<'a> MirLowerer<'a> {
         );
 
         let wrapper = if fallible_entry {
-            let body = std::mem::replace(&mut lowerer.builder, BlockBuilder::new(own_id, "main".to_string(), MirType::Void));
+            let body = std::mem::replace(&mut lowerer.builder, BlockBuilder::new(own_id, entry_name, MirType::Void));
             lowerer.entry_wrapper(body_id, &ret_ty, entry_messages.as_deref());
-            Some(std::mem::replace(&mut lowerer.builder, body).finish())
+            let mut wrapper = std::mem::replace(&mut lowerer.builder, body).finish();
+            wrapper.is_entry = true;
+            Some(wrapper)
         } else {
             None
         };
@@ -6093,6 +6102,7 @@ impl<'a> MirLowerer<'a> {
         let mut main_fn = lowerer.builder.finish();
         main_fn.instance = lowerer.instance.take();
         main_fn.is_extern_c = fn_decl.abi.is_some();
+        main_fn.is_entry = is_entry_point && !fallible_entry;
         main_fn.span = decl.span;
         main_fn.inline_hint = fn_decl.attrs.iter().any(|a| a.is("inline"));
         let mut result = vec![main_fn];
@@ -9095,6 +9105,7 @@ mod tests {
             vtables: empty::vtables(),
             symbols: empty::symbols(),
             unreached_consts: empty::node_ids(),
+            entry: None,
             call_targets: NodeMap::of(&empty_targets),
             instance_args: None,
             stand_in: false,
@@ -9212,6 +9223,7 @@ mod tests {
             vtables: empty::vtables(),
             symbols: empty::symbols(),
             unreached_consts: empty::node_ids(),
+            entry: None,
             call_targets: NodeMap::of(&empty_targets),
             instance_args: None,
             stand_in: false,
@@ -9336,6 +9348,7 @@ mod tests {
             vtables: empty::vtables(),
             symbols: empty::symbols(),
             unreached_consts: empty::node_ids(),
+            entry: None,
             call_targets: NodeMap::of(&empty_targets),
             instance_args: None,
             stand_in: false,

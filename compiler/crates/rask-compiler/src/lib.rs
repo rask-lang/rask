@@ -888,7 +888,7 @@ fn expand_templates(
     }
     // A `test` or `benchmark` block reaches instances as much as `main` does,
     // so all of them are roots.
-    let mut layout_decls = runners::with_every_entry(decls, typed.entry);
+    let mut layout_decls = runners::with_every_entry(decls);
     layout_decls.extend(stdlib.iter().cloned());
     let Ok(mono) = rask_mono::monomorphize(typed, &layout_decls, Default::default(), rask_mono::Roots::Analysis) else {
         // Monomorphization reports its own failures where the program is built.
@@ -995,7 +995,7 @@ pub fn ownership_diagnostics(
     package_modules: HashSet<String>,
     source_files: &[(PathBuf, String)],
 ) -> Vec<Diagnostic> {
-    let mut decls = runners::with_every_entry(decls, typed.entry);
+    let mut decls = runners::with_every_entry(decls);
     write_back_inferred_params(&mut decls, typed);
     let mut stdlib = rask_stdlib::StubRegistry::compilable_decls();
     typed.rewrite_checked_nodes(&mut stdlib);
@@ -1432,15 +1432,15 @@ pub fn compile_file(
     path: &str,
     config: &CompilerConfig,
 ) -> PipelineOutput<CompileResult> {
-    compile_file_with(path, config, |_, _| {})
+    compile_file_rooted(path, config, |_, _| {}, rask_mono::Roots::Main)
 }
 
-/// `compile_file`, with a chance to rewrite the declarations first.
+/// `compile_file` for a runner build: `transform` adds the functions a test,
+/// bench or claim runner calls, and those are the roots instead of `main`.
 ///
 /// `transform` runs after the frontend and the stdlib/dependency merge,
 /// and before monomorphization — the one point where the decl list is complete
-/// and nothing has been laid out yet. That's where `rask test` swaps `main` for
-/// a test runner and `rask bench` for a benchmark runner.
+/// and nothing has been laid out yet.
 ///
 /// Those two used to open-code the whole frontend to get that one edit in, so a
 /// fix to resolve, typecheck, ownership or mono had to be made twice — and one
@@ -1452,38 +1452,47 @@ pub fn compile_file_with(
     config: &CompilerConfig,
     transform: impl FnOnce(&mut Vec<Decl>, &TypedProgram),
 ) -> PipelineOutput<CompileResult> {
-    match detect_package(path) {
-        Ok(Some(mut pkg_ctx)) => compile_package_with(&mut pkg_ctx, config, transform),
-        Ok(None) => compile_single(path, config, transform),
-        Err(e) => package_error_output(&e),
-    }
+    compile_file_rooted(path, config, transform, rask_mono::Roots::Runner)
 }
 
-fn compile_single(
+fn compile_file_rooted(
     path: &str,
     config: &CompilerConfig,
     transform: impl FnOnce(&mut Vec<Decl>, &TypedProgram),
+    roots: rask_mono::Roots,
 ) -> PipelineOutput<CompileResult> {
-    let check_output = check_single(path, config);
-    finalize_compile(check_output, HashSet::new(), transform)
+    match detect_package(path) {
+        Ok(Some(mut pkg_ctx)) => compile_package_rooted(&mut pkg_ctx, config, transform, roots),
+        Ok(None) => finalize_compile(check_single(path, config), HashSet::new(), transform, roots),
+        Err(e) => package_error_output(&e),
+    }
 }
 
 pub fn compile_package(
     pkg_ctx: &mut PackageContext,
     config: &CompilerConfig,
 ) -> PipelineOutput<CompileResult> {
-    compile_package_with(pkg_ctx, config, |_, _| {})
+    compile_package_rooted(pkg_ctx, config, |_, _| {}, rask_mono::Roots::Main)
 }
 
-/// `compile_package`, with the same decl hook as `compile_file_with`.
+/// `compile_package`, with the same runner hook as `compile_file_with`.
 pub fn compile_package_with(
     pkg_ctx: &mut PackageContext,
     config: &CompilerConfig,
     transform: impl FnOnce(&mut Vec<Decl>, &TypedProgram),
 ) -> PipelineOutput<CompileResult> {
+    compile_package_rooted(pkg_ctx, config, transform, rask_mono::Roots::Runner)
+}
+
+fn compile_package_rooted(
+    pkg_ctx: &mut PackageContext,
+    config: &CompilerConfig,
+    transform: impl FnOnce(&mut Vec<Decl>, &TypedProgram),
+    roots: rask_mono::Roots,
+) -> PipelineOutput<CompileResult> {
     let package_modules = builtin_modules(&pkg_ctx.all_decls);
     let check_output = check_package(pkg_ctx, config);
-    finalize_compile(check_output, package_modules, transform)
+    finalize_compile(check_output, package_modules, transform, roots)
 }
 
 /// Fill in the parameter types `type.gradual` let the author leave out.
@@ -1519,6 +1528,7 @@ fn finalize_compile(
     check_output: PipelineOutput<CheckResult>,
     package_modules: HashSet<String>,
     transform: impl FnOnce(&mut Vec<Decl>, &TypedProgram),
+    roots: rask_mono::Roots,
 ) -> PipelineOutput<CompileResult> {
     let diags = check_output.diagnostics;
     let pkg_source_files = check_output.source_files;
@@ -1530,7 +1540,7 @@ fn finalize_compile(
     // back half of the pipeline adds its own, and mono in particular names
     // types.
     let qualified = check.qualified_names.clone();
-    let mut out = finalize_compile_inner(check, package_modules, transform, diags, pkg_source_files);
+    let mut out = finalize_compile_inner(check, package_modules, transform, roots, diags, pkg_source_files);
     package_scope::unqualify_diagnostics(&mut out.diagnostics, &qualified);
     return out;
 }
@@ -1539,6 +1549,7 @@ fn finalize_compile_inner(
     mut check: CheckResult,
     package_modules: HashSet<String>,
     transform: impl FnOnce(&mut Vec<Decl>, &TypedProgram),
+    roots: rask_mono::Roots,
     mut diags: Vec<Diagnostic>,
     pkg_source_files: Vec<(PathBuf, String)>,
 ) -> PipelineOutput<CompileResult> {
@@ -1566,7 +1577,7 @@ fn finalize_compile_inner(
     transform(&mut check.decls, &check.typed);
 
     // --- Monomorphize ---
-    let mono = rask_mono::monomorphize(&check.typed, &check.decls, package_modules.clone(), rask_mono::Roots::Main);
+    let mono = rask_mono::monomorphize(&check.typed, &check.decls, package_modules.clone(), roots);
     let mono = match mono {
         Ok(m) => m,
         Err(e) => {

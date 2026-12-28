@@ -125,7 +125,9 @@ pub struct Monomorphizer<'a> {
     /// entry, test runners, C exports, the error message main prints. Nothing
     /// in a body names them, so they are where liveness starts.
     pub roots: Vec<crate::FuncId>,
-    /// The program's entry points by name: `main` and the runner entries.
+    /// The program's entry point (`ResolvedProgram::entry`), when built.
+    pub entry: Option<crate::FuncId>,
+    /// The functions a test, bench or claim runner calls, by symbol.
     pub entries: HashMap<String, crate::FuncId>,
     /// The stdlib's private consts by declaration, with their initializers:
     /// run only when reachable code reads one (#1622).
@@ -442,6 +444,7 @@ impl<'a> Monomorphizer<'a> {
             too_deep: None,
             results: Vec::new(),
             roots: Vec::new(),
+            entry: None,
             entries: HashMap::new(),
             stdlib_consts: HashMap::new(),
             reached_consts: HashSet::new(),
@@ -838,16 +841,19 @@ impl<'a> Monomorphizer<'a> {
         }
     }
 
-    /// Seed the work queue with main()
-    pub fn add_entry(&mut self, name: &str) -> bool {
-        if self.fn_table.contains_key(name) {
-            let id = self.enqueue_root(name.to_string());
-            self.entries.extend(id.map(|id| (name.to_string(), id)));
-            self.add_entry_error_message_roots(name);
-            true
-        } else {
-            false
+    /// Seed the work queue with the program's entry point: the function the
+    /// resolver picked (`main`, or the one marked `@entry`). False when there
+    /// is none, or a runner took its place and it isn't in the program.
+    pub fn add_entry(&mut self, decl: Option<NodeId>) -> bool {
+        let Some(decl) = decl else { return false };
+        let Some(symbol) = self.symbols.by_decl.get(&decl).cloned() else { return false };
+        if !self.fn_table.contains_key(&symbol) {
+            return false;
         }
+        let Some(id) = self.enqueue_root(symbol.clone()) else { return false };
+        self.entry = Some(id);
+        self.add_entry_error_message_roots(&symbol);
+        true
     }
 
     /// struct.targets/EX4: an error out of main is printed before the process

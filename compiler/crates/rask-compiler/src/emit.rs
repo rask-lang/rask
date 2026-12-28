@@ -156,11 +156,7 @@ fn lower_then<R>(
         }
     }
 
-    let main = input.mono.entries.get("main");
     for mono_fn in &input.mono.functions {
-        if entry.replaces_main() && main == Some(&mono_fn.id) {
-            continue;
-        }
         if mono_fn.stand_in && !stand_ins {
             continue;
         }
