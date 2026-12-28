@@ -26,3 +26,22 @@ public func count(n: Node) -> i64 {
     }
     return c
 }
+
+// Two types that hold each other, one through a `Vec` and one through a
+// `Map`: about nine children per level, unless the input's size is bounded.
+public struct Alpha {
+    public bs: Vec<Beta>
+    public n: u8
+}
+
+public struct Beta {
+    public as_: Map<string, Alpha>
+}
+
+public func entries(a: Alpha) -> usize {
+    mut c = 0
+    for b in a.bs {
+        c += b.as_.len()
+    }
+    return c
+}
