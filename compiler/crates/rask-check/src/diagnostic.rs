@@ -1988,7 +1988,7 @@ impl ToDiagnostic for crate::TypeError {
             ClosureCrossesToC { ty, fix, field, span } => Diagnostic::error(format!(
                 "a C function can't take or return `{ty}`, a Rask closure"
             ))
-            .with_code("E1000")
+            .with_code("E1001")
             .with_primary(*span, match field {
                 Some(field) => format!("its field `{field}` is a closure"),
                 None => "a closure type in a C signature".to_string(),

@@ -19,27 +19,27 @@ type Cmp = func(i64) -> i64
 
 type CmpPtr = *func(i64) -> i64
 
-// ERROR: a closure parameter where C wants a function pointer [E1000]
+// ERROR: a closure parameter where C wants a function pointer [E1001]
 extern "C" func k_call(f: func(i64) -> i64) -> i64
 
-// ERROR: a closure among a function pointer's own parameters [E1000]
+// ERROR: a closure among a function pointer's own parameters [E1001]
 extern "C" func k_nested(f: *func(func(i64) -> i64) -> i64) -> i64
 
-// ERROR: a struct field that is a closure, passed by value [E1000]
+// ERROR: a struct field that is a closure, passed by value [E1001]
 extern "C" func k_struct(h: Handlers) -> i64
 
-// ERROR: a closure returned to C [E1000]
+// ERROR: a closure returned to C [E1001]
 extern "C" func make() -> func(i64) -> i64 {
     return |x: i64| -> i64 { return x }
 }
 
-// ERROR: a struct C reads through a pointer [E1000]
+// ERROR: a struct C reads through a pointer [E1001]
 extern "C" func k_by_ptr(h: *Handlers) -> i64
 
-// ERROR: a newtype over a closure [E1000]
+// ERROR: a newtype over a closure [E1001]
 extern "C" func k_named(f: Cmp) -> i64
 
-// ERROR: a closure as a generic struct's type argument [E1000]
+// ERROR: a closure as a generic struct's type argument [E1001]
 extern "C" func k_generic(h: Boxed<func(i64) -> i64>) -> i64
 
 // Function pointers are fine, however they're reached.

@@ -431,7 +431,7 @@ go down.
 | [format_template_arguments.rk](format_template_arguments.rk) | `format("{} and {}", name)`, `{1}` with one argument, and `{}` mixed with `{0}` (E0338); a hole's own string holds no placeholders |
 | [format_template_not_literal.rk](format_template_not_literal.rk) | `format(t, 1)` with the template in a variable (E0338); placeholders are matched to arguments while compiling |
 | [c_callback_wrong_function.rk](c_callback_wrong_function.rk) | A Rask function (E0935) and a capturing closure (E0936) passed where C expects a function pointer |
-| [extern_closure_type.rk](extern_closure_type.rk) | A `func(...)` closure type in an extern's parameter, a function pointer's parameter, a struct field passed to C, and an `extern "C" func`'s result (E1000, #2408). C got the closure's heap block where it wanted code and crashed |
+| [extern_closure_type.rk](extern_closure_type.rk) | A `func(...)` closure type in an extern's parameter, a function pointer's parameter, a struct field passed to C, and an `extern "C" func`'s result (E1001, #2408). C got the closure's heap block where it wanted code and crashed |
 | [extern_unknown_c_scalar.rk](extern_unknown_c_scalar.rk) | A `c_` name in an extern signature that isn't a C scalar (`c_uchar`, `c_float`; E0997, #1860). It used to cross as a word and read 4294967240 where C returned 200 |
 | [variadic_struct_arg.rk](variadic_struct_arg.rk) | A struct passed through C's `...` (E0937). The message used to name the type `<type#N>` |
 | [import_build_outside_build_script.rk](import_build_outside_build_script.rk) | `import build` in a program (E0955) |

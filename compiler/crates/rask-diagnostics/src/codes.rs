@@ -535,7 +535,7 @@ impl Default for ErrorCodeRegistry {
                 "E0936" => ("capturing closure handed to C as a function pointer", Type,
                     "C calls a function pointer with only the arguments its signature lists, so a closure behind one has nowhere to find what it captured (struct.c-interop/CB6). A C API that hands a context pointer back to its callback (a `void *userdata` beside the function pointer) takes a capturing closure: the binding marks that pair with `@context`, and the closure travels as the context (CB3).",
                     "let k = 3\nunsafe c.call_cb(|a, b| a * k, 1, 2)   // error: captures `k`"),
-                "E1000" => ("Rask closure type in a C signature", Type,
+                "E1001" => ("Rask closure type in a C signature", Type,
                     "C passes a function as a bare code address, `*func(...)` in Rask (struct.c-interop/TM2). A `func(...)` is a Rask closure: the address of a block that holds its code and what it captured, which C would jump into as if it were code. A parameter, a result, or a struct field that crosses to C has to be the function pointer; an `extern \"C\" func` or a closure that captures nothing passes as one (CB1, CB2).",
                     "extern \"C\" func k_call(f: func(i64) -> i64) -> i64     // error\nextern \"C\" func k_call(f: *func(i64) -> i64) -> i64    // fix"),
                 "E0935" => ("Rask function handed to C as a function pointer", Type,
