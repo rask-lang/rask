@@ -1683,6 +1683,9 @@ pub(crate) fn shape_of(types: &TypeTable, ty: &Type) -> Option<Shape> {
         // is Cloneable by construction (mem.closures/CV4), and two closures
         // have no equality to compare.
         Type::Fn { .. } => Some(Shape { conformances: &["Cloneable"], parts: Vec::new() }),
+        // A vector's lanes are machine numbers or `bool` (types.simd/T2), so
+        // it always clones. Not Equal: `==` gives a lane mask (CMP1).
+        Type::SimdVector { .. } => Some(Shape { conformances: &["Cloneable"], parts: Vec::new() }),
         // `T?` is `T or none`: one part.
         Type::Result { ok, err } if **err == Type::None => {
             Some(Shape { conformances: THROUGH_PARTS, parts: vec![(**ok).clone()] })
