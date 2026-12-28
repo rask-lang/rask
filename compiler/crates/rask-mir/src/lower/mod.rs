@@ -513,7 +513,7 @@ mod empty {
     empty_of!(nominal_map, HashMap<String, Type>);
     empty_of!(map_key_fns, HashMap<NodeId, rask_mono::MapKeyFns>);
     empty_of!(decode_defaults, HashMap<(rask_layout::LayoutKey, String), crate::FuncId>);
-    empty_of!(claim_generators, HashMap<String, crate::FuncId>);
+    empty_of!(claim_generators, HashMap<rask_types::TypeId, crate::FuncId>);
     empty_of!(custom_decodes, HashMap<String, rask_mono::CustomDecodeFn>);
     empty_of!(custom_encodes, HashMap<String, crate::FuncId>);
     empty_of!(own_debugs, HashMap<rask_types::Type, crate::FuncId>);
@@ -900,7 +900,7 @@ pub struct MirContext<'a> {
     /// (struct, field) → the method that builds that field's decode default.
     pub decode_defaults: &'a HashMap<(rask_layout::LayoutKey, String), crate::FuncId>,
     /// Type → the `generate` that builds it as a claim input (type.claims/IN2).
-    pub claim_generators: &'a HashMap<String, crate::FuncId>,
+    pub claim_generators: &'a HashMap<rask_types::TypeId, crate::FuncId>,
     pub custom_decodes: &'a HashMap<String, rask_mono::CustomDecodeFn>,
     pub custom_encodes: &'a HashMap<String, crate::FuncId>,
     /// A type's own `debug`, for a derived debug that renders a value of it
@@ -2416,6 +2416,23 @@ impl<'a> MirContext<'a> {
             self.type_defs.is_copy_with(ty, &|n| self.is_own_type_param(n), &|n| self.copy_params.contains(n))
         } else {
             self.type_defs.is_copy(ty)
+        }
+    }
+
+    /// Whether a parameter declared as `ty` can be cloned whatever the
+    /// caller binds: every type parameter it mentions is bounded Cloneable
+    /// or Copy. `Box<T>` with a bare `T` isn't, though its shape alone
+    /// passes, and a caller's `Box<Conn>` would then be closed twice.
+    pub fn declared_cloneable(&self, ty: &Type) -> bool {
+        let bounded = |n: &str| self.copy_params.contains(n) || self.param_bounded_by(n, "Cloneable");
+        let open = ty.contains(&|t| {
+            matches!(t, Type::UnresolvedNamed(n) | Type::UnresolvedGeneric { name: n, .. }
+                if self.is_own_type_param(n) && !bounded(n))
+        });
+        match ty {
+            _ if open => false,
+            Type::UnresolvedNamed(n) if self.is_own_type_param(n) => true,
+            _ => rask_check::implements_interface(self.type_defs, ty, "Cloneable"),
         }
     }
 
@@ -5861,11 +5878,12 @@ impl<'a> MirLowerer<'a> {
                 rask_ast::ty::ParamMode::from_flags(param.is_take, param.is_mutate),
             );
             let linear = checked_param.as_ref().is_some_and(|t| ctx.type_defs.is_linear_value(t));
-            let declared = ctx
+            let declared_ty = ctx
                 .fn_sigs
                 .get(&fn_decl.id)
                 .and_then(|sig| sig.params.iter().find(|(n, _)| *n == param.name))
-                .map_or(rask_check::CopyVerdict::Unknown, |(_, t)| ctx.declared_verdict(t));
+                .map(|(_, t)| t);
+            let declared = declared_ty.map_or(rask_check::CopyVerdict::Unknown, |t| ctx.declared_verdict(t));
             let moves_here = checked_param
                 .as_ref()
                 .filter(|t| declared == rask_check::CopyVerdict::Unknown && !ctx.is_copy(t))
@@ -5876,6 +5894,7 @@ impl<'a> MirLowerer<'a> {
                 of_closure: false,
                 linear,
                 declared,
+                cloneable: declared_ty.is_some_and(|t| ctx.declared_cloneable(t)),
                 deleting: param.is_deleting,
                 holds_rack: checked_param.as_ref().is_some_and(|t| ctx.type_defs.holds_rack(t)),
                 pointee: scalar_mutate.then(|| param_ty.clone()),

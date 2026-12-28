@@ -278,7 +278,7 @@ impl ToDiagnostic for crate::TypeError {
             }
 
             ForeignCoreConformance {
-                ty, type_name, interface_name, owner, here, encoding, span, declared_at,
+                ty, written, type_name, interface_name, owner, here, encoding, span, declared_at,
             } => {
                 // A builtin belongs to the standard library, and the program
                 // that extends it belongs to nobody in particular when the
@@ -324,7 +324,7 @@ impl ToDiagnostic for crate::TypeError {
                             "put the behaviour you want on a type of your own:\n\
                              type My{} = {}\n\
                              extend My{} implements {} {{ … }}",
-                            bare, ty, bare, interface_name
+                            bare, written, bare, interface_name
                         ))
                 };
                 if let Some(at) = declared_at {
@@ -622,6 +622,21 @@ impl ToDiagnostic for crate::TypeError {
                          operators at all, so the branch you didn't handle can't be \
                          silently skipped — native computed on the wrapper's address \
                          instead [type.errors/ER16]"
+                    ))
+                } else if let crate::Type::Array { len, .. } = right {
+                    // Nobody extends `[f32; 2]`, and an array has no field to
+                    // reach into. What was meant is one of two element-wise
+                    // forms.
+                    let each = format!("apply it to each element: `out[i] = left {op} right[i]` for `i` in `0..{len}`");
+                    let fix = if left.is_simd_lane() {
+                        format!("{each}, or make it a SIMD vector (`Lanes<{l}, {len}>`), where a scalar operand reaches every lane")
+                    } else {
+                        each
+                    };
+                    diag.with_fix(fix)
+                    .with_why(format!(
+                        "an array is a row of values, not a number, so `{l} {op} {r}` has no meaning of its \
+                         own. Native computed on the array's address instead of saying so [type.operators]"
                     ))
                 } else if is_primitive(&l) && !is_primitive(&r) {
                     // A struct or enum on the right of a primitive operator.
@@ -3934,7 +3949,15 @@ impl ToDiagnostic for crate::TypeError {
                 let diag = Diagnostic::error(format!("pattern `{}` can't match a `{}`", pattern, scrutinee))
                     .with_code("E0954")
                     .with_why("a pattern is checked against the type of the value it matches; one naming another type's variant, or a variant that doesn't exist, would never match");
-                if *namesake {
+                if let Some(named) = namesake {
+                    let scrutinee_shown = scrutinee.to_string();
+                    if *named != scrutinee_shown {
+                        // Two packages' types: the shown names already differ.
+                        let variant = pattern.rsplit('.').next().unwrap_or(pattern);
+                        return diag
+                            .with_primary(*span, format!("this is `{}`, not `{}`", named, scrutinee_shown))
+                            .with_fix(format!("name the matched type's variant: `{}.{}`", scrutinee_shown, variant));
+                    }
                     return diag
                         .with_primary(*span, format!("this names a different type that is also called `{}`", scrutinee))
                         .with_fix(format!(

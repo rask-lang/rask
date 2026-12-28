@@ -678,6 +678,7 @@ impl<'a> MirLowerer<'a> {
                 of_closure: true,
                 linear: checked.as_ref().is_some_and(|t| self.ctx.type_defs.is_linear_value(t)),
                 declared: rask_check::CopyVerdict::Move,
+                cloneable: checked.as_ref().is_some_and(|t| self.ctx.cloneable(t)),
                 deleting: false,
                 holds_rack: false,
                 pointee: None,
@@ -1033,7 +1034,9 @@ impl<'a> MirLowerer<'a> {
     ) -> Result<(), LoweringError> {
         use rask_ast::stmt::ForBinding;
 
-        let seq_local = self.builder.alloc_temp(MirType::Ptr);
+        // A sequence is a closure; typed as one so the checks see it
+        // carry what that closure captured (#2487).
+        let seq_local = self.builder.alloc_temp(MirType::FuncPtr(crate::types::SignatureId(0)));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
             dst: seq_local,
             rvalue: MirRValue::Use(seq_op),
@@ -1150,6 +1153,7 @@ impl<'a> MirLowerer<'a> {
                 of_closure: true,
                 linear: false,
                 declared: rask_check::CopyVerdict::Unknown,
+                cloneable: false,
                 deleting: false,
                 holds_rack: false,
                 pointee: None,

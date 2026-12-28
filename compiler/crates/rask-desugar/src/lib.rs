@@ -20,6 +20,7 @@ mod defaults;
 mod generalize;
 mod interface_defaults;
 mod ordering_operators;
+mod scope;
 pub use defaults::is_valid_default_expr;
 
 use rask_ast::ty::TypeExpr;
@@ -71,7 +72,11 @@ pub enum Desugaring<'a> {
     /// defaults, error messages and annotation defaults need a type's
     /// declaration, and the stdlib's aren't in the program. This crate can't
     /// read the registry itself: `rask-stdlib` already depends on it.
-    Program { stdlib: &'a [Decl] },
+    ///
+    /// `packages` says which package each declaration is in and what its
+    /// imports bind, so a `Cat` is looked up as the package at hand means
+    /// it. Empty outside a package build.
+    Program { stdlib: &'a [Decl], packages: &'a rask_ast::package::Packages },
     /// The stdlib's own declarations, in their own NodeId bands. See
     /// [`STDLIB_DESUGAR_ID_BASE`].
     Stdlib,
@@ -85,12 +90,16 @@ pub enum Desugaring<'a> {
 /// `rask test` while `rask build` accepted it (#549).
 pub fn desugar(decls: &mut Vec<Decl>, what: Desugaring) -> DesugarOutput {
     match what {
-        Desugaring::Program { stdlib } => {
-            desugar_inner_from(decls, stdlib, DESUGAR_ID_BASE, DEFAULT_ARGS_ID_BASE)
+        Desugaring::Program { stdlib, packages } => {
+            desugar_inner_from(decls, stdlib, packages, DESUGAR_ID_BASE, DEFAULT_ARGS_ID_BASE)
         }
-        Desugaring::Stdlib => {
-            desugar_inner_from(decls, &[], STDLIB_DESUGAR_ID_BASE, STDLIB_DEFAULT_ARGS_ID_BASE)
-        }
+        Desugaring::Stdlib => desugar_inner_from(
+            decls,
+            &[],
+            &rask_ast::package::Packages::default(),
+            STDLIB_DESUGAR_ID_BASE,
+            STDLIB_DEFAULT_ARGS_ID_BASE,
+        ),
     }
 }
 
@@ -126,6 +135,7 @@ pub struct DesugarOutput {
 fn desugar_inner_from(
     decls: &mut Vec<Decl>,
     stdlib: &[Decl],
+    packages: &rask_ast::package::Packages,
     id_base: u32,
     default_args_id_base: u32,
 ) -> DesugarOutput {
@@ -136,13 +146,13 @@ fn desugar_inner_from(
     // they build into a struct literal. Pushes an import onto the end.
     let mut injected = interface_defaults::Injected::new();
     binary_methods::inject(decls, &mut injected);
-    let construct_errors = construct::resolve_constructions(decls, stdlib);
+    let construct_errors = construct::resolve_constructions(decls, stdlib, packages);
 
     // TD2: an interface method with a body becomes a real method on every conformer
     // that doesn't write its own. Before anything else walks the tree, so the
     // copies get desugared with everything else — and so `scan_error_message_types`
     // sees a `message()` an interface supplied by default.
-    for (index, positions) in interface_defaults::inject(decls, stdlib) {
+    for (index, positions) in interface_defaults::inject(decls, stdlib, packages) {
         injected.entry(index).or_default().extend(positions);
     }
     ordering_operators::inject(decls, &mut injected);
@@ -172,7 +182,7 @@ fn desugar_inner_from(
 
     // Defaults need the full declaration list to build their lookup table,
     // so they run as a second sweep rather than inline with the operators.
-    defaults::desugar_struct_defaults(decls, default_args_id_base, stdlib);
+    defaults::desugar_struct_defaults(decls, default_args_id_base, stdlib, packages);
 
     // AN3: an annotation attachment gets its declared defaults filled the same
     // way a struct literal does, so every later reader sees a complete one.

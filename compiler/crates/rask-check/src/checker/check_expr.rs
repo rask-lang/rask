@@ -67,14 +67,16 @@ impl TypeChecker {
     /// against it, the way a bare expression in that slot would be.
     /// A block whose value is discarded: its last expression is a statement.
     pub(super) fn check_block_body_as_stmt(&mut self, body: &[Stmt]) -> Type {
-        self.check_block_tail(body, None, true)
+        self.check_block_tail(body, None, true, false)
     }
 
     pub(super) fn check_block_body_expecting(&mut self, body: &[Stmt], expected: Option<&Type>) -> Type {
-        self.check_block_tail(body, expected, false)
+        self.check_block_tail(body, expected, false, true)
     }
 
-    fn check_block_tail(&mut self, body: &[Stmt], expected: Option<&Type>, as_stmt: bool) -> Type {
+    /// `note` says whether the tail boxes into an interface slot itself, or
+    /// whether whatever holds the block does it (an `if`/`match` arm's block).
+    fn check_block_tail(&mut self, body: &[Stmt], expected: Option<&Type>, as_stmt: bool, note: bool) -> Type {
         let value_stmt_idx = match body.last() {
             Some(last) if matches!(last.kind, StmtKind::Expr(_) | StmtKind::ComptimeIf(_)) => Some(body.len() - 1),
             _ => None,
@@ -93,7 +95,7 @@ impl TypeChecker {
                         self.check_unrolled_comptime_if(last);
                     }
                     let ty = match expected {
-                        Some(want) => self.infer_expr_expecting(e, want),
+                        Some(want) => self.infer_in_slot(e, want, note),
                         None if as_stmt => self.infer_stmt_expr(e),
                         None => self.infer_expr(e),
                     };
@@ -111,6 +113,13 @@ impl TypeChecker {
     /// Infer expression type with an expected type hint for unsuffixed literals.
     /// Falls through to normal inference for non-literal or suffixed expressions.
     pub(super) fn infer_expr_expecting(&mut self, expr: &Expr, expected: &Type) -> Type {
+        self.infer_in_slot(expr, expected, true)
+    }
+
+    /// `infer_expr_expecting`, with `note` false when something outside
+    /// `expr` boxes it into an interface slot: an `if`/`match` arm or a `??`
+    /// fallback hands its value to the whole, which is what gets boxed.
+    fn infer_in_slot(&mut self, expr: &Expr, expected: &Type, note: bool) -> Type {
         if matches!(expected, Type::Error) {
             self.refused_slot(expr);
         }
@@ -136,7 +145,7 @@ impl TypeChecker {
         ) {
             if let Some(inner) = expected.as_option() {
                 let inner = inner.clone();
-                return self.infer_expr_expecting(expr, &inner);
+                return self.infer_in_slot(expr, &inner, note);
             }
         }
         match &expr.kind {
@@ -226,7 +235,12 @@ impl TypeChecker {
                 {
                     let _ = self.unify(&got, &want, expr.span);
                 }
-                self.note_interface_coercion(expr, expected, &got);
+                // An arm of a branch leaves the boxing to the whole branch,
+                // like every other arm: boxed here, a `try` arm next to a
+                // plain one handed lowering two types for one result.
+                if note {
+                    self.note_interface_coercion(expr, expected, &got);
+                }
                 return got;
             }
             // std.collections: `[1, 2, 3]` is a collection literal, and the slot
@@ -354,10 +368,24 @@ impl TypeChecker {
                     }
                 }
             }
+            // A branching expression hands the slot on to whatever produces
+            // its value: each arm, a block's tail, a `??` fallback. Inferred
+            // without it, `if c { [1, 2] } else { [3, 4] }` into `[i64?; 2]`
+            // typed each arm from its own elements and then failed against
+            // the slot (#2494).
+            ExprKind::If { .. } | ExprKind::IfLet { .. } | ExprKind::Match { .. } | ExprKind::Block(_)
+            | ExprKind::NullCoalesce { .. } => {
+                let want = self.ctx.apply(expected);
+                if !matches!(want, Type::Error | Type::Var(_)) {
+                    self.slot_type = Some(want);
+                }
+            }
             _ => {}
         }
         let ty = self.infer_expr(expr);
-        self.note_interface_coercion(expr, expected, &ty);
+        if note {
+            self.note_interface_coercion(expr, expected, &ty);
+        }
         ty
     }
 
@@ -753,6 +781,7 @@ impl TypeChecker {
         // no operand or argument inherits it: `out.push(if b { "1" } else
         // { "0" })` as a statement once typed its argument `void`.
         let is_stmt = std::mem::take(&mut self.in_stmt_expr);
+        let slot = self.slot_type.take();
         if let ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } = &expr.kind {
             self.slot_closures.extend(args.iter()
                 .filter(|a| matches!(a.expr.kind, ExprKind::Closure { .. }))
@@ -766,7 +795,7 @@ impl TypeChecker {
         {
             self.pending_array_values.push((expr.id, expr.span));
         }
-        let ty = self.infer_expr_kind(expr, reach, is_stmt);
+        let ty = self.infer_expr_kind(expr, reach, is_stmt, slot.as_ref());
         self.node_types.insert(expr.id, ty.clone());
         self.note_node_origin(expr);
         ty
@@ -799,11 +828,16 @@ impl TypeChecker {
     }
 
     /// A branch of an `if` or `match`: a statement when the whole is one.
-    fn infer_branch(&mut self, expr: &Expr, is_stmt: bool) -> Type {
-        if is_stmt { self.infer_stmt_expr(expr) } else { self.infer_expr(expr) }
+    /// `slot` is the type the whole `if`/`match` fills, when known.
+    fn infer_branch(&mut self, expr: &Expr, is_stmt: bool, slot: Option<&Type>) -> Type {
+        match slot {
+            _ if is_stmt => self.infer_stmt_expr(expr),
+            Some(want) => self.infer_in_slot(expr, want, false),
+            None => self.infer_expr(expr),
+        }
     }
 
-    fn infer_expr_kind(&mut self, expr: &Expr, reach: super::BindingReach, is_stmt: bool) -> Type {
+    fn infer_expr_kind(&mut self, expr: &Expr, reach: super::BindingReach, is_stmt: bool, slot: Option<&Type>) -> Type {
         let ty = match &expr.kind {
             // Literals
             ExprKind::Int { .. } => return self.infer_int_expr(expr),
@@ -857,15 +891,15 @@ impl TypeChecker {
 
             ExprKind::Index { .. } => return self.infer_index_expr(expr),
 
-            ExprKind::If { .. } => return self.infer_if_expr(expr, is_stmt),
+            ExprKind::If { .. } => return self.infer_if_expr(expr, is_stmt, slot),
 
-            ExprKind::IfLet { .. } => return self.infer_if_let_expr(expr, is_stmt),
+            ExprKind::IfLet { .. } => return self.infer_if_let_expr(expr, is_stmt, slot),
 
             ExprKind::IsPattern { .. } => return self.infer_is_pattern_expr(expr, reach),
 
-            ExprKind::Match { .. } => return self.infer_match_expr(expr, is_stmt),
+            ExprKind::Match { .. } => return self.infer_match_expr(expr, is_stmt, slot),
 
-            ExprKind::Block { .. } => return self.infer_block_expr(expr, is_stmt),
+            ExprKind::Block { .. } => return self.infer_block_expr(expr, is_stmt, slot),
 
             ExprKind::StructLit { .. } => return self.infer_struct_lit_expr(expr),
 
@@ -913,7 +947,7 @@ impl TypeChecker {
             ExprKind::ArrayRepeat { .. } => return self.infer_array_repeat(expr, None),
 
 
-            ExprKind::NullCoalesce { .. } => return self.infer_null_coalesce_expr(expr),
+            ExprKind::NullCoalesce { .. } => return self.infer_null_coalesce_expr(expr, slot),
 
             ExprKind::OptionalField { .. } => return self.infer_optional_field_expr(expr),
 
@@ -972,7 +1006,7 @@ impl TypeChecker {
     }
 
     #[inline(never)]
-    fn infer_if_expr(&mut self, expr: &Expr, is_stmt: bool) -> Type {
+    fn infer_if_expr(&mut self, expr: &Expr, is_stmt: bool, slot: Option<&Type>) -> Type {
         let ExprKind::If { cond, then_branch, else_branch } = &expr.kind else { unreachable!("dispatched on this variant") };
         let ty = {
             // The condition's bindings reach the then-branch and no
@@ -981,11 +1015,11 @@ impl TypeChecker {
             let cond_ty = self.infer_cond(cond, super::BindingReach::Onward);
             self.ctx
                 .add_constraint(TypeConstraint::Equal(Type::Bool, cond_ty, expr.span));
-            let then_ty = self.infer_branch(then_branch, is_stmt);
+            let then_ty = self.infer_branch(then_branch, is_stmt, slot);
             self.pop_scope();
 
             if let Some(else_branch) = else_branch {
-                let else_ty = self.infer_branch(else_branch, is_stmt);
+                let else_ty = self.infer_branch(else_branch, is_stmt, slot);
                 let resolved_then = self.ctx.apply(&then_ty);
                 let resolved_else = self.ctx.apply(&else_ty);
                 // Never coerces to any type (CF32) — don't constrain
@@ -1025,7 +1059,7 @@ impl TypeChecker {
     }
 
     #[inline(never)]
-    fn infer_if_let_expr(&mut self, expr: &Expr, is_stmt: bool) -> Type {
+    fn infer_if_let_expr(&mut self, expr: &Expr, is_stmt: bool, slot: Option<&Type>) -> Type {
         let ExprKind::IfLet { pattern, then_branch, else_branch, expr: value, else_binding } = &expr.kind else { unreachable!("dispatched on this variant") };
         let ty = {
             let value_ty = self.infer_expr(value);
@@ -1040,7 +1074,7 @@ impl TypeChecker {
                     self.define_local_bound(name, ty, super::BoundFrom::Payload);
                 }
             }
-            let then_ty = self.infer_branch(then_branch, is_stmt);
+            let then_ty = self.infer_branch(then_branch, is_stmt, slot);
             self.pop_scope();
             if let Some(else_branch) = else_branch {
                 // ER22: `else as e` binds what the test ruled out — the
@@ -1058,7 +1092,7 @@ impl TypeChecker {
                         span: expr.span,
                     });
                 }
-                let else_ty = self.infer_branch(else_branch, is_stmt);
+                let else_ty = self.infer_branch(else_branch, is_stmt, slot);
                 if else_binding.is_some() {
                     self.pop_scope();
                 }
@@ -1140,14 +1174,14 @@ impl TypeChecker {
     }
 
     #[inline(never)]
-    fn infer_block_expr(&mut self, expr: &Expr, is_stmt: bool) -> Type {
+    fn infer_block_expr(&mut self, expr: &Expr, is_stmt: bool, slot: Option<&Type>) -> Type {
         let ExprKind::Block(stmts) = &expr.kind else { unreachable!("dispatched on this variant") };
         let ty = {
             self.push_scope();
             let result = if is_stmt {
                 self.check_block_body_as_stmt(stmts)
             } else {
-                self.check_block_body(stmts)
+                self.check_block_tail(stmts, slot, false, false)
             };
             self.pop_scope();
             result
@@ -1640,7 +1674,7 @@ impl TypeChecker {
     }
 
     #[inline(never)]
-    fn infer_match_expr(&mut self, expr: &Expr, is_stmt: bool) -> Type {
+    fn infer_match_expr(&mut self, expr: &Expr, is_stmt: bool, slot: Option<&Type>) -> Type {
         let ExprKind::Match { scrutinee, arms } = &expr.kind else { unreachable!("dispatched on this variant") };
         let ty = {
             let scrutinee_ty = self.infer_expr(scrutinee);
@@ -1678,7 +1712,7 @@ impl TypeChecker {
                         expr.span,
                     ));
                 }
-                let arm_ty = self.infer_branch(&arm.body, is_stmt);
+                let arm_ty = self.infer_branch(&arm.body, is_stmt, slot);
                 self.pop_scope();
                 let resolved_arm_ty = self.ctx.apply(&arm_ty);
                 // In statement position, arm types don't need to agree.
@@ -1721,7 +1755,7 @@ impl TypeChecker {
             self.pop_scope();
             if type_args.is_empty() && self.types.is_type_param_in_scope(name) {
                 for f in fields {
-                    self.infer_expr(&f.value);
+                    self.in_code_at(f.value.span, |c| c.infer_expr(&f.value));
                 }
                 let ty = self.resolve_written(&TypeExpr::named(name.clone()), expr.span).unwrap_or(Type::Error);
                 return self.settle_expr_kind(expr, ty);
@@ -1798,7 +1832,7 @@ impl TypeChecker {
                                 has_new,
                                 span: expr.span,
                             });
-                            for f in fields { self.infer_expr(&f.value); }
+                            for f in fields { self.in_code_at(f.value.span, |c| c.infer_expr(&f.value)); }
                             return Type::Error;
                         }
                     }
@@ -1819,11 +1853,11 @@ impl TypeChecker {
                         for field_init in fields {
                             match members.iter().find(|(n, _)| n == &field_init.name) {
                                 Some((_, want)) => {
-                                    let got = self.infer_expr_expecting(&field_init.value, want);
+                                    let got = self.in_code_at(field_init.value.span, |c| c.infer_expr_expecting(&field_init.value, want));
                                     self.coerce_into(CoercionSite::StructField, got, want.clone(), Some(field_init.value.id), field_init.value.span);
                                 }
                                 None => {
-                                    self.infer_expr(&field_init.value);
+                                    self.in_code_at(field_init.value.span, |c| c.infer_expr(&field_init.value));
                                     self.errors.push(TypeError::NoSuchField {
                                         ty: ty.clone(),
                                         field: field_init.name.clone(),
@@ -1912,9 +1946,9 @@ impl TypeChecker {
                                 .find(|(n, _)| n == &field_init.name)
                                 .map(|(_, t)| t.clone());
                             let field_ty = if let Some(ref exp) = expected_field {
-                                self.infer_expr_expecting(&field_init.value, exp)
+                                self.in_code_at(field_init.value.span, |c| c.infer_expr_expecting(&field_init.value, exp))
                             } else {
-                                self.infer_expr(&field_init.value)
+                                self.in_code_at(field_init.value.span, |c| c.infer_expr(&field_init.value))
                             };
                             if let Some(expected) = expected_field {
                                 // OPT6: optional fields widen bare values at
@@ -1951,9 +1985,9 @@ impl TypeChecker {
                                 .find(|(n, _)| n == &field_init.name)
                                 .map(|(_, t)| Self::substitute_type_params(t, &subst));
                             let field_ty = if let Some(ref sub) = substituted {
-                                self.infer_expr_expecting(&field_init.value, sub)
+                                self.in_code_at(field_init.value.span, |c| c.infer_expr_expecting(&field_init.value, sub))
                             } else {
-                                self.infer_expr(&field_init.value)
+                                self.in_code_at(field_init.value.span, |c| c.infer_expr(&field_init.value))
                             };
                             if let Some(sub) = substituted {
                                 self.coerce_into(
@@ -1977,7 +2011,15 @@ impl TypeChecker {
                 // Struct-style enum variant literal: `Shape.Circle { radius: 5.0 }`,
                 // or through a module, `b.BinaryParseError.UnexpectedEnd { … }`
                 // — the enum is the segment before the variant (#1461).
-                let enum_name = enum_path.rsplit('.').next().unwrap_or(enum_path);
+                // A dependency's enum keeps its package: `libpkg.Shape` is
+                // libpkg's `Shape`, never the program's.
+                let through_package = enum_path.split_once('.')
+                    .is_some_and(|(head, _)| self.types.names_package(head));
+                let enum_name = if through_package {
+                    enum_path
+                } else {
+                    enum_path.rsplit('.').next().unwrap_or(enum_path)
+                };
                 // The value's type is the enum, not the variant, so methods
                 // declared via `extend Enum` resolve.
                 if let Some(type_id) = self.types.get_type_id(enum_name) {
@@ -2041,7 +2083,7 @@ impl TypeChecker {
                                 .and_then(|i| declared.get(i).cloned());
                             match want {
                                 Some(want) => {
-                                    let got = self.infer_expr_expecting(&field_init.value, &want);
+                                    let got = self.in_code_at(field_init.value.span, |c| c.infer_expr_expecting(&field_init.value, &want));
                                     self.coerce_into(
                                         CoercionSite::StructField,
                                         got,
@@ -2051,7 +2093,7 @@ impl TypeChecker {
                                     );
                                 }
                                 None => {
-                                    self.infer_expr(&field_init.value);
+                                    self.in_code_at(field_init.value.span, |c| c.infer_expr(&field_init.value));
                                     // Counting fields alone let a misspelt
                                     // name stand in for the real one (#1476).
                                     self.errors.push(TypeError::NoSuchField {
@@ -2085,7 +2127,7 @@ impl TypeChecker {
                 // far as lowering and failed there with an internal error.
                 self.errors.push(TypeError::UndefinedName { name: name.clone(), span: expr.span });
                 for field_init in fields {
-                    self.infer_expr(&field_init.value);
+                    self.in_code_at(field_init.value.span, |c| c.infer_expr(&field_init.value));
                 }
                 Type::Error
             }
@@ -2753,15 +2795,20 @@ impl TypeChecker {
             // body was checked, a `try` in the body met an open return type
             // and couldn't tell its error was being erased into `any I`, so
             // nothing boxed it.
-            let declared_ty = declared_ret
-                .as_ref()
-                .map(|declared| self.resolve_written(declared, expr.span).unwrap_or(Type::Error));
+            let mut refused_closure_return = None;
+            let declared_ty = declared_ret.as_ref().map(|declared| {
+                self.resolve_written_shape(declared, expr.span).unwrap_or_else(|shape| {
+                    refused_closure_return = shape;
+                    Type::Error
+                })
+            });
             let expected_ret = match &declared_ty {
                 Some(declared) => Some(declared.clone()),
                 None => self.closure_return_expectations.remove(&expr.id),
             };
             let closure_return_type = expected_ret.clone().unwrap_or_else(|| self.ctx.fresh_var());
             self.current_return_type = Some(closure_return_type.clone());
+            let outer_refused_return = std::mem::replace(&mut self.refused_return_shape, refused_closure_return);
 
             // A `{ }` body is statements, like a function's: its result
             // comes only from `return` (mem.closures). The last statement
@@ -2781,6 +2828,7 @@ impl TypeChecker {
 
             self.pop_scope();
             self.current_return_type = outer_return_type;
+            self.refused_return_shape = outer_refused_return;
             self.try_block_errors = outer_try_blocks;
             self.accumulate_errors = outer_accumulate;
             self.inferred_errors = outer_inferred_errors;
@@ -3361,7 +3409,7 @@ impl TypeChecker {
     }
 
     #[inline(never)]
-    fn infer_null_coalesce_expr(&mut self, expr: &Expr) -> Type {
+    fn infer_null_coalesce_expr(&mut self, expr: &Expr, slot: Option<&Type>) -> Type {
         let ExprKind::NullCoalesce { value, default } = &expr.kind else { unreachable!("dispatched on this variant") };
         let ty = {
             // ER16b: `try f() ?? v` is the composite for a flat `T? or E`.
@@ -3390,7 +3438,15 @@ impl TypeChecker {
                 }
             }
 
-            let def_ty = self.infer_expr(default);
+            // The fallback stands in for the payload, so it fills the
+            // payload's slot: `o ?? [0.5; 4]` with `o: f32x4?` is a lane
+            // literal, not an `[f64; 4]` (#2494). The boxing a fallback
+            // needs is pushed below.
+            let payload = resolved_val.as_option().cloned().filter(|t| !matches!(t, Type::Var(_)));
+            let def_ty = match payload.as_ref().or(slot) {
+                Some(want) => self.infer_in_slot(default, want, false),
+                None => self.infer_expr(default),
+            };
 
             // ER12 from the other side: `??` supplies the value for a
             // miss, so an operand that can't miss leaves the fallback
@@ -5448,10 +5504,17 @@ impl TypeChecker {
             targets: args.iter().map(|a| self.mutate_target_of(&a.expr)).collect(),
         });
         self.note_arg_labels(call_id, written, args, span);
-        // A module (`os.args()`, `cli.Parser.new(…)`) is bound like a local
-        // but names a namespace, not a value.
-        let on_value = Self::root_ident_name(object).is_some_and(|root| {
-            self.lookup_local(&root).is_some() && self.types.module_named(&root).is_none()
+        // A module (`os.args()`, `cli.Parser.new(…)`) or a package
+        // (`libpkg.Cat.named(…)`) is bound like a local but names a
+        // namespace, not a value.
+        let mut root = object;
+        while let ExprKind::Field { object, .. } | ExprKind::Index { object, .. } = &root.kind {
+            root = object;
+        }
+        let on_value = Self::root_ident_name(object).is_some_and(|name| {
+            self.lookup_local(&name).is_some()
+                && self.types.module_named(&name).is_none()
+                && self.package_named_by(root).is_none()
         }) || !matches!(
             object.kind,
             ExprKind::Ident(_) | ExprKind::GenericName { .. } | ExprKind::Field { .. } | ExprKind::Type(_)
@@ -6517,6 +6580,11 @@ impl TypeChecker {
             if let Some(ty) = self.no_such_module_member(object, field, span) {
                 return ty;
             }
+            if let Some(pkg) = self.package_named_by(object) {
+                if let Some(type_id) = self.types.package_type(pkg, field) {
+                    return Type::Named(type_id);
+                }
+            }
             if self.lookup_local(name).is_none() && !self.type_owns_member(name, field) {
                 if let Some(type_id) = self.types.get_type_id(field) {
                     if self.types.get(type_id).is_some() {
@@ -6610,12 +6678,24 @@ impl TypeChecker {
                 if let Some(id) = self.module_member_type(object, field) {
                     return Some(id);
                 }
+                if let Some(pkg) = self.package_named_by(object) {
+                    return self.types.package_type(pkg, field);
+                }
                 let head = object.name()?;
                 if self.lookup_local(head).is_some() || self.type_owns_member(head, field) {
                     return None;
                 }
                 self.types.get_type_id(field)
             }
+            _ => None,
+        }
+    }
+
+    /// The dependency `head` names, when the resolver bound it to one.
+    pub(super) fn package_named_by(&self, head: &Expr) -> Option<rask_resolve::PackageId> {
+        let sym = self.resolved.resolutions.get(&head.id)?;
+        match self.resolved.symbols.get(*sym).map(|s| &s.kind) {
+            Some(SymbolKind::ExternalPackage { package_id }) => Some(*package_id),
             _ => None,
         }
     }
@@ -6730,7 +6810,14 @@ impl TypeChecker {
         // still the real one.
         let caller = self.types.isolate_type_params();
         let _ = self.types.push_type_params(callee_params);
-        let ty = self.get_symbol_type_scoped(sym_id);
+        // Its signature names types the way its own package does: a library's
+        // `func check() -> void or SchemaError` means the library's type
+        // whether or not the caller imported that name.
+        let declared_at = self.resolved.symbols.get(sym_id).map(|s| s.span);
+        let ty = match declared_at {
+            Some(span) => self.in_code_at(span, |this| this.get_symbol_type_scoped(sym_id)),
+            None => self.get_symbol_type_scoped(sym_id),
+        };
         self.types.restore_type_params(caller);
         ty
     }
@@ -7249,7 +7336,7 @@ impl TypeChecker {
             pattern: name,
             scrutinee: ty,
             variants,
-            namesake: false,
+            namesake: None,
             span,
         });
     }
@@ -8303,7 +8390,7 @@ impl TypeChecker {
             // built value's. A guard compares built values.
             if self.pattern_literals.contains(&node) {
                 self.errors.push(TypeError::LiteralPatternOnBuiltType {
-                    ty: self.types.type_name(id),
+                    ty: self.types.shown_name(id),
                     span,
                 });
                 continue;
@@ -8415,7 +8502,14 @@ impl TypeChecker {
     /// its declaration when it has one.
     pub(super) fn validate_pending_value_sizes(&mut self) {
         let mut seen = std::collections::HashSet::new();
+        // A value filling a slot whose written type was refused (for its
+        // size, or as an array of resources) is the same mistake.
+        let inside = |a: &Span, b: &Span| a.file_id == b.file_id && b.start <= a.start && a.end <= b.end;
+        let refused = self.refused_slots.clone();
         for (ty, span, params) in std::mem::take(&mut self.pending_value_sizes) {
+            if refused.iter().any(|r| inside(&span, r)) {
+                continue;
+            }
             let ty = self.ctx.apply(&ty);
             if !seen.insert((ty.clone(), params.clone())) {
                 continue;
@@ -8426,6 +8520,41 @@ impl TypeChecker {
             if let Some(bytes) = too_large {
                 self.errors.push(TypeError::ValueTooLarge { ty, bytes, span });
             }
+        }
+    }
+
+    /// A `let`/`mut` initializer under a written type: the declared type
+    /// when the checker accepts it, `None` when it refused it.
+    pub(super) fn infer_initializer_of_written(&mut self, ty: &rask_ast::ty::TypeExpr, span: Span, init: &Expr) -> (Type, Option<Type>) {
+        match self.resolve_written_shape(ty, span) {
+            Ok(declared) => {
+                // ER3/ER4: validate `T or E` in the annotation.
+                self.validate_result_types_in(&declared, span);
+                self.note_type_bounds(&declared, span);
+                let init_ty = self.infer_expr_expecting(init, &declared);
+                (init_ty, Some(declared))
+            }
+            Err(shape) => {
+                if let Some(shape) = &shape {
+                    // Its error types are wrong or right whatever the
+                    // container: `[Conn or string; 2]` still owes ER3.
+                    self.validate_result_types_in(shape, span);
+                }
+                (self.infer_into_refused(init, shape), None)
+            }
+        }
+    }
+
+    /// `init` fills a slot whose written type was refused and reported
+    /// (#2500). It is still read against the shape the type had, so `none`
+    /// widens the elements as it would in a type that was allowed, and it
+    /// gets no second error for the same mistake: no mismatch against the
+    /// refused type, and no RC6 or VS12 for the value that fills it.
+    pub(super) fn infer_into_refused(&mut self, init: &Expr, shape: Option<Type>) -> Type {
+        self.refused_slot(init);
+        match shape {
+            Some(shape) => self.infer_expr_expecting(init, &shape),
+            None => self.infer_expr(init),
         }
     }
 
@@ -9765,7 +9894,7 @@ impl TypeChecker {
         let pointee = match &*inner {
             CType::Char | CType::SignedChar | CType::UnsignedChar => Type::U8,
             CType::Void => Type::Unit,
-            CType::Named(n) => Type::Named(self.types.get_type_id(n)?),
+            CType::Named(n) => Type::Named(self.types.by_def_name(n)?),
             other => scalar_type(rask_c_parse::cexpr::rask_scalar(other, self.types.target())?),
         };
         Some(Type::option(Type::RawPtr(Box::new(pointee))))
@@ -9781,8 +9910,9 @@ impl TypeChecker {
             CType::Void => "void".to_string(),
             CType::Char => "char".to_string(),
             CType::Named(n) => {
-                let short = n.rsplit('.').next().unwrap_or(n);
-                match self.c_names.get(short) {
+                let id = self.types.by_def_name(n);
+                let short = id.map_or_else(|| n.clone(), |id| self.types.shown_name(id));
+                match id.and_then(|id| self.c_names.get(&id)) {
                     Some((CName::Spelled(c), header)) => {
                         if let Some(h) = header {
                             if !headers.contains(h) {
@@ -9825,7 +9955,7 @@ struct CHeader<'a> {
 impl rask_c_parse::cexpr::Header for CHeader<'_> {
     fn field(&self, record: &rask_c_parse::CType, field: &str) -> Option<rask_c_parse::CType> {
         let rask_c_parse::CType::Named(name) = record else { return None };
-        let id = self.checker.types.get_type_id(name)?;
+        let id = self.checker.types.by_def_name(name)?;
         let fields = match self.checker.types.get(id)? {
             rask_types::TypeDef::Struct { fields, .. } | rask_types::TypeDef::Union { fields, .. } => fields,
             _ => return None,

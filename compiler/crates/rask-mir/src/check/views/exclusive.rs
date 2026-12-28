@@ -141,6 +141,14 @@ pub(super) fn holders_of(frame: &Frame, program: &Program, modes: &Modes, closur
             let from_holder = || uses::stmt_uses(stmt).iter().any(|u| out.contains(u));
             match &stmt.kind {
                 MirStmtKind::Call { func: callee, args, .. } => {
+                    // A closure a call answers from a holder may run it, even
+                    // when the call only borrows it: `lines.filter(f)` answers
+                    // a sequence built on a clone of `f` (#2487).
+                    if from_holder() {
+                        if let Some(d) = uses::stmt_def(stmt).filter(|d| holds(*d)) {
+                            out.insert(d);
+                        }
+                    }
                     let kept = |j: usize, a: &MirOperand| {
                         matches!(a, MirOperand::Local(l) if out.contains(l)) && keeps_arg(modes, callee, j)
                     };

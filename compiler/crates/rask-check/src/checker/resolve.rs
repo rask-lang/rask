@@ -645,6 +645,18 @@ impl TypeChecker {
                 let has = |name: &str| {
                     crate::interfaces::implements_interface(&self.types, ty, name)
                 };
+                // `show<T>(p: Pair<T>)` rendering `{p}`, with `to_string` in
+                // `extend Pair<i64>` and `extend Pair<string>`: neither block
+                // holds for `Pair<T>`, and each instantiation picks the one
+                // its argument fits (#1777). The conformance check refuses a
+                // type parameter a concrete header, so rendering asks only
+                // whether some block writes `to_string`.
+                let generic_body = matches!(ty, Type::Generic { args, .. } if args.iter().any(|GenericArg::Type(t)| {
+                    t.contains(&|t| matches!(t, Type::UnresolvedNamed(_)))
+                }));
+                if generic_body && self.types.declares_method_in_any_block(*id, "to_string") {
+                    return true;
+                }
                 has("Displayable") || has("Error")
             }
             // std.fmt/D3: a container has no `to_string`. `{v}` on one used to
@@ -699,8 +711,9 @@ impl TypeChecker {
             Type::Result { ok, err } => {
                 format!("{} or {}", self.render_type(ok), self.render_type(err))
             }
-            Type::Named(_) | Type::Generic { .. } => super::receiver_name(ty, &self.types)
-                .unwrap_or_else(|| format!("{}", ty)),
+            Type::Named(id) | Type::Generic { base: id, .. } if self.types.get(*id).is_some() => {
+                self.types.shown_name(*id)
+            }
             _ => format!("{}", ty),
         }
     }
@@ -895,7 +908,8 @@ impl TypeChecker {
         if method == "clone" && args.is_empty() {
             let progress = self.unify(&ty, &ret, span)?;
             let settled = self.ctx.apply(&ty);
-            if let Some(handle) = self.types.uncloneable_handle(&settled) {
+            let handle = self.types.clone_call_handle(&settled);
+            if let Some(handle) = handle {
                 self.errors.push(TypeError::CloneHandle {
                     ty: self.types.display_type(&settled),
                     method,
@@ -3392,9 +3406,11 @@ impl TypeChecker {
         // enum and a string are all as wrong here as a `char` is.
         //
         // `Named` is a resolved nominal type: a struct, an enum, an alias that
-        // has already been followed. `UnresolvedNamed` and `Generic` are not —
-        // they may still turn into something that fits — so they, and every
-        // inference variable, are left to the rest of inference.
+        // has already been followed. `Generic` is one too, with arguments:
+        // whatever they turn out to be, `Vec<f32>` is no number, and `k + v`
+        // printed a different garbage number on each backend.
+        // `UnresolvedNamed` may still turn into something that fits, so it,
+        // and every inference variable, is left to the rest of inference.
         //
         // A `T or E` and a `T?` are resolved too, and they were the ones that
         // survived the first pass: `total + rx.receive()` type-checked and
@@ -3402,13 +3418,20 @@ impl TypeChecker {
         // is no reading of an operator where the wrapper is the operand —
         // ER16's `try`, `!` or a `match` extracts first — so both are as wrong
         // here as a struct is.
+        //
+        // A fixed array, a function, `()`, a pointer and a boxed interface
+        // value have their shape whatever their parts turn out to be: `k *
+        // arr` with `arr: [f32; 2]` reached the numeric method and printed
+        // garbage (#2495).
         let arg_is_resolved = matches!(
             arg,
             Type::Bool | Type::Char | Type::String | Type::Bytes
             | Type::F32 | Type::F64
-            | Type::Named(_) | Type::Tuple(_)
+            | Type::Named(_) | Type::Generic { .. } | Type::Tuple(_)
             | Type::Result { .. } | Type::Union(_)
             | Type::SimdVector { .. }
+            | Type::Array { .. } | Type::Fn { .. } | Type::Unit
+            | Type::RawPtr(_) | Type::InterfaceObject { .. }
         ) || Self::integer_is_signed(&arg).is_some();
         if !arg_is_resolved {
             return Ok(());

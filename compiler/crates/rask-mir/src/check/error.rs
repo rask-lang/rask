@@ -43,6 +43,9 @@ pub enum MoveReason {
     /// A `Link<T>` into a rack freed when the variable holding it went out
     /// of scope.
     LinkRackOutOfScope,
+    /// A `Link<T>` into a rack moved into a container, which then freed an
+    /// element taken out at an index or key that may be the rack's.
+    LinkElementFreed,
     /// A `Link<T>` moved into another name the ordinary way. Nothing was deleted —
     /// links are affine among locals so that two names for one node can't drift
     /// apart, and this is that rule firing, not a use after free.
@@ -55,7 +58,7 @@ pub enum MoveReason {
 impl MoveReason {
     /// The value is a `Link<T>` that died without moving: E0328, not E0300.
     pub fn ends_link(&self) -> bool {
-        matches!(self, Self::LinkDeleted | Self::LinkRevoked | Self::LinkRackLeft | Self::LinkRackFreed | Self::LinkRackOutOfScope)
+        matches!(self, Self::LinkDeleted | Self::LinkRevoked | Self::LinkRackLeft | Self::LinkRackFreed | Self::LinkRackOutOfScope | Self::LinkElementFreed)
     }
 }
 
@@ -243,6 +246,13 @@ pub enum OwnershipErrorKind {
         sink: Option<String>,
         /// A closure's parameter: the fix is spelled between the pipes.
         of_closure: bool,
+        /// Its declared type is Cloneable: handing on a copy is the fix.
+        cloneable: bool,
+        /// `take` on the declaration wouldn't fix it: the give-away runs
+        /// again in one call (a loop), so the second pass would find the
+        /// value gone, or it sits in a closure, which can't give away what
+        /// it captured.
+        only_a_copy: bool,
     },
 
     /// mem.parameters/PM2 with PM6: a `mutate` parameter consumed and not

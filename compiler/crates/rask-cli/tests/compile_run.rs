@@ -3173,6 +3173,19 @@ fn polymorphic_recursion_stops_at_the_depth_limit() {
     }
 }
 
+// The same limit for a derived `eq`: `Grow<i64>` compares a
+// `Vec<Grow<(i64, i64)>>`, whose `eq` needs a bigger `Grow` again. The type
+// doubles each level, so building copies hung `rask check` before the
+// size limit caught it (#2471 review).
+#[test]
+fn derived_eq_on_a_growing_type_stops_at_the_limit() {
+    for backend in ["--native", "--interp"] {
+        let (_stdout, stderr, code) = run_capture(backend, "derived_eq_type_grows.rk");
+        assert_ne!(code, 0, "{backend}: {stderr}");
+        assert!(stderr.contains("E0927"), "{backend}: {stderr}");
+    }
+}
+
 #[test]
 fn error_rack_delete_while_held() {
     let (failed, out) = compile_error_output("rack_delete_while_held.rk");
@@ -3672,6 +3685,42 @@ fn error_resource_array() {
     // the type turns up. The marker gate checks each line.
     assert!(compile_error("resource_array.rk"),
         "should reject a fixed array of resources");
+}
+
+#[test]
+fn error_refused_written_type_reports_once() {
+    // #2500: a written type the checker refuses for its shape (RC6, VS12)
+    // is reported once. The initializer still fills that shape, so it isn't
+    // blamed again with a mismatch (RC6) or a second size error (VS12).
+    let out = check_output(
+        "import memory.Heap\n@resource\nstruct Conn { id: i32 }\n\
+         func main() {\n    let a: [Heap<Conn>?; 2] = [Heap(Conn(id: 1)), none]\n}\n",
+    );
+    assert!(out.contains("E0860"), "{out}");
+    assert!(!out.contains("E0308"), "no mismatch on the same line: {out}");
+
+    // The same for a module constant and a return type: one E0860 each.
+    let out = check_output(
+        "import memory.Heap\n@resource\nstruct Conn { id: i32 }\n\
+         const A: [Heap<Conn>?; 2] = [Heap(Conn(id: 1)), none]\n\
+         func mk() -> [Heap<Conn>?; 2] {\n    return [Heap(Conn(id: 2)), none]\n}\n\
+         func main() {\n}\n",
+    );
+    assert_eq!(out.matches("E0860").count(), 2, "{out}");
+    assert!(!out.contains("E0308"), "no mismatch on the same line: {out}");
+
+    let out = check_output(
+        "func main() {\n    let big: [i64?; 100000000] = [none; 100000000]\n}\n",
+    );
+    assert_eq!(out.matches("E0980").count(), 1, "one size error: {out}");
+
+    // Only the value filling the refused slot is let off: an oversized
+    // value elsewhere of the same type is its own mistake.
+    let out = check_output(
+        "func eat(p: [i64; 100000000]) {\n}\n\
+         func main() {\n    let other = [0; 100000000]\n}\n",
+    );
+    assert_eq!(out.matches("E0980").count(), 2, "both size errors: {out}");
 }
 
 #[test]
@@ -11976,4 +12025,108 @@ func main() {
         let combined = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         assert!(out.status.success() && combined.contains("done"), "{args:?}:\n{combined}");
     }
+}
+
+/// A crash on a bad read says where it landed (#2339). Under valgrind a fault
+/// on a mapped-but-protected page is otherwise silent, so this line is the
+/// only record. A wild pointer has no reported address, and must not read as
+/// a null dereference ("at 0x0").
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn a_bad_read_names_its_address() {
+    let rask = rask_binary();
+    let bin_path = std::env::temp_dir()
+        .join(format!("rask_fatal_fault_{}_{}", std::process::id(), next_tmp_id()));
+    let compile_out = Command::new(&rask)
+        .arg("compile")
+        .arg(fixture("fatal_fault.rk"))
+        .arg("-o")
+        .arg(&bin_path)
+        .env("RASK_RUNTIME_DIR", runtime_dir())
+        .output()
+        .expect("failed to run rask compile");
+    assert!(
+        compile_out.status.success(),
+        "rask compile failed:\n{}",
+        String::from_utf8_lossy(&compile_out.stderr)
+    );
+    let run = |which: &str| {
+        use std::os::unix::process::ExitStatusExt;
+        let out = Command::new(&bin_path).arg(which).output().expect("run");
+        (String::from_utf8_lossy(&out.stderr).to_string(), out.status.signal())
+    };
+    let (unmapped, sig) = run("unmapped");
+    let protected = run("protected").0;
+    let wild = run("wild").0;
+    let _ = std::fs::remove_file(&bin_path);
+
+    assert_eq!(sig, Some(11), "still dies of SIGSEGV: {unmapped}");
+    assert!(unmapped.contains("fatal: SIGSEGV at 0x10 (unmapped)"), "{unmapped}");
+    assert!(protected.contains("(mapped, access not permitted)"), "{protected}");
+    assert!(!protected.contains("at 0x0 "), "{protected}");
+    assert!(wild.contains("fatal: SIGSEGV (address not reported"), "{wild}");
+}
+
+// E0835 always said `take p: …`. Inside a loop that only moves the error to
+// the second pass, and for a Cloneable type a copy is the simpler fix (#2517).
+// In a loop it now offers only `.clone()`; outside one, `.clone()` with `take`
+// as the alternative; for a type that can't be cloned, `take` as before.
+#[test]
+fn borrowed_param_given_away_suggests_clone() {
+    let looped = check_output(
+        "struct Pet { name: string }\n\
+         func keep(p: Pet, ps: Vec<Pet>) -> Vec<Pet> {\n    mut out: Vec<Pet> = Vec.new()\n    for q in ps {\n        out.push(p)\n    }\n    return out\n}\n\
+         func main() {}\n",
+    );
+    assert!(looped.contains("E0835") && looped.contains("`p.clone()`"), "{looped}");
+    assert!(looped.contains("taking `p` wouldn't help here"), "{looped}");
+    assert!(!looped.contains("this function should own it"), "{looped}");
+
+    let once = check_output(
+        "struct Pet { name: string }\n\
+         func once(p: Pet) -> Vec<Pet> {\n    mut out: Vec<Pet> = Vec.new()\n    out.push(p)\n    return out\n}\n\
+         func main() {}\n",
+    );
+    assert!(once.contains("E0835") && once.contains("`p.clone()`"), "{once}");
+    assert!(once.contains("this function should own it"), "{once}");
+
+    let resource = check_output(
+        "@resource\nstruct Conn { id: i32 }\n\
+         extend Conn {\n    public func close(take self) {}\n}\n\
+         func handle(c: Conn) {\n    c.close()\n}\n\
+         func main() {}\n",
+    );
+    assert!(resource.contains("E0835") && resource.contains("take it"), "{resource}");
+    assert!(!resource.contains(".clone()"), "{resource}");
+
+    // `Box<T>` is Cloneable only when its `T` is: with a bare `T` the
+    // caller's `Box<Conn>` would be closed twice through the copy.
+    let open = check_output(
+        "struct Holder<T> { v: T }\n\
+         func keep<T>(b: Holder<T>) -> Vec<Holder<T>> {\n    mut out: Vec<Holder<T>> = Vec.new()\n    out.push(b)\n    return out\n}\n\
+         func main() {}\n",
+    );
+    assert!(open.contains("E0835") && !open.contains(".clone()"), "{open}");
+
+    // A closure can't take what it captured either, so only the copy is offered.
+    let captured = check_output(
+        "struct Pet { name: string }\n\
+         func twice(f: func()) {\n    f()\n    f()\n}\n\
+         func keep(p: Pet) {\n    mut out: Vec<Pet> = Vec.new()\n    twice(|| {\n        out.push(p)\n    })\n}\n\
+         func main() {}\n",
+    );
+    assert!(captured.contains("`p.clone()`") && captured.contains("wouldn't help here"), "{captured}");
+
+    // A field's own type decides, not the parameter's: `Owner` is Cloneable
+    // by hand, `Bag` isn't.
+    let field = check_output(
+        "interface Speak {\n    func say(self) -> string\n}\n\
+         struct Bag { s: any Speak }\n\
+         extend Bag {\n    public func finish(take self) -> string { return self.s.say() }\n}\n\
+         struct Owner { bag: Bag, n: i64 }\n\
+         Owner implements Cloneable {\n    func clone(self) -> Owner { panic(\"no\") }\n}\n\
+         func handle(o: Owner) -> string {\n    return o.bag.finish()\n}\n\
+         func main() {}\n",
+    );
+    assert!(field.contains("E0835") && !field.contains(".clone()"), "{field}");
 }

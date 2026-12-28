@@ -51,8 +51,11 @@ pub struct UseAfterMove {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Lender {
     /// The caller, through a parameter without `take` declared at
-    /// `declared_at`.
-    Param { declared_at: Span, is_mutate: bool, of_closure: bool },
+    /// `declared_at`. `cloneable`: its declared type is Cloneable, so a
+    /// copy could go where the value can't (false when not known).
+    /// `captured`: a closure captured it from the function that declares
+    /// it, so it can't be taken there either (mem.closures).
+    Param { declared_at: Span, is_mutate: bool, of_closure: bool, cloneable: bool, captured: bool },
     /// The frame that built the closure at `closure_at`: the value is one
     /// of its captures.
     Capture { closure_at: Span, ty: String, linear: bool },
@@ -71,6 +74,19 @@ pub enum Lender {
     Part { from: String, matched_at: Span, declared_at: Span, is_mutate: bool, of_closure: bool },
 }
 
+/// Whether code in block `b` can run more than once in one call of `func`:
+/// the block sits on a loop, or `func` is a `for` loop's body that a
+/// sequence calls once per item.
+pub(crate) fn runs_again(func: &MirFunction, b: BlockId) -> bool {
+    if func.item_mode_from_body {
+        return true;
+    }
+    let Some(block) = func.blocks.iter().find(|x| x.id == b) else { return false };
+    cfg::successors(&block.terminator)
+        .into_iter()
+        .any(|s| cfg::reachable_from(func, s).contains(&b))
+}
+
 /// Who owns `l` when `func` only reads it. See `Frame::lender`.
 pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option<Lender> {
     if func.const_locals.contains(&l) {
@@ -81,7 +97,13 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
             if let Some((source, loop_at)) = d.lent_by {
                 return func.moving_locals.contains_key(&l).then_some(Lender::SequenceItem { source, loop_at });
             }
-            return Some(Lender::Param { declared_at: d.at, is_mutate: false, of_closure: d.of_closure });
+            return Some(Lender::Param {
+                declared_at: d.at,
+                is_mutate: false,
+                of_closure: d.of_closure,
+                cloneable: d.cloneable,
+                captured: true,
+            });
         }
         return Some(Lender::Capture { closure_at: c.closure_at, ty: c.ty.clone(), linear: c.linear });
     }
@@ -149,7 +171,13 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
             ParamMode::Take => false,
         };
         return (lent && func.moving_locals.contains_key(&l))
-            .then_some(Lender::Param { declared_at: q.at, is_mutate: q.mode == ParamMode::Mutate, of_closure: true });
+            .then_some(Lender::Param {
+            declared_at: q.at,
+            is_mutate: q.mode == ParamMode::Mutate,
+            of_closure: true,
+            cloneable: false,
+            captured: false,
+        });
     }
     let d = func.declared_params.iter().find(|d| d.local == l)?.clone();
     if let Some((source, loop_at)) = d.lent_by {
@@ -168,7 +196,13 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
         ParamMode::Mutate => !handing_on || d.linear,
         ParamMode::Take => false,
     };
-    lent.then_some(Lender::Param { declared_at: d.at, is_mutate: mode == ParamMode::Mutate, of_closure: d.of_closure })
+    lent.then_some(Lender::Param {
+        declared_at: d.at,
+        is_mutate: mode == ParamMode::Mutate,
+        of_closure: d.of_closure,
+        cloneable: d.cloneable,
+        captured: false,
+    })
 }
 
 /// Where a resource handed on out of a place still lives.
@@ -223,6 +257,9 @@ pub enum LinkLoss {
     RackFreed,
     /// Its rack was freed when the variable holding it went out of scope.
     RackOutOfScope,
+    /// Its rack was moved into a container, and an element taken out of
+    /// that container at an index or key not provably another was freed.
+    ElementFreed,
 }
 
 /// One thing the check found wrong.
@@ -243,7 +280,7 @@ pub enum Finding {
     /// A value the frame doesn't own handed on: a parameter without
     /// `take`, or a closure's capture.
     /// `to` is the callee's symbol when a call took it.
-    GaveAwayBorrowed { name: String, at: Span, owner: Lender, to: Option<String> },
+    GaveAwayBorrowed { name: String, at: Span, owner: Lender, to: Option<String>, again: bool },
     /// A resource read out of a place the frame doesn't own (a field of a
     /// borrowed parameter, a container's element, a rack node's field)
     /// handed on: closed, given away or returned, while the owner still
@@ -802,9 +839,11 @@ impl Frame<'_> {
     /// Hand `v` on at `at`. A parameter the caller only lent can't be; that
     /// is reported, and the value is taken as still there so its later reads
     /// aren't reported too.
-    fn give(&self, v: LocalId, at: Span, to: Option<&str>, state: &mut State, report: &mut impl FnMut(Finding)) {
+    /// `bi` is the block it happens in.
+    fn give(&self, v: LocalId, at: Span, to: Option<&str>, bi: usize, state: &mut State, report: &mut impl FnMut(Finding)) {
         if let Some(owner) = self.lender(v, true) {
-            report(Finding::GaveAwayBorrowed { name: self.name_of(v), at, owner, to: to.map(str::to_string) });
+            let again = runs_again(self.func, self.func.blocks[bi].id);
+            report(Finding::GaveAwayBorrowed { name: self.name_of(v), at, owner, to: to.map(str::to_string), again });
             return;
         }
         state.insert(v, Gone::Moved(at));
@@ -2729,7 +2768,7 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
                     read(l, stmt.span, state, report);
                 }
                 if let Some(v) = frame.op_variable(value) {
-                    frame.give(v, stmt.span, None, state, report);
+                    frame.give(v, stmt.span, None, bi, state, report);
                 }
             }
             if frame.variable(p).is_some() && matches!(stmt.kind, MirStmtKind::Store { .. }) {
@@ -2742,7 +2781,7 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
             if uses::stmt_def(stmt).is_some_and(|d| frame.returned.contains(&d)) {
                 frame.give_back(p, stmt.span, state, report);
             } else {
-                frame.give(p, stmt.span, None, state, report);
+                frame.give(p, stmt.span, None, bi, state, report);
             }
             if let Some(d) = uses::stmt_def(stmt) {
                 state.remove(&d);
@@ -2757,7 +2796,7 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
                     read(l, stmt.span, state, report);
                 }
                 if let Some(v) = frame.op_owed(a).filter(|_| frame.gives(func, i, a)) {
-                    frame.give(v, stmt.span, Some(&frame.modes.written(func)), state, report);
+                    frame.give(v, stmt.span, Some(&frame.modes.written(func)), bi, state, report);
                 }
             }
         } else {
@@ -2811,7 +2850,7 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
             } else if into_return {
                 frame.give_back(v, stmt.span, state, report);
             } else {
-                frame.give(v, stmt.span, None, state, report);
+                frame.give(v, stmt.span, None, bi, state, report);
             }
         }
         match &stmt.kind {

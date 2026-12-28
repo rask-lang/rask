@@ -21,6 +21,28 @@ extend World {
     }
 }
 
+// Writes its own clone, so `w.clone()` runs it, and so does a struct or tuple
+// holding one (#2436). A Vec or array still copies its elements without
+// calling their clone (#2493), and that copy would share the box.
+struct Wrap { public b: any Sized }
+
+extend Wrap {
+    public func clone(self) -> Wrap {
+        return Wrap(b: World(conns: Rack.new()))
+    }
+}
+
+func holders() {
+    let w = Wrap(b: World(conns: Rack.new()))
+    let v = Vec.from([w.clone()])
+    // ERROR: Vec's clone copies each Wrap without calling its clone [E0965]
+    let v2 = v.clone()
+    let a = [w]
+    // ERROR: so does a fixed array's [E0965]
+    let a2 = a.clone()
+    println("{v2.len()} {a2[0].b.size()}")
+}
+
 func main() {
     mut v: Vec<any Sized> = Vec.new()
     v.push(World(conns: Rack.new()))

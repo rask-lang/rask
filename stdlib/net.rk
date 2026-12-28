@@ -203,6 +203,28 @@ TcpConnection implements Writer {
     }
 }
 
+/// A line reader over a connection answers on it too (io/B7). Writes go
+/// straight to the socket, unbuffered. Only a connection gets this: its two
+/// directions are separate streams, so the reader's read-ahead can't move
+/// where a write lands, as it would on a `File`.
+BufferedReader<TcpConnection> implements Writer {
+    public func write(mutate self, data: Vec<u8>) -> usize or IoError {
+        return self.inner.write(data)
+    }
+
+    public func write_bytes(mutate self, data: Vec<u8>) -> void or IoError {
+        return self.inner.write_bytes(data)
+    }
+
+    public func write_text(mutate self, data: string) -> void or IoError {
+        return self.inner.write_text(data)
+    }
+
+    public func flush(mutate self) -> void or IoError {
+        return self.inner.flush()
+    }
+}
+
 extend TcpConnection {
     /// The raw reads and writes: `none` or -1 when the syscall failed, with
     /// errno set. The `IoError` is built above because only Rask can build
@@ -250,6 +272,20 @@ extend TcpConnection {
     /// The raw `dup`: `none` with errno set when it fails.
     @native("rask_net_dup")
     func dup_handle(self) -> TcpConnection? {}
+
+    /// Stop sending (N10). The peer reads end of stream once what was
+    /// written has arrived, and this end can still read the reply. It acts
+    /// on the socket, so it ends sending for every dup of it too.
+    public func shutdown_write(mutate self) -> void or IoError {
+        if self.shutdown_write_raw() < 0 {
+            return IoError.last_os_error()
+        }
+        return
+    }
+
+    /// The raw `shutdown(fd, SHUT_WR)`: -1 with errno set when it fails.
+    @native("rask_net_shutdown_write")
+    func shutdown_write_raw(self) -> i64 {}
 }
 
 // ─── UDP ────────────────────────────────────────────────────

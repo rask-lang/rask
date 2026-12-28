@@ -51,6 +51,25 @@ fn link_deleted_diagnostic(
             .with_fix("read what you need inside that block, or declare the rack where it outlives the last read")
             .with_why("a rack owns its nodes, so freeing it frees them all, and a link into it would point at freed memory [mem.racks/RK9]");
     }
+    if matches!(reason, MoveReason::LinkElementFreed) {
+        let primary = if maybe {
+            format!("`{}` may be dead on at least one path reaching here", name)
+        } else {
+            format!("`{}` may name a freed node", name)
+        };
+        return Diagnostic::error(format!("`{}` may point into a rack that was freed — possible use after free", name))
+            .with_code("E0328")
+            .with_primary(use_span, primary)
+            .with_secondary(
+                deleted_at,
+                format!(
+                    "this frees an element of the container the rack `{}` points into was moved into, and it may be that rack",
+                    name
+                ),
+            )
+            .with_fix("read what you need before the element is replaced, or keep the rack out of the container until the last read")
+            .with_why("a rack owns its nodes, so freeing it frees them all. Which element a write replaces is only known when both indexes are the same constant or both are different ones, so a rack pushed or stored at any other index may be the one freed [mem.racks/RK9]");
+    }
     if matches!(reason, MoveReason::LinkRackFreed) {
         let primary = if maybe {
             format!("`{}` is dead on at least one path reaching here", name)
@@ -939,7 +958,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     )
             }
 
-            ConsumeBorrowedParam { name, declared_at, is_mutate, sink, of_closure } => {
+            ConsumeBorrowedParam { name, declared_at, is_mutate, sink, of_closure, cloneable, only_a_copy } => {
                 let how = if *is_mutate { "`mutate` parameter" } else { "borrowed parameter" };
                 let label = match sink {
                     Some(s) => format!("`{}` takes ownership, and `{}` isn't yours to give", s, name),
@@ -964,6 +983,13 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                             "hand over a copy: `{n}.clone()` — the slot this closure fills lends `{n}`. A closure bound with `let` can take it instead: `|take {n}: …|`",
                             n = name
                         )
+                    } else if *cloneable && *only_a_copy {
+                        format!("hand over a copy: `{n}.clone()` — taking `{n}` wouldn't help here", n = name)
+                    } else if *cloneable {
+                        format!(
+                            "hand over a copy: `{n}.clone()`, or, if this function should own it, `take {n}: …` in the signature so the caller can see it goes",
+                            n = name
+                        )
                     } else {
                         format!("take it: `take {}: …` in the signature — then the caller can see it goes", name)
                     })
@@ -986,7 +1012,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         ),
                         format!("use `{}` before the line that consumes it, or not at all", name),
                     ),
-                    MoveReason::LinkDeleted | MoveReason::LinkRevoked | MoveReason::LinkRackLeft | MoveReason::LinkRackFreed | MoveReason::LinkRackOutOfScope => (
+                    MoveReason::LinkDeleted | MoveReason::LinkRevoked | MoveReason::LinkRackLeft | MoveReason::LinkRackFreed | MoveReason::LinkRackOutOfScope | MoveReason::LinkElementFreed => (
                         // Unreachable — the guarded arms above handle them.
                         format!("`{}` names a deleted node", name),
                         "read the node before deleting it".to_string(),

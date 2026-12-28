@@ -475,7 +475,20 @@ impl<'a> MirLowerer<'a> {
         if !matches!(elem, MirType::Struct(_) | MirType::Enum(_)) {
             return None;
         }
-        let callee = self.ctx.method_on(&self.ctx.declared_type(&elem)?, "compare")?;
+        // The checked element type names the instance (`Bx<string>`); a
+        // generic layout's key may still read `Bx<T>`.
+        let checked = match self.checked_type_of(object) {
+            Some(Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. }) => match args.first() {
+                Some(rask_types::GenericArg::Type(t)) => Some((**t).clone()),
+                None => None,
+            },
+            _ => None,
+        };
+        let recv = match checked {
+            Some(t) => t,
+            None => self.ctx.declared_type(&elem)?,
+        };
+        let callee = self.ctx.method_on(&recv, "compare")?;
         self.signature(&callee).is_some().then_some(callee)
     }
 
@@ -6657,7 +6670,7 @@ impl<'a> MirLowerer<'a> {
         let defs = self.ctx.type_defs;
         let cloned = method == "clone" && args.is_empty();
         let handle = if cloned {
-            defs.uncloneable_handle(&recv)?
+            defs.clone_call_handle(&recv)?
         } else {
             if !self.in_instance() {
                 return None;

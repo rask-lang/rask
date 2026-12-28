@@ -27,6 +27,7 @@ pub mod visit;
 pub mod comptime_if;
 pub mod allow_names;
 pub mod type_params;
+pub mod package;
 
 pub use span::{Span, LineMap};
 pub use source_map::{SourceFile, SourceMap};
