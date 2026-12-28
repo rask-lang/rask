@@ -74,8 +74,9 @@ impl Callable {
         let mut seen = std::collections::HashSet::new();
         for d in &decls {
             if let DeclKind::Const(c) = &d.kind {
-                if interp.const_slots.contains_key(&c.name) && seen.insert(c.name.as_str()) {
-                    let init = rask_codegen::program_fn_symbol(&rask_mir::lower::const_init_fn_name(&c.name));
+                let key = rask_mir::lower::const_key(&result.typed.link_symbols, d, c);
+                if interp.const_slots.contains_key(&key) && seen.insert(key.clone()) {
+                    let init = rask_codegen::program_fn_symbol(&rask_mir::lower::const_init_fn_name(&key));
                     Callable { program, reach: Reach::World }
                         .with_limits(|limits| rask_miri::call_comptime(program, &init, limits))
                         .map_err(|e| format!("const `{}` {e}", c.name))?;

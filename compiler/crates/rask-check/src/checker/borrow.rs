@@ -136,6 +136,20 @@ impl TypeChecker {
         None
     }
 
+    /// Whether the binding `name` has in the checker's scopes is the one the
+    /// resolver resolved `node` to. Module consts share one outermost scope,
+    /// but a dependency's own function shadows the root's const there, and
+    /// only the resolver has package scopes to tell.
+    pub(super) fn local_is_meant(&self, node: rask_ast::NodeId, name: &str) -> bool {
+        if !matches!(self.lookup_binding_kind(name), Some(super::BindingKind::ModuleConst)) {
+            return true;
+        }
+        match self.resolved.resolutions.get(&node).and_then(|s| self.resolved.symbols.get(*s)) {
+            Some(sym) => matches!(sym.kind, rask_resolve::SymbolKind::Constant { .. }),
+            None => true,
+        }
+    }
+
     /// Does `name` here mean a module const: no local shadows it?
     pub(super) fn names_module_const(&self, name: &str) -> bool {
         match self.local_types.iter().rev().find_map(|scope| scope.get(name)) {

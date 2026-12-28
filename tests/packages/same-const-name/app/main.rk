@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+import libpkg
+import libpkg.MAX
+
+const LIMIT: i64 = 3
+
+func classify(n: i64) -> string {
+    match n {
+        libpkg.MAX => return "max",
+        LIMIT => return "mine",
+        _ => return "other",
+    }
+}
+
+func main() {
+    println("{LIMIT}")
+    println("{libpkg.limit()}")
+    println("{libpkg.base()}")
+    println("{libpkg.MAX}")
+    println("{MAX}")
+    println(classify(100))
+    println(classify(3))
+    println(libpkg.first_name())
+    println("{libpkg.NAMES.len()}")
+    return
+}
