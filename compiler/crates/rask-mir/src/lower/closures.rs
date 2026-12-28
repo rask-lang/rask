@@ -1630,6 +1630,15 @@ impl<'a> MirLowerer<'a> {
         captures: &[crate::ClosureCapture],
         capture_types: &[Option<rask_types::Type>],
     ) -> Result<Option<crate::FuncId>, LoweringError> {
+        // A carried capture that can't be cloned at all makes the program
+        // wrong, and the closure check refuses it (E0976); there is nothing
+        // to build a clone from.
+        let uncloneable = captures.iter().zip(capture_types).any(|(c, t)| {
+            !c.by_ref && !c.copy && !c.lent && t.as_ref().is_some_and(|t| !self.ctx.cloneable(t))
+        });
+        if uncloneable {
+            return Ok(None);
+        }
         let carried: Vec<(&crate::ClosureCapture, MirType, Option<rask_types::Type>)> = captures
             .iter()
             .zip(capture_types)
