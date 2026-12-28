@@ -5162,17 +5162,41 @@ impl<'a> FunctionBuilder<'a> {
         let indirect = matches!(ret_plan, Some(rask_mir::c_call::CRet::Indirect));
         let param_offset = usize::from(injects_out_param) + usize::from(indirect);
 
-        let mut arg_vals = Vec::with_capacity(args.len());
-        let mut slot = param_offset;
+        // Where each argument's parameters start in the declared signature:
+        // C may read them in another order than the source lists them, with
+        // pads between (`rask_mir::c_call::arrange`).
+        let identity: Vec<rask_mir::c_call::Slot> = (0..args.len()).map(rask_mir::c_call::Slot::Arg).collect();
+        let slots = call_plan.map_or(&identity[..], |p| &p.slots[..]);
+        let params_of = |i: usize| match abi_plan.and_then(|p| p.get(i)) {
+            Some(rask_mir::c_call::CArg::Registers(pieces)) => pieces.len(),
+            _ => 1,
+        };
+        let mut first_param = vec![0; args.len()];
+        let mut at = param_offset;
+        for s in slots {
+            match s {
+                rask_mir::c_call::Slot::Arg(i) => {
+                    first_param[*i] = at;
+                    at += params_of(*i);
+                }
+                rask_mir::c_call::Slot::Pad | rask_mir::c_call::Slot::FloatPad => at += 1,
+            }
+        }
+
+        let mut lowered: Vec<Vec<Value>> = Vec::with_capacity(args.len());
         for (i, a) in args.iter().enumerate() {
             match abi_plan.and_then(|p| p.get(i)) {
                 Some(rask_mir::c_call::CArg::Registers(pieces)) => {
                     let addr = Self::lower_operand_typed(builder, a, Some(types::I64), ctx)?;
-                    for p in pieces {
-                        let ty = crate::module::piece_type(p.kind);
-                        arg_vals.push(builder.ins().load(ty, MemFlags::new(), addr, p.offset as i32));
-                    }
-                    slot += pieces.len();
+                    lowered.push(
+                        pieces
+                            .iter()
+                            .map(|p| {
+                                let ty = crate::module::piece_type(p.kind);
+                                builder.ins().load(ty, MemFlags::new(), addr, p.offset as i32)
+                            })
+                            .collect(),
+                    );
                     continue;
                 }
                 Some(rask_mir::c_call::CArg::ByAddress(size)) => {
@@ -5182,8 +5206,23 @@ impl<'a> FunctionBuilder<'a> {
                         StackSlotKind::ExplicitSlot, *size, 3,
                     )));
                     Self::copy_aggregate(builder, src, copy, *size);
-                    arg_vals.push(copy.addr(builder, 0));
-                    slot += 1;
+                    lowered.push(vec![copy.addr(builder, 0)]);
+                    continue;
+                }
+                Some(rask_mir::c_call::CArg::Int128ByAddress) => {
+                    let val = Self::lower_operand_typed(builder, a, Some(types::I128), ctx)?;
+                    let actual = builder.func.dfg.value_type(val);
+                    let val = if actual != types::I128 {
+                        Self::convert_value(builder, val, actual, types::I128, None)
+                    } else {
+                        val
+                    };
+                    let copy = LocalSlot::plain(builder.create_sized_stack_slot(StackSlotData::new(
+                        StackSlotKind::ExplicitSlot, 16, 4,
+                    )));
+                    let addr = copy.addr(builder, 0);
+                    builder.ins().store(MemFlags::trusted(), val, addr, 0);
+                    lowered.push(vec![addr]);
                     continue;
                 }
                 Some(rask_mir::c_call::CArg::Unsupported) => {
@@ -5195,24 +5234,26 @@ impl<'a> FunctionBuilder<'a> {
                 }
                 Some(rask_mir::c_call::CArg::StackCopy(_)) => {
                     // Cranelift copies it onto the stack from this address.
-                    arg_vals.push(Self::lower_operand_typed(builder, a, Some(types::I64), ctx)?);
-                    slot += 1;
+                    lowered.push(vec![Self::lower_operand_typed(builder, a, Some(types::I64), ctx)?]);
                     continue;
                 }
                 _ => {}
             }
-            let expected = param_types.get(slot).copied();
-            slot += 1;
+            let expected = param_types.get(first_param[i]).copied();
             let val = Self::lower_operand_typed(builder, a, expected, ctx)?;
             let actual = builder.func.dfg.value_type(val);
-            if let Some(exp) = expected {
-                if actual != exp {
-                    arg_vals.push(Self::convert_value(builder, val, actual, exp, None));
-                } else {
-                    arg_vals.push(val);
-                }
-            } else {
-                arg_vals.push(val);
+            let val = match expected {
+                Some(exp) if actual != exp => Self::convert_value(builder, val, actual, exp, None),
+                _ => val,
+            };
+            lowered.push(vec![val]);
+        }
+        let mut arg_vals = Vec::with_capacity(at);
+        for s in slots {
+            match s {
+                rask_mir::c_call::Slot::Arg(i) => arg_vals.extend_from_slice(&lowered[*i]),
+                rask_mir::c_call::Slot::Pad => arg_vals.push(builder.ins().iconst(types::I64, 0)),
+                rask_mir::c_call::Slot::FloatPad => arg_vals.push(builder.ins().f64const(0.0)),
             }
         }
 
@@ -5247,6 +5288,16 @@ impl<'a> FunctionBuilder<'a> {
 
         let call_inst = builder.ins().call(*func_ref, &arg_vals);
 
+        if let (Some(rask_mir::c_call::CRet::Int128InVector), Some(var)) =
+            (ret_plan, dst.and_then(|d| ctx.var_map.get(d)))
+        {
+            let v = builder.inst_results(call_inst)[0];
+            let lo = builder.ins().extractlane(v, 0);
+            let hi = builder.ins().extractlane(v, 1);
+            let val = builder.ins().iconcat(lo, hi);
+            builder.def_var(*var, val);
+            return Ok(());
+        }
         if let (Some(rask_mir::c_call::CRet::Registers(pieces)), Some(addr), Some(ty)) =
             (ret_plan, ret_addr, ret_ty.as_ref())
         {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 
-//! Rask functions C calls, when a struct crosses by value (struct.c-interop/SR2).
+//! Rask functions C calls, when a struct crosses by value (struct.c-interop/SR2)
+//! or a 128-bit integer goes somewhere Cranelift wouldn't put it.
 //!
 //! A Rask function takes a struct as the address of the caller's copy and
 //! hands one back through a destination pointer when it's wider than a word.
@@ -17,7 +18,7 @@
 use cranelift::prelude::*;
 use cranelift_codegen::ir::{ArgumentPurpose, Signature, StackSlotData, StackSlotKind};
 use cranelift_module::{FuncId, Linkage, Module};
-use rask_mir::c_call::{CArg, CRet, CallConv};
+use rask_mir::c_call::{CArg, CRet, CallConv, Slot};
 use rask_mir::{MirFunction, MirType};
 
 use crate::module::{piece_type, CodeGenerator};
@@ -30,8 +31,15 @@ pub(crate) struct CEntry {
     pub body: FuncId,
     /// The C-convention thunk under the exported name.
     pub thunk: FuncId,
+    pub plan: CEntryPlan,
+}
+
+/// How C passes a Rask function's arguments and expects its result.
+pub(crate) struct CEntryPlan {
     pub params: Vec<(MirType, CArg)>,
     pub ret: (MirType, CRet),
+    /// The order C reads the arguments in (`rask_mir::c_call::arrange`).
+    pub slots: Vec<Slot>,
 }
 
 /// The symbol the Rask-convention body takes when the exported name goes to
@@ -52,16 +60,17 @@ impl CodeGenerator {
     /// The calling convention C uses on the target being compiled for.
     pub(crate) fn c_call_conv(&self) -> CallConv {
         let triple = self.module.isa().triple();
-        let os = match triple.operating_system {
-            target_lexicon::OperatingSystem::Windows => "windows",
+        let os = match (triple.operating_system, triple.default_calling_convention()) {
+            (target_lexicon::OperatingSystem::Windows, _) => "windows",
+            (_, Ok(target_lexicon::CallingConvention::AppleAarch64)) => "apple",
             _ => "",
         };
         CallConv::for_target(&triple.architecture.to_string(), os)
     }
 
-    /// How C passes `mir_fn`'s arguments and expects its result, when one of
-    /// them is a struct. `None` when Rask's convention and C's already agree.
-    pub(crate) fn c_entry_plan(&self, mir_fn: &MirFunction) -> Option<(Vec<(MirType, CArg)>, (MirType, CRet))> {
+    /// How C passes `mir_fn`'s arguments and expects its result. `None` when
+    /// Rask's convention and C's already agree.
+    pub(crate) fn c_entry_plan(&self, mir_fn: &MirFunction) -> Option<CEntryPlan> {
         if !mir_fn.is_extern_c {
             return None;
         }
@@ -70,32 +79,36 @@ impl CodeGenerator {
             MirType::Struct(id) => self.struct_layouts.get(id.id as usize),
             _ => None,
         };
-        let params: Vec<(MirType, CArg)> = mir_fn
+        let mut params: Vec<(MirType, CArg)> = mir_fn
             .params
             .iter()
             .map(|p| {
                 let arg = match layout(&p.ty) {
                     Some(l) => rask_mir::c_call::classify_struct(conv, l, &self.struct_layouts),
-                    None => CArg::Scalar,
+                    None => rask_mir::c_call::classify_scalar(conv, rask_mir::c_call::ScalarKind::of_mir(&p.ty)),
                 };
                 (p.ty.clone(), arg)
             })
             .collect();
         let ret = match layout(&mir_fn.ret_ty) {
             Some(l) => rask_mir::c_call::classify_struct_return(conv, l, &self.struct_layouts),
-            None => CRet::Scalar,
+            None => rask_mir::c_call::classify_scalar_return(conv, rask_mir::c_call::ScalarKind::of_mir(&mir_fn.ret_ty)),
         };
-        let any = params.iter().any(|(_, a)| !matches!(a, CArg::Scalar)) || !matches!(ret, CRet::Scalar);
-        any.then(|| (params, (mir_fn.ret_ty.clone(), ret)))
+        let mut args: Vec<CArg> = params.iter().map(|(_, a)| a.clone()).collect();
+        let slots = rask_mir::c_call::arrange(conv, &mut args, matches!(ret, CRet::Indirect));
+        for ((_, arg), arranged) in params.iter_mut().zip(&args) {
+            *arg = arranged.clone();
+        }
+        let plan = rask_mir::c_call::CallPlan { args, ret, slots };
+        if plan.is_plain() && params.iter().all(|(_, a)| !matches!(a, CArg::Unsupported)) {
+            return None;
+        }
+        let rask_mir::c_call::CallPlan { ret, slots, .. } = plan;
+        Some(CEntryPlan { params, ret: (mir_fn.ret_ty.clone(), ret), slots })
     }
 
     /// The thunk's signature: what a C caller passes and expects.
-    pub(crate) fn c_entry_signature(
-        &self,
-        name: &str,
-        params: &[(MirType, CArg)],
-        ret: &(MirType, CRet),
-    ) -> CodegenResult<Signature> {
+    pub(crate) fn c_entry_signature(&self, name: &str, plan: &CEntryPlan) -> CodegenResult<Signature> {
         let unsupported = || {
             CodegenError::UnsupportedFeature(format!(
                 "`{}` is called from C with a struct, and how one crosses isn't worked out for this target yet",
@@ -103,12 +116,24 @@ impl CodeGenerator {
             ))
         };
         let mut sig = self.module.make_signature();
+        let ret = &plan.ret;
         if matches!(ret.1, CRet::Indirect) {
             sig.params.push(AbiParam::special(types::I64, ArgumentPurpose::StructReturn));
         }
-        for (ty, arg) in params {
+        for slot in &plan.slots {
+            let (ty, arg) = match slot {
+                Slot::Arg(i) => &plan.params[*i],
+                Slot::Pad => {
+                    sig.params.push(AbiParam::new(types::I64));
+                    continue;
+                }
+                Slot::FloatPad => {
+                    sig.params.push(AbiParam::new(types::F64));
+                    continue;
+                }
+            };
             match arg {
-                CArg::Scalar => sig.params.push(AbiParam::new(mir_to_cranelift_type(ty)?)),
+                CArg::Scalar(_) => sig.params.push(AbiParam::new(mir_to_cranelift_type(ty)?)),
                 CArg::Registers(pieces) => {
                     for p in pieces {
                         sig.params.push(AbiParam::new(piece_type(p.kind)));
@@ -117,7 +142,7 @@ impl CodeGenerator {
                 CArg::StackCopy(size) => {
                     sig.params.push(AbiParam::special(types::I64, ArgumentPurpose::StructArgument(*size)))
                 }
-                CArg::ByAddress(_) => sig.params.push(AbiParam::new(types::I64)),
+                CArg::ByAddress(_) | CArg::Int128ByAddress => sig.params.push(AbiParam::new(types::I64)),
                 CArg::Unsupported => return Err(unsupported()),
             }
         }
@@ -128,6 +153,7 @@ impl CodeGenerator {
                 }
             }
             CRet::Indirect => {}
+            CRet::Int128InVector => sig.returns.push(AbiParam::new(types::I64X2)),
             CRet::Unsupported => return Err(unsupported()),
             CRet::Scalar => {
                 if !matches!(ret.0, MirType::Void) {
@@ -145,20 +171,19 @@ impl CodeGenerator {
         mir_fn: &MirFunction,
         export: &str,
         body_sig: &Signature,
-        params: Vec<(MirType, CArg)>,
-        ret: (MirType, CRet),
+        plan: CEntryPlan,
     ) -> CodegenResult<FuncId> {
         let body = self
             .module
             .declare_function(&c_body_symbol(&mir_fn.name), Linkage::Local, body_sig)
             .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
-        let thunk_sig = self.c_entry_signature(&mir_fn.name, &params, &ret)?;
+        let thunk_sig = self.c_entry_signature(&mir_fn.name, &plan)?;
         let thunk = self
             .module
             .declare_function(export, Linkage::Export, &thunk_sig)
             .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
         self.c_entry_ids.insert(mir_fn.id, thunk);
-        self.c_entries.push(CEntry { body, thunk, params, ret });
+        self.c_entries.push(CEntry { body, thunk, plan });
         Ok(body)
     }
 
@@ -173,7 +198,7 @@ impl CodeGenerator {
 
     fn gen_c_entry(&mut self, e: &CEntry) -> CodegenResult<()> {
         let target = self.target();
-        let sig = self.c_entry_signature("thunk", &e.params, &e.ret)?;
+        let sig = self.c_entry_signature("thunk", &e.plan)?;
         self.ctx.clear();
         self.ctx.func.signature = sig;
         let body = self.module.declare_func_in_func(e.body, &mut self.ctx.func);
@@ -185,17 +210,26 @@ impl CodeGenerator {
         b.seal_block(block);
         let mut incoming = b.block_params(block).to_vec().into_iter();
 
-        let (ret_ty, ret_plan) = &e.ret;
+        let (ret_ty, ret_plan) = &e.plan.ret;
         let sret = if matches!(ret_plan, CRet::Indirect) { incoming.next() } else { None };
         // Where the body writes a struct it returns through a destination
         // pointer: straight into C's memory when C lent some.
         let through_dst = crate::builder::FunctionBuilder::returns_through_dst(ret_ty, target);
         let dst = through_dst.then(|| sret.unwrap_or_else(|| slot(&mut b, rask_layout::size_of(ret_ty, target))));
 
-        let mut args = Vec::with_capacity(e.params.len() + 1);
-        args.extend(dst);
-        for (ty, arg) in &e.params {
-            match arg {
+        // C's arguments arrive in the order C reads them; the body takes them
+        // in the source's.
+        let mut by_arg: Vec<Option<Value>> = vec![None; e.plan.params.len()];
+        for s in &e.plan.slots {
+            let i = match s {
+                Slot::Arg(i) => *i,
+                Slot::Pad | Slot::FloatPad => {
+                    incoming.next().expect("a block param per pad");
+                    continue;
+                }
+            };
+            let (ty, arg) = &e.plan.params[i];
+            by_arg[i] = Some(match arg {
                 // A struct C split across registers is put back together here,
                 // and the body gets its address, as every Rask caller passes one.
                 CArg::Registers(pieces) => {
@@ -204,21 +238,34 @@ impl CodeGenerator {
                         let v = incoming.next().expect("one block param per piece");
                         b.ins().store(MemFlags::new(), v, addr, p.offset as i32);
                     }
-                    args.push(addr);
+                    addr
+                }
+                CArg::Int128ByAddress => {
+                    let addr = incoming.next().expect("one block param per argument");
+                    b.ins().load(types::I128, MemFlags::trusted(), addr, 0)
                 }
                 // Already an address: of C's stack copy, or of the copy C made.
-                CArg::StackCopy(_) | CArg::ByAddress(_) | CArg::Scalar => {
-                    args.push(incoming.next().expect("one block param per argument"));
+                CArg::StackCopy(_) | CArg::ByAddress(_) | CArg::Scalar(_) => {
+                    incoming.next().expect("one block param per argument")
                 }
                 CArg::Unsupported => unreachable!("refused by c_entry_signature"),
-            }
+            });
         }
+        let mut args = Vec::with_capacity(e.plan.params.len() + 1);
+        args.extend(dst);
+        args.extend(by_arg.into_iter().map(|v| v.expect("every argument has a slot")));
         let call = b.ins().call(body, &args);
         let results = b.inst_results(call).to_vec();
 
         match ret_plan {
             CRet::Scalar => {
                 b.ins().return_(&results);
+            }
+            CRet::Int128InVector => {
+                let (lo, hi) = b.ins().isplit(results[0]);
+                let v = b.ins().scalar_to_vector(types::I64X2, lo);
+                let v = b.ins().insertlane(v, hi, 1);
+                b.ins().return_(&[v]);
             }
             CRet::Registers(pieces) => {
                 // A struct of a word or less comes back from the body as its

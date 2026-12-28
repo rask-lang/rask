@@ -82,6 +82,15 @@ pub struct VTableSlot {
     pub func: Option<FuncId>,
 }
 
+/// A built-in type's `to_string` as a vtable body: `self` rendered the way a
+/// direct `x.to_string()` does.
+#[derive(Debug, Clone)]
+pub struct RenderThunk {
+    pub id: FuncId,
+    pub symbol: String,
+    pub ty: Type,
+}
+
 pub struct MonoProgram {
     pub functions: Vec<MonoFunction>,
     /// How many function ids monomorphization gave out. Ids from here up are
@@ -112,6 +121,9 @@ pub struct MonoProgram {
     /// The one place a vtable's name and slots are decided; lowering points a
     /// box at an entry and codegen builds the data from it.
     pub vtables: HashMap<(Type, rask_check::BoxedAs), VTable>,
+    /// The vtable bodies of built-in types' `to_string`, which have no Rask
+    /// declaration: lowering builds each from its type (#2312).
+    pub render_thunks: Vec<RenderThunk>,
     /// Every function's symbol by its declaration, and what a call runs.
     pub symbols: Symbols,
     /// The functions run from outside the program's own calls
@@ -1078,6 +1090,7 @@ pub fn monomorphize(
         custom_decodes: mono.custom_decodes,
         custom_encodes: mono.custom_encodes,
         vtables: mono.vtables,
+        render_thunks: mono.render_thunks,
         symbols: mono.symbols,
         roots: mono.roots,
         entries: mono.entries,

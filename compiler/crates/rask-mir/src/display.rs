@@ -274,8 +274,9 @@ impl fmt::Display for MirStmt {
             MirStmtKind::GlobalRef { dst, name } => {
                 write!(f, "_{} = global_ref(\"{}\")", dst.0, name)
             }
-            MirStmtKind::InterfaceBox { dst, value, concrete_type, interface_name, .. } => {
-                write!(f, "_{} = interface_box({}, {} as any {})", dst.0, value, concrete_type, interface_name)
+            MirStmtKind::InterfaceBox { dst, value, concrete_type, interface_name, owns_value, .. } => {
+                let how = if *owns_value { "interface_box" } else { "interface_box_lending" };
+                write!(f, "_{} = {}({}, {} as any {})", dst.0, how, value, concrete_type, interface_name)
             }
             MirStmtKind::InterfaceCall { dst, interface_object, method_name, vtable_offset, args, takes_receiver, .. } => {
                 if let Some(d) = dst {

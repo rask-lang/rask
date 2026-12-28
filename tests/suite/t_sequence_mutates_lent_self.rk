@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+// A closure that leaves the function borrows a lent `mutate` parameter
+// rather than copying it, so its writes reach the caller. A `Sequence` built
+// from `mutate self` copied the struct into its environment, and every
+// `self.bump()` inside it bumped the copy: the caller's counter stayed at 0
+// while its log, a handle shared with the copy, grew (#2337).
+
+import sequence.Sequence
+
+struct Counter {
+    n: i64
+    log: Vec<i64>
+}
+
+extend Counter {
+    func bump(mutate self) -> i64 {
+        self.n += 1
+        self.log.push(self.n)
+        return self.n
+    }
+
+    func upto(mutate self, last: i64) -> Sequence<i64> {
+        return |yield| {
+            loop {
+                let v = self.bump()
+                if v > last || !yield(v) {
+                    return
+                }
+            }
+        }
+    }
+}
+
+struct Pair {
+    a: i64
+    b: i64
+}
+
+func swaps(mutate p: Pair, times: i64) -> Sequence<i64> {
+    return |yield| {
+        mut i = 0
+        while i < times {
+            i += 1
+            let t = p.a
+            p.a = p.b
+            p.b = t
+            if !yield(p.a) {
+                return
+            }
+        }
+    }
+}
+
+test "a sequence over mutate self writes to the caller's struct" {
+    mut c = Counter(n: 0, log: Vec.new())
+    mut seen = 0
+    for v in c.upto(3) {
+        seen += v
+    }
+    assert seen == 6
+    assert c.n == 4
+    assert c.log.len() == 4
+}
+
+test "stopping early leaves the writes made so far" {
+    mut c = Counter(n: 10, log: Vec.new())
+    for v in c.upto(100) {
+        if v == 12 {
+            break
+        }
+    }
+    assert c.n == 12
+    assert c.log.len() == 2
+}
+
+test "a mutate struct parameter captured by a sequence" {
+    mut p = Pair(a: 1, b: 2)
+    mut firsts: Vec<i64> = Vec.new()
+    for a in swaps(mutate p, 3) {
+        firsts.push(a)
+    }
+    assert firsts.len() == 3
+    assert firsts[0] == 2
+    assert p.a == 2
+    assert p.b == 1
+}

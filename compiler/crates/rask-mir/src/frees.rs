@@ -909,6 +909,9 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 MirStmtKind::MovedOut { local } | MirStmtKind::Drop { local } if frame.tracked(local) => {
                     ev.push(Event::HandOver(*local))
                 }
+                MirStmtKind::ScopeEnd { locals } => {
+                    ev.extend(locals.iter().filter(|l| frame.kind(l) == Some(Kind::Moves)).map(|l| Event::Leaves(*l)))
+                }
                 _ => {
                     if let Some(d) = uses::stmt_def(stmt).filter(|d| frame.named(d)) {
                         ev.push(Event::Other(d));
@@ -1059,7 +1062,13 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         // A held capture is the outer frame's to release on a panic, as a
         // `mutate` parameter's slot is the caller's.
         caller_slots: slots.iter().chain(held_captures.iter()).chain(held_aggregates.iter()).copied().collect(),
-        moved_parts: parts.keys().copied().collect(),
+        moved_parts: parts
+            .iter()
+            .map(|(n, p)| {
+                let (root, offset) = slot_of(&read_from, p.root, p.offset);
+                (*n, (root, offset, copy_dsts.contains(n) || !p.by_address))
+            })
+            .collect(),
     };
     let mut def_count: HashMap<LocalId, usize> = HashMap::new();
     for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
@@ -1282,7 +1291,10 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         // that hands it on reads them, so they're emptied after it. At a
         // `return` the value handed back is a copy lowering made already.
         let len = func.blocks[*bi].statements.len();
-        let at = if by_address && *si < len { si + 1 } else { *si };
+        // A copy of such a part has bytes of its own, so its slot is emptied
+        // ahead of the statement, like any other part's: ahead of the struct's
+        // release too, where a scope's end splits the field off.
+        let at = if by_address && !copy_dsts.contains(name) && *si < len { si + 1 } else { *si };
         clears.push((*bi, at, guards.wrap(*guard, empty)));
     }
 

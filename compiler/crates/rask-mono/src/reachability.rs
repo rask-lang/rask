@@ -178,6 +178,8 @@ pub struct Monomorphizer<'a> {
     decls: &'a [Decl],
     /// Every vtable a box site needs (`mark_boxed`).
     pub vtables: HashMap<(Type, rask_check::BoxedAs), crate::VTable>,
+    /// Built-in types' `to_string` vtable bodies (`render_thunk`).
+    pub render_thunks: Vec<crate::RenderThunk>,
 }
 
 use crate::symbols::MethodOwner;
@@ -456,6 +458,7 @@ impl<'a> Monomorphizer<'a> {
             decls,
             symbols: crate::Symbols { by_decl: HashMap::new(), owners: method_owners, instantiable: HashSet::new(), instances: HashMap::new() },
             vtables: HashMap::new(),
+            render_thunks: Vec::new(),
         }
     }
 
@@ -572,7 +575,8 @@ impl<'a> Monomorphizer<'a> {
                 .boxed_method_body(ty, &method, boxed)
                 .and_then(|decl| self.symbols.by_decl.get(&decl).cloned())
             else {
-                slots.push(crate::VTableSlot { method, func: None });
+                let func = (method == "to_string" && renders_builtin(ty)).then(|| self.render_thunk(ty));
+                slots.push(crate::VTableSlot { method, func });
                 continue;
             };
             // The same copy a direct call on this receiver runs, so a body
@@ -1506,6 +1510,18 @@ impl<'a> Monomorphizer<'a> {
         self.seen.len() as u32
     }
 
+    /// The id of `ty`'s rendered `to_string`, made the first time a vtable
+    /// asks for it.
+    fn render_thunk(&mut self, ty: &Type) -> crate::FuncId {
+        let symbol = format!("{ty}_to_string$render");
+        if let Some(id) = self.seen.get(&symbol) {
+            return *id;
+        }
+        let id = self.new_id(symbol.clone());
+        self.render_thunks.push(crate::RenderThunk { id, symbol, ty: ty.clone() });
+        id
+    }
+
     /// A fresh id for the instance emitted as `key`.
     fn new_id(&mut self, key: String) -> crate::FuncId {
         let id = crate::FuncId(self.seen.len() as u32);
@@ -2025,4 +2041,29 @@ pub(crate) fn body_nodes_with_spans(decl: &Decl) -> Vec<(NodeId, rask_ast::Span)
     let mut c = Collect(Vec::new());
     rask_ast::rewrite::rewrite_decl(&mut decl.clone(), &mut c);
     c.0
+}
+
+/// A built-in type whose `to_string` the compiler renders, with no Rask
+/// body to put in a vtable: the numbers, `bool`, `char` and `string`.
+fn renders_builtin(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Bool
+            | Type::I8
+            | Type::I16
+            | Type::I32
+            | Type::I64
+            | Type::I128
+            | Type::Isize
+            | Type::U8
+            | Type::U16
+            | Type::U32
+            | Type::U64
+            | Type::U128
+            | Type::Usize
+            | Type::F32
+            | Type::F64
+            | Type::Char
+            | Type::String
+    )
 }

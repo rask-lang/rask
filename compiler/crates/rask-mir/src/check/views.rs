@@ -282,6 +282,8 @@ pub enum Owner {
     TakeArg(String),
     /// A closure that keeps its own copy.
     Closure,
+    /// An `any I` box, which owns the value it is made from.
+    Boxed(String),
     /// The value of a `with` block, which outlives this binding of it.
     WithValue(String),
     /// The function's caller.
@@ -991,6 +993,11 @@ impl<'a> Frame<'a> {
                     }
                 }
             }
+            MirStmtKind::InterfaceBox { value, interface_name, owns_value: true, .. } => {
+                if let Some(v) = self.view_op(value) {
+                    out.push((v, Owner::Boxed(interface_name.clone())));
+                }
+            }
             _ => {}
         }
         out
@@ -1243,6 +1250,11 @@ fn handed_on(frame: &Frame, stmt: &MirStmt, modes: &Modes) -> Vec<(LocalId, Owne
         MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) } => {
             if let (Some(l), Some(name)) = (plain(op), frame.name_of(*dst)) {
                 out.push((l, Owner::Variable(name)));
+            }
+        }
+        MirStmtKind::InterfaceBox { value, interface_name, owns_value: true, .. } => {
+            if let Some(l) = plain(value) {
+                out.push((l, Owner::Boxed(interface_name.clone())));
             }
         }
         _ => {}

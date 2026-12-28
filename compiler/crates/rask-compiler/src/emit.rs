@@ -149,6 +149,10 @@ fn lower_then<R>(
         }
     }
 
+    functions.extend(
+        input.mono.render_thunks.iter().map(|t| rask_mir::lower::MirLowerer::lower_render_thunk(t, &ctx)),
+    );
+
     let main = input.mono.entries.get("main");
     for mono_fn in &input.mono.functions {
         if entry.replaces_main() && main == Some(&mono_fn.id) {
@@ -1015,6 +1019,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
             },
             Owner::TakeArg(callee) => Sink::TakeArg { callee },
             Owner::Closure => Sink::Closure,
+            Owner::Boxed(interface) => Sink::Boxed { interface },
             Owner::WithValue(binding) => Sink::WithValue { binding },
             Owner::Returned => Sink::Return,
         }
