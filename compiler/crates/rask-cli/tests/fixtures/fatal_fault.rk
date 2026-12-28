@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Three bad reads, picked by the first argument, for the runtime's
+// "fatal: SIGSEGV ..." line: an unmapped page, a page mapped with no access,
+// and a pointer no mapping could hold (all 0xAA, as a poisoned slot reads).
+import os
+
+extern "C" func mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> *i64
+
+func main() {
+    let args = os.args()
+    let which = args[1]
+    mut addr: u64 = 16
+    if which == "wild" {
+        addr = 0xAAAAAAAAAAAAAAAA
+    }
+    mut p: *i64 = unsafe { transmute(addr) }
+    if which == "protected" {
+        // PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS (Linux)
+        p = unsafe mmap(0, 4096, 0, 0x22, -1, 0)
+    }
+    let v = unsafe *p
+    println("{v}")
+}
