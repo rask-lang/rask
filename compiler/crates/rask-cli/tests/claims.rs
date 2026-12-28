@@ -167,6 +167,17 @@ fn results_wide_integers_and_maps_keyed_by_numbers_are_built_and_shrunk() {
     ] {
         assert!(run.stderr.contains(want), "missing `{want}` in:\n{}", run.stderr);
     }
+    let stderr = run.stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Two map entries break it, and the shrunk input holds no more `Beta`s
+    // than that: empty ones straddling a byte boundary once stayed in (#2383).
+    let alpha = stderr.split("counterexample: a = Alpha(").nth(1).and_then(|r| r.split(" = note").next());
+    let alpha = alpha.unwrap_or_else(|| panic!("no Alpha counterexample in:\n{stderr}"));
+    assert!(alpha.matches("Beta(").count() <= 2, "{alpha}");
+    // Breaking it takes a hundred nodes. A fixed cap on an input's size once
+    // made it hold; now it fails and shrinks to exactly a hundred.
+    assert!(stderr.contains("claim `trees_stay_under_a_hundred` is false"), "{}", stderr);
+    assert!(stderr.contains("assertion failed: 100 < 100"), "{}", stderr);
+    assert!(stderr.contains("assertion failed: 4 < 4"), "{}", stderr);
 }
 
 // std.encoding/E12b: a claim's inputs go through a type's own `decode`. The
@@ -412,4 +423,17 @@ fn a_type_with_its_own_generator_is_built_through_it_and_shrinks() {
     assert!(run.stdout.contains("generated_are_sorted     held for 1,000 inputs"), "{}", run.stdout);
     // And shrunk like any other input.
     assert!(run.stderr.contains("counterexample: s = Sorted(items: [0]), x = -1"), "{}", run.stderr);
+}
+
+#[test]
+fn every_input_is_shrunk_and_wide_values_are_sampled() {
+    let dir = copy_of("shrinking");
+    let run = rask(&dir, &["check", "--claims", "."]);
+    assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+    let stderr = run.stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(stderr.contains("v: 0)], v: 0), x = 1000"), "{}", run.stderr);
+    assert!(stderr.contains("v: 0)], v: 0), xs = [0, 0, 0]"), "{}", run.stderr);
+    assert!(!stderr.contains("v: 1"), "every node's value shrinks to 0:\n{}", run.stderr);
+    assert!(stderr.contains("claim `few_entries` is false"), "{}", run.stderr);
+    assert!(stderr.contains("assertion failed: 15 < 15"), "{}", run.stderr);
 }

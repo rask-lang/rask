@@ -96,7 +96,7 @@ extend Sheet {
         if !done.insert(cell) { return }
         let c = self.cells.get(cell) ?? return
         for r in c.refs {
-            if pending.contains(r) { self.visit(r, pending, done, order) }
+            if pending.contains(r) { self.visit(r, pending, mutate done, mutate order) }
         }
         order.push(cell)
     }
@@ -123,7 +123,7 @@ extend Sheet {
         names.sort_by_key(|n| cell_key(n))
         mut done: Set<string> = Set.new()
         mut order: Vec<string> = Vec.new()
-        for n in names { self.visit(n, pending, done, order) }
+        for n in names { self.visit(n, pending, mutate done, mutate order) }
         for n in order { self.evaluate(n) }
     }
 

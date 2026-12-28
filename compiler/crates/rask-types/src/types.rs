@@ -241,8 +241,17 @@ impl Type {
         }
     }
 
-    /// A function type whose parameters are all borrowed: a constructor,
-    /// a compiler-made callback, a stub with no modes.
+    /// A function type whose parameters are all taken: a variant
+    /// constructor, which stores what it is given.
+    pub fn fn_taking(params: Vec<Type>, ret: Type) -> Type {
+        Type::Fn {
+            params: params.into_iter().map(|ty| FnParam { mode: ParamMode::Take, ty }).collect(),
+            ret: Box::new(ret),
+        }
+    }
+
+    /// A function type whose parameters are all borrowed: a compiler-made
+    /// callback, a stub with no modes.
     pub fn fn_borrowing(params: Vec<Type>, ret: Type) -> Type {
         Type::Fn {
             params: params.into_iter().map(FnParam::borrowed).collect(),

@@ -248,8 +248,10 @@ fn describe(
             match mir_layout(payload) {
                 Some(p) if Some(p) == self_layout => body.push(entry(0, KIND_SELF)),
                 Some(p) => describe_layout(p, 0, shapes, depth + 1, Some(p), &mut body)?,
-                // A scalar payload: nothing inside the block to describe.
-                None => {}
+                // Anything else (another `Heap`, a string, a Vec, a tuple) is
+                // described in place at the block's start. Skipped, the block
+                // inside a `Heap<Heap<T>>` field was never freed (#2336).
+                None => describe(payload, 0, shapes, depth + 1, self_layout, &mut body)?,
             }
             let size = rask_layout::size_of(payload.as_ref(), shapes.fields.target);
             out.extend(heap_entry(base, body.len(), u64::from(size))?);
@@ -392,9 +394,11 @@ fn flatten(
 /// and leak the rest (#1202).
 pub fn heap_block_descriptor(payload: &MirType, shapes: Shapes<'_>) -> Option<Vec<i32>> {
     let mut out = Vec::new();
-    // A payload with no layout (a scalar) owns nothing inside the block.
-    if let Some(layout) = mir_layout(payload) {
-        describe_layout(layout, 0, shapes, 0, Some(layout), &mut out)?;
+    match mir_layout(payload) {
+        Some(layout) => describe_layout(layout, 0, shapes, 0, Some(layout), &mut out)?,
+        // `Heap<Heap<T>>`, `Heap<string>`, `Heap<Vec<T>>`: what the payload
+        // owns sits at the block's start. A scalar adds nothing.
+        None => describe(payload, 0, shapes, 0, None, &mut out)?,
     }
     Some(out)
 }

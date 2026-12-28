@@ -287,7 +287,7 @@ impl TypeChecker {
                                 if fields.is_empty() {
                                     enum_self.clone()
                                 } else {
-                                    Type::fn_borrowing(
+                                    Type::fn_taking(
                                         fields
                                             .iter()
                                             .map(|t| Self::substitute_type_params(t, &param_map))
@@ -361,7 +361,7 @@ impl TypeChecker {
                                 if fields.is_empty() {
                                     ty.clone()
                                 } else {
-                                    Type::fn_borrowing(
+                                    Type::fn_taking(
                                         fields.iter()
                                             .map(|t| Self::substitute_type_params(t, &subst))
                                             .collect(),

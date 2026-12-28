@@ -2298,7 +2298,7 @@ impl<'a> MirLowerer<'a> {
             if matches!(&pattern.kind, PatternKind::Struct { .. }) || super::match_lower::contains_or(pattern) {
                 return self.lower_cond_value(|this, yes, no| this.lower_cond_to(expr, yes, no));
             }
-            let (val, val_ty) = self.lower_expr(inner)?;
+            let (val, val_ty) = self.lower_scrutinee(inner)?;
             let niche = self.option_niche(inner, &val_ty);
             let test = self.emit_is_test(inner, &val, &val_ty, niche, pattern)?;
             Ok((MirOperand::Local(test.matches), MirType::Bool))
@@ -3376,11 +3376,15 @@ impl<'a> MirLowerer<'a> {
                     // a box — is freed by name; `rask_mono::drop_names` is
                     // the same table codegen releases a *field* by, which
                     // is the same question about the same handle. Anything
-                    // else spread across the block is walked.
+                    // else spread across the block is walked. Only this
+                    // block's own payload counts: in `Heap<Heap<Vec>>` the
+                    // block holds a Heap, which `ReleaseSlot` frees with
+                    // everything under it.
                     let handle_free = arg_expr
                         .and_then(|e| self.ctx.lookup_raw_type(e.id))
                         .and_then(|t| {
-                            rask_mono::drop_names::container_free_for(t.peel_heap(), self.ctx.type_names, &self.ctx.handle_releases)
+                            let held = t.heap_payload().unwrap_or(&t);
+                            rask_mono::drop_names::container_free_for(held, self.ctx.type_names, &self.ctx.handle_releases)
                                 .map(str::to_string)
                         });
                     match handle_free {
@@ -3968,6 +3972,9 @@ impl<'a> MirLowerer<'a> {
                     if let Some(op) = self.enum_type_of_node(expr.id).and_then(|t| self.lower_enum_variant(&t, field)) {
                         return Ok(op);
                     }
+                    if let Some(op) = self.lower_variant_fn_value(expr, field) {
+                        return Ok(op);
+                    }
                 }
             }
 
@@ -3979,6 +3986,9 @@ impl<'a> MirLowerer<'a> {
             if let Some(name) = object.name() {
                 if !self.name_holds_a_value(name) {
                     if let Some(op) = self.enum_type_of_node(expr.id).and_then(|t| self.lower_enum_variant(&t, field)) {
+                        return Ok(op);
+                    }
+                    if let Some(op) = self.lower_variant_fn_value(expr, field) {
                         return Ok(op);
                     }
                 }
@@ -4852,6 +4862,20 @@ impl<'a> MirLowerer<'a> {
         value: &Expr,
     ) -> Result<(), LoweringError> {
         let (val, val_ty) = self.lower_expr(value)?;
+        self.store_variant_operand(result_local, payload_offset, fields, i, val, &val_ty);
+        Ok(())
+    }
+
+    /// Store an already-lowered value as field `i` of a variant's payload.
+    pub(super) fn store_variant_operand(
+        &mut self,
+        result_local: crate::LocalId,
+        payload_offset: u32,
+        fields: &[rask_layout::FieldLayout],
+        i: usize,
+        val: MirOperand,
+        val_ty: &MirType,
+    ) {
         let (offset, field_size) = match fields.get(i) {
             Some(f) => (payload_offset + f.offset, f.size),
             None => (payload_offset + (i as u32 * 8), 8),
@@ -4864,7 +4888,7 @@ impl<'a> MirLowerer<'a> {
             Some(f) => {
                 let field_ty = self.ctx.niche_option_mir_type(&f.ty).unwrap_or_else(|| self.ctx.type_to_mir(&f.ty));
                 let niche = self.ctx.niche_option_sentinel(&f.ty);
-                self.wrap_sum_field_value(Some(&field_ty), niche, &val_ty, val)
+                self.wrap_sum_field_value(Some(&field_ty), niche, val_ty, val)
             }
             None => val,
         };
@@ -4875,7 +4899,7 @@ impl<'a> MirLowerer<'a> {
         // next payload, and the recursive read came back as a tag used for an
         // address (#705).
         let val = match fields.get(i).and_then(|f| self.owned_payload(&f.ty)) {
-            Some(_) => self.box_into_owned_slot(val, &val_ty),
+            Some(_) => self.box_into_owned_slot(val, val_ty),
             None => val,
         };
         // The field's own width: an aggregate (a string's 16 bytes, an
@@ -4889,7 +4913,6 @@ impl<'a> MirLowerer<'a> {
             store_size,
             field: None,
         }));
-        Ok(())
     }
 
     /// ER23: what a tested pattern binds from `expr`. `Type as v` binds the
@@ -4951,7 +4974,7 @@ impl<'a> MirLowerer<'a> {
                 };
                 return self.lower_if(&cond, then_branch, else_branch, is_stmt);
             }
-            let (val, val_ty) = self.lower_expr(expr)?;
+            let (val, val_ty) = self.lower_scrutinee(expr)?;
 
             // `if p is Point(x: 0, y) { … }` on a plain struct tests fields,
             // not a tag: it's the two-arm struct match `Point(…) => then,
@@ -8746,6 +8769,14 @@ impl<'a> MirLowerer<'a> {
         self.peel_heap_value(MirOperand::Local(local), payload)
     }
 
+    /// The value a pattern is tested against: `lower_expr`, then every `Heap`
+    /// layer off, as `match` does. `if h is Tree.Leaf(xs)` on a `Heap<Tree>`
+    /// read the box's address as the enum and found no payload type.
+    pub(crate) fn lower_scrutinee(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
+        let (op, ty) = self.lower_expr(expr)?;
+        Ok(self.peel_heap_value(op, ty))
+    }
+
     fn heap_payload_ty(&self, operand: &Expr, operand_ty: &MirType) -> MirType {
         let from_checker = self
             .ctx
@@ -12251,7 +12282,7 @@ impl<'a> MirLowerer<'a> {
         on_true: crate::BlockId,
         on_false: crate::BlockId,
     ) -> Result<(), LoweringError> {
-        let (val, val_ty) = self.lower_expr(scrutinee)?;
+        let (val, val_ty) = self.lower_scrutinee(scrutinee)?;
         // An or-pattern first: one nested in a struct pattern's field splits
         // the whole pattern into alternatives (#2116).
         if super::match_lower::contains_or(pattern) {
