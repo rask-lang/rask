@@ -315,10 +315,26 @@ impl<'a> MirLowerer<'a> {
     pub(super) fn lower_c_fn_pointer(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
         match &expr.kind {
             rask_ast::expr::ExprKind::Ident(name) => {
+                // A Rask body exported as `extern "C"` is the program's own
+                // function (codegen hands C its thunk); a bodiless C
+                // declaration is called by its symbol.
+                let callee = match self.ctx.function_value(expr.id) {
+                    Some(f @ crate::Callee::Func(_)) => f,
+                    _ => match self.ctx.symbol_at(expr.id) {
+                        Some(sym) if matches!(sym.kind, rask_resolve::SymbolKind::ExternFunction { .. }) => {
+                            crate::Callee::Extern(sym.name.clone())
+                        }
+                        _ => {
+                            return Err(LoweringError::InvalidConstruct(format!(
+                                "`{name}` handed to C as a function pointer names no function"
+                            )))
+                        }
+                    },
+                };
                 let addr = self.builder.alloc_temp(MirType::Ptr);
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                     dst: addr,
-                    rvalue: crate::MirRValue::FuncAddr(crate::Callee::Extern(name.clone())),
+                    rvalue: crate::MirRValue::FuncAddr(callee),
                 }));
                 Ok((MirOperand::Local(addr), MirType::Ptr))
             }

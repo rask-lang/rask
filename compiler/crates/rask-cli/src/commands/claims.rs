@@ -785,7 +785,11 @@ fn compile_claims(path: &str, claim_sources: &[(PathBuf, String)], plan: &mut Pl
     }
     let (prepared, root_name) = prepare(path, variant)?;
     let mut pkg = add_claims_package(prepared, &root_name, claim_sources, &plan.runner)?;
-    let output = rask_compiler::compile_package_with(&mut pkg.ctx, &pkg.config, |_, _| {});
+    // Each case is a root the claim runner calls by id.
+    let cases: std::collections::HashSet<String> = (0..plan.claims.len()).map(case_fn).collect();
+    let output = rask_compiler::compile_package_with(&mut pkg.ctx, &pkg.config, |decls, _| {
+        rask_compiler::runners::mark_entries(decls, &cases)
+    });
     if !variant.quiet {
         for diag in &output.diagnostics {
             // The package was compiled, and its warnings shown, by the command

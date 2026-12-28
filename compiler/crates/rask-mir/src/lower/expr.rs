@@ -11214,8 +11214,11 @@ impl<'a> MirLowerer<'a> {
                 // that is — `to_string` or a `message` bridged to it — was
                 // settled during reachability; without that name the receiver
                 // would be handed to `string_pad` as if the pointer were text.
-                match self.ctx.method_call(expr.id).map(|c| c.symbol) {
-                    Some(renderer) => call(self, FunctionRef::borrowing(&renderer), vec![obj_op.clone()]),
+                match self.ctx.method_call(expr.id).map(super::resolved_callee) {
+                    Some(renderer) => {
+                        let func = self.ctx.call_ref(renderer);
+                        call(self, func, vec![obj_op.clone()])
+                    }
                     None => {
                         let (op, _) = self
                             .try_lower_to_string(expr, object, &"to_string".to_string(), &[], obj_op, obj_ty)?

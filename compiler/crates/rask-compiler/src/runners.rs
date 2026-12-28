@@ -82,6 +82,18 @@ pub fn with_every_entry(decls: &[Decl]) -> Vec<Decl> {
     out
 }
 
+/// Mark the functions in `names` as ones the runner calls, for a runner
+/// written as source (the claims runner) rather than made from `test` blocks.
+pub fn mark_entries(decls: &mut [Decl], names: &std::collections::HashSet<String>) {
+    for d in decls {
+        if let DeclKind::Fn(f) = &mut d.kind {
+            if names.contains(&f.name) && !f.attrs.iter().any(|a| a.is(rask_mono::RUNNER_ENTRY)) {
+                f.attrs.push(entry_marker());
+            }
+        }
+    }
+}
+
 /// Marks a function the runner calls. Monomorphization takes each as a root
 /// (`rask_mono::RUNNER_ENTRY`); nothing in the program calls them.
 pub(crate) fn entry_marker() -> rask_ast::attr::Attr {
