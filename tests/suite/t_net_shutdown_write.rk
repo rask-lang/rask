@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `shutdown_write` half-closes a connection (net/N10): the peer reads end of
+// stream, and this end can still read the reply. Without it, a client that
+// keeps a dup open for reading could never tell the server it was done
+// sending: closing one copy doesn't end the stream while another lives (#2484).
+
+import net
+
+test "the peer sees end of stream while this end still reads" {
+    let listener = net.tcp_listen("127.0.0.1:0")!
+    ensure listener.close()
+    let addr = listener.local_addr()
+    using Multitasking {
+        // Reads until end of stream, then answers with what it got.
+        let server = spawn {
+            ensure listener.close()
+            mut conn = listener.accept()!
+            ensure conn.close()
+            let req = conn.read_text()!
+            conn.write_text("got {req.len()}: {req}")!
+            conn.close()!
+            listener.close()!
+        }
+        ensure server.detach()
+
+        mut conn = net.tcp_connect(addr)!
+        ensure conn.close()
+        mut w = conn.dup()!
+        ensure w.close()
+        w.write_text("ping")!
+        w.shutdown_write()!
+        w.close()!
+        // `conn` is still open, so only the half-close ended the request.
+        assert conn.read_text()! == "got 4: ping"
+        server.join()!
+        conn.close()!
+    }
+}
+
+test "a write after shutdown_write is an error, a second shutdown isn't" {
+    let listener = net.tcp_listen("127.0.0.1:0")!
+    ensure listener.close()
+    let addr = listener.local_addr()
+    using Multitasking {
+        let server = spawn {
+            ensure listener.close()
+            mut conn = listener.accept()!
+            ensure conn.close()
+            let req = conn.read_text()!
+            conn.write_text(req)!
+            conn.close()!
+            listener.close()!
+        }
+        ensure server.detach()
+
+        mut conn = net.tcp_connect(addr)!
+        ensure conn.close()
+        conn.write_text("a")!
+        conn.shutdown_write()!
+        conn.shutdown_write()!
+        assert conn.write_text("b") is IoError
+        assert conn.read_text()! == "a"
+        server.join()!
+        conn.close()!
+    }
+}

@@ -66,6 +66,7 @@ loop {
 | Rule | Description |
 |------|-------------|
 | **N6: Reader/Writer** | `TcpConnection` implements `Reader` and `Writer` (see `std.io`) — TCP is a byte transport. `read_text`/`write_text` (from the interfaces) cover text protocols |
+| **N10: Half close** | `shutdown_write()` stops sending: the peer reads end of stream once what was already written arrives, and this end can still read. It acts on the socket, not the handle, so every dup (N9) stops sending too. A later write returns `IoError`; a second call does nothing. The handle still has to be closed (N7) |
 
 <!-- surface -->
 ```rask
@@ -89,6 +90,7 @@ TcpConnection implements Writer {
 extend TcpConnection {
     func remote_addr(self) -> string
     func dup(self) -> TcpConnection or IoError
+    func shutdown_write(mutate self) -> void or IoError
     func close(take self) -> void or IoError
 }
 ```
@@ -221,6 +223,9 @@ WHY: Another process is already listening on this address.
 | Write through a dup after closing the original | Works; the peer reads it | N9 |
 | Dup never closed | Compile error, like the original | N7, N9 |
 | `dup` with no descriptors left | `IoError` (EMFILE) | N9 |
+| Write after `shutdown_write()` | `IoError` | N10 |
+| `shutdown_write()` twice | Second call is a no-op | N10 |
+| `shutdown_write()` on one dup, write on another | `IoError`: the socket stopped sending | N9, N10 |
 | Accept on closed listener | `IoError.Other("listener closed")` | N1 |
 | UDP datagram over 65507 bytes | `IoError` from `send_to`, nothing sent | U3 |
 | UDP datagram to a port nobody bound | Sent; it's gone, and the sender isn't told | U4 |
@@ -244,6 +249,8 @@ WHY: Another process is already listening on this address.
 **U3 (no caller buffer):** The first draft had `receive_from(buf)` fill a buffer and return a length, the way the C call does. A fresh `Vec<u8>` per datagram is how TCP's reads already work here, and a `Datagram` with named fields reads better at the call site than a `(usize, string)` tuple. I also dropped `connect`/`send`/`receive`: a connected UDP socket only saves passing the address, and a game client can keep the server's address in a variable.
 
 **D1 (string results):** DNS results are IP address strings, consistent with N3's string address philosophy. Parsing into structured types can be added later.
+
+**N10 (half close):** A request–response protocol over a connection whose dup is reading on another task (N9) needs a way to say "that's all I'm sending" without closing: `close` on one dup doesn't end the stream while the reader's copy lives. `shutdown(SHUT_WR)` is that signal. It acts on the socket because that's what the OS does; a per-handle version would need the runtime to count write-capable dups, and nothing asks for it. Only the write side is offered: shutting down reads has no effect the peer can see, and closing the reader's dup already says the same thing locally.
 
 ### Deferred
 

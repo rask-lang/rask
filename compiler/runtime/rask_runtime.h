@@ -1223,6 +1223,7 @@ int64_t rask_net_tcp_connect(const RaskStr *addr);
 int64_t rask_net_tcp_accept(int64_t listen_fd);
 void    rask_net_close(int64_t fd);
 int64_t rask_net_dup(int64_t fd);
+int64_t rask_net_shutdown_write(int64_t fd);
 int64_t rask_net_read_all(int64_t fd, int64_t out_ptr);
 int64_t rask_net_write_all(int64_t fd, int64_t str_ptr);
 int64_t rask_net_read_bytes(int64_t fd);
