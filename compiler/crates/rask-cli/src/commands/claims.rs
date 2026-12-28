@@ -1227,10 +1227,10 @@ fn shrink(bin: &Path, claim: usize, fail: &Record, env: &[(&str, String)]) -> (S
     let path = std::env::temp_dir().join(format!("rask_claims_shrink_{}", process::id()));
     for _round in 0..200 {
         let candidates = candidates(&best.bytes);
-        if candidates.is_empty() {
-            break;
-        }
-        let text: String = candidates.iter().map(|c| hex(c) + "\n").collect();
+        // The best so far goes first: the runner stops at the first
+        // candidate that fails and comes before it.
+        let text: String =
+            std::iter::once(&best.bytes).chain(&candidates).map(|c| hex(c) + "\n").collect();
         if std::fs::write(&path, text).is_err() {
             break;
         }
@@ -1238,21 +1238,16 @@ fn shrink(bin: &Path, claim: usize, fail: &Record, env: &[(&str, String)]) -> (S
         let mut with = env.to_vec();
         with.push(("RASK_CLAIM_SHRINK", spec));
         let (records, _, _) = run_bin(bin, &with);
-        let smaller = records
-            .iter()
+        let next = records
+            .into_iter()
             .filter(|r| r.result == "fail")
-            .map(|r| (unhex(&r.choices), r))
-            .filter(|(bytes, _)| smaller_than(bytes, &best.bytes))
-            .min_by(|(a, _), (b, _)| order(a, b));
-        match smaller {
-            Some((bytes, r)) => {
-                if std::env::var_os("RASK_CLAIMS_DUMP").is_some() {
-                    eprintln!("shrink: {} -> {} ({})", hex(&best.bytes), hex(&bytes), r.input);
-                }
-                best = Best { bytes, input: r.input.clone(), error: r.error.clone() };
-            }
-            None => break,
+            .map(|r| (unhex(&r.choices), r.input, r.error))
+            .find(|(bytes, _, _)| smaller_than(bytes, &best.bytes));
+        let Some(next) = next else { break };
+        if std::env::var_os("RASK_CLAIMS_DUMP").is_some() {
+            eprintln!("shrink: {} -> {} ({})", hex(&best.bytes), hex(&next.0), next.1);
         }
+        best = Best { bytes: next.0, input: next.1, error: next.2 };
     }
     let _ = std::fs::remove_file(&path);
     (best.input, best.error)
@@ -1275,18 +1270,33 @@ fn smaller_than(a: &[u8], b: &[u8]) -> bool {
     order(a, b).is_lt()
 }
 
-/// Byte strings a step smaller than `b`: a run deleted, a byte zeroed,
-/// halved or lowered by one. Bytes past the end read as zero, so all of them
-/// make the input smaller or leave it alone.
+/// Byte strings a step smaller than `b`: a run deleted or zeroed, a byte
+/// zeroed, halved or lowered by one, a wide integer lowered. Bytes past the
+/// end read as zero, so all of them make the input smaller or leave it alone.
 fn candidates(b: &[u8]) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
-    for size in [8usize, 4, 2, 1] {
-        let mut i = 0;
-        while i + size <= b.len() {
+    // At every offset, not only multiples of the run's length: one list
+    // element is a few bytes wherever it starts, and an empty one left behind
+    // because its bytes straddled a boundary stayed in the counterexample.
+    // The halves and quarters first, so a big input loses most of itself in
+    // a few rounds rather than eight bytes a round.
+    for size in [b.len() / 2, b.len() / 4, 64, 16, 8, 4, 3, 2, 1] {
+        if size == 0 {
+            continue;
+        }
+        for i in 0..(b.len() + 1).saturating_sub(size) {
             let mut c = b[..i].to_vec();
             c.extend_from_slice(&b[i + size..]);
             out.push(c);
-            i += size;
+        }
+    }
+    // Zeroing a whole run clears the leftover choices of a big input (the
+    // values in a hundred-node tree) in a few rounds instead of one per byte.
+    for size in [64usize, 16, 4, 2] {
+        for i in 0..(b.len() + 1).saturating_sub(size) {
+            let mut c = b.to_vec();
+            c[i..i + size].fill(0);
+            out.push(c);
         }
     }
     for i in 0..b.len() {
@@ -1300,9 +1310,13 @@ fn candidates(b: &[u8]) -> Vec<Vec<u8>> {
             }
         }
     }
+    let mut out = tidy(out, b);
     // A wide integer spans several bytes, and lowering one byte at a time
     // can't get from 0x9d00 to 0x9c41. Lowering the run as one number by each
-    // power of two can, in as many rounds as the number has bits.
+    // power of two can, in as many rounds as the number has bits. There are
+    // many of these, so they take whatever room the steps above leave: cut
+    // first, they'd crowd out every step past the input's first bytes.
+    let mut wide = Vec::new();
     for width in [2usize, 4, 8] {
         for i in 0..b.len().saturating_sub(width - 1) {
             let v = b[i..i + width].iter().fold(0u64, |acc, x| (acc << 8) | *x as u64);
@@ -1312,15 +1326,27 @@ fn candidates(b: &[u8]) -> Vec<Vec<u8>> {
                 for (j, byte) in lower.to_be_bytes()[8 - width..].iter().enumerate() {
                     c[i + j] = *byte;
                 }
-                out.push(c);
+                wide.push(c);
             }
         }
     }
-    out.sort();
-    out.dedup();
+    out.extend(tidy(wide, b));
+    out.truncate(MAX_CANDIDATES);
+    // Smallest first: the runner stops at the first that fails and is smaller.
     out.sort_by(|x, y| order(x, y));
-    out.truncate(6000);
     out
+}
+
+/// Candidates one run of the claim tries, at most.
+const MAX_CANDIDATES: usize = 6000;
+
+/// Distinct, smaller than `b`, smallest first, at most `MAX_CANDIDATES`.
+fn tidy(mut v: Vec<Vec<u8>>, b: &[u8]) -> Vec<Vec<u8>> {
+    v.retain(|c| smaller_than(c, b));
+    v.sort_by(|x, y| order(x, y));
+    v.dedup();
+    v.truncate(MAX_CANDIDATES);
+    v
 }
 
 fn hex(b: &[u8]) -> String {
