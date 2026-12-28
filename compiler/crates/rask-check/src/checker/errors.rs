@@ -1910,6 +1910,15 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// A bare `@validate` where `validate` is only reachable through a
+    /// package binding: `import annpkg` binds the package, not its names.
+    #[error("`@{name}` is not in scope — `{binding}` declares it")]
+    UnimportedAnnotation {
+        name: String,
+        binding: String,
+        span: Span,
+    },
+
     /// PS2: package-level mutable state goes behind a sync box. A bare `const`
     /// collection is one instance every task can reach, so writing to it from
     /// two of them is a data race out of safe code.
@@ -2715,6 +2724,7 @@ impl TypeError {
             | MultipleSyncAccesses { .. }
             | BadFieldAnnotation { .. }
             | BadAnnotation { .. }
+            | UnimportedAnnotation { .. }
             | UnknownAllowName { .. }
             | MutatePackageState { .. }
             | MixedDiscriminants { .. }

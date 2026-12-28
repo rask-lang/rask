@@ -202,11 +202,6 @@ pub struct PackageBuild<'a> {
     pub registry: &'a PackageRegistry,
     /// The one `decls` is.
     pub id: PackageId,
-    /// Per package, the import bindings a reference went through when the
-    /// driver rewrote references to a dependency's merged names before
-    /// resolve (`libpkg.greet` → `greet_libpkg` uses `libpkg`; an imported
-    /// `Dog` → `Dog_libpkg` uses `Dog`). Those uses no longer show here.
-    pub written_uses: &'a HashMap<PackageId, HashSet<String>>,
     /// Declarations template expansion wrote out for an instance. A
     /// dependency's template written out for the root's type names that
     /// type (`fill<Session>` builds a `Session`), so a copy sees the root's

@@ -3991,6 +3991,20 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("a serialization annotation the compiler can't act on is worse than one it rejects — the wire format would differ from what the source says [std.encoding/E19, E21]")
             }
 
+            UnimportedAnnotation { name, binding, span } => {
+                Diagnostic::error(format!(
+                    "`@{}` is not in scope — `{}` declares it, but `import {}` brings in the package, not its names",
+                    name, binding, binding
+                ))
+                .with_code("E0210")
+                .with_primary(*span, format!("`{}` here means `{}.{}`", name, binding, name))
+                .with_fix(format!("@{}.{}", binding, name))
+                .with_help(format!(
+                    "or import the annotation by name: `import {}.{}` (structure.modules/IM1, type.annotations/AN5)",
+                    binding, name
+                ))
+            }
+
             BadAnnotation { name, problem, fix, why, span } => {
                 Diagnostic::error(format!("annotation `{}`: {}", name, problem))
                     .with_code("E0854")

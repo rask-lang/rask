@@ -249,6 +249,12 @@ pub struct TypeTable {
     /// how `Cat` under `import libpkg.Cat`, and `libpkg.Cat`, find the
     /// dependency's type.
     package_imports: HashMap<PackageId, rask_resolve::PackageImports>,
+    /// Each source file's package (`ResolvedProgram::file_packages`): a
+    /// written name is read the way the code in that file reads it.
+    file_packages: HashMap<u16, PackageId>,
+    /// Each annotation's type (type.annotations/AN6), against the
+    /// declaration that registered it: what `Attr::declared` names.
+    annotations: HashMap<TypeId, NodeId>,
     /// How the root's imports spell each dependency, for messages
     /// (`ResolvedProgram::dependency_paths`).
     dependency_paths: HashMap<PackageId, String>,
@@ -409,6 +415,8 @@ impl TypeTable {
             package_types: HashMap::new(),
             type_package: HashMap::new(),
             package_imports: HashMap::new(),
+            file_packages: HashMap::new(),
+            annotations: HashMap::new(),
             dependency_paths: HashMap::new(),
             package_aliases: HashMap::new(),
             builtins: HashMap::new(),
@@ -859,9 +867,67 @@ impl TypeTable {
         &mut self,
         imports: HashMap<PackageId, rask_resolve::PackageImports>,
         dependency_paths: HashMap<PackageId, String>,
+        file_packages: HashMap<u16, PackageId>,
     ) {
         self.package_imports = imports;
         self.dependency_paths = dependency_paths;
+        self.file_packages = file_packages;
+    }
+
+    /// Record that the annotation declaration `decl` registered the type `id`.
+    pub(super) fn record_annotation(&mut self, id: TypeId, decl: NodeId) {
+        self.annotations.insert(id, decl);
+    }
+
+    /// The annotation declaration that registered `id`, if one did.
+    pub fn annotation_decl(&self, id: TypeId) -> Option<NodeId> {
+        self.annotations.get(&id).copied()
+    }
+
+    /// The annotation a written type argument names (`has<validate>`,
+    /// `get<liba.validate>`), read from the code at `at`: its type and its
+    /// declaration. `None` when it names no annotation.
+    ///
+    /// By the span rather than the current package: a template copy is
+    /// expanded outside the checker, and its spans still say where it was
+    /// written.
+    pub fn annotation_at(&self, ty: &TypeExpr, at: Span) -> Option<(TypeId, NodeId)> {
+        let TypeExpr::Named { path, args } = ty else { return None };
+        if !args.is_empty() {
+            return None;
+        }
+        self.annotation_named(&path.join("."), at)
+    }
+
+    /// The annotation a written name (`validate`, `liba.validate`) reaches
+    /// from the code at `at`.
+    pub fn annotation_named(&self, name: &str, at: Span) -> Option<(TypeId, NodeId)> {
+        let id = match self.file_packages.get(&at.file_id) {
+            Some(&pkg) => self.resolve_in_package(pkg, name)?,
+            None => *self.type_names.get(name)?,
+        };
+        Some((id, self.annotation_decl(id)?))
+    }
+
+    /// The package binding at `at` whose package declares an annotation
+    /// `name` that the bare name doesn't reach: `import annpkg` binds the
+    /// package, not `validate`.
+    pub(super) fn annotation_behind_binding(&self, name: &str, at: Span) -> Option<String> {
+        let pkg = self.file_packages.get(&at.file_id)?;
+        let imports = self.package_imports.get(pkg)?;
+        let mut bindings: Vec<&String> = imports
+            .packages
+            .iter()
+            .filter(|(_, from)| {
+                self.package_types
+                    .get(from)
+                    .and_then(|t| t.get(name))
+                    .is_some_and(|id| self.annotations.contains_key(id))
+            })
+            .map(|(b, _)| b)
+            .collect();
+        bindings.sort();
+        bindings.first().map(|b| (*b).clone())
     }
 
     /// The package that declared a program type, in a package build.

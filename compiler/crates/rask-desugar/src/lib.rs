@@ -186,7 +186,7 @@ fn desugar_inner_from(
 
     // AN3: an annotation attachment gets its declared defaults filled the same
     // way a struct literal does, so every later reader sees a complete one.
-    annotation_defaults::fill_annotation_defaults(decls);
+    annotation_defaults::fill_annotation_defaults(decls, packages);
 
     output
 }

@@ -74,10 +74,16 @@ impl TypeChecker {
     /// same terms as `eq`: a fieldless stdlib struct is a runtime object's
     /// stand-in that each backend copies as one, while a stdlib struct with
     /// fields (`Path`) is copied field by field like a program's.
-    pub(super) fn write_derived_methods(&mut self, annotations: &[String]) {
+    pub(super) fn write_derived_methods(&mut self) {
         for idx in 0..self.types.types.len() {
             let id = TypeId(idx as u32);
             if self.derived_written.contains(&id) {
+                continue;
+            }
+            // An annotation is never a runtime value, so nothing copies or
+            // compares one.
+            if self.types.annotation_decl(id).is_some() {
+                self.derived_written.insert(id);
                 continue;
             }
             let Some(def) = self.types.get(id).cloned() else { continue };
@@ -107,7 +113,7 @@ impl TypeChecker {
                 {
                     params = type_params;
                     let has_body = program_type || !fields.is_empty();
-                    if has_body && !annotations.contains(name) {
+                    if has_body {
                         if derived(methods, "eq") {
                             let body = self.struct_eq(fields);
                             written.push(self.method("eq", true, "bool", body));
@@ -150,9 +156,6 @@ impl TypeChecker {
                     }
                 }
                 TypeDef::Struct { name, fields, methods, .. } => {
-                    if annotations.contains(name) {
-                        continue;
-                    }
                     let has_body = program_type || !fields.is_empty();
                     if has_body && derived(methods, "eq") {
                         let body = self.struct_eq(fields);

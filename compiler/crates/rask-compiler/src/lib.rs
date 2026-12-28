@@ -1098,132 +1098,72 @@ fn check_package_scoped(
     let mut private_elsewhere: HashMap<String, Vec<PrivateDecl>> =
         HashMap::new();
 
-    // A dependency's declarations carry where they came from: `Cat` in
-    // `libpkg` becomes `libpkg_Cat`, and every reference to it inside the
-    // package with it. Two `Cat`s can then both exist, which is what
-    // modules/RE2 says they are — a type's identity is (origin package, origin
-    // name) and not the name alone (#1129).
+    // Every dependency's declarations are merged into one program, under the
+    // names their author wrote: the resolver gives each package a scope of its
+    // own and the checker looks a name up in the package the code is in, so
+    // two packages' `Cat` stay two types (modules/RE2, #1129, #2282).
     //
     // Every declaration is merged, not just the public ones. A package's own
     // bodies call its private helpers by their bare names, so leaving those
-    // out means the package can't be resolved at all — and they reached MIR
-    // anyway, through a separate list merged *after* resolve. A subdirectory is
-    // a package (modules/PO1), so this is what made the ordinary `src/` layout
+    // out means the package can't be resolved at all. A subdirectory is a
+    // package (modules/PO1), so this is what made the ordinary `src/` layout
     // fail: `func main()` in `src/main.rk` is a private declaration by this
     // rule (#1100).
-    //
-    // A sub-package is qualified the same way, by its path from the root
-    // (`pa.sub` → `f_pa_sub`): it's a package of its own (modules/PO3), and
-    // its names are reached only through it (IM1, #1744). Its entry point
-    // keeps its name, since that's what the program starts from.
     let index = rask_resolve::ImportIndex::new(&pkg_ctx.registry, pkg_ctx.root_id);
     // PC4 against the root package's own types.
     diags.extend(package_scope::type_params_named_like_types(
         &pkg_ctx.all_decls,
         &package_scope::declared_type_names(&pkg_ctx.all_decls),
     ));
-    // Each package's suffix, unique however its path and name are spelled:
-    // `pa/sub` and `pa_sub/` would both be `_pa_sub` otherwise.
-    let mut suffixes: std::collections::HashSet<String> = std::collections::HashSet::new();
-    // Every private declaration's qualified name.
-    let mut private: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // Per package, by how the program's imports name it: the names it keeps
+    // to itself, which `import pa.*` leaves out, and the types it declares.
+    let mut private: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
+    let mut dependency_types: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
     let mut merged: Vec<(rask_resolve::PackageId, Vec<Decl>)> = Vec::new();
     for pkg in pkg_ctx.registry.packages() {
         if pkg.id == pkg_ctx.root_id {
             continue;
         }
-        // How the program's imports name it.
         let import_name = index.key(pkg.id).unwrap_or(&pkg.name).to_string();
         package_names.push(import_name.clone());
-        let base = import_name.replace('.', "_");
-        let mut suffix = base.clone();
-        let mut n = 1;
-        while !suffixes.insert(suffix.clone()) {
-            n += 1;
-            suffix = format!("{}{}", base, n);
+        let decls: Vec<Decl> = pkg.all_decls().map(|d| d.clone()).collect();
+        let types = package_scope::declared_type_names(&decls);
+        diags.extend(package_scope::type_params_named_like_types(&decls, &types));
+        let mut hidden = std::collections::HashSet::new();
+        for d in decls.iter().filter(|d| !is_public_decl(d)) {
+            let Some(name) = d.name() else { continue };
+            hidden.insert(name.to_string());
+            private_elsewhere.entry(name.to_string()).or_default().push(PrivateDecl {
+                owner: pkg.id,
+                owner_name: import_name.clone(),
+                span: d.span,
+                name: name.to_string(),
+            });
         }
-        let mut decls: Vec<Decl> = pkg.all_decls().map(|d| d.clone()).collect();
-        // PC4 against the package's own types, while they still have the
-        // names its code writes.
-        diags.extend(package_scope::type_params_named_like_types(&decls, &package_scope::declared_type_names(&decls)));
-        let written: Vec<(String, Span)> = decls
-            .iter()
-            .filter(|d| !is_public_decl(d))
-            .filter_map(|d| Some((d.name()?.to_string(), d.span)))
-            .collect();
-        let map = package_scope::qualify_declarations(&mut decls, &suffix);
-        // By the name as written, for a bare use that resolve can't find, and
-        // as qualified, for `pa.hidden()` that it can.
-        for (name, span) in written {
-            let entry = PrivateDecl { owner: pkg.id, owner_name: import_name.clone(), span, name: name.clone() };
-            if let Some(q) = map.get(&name).filter(|q| **q != name) {
-                private.insert(q.clone());
-                private_elsewhere.entry(q.clone()).or_default().push(entry.clone());
-            }
-            private_elsewhere.entry(name).or_default().push(entry);
-        }
-        exports.insert(import_name, map);
+        let names = decls.iter().filter_map(|d| d.name()).map(|n| (n.to_string(), n.to_string())).collect();
+        exports.insert(import_name.clone(), names);
+        private.insert(import_name.clone(), hidden);
+        dependency_types.insert(import_name, types);
         merged.push((pkg.id, decls));
     }
 
-    // Now that every dependency's names are settled, point each package's
-    // references at them — the program's `libpkg.Cat` and `libpkg.greet(c)`,
-    // and a dependency's references to its own dependencies. Aliases come from
-    // the importing package's own `import … as` lines, so this is per package
-    // rather than program-wide.
-    // What each package wrote that the rewrite below turns into a merged
-    // name: the uses of its imports, which resolve can no longer see.
-    let mut written_uses: HashMap<rask_resolve::PackageId, std::collections::HashSet<String>> = HashMap::new();
+    // What each package's unqualified imports bring in: the types among them
+    // are in its scope for PC4, and one it also declares is IM8.
     if !exports.is_empty() {
-        let annotations: std::collections::HashSet<String> = merged
-            .iter()
-            .flat_map(|(_, decls)| package_scope::annotation_names(decls))
-            .collect();
-        // Every dependency's constants, as qualified: an imported `MAX` in a
-        // pattern compares against it (type.enums/PM9).
-        let constants: std::collections::HashSet<String> =
-            merged.iter().flat_map(|(_, decls)| rask_ast::qualify::constant_names(decls)).collect();
-        // Every dependency's types, as qualified: an unqualified import of one
-        // of these is a type in the importer's scope (PC4).
-        let dependency_types: std::collections::HashSet<String> =
-            merged.iter().flat_map(|(_, decls)| package_scope::declared_type_names(decls)).collect();
-        let imported_types = |imported: &HashMap<String, String>| -> std::collections::HashSet<String> {
-            imported.iter().filter(|(_, q)| dependency_types.contains(*q)).map(|(n, _)| n.clone()).collect()
-        };
-        let root_scope = package_scope::ImportScope { exports, index: &index, importer: None, private: &private };
-        let root_visible = visible_packages(&pkg_ctx.all_decls, &root_scope);
-        let mut root_uses =
-            package_scope::qualify_references(&mut pkg_ctx.all_decls, &root_visible, &annotations);
-        let (imported, shadowed) =
-            package_scope::unqualified_imports(&pkg_ctx.all_decls, &root_scope);
-        diags.extend(package_scope::type_params_named_like_types(&pkg_ctx.all_decls, &imported_types(&imported)));
-        root_uses.extend(package_scope::qualify_imported_names(
-            &mut pkg_ctx.all_decls,
-            &imported,
-            &annotations,
-            &constants,
-        ));
-        written_uses.insert(pkg_ctx.root_id, root_uses);
-        diags.extend(shadowed.iter().map(shadowed_import_diagnostic));
-        diags.extend(
-            package_scope::unimported_annotations(&mut pkg_ctx.all_decls, &root_visible, &annotations)
+        let imported_types = |imported: &[package_scope::Imported]| -> std::collections::HashSet<String> {
+            imported
                 .iter()
-                .map(unimported_annotation_diagnostic),
-        );
-        for (id, decls) in merged.iter_mut() {
-            let scope = package_scope::ImportScope { exports, index: &index, importer: Some(*id), private: &private };
-            let visible = visible_packages(decls, &scope);
-            let mut uses = package_scope::qualify_references(decls, &visible, &annotations);
+                .filter(|i| dependency_types.get(&i.package).is_some_and(|t| t.contains(&i.original)))
+                .map(|i| i.local.clone())
+                .collect()
+        };
+        let mut scoped: Vec<(Option<rask_resolve::PackageId>, &[Decl])> = vec![(None, pkg_ctx.all_decls.as_slice())];
+        scoped.extend(merged.iter().map(|(id, decls)| (Some(*id), decls.as_slice())));
+        for (importer, decls) in scoped {
+            let scope = package_scope::ImportScope { exports, index: &index, importer, private: &private };
             let (imported, shadowed) = package_scope::unqualified_imports(decls, &scope);
             diags.extend(package_scope::type_params_named_like_types(decls, &imported_types(&imported)));
-            uses.extend(package_scope::qualify_imported_names(decls, &imported, &annotations, &constants));
-            written_uses.insert(*id, uses);
             diags.extend(shadowed.iter().map(shadowed_import_diagnostic));
-            diags.extend(
-                package_scope::unimported_annotations(decls, &visible, &annotations)
-                    .iter()
-                    .map(unimported_annotation_diagnostic),
-            );
         }
     }
     if !config.claims {
@@ -1282,8 +1222,8 @@ fn check_package_scoped(
     }
 
     // --- Desugar ---
-    // After package scoping, so a dependency's annotations and the
-    // attachments naming them already agree on the name (type.annotations/AN3).
+    // After the merge: each attachment is resolved to the annotation it
+    // names from the package it is written in (type.annotations/AN3, AN5).
     let packages = pkg_ctx.registry.scopes(&index);
     let desugared = rask_desugar::desugar(
         &mut pkg_ctx.all_decls,
@@ -1326,7 +1266,7 @@ fn check_package_scoped(
         let resolved = match rask_resolve::resolve(rask_resolve::ResolveInput {
             decls: &pkg_ctx.all_decls,
             stdlib: &stdlib_bodies,
-            package: Some(rask_resolve::PackageBuild { registry: &pkg_ctx.registry, id: pkg_ctx.root_id, written_uses: &written_uses, instances: &rounds.copy_ids() }),
+            package: Some(rask_resolve::PackageBuild { registry: &pkg_ctx.registry, id: pkg_ctx.root_id, instances: &rounds.copy_ids() }),
         }) {
             Ok(r) => r,
             Err(errors) => {
@@ -1838,46 +1778,6 @@ fn shadowed_import_diagnostic(s: &package_scope::ShadowedImport) -> Diagnostic {
          (modules/RE2)",
         qualified, s.package
     ))
-}
-
-fn unimported_annotation_diagnostic(u: &package_scope::UnimportedAnnotation) -> Diagnostic {
-    Diagnostic::error(format!(
-        "`@{}` is not in scope — `{}` declares it, but `import {}` brings in the package, not its names",
-        u.name, u.binding, u.binding
-    ))
-    .with_code("E0210")
-    .with_primary(u.at, format!("`{}` here means `{}.{}`", u.name, u.binding, u.name))
-    .with_fix(format!("@{}.{}", u.binding, u.name))
-    .with_help(format!(
-        "or import the annotation by name: `import {}.{}` (structure.modules/IM1, type.annotations/AN5)",
-        u.binding, u.name
-    ))
-}
-
-/// What each package binding in these declarations makes available.
-///
-/// `import libpkg` binds `libpkg`; `import libpkg as l` binds `l`. A package's
-/// own name is always visible to itself, so a library referring to its own
-/// declarations by `mylib.Name` works too.
-fn visible_packages(
-    decls: &[Decl],
-    scope: &package_scope::ImportScope,
-) -> HashMap<String, HashMap<String, String>> {
-    let exports = scope.exports;
-    let mut out: HashMap<String, HashMap<String, String>> = HashMap::new();
-    for decl in decls {
-        let DeclKind::Import(import) = &decl.kind else { continue };
-        let Some((pkg, len)) = scope.package(&import.path) else { continue };
-        // `import pa.sub` binds `sub` (modules/IM2).
-        let last = import.path[len - 1].clone();
-        let binding = match &import.alias {
-            // `import pkg.Name as N` renames the member, not the package.
-            Some(alias) if len == import.path.len() => alias.clone(),
-            _ => last,
-        };
-        out.insert(binding, exports[&pkg].clone());
-    }
-    out
 }
 
 /// Drop diagnostics that land in stdlib source, when the user's own code has

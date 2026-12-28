@@ -443,10 +443,6 @@ pub struct TypeChecker {
     /// SymbolId → (type param name → interface bounds) for generic functions.
     /// Used to check bound satisfaction at call sites (#314).
     pub(super) fn_type_param_bounds: HashMap<SymbolId, HashMap<String, Vec<TypeExpr>>>,
-    /// Names declared as annotations (type.annotations). Registered as struct
-    /// types for `has<A>()` name resolution, but comptime-only: runtime
-    /// construction is rejected.
-    pub(super) annotation_types: std::collections::HashSet<String>,
     /// Call-site bound obligations, verified after constraint solving resolves
     /// the type args to concrete types.
     pub(super) pending_bound_checks: Vec<validate::BoundObligation>,
@@ -831,7 +827,11 @@ impl TypeChecker {
     /// Create a new type checker.
     pub fn new(resolved: ResolvedProgram, target: rask_ast::Target) -> Self {
         let mut types = TypeTable::new(target);
-        types.set_packages(resolved.package_imports.clone(), resolved.dependency_paths.clone());
+        types.set_packages(
+            resolved.package_imports.clone(),
+            resolved.dependency_paths.clone(),
+            resolved.file_packages.clone(),
+        );
         Self {
             resolved,
             conformance_disambiguation: HashMap::new(),
@@ -910,7 +910,6 @@ impl TypeChecker {
             fn_comptime_params: HashMap::new(),
             fn_defaults: HashMap::new(),
             fn_type_param_bounds: HashMap::new(),
-            annotation_types: std::collections::HashSet::new(),
             pending_bound_checks: Vec::new(),
             pending_disjointness: Vec::new(),
             in_unsafe: false,

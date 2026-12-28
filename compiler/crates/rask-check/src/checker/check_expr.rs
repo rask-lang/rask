@@ -1753,7 +1753,7 @@ impl TypeChecker {
             let base_name = rask_stdlib::modules::strip_module_qualifier(name);
             // Annotations are comptime data — attached with @name(...),
             // read through reflect, never constructed as runtime values.
-            if self.annotation_types.contains(base_name) {
+            if self.types.annotation_named(name, expr.span).is_some() {
                 self.errors.push(TypeError::BadAnnotation {
                     name: base_name.to_string(),
                     problem: "annotations cannot be constructed as runtime values".to_string(),
@@ -5082,8 +5082,9 @@ impl TypeChecker {
         // the receiver. So this is a bare read: a binding, an argument, a
         // returned value. There is no annotation value to be any of those.
         if method == "get" {
-            if let Some(name) = type_args.and_then(|ta| ta.first()).and_then(TypeExpr::bare_name) {
-                if self.annotation_types.contains(name) {
+            if let Some(ty) = type_args.and_then(|ta| ta.first()) {
+                if self.types.annotation_at(ty, span).is_some() {
+                    let name = ty.to_string();
                     self.errors.push(TypeError::BadAnnotation {
                         name: name.to_string(),
                         problem: "an annotation read has to name a field".to_string(),
@@ -6400,10 +6401,9 @@ impl TypeChecker {
         if method != "get" {
             return None;
         }
-        let name = type_args.as_ref()?.first()?.bare_name()?.to_string();
-        if !self.annotation_types.contains(&name) {
-            return None;
-        }
+        let written = type_args.as_ref()?.first()?;
+        let (id, _) = self.types.annotation_at(written, object.span)?;
+        let name = written.to_string();
         let item_ty = match &item.kind {
             ExprKind::Ident(n) => self.lookup_local(n),
             _ => Some(self.infer_expr(item)),
@@ -6411,10 +6411,6 @@ impl TypeChecker {
         if let Some(item_ty) = item_ty {
             self.check_unrolled_reflect_item(item, &item_ty, method, object.span);
         }
-        let id = match self.types.lookup(&name) {
-            Some(Type::Named(id)) => id,
-            _ => return Some(Type::Error),
-        };
         let fields = match self.types.get(id) {
             Some(TypeDef::Struct { fields, .. }) => fields.clone(),
             _ => return Some(Type::Error),

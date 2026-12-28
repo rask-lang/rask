@@ -1,34 +1,19 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 
-//! A dependency's names carry where they came from.
+//! How packages' names meet when every package is merged into one program.
 //!
-//! Every package's declarations are merged into one program before resolve,
-//! and they all landed in one namespace. So a library's `Cat` and the
-//! program's own `Cat` were one name with two declarations behind it, and
-//! whichever arrived second lost — in a file the consumer never wrote. Two
-//! dependencies that both declare `Helper` collided the same way, and there
-//! the wrong one was picked inside a library's own body (#1129).
+//! A package's declarations keep the names their author wrote: the resolver
+//! gives each package a scope of its own, functions link under a symbol it
+//! picks (`libpkg.helper`), the checker looks type names up in the package
+//! the code was written in, and desugar resolves an annotation attachment to
+//! its declaration. What is here checks what the merge has to: imports that
+//! clash with a package's own names (IM8), type parameters named like a type
+//! in scope (PC4), and stdlib globs.
 //!
-//! modules/RE2 says those are different types: a type's identity is the
-//! package it was declared in plus its name, not the name alone. The way to
-//! make that true in a pipeline whose registries, dispatch prefixes and
-//! codegen symbols are all keyed by a bare string is to give the name the
-//! origin: `Cat` in `libpkg` becomes `Cat_libpkg` everywhere, before anything
-//! reads it.
-//!
-//! Functions, externs and types no longer go through this: the resolver gives
-//! each package a scope of its own for them, functions link under a symbol it
-//! picks (`libpkg.helper`), and the checker looks type names up in the
-//! package the code was written in. Consts and annotations still do, until
-//! they are scoped per package too (#2282).
-//!
-//! An underscore is what the naming conventions leave free. A type is
-//! UpperCamel (`style/pascal-case-type`), so `Cat_libpkg` is a spelling no
-//! type can legitimately have.
-//!
-//! A subdirectory of the program is a package too (modules/PO1, PO3), and is
-//! qualified the same way, by its path from the root: `pa/sub`'s `Cat` is
-//! `Cat_pa_sub`.
+//! A translated C header is no package, so the resolver has no scope to keep
+//! its names apart in: `c_import` renames what one declares (`Point_c`), and
+//! [`qualify_references`] and [`unqualify_diagnostics`] point references at
+//! those names and write them back in messages.
 
 use std::collections::HashMap;
 
@@ -37,150 +22,28 @@ use rask_ast::{NodeId, Span};
 
 use rask_ast::decl::{Decl, DeclKind};
 use rask_ast::expr::{Expr, ExprKind, Pattern, PatternKind};
-use rask_ast::qualify;
 use rask_ast::rewrite::{self, Rewrite};
 
-/// `Cat` in `libpkg` → `Cat_libpkg`.
+/// `Point` in the header imported as `c` → `Point_c`.
 ///
-/// The origin goes on the end so the name keeps its own first letter. Half the
-/// compiler tells a type from a value by capitalization — dispatch decides
-/// whether a resolved name is a method prefix that way (type.gradual/PC3 makes
-/// it a rule, not a heuristic) — so `libpkg_Cat` reads as a value and
-/// `c.bump()` came back "receiver of unresolved type" on a program the checker
-/// had accepted. Suffixed, a type stays uppercase and a function stays
-/// snake_case, and every one of those tests keeps working untouched.
+/// The origin goes on the end so the name keeps its own first letter: half
+/// the compiler tells a type from a value by capitalization (type.gradual/PC3),
+/// so `c_Point` would read as a value.
 pub fn qualified(pkg: &str, name: &str) -> String {
     format!("{}_{}", name, pkg)
 }
 
-/// Rename everything `decls` declares, and every reference to it inside them.
+/// Point references to a translated header's names at what `c_import`
+/// renamed them to.
 ///
-/// Returns the original name of each declaration against its new one, so the
-/// resolver's export table and the consumer's own references can be pointed at
-/// the same place.
-///
-/// Functions, externs and types keep their names, and are in the map as
-/// themselves: the resolver gives each package a scope of its own for them,
-/// its `dependency_symbol` names what a function links as, and the checker
-/// tells two packages' `Cat` apart by the package each was declared in. A C macro is an extern like
-/// any other here: it links as nothing, and the package scope keeps it apart
-/// from the program's own `F`.
-pub fn qualify_declarations(decls: &mut [Decl], pkg: &str) -> HashMap<String, String> {
-    let mut map: HashMap<String, String> = HashMap::new();
-    let mut kept: HashMap<String, String> = HashMap::new();
-    for decl in decls.iter() {
-        match &decl.kind {
-            DeclKind::Extern(e) => {
-                kept.insert(e.name.clone(), e.name.clone());
-                continue;
-            }
-            DeclKind::Fn(f) => {
-                kept.insert(f.name.clone(), f.name.clone());
-                continue;
-            }
-            DeclKind::Struct(_)
-            | DeclKind::Enum(_)
-            | DeclKind::Interface(_)
-            | DeclKind::TypeAlias(_)
-            | DeclKind::Union(_)
-            | DeclKind::Const(_) => {
-                if let Some(name) = decl.name() {
-                    kept.insert(name.to_string(), name.to_string());
-                }
-                continue;
-            }
-            _ => {}
-        }
-        if let Some(name) = decl.name().map(str::to_string) {
-            map.insert(name.clone(), qualified(pkg, &name));
-        }
-    }
-    if map.is_empty() {
-        map.extend(kept);
-        return map;
-    }
-
-    qualify::qualify_in_place(decls, &map);
-    // An attachment of the package's own annotation names it too. Only those:
-    // `@rename` must stay `@rename` whatever the package calls a function.
-    let annotations: HashMap<String, String> = map
-        .iter()
-        .filter(|(_, q)| decls.iter().any(|d| matches!(&d.kind, DeclKind::Annotation(a) if &a.name == *q)))
-        .map(|(n, q)| (n.clone(), q.clone()))
-        .collect();
-    for decl in decls.iter_mut() {
-        let DeclKind::Annotation(a) = &mut decl.kind else { continue };
-        if let Some((written, _)) = annotations.iter().find(|(_, q)| **q == a.name) {
-            a.written_name = Some(written.clone());
-        }
-    }
-    rename_attachments(decls, &annotations);
-    map.extend(kept);
-    map
-}
-
-/// The qualified names of every annotation in `decls`, for the two
-/// reference rewrites below: an attachment is renamed only when what it names
-/// is an annotation.
-pub fn annotation_names(decls: &[Decl]) -> std::collections::HashSet<String> {
-    decls
-        .iter()
-        .filter_map(|d| match &d.kind {
-            DeclKind::Annotation(a) => Some(a.name.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
-/// Rename single-segment attachments by `map`.
-/// Returns the names it renamed.
-fn rename_attachments(decls: &mut [Decl], map: &HashMap<String, String>) -> std::collections::HashSet<String> {
-    struct Renamer<'a>(&'a HashMap<String, String>, std::collections::HashSet<String>);
-    impl Rewrite for Renamer<'_> {
-        fn attr(&mut self, a: &mut rask_ast::attr::Attr) {
-            if let [name] = a.path.as_slice() {
-                if let Some(q) = self.0.get(name) {
-                    self.1.insert(name.clone());
-                    a.path = vec![q.clone()];
-                }
-            }
-        }
-    }
-    let mut r = Renamer(map, Default::default());
-    if !map.is_empty() {
-        rewrite::rewrite_decls(decls, &mut r);
-    }
-    r.1
-}
-
-/// Point the program's own references at a dependency's qualified names.
-///
-/// `libpkg.Cat` in a type and `libpkg.greet(c)` in an expression are the only
-/// two spellings modules/IM1 allows for a name the program didn't import, and
-/// both name the package first — so the rewrite is by pair, `(binding, name)`,
-/// rather than by name. A bare `Cat` in the program is the program's own.
-///
-/// `exports` is what each package binding makes available: the binding as the
-/// program writes it (`libpkg`, or the alias from `import libpkg as l`) against
-/// the original-to-qualified map of that package.
-///
-/// `@libpkg.validate(…)` is the attachment spelling of the same thing, and is
-/// rewritten when `validate` is one of `annotations`.
-///
-/// Returns the package bindings it rewrote a reference through: the
-/// program's uses of those imports, by the name it wrote.
-#[must_use]
-pub fn qualify_references(
-    decls: &mut [Decl],
-    exports: &HashMap<String, HashMap<String, String>>,
-    annotations: &std::collections::HashSet<String>,
-) -> std::collections::HashSet<String> {
+/// `c.Point` in a type and `c.labs(x)` in an expression name the header's
+/// alias first, so the rewrite is by pair, `(alias, name)`, rather than by
+/// name. `exports` is each alias against the header's original-to-renamed map.
+pub fn qualify_references(decls: &mut [Decl], exports: &HashMap<String, HashMap<String, String>>) {
     if exports.is_empty() {
-        return Default::default();
+        return;
     }
-    let mut r = ReferenceQualifier { exports, annotations, used: Default::default() };
-    rewrite::rewrite_decls(decls, &mut r);
-    r.used.into_inner()
+    rewrite::rewrite_decls(decls, &mut ReferenceQualifier { exports });
 }
 
 /// What an import path names, from one package: `ImportIndex`'s answer, the
@@ -190,9 +53,9 @@ pub struct ImportScope<'a> {
     pub index: &'a rask_resolve::ImportIndex,
     /// The importing package.
     pub importer: Option<rask_resolve::PackageId>,
-    /// The qualified names a package keeps to itself, which `import pa.*`
+    /// Per package, the names it keeps to itself, which `import pa.*`
     /// leaves out.
-    pub private: &'a std::collections::HashSet<String>,
+    pub private: &'a HashMap<String, std::collections::HashSet<String>>,
 }
 
 impl ImportScope<'_> {
@@ -205,9 +68,19 @@ impl ImportScope<'_> {
     }
 }
 
+/// A name an unqualified import brings in.
+pub struct Imported {
+    /// The name the importing package writes.
+    pub local: String,
+    /// The package's key in `exports`.
+    pub package: String,
+    /// What the package calls it.
+    pub original: String,
+}
+
 /// Names brought in unqualified by `import pkg.Name` (modules/IM4, IM5).
 ///
-/// Those *are* bare in the program, and mean the dependency's declaration.
+/// The resolver binds them; these are for the checks the merge makes.
 ///
 /// A program that declares the name itself is modules/IM8 — two things under
 /// one name in one scope — and that is reported rather than resolved: letting
@@ -217,9 +90,9 @@ impl ImportScope<'_> {
 pub fn unqualified_imports(
     decls: &[Decl],
     scope: &ImportScope,
-) -> (HashMap<String, String>, Vec<ShadowedImport>) {
+) -> (Vec<Imported>, Vec<ShadowedImport>) {
     let exports = scope.exports;
-    let mut out = HashMap::new();
+    let mut out = Vec::new();
     let mut clashes = Vec::new();
     let declared: HashMap<String, rask_ast::Span> = decls
         .iter()
@@ -239,12 +112,15 @@ pub fn unqualified_imports(
         // grouped form `import pkg.{A, B}` parses into one declaration per
         // name, so the path's tail is the whole list either way.
         let wanted: Vec<String> = if import.is_glob {
-            map.iter().filter(|(_, q)| !scope.private.contains(*q)).map(|(n, _)| n.clone()).collect()
+            let private = scope.private.get(pkg);
+            map.keys().filter(|n| !private.is_some_and(|p| p.contains(*n))).cloned().collect()
         } else {
             import.path[len..].to_vec()
         };
         for name in wanted {
-            let Some(q) = map.get(&name) else { continue };
+            if !map.contains_key(&name) {
+                continue;
+            }
             let local = match (&import.alias, import.is_glob) {
                 (Some(alias), false) => alias.clone(),
                 _ => name.clone(),
@@ -259,10 +135,7 @@ pub fn unqualified_imports(
                 });
                 continue;
             }
-            // A name that kept its own is bound by the resolver's import.
-            if *q != name {
-                out.insert(local, q.clone());
-            }
+            out.push(Imported { local, package: pkg.clone(), original: name });
         }
     }
     (out, clashes)
@@ -338,59 +211,6 @@ fn is_stdlib_glob(path: &[String]) -> bool {
     path.len() == 1 && rask_stdlib::modules::is_module(&path[0])
 }
 
-/// A bare `@name` that means a dependency's annotation the package never
-/// imported by name. Under modules/IM1 `import liba` binds `liba`, not the
-/// names in it, so `@validate` there names nothing — and an unknown attachment
-/// is otherwise just data nobody reads, which made it a silent no-op.
-pub struct UnimportedAnnotation {
-    pub name: String,
-    /// The binding that reaches it: the package, or its alias.
-    pub binding: String,
-    pub at: rask_ast::Span,
-}
-
-/// Every attachment in `decls` that is still a bare name nothing declares, but
-/// that a visible package exports as an annotation. Run after the rewrites, so
-/// an imported or package-qualified one is already gone from the list.
-pub fn unimported_annotations(
-    decls: &mut [Decl],
-    exports: &HashMap<String, HashMap<String, String>>,
-    annotations: &std::collections::HashSet<String>,
-) -> Vec<UnimportedAnnotation> {
-    let local: std::collections::HashSet<String> = annotation_names(decls);
-    struct Finder<'a> {
-        exports: &'a HashMap<String, HashMap<String, String>>,
-        annotations: &'a std::collections::HashSet<String>,
-        local: std::collections::HashSet<String>,
-        found: Vec<UnimportedAnnotation>,
-    }
-    impl Rewrite for Finder<'_> {
-        fn attr(&mut self, a: &mut rask_ast::attr::Attr) {
-            let [name] = a.path.as_slice() else { return };
-            if self.local.contains(name) || self.annotations.contains(name) {
-                return;
-            }
-            let mut bindings: Vec<&String> = self
-                .exports
-                .iter()
-                .filter(|(_, map)| map.get(name).is_some_and(|q| self.annotations.contains(q)))
-                .map(|(binding, _)| binding)
-                .collect();
-            bindings.sort();
-            if let Some(binding) = bindings.first() {
-                self.found.push(UnimportedAnnotation {
-                    name: name.clone(),
-                    binding: (*binding).clone(),
-                    at: a.span,
-                });
-            }
-        }
-    }
-    let mut finder = Finder { exports, annotations, local, found: Vec::new() };
-    rewrite::rewrite_decls(decls, &mut finder);
-    finder.found
-}
-
 /// An unqualified import of a name the importing package declares itself.
 pub struct ShadowedImport {
     /// The bare name both want.
@@ -402,59 +222,19 @@ pub struct ShadowedImport {
     pub declared_at: rask_ast::Span,
 }
 
-/// Rewrite bare names in the program that an unqualified import bound.
-///
-/// `import libpkg.validate` brings an annotation in the same way, and `@validate`
-/// then means it.
-///
-/// Returns the imported names it rewrote a reference to: the program's uses
-/// of those imports.
-#[must_use]
-pub fn qualify_imported_names(
-    decls: &mut [Decl],
-    imported: &HashMap<String, String>,
-    annotations: &std::collections::HashSet<String>,
-    constants: &std::collections::HashSet<String>,
-) -> std::collections::HashSet<String> {
-    if imported.is_empty() {
-        return Default::default();
-    }
-    let mut used = qualify::rewrite_references(decls, imported, constants);
-    let imported_annotations: HashMap<String, String> = imported
-        .iter()
-        .filter(|(_, q)| annotations.contains(*q))
-        .map(|(n, q)| (n.clone(), q.clone()))
-        .collect();
-    used.extend(rename_attachments(decls, &imported_annotations));
-    used
-}
-
 struct ReferenceQualifier<'a> {
     exports: &'a HashMap<String, HashMap<String, String>>,
-    annotations: &'a std::collections::HashSet<String>,
-    /// The package bindings a reference went through.
-    used: std::cell::RefCell<std::collections::HashSet<String>>,
 }
 
 impl<'a> ReferenceQualifier<'a> {
     /// The merged name `pkg.name` stands for. `None` for a name that kept
     /// its own: the resolver reaches that one through the package itself.
     fn resolve(&self, pkg: &str, name: &str) -> Option<&'a String> {
-        let q = self.exports.get(pkg)?.get(name).filter(|q| *q != name)?;
-        self.used.borrow_mut().insert(pkg.to_string());
-        Some(q)
+        self.exports.get(pkg)?.get(name).filter(|q| *q != name)
     }
 }
 
 impl Rewrite for ReferenceQualifier<'_> {
-    fn attr(&mut self, a: &mut rask_ast::attr::Attr) {
-        if let [pkg, name] = a.path.as_slice() {
-            if let Some(q) = self.resolve(pkg, name).filter(|q| self.annotations.contains(*q)) {
-                a.path = vec![q.clone()];
-            }
-        }
-    }
-
     fn ty(&mut self, t: &mut TypeExpr) {
         // `libpkg.Cat`, anywhere inside a written type.
         *t = t.substitute_paths(&|path| match path {
@@ -553,14 +333,13 @@ fn callee_like(id: NodeId, span: Span, name: &str, type_args: Option<&[TypeExpr]
     Expr { id, span, kind }
 }
 
-/// Write a dependency's names back the way the program spells them, in every
-/// diagnostic.
+/// Write a translated header's names back the way the program spells them,
+/// in every diagnostic.
 ///
-/// `Cat_libpkg` is the compiler's name for the type; `libpkg.Cat` is the
-/// program's. A message that says the first one names a type nobody wrote,
-/// which is the same failure #1129 was about, one layer out — so this runs over
-/// every diagnostic the pipeline produced rather than at the few places that
-/// happen to build a message from a type name.
+/// `Point_c` is the compiler's name for the type; `c.Point` is the program's.
+/// A message naming the first names a type nobody wrote, so this runs over
+/// every diagnostic rather than at the few places that build a message from a
+/// type name.
 pub fn unqualify_diagnostics(
     diags: &mut [rask_diagnostics::Diagnostic],
     exports: &HashMap<String, HashMap<String, String>>,
