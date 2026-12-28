@@ -111,17 +111,34 @@ pub(super) fn footprint_closures(frame: &Frame, closure: LocalId) -> Vec<LocalId
 /// What those closures write and read of the variables they captured by
 /// reference.
 pub(super) fn footprint(frame: &Frame, program: &Program, closure: LocalId) -> (Vec<Region>, Vec<Region>) {
+    footprint_from(frame, program, closure, false)
+}
+
+/// The same, but when `closure` is a `for` body handed to its sequence,
+/// only its own writes that can come before another item
+/// (`Program::continuing`). What it reads, and what closures it calls
+/// write, count in full.
+pub(super) fn footprint_continuing(frame: &Frame, program: &Program, closure: LocalId) -> (Vec<Region>, Vec<Region>) {
+    footprint_from(frame, program, closure, true)
+}
+
+fn footprint_from(frame: &Frame, program: &Program, closure: LocalId, continuing: bool) -> (Vec<Region>, Vec<Region>) {
     let mut writes = Vec::new();
     let mut reads = Vec::new();
     for c in footprint_closures(frame, closure) {
         let (body, captures) = frame.closure_fn[&c];
+        let written = if continuing && c == closure && program.continuing.contains_key(&body) {
+            &program.continuing
+        } else {
+            &program.replaces
+        };
         let through = |via: Through, off: u32, len: u32| match via {
             Through::Capture(k) => {
                 captures.iter().find(|c| c.by_ref && c.offset == k).map(|c| frame.written(c.local_id, off, len))
             }
             Through::Param(_) => None,
         };
-        writes.extend(program.replaces.get(&body).into_iter().flatten().filter_map(|&(via, off, len, _)| through(via, off, len)));
+        writes.extend(written.get(&body).into_iter().flatten().filter_map(|&(via, off, len, _)| through(via, off, len)));
         reads.extend(program.reads.get(&body).into_iter().flatten().filter_map(|&(via, off, len)| through(via, off, len)));
     }
     (writes, reads)

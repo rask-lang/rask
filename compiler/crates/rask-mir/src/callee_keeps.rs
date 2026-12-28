@@ -53,7 +53,7 @@ pub(crate) fn settle_loop_item_modes(fns: &mut [MirFunction], vtables: &crate::v
             }
             let bodies: Vec<usize> =
                 reach.may_hold(f.id, *closure).into_iter().filter_map(|n| index.get(&n).copied()).collect();
-            if !bodies.iter().all(|i| fns[*i].item_mode_from_body) {
+            if !bodies.iter().all(|i| fns[*i].for_body.is_some_and(|b| b.item_mode_from_body)) {
                 for i in bodies {
                     lent_to[i] |= item_is_closure(&fns[i]);
                 }
@@ -65,7 +65,7 @@ pub(crate) fn settle_loop_item_modes(fns: &mut [MirFunction], vtables: &crate::v
         let mut keeps: HashSet<usize> = fns
             .iter()
             .enumerate()
-            .filter(|(i, f)| f.item_mode_from_body && f.param_modes.get(1) == Some(&ParamMode::Borrow) && !lent_to[*i])
+            .filter(|(i, f)| f.for_body.is_some_and(|b| b.item_mode_from_body) && f.param_modes.get(1) == Some(&ParamMode::Borrow) && !lent_to[*i])
             .filter(|(_, f)| local_is_kept_by(f, f.params[1].id, &kept, &targets, &reach))
             .map(|(i, _)| i)
             .collect();
@@ -90,7 +90,7 @@ pub(crate) fn settle_loop_item_modes(fns: &mut [MirFunction], vtables: &crate::v
                 // the program; reading that as a yield made the `for` bodies in
                 // it take their items, and then the call itself looked like it
                 // kept its argument, so `h(v)` left `v` to nobody.
-                if bodies.is_empty() || !bodies.iter().all(|i| fns[*i].item_mode_from_body) {
+                if bodies.is_empty() || !bodies.iter().all(|i| fns[*i].for_body.is_some_and(|b| b.item_mode_from_body)) {
                     continue;
                 }
                 let item_takers = |i: &usize| fns[*i].param_modes.get(1) == Some(&ParamMode::Take) || keeps.contains(i);
@@ -100,7 +100,7 @@ pub(crate) fn settle_loop_item_modes(fns: &mut [MirFunction], vtables: &crate::v
                 let lenders: Vec<usize> = bodies
                     .iter()
                     .copied()
-                    .filter(|i| fns[*i].item_mode_from_body && fns[*i].param_modes.get(1) == Some(&ParamMode::Borrow))
+                    .filter(|i| fns[*i].for_body.is_some_and(|b| b.item_mode_from_body) && fns[*i].param_modes.get(1) == Some(&ParamMode::Borrow))
                     .collect();
                 keeps.extend(lenders);
             }

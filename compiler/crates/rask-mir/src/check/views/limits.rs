@@ -23,10 +23,15 @@ use super::Frame;
 use crate::check::{keeps_arg, Finding, Modes};
 use crate::{LocalId, MirOperand, MirRValue, MirStmtKind, MirTerminatorKind, MirType};
 
-/// A variable a value may not outlive, whether the value is a link, and
-/// the first named variable that held it: `return if b { a } else { c }`
-/// carries `r`'s limit twice, once through `a` and once through `c`.
-type Limit = (LocalId, bool, Option<LocalId>);
+/// A variable a value may not outlive, whether the value is a link, the
+/// first named variable that held it, and the bytes of the variable it
+/// reads. `return if b { a } else { c }` carries `r`'s limit twice, once
+/// through `a` and once through `c`; `xs.filter(|x| x > w.n)` reads only
+/// `w.n`, so a write to `w.tag` changes nothing it sees.
+type Limit = (LocalId, bool, Option<LocalId>, Bytes);
+/// `(offset, length)` in the variable; a length of `u32::MAX` runs to its end.
+type Bytes = (u32, u32);
+const WHOLE: Bytes = (0, u32::MAX);
 type Limits = BTreeMap<LocalId, BTreeSet<Limit>>;
 /// The racks moved into each value, on every path: a struct returned with
 /// its rack inside takes the rack along, so its links into that rack don't
@@ -116,14 +121,14 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
     let footprint = |h: LocalId| -> Footprint {
         footprints.borrow_mut().entry(h).or_insert_with(|| super::tasks::footprint(frame, program, h)).clone()
     };
-    let reaches = |h: LocalId, part: super::Region| {
-        if !frame.closure_fn.contains_key(&h) {
-            return true;
-        }
-        let (w, r) = footprint(h);
-        let mine: Vec<&super::Region> = w.iter().chain(&r).filter(|x| x.root == part.root).collect();
-        mine.is_empty() || mine.iter().any(|x| x.overlaps(part))
+    // The bytes of `var` the closure `c` uses, or all of it when its
+    // footprint doesn't say.
+    let used_of = |c: LocalId, var: LocalId| -> Vec<Bytes> {
+        let (w, r) = footprint(c);
+        let mine: Vec<Bytes> = w.iter().chain(&r).filter(|x| x.root == var).map(|x| (x.off, x.len)).collect();
+        if mine.is_empty() { vec![WHOLE] } else { mine }
     };
+    let reaches = |&(var, _, _, (off, len)): &Limit, part: super::Region| super::Region { root: var, off, len }.overlaps(part);
     // A closure that writes `part` itself shares the variable with the one
     // being called (`let g = f.clone()`); it is another writer, not a reader.
     let writes = |h: LocalId, part: super::Region| {
@@ -216,7 +221,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
         }
         let held = |at: LocalId| {
             let by = named(at).then_some(at);
-            limits.get(&at).into_iter().flatten().map(move |&(lim, link, via)| (lim, link, via.or(by)))
+            limits.get(&at).into_iter().flatten().map(move |&(lim, link, via, bytes)| (lim, link, via.or(by), bytes))
         };
         let mut s: BTreeSet<Limit> = held(l).collect();
         if let Some(r) = root(l).filter(|r| *r != l) {
@@ -295,6 +300,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
             }
             MirStmtKind::ClosureCreate { dst, captures, heap, .. } => {
                 let mut from = BTreeSet::new();
+                let dst = *dst;
                 for c in captures {
                     from.extend(of(limits, c.local_id));
                     // A closure on the stack points at what it captured; one
@@ -306,11 +312,11 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                     if !*heap || (c.lent && !c.copy) {
                         let at = if named(c.local_id) { Some(c.local_id) } else { root(c.local_id) };
                         if let Some(r) = at {
-                            from.insert((r, false, None));
+                            from.extend(used_of(dst, r).into_iter().map(|bytes| (r, false, None, bytes)));
                         }
                     }
                 }
-                set(limits, *dst, from);
+                set(limits, dst, from);
             }
             // `f.clone()` points wherever `f` did, and not at `f`.
             MirStmtKind::Call { dst: Some(d), func: callee, args } if callee.copies_receiver() => {
@@ -344,7 +350,12 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                         let lent_itself = callee.shape.is_none()
                             && modes.of(callee).is_some_and(|m| m.get(j) == Some(&ParamMode::Mutate));
                         if let Some(r) = root(*a).filter(|r| link || lent_itself || func.moving_locals.contains_key(r)) {
-                            from.insert((r, link, None));
+                            // `w.items.filter(…)` borrows only `w.items`.
+                            let bytes = match frame.region(*a) {
+                                Some(g) if !link && g.root == r => (g.off, g.len),
+                                _ => WHOLE,
+                            };
+                            from.insert((r, link, None, bytes));
                         }
                     }
                 }
@@ -449,13 +460,13 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 let holders = state.limits.iter().filter(|(h, lims)| {
                     **h != given
                         && (live.contains(h) || here.contains(h))
-                        && lims.iter().any(|&(l, link, _)| l == given && !link)
+                        && lims.iter().any(|&(l, link, _, _)| l == given && !link)
                 });
                 let mut holder = None;
                 let mut any = false;
                 for (h, lims) in holders {
                     any = true;
-                    let via = lims.iter().find(|&&(l, _, _)| l == given).and_then(|&(_, _, via)| via);
+                    let via = lims.iter().find(|&&(l, ..)| l == given).and_then(|&(_, _, via, _)| via);
                     if let Some(n) = frame.name_of(*h).or_else(|| via.and_then(|v| frame.name_of(v))) {
                         holder = Some(n);
                         break;
@@ -477,24 +488,36 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
             // A closure call changes what the closure, or one it's handed
             // (a `for` body run by a sequence), writes. Those closures and
             // whatever carries them are the writers, not readers.
+            //
+            // Each part says whether a holder used only by this statement
+            // sees the change. A `for` body's write followed by `break` or
+            // `return` comes after the sequence's last step, so only a
+            // holder used again after the loop sees it.
             let mut writers: HashSet<LocalId> = HashSet::new();
             let called_closure = matches!(stmt.kind, MirStmtKind::ClosureCall { .. });
-            let parts = match &stmt.kind {
+            let parts: Vec<(super::Region, bool)> = match &stmt.kind {
                 MirStmtKind::ClosureCall { closure, args, .. } => {
                     let mut parts = Vec::new();
                     let called = std::iter::once(*closure).chain(args.iter().filter_map(crate::analysis::uses::operand_local));
                     for c in called.filter(|c| frame.closure_fn.contains_key(c)) {
                         let wrote = footprint(c).0;
-                        if !wrote.is_empty() {
-                            writers.extend(super::exclusive::holders_of(frame, program, modes, c));
-                            parts.extend(wrote);
+                        if wrote.is_empty() {
+                            continue;
+                        }
+                        writers.extend(super::exclusive::holders_of(frame, program, modes, c));
+                        if c == *closure {
+                            parts.extend(wrote.into_iter().map(|r| (r, true)));
+                        } else {
+                            let before_next = super::tasks::footprint_continuing(frame, program, c).0;
+                            parts.extend(before_next.iter().map(|r| (*r, true)));
+                            parts.extend(wrote.into_iter().filter(|r| !before_next.contains(r)).map(|r| (r, false)));
                         }
                     }
                     parts
                 }
-                _ => frame.changes(stmt, replaces, modes),
+                _ => frame.changes(stmt, replaces, modes).into_iter().map(|r| (r, true)).collect(),
             };
-            for part in parts {
+            for (part, seen_here) in parts {
                 let changed = part.root;
                 let live = &live_after[&b.id][si];
                 let here = crate::analysis::uses::stmt_uses(stmt);
@@ -502,13 +525,12 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                     **h != changed
                         && !writers.contains(h)
                         && !(called_closure && writes(**h, part))
-                        && (live.contains(h) || here.contains(h))
-                        && lims.iter().any(|&(l, link, _)| l == changed && !link)
-                        && reaches(**h, part)
+                        && (live.contains(h) || (seen_here && here.contains(h)))
+                        && lims.iter().any(|lim| lim.0 == changed && !lim.1 && reaches(lim, part))
                 });
                 let Some(first) = holders.next() else { continue };
                 let name = |(h, lims): (&LocalId, &BTreeSet<Limit>)| {
-                    let via = lims.iter().find(|&&(l, _, _)| l == changed).and_then(|&(_, _, via)| via);
+                    let via = lims.iter().find(|&&(l, ..)| l == changed).and_then(|&(_, _, via, _)| via);
                     frame.name_of(*h).or_else(|| via.and_then(|v| frame.name_of(v)))
                 };
                 let holder = std::iter::once(first).chain(holders).find_map(name);
@@ -532,7 +554,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 let outer = captured.contains(&target);
                 let lent = lent_out(target);
                 if named(target) || outer {
-                    for (limit, link, via) in of(&state.limits, value) {
+                    for (limit, link, via, _) in of(&state.limits, value) {
                         // A `mutate` parameter is the caller's variable: a
                         // closure stored in it outlives everything this frame
                         // can name but the parameter itself.
@@ -569,7 +591,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
             continue;
         };
         let leaves_with = carried(&state.carries, *v);
-        for (limit, link, via) in of(&state.limits, *v) {
+        for (limit, link, via, _) in of(&state.limits, *v) {
             let value = via.filter(|_| link).or_else(|| root(*v)).filter(|r| *r != limit);
             if !dies(limit) || copied.contains(&limit) || leaves_with.contains(&limit) || !seen.insert((b.terminator.span.start, limit, value.filter(|_| link))) {
                 continue;

@@ -1441,7 +1441,7 @@ mod tests {
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
-            item_mode_from_body: false,
+            for_body: None,
 
         }
     }
@@ -1517,7 +1517,7 @@ mod tests {
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
-            item_mode_from_body: false,
+            for_body: None,
 
         }
     }
@@ -1633,7 +1633,7 @@ mod tests {
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
-            item_mode_from_body: false,
+            for_body: None,
         };
         let caller = MirFunction {
             id: crate::fid("main"),
@@ -1700,7 +1700,7 @@ mod tests {
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
-            item_mode_from_body: false,
+            for_body: None,
         };
 
         let mut fns = vec![caller, callee];
@@ -1817,7 +1817,7 @@ mod tests {
                 span: rask_ast::Span::new(0, 0),
                 inline_hint: false,
                 param_modes: Vec::new(),
-                item_mode_from_body: false,
+                for_body: None,
     
             },
         ];
@@ -1899,7 +1899,7 @@ mod tests {
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
-            item_mode_from_body: false,
+            for_body: None,
         }
     }
 
@@ -1998,7 +1998,7 @@ mod tests {
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
-            item_mode_from_body: false,
+            for_body: None,
 
         }];
         let blocks_before = fns[0].blocks.len();

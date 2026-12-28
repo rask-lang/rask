@@ -260,7 +260,7 @@ mod tests {
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
-            item_mode_from_body: false,
+            for_body: None,
         }
     }
 

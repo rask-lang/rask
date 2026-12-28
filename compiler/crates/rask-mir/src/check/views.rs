@@ -138,6 +138,9 @@ impl Via {
 /// What the view check knows of the functions a body calls.
 pub struct Program {
     pub replaces: Replaces,
+    /// For each `for` body, what it writes before it may ask for another
+    /// item (`continuing_of`).
+    pub continuing: Replaces,
     pub reads: Reads,
     /// The functions with a body here. A call to anything else reads its
     /// arguments whole.
@@ -230,6 +233,7 @@ impl Program {
             capture_writes,
             pointer_returns,
             pointer_stores,
+            continuing: continuing_of(fns, target, &replaces),
             replaces,
             reads: reads_of(fns, target, &bodies),
             bodies,
@@ -1158,23 +1162,7 @@ fn replaces_of(fns: &[MirFunction], target: Target) -> Replaces {
     for _ in 0..8 {
         let mut changed = false;
         for frame in &frames {
-            let mut mine = BTreeSet::new();
-            for stmt in frame.func.blocks.iter().flat_map(|b| &b.statements) {
-                let bytes = frame.refills(stmt, &out).into_iter().map(|r| (r, Wrote::Bytes));
-                let elements = frame.element_writes(stmt, &out).into_iter().map(|r| (r, Wrote::Elements));
-                let sizes = frame.resizes(stmt, &out).into_iter().map(|(r, word, _)| (r, Wrote::Size(word)));
-                let inside = frame.element_stores(stmt).into_iter().map(|r| (r, Wrote::ElementBytes));
-                let inside_callee = frame
-                    .through_call(&out, stmt)
-                    .filter(|(_, w, _)| *w == Wrote::ElementBytes)
-                    .map(|(r, ..)| (r, Wrote::ElementBytes))
-                    .collect::<Vec<_>>();
-                for (r, e) in bytes.chain(elements).chain(sizes).chain(inside).chain(inside_callee) {
-                    if let Some(via) = frame.way_in(&r) {
-                        mine.insert((via, r.off, r.len, e));
-                    }
-                }
-            }
+            let mine: BTreeSet<_> = frame.func.blocks.iter().flat_map(|b| &b.statements).flat_map(|s| replaced_by(frame, s, &out)).collect();
             if mine.is_empty() {
                 continue;
             }
@@ -1187,6 +1175,62 @@ fn replaces_of(fns: &[MirFunction], target: Target) -> Replaces {
         if !changed {
             break;
         }
+    }
+    out
+}
+
+/// What one statement writes over through its function's parameters and
+/// captures.
+fn replaced_by(frame: &Frame, stmt: &MirStmt, known: &Replaces) -> Vec<(Through, u32, u32, Wrote)> {
+    let bytes = frame.refills(stmt, known).into_iter().map(|r| (r, Wrote::Bytes));
+    let elements = frame.element_writes(stmt, known).into_iter().map(|r| (r, Wrote::Elements));
+    let sizes = frame.resizes(stmt, known).into_iter().map(|(r, word, _)| (r, Wrote::Size(word)));
+    let inside = frame.element_stores(stmt).into_iter().map(|r| (r, Wrote::ElementBytes));
+    let inside_callee =
+        frame.through_call(known, stmt).filter(|(_, w, _)| *w == Wrote::ElementBytes).map(|(r, ..)| (r, Wrote::ElementBytes));
+    bytes
+        .chain(elements)
+        .chain(sizes)
+        .chain(inside)
+        .chain(inside_callee)
+        .filter_map(|(r, e)| frame.way_in(&r).map(|via| (via, r.off, r.len, e)))
+        .collect()
+}
+
+/// What each `for` body writes on a path that can still ask its sequence
+/// for another item. A write followed only by `break` or `return` comes
+/// after the sequence's last step: the body answers `false` and the
+/// sequence stops (type.sequence/SEQ3).
+fn continuing_of(fns: &[MirFunction], target: Target, replaces: &Replaces) -> Replaces {
+    let mut out = Replaces::new();
+    for f in fns.iter().filter(|f| f.for_body.is_some()) {
+        let frame = Frame::new(f, target);
+        let index: HashMap<BlockId, usize> = f.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+        let asks = |b: &crate::MirBlock| {
+            matches!(&b.terminator.kind, MirTerminatorKind::Return { value: Some(v) }
+                if !matches!(v, MirOperand::Constant(MirConst::Int(0) | MirConst::Bool(false))))
+        };
+        // The blocks that reach a `return true`, walked back from those.
+        let mut reach: Vec<bool> = f.blocks.iter().map(asks).collect();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (i, b) in f.blocks.iter().enumerate() {
+                if !reach[i] && crate::analysis::cfg::successors(&b.terminator).iter().any(|s| index.get(s).is_some_and(|&j| reach[j])) {
+                    reach[i] = true;
+                    changed = true;
+                }
+            }
+        }
+        let mine: BTreeSet<_> = f
+            .blocks
+            .iter()
+            .zip(&reach)
+            .filter(|(_, r)| **r)
+            .flat_map(|(b, _)| &b.statements)
+            .flat_map(|s| replaced_by(&frame, s, replaces))
+            .collect();
+        out.insert(f.id, mine);
     }
     out
 }

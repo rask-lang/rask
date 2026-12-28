@@ -934,7 +934,7 @@ mod tests {
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
-            item_mode_from_body: false,
+            for_body: None,
         };
 
         let Some((analysis, ops, results)) = analyze(&func) else {
@@ -1065,7 +1065,7 @@ mod tests {
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
-            item_mode_from_body: false,
+            for_body: None,
         };
 
         let Some((analysis, ops, results)) = analyze(&func) else {
@@ -1199,7 +1199,7 @@ mod tests {
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
-            item_mode_from_body: false,
+            for_body: None,
         }
     }
 
@@ -1292,7 +1292,7 @@ mod tests {
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
-            item_mode_from_body: false,
+            for_body: None,
         };
         assert!(analyze(&func).is_none(), "IV1: no analysis without indexing");
     }
@@ -1366,7 +1366,7 @@ mod tests {
                 span: rask_ast::Span::new(0, 0),
                 inline_hint: false,
                 param_modes: Vec::new(),
-                item_mode_from_body: false,
+                for_body: None,
             };
             func
         }).unwrap();

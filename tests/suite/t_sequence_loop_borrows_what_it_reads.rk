@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `for` loop over a sequence whose closure reads a variable the body
+// changes. Two shapes are fine and used to be refused with E0868 (#2528):
+//
+// - the closure reads one field and the body writes another: the closure
+//   borrows only the field it reads;
+// - the body changes the variable and then leaves with `break` or `return`:
+//   the body answers `false`, the sequence stops (SEQ3), and the closure
+//   never runs again.
+
+struct St {
+    items: Vec<i64>,
+    n: i64,
+    tag: string,
+}
+
+func first_new(xs: Vec<i64>, mutate seen: Vec<i64>) -> i64 {
+    for x in xs.filter(|x| !seen.contains(x)) {
+        seen.push(x)
+        return x
+    }
+    return -1
+}
+
+test "the body writes a field the filter doesn't read" {
+    let xs = Vec.from([1, 2, 3])
+    mut w = St(items: Vec.from([5]), n: 1, tag: "u")
+    for y in xs.filter(|x| x > w.n) {
+        w.tag = "v{y}"
+    }
+    assert w.tag == "v3"
+}
+
+test "a sequence over one field, a filter reading another" {
+    mut w = St(items: Vec.from([1, 2, 3]), n: 1, tag: "u")
+    for y in w.items.filter(|x| x > w.n) {
+        w.tag = "{w.tag}{y}"
+    }
+    assert w.tag == "u23"
+}
+
+test "a change followed by break" {
+    let xs = Vec.from([1, 2, 1, 3])
+    mut seen: Vec<i64> = [1]
+    for x in xs.filter(|x| !seen.contains(x)) {
+        seen.push(x)
+        break
+    }
+    assert seen.len() == 2
+    assert seen[1] == 2
+}
+
+test "a change followed by return" {
+    let xs = Vec.from([1, 2, 1, 3])
+    mut seen: Vec<i64> = [1, 2]
+    assert first_new(xs, mutate seen) == 3
+    assert seen.len() == 3
+}
+
+test "a change only on the branch that breaks" {
+    let xs = Vec.from([1, 2, 1, 3])
+    mut seen: Vec<i64> = []
+    for x in xs.filter(|x| !seen.contains(x)) {
+        if x > 2 {
+            seen.push(x)
+            break
+        }
+    }
+    assert seen.len() == 1
+}
