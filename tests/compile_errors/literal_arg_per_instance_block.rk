@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: an unsuffixed literal type argument reaching a block written for another instance
+//
+// `Wrap(v: 7)` is a `Wrap<_>` until the literal takes its default, and an open
+// argument fits every block header. So `Wrap<string> implements Shout` let
+// a `Wrap<i64>` be boxed, bound and rendered, and the string block's body ran
+// on an integer (#2544). Each is checked again once the literal is an i64.
+
+interface Shout {
+    func shout(self) -> string
+}
+
+struct Wrap<T> {
+    v: T
+}
+
+Wrap<string> implements Shout {
+    public func shout(self) -> string {
+        return "string of length {self.v.len()}: {self.v}"
+    }
+}
+
+struct Pair<T> {
+    a: T
+}
+
+extend Pair<string> {
+    public func to_string(self) -> string {
+        return "str-pair {self.a}"
+    }
+}
+
+func loud<S: Shout>(s: S) -> string {
+    return s.shout()
+}
+
+func boxed() -> string {
+    // ERROR: Wrap<i64> doesn't implement Shout [E0333]
+    let s: any Shout = Wrap(v: 7)
+    return s.shout()
+}
+
+func bound() -> string {
+    // ERROR: Wrap<i64> doesn't implement Shout [E0333]
+    return loud(Wrap(v: 7))
+}
+
+func boxed_displayable() -> string {
+    // ERROR: Pair<f64> has no to_string [E0333]
+    let d: any Displayable = Pair(a: 1.5)
+    return "{d}"
+}
+
+func rendered() -> string {
+    // ERROR: Pair<i64> has no to_string [E0826]
+    return "{Pair(a: 3)}"
+}
+
+func main() {
+    println(boxed())
+    println(bound())
+    println(boxed_displayable())
+    println(rendered())
+}
