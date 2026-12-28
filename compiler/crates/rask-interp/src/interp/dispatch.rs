@@ -335,6 +335,30 @@ impl Interpreter {
         // two backends ran different code. `Vec.flat_map` built the whole
         // vector here where the Rask body is lazy, and `v.flat_map(f).take(1)`
         // called `f` once natively and for every element here (#1562).
+        // An array is a value, not a `Vec`: its clone is each element's own
+        // clone, in order, into another array (type.generics/CL1). `Vec`'s
+        // Rask body would hand back a `Vec`.
+        if method == "clone" && args.is_empty() {
+            if let Value::Vec(v) = &receiver {
+                let (items, bound, array) = {
+                    let guard = v.lock().unwrap();
+                    (guard.items.clone(), guard.bound, guard.array)
+                };
+                if array {
+                    let items = items
+                        .into_iter()
+                        .map(|item| self.call_method(item, "clone", vec![], GenericFrame::default()))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    return Ok(Value::Vec(Arc::new(Mutex::new(crate::value::VecData {
+                        items,
+                        bound,
+                        freed: false,
+                        cursors: Default::default(),
+                        array: true,
+                    }))));
+                }
+            }
+        }
         if let Some(name) = Self::nominal_type_name(&receiver) {
             if self.has_rask_body(&name, method) {
                 return self.call_rask_method(&name, method, receiver, args, generics);

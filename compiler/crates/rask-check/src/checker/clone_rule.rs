@@ -23,6 +23,22 @@ impl TypeTable {
         self.clone_runs_program_code_in(ty, &mut HashSet::new())
     }
 
+    /// Can `.clone()` on this type be the runtime's one-pass copy
+    /// (`copy_clone`) in place of the Rask body that clones each element?
+    /// Only for the stdlib `Vec` and `Map`, and only where no element, key or
+    /// value clone runs program code: then calling each one's clone would do
+    /// exactly what the runtime's copy does.
+    pub fn clones_by_runtime_copy(&self, ty: &Type) -> bool {
+        let container = match ty {
+            Type::Generic { base, .. } => {
+                self.declared_by_stdlib(*base) && matches!(self.type_name(*base).as_str(), "Vec" | "Map")
+            }
+            Type::UnresolvedGeneric { name, .. } => matches!(name.as_str(), "Vec" | "Map"),
+            _ => false,
+        };
+        container && !self.clone_runs_program_code(ty)
+    }
+
     fn clone_runs_program_code_in(&self, ty: &Type, seen: &mut HashSet<TypeId>) -> bool {
         let any = |tys: &mut dyn Iterator<Item = &Type>, seen: &mut HashSet<TypeId>| {
             for t in tys {

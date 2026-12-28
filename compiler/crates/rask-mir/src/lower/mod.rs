@@ -518,6 +518,7 @@ mod empty {
     empty_of!(custom_decodes, HashMap<String, rask_mono::CustomDecodeFn>);
     empty_of!(custom_encodes, HashMap<String, crate::FuncId>);
     empty_of!(own_debugs, HashMap<rask_types::Type, crate::FuncId>);
+    empty_of!(elem_clones, HashMap<rask_types::Type, crate::FuncId>);
     empty_of!(vtables, HashMap<(rask_types::Type, rask_check::BoxedAs), rask_mono::VTable>);
     empty_of!(symbols, rask_mono::Symbols);
     empty_of!(erased_try_errors, HashMap<NodeId, rask_check::ErasedError>);
@@ -613,6 +614,7 @@ impl<'a> MirContext<'a> {
             custom_decodes: empty::custom_decodes(),
             custom_encodes: empty::custom_encodes(),
             own_debugs: empty::own_debugs(),
+            elem_clones: empty::elem_clones(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
             unreached_consts: empty::strings(),
@@ -765,6 +767,7 @@ impl<'a> MirContext<'a> {
         self.claim_generators = &mono.claim_generators;
         self.custom_decodes = &mono.custom_decodes;
         self.own_debugs = &mono.own_debugs;
+        self.elem_clones = &mono.elem_clones;
         self.custom_encodes = &mono.custom_encodes;
         self.vtables = &mono.vtables;
         self.symbols = &mono.symbols;
@@ -907,6 +910,9 @@ pub struct MirContext<'a> {
     /// A type's own `debug`, for a derived debug that renders a value of it
     /// as a part (`rask_mono::MonoProgram::own_debugs`).
     pub own_debugs: &'a HashMap<rask_types::Type, crate::FuncId>,
+    /// An element type's `clone`, for an array clone that runs each
+    /// element's (`rask_mono::MonoProgram::elem_clones`).
+    pub elem_clones: &'a HashMap<rask_types::Type, crate::FuncId>,
     /// Every function's symbol, and what a method call runs, from
     /// monomorphization.
     pub symbols: &'a rask_mono::Symbols,
@@ -1431,6 +1437,7 @@ impl<'a> MirContext<'a> {
             custom_decodes: empty::custom_decodes(),
             custom_encodes: empty::custom_encodes(),
             own_debugs: empty::own_debugs(),
+            elem_clones: empty::elem_clones(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
             unreached_consts: empty::strings(),
@@ -9076,6 +9083,7 @@ mod tests {
             custom_decodes: empty::custom_decodes(),
             custom_encodes: empty::custom_encodes(),
             own_debugs: empty::own_debugs(),
+            elem_clones: empty::elem_clones(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
             unreached_consts: empty::strings(),
@@ -9193,6 +9201,7 @@ mod tests {
             custom_decodes: empty::custom_decodes(),
             custom_encodes: empty::custom_encodes(),
             own_debugs: empty::own_debugs(),
+            elem_clones: empty::elem_clones(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
             unreached_consts: empty::strings(),
@@ -9317,6 +9326,7 @@ mod tests {
             custom_decodes: empty::custom_decodes(),
             custom_encodes: empty::custom_encodes(),
             own_debugs: empty::own_debugs(),
+            elem_clones: empty::elem_clones(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
             unreached_consts: empty::strings(),

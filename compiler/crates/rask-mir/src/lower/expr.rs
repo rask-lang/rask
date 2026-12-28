@@ -7332,10 +7332,25 @@ impl<'a> MirLowerer<'a> {
                                 // the view an array method borrows, cloned.
                                 let (arr_op, arr_ty) = self.lower_expr(&args[0].expr)?;
                                 if let Some((view, _)) = self.array_receiver_as_vec(&arr_op, &arr_ty) {
+                                    // Each element through its own clone where
+                                    // that runs program code: `Vec.clone` on the
+                                    // view, which monomorphization queued
+                                    // (type.generics/CL1). Otherwise the
+                                    // runtime's copy does the same in one call.
+                                    let own = self.ctx.lookup_raw_type(expr.id).and_then(|made| {
+                                        if self.ctx.type_defs.clones_by_runtime_copy(&made) {
+                                            return None;
+                                        }
+                                        self.ctx.elem_clones.get(&self.ctx.type_defs.resolve_type_names(&made)).copied()
+                                    });
+                                    let func = match own {
+                                        Some(own) => self.ctx.call_func(own),
+                                        None => FunctionRef::native("Vec_copy_clone".to_string()),
+                                    };
                                     let vec_local = self.builder.alloc_temp(MirType::Ptr);
                                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                                         dst: Some(vec_local),
-                                        func: FunctionRef::native("Vec_clone".to_string()),
+                                        func,
                                         args: vec![view],
                                     }));
                                     return Ok(Some((MirOperand::Local(vec_local), MirType::Ptr)));
@@ -7785,6 +7800,23 @@ impl<'a> MirLowerer<'a> {
         let program = match self.ctx.call_target(expr.id) {
             Some(crate::Callee::Func(id)) => Some(id),
             _ => None,
+        };
+        // `Vec.clone` and `Map.clone` are Rask loops calling each element's
+        // own clone (type.generics/CL1). Where none of those runs program
+        // code, the runtime's one-pass copy makes the same container: call
+        // that, under the stdlib's `copy_clone`.
+        // Monomorphization queued no `Vec_clone` copy for such an element
+        // type, so inside a generic instance there may be no target at all.
+        let (program, qualified_name) = if method == "clone"
+            && matches!(qualified_name.as_str(), "Vec_clone" | "Map_clone")
+            && self
+                .ctx
+                .lookup_raw_type(object.id)
+                .is_some_and(|ty| self.ctx.type_defs.clones_by_runtime_copy(&ty))
+        {
+            (None, format!("{}_copy_clone", qualified_name.trim_end_matches("_clone")))
+        } else {
+            (program, qualified_name)
         };
         let declared = program.is_none().then(|| rask_stdlib::mir_metadata::lookup(&qualified_name)).flatten();
 
@@ -12280,7 +12312,7 @@ impl<'a> MirLowerer<'a> {
                 obj_op.clone(),
                 MirType::Ptr,
             ))),
-            "clone" => Ok(Some(self.lower_array_clone(object, obj_op, obj_ty))),
+            "clone" => self.lower_array_clone(object, obj_op, obj_ty).map(Some),
             _ => Ok(None),
         }
     }
@@ -12293,7 +12325,12 @@ impl<'a> MirLowerer<'a> {
     /// borrowed view it builds over the source for read-only methods. The
     /// "clone" was then released as if it owned the strings, so the source's
     /// went with it and read back empty (#1453).
-    fn lower_array_clone(&mut self, object: &Expr, obj_op: &MirOperand, obj_ty: &MirType) -> TypedOperand {
+    fn lower_array_clone(
+        &mut self,
+        object: &Expr,
+        obj_op: &MirOperand,
+        obj_ty: &MirType,
+    ) -> Result<TypedOperand, LoweringError> {
         let MirType::Array { elem, len } = obj_ty else {
             unreachable!("try_lower_array_intrinsic matched an array");
         };
@@ -12311,6 +12348,20 @@ impl<'a> MirLowerer<'a> {
             _ => obj_ty.clone(),
         };
         let result = self.builder.alloc_temp(kept_ty.clone());
+        // An element whose clone runs program code is cloned by it, each in
+        // turn (type.generics/CL1): copying its bytes skipped a `clone` the
+        // element's type wrote (#2493).
+        let checked_elem = match self.ctx.node_types.get(&object.id).map(std::borrow::Cow::into_owned) {
+            Some(rask_types::Type::Array { elem, .. }) => Some(*elem),
+            _ => None,
+        };
+        if let (Some(checked), MirType::Array { elem: kept_elem, .. }) = (checked_elem, &kept_ty) {
+            if self.ctx.type_defs.clone_runs_program_code(&checked) {
+                let kept_elem = (**kept_elem).clone();
+                self.clone_elems_into(obj_op, result, 0, &kept_elem, &checked, *len)?;
+                return Ok((MirOperand::Local(result), kept_ty));
+            }
+        }
         // Copied as raw words wherever the element is word-sized, which is
         // every element that can hold anything: a word local isn't a string
         // to the free pass, so the retain below is the only one taken. Copied
@@ -12337,7 +12388,7 @@ impl<'a> MirLowerer<'a> {
                 }));
             }
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::RcIncContents { local: result, for_hand_off: false }));
-            return (MirOperand::Local(result), kept_ty);
+            return Ok((MirOperand::Local(result), kept_ty));
         }
         // A narrower element is a scalar and owns nothing.
         for i in 0..*len {
@@ -12358,7 +12409,62 @@ impl<'a> MirLowerer<'a> {
                 field: None,
             }));
         }
-        (MirOperand::Local(result), kept_ty)
+        Ok((MirOperand::Local(result), kept_ty))
+    }
+
+    /// Clone `len` elements of the array at `src` into `dst` from byte
+    /// `offset`, each through its own type's `clone`. An element that is an
+    /// array itself is walked the same way. Monomorphization queued each
+    /// element type's clone (`rask_mono::MonoProgram::elem_clones`).
+    fn clone_elems_into(
+        &mut self,
+        src: &MirOperand,
+        dst: crate::LocalId,
+        offset: u32,
+        elem: &MirType,
+        checked: &rask_types::Type,
+        len: u32,
+    ) -> Result<(), LoweringError> {
+        let size = rask_layout::size_of(elem, self.ctx.target());
+        for i in 0..len {
+            let slot = self.builder.alloc_temp(elem.clone());
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: slot,
+                rvalue: MirRValue::Field {
+                    base: src.clone(),
+                    field_index: i,
+                    byte_offset: Some(i * size),
+                    access: FieldAccess::for_field(elem, size),
+                },
+            }));
+            let at = offset + i * size;
+            if let (rask_types::Type::Array { elem: inner, .. }, MirType::Array { elem: inner_mir, len: inner_len }) =
+                (checked, elem)
+            {
+                self.clone_elems_into(&MirOperand::Local(slot), dst, at, inner_mir, inner, *inner_len)?;
+                continue;
+            }
+            let key = self.ctx.type_defs.resolve_type_names(checked);
+            let Some(own) = self.ctx.elem_clones.get(&key).copied() else {
+                return Err(LoweringError::InvalidConstruct(format!(
+                    "array clone: no `clone` was queued for element type `{key:?}`"
+                )));
+            };
+            let cloned = self.builder.alloc_temp(elem.clone());
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: Some(cloned),
+                func: self.ctx.call_func(own),
+                args: vec![MirOperand::Local(slot)],
+            }));
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
+                addr: dst,
+                offset: at,
+                value: MirOperand::Local(cloned),
+                store_size: size,
+                field: None,
+            }));
+        }
+        Ok(())
     }
 
     /// Method call on `any Interface` -> vtable dispatch.
