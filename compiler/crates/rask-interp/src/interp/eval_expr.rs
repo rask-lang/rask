@@ -419,7 +419,7 @@ impl Interpreter {
             }
             // OPT19: `expr? as v` — present means bind the payload and take the
             // branch; absent (or an error) means don't.
-            ExprKind::IsPresent { expr: inner, binding: Some(name) } => {
+            ExprKind::IsPresent { expr: inner, binding: Some(name), .. } => {
                 let value = self.eval_expr(inner)?;
                 let (present, payload) = match &value {
                     Value::Enum { variant, fields, .. } => (

@@ -11984,7 +11984,7 @@ impl<'a> MirLowerer<'a> {
             ExprKind::IsPattern { expr: scrutinee, pattern } => {
                 self.lower_is_pattern_to(scrutinee, pattern, on_true, on_false)
             }
-            ExprKind::IsPresent { expr: inner, binding: Some(name) } => {
+            ExprKind::IsPresent { expr: inner, binding: Some(name), .. } => {
                 self.lower_is_present_to(inner, name, on_true, on_false)
             }
             _ => {

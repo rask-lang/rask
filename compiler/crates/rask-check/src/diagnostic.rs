@@ -1306,7 +1306,7 @@ impl ToDiagnostic for crate::TypeError {
                         "a parameter that borrows".to_string(),
                         format!("declare it `mutate {name}: …` to empty it for the caller, or `take {name}: …` to own it"),
                     ),
-                    K::Bound(crate::BoundFrom::Payload) => (
+                    K::Bound(crate::BoundFrom::Payload | crate::BoundFrom::Chain) => (
                         "a binding read out of another value".to_string(),
                         "`take` the slot in the value it was read out of, which has to be writable".to_string(),
                     ),
@@ -1597,7 +1597,7 @@ impl ToDiagnostic for crate::TypeError {
                 ))
                     .with_code("E0372");
                 match from {
-                    BoundFrom::Payload => d
+                    BoundFrom::Payload | BoundFrom::Chain => d
                         .with_primary(*span, format!(
                             "`{}` is the value the test proved was there, read out of the original",
                             name
@@ -1627,6 +1627,34 @@ impl ToDiagnostic for crate::TypeError {
                         .with_fix("declare the collection `mut`, or take the parameter as `mutate`")
                         .with_why("`let` is deep and a plain parameter is read-only, element by element; `with` is a way to reach an element, not a way around that [mem.borrowing]"),
                 }
+            }
+
+            MutateThroughChain { receiver, method, span } => {
+                let call = match receiver {
+                    Some(r) => format!("{r}?.{method}(…)"),
+                    None => format!("?.{method}(…)"),
+                };
+                let from = match receiver {
+                    Some(r) => format!("`{r}`"),
+                    None => "the optional".to_string(),
+                };
+                // The rewrite's names must not shadow the receiver's root.
+                let root = receiver.as_deref().map(|r| r.split('.').next().unwrap_or(r)).unwrap_or("o");
+                let pick = |a: &'static str, b: &'static str| if root == a { b } else { a };
+                let (val, copy) = (pick("val", "found"), pick("copy", "changed"));
+                let fix = match receiver {
+                    Some(r) => format!(
+                        "take the value out, change it, and put it back:\n    if (take {r})? as {val} {{\n        mut {copy} = {val}\n        {copy}.{method}(…)\n        {r} = {copy}\n    }}"
+                    ),
+                    None => format!(
+                        "keep the optional in a `mut` local first, then take the value out, change it, and put it back:\n    if (take o)? as {val} {{\n        mut {copy} = {val}\n        {copy}.{method}(…)\n        o = {copy}\n    }}"
+                    ),
+                };
+                Diagnostic::error(format!("`{call}` would change a copy read out of {from}"))
+                    .with_code("E0372")
+                    .with_primary(*span, format!("`{method}` takes `mutate self`, and `?.` hands it the value read out of {from}"))
+                    .with_fix(fix)
+                    .with_why("`?.` reads the payload out the way `if x? as v` does, so a change made through it would land on the copy and be lost. The compiler refuses it rather than drop the write silently [type.optionals/OPT10, OPT19]")
             }
 
             WriteThroughForce { span } => {

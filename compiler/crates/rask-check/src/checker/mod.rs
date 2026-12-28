@@ -94,6 +94,9 @@ pub enum BoundFrom {
     /// `with v[i] as p` where `v` itself is read-only: a `let`, a plain
     /// parameter. Writing `p` writes back into `v`.
     ReadOnlySource,
+    /// The receiver of `x?.m(…)` (OPT10), read out of `x` like a payload.
+    /// The user never named it, so errors talk about the chain instead.
+    Chain,
 }
 
 /// One enclosing loop, innermost last in `loop_forms`.
@@ -409,6 +412,8 @@ pub struct TypeChecker {
     /// them, and only the first has to resolve against a declared conformance.
     /// Desugar is the last pass that knows, so it says.
     pub(super) operator_calls: std::collections::HashSet<NodeId>,
+    /// A `x?.m(…)` receiver binding → how `x` was written, when it's a path.
+    pub(super) chain_receivers: HashMap<String, Option<String>>,
     /// SymbolId → type param names for generic functions.
     /// Keyed by SymbolId (not name) to avoid collisions between
     /// same-named functions in different scopes.
@@ -867,6 +872,7 @@ impl TypeChecker {
             conformance_calls: HashMap::new(),
             waiting_conformance_calls: HashMap::new(),
             operator_calls: std::collections::HashSet::new(),
+            chain_receivers: HashMap::new(),
             fn_type_params: HashMap::new(),
             fn_comptime_params: HashMap::new(),
             fn_defaults: HashMap::new(),

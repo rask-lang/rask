@@ -2463,7 +2463,7 @@ impl TypeChecker {
 
     #[inline(never)]
     fn infer_is_present_expr(&mut self, expr: &Expr, reach: super::BindingReach) -> Type {
-        let ExprKind::IsPresent { expr: inner, binding } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ExprKind::IsPresent { expr: inner, binding, chain } = &expr.kind else { unreachable!("dispatched on this variant") };
         let ty = {
             let inner_ty = self.infer_expr(inner);
             let resolved = self.settle_number(&inner_ty);
@@ -2472,7 +2472,13 @@ impl TypeChecker {
             if let Some(name) = binding {
                 let payload = self.presence_payload(&resolved, expr.span);
                 self.note_dead_binding(reach, vec![name.clone()], expr.span);
-                self.define_local_bound(name.clone(), payload, super::BoundFrom::Payload);
+                let from = if *chain {
+                    self.chain_receivers.insert(name.clone(), Self::access_path(inner).map(|p| path_text(&p)));
+                    super::BoundFrom::Chain
+                } else {
+                    super::BoundFrom::Payload
+                };
+                self.define_local_bound(name.clone(), payload, from);
             }
             match &resolved {
                 // ER12: `?` marks absence. A result's other branch is an
@@ -5367,11 +5373,7 @@ impl TypeChecker {
                         self.refuse_param_write(var_name.to_string(), object.span, &declared);
                     }
                     Some(super::BindingKind::Bound(from)) => {
-                        self.errors.push(TypeError::MutateBoundName {
-                            name: var_name.to_string(),
-                            from,
-                            span: object.span,
-                        });
+                        self.refuse_bound_write(var_name.to_string(), from, object.span, Some(method));
                     }
                     _ => {}
                 }
@@ -8812,7 +8814,7 @@ impl TypeChecker {
                 }
                 super::BindingKind::Param => self.refuse_param_write(name, span, &pm.ty),
                 super::BindingKind::Bound(from) => {
-                    self.errors.push(TypeError::MutateBoundName { name, from, span })
+                    self.refuse_bound_write(name, from, span, Some(&pm.method))
                 }
                 _ => {}
             }
@@ -8905,6 +8907,19 @@ impl TypeChecker {
                 }
                 super::BindingKind::Mut | super::BindingKind::MutateParam => {}
             }
+        }
+    }
+
+    /// A write to a name bound out of another value. The receiver of a
+    /// `x?.m(…)` chain is one the user never named, so its error is about the
+    /// call.
+    fn refuse_bound_write(&mut self, name: String, from: super::BoundFrom, span: Span, method: Option<&str>) {
+        match (from, method) {
+            (super::BoundFrom::Chain, Some(method)) => {
+                let receiver = self.chain_receivers.get(&name).cloned().flatten();
+                self.errors.push(TypeError::MutateThroughChain { receiver, method: method.to_string(), span });
+            }
+            _ => self.errors.push(TypeError::MutateBoundName { name, from, span }),
         }
     }
 

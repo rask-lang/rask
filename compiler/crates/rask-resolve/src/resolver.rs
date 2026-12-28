@@ -3393,7 +3393,7 @@ impl Resolver {
                 self.resolve_expr(expr);
                 self.resolve_pattern(pattern, false);
             }
-            ExprKind::IsPresent { expr, binding } => {
+            ExprKind::IsPresent { expr, binding, .. } => {
                 self.resolve_expr(expr);
                 if let Some(name) = binding {
                     self.define_pattern_binding(name, false);

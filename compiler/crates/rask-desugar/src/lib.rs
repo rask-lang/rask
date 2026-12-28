@@ -1185,10 +1185,17 @@ impl Desugarer {
         let ExprKind::OptionalField { object, field } = func.kind else {
             unreachable!("caller matched an optional field callee")
         };
-        let recv = format!("__chain_{}", expr.id.0);
+        // The receiver is named after what the user wrote, `c?` for
+        // `c?.bump(…)`, so a move or borrow error about it reads as their
+        // code. A receiver that isn't a path is never named in an error: it's
+        // a temporary nothing reads again.
+        let recv = match written_path(&object) {
+            Some(path) => format!("{path}?"),
+            None => format!("__chain_{}", expr.id.0),
+        };
         let cond = Expr {
             id: self.fresh_id(),
-            kind: ExprKind::IsPresent { expr: object, binding: Some(recv.clone()) },
+            kind: ExprKind::IsPresent { expr: object, binding: Some(recv.clone()), chain: true },
             span,
         };
         let recv_expr = Expr { id: self.fresh_id(), kind: ExprKind::Ident(recv), span };
@@ -1625,4 +1632,13 @@ fn is_numeric_primitive(name: &str) -> bool {
             | "u8" | "u16" | "u32" | "u64" | "u128" | "usize"
             | "f32" | "f64"
     )
+}
+
+/// `a`, `a.b.c`: a receiver spelled as a plain path.
+fn written_path(expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        ExprKind::Ident(name) => Some(name.clone()),
+        ExprKind::Field { object, field, .. } => Some(format!("{}.{field}", written_path(object)?)),
+        _ => None,
+    }
 }

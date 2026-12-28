@@ -527,6 +527,14 @@ pub enum TypeError {
         from: crate::checker::BoundFrom,
         span: Span,
     },
+    /// `c?.bump(…)` with `bump(mutate self)`: the call would change a copy
+    /// read out of `c` (OPT10, OPT19).
+    #[error("a `mutate self` call through `?.` would change a copy")]
+    MutateThroughChain {
+        receiver: Option<String>,
+        method: String,
+        span: Span,
+    },
     /// `x!.f = v` where the payload is a value: `x!` reads it out, so the
     /// write lands on the copy (OPT19).
     #[error("cannot write into a payload `!` read out")]
@@ -2502,6 +2510,7 @@ impl TypeError {
             | TakeSelfThroughLink { .. }
             | MutateWithBinding { .. }
             | MutateBoundName { .. }
+            | MutateThroughChain { .. }
             | WriteThroughForce { .. }
             | StringIsImmutable { .. }
             | StringNewRemoved { .. }

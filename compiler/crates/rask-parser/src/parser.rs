@@ -5070,7 +5070,7 @@ impl Parser {
                 } else {
                     None
                 };
-                Ok(Expr { id: self.next_id(), kind: ExprKind::IsPresent { expr: Box::new(lhs), binding }, span: self.span(start, end) })
+                Ok(Expr { id: self.next_id(), kind: ExprKind::IsPresent { expr: Box::new(lhs), binding, chain: false }, span: self.span(start, end) })
             }
 
             // Unwrap operator (!) - panics if None/Err

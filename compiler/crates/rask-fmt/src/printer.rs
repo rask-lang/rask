@@ -2169,7 +2169,7 @@ impl<'a> Printer<'a> {
                     self.emit(")");
                 }
             }
-            ExprKind::IsPresent { expr: inner, binding } => {
+            ExprKind::IsPresent { expr: inner, binding, .. } => {
                 self.format_postfix_receiver(inner);
                 self.emit("?");
                 // OPT19: `x?` is a plain bool and narrows nothing, so the `as v`
