@@ -219,10 +219,13 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             if is_rack(*local) {
                 let gone = known.root(*local);
                 // The rack freed may itself be one reached inside a
-                // container, which any untraced rack can be.
+                // container, which any untraced rack can be. Or it is a rack
+                // that moved here under a new name: `w2 = pass(world)` then
+                // `discard w2` frees `world`'s nodes (#2335), so a link into
+                // a rack that doesn't provably stay home dies too.
                 return links
                     .iter()
-                    .filter(|&&l| known.rack_of(l).is_none_or(|r| r == gone))
+                    .filter(|&&l| known.rack_of(l).is_none_or(|r| r == gone || !known.stays_home(r)))
                     .map(|&l| (l, LinkLoss::RackFreed))
                     .collect();
             }

@@ -3,6 +3,8 @@
 // returns. A link into it is dead after the call (#2211). Moving the rack
 // into a struct or a `Vec` keeps the nodes alive, so those links stay good,
 // and so does handing it to a function that stores it and returns the store.
+// A function that hands the rack straight back keeps the links good while the
+// returned rack lives; once that one is dropped they are dead too (#2335).
 import memory.Rack
 
 struct Conn { fd: i64 }
@@ -18,6 +20,10 @@ func pool_of(take r: Rack<Conn>, label: string) -> Pool {
     return p
 }
 
+func pass(take r: Rack<Conn>) -> Rack<Conn> {
+    return r
+}
+
 func main() {
     mut kept: Rack<Conn> = Rack.new()
     let k = kept.insert(Conn(fd: 1))
@@ -28,6 +34,18 @@ func main() {
     let s = stored.insert(Conn(fd: 2))
     let pool2 = pool_of(stored, "pool")
     println("{s.fd} {pool2.conns.len()}")
+
+    mut passed: Rack<Conn> = Rack.new()
+    let p = passed.insert(Conn(fd: 4))
+    let back = pass(passed)
+    println("{p.fd} {back.len()}")
+
+    mut dropped: Rack<Conn> = Rack.new()
+    let d = dropped.insert(Conn(fd: 5))
+    let gone = pass(dropped)
+    discard gone
+    // ERROR: `d` lived in a rack freed when `gone` was dropped [E0328]
+    println("{d.fd}")
 
     mut r: Rack<Conn> = Rack.new()
     let a = r.insert(Conn(fd: 3))
