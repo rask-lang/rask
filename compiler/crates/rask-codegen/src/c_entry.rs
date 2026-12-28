@@ -108,15 +108,11 @@ impl CodeGenerator {
             Some(l) => rask_mir::c_call::classify_struct_return(conv, l, &self.struct_layouts),
             None => rask_mir::c_call::classify_scalar_return(conv, rask_mir::c_call::ScalarKind::of_mir(&mir_fn.ret_ty)),
         };
-        let args: Vec<CArg> = params.iter().map(|(_, a)| a.clone()).collect();
-        let slots = match rask_mir::c_call::arrange(conv, &args, matches!(ret, CRet::Indirect)) {
-            Ok(slots) => slots,
-            // Refused when the thunk's signature is built.
-            Err(j) => {
-                params[j].1 = CArg::Unsupported;
-                (0..params.len()).map(Slot::Arg).collect()
-            }
-        };
+        let mut args: Vec<CArg> = params.iter().map(|(_, a)| a.clone()).collect();
+        let slots = rask_mir::c_call::arrange(conv, &mut args, matches!(ret, CRet::Indirect));
+        for ((_, arg), arranged) in params.iter_mut().zip(&args) {
+            *arg = arranged.clone();
+        }
         let plan = rask_mir::c_call::CallPlan { args, ret, slots };
         if plan.is_plain() && params.iter().all(|(_, a)| !matches!(a, CArg::Unsupported)) {
             return None;
@@ -143,6 +139,10 @@ impl CodeGenerator {
                 Slot::Arg(i) => &plan.params[*i],
                 Slot::Pad => {
                     sig.params.push(AbiParam::new(types::I64));
+                    continue;
+                }
+                Slot::FloatPad => {
+                    sig.params.push(AbiParam::new(types::F64));
                     continue;
                 }
             };
@@ -237,7 +237,7 @@ impl CodeGenerator {
         for s in &e.plan.slots {
             let i = match s {
                 Slot::Arg(i) => *i,
-                Slot::Pad => {
+                Slot::Pad | Slot::FloatPad => {
                     incoming.next().expect("a block param per pad");
                     continue;
                 }

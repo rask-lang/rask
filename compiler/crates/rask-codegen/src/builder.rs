@@ -5154,7 +5154,7 @@ impl<'a> FunctionBuilder<'a> {
                     first_param[*i] = at;
                     at += params_of(*i);
                 }
-                rask_mir::c_call::Slot::Pad => at += 1,
+                rask_mir::c_call::Slot::Pad | rask_mir::c_call::Slot::FloatPad => at += 1,
             }
         }
 
@@ -5228,6 +5228,7 @@ impl<'a> FunctionBuilder<'a> {
             match s {
                 rask_mir::c_call::Slot::Arg(i) => arg_vals.extend_from_slice(&lowered[*i]),
                 rask_mir::c_call::Slot::Pad => arg_vals.push(builder.ins().iconst(types::I64, 0)),
+                rask_mir::c_call::Slot::FloatPad => arg_vals.push(builder.ins().f64const(0.0)),
             }
         }
 

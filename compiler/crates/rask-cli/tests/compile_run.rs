@@ -9482,6 +9482,10 @@ fn a_c_struct_goes_by_value() {
         "tri 321",
         "pair after five 4391",
         "pair after seven 4504",
+        "pair last 4355",
+        "pair last back 30 3 4",
+        "stamp no ints 79141",
+        "stamp no floats 329058",
         "back rect 3 4",
         "back vec2 1.5 2.5",
         "back vec2d 1.25 2.5",
@@ -9503,6 +9507,7 @@ fn a_c_struct_goes_by_value() {
         "called make tri 765",
         "called pair after five 4391",
         "called pair after seven 4504",
+        "called pair last 4355",
         "called closure 45",
     ] {
         assert!(text.contains(expected), "expected `{expected}` in:\n{text}");

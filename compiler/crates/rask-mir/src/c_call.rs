@@ -165,6 +165,8 @@ pub enum Slot {
     Arg(usize),
     /// A word nobody reads, filling an integer register C leaves empty.
     Pad,
+    /// A double nobody reads, filling a float register C leaves empty.
+    FloatPad,
 }
 
 /// One field, as classification sees it.
@@ -203,74 +205,117 @@ pub fn classify_scalar_return(conv: CallConv, kind: ScalarKind) -> CRet {
 }
 
 /// The order a backend declares the arguments in, so each lands where C
-/// reads it. `sret` says a struct-return address goes first.
+/// reads it. `sret` says a struct-return address goes first. May rewrite an
+/// argument's plan, see below.
 ///
-/// Arguments are declared one after another, except around one that needs
-/// two integer registers (a 128-bit integer, or a struct cut into two integer
-/// pieces) and finds one left. C puts the whole argument on the stack, and
-/// then the conventions disagree about the register:
+/// C decides for a whole argument whether it goes in registers: when it
+/// needs more of a class than are left (a 128-bit integer or a two-word
+/// struct with one integer register left, a mixed struct with no float
+/// register left), all of it goes on the stack. Cranelift decides per
+/// parameter and would put the first half in the last register. So the
+/// arguments C puts in registers are declared first, in source order, then
+/// pads for the registers C leaves empty, then the arguments C puts on the
+/// stack, in source order. A struct headed for the stack is declared as
+/// plain words, which lay its bytes out as C does.
 ///
-/// - System V leaves it to the next argument that fits in one, so that
-///   argument is declared ahead. For a 128-bit integer that is gcc's reading
-///   of the psABI; clang 18 leaves the register empty instead.
-/// - AAPCS64 retires it (rules C.11 and C.13): every later integer argument
-///   goes on the stack. A pad fills it. A pad also fills the odd register
-///   AAPCS64 skips to start a 128-bit integer at an even one, which Apple's
-///   convention doesn't.
+/// The conventions differ in what a register left over is for:
 ///
-/// No order says it when the argument that takes the System V register is a
-/// struct that also uses a float register, and floats come between: moving
-/// it ahead would reorder the float registers. That answers the struct's
-/// index, so its call can be refused.
-pub fn arrange(conv: CallConv, args: &[CArg], sret: bool) -> Result<Vec<Slot>, usize> {
-    let (total, sret_gprs) = match conv {
-        CallConv::SysV64 => (6, u32::from(sret)),
+/// - System V gives it to a later argument that fits. For a 128-bit integer
+///   that is gcc's reading of the psABI; clang 18 leaves it empty.
+/// - AAPCS64 retires it (rules C.11 and C.13): every later argument of that
+///   class goes on the stack. AAPCS64 also starts a 128-bit integer at an
+///   even register, padding the odd one; Apple's convention doesn't.
+///
+/// Win64 passes each argument in one register or by address, so its order
+/// never changes.
+pub fn arrange(conv: CallConv, args: &mut [CArg], sret: bool) -> Vec<Slot> {
+    let (int_total, sret_ints, retires) = match conv {
+        CallConv::SysV64 => (6, u32::from(sret), false),
         // The struct-return address goes in `x8`, outside the eight.
-        CallConv::Aapcs64 | CallConv::AppleArm64 => (8, 0),
-        _ => return Ok((0..args.len()).map(Slot::Arg).collect()),
+        CallConv::Aapcs64 | CallConv::AppleArm64 => (8, 0, true),
+        _ => return (0..args.len()).map(Slot::Arg).collect(),
     };
-    let mut slots = Vec::with_capacity(args.len());
-    let mut moved = vec![false; args.len()];
-    let mut used = sret_gprs;
-    for (i, arg) in args.iter().enumerate() {
-        if moved[i] {
+    let float_total = 8;
+    // The next free register of each class, as C counts them.
+    let (mut ints, mut floats) = (sret_ints, 0);
+    // How many the declared parameters take, as Cranelift counts them.
+    let (mut declared_ints, mut declared_floats) = (sret_ints, 0);
+    let mut in_regs = Vec::with_capacity(args.len());
+    let mut on_stack = Vec::new();
+    for (i, arg) in args.iter_mut().enumerate() {
+        let (g, f) = (gprs(arg), fprs(arg));
+        if g == 0 && f == 0 {
+            on_stack.push(Slot::Arg(i));
             continue;
         }
-        if gprs(arg) != 2 {
-            slots.push(Slot::Arg(i));
-            used = (used + gprs(arg)).min(total);
+        let odd = conv == CallConv::Aapcs64 && *arg == CArg::Scalar(ScalarKind::Int128) && ints % 2 == 1;
+        if odd && ints < int_total {
+            in_regs.push(Slot::Pad);
+            ints += 1;
+            declared_ints += 1;
+        }
+        if ints + g <= int_total && floats + f <= float_total {
+            in_regs.push(Slot::Arg(i));
+            ints += g;
+            floats += f;
+            declared_ints += g;
+            declared_floats += f;
             continue;
         }
-        match conv {
-            CallConv::SysV64 => {
-                if used + 1 == total {
-                    let takes_it = (i + 1..args.len()).find(|&j| gprs(&args[j]) == 1);
-                    if let Some(j) = takes_it {
-                        let floats_between = args[i + 1..j].iter().any(|a| fprs(a) > 0);
-                        if fprs(&args[j]) > 0 && floats_between {
-                            return Err(j);
-                        }
-                        slots.push(Slot::Arg(j));
-                        moved[j] = true;
-                    }
-                    used = total;
-                } else {
-                    used = (used + 2).min(total);
-                }
+        if retires {
+            if g > 0 {
+                ints = int_total;
             }
-            _ => {
-                let skips_odd =
-                    conv == CallConv::Aapcs64 && used % 2 == 1 && *arg == CArg::Scalar(ScalarKind::Int128);
-                if skips_odd || used + 1 == total {
-                    slots.push(Slot::Pad);
-                    used += 1;
-                }
-                used = (used + 2).min(total);
+            if f > 0 {
+                floats = float_total;
             }
         }
-        slots.push(Slot::Arg(i));
+        if let CArg::Registers(pieces) = arg {
+            *arg = CArg::Registers(words(pieces));
+        }
+        on_stack.push(Slot::Arg(i));
     }
-    Ok(slots)
+    let stack_uses = |class: fn(&CArg) -> u32| {
+        on_stack.iter().any(|s| matches!(s, Slot::Arg(i) if class(&args[*i]) > 0))
+    };
+    let mut slots = in_regs;
+    if stack_uses(gprs) {
+        slots.extend((declared_ints..int_total).map(|_| Slot::Pad));
+    }
+    if stack_uses(fprs) {
+        slots.extend((declared_floats..float_total).map(|_| Slot::FloatPad));
+    }
+    // `__int128` sits at a 16-byte offset on the stack. Cranelift aligns an
+    // I128 itself, but the interpreter hands this signature to libffi, which
+    // sees a struct of two words and aligns it to 8 (#2303). An explicit pad
+    // gives both the same layout. Apple packs stack arguments by their own
+    // size, which `ScalarKind::Int` doesn't record, so it's left to
+    // Cranelift there.
+    let mut word = 0;
+    for slot in on_stack {
+        let Slot::Arg(i) = slot else { unreachable!("only arguments go on the stack") };
+        let words = match &args[i] {
+            CArg::Scalar(ScalarKind::Int128) => {
+                if word % 2 == 1 && conv != CallConv::AppleArm64 {
+                    slots.push(Slot::Pad);
+                    word += 1;
+                }
+                2
+            }
+            CArg::Registers(pieces) => pieces.len() as u32,
+            CArg::StackCopy(bytes) => bytes.div_ceil(8),
+            _ => 1,
+        };
+        word += words;
+        slots.push(slot);
+    }
+    slots
+}
+
+/// A struct as the eight-byte words it occupies on the stack.
+fn words(pieces: &[Piece]) -> Vec<Piece> {
+    let last = pieces.last().map_or(0, |p| p.offset);
+    (0..=last / 8).map(|w| Piece { offset: w * 8, kind: PieceKind::Int }).collect()
 }
 
 /// Integer registers an argument takes when enough are free.
@@ -467,17 +512,24 @@ mod tests {
     const FLOAT: CArg = CArg::Scalar(ScalarKind::Float);
 
     fn order(conv: CallConv, args: &[CArg]) -> Vec<Slot> {
-        arrange(conv, args, false).unwrap()
+        arrange(conv, &mut args.to_vec(), false)
     }
 
+    /// `Some(i)` is argument `i`, `None` an integer pad, `Some(99)` a float pad.
     fn ids(ids: &[Option<usize>]) -> Vec<Slot> {
-        ids.iter().map(|i| i.map_or(Slot::Pad, Slot::Arg)).collect()
+        ids.iter()
+            .map(|i| match i {
+                None => Slot::Pad,
+                Some(99) => Slot::FloatPad,
+                Some(i) => Slot::Arg(*i),
+            })
+            .collect()
     }
 
     #[test]
     fn a_word_after_an_i128_takes_the_last_sysv_register() {
         // Five words leave r9; the i128 goes on the stack and the word after it
-        // takes r9, so it moves ahead.
+        // takes r9, so it is declared ahead.
         let args = [INT, INT, INT, INT, INT, WIDE, INT];
         assert_eq!(
             order(CallConv::SysV64, &args),
@@ -485,17 +537,54 @@ mod tests {
         );
         // The struct-return address counts as the first word.
         assert_eq!(
-            arrange(CallConv::SysV64, &[INT, INT, INT, INT, WIDE, INT], true).unwrap(),
+            arrange(CallConv::SysV64, &mut [INT, INT, INT, INT, WIDE, INT], true),
             ids(&[Some(0), Some(1), Some(2), Some(3), Some(5), Some(4)])
         );
         // With two registers left nothing moves.
         let args = [INT, INT, INT, INT, WIDE, INT];
         assert_eq!(order(CallConv::SysV64, &args), ids(&[Some(0), Some(1), Some(2), Some(3), Some(4), Some(5)]));
-        // A float in between doesn't stop a plain word from moving.
+        // Floats keep their place among floats.
         let args = [INT, INT, INT, INT, INT, WIDE, FLOAT, INT];
         assert_eq!(
             order(CallConv::SysV64, &args),
-            ids(&[Some(0), Some(1), Some(2), Some(3), Some(4), Some(7), Some(5), Some(6)])
+            ids(&[Some(0), Some(1), Some(2), Some(3), Some(4), Some(6), Some(7), Some(5)])
+        );
+    }
+
+    #[test]
+    fn a_sysv_register_nobody_takes_is_padded() {
+        // No later word: r9 stays empty, and a pad keeps the struct's first
+        // word out of it.
+        let mut args = [INT, INT, INT, INT, INT, regs(&[(0, Int), (8, Int)])];
+        assert_eq!(
+            arrange(CallConv::SysV64, &mut args, false),
+            ids(&[Some(0), Some(1), Some(2), Some(3), Some(4), None, Some(5)])
+        );
+        // A mixed struct with no integer register left goes on the stack
+        // whole, as words, and its float half doesn't take xmm0.
+        let mut args = [INT, INT, INT, INT, INT, INT, regs(&[(0, Vector), (8, Int)]), INT];
+        assert_eq!(
+            arrange(CallConv::SysV64, &mut args, false),
+            ids(&[Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7)])
+        );
+        assert_eq!(args[6], regs(&[(0, Int), (8, Int)]));
+        // No float register left: the struct's integer half must not take one,
+        // and a later float on the stack doesn't take what's left either.
+        let mut args = [FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, regs(&[(0, Vector), (8, Int)]), FLOAT, INT];
+        let got = arrange(CallConv::SysV64, &mut args, false);
+        let mut want: Vec<Option<usize>> = (0..8).map(Some).collect();
+        want.push(Some(10));
+        want.extend([None, None, None, None, None, Some(8), Some(9)]);
+        assert_eq!(got, ids(&want));
+    }
+
+    #[test]
+    fn a_mixed_struct_that_fits_keeps_its_place() {
+        let stamp = regs(&[(0, Vector), (8, Int)]);
+        let args = [INT, INT, INT, INT, INT, WIDE, FLOAT, stamp];
+        assert_eq!(
+            order(CallConv::SysV64, &args),
+            ids(&[Some(0), Some(1), Some(2), Some(3), Some(4), Some(6), Some(7), Some(5)])
         );
     }
 
@@ -517,10 +606,16 @@ mod tests {
     }
 
     #[test]
-    fn a_mixed_struct_that_would_reorder_floats_is_refused() {
-        let stamp = regs(&[(0, Vector), (8, Int)]);
-        let args = [INT, INT, INT, INT, INT, WIDE, FLOAT, stamp];
-        assert_eq!(arrange(CallConv::SysV64, &args, false), Err(7));
+    fn an_aapcs_float_struct_that_misses_retires_the_float_registers() {
+        // Six doubles leave two float registers; a three-float struct needs
+        // three, so it and the double after it go on the stack, the struct
+        // as words.
+        let tri = regs(&[(0, F32), (4, F32), (8, F32)]);
+        let mut args = [FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, tri, FLOAT];
+        let got = arrange(CallConv::Aapcs64, &mut args, false);
+        let want = ids(&[Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), None, None, None, None, None, None, None, None, Some(99), Some(99), Some(6), Some(7)]);
+        assert_eq!(got, want);
+        assert_eq!(args[6], regs(&[(0, Int), (8, Int)]));
     }
 
     #[test]
@@ -539,9 +634,22 @@ mod tests {
         let want = ids(&[Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), None, Some(7), Some(8)]);
         assert_eq!(order(CallConv::Aapcs64, &args), want);
         assert_eq!(order(CallConv::AppleArm64, &args), want);
-        // Once the registers are gone, no more pads.
+    }
+
+    #[test]
+    fn an_i128_on_the_stack_starts_at_sixteen_bytes() {
+        // One word on the stack ahead of it: a pad keeps the i128 off offset 8.
         let args = [INT, INT, INT, INT, INT, INT, INT, INT, INT, WIDE];
-        assert_eq!(order(CallConv::Aapcs64, &args), (0..10).map(Slot::Arg).collect::<Vec<_>>());
+        let mut want: Vec<_> = (0..9).map(Some).collect();
+        want.extend([None, Some(9)]);
+        assert_eq!(order(CallConv::Aapcs64, &args), ids(&want));
+        let args = [INT, INT, INT, INT, INT, INT, INT, WIDE];
+        let mut want: Vec<_> = (0..7).map(Some).collect();
+        want.extend([None, Some(7)]);
+        assert_eq!(order(CallConv::SysV64, &args), ids(&want));
+        // Two words ahead of it: already aligned.
+        let args = [INT, INT, INT, INT, INT, INT, INT, INT, WIDE];
+        assert_eq!(order(CallConv::SysV64, &args), (0..9).map(Slot::Arg).collect::<Vec<_>>());
     }
 
     #[test]

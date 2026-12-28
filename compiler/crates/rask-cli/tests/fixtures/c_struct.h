@@ -37,6 +37,16 @@ float rask_test_tri(Tri t);
    seven). */
 long rask_test_pair_after_five(long a, long b, long c, long d, long e, Pair p, long f);
 long rask_test_pair_after_seven(long a, long b, long c, long d, long e, long f, long g, Pair p, long h);
+/* A struct that needs two registers when one is left goes on the stack whole,
+   even with nothing after it to take the spare register; with a hidden
+   return pointer one register fewer is free. */
+long rask_test_pair_last(long a, long b, long c, long d, long e, Pair p);
+Triple rask_test_pair_last_back(long a, long b, long c, long d, Pair p);
+/* Stamp needs one float and one integer register: with either class used up
+   it goes on the stack whole, and later arguments still take registers. */
+long rask_test_stamp_no_ints(long a, long b, long c, long d, long e, long f, Stamp s, long g);
+double rask_test_stamp_no_floats(double a, double b, double c, double d, double e, double f, double g, double h,
+                                 Stamp s, double i, long k);
 /* The same classes coming back: a returned struct travels by its own rule
    (registers by class, or a hidden pointer for Triple). */
 Rect rask_test_make(int w, int h);
@@ -62,3 +72,4 @@ long rask_test_call_make_triple(Triple (*f)(long, long, long));
 float rask_test_call_make_tri(Tri (*f)(float));
 long rask_test_call_pair_after_five(long (*f)(long, long, long, long, long, Pair, long));
 long rask_test_call_pair_after_seven(long (*f)(long, long, long, long, long, long, long, Pair, long));
+long rask_test_call_pair_last(long (*f)(long, long, long, long, long, Pair));

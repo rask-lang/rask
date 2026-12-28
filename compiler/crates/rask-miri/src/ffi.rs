@@ -71,12 +71,12 @@ enum Kind {
     F64,
     /// Two eightbytes, as a struct.
     ///
-    /// Workaround: matches `__int128` on x86-64, where both go in a register
-    /// pair or both on the stack. On aarch64 a user extern's signature
-    /// already carries a pad argument for the odd register `__int128` skips,
-    /// but once on the stack `__int128` is 16-aligned and this struct only
-    /// 8, so one that follows an odd number of stack words lands 8 bytes
-    /// early (#2303).
+    /// Workaround: libffi has no 128-bit integer, and this struct is only
+    /// 8-aligned where `__int128` is 16. A user extern's signature makes up
+    /// for it with pad arguments (`rask_mir::c_call::arrange`): one for the
+    /// odd register AArch64 skips, one for the odd stack word on System V
+    /// and AArch64. Still off: Apple arm64's stack, and any call whose
+    /// signature `arrange` didn't build, such as a runtime function (#2303).
     I128,
 }
 

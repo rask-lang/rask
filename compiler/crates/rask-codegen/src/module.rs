@@ -1431,20 +1431,16 @@ impl CodeGenerator {
                 None => CRet::Scalar,
             };
             let indirect = matches!(ret, CRet::Indirect);
-            let slots = match rask_mir::c_call::arrange(conv, &plan, indirect) {
-                Ok(slots) => slots,
-                // No order puts this struct where C reads it, so a call is
-                // refused and the order declared doesn't matter.
-                Err(j) => {
-                    plan[j] = CArg::Unsupported;
-                    (0..plan.len()).map(Slot::Arg).collect()
-                }
-            };
+            let slots = rask_mir::c_call::arrange(conv, &mut plan, indirect);
             for slot in &slots {
                 let i = match slot {
                     Slot::Arg(i) => *i,
                     Slot::Pad => {
                         sig.params.push(AbiParam::new(types::I64));
+                        continue;
+                    }
+                    Slot::FloatPad => {
+                        sig.params.push(AbiParam::new(types::F64));
                         continue;
                     }
                 };

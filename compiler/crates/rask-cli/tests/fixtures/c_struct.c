@@ -16,6 +16,20 @@ long rask_test_pair_after_five(long a, long b, long c, long d, long e, Pair p, l
 long rask_test_pair_after_seven(long a, long b, long c, long d, long e, long f, long g, Pair p, long h) {
     return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 100 * p.a + 1000 * p.b + 8 * h;
 }
+long rask_test_pair_last(long a, long b, long c, long d, long e, Pair p) {
+    return a + 2 * b + 3 * c + 4 * d + 5 * e + 100 * p.a + 1000 * p.b;
+}
+Triple rask_test_pair_last_back(long a, long b, long c, long d, Pair p) {
+    Triple t = { a + 2 * b + 3 * c + 4 * d, p.a, p.b };
+    return t;
+}
+long rask_test_stamp_no_ints(long a, long b, long c, long d, long e, long f, Stamp s, long g) {
+    return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + (long)(s.t * 100) + 1000 * s.id + 10000 * g;
+}
+double rask_test_stamp_no_floats(double a, double b, double c, double d, double e, double f, double g, double h,
+                                 Stamp s, double i, long k) {
+    return a + b + c + d + e + f + g + h + s.t * 100 + s.id * 1000 + i * 10000 + k * 100000;
+}
 int rask_test_rgba(Rgba c) { return c.r + c.g * 10 + c.b * 100 + c.a * 1000; }
 int rask_test_mixed(Rect r, int k, Vec2d v) {
     return r.width * r.height + k + (int)(v.x + v.y);
@@ -61,5 +75,9 @@ long rask_test_call_pair_after_five(long (*f)(long, long, long, long, long, Pair
 long rask_test_call_pair_after_seven(long (*f)(long, long, long, long, long, long, long, Pair, long)) {
     Pair p = { 3, 4 };
     return f(1, 2, 3, 4, 5, 6, 7, p, 8);
+}
+long rask_test_call_pair_last(long (*f)(long, long, long, long, long, Pair)) {
+    Pair p = { 3, 4 };
+    return f(1, 2, 3, 4, 5, p);
 }
 float rask_test_call_make_tri(Tri (*f)(float)) { Tri t = f(5); return t.v[0] + t.v[1] * 10 + t.w * 100; }

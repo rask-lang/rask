@@ -78,7 +78,8 @@ check() {
 
 check c_struct "fields 6 7 4" "area 42" "vec2 3.75" "vec2d 3.75" "stamp 41.5" \
   "triple 321" "rgba 4321" "mixed 50" "seg 4321" "tri 321" \
-  "pair after five 4391" "pair after seven 4504" \
+  "pair after five 4391" "pair after seven 4504" "pair last 4355" "pair last back 30 3 4" \
+  "stamp no ints 79141" "stamp no floats 329058" \
   "back rect 3 4" "back vec2 1.5 2.5" "back vec2d 1.25 2.5" \
   "back stamp 0.5 7" "back triple 1 2 3" "back rgba 10 11 12 13" \
   "back seg 1 2 3 4" "back tri 5 6 7" "round trip 42" \
@@ -86,7 +87,7 @@ check c_struct "fields 6 7 4" "area 42" "vec2 3.75" "vec2d 3.75" "stamp 41.5" \
   "called triple 321" "called seg 4321" "called make 34" \
   "called make vec2 26.5" "called make stamp 70.5" \
   "called make triple 321" "called make tri 765" \
-  "called pair after five 4391" "called pair after seven 4504" "called closure 45"
+  "called pair after five 4391" "called pair after seven 4504" "called pair last 4355" "called closure 45"
 
 check c_i128 "after one 1512366075204170930115394234220888866" \
   "after five 1512366075204170930115394234220888956" \
