@@ -1140,7 +1140,15 @@ impl<'a> MirLowerer<'a> {
         // A `skip`/`take` that sets the bounds hands them to the cursor, which
         // moves them back with every removal the same as it moves itself.
         let start_op = start_val.clone().unwrap_or(MirOperand::Constant(MirConst::Int(0)));
-        let cursor = (tolerate_removal && array_len.is_none() && elem_ty.is_link_slot())
+        // A delete takes out an entry that is a link or holds a plain one
+        // (mem.racks/RK15), so either kind of vector needs the cursor.
+        let removable = elem_ty.is_link_slot()
+            || !crate::required_links_by(&elem_ty, &|id| {
+                self.ctx.struct_layouts.get(id as usize)
+                    .map(|l| l.fields.iter().map(|f| self.ctx.type_to_mir(&f.ty)).collect())
+                    .unwrap_or_default()
+            }).is_empty();
+        let cursor = (tolerate_removal && array_len.is_none() && removable)
             .then(|| {
                 // The vector may be one nothing has registered: a temporary
                 // (`for c in n.children.clone()`), or a parameter a caller

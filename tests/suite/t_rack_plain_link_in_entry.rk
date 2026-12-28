@@ -85,3 +85,24 @@ test "an entry freed while its node's delete walks the holders" {
     g.delete(a)
     assert v.len() == 0
 }
+
+test "a loop over tuple entries keeps its place when a delete removes one" {
+    // Each delete takes the visited entry out and the rest shift down. The
+    // loop kept its place only over a vector of bare links, so here it
+    // skipped the entry after each removal and then read past the end.
+    mut g: Rack<Nd> = Rack.new()
+    mut timers: Vec<(i64, Link<Nd>)> = Vec.new()
+    timers.push((0, g.insert(Nd(id: 1))))
+    timers.push((0, g.insert(Nd(id: 2))))
+    timers.push((3, g.insert(Nd(id: 3))))
+    mut seen = 0
+    for tm in timers {
+        seen += 1
+        if tm.0 <= 0 {
+            g.delete(tm.1)
+        }
+    }
+    assert seen == 3
+    assert timers.len() == 1
+    assert timers[0].1.id == 3
+}

@@ -642,14 +642,15 @@ pub enum OwnershipErrorKind {
     },
 
     /// RK15 with W2/LP14: a delete that removes the container entry a
-    /// `with` or `for mutate` holds in place.
+    /// `with`, a `for mutate` or a call holds in place.
     HeldEntryRemoved {
         /// The held collection as written: `v`.
         collection: String,
         /// The name bound to the entry, when there is one.
         binding: Option<String>,
+        /// The `with` binding, the loop, or the `mutate v[i]` argument.
         holder_span: Span,
-        in_loop: bool,
+        holder: crate::check::EntryHolder,
     },
 
     /// mem.unsafe/PT3: a pointer used after what it points into changed

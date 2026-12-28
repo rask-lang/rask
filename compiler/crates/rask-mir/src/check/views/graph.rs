@@ -86,38 +86,7 @@ impl Edges {
     /// local links the checker guards (mem.racks/RK5). Empty for a bare
     /// link, and for a `Link<T>?`, which the rack nulls.
     pub(super) fn required_links(&self, ty: &MirType) -> Vec<crate::StructLayoutId> {
-        fn walk(fields: &FieldTypes, ty: &MirType, seen: &mut HashSet<u32>, out: &mut Vec<crate::StructLayoutId>) {
-            match ty {
-                MirType::Link(node) => {
-                    if !out.contains(node) {
-                        out.push(*node);
-                    }
-                }
-                MirType::Struct(id) => {
-                    if seen.insert(id.id) {
-                        for t in fields.structs.get(id.id as usize).into_iter().flatten() {
-                            walk(fields, t, seen, out);
-                        }
-                    }
-                }
-                MirType::Tuple(parts) => parts.iter().for_each(|p| walk(fields, p, seen, out)),
-                MirType::Array { elem, .. } => walk(fields, elem, seen, out),
-                // The block a `Heap` owns is the holder's own, like an
-                // inline part: the rack can't reach in and null it (#2390).
-                MirType::Heap(inner) => walk(fields, inner, seen, out),
-                MirType::Option(inner) if !matches!(inner.as_ref(), MirType::Link(_)) => walk(fields, inner, seen, out),
-                MirType::Result { ok, err } => {
-                    walk(fields, ok, seen, out);
-                    walk(fields, err, seen, out);
-                }
-                _ => {}
-            }
-        }
-        let mut out = Vec::new();
-        if ty.as_link().is_none() {
-            walk(&self.fields, ty, &mut HashSet::new(), &mut out);
-        }
-        out
+        crate::required_links(ty, &self.fields)
     }
 
     /// Does a value of this type reach a rack's nodes?

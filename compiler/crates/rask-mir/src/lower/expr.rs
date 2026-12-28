@@ -1299,14 +1299,22 @@ impl<'a> MirLowerer<'a> {
             collection: coll_op,
             release,
         });
+        let lent = |arg| crate::LentEntry {
+            arg,
+            entry: elem_ty.clone(),
+            collection: Self::held_name(object),
+            at: place.span,
+        };
         if steps.is_empty() {
             // The element itself crosses the call: a `take self` method on it
             // would take what the container still holds (mem.borrowing/S3).
+            self.builder.note_lent_entry(lent(ptr));
             self.note_element_view(root, &MirOperand::Local(ptr));
             self.note_moving_part(place, &MirOperand::Local(ptr));
             return Some((MirOperand::Local(ptr), place_ty));
         }
-        let at = self.element_step_address(ptr, elem_ty, &steps)?;
+        let at = self.element_step_address(ptr, elem_ty.clone(), &steps)?;
+        self.builder.note_lent_entry(lent(at));
         self.note_moving_part(place, &MirOperand::Local(at));
         Some((MirOperand::Local(at), place_ty))
     }

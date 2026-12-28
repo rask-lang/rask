@@ -1309,8 +1309,8 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 Finding::HeldNodeDeleted { collection, link, holder_span, in_loop, at } => {
                     (K::HeldNodeDeleted { collection, link, holder_span, in_loop }, at)
                 }
-                Finding::HeldEntryRemoved { collection, binding, holder_span, in_loop, at } => {
-                    (K::HeldEntryRemoved { collection, binding, holder_span, in_loop }, at)
+                Finding::HeldEntryRemoved { collection, binding, holder_span, holder, at } => {
+                    (K::HeldEntryRemoved { collection, binding, holder_span, holder }, at)
                 }
                 Finding::UndeclaredDelete { param, how, at } => {
                     use rask_mir::check::UnnamedDelete as D;

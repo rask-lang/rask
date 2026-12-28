@@ -1977,26 +1977,59 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 )
             }
 
-            HeldEntryRemoved { collection, binding, holder_span, in_loop } => {
-                let holder = if *in_loop { "the `for mutate` loop" } else { "the `with` block" };
+            HeldEntryRemoved { collection, binding, holder_span, holder } => {
+                use crate::check::EntryHolder;
+                let why = "an entry that is a link, or holds a plain `Link<T>`, has no `none` to take, \
+                     so a delete of its node removes the entry and the ones after it shift down";
+                if *holder == EntryHolder::Call {
+                    return Diagnostic::error(format!(
+                        "this call can remove the entry of `{}` it is given to modify",
+                        collection
+                    ))
+                    .with_code("E1000")
+                    .with_primary(
+                        self.span,
+                        format!("this call can delete a node, and a delete removes every entry of `{}` that links to it", collection),
+                    )
+                    .with_secondary(*holder_span, format!("this entry of `{}` is lent to the call to modify", collection))
+                    .with_fix(format!(
+                        "delete after the call returns, or pass `{}` and the index so the call reaches the entry itself",
+                        collection
+                    ))
+                    .with_why(format!(
+                        "{}. The call would go on writing to whatever moved into its place \
+                         [mem.racks/RK5, mem.racks/RK15]",
+                        why
+                    ));
+                }
                 let entry = binding.as_ref().map_or_else(|| "the held entry".to_string(), |b| format!("`{}`", b));
+                let (block, fix) = if *holder == EntryHolder::ForMutate {
+                    (
+                        "the `for mutate` loop",
+                        format!(
+                            "update in the `for mutate` loop, then delete in a second, plain `for` loop over `{}`",
+                            collection
+                        ),
+                    )
+                } else {
+                    (
+                        "the `with` block",
+                        format!("delete after the block ends, or copy what you need out of `{}` first", collection),
+                    )
+                };
                 Diagnostic::error(format!(
                     "this delete can remove {} from `{}`, and {} is still using it",
-                    entry, collection, holder
+                    entry, collection, block
                 ))
                 .with_code("E1000")
                 .with_primary(self.span, format!("a delete removes every entry of `{}` that links to the node", collection))
                 .with_secondary(*holder_span, format!("{} sits in `{}` from here until the block ends", entry, collection))
-                .with_fix(format!(
-                    "delete after the block ends, or copy what you need out of `{}` first",
-                    collection
-                ))
-                .with_why(
-                    "an entry that is a link, or holds a plain `Link<T>`, has no `none` to take, \
-                     so a delete of its node removes the entry and the ones after it shift down. \
-                     The block would go on writing to whatever moved into its place \
+                .with_fix(fix)
+                .with_why(format!(
+                    "{}. The block would go on writing to whatever moved into its place \
                      [mem.racks/RK15, mem.borrowing/W2]",
-                )
+                    why
+                ))
             }
 
             PointerDangles { name, pointee, loss, lost_at } => {

@@ -22,7 +22,7 @@ use rask_ast::ty::ParamMode;
 
 use super::{Frame, Program};
 use crate::analysis::uses;
-use crate::check::{keeps_arg, Finding, Modes, UnnamedDelete};
+use crate::check::{keeps_arg, EntryHolder, Finding, Modes, UnnamedDelete};
 use crate::{ContainerKind, LocalId, MirOperand, MirRValue, MirStmtKind, MirType};
 
 pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
@@ -390,11 +390,15 @@ pub(super) fn held_nodes(frame: &Frame, program: &Program, modes: &Modes) -> Vec
     // A plain `for` copies each item out; only `with` and `for mutate` keep
     // a place inside the node.
     for hold in func.holds.iter().filter(|h| h.form != crate::HoldForm::For) {
+        // The held element can be an entry a delete removes wherever its
+        // container lives, a node's field included: "nodes never move" keeps
+        // the node in place, not the entries of a vector inside it.
+        if let Some(f) = held_entry_removed(frame, program, hold, &index) {
+            found.push(f);
+            continue;
+        }
         let node = frame.place(hold.source).root;
         if !is_link(node) {
-            if let Some(f) = held_entry_removed(frame, program, hold, &index) {
-                found.push(f);
-            }
             continue;
         }
         for &(b, i) in &hold.body {
@@ -468,10 +472,74 @@ fn held_entry_removed(
                 collection: hold.collection.clone(),
                 binding: Some(name.clone()),
                 holder_span: hold.at,
-                in_loop: hold.form == crate::HoldForm::ForMutate,
+                holder: if hold.form == crate::HoldForm::ForMutate { EntryHolder::ForMutate } else { EntryHolder::With },
                 at: stmt.span,
             });
         }
     }
     None
+}
+
+/// A call given a container entry as `mutate v[i]` and, beside it, a rack
+/// it may delete from, or a link it deletes. The delete can remove that very
+/// entry (mem.racks/RK15) while the call writes to it, so the call is
+/// refused where it is made (mem.racks/RK5). Routes this can't see (a
+/// closure, a rack behind a `Shared`) still meet the runtime's borrow guard.
+pub(super) fn lent_entries_removed(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
+    let func = frame.func;
+    if func.lent_entries.is_empty() {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for block in &func.blocks {
+        for stmt in &block.statements {
+            let MirStmtKind::Call { func: f, args, .. } = &stmt.kind else { continue };
+            let arg = |i: usize| args.get(i).and_then(uses::operand_local);
+            for lent in &func.lent_entries {
+                let Some(i) = (0..args.len()).find(|&i| arg(i) == Some(lent.arg)) else { continue };
+                let mut nodes = program.edges.required_links(&lent.entry);
+                if let Some(n) = lent.entry.as_link() {
+                    nodes.push(n);
+                }
+                if nodes.is_empty() {
+                    continue;
+                }
+                let racks_of_nodes = |l: LocalId| {
+                    let root = frame.place(l).root;
+                    func.local_ty(root).is_some_and(|t| {
+                        program.edges.rack_nodes(t).iter().any(|n| n.is_none_or(|n| nodes.contains(&n)))
+                    })
+                };
+                let of_nodes = |l: LocalId| func.local_ty(l).and_then(|t| t.as_link()).is_some_and(|n| nodes.contains(&n));
+                let others = (0..args.len()).filter(|&j| j != i);
+                let removes = match f.shape {
+                    Some(shape) => {
+                        f.nodes_gone.is_some()
+                            || shape.empties() && arg(0).is_some_and(racks_of_nodes)
+                            || shape.shrinks() && others.clone().any(|j| arg(j).is_some_and(of_nodes))
+                    }
+                    None => {
+                        let writes = |j: usize| {
+                            modes.get(&f.name).and_then(|m| m.get(j)).is_some_and(|m| *m != ParamMode::Borrow)
+                        };
+                        let deleting = |j: usize| program.deleting.get(&f.name).is_some_and(|d| d.get(j) == Some(&true));
+                        others.clone().any(|j| {
+                            arg(j).is_some_and(|l| writes(j) && racks_of_nodes(l) || deleting(j) && of_nodes(l))
+                        })
+                    }
+                };
+                if removes {
+                    found.push(Finding::HeldEntryRemoved {
+                        collection: lent.collection.clone(),
+                        binding: None,
+                        holder_span: lent.at,
+                        holder: EntryHolder::Call,
+                        at: stmt.span,
+                    });
+                    break;
+                }
+            }
+        }
+    }
+    found
 }

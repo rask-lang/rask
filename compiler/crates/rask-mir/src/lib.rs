@@ -66,7 +66,7 @@ pub const RESOURCE_IS_CONSUMED: &str = "rask_resource_is_consumed";
 pub use transform::clone_elision::elide_clones;
 pub use transform::string_append::optimize_string_concat;
 pub use transform::pass::{MirPass, PassManager, PipelineResult};
-pub use function::{BlockId, BorrowedCapture, BorrowingTask, CarryingTask, ChainBinding, FieldDebt, ElementLoss, LossHolder, FreedBy, InstanceOf, LentReplacement, PlainTake, DeclaredParam, DropPosition, DroppedPart, FieldMove, HandDrop, InlinedParam, Hold, HoldForm, LinearWrite, Through, LoopItem, MirBlock, Part, View, ViewKind, WithValue, MirFunction, MirLocal, Position, Scope, StmtWindow, TaskBoundBox, TaskBoundVar, Owed, WindowKind};
+pub use function::{BlockId, BorrowedCapture, BorrowingTask, CarryingTask, ChainBinding, FieldDebt, ElementLoss, LossHolder, FreedBy, InstanceOf, LentReplacement, PlainTake, DeclaredParam, DropPosition, DroppedPart, FieldMove, HandDrop, InlinedParam, Hold, HoldForm, LentEntry, LinearWrite, Through, LoopItem, MirBlock, Part, View, ViewKind, WithValue, MirFunction, MirLocal, Position, Scope, StmtWindow, TaskBoundBox, TaskBoundVar, Owed, WindowKind};
 
 pub use transform::inline::InlineRegion;
 pub use operand::{BinOp, FieldAccess, FunctionRef, LocalId, MirConst, MirOperand, MirRValue, NodesGone, UnaryOp};
@@ -74,7 +74,7 @@ pub use rask_ast::expr::ConvertKind;
 pub use stmt::{lay_out_captures, BoxRelease, CaptureAccess, ClosureCapture, FieldSlot, MirStmt, MirStmtKind, MirTerminator, MirTerminatorKind, Span, UnwindRelease};
 pub use lower::{ComptimeGlobalMeta, Folded, FoldedForm, FoldedNode, FoldedStmt, folded_symbol};
 pub use program::MirProgram;
-pub use types::{link_slots, rack_holding_structs, CopyLayouts, spawn_payload_is_boxed, ContainerKind, FieldTypes, LinkSlot, MirType, StructLayoutId, EnumLayoutId};
+pub use types::{link_slots, required_links, required_links_by, rack_holding_structs, CopyLayouts, spawn_payload_is_boxed, ContainerKind, FieldTypes, LinkSlot, MirType, StructLayoutId, EnumLayoutId};
 
 /// What `malloc` and a Cranelift stack slot guarantee without help. A type
 /// aligned past this (`@align(64)`) needs an aligned allocation on the heap
