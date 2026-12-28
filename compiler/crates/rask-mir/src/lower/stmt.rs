@@ -4491,12 +4491,10 @@ impl<'a> MirLowerer<'a> {
 
         if let Some(val_expr) = value {
             let (val_op, _) = self.lower_expr(val_expr)?;
+            // `lower_expr` already stood down an `ensure` that `break a`
+            // carries `a` past, ahead of `emit_scope_cleanup` below; a
+            // statement loop carries nothing, so none is recorded for it.
             if let Some(result) = result_local {
-                // `break a` carries the resource out of the loop, so the loop's
-                // own `ensure` must not still close it on the way past. Emitted
-                // before `emit_scope_cleanup` below, which is the chain that
-                // would.
-                self.mark_consumed_by(val_expr);
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                     dst: result,
                     rvalue: MirRValue::Use(val_op),
