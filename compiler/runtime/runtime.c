@@ -2104,9 +2104,41 @@ int rask_runtime_checks_enabled = 0;
 // lost — which puts the crash earlier than it really was, every time (#605).
 // Reset to the default handler and re-raise rather than exiting, so the parent
 // still sees "died on signal N".
-static void rask_fatal_signal(int sig) {
+//
+// A bad memory access also says where it landed, and whether that address was
+// unmapped or mapped without the access it needed (a guard page, read-only
+// data). Under valgrind the second kind is silent: memcheck reports only on
+// memory it considers unaddressable, and the re-raised signal ends the run
+// without its usual "Process terminating" note, so this line is the only
+// record of where such a crash happened (#2339).
+static void fatal_fault_note(int sig, const siginfo_t *info) {
+    // A code of zero or below is a signal some process sent; it has no address.
+    if ((sig != SIGSEGV && sig != SIGBUS) || info->si_code <= 0) return;
+    char buf[128];
+    size_t n = 0;
+    const char *head = sig == SIGSEGV ? "fatal: SIGSEGV at 0x" : "fatal: SIGBUS at 0x";
+    while (*head) buf[n++] = *head++;
+    uintptr_t addr = (uintptr_t)info->si_addr;
+    char hex[2 * sizeof addr];
+    size_t h = 0;
+    do {
+        hex[h++] = "0123456789abcdef"[addr & 0xf];
+        addr >>= 4;
+    } while (addr);
+    while (h) buf[n++] = hex[--h];
+    const char *why = "\n";
+    if (sig == SIGSEGV && info->si_code == SEGV_MAPERR) why = " (unmapped)\n";
+    if (sig == SIGSEGV && info->si_code == SEGV_ACCERR) why = " (mapped, access not permitted)\n";
+    while (*why) buf[n++] = *why++;
+    ssize_t ignored = write(2, buf, n);
+    (void)ignored;
+}
+
+static void rask_fatal_signal(int sig, siginfo_t *info, void *uctx) {
+    (void)uctx;
     fflush(stdout);
     fflush(stderr);
+    if (info) fatal_fault_note(sig, info);
     signal(sig, SIG_DFL);
     raise(sig);
 }
@@ -2114,11 +2146,16 @@ static void rask_fatal_signal(int sig) {
 int main(int argc, char **argv) {
     rask_fp_reset();
     signal(SIGPIPE, SIG_IGN);
-    signal(SIGSEGV, rask_fatal_signal);
-    signal(SIGILL, rask_fatal_signal);
-    signal(SIGBUS, rask_fatal_signal);
-    signal(SIGFPE, rask_fatal_signal);
-    signal(SIGABRT, rask_fatal_signal);
+    struct sigaction fatal;
+    memset(&fatal, 0, sizeof fatal);
+    fatal.sa_sigaction = rask_fatal_signal;
+    fatal.sa_flags = SA_SIGINFO;
+    sigemptyset(&fatal.sa_mask);
+    sigaction(SIGSEGV, &fatal, NULL);
+    sigaction(SIGILL, &fatal, NULL);
+    sigaction(SIGBUS, &fatal, NULL);
+    sigaction(SIGFPE, &fatal, NULL);
+    sigaction(SIGABRT, &fatal, NULL);
     const char *checks_env = getenv("RASK_RUNTIME_CHECKS");
     if (checks_env && checks_env[0] == '1') {
         rask_runtime_checks_enabled = 1;
