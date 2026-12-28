@@ -9480,6 +9480,12 @@ fn a_c_struct_goes_by_value() {
         "mixed 50",
         "seg 4321",
         "tri 321",
+        "pair after five 4391",
+        "pair after seven 4504",
+        "pair last 4355",
+        "pair last back 30 3 4",
+        "stamp no ints 79141",
+        "stamp no floats 329058",
         "back rect 3 4",
         "back vec2 1.5 2.5",
         "back vec2d 1.25 2.5",
@@ -9499,7 +9505,30 @@ fn a_c_struct_goes_by_value() {
         "called make stamp 70.5",
         "called make triple 321",
         "called make tri 765",
+        "called pair after five 4391",
+        "called pair after seven 4504",
+        "called pair last 4355",
         "called closure 45",
+    ] {
+        assert!(text.contains(expected), "expected `{expected}` in:\n{text}");
+    }
+}
+
+/// 128-bit integers to and from C. Each call sits where the System V and
+/// AArch64 register rules bend: an i128 with one register left goes on the
+/// stack and a later small argument takes that register (System V), or the
+/// register is skipped and every later argument follows it onto the stack
+/// (AArch64). Before #2392 the argument was cut to 64 bits.
+#[test]
+fn a_c_i128_crosses_both_ways() {
+    let (text, ok) = run_with_c_object("c_i128");
+    assert!(ok, "c_i128.rk should run:\n{text}");
+    for expected in [
+        "after one 1512366075204170930115394234220888866",
+        "after five 1512366075204170930115394234220888956",
+        "after seven 1512366075204170930115394234220889069",
+        "swap 36893488147419103233",
+        "called 3024732150408341860230788468441777733",
     ] {
         assert!(text.contains(expected), "expected `{expected}` in:\n{text}");
     }
