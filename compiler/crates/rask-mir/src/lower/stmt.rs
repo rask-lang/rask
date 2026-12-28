@@ -4439,10 +4439,6 @@ impl<'a> MirLowerer<'a> {
         let loop_block = self.builder.create_block();
         let exit_block = self.builder.create_block();
 
-        // CF25: allocate result slot so break-with-value can store to it
-        let result_local = self.builder.alloc_temp(MirType::I64);
-        self.builder.note_branch_result(result_local);
-
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
             target: loop_block,
         }));
@@ -4454,7 +4450,10 @@ impl<'a> MirLowerer<'a> {
             label: label.map(|s| s.to_string()),
             continue_block: loop_block,
             exit_block,
-            result_local: Some(result_local),
+            // A statement `loop` has no value: what `break v` hands out goes
+            // nowhere, as an `if` statement's arm values do. `lower_break`
+            // treats it as a dropped statement value.
+            result_local: None,
             ensure_depth,
         });
 
@@ -4489,15 +4488,21 @@ impl<'a> MirLowerer<'a> {
 
         if let Some(val_expr) = value {
             let (val_op, _) = self.lower_expr(val_expr)?;
-            // `break a` carries the resource out of the loop, so the loop's own
-            // `ensure` must not still close it on the way past. Emitted before
-            // `emit_scope_cleanup` below, which is the chain that would.
-            self.mark_consumed_by(val_expr);
             if let Some(result) = result_local {
+                // `break a` carries the resource out of the loop, so the loop's
+                // own `ensure` must not still close it on the way past. Emitted
+                // before `emit_scope_cleanup` below, which is the chain that
+                // would.
+                self.mark_consumed_by(val_expr);
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                     dst: result,
                     rvalue: MirRValue::Use(val_op),
                 }));
+            } else {
+                // A statement `loop`: the value is dropped here, so a fresh
+                // linear one is refused as a dropped statement value is, and
+                // a named one stays owed by its variable.
+                self.note_unnamed_linear(val_expr, &val_op);
             }
         }
 
