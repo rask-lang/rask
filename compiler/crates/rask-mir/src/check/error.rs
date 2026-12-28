@@ -716,6 +716,8 @@ pub enum OwnershipErrorKind {
         /// Where the capturing closure was written.
         captured_at: Span,
         second_closure: bool,
+        /// The holder is what a call lent the variable `mutate` answered.
+        lent_by_call: bool,
     },
 
     /// ER43: a wildcard pattern would silently drop a transitively-linear value.

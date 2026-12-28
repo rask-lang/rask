@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A Sequence built by a `mutate self` method writes the caller's value each
+// time it runs, so that value stays lent to the Sequence while it lives: no
+// discard, move or other write of it in between (E0878).
+//
+// The checker accepted `discard c` here, and iterating `s` afterwards pushed
+// onto the freed `c.log` (#2400).
+
+import sequence.Sequence
+
+struct Counter {
+    n: i64
+    log: Vec<string>
+}
+
+extend Counter {
+    func bump(mutate self) -> i64 {
+        self.n += 1
+        self.log.push("entry {self.n} long enough to live on the heap")
+        return self.n
+    }
+
+    func upto(mutate self, last: i64) -> Sequence<i64> {
+        return |yield| {
+            loop {
+                let v = self.bump()
+                if v > last || !yield(v) {
+                    return
+                }
+            }
+        }
+    }
+}
+
+func upto(mutate c: Counter, last: i64) -> Sequence<i64> {
+    return c.upto(last)
+}
+
+func main() {
+    mut c = Counter(n: 0, log: Vec.new())
+    let s = c.upto(3)
+    // ERROR: `c` freed while `s` still writes it [E0878]
+    discard c
+    for v in s {
+        println("got {v}")
+    }
+
+    mut d = Counter(n: 0, log: Vec.new())
+    let t = upto(mutate d, 3)
+    // ERROR: `d` written while `t` still writes it [E0878]
+    d.n = 10
+    for v in t {
+        println("got {v}")
+    }
+}

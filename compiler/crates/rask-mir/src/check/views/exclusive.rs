@@ -10,32 +10,57 @@
 //! (MC4): reading the variable after the last call is how the mutations are
 //! seen. So "while it lives" is liveness of the local holding the closure,
 //! or of any copy of it.
+//!
+//! A closure a call answers holds the same way whatever the call was lent
+//! `mutate`: `c.upto(3)` returning a `Sequence` built over `mutate self`
+//! writes `c` each time it runs, so `c` is held while that sequence lives
+//! (#2400).
 
 use std::collections::{HashMap, HashSet};
 
 use super::{tasks, Frame, Program};
 use crate::analysis::{cfg, uses};
-use crate::check::Finding;
+use super::limits::can_hold;
+use crate::check::{Finding, Modes};
 use crate::{BlockId, LocalId, MirOperand, MirRValue, MirStmtKind};
+use rask_ast::ty::ParamMode;
 
-pub(super) fn check(frame: &Frame, program: &Program) -> Vec<Finding> {
+pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
     let func = frame.func;
-    let creates: Vec<(LocalId, rask_ast::Span)> = func
+    let written = |closure: LocalId| -> HashSet<LocalId> {
+        tasks::footprint(frame, program, closure).0.into_iter().map(|r| r.root).collect()
+    };
+    let ty_of = |l: LocalId| func.locals.iter().chain(&func.params).find(|x| x.id == l).map(|x| &x.ty);
+    // The named variable a `mutate` argument lends.
+    let lent = |a: &MirOperand| {
+        let MirOperand::Local(a) = a else { return None };
+        let r = frame.region(*a).map(|r| r.root).unwrap_or_else(|| frame.place(*a).root);
+        frame.name_of(r).map(|_| r)
+    };
+    let creates: Vec<(LocalId, rask_ast::Span, HashSet<LocalId>, bool)> = func
         .blocks
         .iter()
         .flat_map(|b| &b.statements)
         .filter_map(|s| match &s.kind {
-            MirStmtKind::ClosureCreate { dst, .. } => Some((*dst, s.span)),
+            MirStmtKind::ClosureCreate { dst, .. } => Some((*dst, s.span, written(*dst), false)),
+            MirStmtKind::Call { dst: Some(dst), func: callee, args }
+                if callee.shape.is_none() && ty_of(*dst).and_then(can_hold) == Some(false) =>
+            {
+                let mutate = modes.get(&callee.name)?;
+                let held: HashSet<LocalId> = args
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| mutate.get(*j) == Some(&ParamMode::Mutate))
+                    .filter_map(|(_, a)| lent(a))
+                    .collect();
+                Some((*dst, s.span, held, true))
+            }
             _ => None,
         })
         .collect();
-    let written = |closure: LocalId| -> HashSet<LocalId> {
-        tasks::footprint(frame, program, closure).0.into_iter().map(|r| r.root).collect()
-    };
     let mut live_out: Option<HashMap<BlockId, HashSet<LocalId>>> = None;
     let mut found = Vec::new();
-    for (closure, captured_at) in creates {
-        let held = written(closure);
+    for (closure, captured_at, held, lent_by_call) in creates {
         if held.is_empty() {
             continue;
         }
@@ -75,7 +100,7 @@ pub(super) fn check(frame: &Frame, program: &Program) -> Vec<Finding> {
             // later access is the same mistake.
             if let Some((var, second_closure, at)) = hits.pop() {
                 let name = frame.name_of(var).unwrap_or_else(|| "a captured value".to_string());
-                found.push(Finding::CaptureHeld { name, holder: holder.clone(), captured_at, second_closure, at });
+                found.push(Finding::CaptureHeld { name, holder: holder.clone(), captured_at, second_closure, lent_by_call, at });
                 break 'blocks;
             }
         }
