@@ -1408,7 +1408,7 @@ impl CodeGenerator {
         extern_decls: &[crate::ExternFuncSig],
         layouts: &[StructLayout],
     ) -> CodegenResult<()> {
-        use rask_mir::c_call::{CArg, CRet, CallConv, CallPlan};
+        use rask_mir::c_call::{CArg, CRet, CallConv, CallPlan, Slot};
         use cranelift_codegen::ir::ArgumentPurpose;
 
         let conv: CallConv = self.c_call_conv();
@@ -1421,13 +1421,38 @@ impl CodeGenerator {
                 continue;
             }
             let mut sig = self.module.make_signature();
-            let mut plan = Vec::with_capacity(decl.param_types.len());
-            for param_ty in &decl.param_types {
-                let mir_ty = extern_type_to_mir(param_ty);
-                let cl_ty = mir_to_cranelift_type(&mir_ty)?;
-                let arg = rask_mir::c_call::classify(conv, param_ty, layouts);
-                match &arg {
-                    CArg::Scalar => sig.params.push(AbiParam::new(cl_ty)),
+            let mut plan: Vec<CArg> = decl
+                .param_types
+                .iter()
+                .map(|t| rask_mir::c_call::classify(conv, t, layouts))
+                .collect();
+            let ret = match &decl.ret_ty {
+                Some(ret) => rask_mir::c_call::classify_return(conv, ret, layouts),
+                None => CRet::Scalar,
+            };
+            let indirect = matches!(ret, CRet::Indirect);
+            let slots = match rask_mir::c_call::arrange(conv, &plan, indirect) {
+                Ok(slots) => slots,
+                // No order puts this struct where C reads it, so a call is
+                // refused and the order declared doesn't matter.
+                Err(j) => {
+                    plan[j] = CArg::Unsupported;
+                    (0..plan.len()).map(Slot::Arg).collect()
+                }
+            };
+            for slot in &slots {
+                let i = match slot {
+                    Slot::Arg(i) => *i,
+                    Slot::Pad => {
+                        sig.params.push(AbiParam::new(types::I64));
+                        continue;
+                    }
+                };
+                match &plan[i] {
+                    CArg::Scalar(_) => {
+                        let mir_ty = extern_type_to_mir(&decl.param_types[i]);
+                        sig.params.push(AbiParam::new(mir_to_cranelift_type(&mir_ty)?));
+                    }
                     CArg::Registers(pieces) => {
                         for p in pieces {
                             sig.params.push(AbiParam::new(piece_type(p.kind)));
@@ -1439,14 +1464,11 @@ impl CodeGenerator {
                     )),
                     // The address of the caller's copy; a call through an
                     // unsupported plan is refused before it is made.
-                    CArg::ByAddress(_) | CArg::Unsupported => sig.params.push(AbiParam::new(types::I64)),
+                    CArg::ByAddress(_) | CArg::Int128ByAddress | CArg::Unsupported => {
+                        sig.params.push(AbiParam::new(types::I64))
+                    }
                 }
-                plan.push(arg);
             }
-            let ret = match &decl.ret_ty {
-                Some(ret) => rask_mir::c_call::classify_return(conv, ret, layouts),
-                None => CRet::Scalar,
-            };
             match (&ret, &decl.ret_ty) {
                 (CRet::Registers(pieces), _) => {
                     for p in pieces {
@@ -1460,6 +1482,7 @@ impl CodeGenerator {
                     types::I64,
                     ArgumentPurpose::StructReturn,
                 )),
+                (CRet::Int128InVector, _) => sig.returns.push(AbiParam::new(types::I64X2)),
                 // Refused at the call, with the function's name.
                 (CRet::Unsupported, _) => {}
                 (CRet::Scalar, Some(ret)) => {
@@ -1471,8 +1494,9 @@ impl CodeGenerator {
                 }
                 (CRet::Scalar, None) => {}
             }
-            if plan.iter().any(|a| !matches!(a, CArg::Scalar)) || !matches!(ret, CRet::Scalar) {
-                self.c_abi_plans.insert(decl.name.clone(), CallPlan { args: plan, ret });
+            let call_plan = CallPlan { args: plan, ret, slots };
+            if !call_plan.is_plain() {
+                self.c_abi_plans.insert(decl.name.clone(), call_plan);
             }
             let func_id = self.module
                 .declare_function(link, Linkage::Import, &sig)
@@ -1556,12 +1580,11 @@ impl CodeGenerator {
                 program_fn_symbol(&mir_fn.name)
             };
 
-            // C calls it with a struct by value: the exported name goes to a
-            // thunk that follows C's rules, and the body keeps Rask's.
+            // C calls it with a struct by value or a 128-bit integer it
+            // places its own way: the exported name goes to a thunk that
+            // follows C's rules, and the body keeps Rask's.
             let func_id = match self.c_entry_plan(mir_fn) {
-                Some((params, ret)) => {
-                    self.declare_c_entry(mir_fn, &export_name, &sig, params, ret)?
-                }
+                Some(plan) => self.declare_c_entry(mir_fn, &export_name, &sig, plan)?,
                 None => self.module
                     .declare_function(&export_name, linkage, &sig)
                     .map_err(|e| CodegenError::CraneliftError(e.to_string()))?,

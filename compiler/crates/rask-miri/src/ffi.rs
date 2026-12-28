@@ -72,9 +72,11 @@ enum Kind {
     /// Two eightbytes, as a struct.
     ///
     /// Workaround: matches `__int128` on x86-64, where both go in a register
-    /// pair or both on the stack. On aarch64 `__int128` wants an even
-    /// register pair and a struct doesn't, so an `i128` crossing to C there
-    /// can land in the wrong registers.
+    /// pair or both on the stack. On aarch64 a user extern's signature
+    /// already carries a pad argument for the odd register `__int128` skips,
+    /// but once on the stack `__int128` is 16-aligned and this struct only
+    /// 8, so one that follows an odd number of stack words lands 8 bytes
+    /// early (#2303).
     I128,
 }
 

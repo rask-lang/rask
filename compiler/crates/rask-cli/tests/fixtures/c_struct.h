@@ -9,7 +9,8 @@
    Triple   24 bytes, too big for registers — copied onto the stack
    Rgba      4 bytes, one integer piece
    Seg      16 bytes, two Vec2 — four floats behind two nested structs
-   Tri      12 bytes, a float[2] and a float — three floats behind an array */
+   Tri      12 bytes, a float[2] and a float — three floats behind an array
+   Pair     16 bytes, two integer pieces */
 
 typedef struct { int width; int height; } Rect;
 typedef struct { float x; float y; } Vec2;
@@ -19,6 +20,7 @@ typedef struct { long a; long b; long c; } Triple;
 typedef struct { unsigned char r, g, b, a; } Rgba;
 typedef struct { Vec2 a; Vec2 b; } Seg;
 typedef struct { float v[2]; float w; } Tri;
+typedef struct { long a; long b; } Pair;
 
 int rask_test_area(Rect r);
 float rask_test_vec2_sum(Vec2 v);
@@ -29,6 +31,12 @@ int rask_test_rgba(Rgba c);
 int rask_test_mixed(Rect r, int k, Vec2d v);
 float rask_test_seg(Seg s);
 float rask_test_tri(Tri t);
+/* A two-register struct with one integer register left goes on the stack
+   whole. System V gives that register to the next word (after five);
+   AArch64 leaves it empty and puts every later word on the stack (after
+   seven). */
+long rask_test_pair_after_five(long a, long b, long c, long d, long e, Pair p, long f);
+long rask_test_pair_after_seven(long a, long b, long c, long d, long e, long f, long g, Pair p, long h);
 /* The same classes coming back: a returned struct travels by its own rule
    (registers by class, or a hidden pointer for Triple). */
 Rect rask_test_make(int w, int h);
@@ -52,3 +60,5 @@ float rask_test_call_make_vec2(Vec2 (*f)(float, float));
 double rask_test_call_make_stamp(Stamp (*f)(double, long));
 long rask_test_call_make_triple(Triple (*f)(long, long, long));
 float rask_test_call_make_tri(Tri (*f)(float));
+long rask_test_call_pair_after_five(long (*f)(long, long, long, long, long, Pair, long));
+long rask_test_call_pair_after_seven(long (*f)(long, long, long, long, long, long, long, Pair, long));

@@ -10,6 +10,12 @@ float rask_test_vec2_sum(Vec2 v) { return v.x + v.y; }
 double rask_test_vec2d_sum(Vec2d v) { return v.x + v.y; }
 double rask_test_stamp(Stamp s) { return s.t + (double)s.id; }
 long rask_test_triple(Triple t) { return t.a + t.b * 10 + t.c * 100; }
+long rask_test_pair_after_five(long a, long b, long c, long d, long e, Pair p, long f) {
+    return a + 2 * b + 3 * c + 4 * d + 5 * e + 100 * p.a + 1000 * p.b + 6 * f;
+}
+long rask_test_pair_after_seven(long a, long b, long c, long d, long e, long f, long g, Pair p, long h) {
+    return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 100 * p.a + 1000 * p.b + 8 * h;
+}
 int rask_test_rgba(Rgba c) { return c.r + c.g * 10 + c.b * 100 + c.a * 1000; }
 int rask_test_mixed(Rect r, int k, Vec2d v) {
     return r.width * r.height + k + (int)(v.x + v.y);
@@ -48,4 +54,12 @@ int rask_test_call_make(Rect (*f)(int, int)) { Rect r = f(3, 4); return r.width 
 float rask_test_call_make_vec2(Vec2 (*f)(float, float)) { Vec2 v = f(1.5f, 2.5f); return v.x + v.y * 10; }
 double rask_test_call_make_stamp(Stamp (*f)(double, long)) { Stamp s = f(0.5, 7); return s.t + (double)s.id * 10; }
 long rask_test_call_make_triple(Triple (*f)(long, long, long)) { Triple t = f(1, 2, 3); return t.a + t.b * 10 + t.c * 100; }
+long rask_test_call_pair_after_five(long (*f)(long, long, long, long, long, Pair, long)) {
+    Pair p = { 3, 4 };
+    return f(1, 2, 3, 4, 5, p, 6);
+}
+long rask_test_call_pair_after_seven(long (*f)(long, long, long, long, long, long, long, Pair, long)) {
+    Pair p = { 3, 4 };
+    return f(1, 2, 3, 4, 5, 6, 7, p, 8);
+}
 float rask_test_call_make_tri(Tri (*f)(float)) { Tri t = f(5); return t.v[0] + t.v[1] * 10 + t.w * 100; }
