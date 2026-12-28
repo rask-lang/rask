@@ -1030,14 +1030,28 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("every value needs a known type before it can be compiled — guessing one would silently pick the wrong size for a float, a string, or a struct")
             }
 
-            UnsettledInstance { ty, used_as, headers, span } => {
+            UnsettledInstance { ty, used_as, headers, example, span } => {
                 let written = headers.iter().map(|h| format!("`{h}`")).collect::<Vec<_>>().join(" and ");
-                let example = headers.first().cloned().unwrap_or_else(|| format!("{ty}<…>"));
+                let (primary, why) = if headers.len() == 1 {
+                    (
+                        format!("{used_as} only for {written}, and this value's type argument is still open"),
+                        "that block is written for one instance; with the argument open, nothing says this value is it",
+                    )
+                } else {
+                    (
+                        format!("{used_as} for {written}, and this value's type argument is still open"),
+                        "each of those blocks has its own body; with the argument open, nothing says which one runs",
+                    )
+                };
+                let fix = match example {
+                    Some(example) => format!("say which: give it a type, `let v: {example} = …`"),
+                    None => format!("say which: give it a type, with `{ty}`'s arguments filled in"),
+                };
                 Diagnostic::error(format!("couldn't work out which `{}` this is", ty))
                     .with_code("E0361")
-                    .with_primary(*span, format!("its type argument is still open, and {used_as} only for {written}"))
-                    .with_fix(format!("say which: bind it with a type, `let v: {example} = …`"))
-                    .with_why("each of those blocks has its own body; with the argument open, nothing says which one runs")
+                    .with_primary(*span, primary)
+                    .with_fix(fix)
+                    .with_why(why)
             }
 
             SingleLetterTypeName { name, kind, span } => {

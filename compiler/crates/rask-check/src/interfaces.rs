@@ -1381,7 +1381,7 @@ impl<'a> InterfaceChecker<'a> {
             let decl_params = self.types.get(*base).map(|d| d.type_params().to_vec()).unwrap_or_default();
             methods
                 .iter()
-                .filter(|m| !settled || self.types.header_fits(m, *base, args))
+                .filter(|m| !settled || self.types.header_fit(m, *base, args) == crate::checker::Fit::Yes)
                 .filter(|m| self.meets_owner_bounds(m, &decl_params, args))
                 .map(|m| {
                     // The second of two blocks declaring `to_string` files it

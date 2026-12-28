@@ -1956,7 +1956,7 @@ impl TypeTable {
         if candidates.len() < 2 && !settled {
             return candidates.first().copied();
         }
-        candidates.into_iter().find(|m| self.header_fits(m, id, args))
+        candidates.into_iter().find(|m| self.header_fit(m, id, args) == Fit::Yes)
     }
 
     /// The name of the `to_string` that renders `recv`, when it's one filed
@@ -2473,7 +2473,7 @@ impl TypeTable {
         if args.iter().any(|GenericArg::Type(t)| t.has_unsolved_var()) {
             return true;
         }
-        headers.iter().any(|(patterns, header_params)| self.patterns_fit(patterns, header_params, type_id, args))
+        headers.iter().any(|(patterns, header_params)| self.patterns_fit(patterns, header_params, type_id, args) == Fit::Yes)
     }
 
     /// Check if a name is registered.
@@ -2618,7 +2618,7 @@ impl TypeTable {
         methods
             .iter()
             .filter(|m| m.self_param == SelfParam::Take && m.is_public)
-            .filter(|m| self.header_fits(m, id, &args))
+            .filter(|m| self.header_fit(m, id, &args) != Fit::No)
             .flat_map(|m| {
                 let call = format!("{}.{}({})", name, m.name, if m.params.is_empty() { "" } else { "…" });
                 // The method's types are spelled with its `extend` header's
@@ -2642,28 +2642,35 @@ impl TypeTable {
             .collect()
     }
 
-    /// Whether the receiver arguments `args` (names resolved) fit the header
-    /// of the `extend` block that declared `sig`. A concrete part has to be
-    /// the argument; a parameter binds anything.
-    pub fn header_fits(&self, sig: &MethodSig, base: TypeId, args: &[GenericArg]) -> bool {
+    /// Whether the receiver arguments `args` (names resolved, variables
+    /// applied) fit the header of the `extend` block that declared `sig`. A
+    /// concrete part has to be the argument; a parameter binds anything.
+    /// `Open` when the answer waits on an inference variable: `Two<string, B>`
+    /// against a `Two<?, i64>`.
+    pub fn header_fit(&self, sig: &MethodSig, base: TypeId, args: &[GenericArg]) -> Fit {
         self.patterns_fit(&sig.owner_patterns, &sig.header_params, base, args)
     }
 
-    /// `header_fits` for a header given by its patterns and parameter names.
-    pub fn patterns_fit(&self, patterns: &[TypeExpr], header_params: &[String], base: TypeId, args: &[GenericArg]) -> bool {
+    /// `header_fit` for a header given by its patterns and parameter names.
+    pub fn patterns_fit(&self, patterns: &[TypeExpr], header_params: &[String], base: TypeId, args: &[GenericArg]) -> Fit {
         if patterns.is_empty() {
-            return true;
+            return Fit::Yes;
         }
         if patterns.len() != args.len() {
-            return false;
+            return Fit::No;
         }
         let params = self.get(base).map(|d| d.type_params().to_vec()).unwrap_or_default();
         let is_param = |n: &str| header_params.iter().any(|p| p == n) || params.iter().any(|p| p == n);
-        let mut binds = HashMap::new();
-        patterns
+        let mut state = FitState::default();
+        let fits = patterns
             .iter()
             .zip(args)
-            .all(|(pattern, GenericArg::Type(actual))| self.pattern_fits(pattern, actual, &is_param, &mut binds))
+            .all(|(pattern, GenericArg::Type(actual))| self.pattern_fits(pattern, actual, &is_param, &mut state));
+        match (fits, state.open) {
+            (false, _) => Fit::No,
+            (true, false) => Fit::Yes,
+            (true, true) => Fit::Open,
+        }
     }
 
     /// One header argument against the receiver's. Compared as written
@@ -2674,30 +2681,43 @@ impl TypeTable {
     /// A parameter binds what it meets, and meets the same type everywhere
     /// it appears: `Two<A, A>` is not `Two<i64, string>`. Wrappers are taken
     /// apart, so `Box2<T?>` fits `Box2<i64?>` and not `Box2<i64>`.
+    ///
+    /// `false` is a definite no. `true` with `state.open` set means "fits so
+    /// far, if the variables it met turn out right".
     fn pattern_fits(
         &self,
         pattern: &TypeExpr,
         actual: &Type,
         is_param: &dyn Fn(&str) -> bool,
-        binds: &mut HashMap<String, Type>,
+        state: &mut FitState,
     ) -> bool {
-        let mut all = |parts: Vec<(&TypeExpr, &Type)>, binds: &mut HashMap<String, Type>| {
-            parts.into_iter().all(|(p, a)| self.pattern_fits(p, a, is_param, binds))
+        let all = |parts: Vec<(&TypeExpr, &Type)>, state: &mut FitState| {
+            parts.into_iter().all(|(p, a)| self.pattern_fits(p, a, is_param, state))
         };
+        let bare_param = matches!(pattern, TypeExpr::Named { path, args } if args.is_empty() && path.len() == 1 && is_param(&path[0]));
+        if !bare_param && matches!(actual, Type::Var(_)) {
+            state.open = true;
+            return true;
+        }
         match pattern {
-            TypeExpr::Named { path, args } if args.is_empty() && path.len() == 1 && is_param(&path[0]) => {
+            TypeExpr::Named { path, .. } if bare_param => {
                 let actual = self.resolve_type_names(actual);
-                match binds.get(&path[0]) {
-                    Some(bound) => *bound == actual || bound.has_unsolved_var() || actual.has_unsolved_var(),
+                match state.binds.get(&path[0]) {
+                    Some(bound) if *bound == actual => true,
+                    Some(bound) if bound.has_unsolved_var() || actual.has_unsolved_var() => {
+                        state.open = true;
+                        true
+                    }
+                    Some(_) => false,
                     None => {
-                        binds.insert(path[0].clone(), actual);
+                        state.binds.insert(path[0].clone(), actual);
                         true
                     }
                 }
             }
             TypeExpr::Tuple(parts) => {
                 let Type::Tuple(elems) = actual else { return false };
-                parts.len() == elems.len() && all(parts.iter().zip(elems).collect(), binds)
+                parts.len() == elems.len() && all(parts.iter().zip(elems).collect(), state)
             }
             TypeExpr::Named { path, args } if !args.is_empty() => {
                 let (head, actual_args) = match actual {
@@ -2707,14 +2727,14 @@ impl TypeTable {
                 };
                 head.trim() == path.join(".")
                     && args.len() == actual_args.len()
-                    && all(args.iter().zip(actual_args.iter().map(|GenericArg::Type(a)| &**a)).collect(), binds)
+                    && all(args.iter().zip(actual_args.iter().map(|GenericArg::Type(a)| &**a)).collect(), state)
             }
             TypeExpr::Optional(inner) => {
-                actual.as_option().is_some_and(|a| self.pattern_fits(inner, a, is_param, binds))
+                actual.as_option().is_some_and(|a| self.pattern_fits(inner, a, is_param, state))
             }
             TypeExpr::Result { ok, err } => match actual {
                 Type::Result { ok: a_ok, err: a_err } if **a_err != Type::None => {
-                    self.pattern_fits(ok, a_ok, is_param, binds) && self.pattern_fits(err, a_err, is_param, binds)
+                    self.pattern_fits(ok, a_ok, is_param, state) && self.pattern_fits(err, a_err, is_param, state)
                 }
                 _ => false,
             },
@@ -2725,13 +2745,19 @@ impl TypeTable {
                     (Ok(_), ArrayLen::Of(_)) => true,
                     (Err(_), _) => true,
                 };
-                len_fits && self.pattern_fits(elem, a_elem, is_param, binds)
+                len_fits && self.pattern_fits(elem, a_elem, is_param, state)
             }
             // Any other part that names a parameter (a function type) binds
             // whatever is there.
             _ if pattern.mentions(is_param) => true,
-            _ => super::parse_type::resolve_type_expr(pattern, self)
-                .is_ok_and(|t| self.resolve_type_names(&t) == self.resolve_type_names(actual)),
+            _ => match super::parse_type::resolve_type_expr(pattern, self) {
+                Ok(t) if self.resolve_type_names(&t) == self.resolve_type_names(actual) => true,
+                Ok(_) if actual.has_unsolved_var() => {
+                    state.open = true;
+                    true
+                }
+                _ => false,
+            },
         }
     }
 
@@ -4477,4 +4503,19 @@ enum Spelling {
     Declared,
     /// `Declared`, with a dependency's path in front (`libpkg.Cat`).
     Shown,
+}
+
+/// Whether a receiver fits an `extend` block's header (`TypeTable::header_fit`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    Yes,
+    No,
+    /// Fits if the inference variables it met settle the right way.
+    Open,
+}
+
+#[derive(Default)]
+struct FitState {
+    binds: HashMap<String, Type>,
+    open: bool,
 }

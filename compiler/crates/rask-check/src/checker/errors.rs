@@ -123,8 +123,9 @@ pub enum TypeError {
     /// Inference finished with a value's type argument still open, and
     /// which body runs depends on it: the method (or the interface's
     /// methods) comes from blocks written for particular instances
-    /// (`extend Opt<string>`). A named binding gets `UnresolvedType`; this
-    /// is for a temporary, which nothing else reports (#2568).
+    /// (`extend Opt<string>`). A named binding gets `UnresolvedType` instead,
+    /// at the binding; this is for a temporary, which nothing else reports
+    /// (#2568).
     #[error("couldn't work out which `{ty}` this is")]
     UnsettledInstance {
         /// The type's name, without the open argument.
@@ -134,6 +135,8 @@ pub enum TypeError {
         used_as: String,
         /// The headers of the blocks that could supply it.
         headers: Vec<String>,
+        /// A header with every argument written out, to show as the fix.
+        example: Option<String>,
         span: Span,
     },
     #[error("arity mismatch: expected {expected} arguments, found {found}")]

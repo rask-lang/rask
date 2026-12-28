@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// A temporary whose type argument nothing settles is fine where every
-// instance shares one body: a block written for all of them (#2568).
+// A temporary whose type argument nothing settles is fine where that
+// argument doesn't pick the body: a block written for every instance, or
+// blocks told apart by an argument that is settled (#2568).
 
 interface Shout {
     func shout(self) -> string
@@ -23,4 +24,32 @@ test "an open temporary takes the block every instance shares" {
     assert Opt.Nothing.shout() == "any"
     let s: any Shout = Opt.Nothing
     assert s.shout() == "any"
+}
+
+enum Two<A, B> {
+    L(A)
+    R(B)
+}
+
+extend Two<string, B> {
+    public func side(self) -> string {
+        return "string"
+    }
+}
+
+extend Two<i64, B> {
+    public func side(self) -> string {
+        return "int"
+    }
+}
+
+test "blocks told apart by the settled argument" {
+    assert Two.L("x").side() == "string"
+    assert Two.L(5).side() == "int"
+}
+
+test "a header with a shape fits what is known of the receiver" {
+    let names = Vec.from(["a", "b"])
+    let m: Map<string, Vec<i64>> = names.as_sequence().map(|n| (n, Vec.new())).to_map()
+    assert m.len() == 2
 }
