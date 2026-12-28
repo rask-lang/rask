@@ -140,6 +140,16 @@ fn lower_then<R>(
         }
     }
 
+    let mut rendered = std::collections::BTreeMap::new();
+    for slot in input.mono.vtables.values().flat_map(|vt| &vt.slots) {
+        if let Some(ty) = &slot.rendered {
+            rendered.entry(slot.symbol.clone()).or_insert(ty);
+        }
+    }
+    functions.extend(
+        rendered.into_iter().map(|(name, ty)| rask_mir::lower::MirLowerer::lower_render_thunk(&name, ty, &ctx)),
+    );
+
     for mono_fn in &input.mono.functions {
         if entry.replaces_main() && mono_fn.name == "main" {
             continue;

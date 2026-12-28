@@ -946,6 +946,9 @@ impl Frame<'_> {
             }
             MirStmtKind::Assign { rvalue: MirRValue::WrapSome(op), .. } => vec![op],
             MirStmtKind::Store { value, .. } => vec![value],
+            // A box that owns its value took it; one that lends it (a
+            // borrowing `any` argument) left it with its name.
+            MirStmtKind::InterfaceBox { value, owns_value: true, .. } => vec![value],
             _ => Vec::new(),
         }
     }

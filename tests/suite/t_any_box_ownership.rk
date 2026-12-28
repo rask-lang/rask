@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An `any I` box owns its value when the value is handed over, and only lends
+// it when the call merely reads it. Each test is one way this went wrong.
+
+interface Named {
+    func name(self) -> string
+}
+
+struct Bag {
+    items: Vec<i64>
+    n: i64
+}
+
+Bag implements Named {
+    func name(self) -> string {
+        return "bag{self.n} {self.items.len()}"
+    }
+}
+
+func show(x: any Named) -> string {
+    return x.name()
+}
+
+func keep(take x: any Named) -> any Named {
+    return x
+}
+
+func boxed(take b: Bag) -> any Named {
+    return b as any Named
+}
+
+// #2311: a box built for a borrowed parameter lends; one that is kept owns.
+test "a borrowed box leaves the value with its owner" {
+    let s = Bag(items: Vec.from([1, 2]), n: 1)
+    assert show(s) == "bag1 2"
+    assert show(s as any Named) == "bag1 2"
+    assert s.items.len() == 2
+    mut v: Vec<any Named> = Vec.new()
+    v.push(s)
+    let k = keep(Bag(items: Vec.from([3]), n: 2))
+    assert k.name() == "bag2 1"
+    v.push(boxed(Bag(items: Vec.new(), n: 3)))
+    assert v[0].name() == "bag1 2"
+    assert v[1].name() == "bag3 0"
+}
+
+interface Look {
+    func look(self) -> usize
+}
+
+string implements Look {
+    func look(self) -> usize {
+        return self.len()
+    }
+}
+
+// #2310: boxing a string takes a reference, so the same string boxes twice.
+test "one string boxed twice" {
+    let n = 3
+    let t = "another heap string {n} padded out a lot"
+    mut v: Vec<any Look> = Vec.new()
+    v.push(t)
+    v.push(t)
+    let a: any Look = t
+    assert v[0].look() == 38
+    assert v[1].look() == 38
+    assert a.look() == 38
+    assert t.len() == 38
+}
+
+interface Floaty {
+    func flt(self, x: f64) -> f64
+}
+
+struct Pt {
+    v: f64
+}
+
+Pt implements Floaty {
+    func flt(self, x: f64) -> f64 {
+        return self.v + x
+    }
+}
+
+f64 implements Floaty {
+    func flt(self, x: f64) -> f64 {
+        return self + x
+    }
+}
+
+func through(s: any Floaty) -> f64 {
+    return s.flt(0.25)
+}
+
+interface Bump {
+    func bump(self, by: f32) -> f32
+}
+
+struct Plain {
+    k: f32
+}
+
+Plain implements Bump {
+    func bump(self, by: f32) -> f32 {
+        return self.k + by
+    }
+}
+
+// #2309: a float literal passed through a vtable went in an integer register.
+test "float literals through a vtable" {
+    assert through(Pt(v: 1.5)) == 1.75
+    let f: f64 = 1.5
+    assert through(f) == 1.75
+    let b: any Bump = Plain(k: 1.5)
+    assert b.bump(0.25) == 1.75
+}
+
+func render(x: any Displayable) -> string {
+    return x.to_string()
+}
+
+// #2312: a builtin boxed as `any Displayable` had no `to_string` in its vtable.
+test "builtins box as any Displayable" {
+    let a: i64 = 42
+    assert render(a) == "42"
+    assert render(true) == "true"
+    assert render('z') == "z"
+    let f: f64 = 2.5
+    assert render(f) == "2.5"
+    let s = "str"
+    assert render(s) == "str"
+    let b: u8 = 200
+    assert render(b) == "200"
+    let c: i32 = -7
+    assert render(c) == "-7"
+    let g: f32 = 1.5
+    assert render(g) == "1.5"
+    mut v: Vec<any Displayable> = Vec.new()
+    v.push(a)
+    v.push(s)
+    assert v[0].to_string() == "42"
+    assert v[1].to_string() == "str"
+    assert s == "str"
+}

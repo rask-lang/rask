@@ -928,6 +928,16 @@ impl<'a> MirLowerer<'a> {
         self.ctx.enum_of(&ty).map(|(idx, l)| MirType::Enum(EnumLayoutId::new(idx, l.size, l.align)))
     }
 
+    /// Whether a box made at `site` from `value` owns what it holds. It does
+    /// unless a named value is boxed straight into a borrowing parameter:
+    /// that box lives for the call and lends the value, which stays usable.
+    /// Anywhere else a named value moves into the box (a counted one, a
+    /// string, gives it a reference of its own), so the box can be stored,
+    /// pushed or returned and its release is the only one (#2310, #2311).
+    fn box_owns_value(&self, site: rask_ast::NodeId, value: &ExprKind) -> bool {
+        self.borrowed_arg != Some(site) || Self::builds_its_value(value)
+    }
+
     /// Is the expression a value written right here, which nothing else names?
     /// A box made from one is its only owner. A call's result is the caller's
     /// and has no name, so `pile() as any Keeper` owns its `Pile`; a box
@@ -1442,15 +1452,20 @@ impl<'a> MirLowerer<'a> {
             true => self.lower_mutate_into_any(arg)?,
             false => None,
         };
+        let borrowed = smut.is_none() && !agg_mut && sig.is_some_and(|s| !s.takes.contains(&param));
         let (op, mir_ty) = match lowered {
             Some(r) => r,
-            None => self.lower_call_arg(arg, smut.as_ref(), agg_mut)?,
+            None => {
+                let outer = std::mem::replace(&mut self.borrowed_arg, borrowed.then_some(arg.id));
+                let r = self.lower_call_arg(arg, smut.as_ref(), agg_mut);
+                self.borrowed_arg = outer;
+                r?
+            }
         };
         let declared = sig
             .and_then(|s| s.param_tys.get(param))
             .and_then(|o| o.as_ref())
             .map(|t| self.ctx.type_to_mir(t));
-        let borrowed = smut.is_none() && !agg_mut && sig.is_some_and(|s| !s.takes.contains(&param));
         Ok(match declared {
             Some(dst_ty) => self.coerce_arg(op, mir_ty, &dst_ty, borrowed),
             None => (op, mir_ty),
@@ -1779,7 +1794,7 @@ impl<'a> MirLowerer<'a> {
         if !matches!(ty, MirType::InterfaceObject { .. }) {
             if let Some(boxed) = self.ctx.interface_coercions.get(&expr.id).cloned() {
                 let concrete = self.ctx.lookup_raw_type(expr.id).map(std::borrow::Cow::into_owned);
-                let owns_value = Self::builds_its_value(&expr.kind);
+                let owns_value = self.box_owns_value(expr.id, &expr.kind);
                 return self.emit_interface_box(op, &ty, concrete.as_ref(), &boxed, owns_value);
             }
         }
@@ -2543,7 +2558,7 @@ impl<'a> MirLowerer<'a> {
             if let Some(boxed) = self.ctx.interface_casts.get(&cast).cloned() {
                 let (val, concrete_mir_ty) = self.lower_expr(expr)?;
                 let concrete = self.ctx.lookup_raw_type(expr.id).map(std::borrow::Cow::into_owned);
-                let owns_value = Self::builds_its_value(&expr.kind);
+                let owns_value = self.box_owns_value(cast, &expr.kind);
                 return self.emit_interface_box(val, &concrete_mir_ty, concrete.as_ref(), &boxed, owns_value);
             }
 
@@ -11288,21 +11303,7 @@ impl<'a> MirLowerer<'a> {
                 return Ok(Some((obj_op.clone(), MirType::Buffer)));
             }
             if !has_own_to_string && !is_user_aggregate {
-                let func_name = match obj_ty {
-                    MirType::I64 | MirType::I32 | MirType::I16 | MirType::I8 => "rask_i64_to_string",
-                    // Unsigned values print unsigned. Shared with the signed
-                    // helper, `u8` 200 came out as -56 (#326).
-                    MirType::U64 | MirType::U32 | MirType::U16 | MirType::U8 => "rask_u64_to_string",
-                    // 128-bit values need their own renderers: the 64-bit ones
-                    // take the low half and print a different number (#762).
-                    MirType::I128 => "rask_i128_to_string",
-                    MirType::U128 => "rask_u128_to_string",
-                    MirType::F64 => "rask_f64_to_string",
-                    MirType::F32 => "rask_f32_to_string",
-                    MirType::Bool => "rask_bool_to_string",
-                    MirType::Char => "rask_char_to_string",
-                    _ => "rask_i64_to_string",
-                };
+                let func_name = scalar_render_fn(obj_ty);
                 let result_local = self.builder.alloc_temp(MirType::Buffer);
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: Some(result_local),
@@ -11778,6 +11779,7 @@ impl<'a> MirLowerer<'a> {
                     // value, so `r.read(mutate buf)` through an `any Reader`
                     // filled nothing and read `buf.len()` as 0.
                     let mut sig = super::FuncSig::returning(MirType::Void);
+                    let mut arg_tys = Vec::with_capacity(args.len());
                     for arg in args {
                         let mode = match arg.mode {
                             rask_ast::expr::ArgMode::Mutate | rask_ast::expr::ArgMode::Deleting => {
@@ -11793,11 +11795,27 @@ impl<'a> MirLowerer<'a> {
                         let (scalar, aggregate) = super::mutate_param_passing(mode, "", &ty);
                         sig.scalar_mutate_params.push(scalar);
                         sig.aggregate_mutate_params.push(aggregate);
+                        arg_tys.push(ty);
                     }
                     let wb_mark = self.elem_writebacks.len();
                     let mut arg_operands = Vec::new();
                     for (i, arg) in args.iter().enumerate() {
                         let (op, _) = self.lower_arg_for_param(&arg.expr, Some(&sig), i)?;
+                        // The callee is behind a vtable, so codegen builds the
+                        // call's signature from the arguments' types, and a
+                        // bare constant has none: `s.flt(0.25)` went in an
+                        // integer register and the body read 0.0 (#2309).
+                        let op = match op {
+                            MirOperand::Constant(_) => {
+                                let typed = self.builder.alloc_temp(arg_tys[i].clone());
+                                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                                    dst: typed,
+                                    rvalue: MirRValue::Use(op),
+                                }));
+                                MirOperand::Local(typed)
+                            }
+                            op => op,
+                        };
                         arg_operands.push(op);
                     }
                     // Resolve return type from type checker or fall back to i64
@@ -12330,3 +12348,23 @@ enum ElemBorrow {
 /// Interfaces the compiler provides for every type: their methods (`clone`,
 /// `hash`, `eq`, `compare`, `to_string`, `debug`) can be called on any value.
 const EVERY_TYPE_INTERFACES: [&str; 6] = ["Equal", "Comparable", "Hashable", "Cloneable", "Displayable", "Debug"];
+
+/// The runtime function that writes a scalar as text, what `x.to_string()`
+/// on a number, `bool` or `char` calls.
+pub(crate) fn scalar_render_fn(ty: &MirType) -> &'static str {
+    match ty {
+        MirType::I64 | MirType::I32 | MirType::I16 | MirType::I8 => "rask_i64_to_string",
+        // Unsigned values print unsigned. Shared with the signed
+        // helper, `u8` 200 came out as -56 (#326).
+        MirType::U64 | MirType::U32 | MirType::U16 | MirType::U8 => "rask_u64_to_string",
+        // 128-bit values need their own renderers: the 64-bit ones
+        // take the low half and print a different number (#762).
+        MirType::I128 => "rask_i128_to_string",
+        MirType::U128 => "rask_u128_to_string",
+        MirType::F64 => "rask_f64_to_string",
+        MirType::F32 => "rask_f32_to_string",
+        MirType::Bool => "rask_bool_to_string",
+        MirType::Char => "rask_char_to_string",
+        _ => "rask_i64_to_string",
+    }
+}
