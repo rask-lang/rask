@@ -4160,8 +4160,7 @@ impl<'a> MirLowerer<'a> {
         let shared = if lc == rc {
             lc
         } else if Self::same_number_family(&lc, &rc) {
-            let target = self.ctx.target();
-            if rask_layout::size_of(&rc, target) > rask_layout::size_of(&lc, target) { rc } else { lc }
+            self.meeting_number(lc, rc)
         } else {
             return (left, right);
         };
@@ -4173,6 +4172,33 @@ impl<'a> MirLowerer<'a> {
         let left = self.wrap_into(site, left, left_ty, &wrapper, true);
         let right = self.wrap_into(site, right, right_ty, &wrapper, true);
         (left, right)
+    }
+
+    /// The number type two of one family compare in: the wider, or for a
+    /// signed and an unsigned integer, a signed type holding every value of
+    /// both. Widened to the larger alone, `-1i32 == u64?(u64::MAX)` read the
+    /// `-1` as `u64::MAX` and answered true, where the bare compare answers
+    /// by value and says false.
+    ///
+    /// Over `u128` no signed type holds both, so that pair still meets at the
+    /// wider (#2419).
+    fn meeting_number(&self, a: MirType, b: MirType) -> MirType {
+        let target = self.ctx.target();
+        let size = |t: &MirType| rask_layout::size_of(t, target);
+        if a.is_int_like() && a.is_unsigned() != b.is_unsigned() {
+            let (signed, unsigned) = if a.is_unsigned() { (b, a) } else { (a, b) };
+            if size(&signed) > size(&unsigned) {
+                return signed;
+            }
+            match size(&unsigned) {
+                1 => return MirType::I16,
+                2 => return MirType::I32,
+                4 => return MirType::I64,
+                8 => return MirType::I128,
+                _ => return unsigned,
+            }
+        }
+        if size(&b) > size(&a) { b } else { a }
     }
 
     /// Both integers or both floats: a pair where the narrower widens into
