@@ -256,11 +256,7 @@ impl<'a> MirLowerer<'a> {
             .map(|t| self.ctx.type_defs.display_type_names(&t).to_string())
             .unwrap_or_else(|| "any".to_string());
         let replacement = crate::LentReplacement { param: name.clone(), ty: shown, at };
-        if captured {
-            self.captured_lent_replacements.push(replacement);
-        } else {
-            self.builder.note_lent_replacement(replacement);
-        }
+        self.note_lent_replacement_record(replacement);
     }
 
     /// Strip derefs that are borrows through a transparent `Owned`, leaving a

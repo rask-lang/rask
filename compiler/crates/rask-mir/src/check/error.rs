@@ -728,6 +728,8 @@ pub enum OwnershipErrorKind {
         /// Where the capturing closure was written.
         captured_at: Span,
         second_closure: bool,
+        /// The holder is what a call lent the variable `mutate` answered.
+        lent_by_call: bool,
     },
 
     /// ER43: a wildcard pattern would silently drop a transitively-linear value.
@@ -767,6 +769,20 @@ pub enum OwnershipErrorKind {
         param: String,
         /// `any Src`.
         ty: String,
+        at: Span,
+    },
+
+    /// type.interfaces/TR11 per instantiation: a generic body clones a `T`,
+    /// or copies a container's elements, and this call makes them hold an
+    /// `any I` box or a handle with no `clone`.
+    CopyHandleInGenericInstance {
+        chain: Vec<String>,
+        /// `clone`, or the element-copying method.
+        method: String,
+        /// What gets copied, here.
+        ty: String,
+        handle: String,
+        boxed: bool,
         at: Span,
     },
 

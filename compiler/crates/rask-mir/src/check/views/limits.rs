@@ -66,7 +66,7 @@ impl State {
 
 /// Can a value of this type point into a frame: a closure, a sequence (a
 /// closure too) or a link, bare or inside a tuple, optional or result.
-fn can_hold(ty: &MirType) -> Option<bool> {
+pub(super) fn can_hold(ty: &MirType) -> Option<bool> {
     match ty {
         MirType::FuncPtr(_) => Some(false),
         MirType::Link(_) => Some(true),

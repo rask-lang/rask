@@ -1405,8 +1405,8 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 Finding::SideBound { name, at, other, other_at, function_value } => {
                     (K::SideTaskBound { name, other, other_span: other_at, function_value }, at)
                 }
-                Finding::CaptureHeld { name, holder, captured_at, second_closure, at } => {
-                    (K::MutableCaptureConflict { name, holder, captured_at, second_closure }, at)
+                Finding::CaptureHeld { name, holder, captured_at, second_closure, lent_by_call, at } => {
+                    (K::MutableCaptureConflict { name, holder, captured_at, second_closure, lent_by_call }, at)
                 }
                 Finding::SideConflict { name, at, other_writes, other_at } => {
                     (K::SideConflict { name, other_writes, other_span: other_at }, at)
@@ -1457,15 +1457,31 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
     // must be consumed) is reported at the call that chose them, pointing
     // into the body (type.generics/G6).
     let index: HashMap<FuncId, usize> = functions.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
+    // A closure or `spawn` body is lowered as a function of its own; its
+    // calls count as calls of the declaration it was made inside.
+    let mut made_inside: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (k, f) in functions.iter().enumerate() {
+        if let Some(&owner) = f.made_for.and_then(|o| index.get(&o)) {
+            made_inside.entry(owner).or_default().push(k);
+        }
+    }
+    let in_instance = |i: usize| {
+        functions[i].instance.is_some()
+            || functions[i].made_for.and_then(|o| index.get(&o)).is_some_and(|&o| functions[o].instance.is_some())
+    };
     let calls = |i: usize| {
-        functions[i].blocks.iter().flat_map(|b| &b.statements).filter_map(|st| match &st.kind {
-            rask_mir::MirStmtKind::Call { func, .. } => func.func_id()
-                .and_then(|id| index.get(&id))
-                .copied()
-                .filter(|&j| functions[j].instance.is_some())
-                .map(|j| (j, st.span)),
-            _ => None,
-        })
+        std::iter::once(i)
+            .chain(made_inside.get(&i).into_iter().flatten().copied())
+            .flat_map(|f| functions[f].blocks.iter().flat_map(|b| &b.statements))
+            .filter_map(|st| match &st.kind {
+                rask_mir::MirStmtKind::Call { func, .. } => func
+                    .func_id()
+                    .and_then(|id| index.get(&id))
+                    .copied()
+                    .filter(|&j| functions[j].instance.is_some())
+                    .map(|j| (j, st.span)),
+                _ => None,
+            })
     };
     let mut seen = HashSet::new();
     // Each error with the unit that found it: a function, or a caller's
@@ -1478,11 +1494,15 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 errors.push((kind, span, (i, None)));
             }
         }
-        if functions[i].instance.is_some() {
+        if in_instance(i) {
             continue;
         }
         for (j, at) in calls(i) {
             let mut path = vec![j];
+            // One copy through a call is one mistake: `push_all` clones each
+            // element, and saying so again for the `clone` inside it adds
+            // nothing.
+            let mut copy_reported = false;
             blame_instance(j, &mut path, &findings, &functions, &calls, &mut |chain, blamed, inst| {
                 use rask_mir::check::Finding;
                 use rask_mir::check::error::OwnershipErrorKind as K;
@@ -1496,6 +1516,18 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         holder: loss.holder,
                         at: loss.at,
                     },
+                    Blamed::Copy(_) if copy_reported => return,
+                    Blamed::Copy(c) => {
+                        copy_reported = true;
+                        K::CopyHandleInGenericInstance {
+                            chain,
+                            method: c.method.clone(),
+                            ty: c.ty.clone(),
+                            handle: c.handle.clone(),
+                            boxed: c.boxed,
+                            at: c.at,
+                        }
+                    }
                     Blamed::Replace(r) => K::ReplaceLentInGenericInstance {
                         chain,
                         param: r.param.clone(),
@@ -1566,6 +1598,7 @@ enum Blamed<'f> {
     Element(&'f rask_mir::ElementLoss),
     Take(&'f rask_mir::PlainTake),
     Replace(&'f rask_mir::LentReplacement),
+    Copy(&'f rask_mir::HandleCopy),
 }
 
 /// A mistake in a copy of a generic body that the caller's choice of types
@@ -1600,6 +1633,9 @@ fn blame_instance<'f, I: Iterator<Item = (usize, Span)>>(
     }
     for r in &inst.lent_replacements {
         report(chain(path), Blamed::Replace(r), inst);
+    }
+    for c in &inst.handle_copies {
+        report(chain(path), Blamed::Copy(c), inst);
     }
     for (k, _) in calls(j) {
         if path.contains(&k) {

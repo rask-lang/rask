@@ -30,8 +30,9 @@ extend Source {
 
 test "a function's lazy result writes the caller's variable" {
     mut calls = 0
+    // `calls` stays lent to `chain` until its last use, so it can't be
+    // read in between (#2400).
     let chain = counting_source(mutate calls).filter(|x| x > 0)
-    assert calls == 0
     let total: i32 = chain.sum()
     assert calls == 1
     assert total == 3
@@ -44,7 +45,6 @@ test "a method's lazy result writes the caller's variable" {
     let s = Source(base: 7)
     mut seen = 0
     let seq = s.counted(mutate seen)
-    assert seen == 0
     let total: i32 = seq.sum()
     assert seen == 1
     assert total == 7
