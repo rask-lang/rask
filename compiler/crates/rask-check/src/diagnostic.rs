@@ -4217,7 +4217,7 @@ impl ToDiagnostic for crate::TypeError {
                             "key on a concrete value: give the interface a method that returns one (`func key(self) -> string`) and use `{container}<string>`"
                         ))
                         .with_why(
-                            "hashing and comparing a box would call its `eq`, which takes a `Self` the box has erased: two boxes can hold different types [type.interfaces/TR2]. Nothing can implement `Hashable` for an `any` box either [type.interfaces/XC1]"
+                            "hashing and comparing a box would call its `eq`, which takes a `Self` the box has erased: two boxes can hold different types [type.interfaces/TR2]. Nothing can implement `Hashable` for an `any` box either [type.generics/XC1]"
                                 .to_string(),
                         ),
                     KeyFix::ExtendBlock => d
