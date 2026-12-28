@@ -2,10 +2,12 @@
 // Freeing a rack frees every node in it, so a link into it is dead after
 // `discard` of the rack, of a `Rack?` holding it, of a `Vec` holding it, or
 // of one taken out of a `Vec`. Each compiled and read freed memory. Freeing
-// a different rack leaves the link good.
+// a different rack leaves the link good, even once the link's own rack has
+// moved into a struct (#2388).
 import memory.Rack
 
 struct Conn { fd: i64 }
+struct Pool { conns: Rack<Conn> }
 
 func main() {
     mut r: Rack<Conn> = Rack.new()
@@ -39,4 +41,11 @@ func main() {
     discard out
     // ERROR: `d` points into a rack that was freed [E0328]
     println("{d.fd} {w.len()}")
+
+    mut kept: Rack<Conn> = Rack.new()
+    let k = kept.insert(Conn(fd: 6))
+    let pool = Pool(conns: kept)
+    mut other: Rack<Conn> = Rack.new()
+    discard other
+    println("{k.fd} {pool.conns.len()}")
 }

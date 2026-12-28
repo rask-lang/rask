@@ -285,6 +285,44 @@ impl<'f> Links<'f> {
         })
     }
 
+    /// Was the rack `rack` (a root) made here from nothing (`Rack.new()`),
+    /// with nothing moved into it, and does it stay here? Then its storage
+    /// is reached through it alone and holds only nodes inserted into it
+    /// here: freeing it frees no node of another rack (#2388).
+    pub(super) fn fresh(&self, rack: LocalId) -> bool {
+        let frame = self.frame;
+        let stmts = || frame.func.blocks.iter().flat_map(|b| &b.statements);
+        let new_call = |s: &crate::MirStmt| matches!(&s.kind, MirStmtKind::Call { args, .. } if args.is_empty());
+        // Written only by a call taking nothing, or a copy of such a value.
+        let made = |v: LocalId| {
+            let v = self.root(v);
+            let mut defs = stmts().filter(|s| uses::stmt_def(s) == Some(v)).peekable();
+            defs.peek().is_some() && defs.all(new_call)
+        };
+        let into_rack = |s: &crate::MirStmt| match &s.kind {
+            MirStmtKind::Store { addr, value, .. } if self.root(frame.place(*addr).root) == rack => {
+                Some(uses::operand_local(value))
+            }
+            _ => None,
+        };
+        let mut written = false;
+        let writes_ok = stmts().all(|s| match into_rack(s) {
+            Some(value) => {
+                written = true;
+                value.is_some_and(made)
+            }
+            None if uses::stmt_def(s) == Some(rack) => {
+                written = true;
+                new_call(s)
+            }
+            None => true,
+        });
+        written
+            && writes_ok
+            && !self.kept_in.values().any(|&h| h == rack)
+            && self.stays_home(rack)
+    }
+
     /// The local `l` is a copy of, followed back as far as it goes.
     pub(super) fn root(&self, mut l: LocalId) -> LocalId {
         for _ in 0..16 {

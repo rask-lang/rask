@@ -218,6 +218,16 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         if let MirStmtKind::Drop { local } = &stmt.kind {
             if is_rack(*local) {
                 let gone = known.root(*local);
+                // A rack made here that never left holds only the nodes
+                // inserted into it: a link into any other rack, traced or
+                // not, survives (#2388).
+                if known.fresh(gone) {
+                    return links
+                        .iter()
+                        .filter(|&&l| known.rack_home(l).is_none_or(|h| h == gone))
+                        .map(|&l| (l, LinkLoss::RackFreed))
+                        .collect();
+                }
                 // The rack freed may itself be one reached inside a
                 // container, which any untraced rack can be. Or it is a rack
                 // that moved here under a new name: `w2 = pass(world)` then
