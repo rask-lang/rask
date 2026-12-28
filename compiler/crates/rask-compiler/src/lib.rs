@@ -698,7 +698,10 @@ fn check_loaded_scoped(
     // --- Desugar (accumulate errors, continue) ---
     let desugared = rask_desugar::desugar(
         &mut parse_result.decls,
-        rask_desugar::Desugaring::Program { stdlib: rask_stdlib::StubRegistry::desugar_declarations() },
+        rask_desugar::Desugaring::Program {
+            stdlib: rask_stdlib::StubRegistry::desugar_declarations(),
+            packages: &Default::default(),
+        },
     );
     for e in &desugared.errors {
         diags.push(
@@ -1269,11 +1272,14 @@ fn check_package_scoped(
     // --- Desugar ---
     // After package scoping, so a dependency's annotations and the
     // attachments naming them already agree on the name (type.annotations/AN3).
-    let desugared =
-        rask_desugar::desugar(
-            &mut pkg_ctx.all_decls,
-            rask_desugar::Desugaring::Program { stdlib: rask_stdlib::StubRegistry::desugar_declarations() },
-        );
+    let packages = pkg_ctx.registry.scopes(&index);
+    let desugared = rask_desugar::desugar(
+        &mut pkg_ctx.all_decls,
+        rask_desugar::Desugaring::Program {
+            stdlib: rask_stdlib::StubRegistry::desugar_declarations(),
+            packages: &packages,
+        },
+    );
     for e in &desugared.errors {
         diags.push(
             Diagnostic::error(e.message.clone())

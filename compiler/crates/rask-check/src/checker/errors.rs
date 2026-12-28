@@ -2148,8 +2148,11 @@ pub enum TypeError {
     /// a wire at all — both are answers a type gets once, from its owner.
     #[error("`{interface_name}` for `{ty}` belongs to whoever declares `{ty}`")]
     ForeignCoreConformance {
-        /// The type being extended, as the block writes it.
+        /// The type being extended, as messages name it (`libpkg.Cat`).
         ty: String,
+        /// The same type as the block writes it, which is what the suggested
+        /// `type MyVec = Vec<i64>` must say to name the same thing.
+        written: String,
         /// Its bare name, for the suggested wrapper's name.
         type_name: String,
         /// The interface, spelled as the block writes it.

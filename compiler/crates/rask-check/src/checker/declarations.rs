@@ -273,34 +273,43 @@ impl TypeChecker {
         for decl in decls {
             if let DeclKind::TypeAlias(a) = &decl.kind {
                 if a.is_transparent {
-                    self.register_transparent_alias(a, decl.span);
+                    self.in_code_at(decl.span, |this| this.register_transparent_alias(a, decl.span));
                 }
             }
         }
         for decl in decls {
-            let params = owner_type_params(&decl.kind, &self.types);
-            self.with_type_params(params, |this| this.collect_type_declaration(decl));
+            self.in_code_at(decl.span, |this| {
+                let params = owner_type_params(&decl.kind, &this.types);
+                this.with_type_params(params, |this| this.collect_type_declaration(decl));
+            });
         }
+        self.types.settle_package_aliases();
         // A field may name a type declared further down. While the
         // declarations were being registered that name had no entry yet and
         // resolved to a bare name, which the Copy rule can neither size nor
         // classify: `struct Rect { origin: Point }` above `struct Point` was
         // move-only, below it Copy. Every name has an entry now.
         for decl in decls {
-            let params = owner_type_params(&decl.kind, &self.types);
-            self.with_type_params(params, |this| this.resolve_forward_field_types(decl));
+            self.in_code_at(decl.span, |this| {
+                let params = owner_type_params(&decl.kind, &this.types);
+                this.with_type_params(params, |this| this.resolve_forward_field_types(decl));
+            });
         }
         // Before anything is measured: a size walked through a type that
         // holds itself never settles.
         for decl in decls {
-            let params = owner_type_params(&decl.kind, &self.types);
-            self.with_type_params(params, |this| this.reject_recursive_decl(decl));
+            self.in_code_at(decl.span, |this| {
+                let params = owner_type_params(&decl.kind, &this.types);
+                this.with_type_params(params, |this| this.reject_recursive_decl(decl));
+            });
         }
         self.types.declarations_settled = true;
         for decl in decls {
             if let DeclKind::Impl(i) = &decl.kind {
-                let params = owner_type_params(&decl.kind, &self.types);
-                self.with_type_params(params, |this| this.register_impl_methods(i, decl.id, decl.span));
+                self.in_code_at(decl.span, |this| {
+                    let params = owner_type_params(&decl.kind, &this.types);
+                    this.with_type_params(params, |this| this.register_impl_methods(i, decl.id, decl.span));
+                });
             }
         }
         // A method that calls an inferred-`mutate` one on `self` is `mutate`
@@ -327,7 +336,7 @@ impl TypeChecker {
         // PC2 for interface method signatures, which nothing checked (#1164). A
         // interface may name a type declared below it, so this waits until every
         // type is registered.
-        self.validate_interface_signature_names(decls);
+        self.per_decl(decls, Self::validate_interface_signature_names);
         self.propagate_resource_linearity();
         self.auto_derive_interfaces();
         let annotations: Vec<String> = decls
@@ -340,7 +349,7 @@ impl TypeChecker {
         self.write_derived_methods(&annotations);
 
         // GC1/GC2: Pre-register type vars for functions with inferred params/returns
-        self.pre_register_inferred_fns(decls);
+        self.per_decl(decls, Self::pre_register_inferred_fns);
     }
 
     /// Re-resolve a struct's fields or an enum's payloads now that every
@@ -507,7 +516,13 @@ impl TypeChecker {
                     attrs: vec![],
                     doc: a.doc.clone(),
                 };
+                // A dependency's annotation still arrives renamed
+                // (`validate_liba`), and every package's code spells it that
+                // way, so it is registered outside any package. Goes when
+                // annotations are scoped per package like types (#2282).
+                let package = self.types.package.take();
                 let id = self.register_struct(&s);
+                self.types.package = package;
                 self.types.record_method_decl(id, decl.id);
             }
             DeclKind::TypeAlias(a) => {
@@ -1355,7 +1370,8 @@ impl TypeChecker {
     /// build. `None` for a single file, for the stdlib, and for anything the
     /// compiler generated — all cases where there is no package to compare.
     pub(super) fn package_of(&self, span: rask_ast::Span) -> Option<&str> {
-        self.resolved.file_packages.get(&span.file_id).map(|s| s.as_str())
+        let pkg = self.resolved.file_packages.get(&span.file_id)?;
+        self.resolved.package_names.get(pkg).map(String::as_str)
     }
 
     /// XC3/XC4: report a conformance the code at `span` can reach two
@@ -1402,8 +1418,11 @@ impl TypeChecker {
             return;
         }
         self.errors.push(TypeError::AmbiguousConformance {
-            ty: self.types.type_name(type_id),
-            interface_name: interface_key.applied.name().unwrap_or_default(),
+            ty: self.types.shown_name(type_id),
+            interface_name: match &interface_key.iface {
+                super::type_table::InterfaceIdent::Declared(id) => self.types.shown_name(*id),
+                _ => interface_key.applied.name().unwrap_or_default(),
+            },
             sites: visible,
             span,
         });
@@ -1514,6 +1533,7 @@ impl TypeChecker {
         let Some(encoding) = Self::core_interface(&self.types.interface_name(interface_name)) else { return };
         self.errors.push(TypeError::ForeignCoreConformance {
             ty: i.target_ty.to_string(),
+            written: i.target_ty.to_string(),
             type_name: i.target_ty.last_segment().unwrap_or_default().to_string(),
             interface_name: interface_name.name().unwrap_or_default(),
             owner: None,
@@ -1655,11 +1675,17 @@ impl TypeChecker {
                         TypeOwner::Package(p) => Some(p.clone()),
                         _ => None,
                     };
+                    let shown = match &i.target_ty {
+                        TypeExpr::Named { args, .. } => TypeExpr::Named {
+                            path: self.types.shown_name(type_id).split('.').map(str::to_string).collect(),
+                            args: args.clone(),
+                        }
+                        .to_string(),
+                        other => other.to_string(),
+                    };
                     self.errors.push(TypeError::ForeignCoreConformance {
-                        // The target as the block writes it, so the suggested
-                        // `type MyVec = Vec<i64>` names the same thing the
-                        // rejected header did.
-                        ty: i.target_ty.to_string(),
+                        ty: shown,
+                        written: i.target_ty.to_string(),
                         type_name: i.target_ty.last_segment().unwrap_or_default().to_string(),
                         interface_name: interface_name.name().unwrap_or_default(),
                         owner: name_of(&owner),
@@ -2902,10 +2928,9 @@ impl TypeChecker {
         let outer = self.types.push_type_params(signature_type_param_names(m));
         // A stdlib interface's default copied into a program type reads its
         // types the way the stdlib wrote them: `IoError` is io's (#1624).
-        let outer_mode = self.types.stdlib_mode;
-        self.types.stdlib_mode |= rask_stdlib::is_stdlib_span(m.span);
-        let sig = self.method_signature_scoped(m, owner_params, owner_patterns, header_params);
-        self.types.stdlib_mode = outer_mode;
+        let sig = self.in_code_at(m.span, |this| {
+            this.method_signature_scoped(m, owner_params, owner_patterns, header_params)
+        });
         self.types.pop_type_params(outer);
         sig
     }

@@ -10,6 +10,7 @@ use rask_types::{MethodSig, SelfParam, TypeDef};
 use super::errors::{KeyFix, TypeError};
 
 use rask_types::{GenericArg, Type, TypeId, TypeVarId};
+use rask_resolve::PackageId;
 
 /// What keeps a value on its task. See `TypeTable::task_bound`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -235,6 +236,25 @@ pub struct TypeTable {
     /// Whether registrations and lookups are on behalf of stdlib code.
     /// Mirrors the resolver's flag of the same name.
     pub(crate) stdlib_mode: bool,
+    /// The package whose code registrations and lookups are on behalf of,
+    /// when not the stdlib's. `None` outside a package build, and between
+    /// declarations: then a name means what `type_names` says.
+    pub(crate) package: Option<PackageId>,
+    /// Each package's own types, by the names it declared them with. Two
+    /// packages may each declare a `Cat`; this is where each finds its own.
+    package_types: HashMap<PackageId, HashMap<String, TypeId>>,
+    /// The package that declared each program type, in a package build.
+    type_package: HashMap<TypeId, PackageId>,
+    /// What each package's imports bind (`ResolvedProgram::package_imports`):
+    /// how `Cat` under `import libpkg.Cat`, and `libpkg.Cat`, find the
+    /// dependency's type.
+    package_imports: HashMap<PackageId, rask_resolve::PackageImports>,
+    /// How the root's imports spell each dependency, for messages
+    /// (`ResolvedProgram::dependency_paths`).
+    dependency_paths: HashMap<PackageId, String>,
+    /// Each package's transparent aliases, its imports' and the stdlib's,
+    /// by name. A package with none of its own reads `stdlib_aliases`.
+    package_aliases: HashMap<PackageId, HashMap<String, Alias>>,
     /// Built-in type names mapped to Type.
     pub(super) builtins: HashMap<String, Type>,
     /// Aliases that were rejected as part of a cycle (E0395). The name still
@@ -389,6 +409,12 @@ impl TypeTable {
             written_names: HashMap::new(),
             declared_names: HashMap::new(),
             stdlib_mode: false,
+            package: None,
+            package_types: HashMap::new(),
+            type_package: HashMap::new(),
+            package_imports: HashMap::new(),
+            dependency_paths: HashMap::new(),
+            package_aliases: HashMap::new(),
             builtins: HashMap::new(),
             cyclic_aliases: HashSet::new(),
             type_aliases: HashMap::new(),
@@ -600,6 +626,25 @@ impl TypeTable {
             // own. Registering stdlib first and not overwriting later is
             // what makes a program type shadow rather than collide.
             self.type_names.entry(name).or_insert(id);
+        } else if let Some(pkg) = self.package {
+            // A package's code reaches it by what it wrote, through
+            // `package_types`. Anything minted from the table names it by its
+            // def name, which has to be unique across the build: a second
+            // program type of the name, or one sharing a stdlib type's, gets
+            // its symbol (`Cat#57`). The first program type of a name also
+            // answers to it between declarations.
+            let other_program = self.type_names.get(&name).is_some_and(|o| !self.stdlib_decls.contains(o));
+            if other_program || self.shadows_stdlib_type(&name, &def) {
+                let symbol = format!("{name}#{}", id.0);
+                *Self::def_name_mut(&mut def) = symbol.clone();
+                self.type_names.insert(symbol.clone(), id);
+                self.written_names.insert(symbol, name.clone());
+            }
+            if !other_program {
+                self.type_names.insert(name.clone(), id);
+            }
+            self.package_types.entry(pkg).or_default().insert(name, id);
+            self.type_package.insert(id, pkg);
         } else {
             // Program code reaches it by what it wrote; anything minted from
             // the table names it by its symbol.
@@ -727,20 +772,83 @@ impl TypeTable {
     /// a program one shadows it, and the program's checks reach stdlib
     /// interfaces through their parents too (#1329).
     pub fn resolve_name_as_declared_by(&self, owner: TypeId, name: &str) -> Option<TypeId> {
-        let (primary, fallback) = if self.declared_in_stdlib(owner) {
-            (&self.stdlib_type_names, &self.type_names)
-        } else {
-            (&self.type_names, &self.stdlib_type_names)
-        };
-        primary.get(name).or_else(|| fallback.get(name)).copied()
+        if self.declared_in_stdlib(owner) {
+            return self.stdlib_type_names.get(name).or_else(|| self.type_names.get(name)).copied();
+        }
+        match self.type_package.get(&owner) {
+            Some(&pkg) => self.resolve_in_package(pkg, name),
+            None => self.type_names.get(name).or_else(|| self.stdlib_type_names.get(name)).copied(),
+        }
+    }
+
+    /// `pkg.Name`: the type package `pkg` declares under that name.
+    pub(super) fn package_type(&self, pkg: PackageId, name: &str) -> Option<TypeId> {
+        self.package_types.get(&pkg).and_then(|t| t.get(name)).copied()
     }
 
     /// Resolve a type name from the current scope.
     pub(crate) fn resolve_name(&self, name: &str) -> Option<TypeId> {
+        if let (false, Some(pkg)) = (self.stdlib_mode, self.package) {
+            return self.resolve_in_package(pkg, name);
+        }
         self.primary_names()
             .get(name)
             .or_else(|| self.fallback_names().get(name))
             .copied()
+    }
+
+    /// A type name as `pkg`'s code reads it: its own types, then what its
+    /// imports bind (`Cat` under `import libpkg.Cat`, `libpkg.Cat` under
+    /// `import libpkg`), then the stdlib's, then the compiler's own
+    /// (`Ordering`, registered before any package). A symbol (`Cat#57`) names
+    /// its type from anywhere: the table mints them, never source.
+    fn resolve_in_package(&self, pkg: PackageId, name: &str) -> Option<TypeId> {
+        if let Some(&id) = self.package_types.get(&pkg).and_then(|t| t.get(name)) {
+            return Some(id);
+        }
+        if let Some((from, declared)) = self.imported_name(pkg, name) {
+            return self.package_types.get(&from).and_then(|t| t.get(declared)).copied();
+        }
+        if let Some(&id) = self.stdlib_type_names.get(name) {
+            return Some(id);
+        }
+        let id = *self.type_names.get(name)?;
+        (name.contains('#') || !self.type_package.contains_key(&id)).then_some(id)
+    }
+
+    /// Whether `name` is a package the code being checked imports.
+    pub(super) fn names_package(&self, name: &str) -> bool {
+        self.package
+            .and_then(|pkg| self.package_imports.get(&pkg))
+            .is_some_and(|imports| imports.packages.contains_key(name))
+    }
+
+    /// What `name` names through `pkg`'s imports: the package that declares
+    /// it and the name it declares it under.
+    fn imported_name<'a>(&'a self, pkg: PackageId, name: &'a str) -> Option<(PackageId, &'a str)> {
+        let imports = self.package_imports.get(&pkg)?;
+        if let Some((from, declared)) = imports.names.get(name) {
+            return Some((*from, declared.as_str()));
+        }
+        let (binding, member) = name.split_once('.')?;
+        let from = *imports.packages.get(binding)?;
+        Some((from, member))
+    }
+
+    /// Take in what each package's imports bind, and how the root spells
+    /// each dependency.
+    pub(super) fn set_packages(
+        &mut self,
+        imports: HashMap<PackageId, rask_resolve::PackageImports>,
+        dependency_paths: HashMap<PackageId, String>,
+    ) {
+        self.package_imports = imports;
+        self.dependency_paths = dependency_paths;
+    }
+
+    /// The package that declared a program type, in a package build.
+    pub fn type_package(&self, id: TypeId) -> Option<PackageId> {
+        self.type_package.get(&id).copied()
     }
 
     /// Record that the declaration `decl` registered the type `id`.
@@ -830,13 +938,72 @@ impl TypeTable {
         if self.stdlib_mode {
             self.stdlib_aliases.insert(name.clone(), alias.clone());
             self.type_aliases.entry(name).or_insert(alias);
+        } else if let Some(pkg) = self.package {
+            let stdlib = &self.stdlib_aliases;
+            self.package_aliases.entry(pkg).or_insert_with(|| stdlib.clone()).insert(name, alias);
         } else {
             self.type_aliases.insert(name, alias);
         }
     }
 
     pub(super) fn aliases(&self) -> &HashMap<String, Alias> {
-        if self.stdlib_mode { &self.stdlib_aliases } else { &self.type_aliases }
+        if self.stdlib_mode {
+            return &self.stdlib_aliases;
+        }
+        match self.package {
+            Some(pkg) => self.package_aliases.get(&pkg).unwrap_or(&self.stdlib_aliases),
+            None => &self.type_aliases,
+        }
+    }
+
+    /// Settle each package's aliases once every type is in: an alias's
+    /// target is written in its own package's names, and a reader in
+    /// another package must not read them as its own. Each target's named
+    /// types become `TypeExpr::Declared`, then every alias another package
+    /// imports is copied into that package's table, under the name the
+    /// import binds.
+    pub(super) fn settle_package_aliases(&mut self) {
+        let outer = self.package;
+        let pkgs: Vec<PackageId> = self.package_aliases.keys().copied().collect();
+        for pkg in pkgs {
+            self.package = Some(pkg);
+            let names: Vec<String> = self.package_aliases[&pkg].keys().cloned().collect();
+            for name in names {
+                let alias = &self.package_aliases[&pkg][&name];
+                let params = alias.params.clone();
+                let expanded = self.expand_aliases(&alias.target);
+                let pinned = expanded.replace_named(&|path, args| {
+                    let written = path.join(".");
+                    if params.contains(&written) {
+                        return None;
+                    }
+                    let id = self.resolve_name(&written).filter(|id| self.type_package.contains_key(id))?;
+                    let name = self.get(id)?.name().to_string();
+                    Some(TypeExpr::Declared { id: id.0, name, args: args.to_vec() })
+                });
+                self.package_aliases.get_mut(&pkg).unwrap().get_mut(&name).unwrap().target = pinned;
+            }
+        }
+        self.package = outer;
+        let mut copies: Vec<(PackageId, String, Alias)> = Vec::new();
+        for (&importer, imports) in &self.package_imports {
+            for (bound, (from, declared)) in &imports.names {
+                if let Some(alias) = self.package_aliases.get(from).and_then(|a| a.get(declared)) {
+                    copies.push((importer, bound.clone(), alias.clone()));
+                }
+            }
+            for (binding, from) in &imports.packages {
+                for (declared, alias) in self.package_aliases.get(from).into_iter().flatten() {
+                    if !self.stdlib_aliases.contains_key(declared) {
+                        copies.push((importer, format!("{binding}.{declared}"), alias.clone()));
+                    }
+                }
+            }
+        }
+        for (importer, bound, alias) in copies {
+            let stdlib = &self.stdlib_aliases;
+            self.package_aliases.entry(importer).or_insert_with(|| stdlib.clone()).insert(bound, alias);
+        }
     }
 
     /// A generic alias written with arguments, `GH<i64>` under
@@ -2155,7 +2322,7 @@ impl TypeTable {
     /// Check if a name is registered.
     pub fn contains(&self, name: &str) -> bool {
         self.builtins.contains_key(name)
-            || self.type_names.contains_key(name)
+            || self.resolve_name(name).is_some()
             || self.aliases().contains_key(name)
     }
 
@@ -3651,82 +3818,101 @@ impl TypeTable {
     }
 
     pub fn resolve_type_names(&self, ty: &Type) -> Type {
-        self.named(ty, false)
+        self.named(ty, Spelling::Symbol)
     }
 
-    /// `resolve_type_names` with each type named as the program wrote it
-    /// (`written_name`): for a message, never for a name anything looks up.
+    /// `resolve_type_names` with each type named for a message: as declared
+    /// (`written_name`), and a dependency's with the path the program reaches
+    /// it by (`libpkg.Cat`), so it isn't taken for the program's own. Never
+    /// for a name anything looks up.
     pub fn display_type_names(&self, ty: &Type) -> Type {
-        self.named(ty, true)
+        self.named(ty, Spelling::Shown)
     }
 
-    fn name_of(&self, id: TypeId, written: bool) -> String {
+    /// Each type by the name its declaration gave it: what reflection and a
+    /// printed value say (`Cat`, whichever package declared it).
+    pub fn declared_type_names(&self, ty: &Type) -> Type {
+        self.named(ty, Spelling::Declared)
+    }
+
+    pub(super) fn shown_name(&self, id: TypeId) -> String {
+        self.name_of(id, Spelling::Shown)
+    }
+
+    fn name_of(&self, id: TypeId, spelling: Spelling) -> String {
         let name = self.type_name(id);
-        if written { self.written_name(&name).to_string() } else { name }
+        let declared = match spelling {
+            Spelling::Symbol => return name,
+            Spelling::Declared | Spelling::Shown => self.written_name(&name),
+        };
+        match self.type_package(id).and_then(|p| self.dependency_paths.get(&p)) {
+            Some(path) if spelling == Spelling::Shown => format!("{path}.{declared}"),
+            _ => declared.to_string(),
+        }
     }
 
-    fn named(&self, ty: &Type, written: bool) -> Type {
+    fn named(&self, ty: &Type, spelling: Spelling) -> Type {
         match ty {
-            Type::Named(id) => Type::UnresolvedNamed(self.name_of(*id, written)),
+            Type::Named(id) => Type::UnresolvedNamed(self.name_of(*id, spelling)),
             Type::Result { ok, err } if **err == Type::None => {
-                Type::option(self.named(ok, written))
+                Type::option(self.named(ok, spelling))
             }
             Type::Result { ok, err } => Type::Result {
-                ok: Box::new(self.named(ok, written)),
-                err: Box::new(self.named(err, written)),
+                ok: Box::new(self.named(ok, spelling)),
+                err: Box::new(self.named(err, spelling)),
             },
             Type::Generic { base, args } => {
                 // Canonicalize Result<T, E> and Option<T> to their first-class variants
                 if Some(*base) == self.result_type_id && args.len() == 2 {
                     if let (GenericArg::Type(ok), GenericArg::Type(err)) = (&args[0], &args[1]) {
                         return Type::Result {
-                            ok: Box::new(self.named(ok, written)),
-                            err: Box::new(self.named(err, written)),
+                            ok: Box::new(self.named(ok, spelling)),
+                            err: Box::new(self.named(err, spelling)),
                         };
                     }
                 }
                 if Some(*base) == self.option_type_id && args.len() == 1 {
                     if let GenericArg::Type(inner) = &args[0] {
-                        return Type::option(self.named(inner, written));
+                        return Type::option(self.named(inner, spelling));
                     }
                 }
                 Type::UnresolvedGeneric {
-                    name: self.name_of(*base, written),
-                    args: args.iter().map(|a| self.named_arg(a, written)).collect(),
+                    name: self.name_of(*base, spelling),
+                    args: args.iter().map(|a| self.named_arg(a, spelling)).collect(),
                 }
             }
             Type::Fn { params, ret } => Type::Fn {
-                params: params.iter().map(|p| p.map(|p| self.named(p, written))).collect(),
-                ret: Box::new(self.named(ret, written)),
+                params: params.iter().map(|p| p.map(|p| self.named(p, spelling))).collect(),
+                ret: Box::new(self.named(ret, spelling)),
             },
-            Type::Tuple(elems) => Type::Tuple(elems.iter().map(|e| self.named(e, written)).collect()),
+            Type::Tuple(elems) => Type::Tuple(elems.iter().map(|e| self.named(e, spelling)).collect()),
             Type::Array { elem, len } => Type::Array {
-                elem: Box::new(self.named(elem, written)),
-                len: len.map(|t| self.named(t, written)),
+                elem: Box::new(self.named(elem, spelling)),
+                len: len.map(|t| self.named(t, spelling)),
             },
             Type::UnresolvedGeneric { name, args } => Type::UnresolvedGeneric {
                 name: name.clone(),
-                args: args.iter().map(|a| self.named_arg(a, written)).collect(),
+                args: args.iter().map(|a| self.named_arg(a, spelling)).collect(),
             },
-            Type::Union(types) => Type::Union(types.iter().map(|t| self.named(t, written)).collect()),
+            Type::Union(types) => Type::Union(types.iter().map(|t| self.named(t, spelling)).collect()),
             // A message naming `Cell1<i32>.Out` printed `<type#134><i32>.Out`.
             Type::Assoc { base, name } => Type::Assoc {
-                base: Box::new(self.named(base, written)),
+                base: Box::new(self.named(base, spelling)),
                 name: name.clone(),
             },
-            Type::RawPtr(inner) => Type::RawPtr(Box::new(self.named(inner, written))),
-            t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| self.named(a, written)),
+            Type::RawPtr(inner) => Type::RawPtr(Box::new(self.named(inner, spelling))),
+            t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| self.named(a, spelling)),
             Type::SimdVector { elem, lanes } => Type::SimdVector {
-                elem: Box::new(self.named(elem, written)),
+                elem: Box::new(self.named(elem, spelling)),
                 lanes: *lanes,
             },
             other => other.clone(),
         }
     }
 
-    fn named_arg(&self, arg: &GenericArg, written: bool) -> GenericArg {
+    fn named_arg(&self, arg: &GenericArg, spelling: Spelling) -> GenericArg {
         match arg {
-            GenericArg::Type(ty) => GenericArg::Type(Box::new(self.named(ty, written))),
+            GenericArg::Type(ty) => GenericArg::Type(Box::new(self.named(ty, spelling))),
         }
     }
 
@@ -3924,4 +4110,15 @@ pub fn primitive_spelling(ty: &Type) -> Option<&'static str> {
         Type::Bytes => "bytes",
         _ => return None,
     })
+}
+
+/// How `TypeTable::named` spells a declared type.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Spelling {
+    /// The symbol it is filed under (`Cat#12`), which looks up again.
+    Symbol,
+    /// The name its declaration gave it (`Cat`).
+    Declared,
+    /// `Declared`, with a dependency's path in front (`libpkg.Cat`).
+    Shown,
 }

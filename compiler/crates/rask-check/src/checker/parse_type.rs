@@ -69,6 +69,35 @@ impl TypeChecker {
         self.types.pop_type_params(outer);
         out
     }
+
+    /// Run a pass one declaration at a time, each in its own code's names.
+    pub(super) fn per_decl(&mut self, decls: &[rask_ast::decl::Decl], pass: fn(&mut Self, &[rask_ast::decl::Decl])) {
+        for decl in decls {
+            self.in_code_at(decl.span, |this| pass(this, std::slice::from_ref(decl)));
+        }
+    }
+
+    /// Run `f` reading type names the way the code at `span` does: the
+    /// stdlib's names for stdlib code, else the names its package sees.
+    /// Inside stdlib code everything stays the stdlib's (#1624). An empty
+    /// span is code the compiler wrote (a derived `eq`), which names no file:
+    /// whoever wrote it has already set the context it is read in.
+    pub(super) fn in_code_at<R>(&mut self, span: Span, f: impl FnOnce(&mut Self) -> R) -> R {
+        let outer_mode = self.types.stdlib_mode;
+        let outer_pkg = self.types.package;
+        let written_by_compiler = span.start == span.end;
+        if !written_by_compiler {
+            if outer_mode || rask_stdlib::is_stdlib_span(span) {
+                self.types.stdlib_mode = true;
+            } else {
+                self.types.package = self.resolved.file_packages.get(&span.file_id).copied();
+            }
+        }
+        let out = f(self);
+        self.types.stdlib_mode = outer_mode;
+        self.types.package = outer_pkg;
+        out
+    }
 }
 
 /// The checker's type for a written one.

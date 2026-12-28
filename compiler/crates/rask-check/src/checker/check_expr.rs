@@ -1931,7 +1931,15 @@ impl TypeChecker {
                 // Struct-style enum variant literal: `Shape.Circle { radius: 5.0 }`,
                 // or through a module, `b.BinaryParseError.UnexpectedEnd { … }`
                 // — the enum is the segment before the variant (#1461).
-                let enum_name = enum_path.rsplit('.').next().unwrap_or(enum_path);
+                // A dependency's enum keeps its package: `libpkg.Shape` is
+                // libpkg's `Shape`, never the program's.
+                let through_package = enum_path.split_once('.')
+                    .is_some_and(|(head, _)| self.types.names_package(head));
+                let enum_name = if through_package {
+                    enum_path
+                } else {
+                    enum_path.rsplit('.').next().unwrap_or(enum_path)
+                };
                 // The value's type is the enum, not the variant, so methods
                 // declared via `extend Enum` resolve.
                 if let Some(type_id) = self.types.get_type_id(enum_name) {
@@ -6469,6 +6477,11 @@ impl TypeChecker {
             if let Some(ty) = self.no_such_module_member(object, field, span) {
                 return ty;
             }
+            if let Some(pkg) = self.package_named_by(object) {
+                if let Some(type_id) = self.types.package_type(pkg, field) {
+                    return Type::Named(type_id);
+                }
+            }
             if self.lookup_local(name).is_none() && !self.type_owns_member(name, field) {
                 if let Some(type_id) = self.types.get_type_id(field) {
                     if self.types.get(type_id).is_some() {
@@ -6562,12 +6575,24 @@ impl TypeChecker {
                 if let Some(id) = self.module_member_type(object, field) {
                     return Some(id);
                 }
+                if let Some(pkg) = self.package_named_by(object) {
+                    return self.types.package_type(pkg, field);
+                }
                 let head = object.name()?;
                 if self.lookup_local(head).is_some() || self.type_owns_member(head, field) {
                     return None;
                 }
                 self.types.get_type_id(field)
             }
+            _ => None,
+        }
+    }
+
+    /// The dependency `head` names, when the resolver bound it to one.
+    pub(super) fn package_named_by(&self, head: &Expr) -> Option<rask_resolve::PackageId> {
+        let sym = self.resolved.resolutions.get(&head.id)?;
+        match self.resolved.symbols.get(*sym).map(|s| &s.kind) {
+            Some(SymbolKind::ExternalPackage { package_id }) => Some(*package_id),
             _ => None,
         }
     }
@@ -6682,7 +6707,14 @@ impl TypeChecker {
         // still the real one.
         let caller = self.types.isolate_type_params();
         let _ = self.types.push_type_params(callee_params);
-        let ty = self.get_symbol_type_scoped(sym_id);
+        // Its signature names types the way its own package does: a library's
+        // `func check() -> void or SchemaError` means the library's type
+        // whether or not the caller imported that name.
+        let declared_at = self.resolved.symbols.get(sym_id).map(|s| s.span);
+        let ty = match declared_at {
+            Some(span) => self.in_code_at(span, |this| this.get_symbol_type_scoped(sym_id)),
+            None => self.get_symbol_type_scoped(sym_id),
+        };
         self.types.restore_type_params(caller);
         ty
     }
@@ -8252,7 +8284,7 @@ impl TypeChecker {
             // built value's. A guard compares built values.
             if self.pattern_literals.contains(&node) {
                 self.errors.push(TypeError::LiteralPatternOnBuiltType {
-                    ty: self.types.type_name(id),
+                    ty: self.types.shown_name(id),
                     span,
                 });
                 continue;

@@ -817,13 +817,15 @@ impl TypeChecker {
 
     /// Create a new type checker.
     pub fn new(resolved: ResolvedProgram, target: rask_ast::Target) -> Self {
+        let mut types = TypeTable::new(target);
+        types.set_packages(resolved.package_imports.clone(), resolved.dependency_paths.clone());
         Self {
             resolved,
             conformance_disambiguation: HashMap::new(),
             conformance_interfaces: HashMap::new(),
             declared_methods: HashMap::new(),
             reported_ambiguous_conformances: std::collections::HashSet::new(),
-            types: TypeTable::new(target),
+            types,
             ctx: InferenceContext::new(),
             node_types: HashMap::new(),
             node_origins: HashMap::new(),
@@ -1065,11 +1067,11 @@ impl TypeChecker {
                 _ => None,
             })
             .collect();
-        self.check_union_members(decls);
-        self.check_literal_conversions(decls);
+        self.per_decl(decls, Self::check_union_members);
+        self.per_decl(decls, Self::check_literal_conversions);
         self.check_user_annotations(decls);
         self.check_allow_names(decls);
-        self.check_bound_names(decls);
+        self.per_decl(decls, Self::check_bound_names);
         self.check_type_names_as_values(decls);
 
         // Global scope for module-level bindings (imports, etc.)
@@ -1100,12 +1102,12 @@ impl TypeChecker {
         // that use them (`const started = time.Instant.now()`).
         for decl in decls {
             if !Self::is_body_decl(decl) {
-                self.check_decl(decl);
+                self.in_code_at(decl.span, |this| this.check_decl(decl));
             }
         }
         for decl in decls {
             if Self::is_body_decl(decl) {
-                self.check_decl(decl);
+                self.in_code_at(decl.span, |this| this.check_decl(decl));
             }
         }
         self.check_pending_derived();
@@ -1544,7 +1546,6 @@ impl TypeChecker {
                     }))
                 })
                 .collect(),
-            file_packages: self.resolved.file_packages.clone(),
             link_symbols: self.resolved.link_symbols.clone(),
             entry: self.resolved.entry,
             conformance_disambiguation: self.conformance_disambiguation,

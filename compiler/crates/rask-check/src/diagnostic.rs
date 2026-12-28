@@ -278,7 +278,7 @@ impl ToDiagnostic for crate::TypeError {
             }
 
             ForeignCoreConformance {
-                ty, type_name, interface_name, owner, here, encoding, span, declared_at,
+                ty, written, type_name, interface_name, owner, here, encoding, span, declared_at,
             } => {
                 // A builtin belongs to the standard library, and the program
                 // that extends it belongs to nobody in particular when the
@@ -324,7 +324,7 @@ impl ToDiagnostic for crate::TypeError {
                             "put the behaviour you want on a type of your own:\n\
                              type My{} = {}\n\
                              extend My{} implements {} {{ … }}",
-                            bare, ty, bare, interface_name
+                            bare, written, bare, interface_name
                         ))
                 };
                 if let Some(at) = declared_at {

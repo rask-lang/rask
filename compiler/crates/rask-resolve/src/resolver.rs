@@ -145,6 +145,9 @@ pub struct Resolver {
     extend_header_params: HashMap<NodeId, Vec<String>>,
     /// Public symbols exported by each external package.
     package_exports: HashMap<PackageId, HashMap<String, SymbolId>>,
+    /// What each package's imports bind (`ResolvedProgram::package_imports`).
+    package_imports: HashMap<PackageId, crate::PackageImports>,
+    dependency_paths: HashMap<PackageId, String>,
     /// When true, declarations can shadow builtin names without E0209.
     stdlib_mode: bool,
     /// The stdlib's top-level names, the scope a stdlib body resolves in.
@@ -232,6 +235,8 @@ impl Resolver {
             type_param_map: HashMap::new(),
             extend_header_params: HashMap::new(),
             package_exports: HashMap::new(),
+            package_imports: HashMap::new(),
+            dependency_paths: HashMap::new(),
             stdlib_mode: false,
             stdlib_globals: HashMap::new(),
             stdlib_symbols: HashSet::new(),
@@ -675,7 +680,7 @@ impl Resolver {
     pub fn resolve(input: crate::ResolveInput) -> Result<ResolvedProgram, Vec<ResolveError>> {
         let crate::ResolveInput { decls, stdlib, package } = input;
         let mut resolver = Resolver::new();
-        let (external_decls, file_packages, package_deps) = match package {
+        let (package_names, package_deps) = match package {
             Some(build) => {
                 resolver.written_uses = build.written_uses.clone();
                 resolver.instances = build.instances.clone();
@@ -720,9 +725,11 @@ impl Resolver {
                 decl_symbols: resolver.decl_symbols,
                 body_locals: resolver.body_locals,
                 statement_symbols: resolver.statement_symbols,
-                external_decls,
-                file_packages,
+                file_packages: resolver.file_package_ids,
+                package_names,
+                dependency_paths: resolver.dependency_paths,
                 package_deps,
+                package_imports: resolver.package_imports,
                 link_symbols: resolver.link_symbols,
                 entry: resolver.entry,
                 field_type_pattern_names: resolver.field_type_pattern_names,
@@ -741,20 +748,23 @@ impl Resolver {
 
     /// Take in the other packages of a package build: their exports, which
     /// package owns each file, and what each package can see. Returns the
-    /// other packages' public type declarations, the file owners and the
-    /// visibility graph, for `ResolvedProgram`.
+    /// each package's name and the visibility graph, for `ResolvedProgram`.
     #[allow(clippy::type_complexity)]
     fn load_packages(
         &mut self,
         registry: &crate::PackageRegistry,
         current_package: crate::PackageId,
-    ) -> (HashMap<String, Vec<Decl>>, HashMap<u16, String>, HashMap<String, std::collections::HashSet<String>>) {
+    ) -> (
+        HashMap<crate::PackageId, String>,
+        HashMap<String, std::collections::HashSet<String>>,
+    ) {
         for (name, scope) in registry.unlinked_scopes() {
             self.unlinked_scopes.insert(name.clone(), scope.clone());
         }
         self.current_package = Some(current_package);
 
         self.import_index = crate::ImportIndex::new(registry, current_package);
+        self.package_imports = registry.scopes(&self.import_index).imports;
         let mut prefixes_taken = HashSet::new();
         for pkg in registry.packages() {
             for file in &pkg.files {
@@ -774,15 +784,17 @@ impl Resolver {
             }
         }
 
-        // Which package owns each file, for the checks that need to know who
-        // declared something (type.generics/XC1). The registry is the only
-        // place that knows, and it isn't around after the merge.
-        let mut file_packages: HashMap<u16, String> = HashMap::new();
-        for pkg in registry.packages() {
-            for file in &pkg.files {
-                file_packages.insert(file.file_id, pkg.name.clone());
-            }
-        }
+        // Each package's name, for the checks that say who declared something
+        // (type.generics/XC1). The registry is the only place that knows, and
+        // it isn't around after the merge.
+        let package_names: HashMap<crate::PackageId, String> =
+            registry.packages().iter().map(|p| (p.id, p.name.clone())).collect();
+        self.dependency_paths = registry
+            .packages()
+            .iter()
+            .filter(|p| p.id != current_package)
+            .map(|p| (p.id, self.import_index.key(p.id).unwrap_or(&p.name).to_string()))
+            .collect();
 
         // XC4: what each package can see. `imports` is the direct edges; the
         // closure is what the rule asks for, since a dependency's dependency is
@@ -828,35 +840,13 @@ impl Resolver {
             }
         }
 
-        // Collect public symbols and type declarations from external packages
-        let mut external_decls: HashMap<String, Vec<Decl>> = HashMap::new();
         for pkg in registry.packages() {
             if pkg.id != current_package {
                 self.collect_package_exports(pkg);
-
-                let public_type_decls: Vec<Decl> = pkg.all_decls()
-                    .filter(|d| match &d.kind {
-                        DeclKind::Struct(s) => s.is_pub,
-                        DeclKind::Enum(e) => e.is_pub,
-                        DeclKind::Interface(t) => t.is_pub,
-                        DeclKind::TypeAlias(a) => a.is_pub,
-                        // A reader in another package needs the declaration,
-                        // not just the attachment: `has<A>()` matches the
-                        // attachment text and works without it, but
-                        // `get<A>().max` has to know what `max` is declared as
-                        // (type.annotations/AN6).
-                        DeclKind::Annotation(a) => a.is_pub,
-                        _ => false,
-                    })
-                    .cloned()
-                    .collect();
-                if !public_type_decls.is_empty() {
-                    external_decls.insert(pkg.name.clone(), public_type_decls);
-                }
             }
         }
 
-        (external_decls, file_packages, package_deps)
+        (package_names, package_deps)
     }
 
     fn drop_failed_import_uses(&mut self) {
@@ -1061,19 +1051,26 @@ impl Resolver {
         // from the registry stands in only where the program doesn't carry
         // the package's declarations (the editor and `rask phase`, which
         // resolve the root package's files alone).
-        let exported = |r: &Self, d: &Decl| match &d.kind {
-            DeclKind::Fn(f) => f.is_pub && r.in_dependency(d),
-            DeclKind::Extern(e) => rask_ast::attr::c_macro(&e.attrs).is_none() && r.in_dependency(d),
-            _ => false,
+        let exported = |r: &Self, d: &Decl| {
+            let public = match &d.kind {
+                DeclKind::Fn(f) => f.is_pub,
+                DeclKind::Extern(e) => rask_ast::attr::c_macro(&e.attrs).is_none(),
+                DeclKind::Struct(s) => s.is_pub,
+                DeclKind::Enum(e) => e.is_pub,
+                DeclKind::Interface(i) => i.is_pub,
+                DeclKind::TypeAlias(a) => a.is_pub,
+                DeclKind::Union(u) => u.is_pub,
+                _ => false,
+            };
+            public && r.in_dependency(d)
         };
         let (first, rest): (Vec<&Decl>, Vec<&Decl>) = decls.iter().partition(|d| exported(self, d));
         for decl in first {
             if let Some(sym) = self.collect_declaration(decl) {
                 let pkg = self.package_of(decl.span).expect("a dependency's declaration has a package");
                 let name = match &decl.kind {
-                    DeclKind::Fn(f) => f.name.clone(),
                     DeclKind::Extern(e) => e.name.clone(),
-                    _ => unreachable!("only functions and externs are exported here"),
+                    _ => decl.name().expect("an exported declaration has a name").to_string(),
                 };
                 self.package_exports.entry(pkg).or_default().insert(name, sym);
             }
@@ -1084,14 +1081,24 @@ impl Resolver {
         self.scopes.enter(ScopeId(0));
     }
 
-    /// Declare one top-level declaration. Returns the symbol of a function
-    /// or extern.
+    /// Declare one top-level declaration. Returns the symbol of a function,
+    /// extern or type.
     fn collect_declaration(&mut self, decl: &Decl) -> Option<SymbolId> {
-        // A dependency's functions, externs and imports are its own. Its
-        // other declarations still go by merged names in the global scope:
-        // a const's name also sizes arrays, which the checker still reads
-        // by name.
-        let own_scope = matches!(decl.kind, DeclKind::Fn(_) | DeclKind::Extern(_) | DeclKind::Import(_));
+        // A dependency's functions, externs, types and imports are its own.
+        // Its consts and annotations still go by merged names in the global
+        // scope: a const's name also sizes arrays, which the checker still
+        // reads by name.
+        let own_scope = matches!(
+            decl.kind,
+            DeclKind::Fn(_)
+                | DeclKind::Extern(_)
+                | DeclKind::Import(_)
+                | DeclKind::Struct(_)
+                | DeclKind::Enum(_)
+                | DeclKind::Interface(_)
+                | DeclKind::TypeAlias(_)
+                | DeclKind::Union(_)
+        );
         let scope = if own_scope { self.top_level_scope(decl) } else { ScopeId(0) };
         self.scopes.enter(scope);
         {
@@ -1113,13 +1120,13 @@ impl Resolver {
                     return Some(sym);
                 }
                 DeclKind::Struct(struct_decl) => {
-                    self.declare_struct(struct_decl, decl.span);
+                    return Some(self.declare_struct(struct_decl, decl.span));
                 }
                 DeclKind::Enum(enum_decl) => {
-                    self.declare_enum(enum_decl, decl.span);
+                    return Some(self.declare_enum(enum_decl, decl.span));
                 }
                 DeclKind::Interface(interface_decl) => {
-                    self.declare_interface(interface_decl, decl.span);
+                    return Some(self.declare_interface(interface_decl, decl.span));
                 }
                 DeclKind::Impl(_) => {}
                 DeclKind::Import(import_decl) => {
@@ -1165,6 +1172,7 @@ impl Resolver {
                     if self.stdlib_mode {
                         self.stdlib_symbols.insert(sym_id);
                     }
+                    return Some(sym_id);
                 }
                 DeclKind::Test(_) | DeclKind::Benchmark(_) => {}
                 // Annotations register as struct symbols so the name resolves
@@ -1187,7 +1195,7 @@ impl Resolver {
                 // Expanded into declarations before resolve (struct.c-interop/CI1).
                 DeclKind::CImport(_) => {}
                 DeclKind::Union(union_decl) => {
-                    self.declare_union(union_decl, decl.span);
+                    return Some(self.declare_union(union_decl, decl.span));
                 }
                 DeclKind::Extern(extern_decl) => {
                     // The parser rejects an extern parameter without a type.
@@ -1498,7 +1506,7 @@ impl Resolver {
         sym_id
     }
 
-    fn declare_struct(&mut self, struct_decl: &StructDecl, span: Span) {
+    fn declare_struct(&mut self, struct_decl: &StructDecl, span: Span) -> SymbolId {
         let base = struct_decl.name.clone();
         if let Some(e) = self.reserved_name_error(&base, span) {
             self.errors.push(e);
@@ -1540,9 +1548,10 @@ impl Resolver {
         if let Some(sym) = self.symbols.get_mut(sym_id) {
             sym.kind = SymbolKind::Struct { fields: field_syms };
         }
+        sym_id
     }
 
-    fn declare_union(&mut self, union_decl: &UnionDecl, span: Span) {
+    fn declare_union(&mut self, union_decl: &UnionDecl, span: Span) -> SymbolId {
         let union_base = union_decl.name.clone();
         if let Some(e) = self.reserved_name_error(&union_base, span) {
             self.errors.push(e);
@@ -1575,9 +1584,10 @@ impl Resolver {
         if let Some(sym) = self.symbols.get_mut(sym_id) {
             sym.kind = SymbolKind::Struct { fields: field_syms };
         }
+        sym_id
     }
 
-    fn declare_enum(&mut self, enum_decl: &EnumDecl, span: Span) {
+    fn declare_enum(&mut self, enum_decl: &EnumDecl, span: Span) -> SymbolId {
         let base = enum_decl.name.clone();
         if let Some(e) = self.reserved_name_error(&base, span) {
             self.errors.push(e);
@@ -1623,9 +1633,10 @@ impl Resolver {
         if let Some(sym) = self.symbols.get_mut(sym_id) {
             sym.kind = SymbolKind::Enum { variants: variant_syms };
         }
+        sym_id
     }
 
-    fn declare_interface(&mut self, interface_decl: &InterfaceDecl, span: Span) {
+    fn declare_interface(&mut self, interface_decl: &InterfaceDecl, span: Span) -> SymbolId {
         if let Some(e) = self.reserved_name_error(&interface_decl.name, span) {
             self.errors.push(e);
         }
@@ -1651,6 +1662,7 @@ impl Resolver {
         if self.stdlib_mode {
             self.stdlib_symbols.insert(sym_id);
         }
+        sym_id
     }
 
     // =========================================================================
@@ -3342,7 +3354,11 @@ impl Resolver {
                         if let Some(sym) = self.symbols.get(sym_id) {
                             if let SymbolKind::ExternalPackage { package_id } = &sym.kind {
                                 let pkg_id = *package_id;
-                                if let Some(struct_sym) = self.package_member(pkg_id, parts[0], parts[1], expr.span) {
+                                // `pkg.Shape.Circle(r: 2)` is the package's
+                                // `Shape`, as `Shape.Circle(r: 2)` is the
+                                // program's own.
+                                let member = parts[1].split('.').next().unwrap_or(parts[1]);
+                                if let Some(struct_sym) = self.package_member(pkg_id, parts[0], member, expr.span) {
                                     self.resolutions.insert(expr.id, struct_sym);
                                 }
                             } else {
@@ -4458,180 +4474,6 @@ mod tests {
             }),
             span: Span::new(0, 10),
         }
-    }
-
-    #[test]
-    fn test_external_decls_populated() {
-        use crate::PackageRegistry;
-        use std::path::PathBuf;
-
-        let mut registry = PackageRegistry::new();
-
-        let _lib_pkg = registry.add_package_with_decls(
-            "lsm".to_string(),
-            vec!["lsm".to_string()],
-            PathBuf::from("/lsm"),
-            vec![
-                make_pub_struct_decl("Config"),
-                make_pub_enum_decl("DbError", &["NotFound", "Corruption"]),
-                make_fn_decl("internal_helper"), // private — should NOT appear
-            ],
-        );
-
-        let app_pkg = registry.add_package(
-            "app".to_string(),
-            vec!["app".to_string()],
-            PathBuf::from("/app"),
-        );
-
-        let decls = vec![
-            make_import_decl(vec!["lsm"], None, false, false),
-            make_fn_decl("main"),
-        ];
-
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg, written_uses: &HashMap::new(), instances: &HashSet::new() }) });
-        assert!(result.is_ok(), "Should resolve: {:?}", result.err());
-
-        let resolved = result.unwrap();
-
-        // external_decls should contain the public struct and enum
-        let lsm_decls = resolved.external_decls.get("lsm")
-            .expect("lsm should have external_decls");
-        assert_eq!(lsm_decls.len(), 2, "Only public types (struct + enum), not private fn");
-
-        let has_config = lsm_decls.iter().any(|d| matches!(&d.kind, DeclKind::Struct(s) if s.name == "Config"));
-        let has_db_error = lsm_decls.iter().any(|d| matches!(&d.kind, DeclKind::Enum(e) if e.name == "DbError"));
-        assert!(has_config, "Config struct should be in external_decls");
-        assert!(has_db_error, "DbError enum should be in external_decls");
-    }
-
-    fn make_pub_annotation_decl(name: &str, is_pub: bool) -> Decl {
-        use rask_ast::decl::{AnnotationDecl, Field, FieldVisibility};
-        Decl {
-            id: NodeId(240),
-            kind: DeclKind::Annotation(AnnotationDecl {
-                name: name.to_string(),
-                written_name: None,
-                name_span: Span::new(0, 0),
-                fields: vec![Field {
-                    name: "max".to_string(),
-                    name_span: Span::new(0, 0),
-                    ty: TypeExpr::named("i64"),
-                    ty_span: Span::new(0, 0),
-                    visibility: FieldVisibility::Public,
-                    attrs: vec![],
-                    default: None,
-                    doc: None,
-                }],
-                is_pub,
-                doc: None,
-            }),
-            span: Span::new(0, 10),
-        }
-    }
-
-    /// A `public annotation` has to cross the package boundary. Without it the
-    /// importer's checker doesn't know the annotation exists: an attachment
-    /// written there isn't validated at all — `@validate(bogus: 1)` was accepted
-    /// with a field that doesn't exist — and `get<A>().max` has no declaration
-    /// to read `max`'s type from (type.annotations/AN6).
-    #[test]
-    fn test_public_annotation_is_exported() {
-        use crate::PackageRegistry;
-        use std::path::PathBuf;
-
-        let mut registry = PackageRegistry::new();
-        let _lib = registry.add_package_with_decls(
-            "liba".to_string(),
-            vec!["liba".to_string()],
-            PathBuf::from("/liba"),
-            vec![
-                make_pub_annotation_decl("validate", true),
-                make_pub_annotation_decl("internal_only", false),
-            ],
-        );
-        let app = registry.add_package(
-            "app".to_string(),
-            vec!["app".to_string()],
-            PathBuf::from("/app"),
-        );
-
-        let decls = vec![
-            make_import_decl(vec!["liba"], None, false, false),
-            make_fn_decl("main"),
-        ];
-        let resolved = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app, written_uses: &HashMap::new(), instances: &HashSet::new() }) })
-            .expect("should resolve");
-
-        let ext = resolved.external_decls.get("liba").expect("liba exports");
-        let exported: Vec<&str> = ext
-            .iter()
-            .filter_map(|d| match &d.kind {
-                DeclKind::Annotation(a) => Some(a.name.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(exported, vec!["validate"], "public only, not the private one");
-    }
-
-    #[test]
-    fn test_external_decls_empty_for_single_file() {
-        let decls = vec![
-            make_import_decl(vec!["io"], None, false, false),
-            make_fn_decl("main"),
-        ];
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None });
-        assert!(result.is_ok());
-        assert!(result.unwrap().external_decls.is_empty(),
-            "Single-file resolve should have empty external_decls");
-    }
-
-    #[test]
-    fn test_external_decls_excludes_private_types() {
-        use crate::PackageRegistry;
-        use std::path::PathBuf;
-
-        let mut registry = PackageRegistry::new();
-
-        // Package with only private (non-public) types
-        let private_struct = Decl {
-            id: NodeId(400),
-            kind: DeclKind::Struct(rask_ast::decl::StructDecl {
-                name: "InternalState".to_string(),
-                type_params: vec![],
-                fields: vec![],
-                methods: vec![],
-                is_pub: false,
-                attrs: vec![],
-                doc: None,
-            }),
-            span: Span::new(0, 10),
-        };
-
-        let _lib_pkg = registry.add_package_with_decls(
-            "lib".to_string(),
-            vec!["lib".to_string()],
-            PathBuf::from("/lib"),
-            vec![private_struct],
-        );
-
-        let app_pkg = registry.add_package(
-            "app".to_string(),
-            vec!["app".to_string()],
-            PathBuf::from("/app"),
-        );
-
-        let decls = vec![
-            make_import_decl(vec!["lib"], None, false, false),
-            make_fn_decl("main"),
-        ];
-
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg, written_uses: &HashMap::new(), instances: &HashSet::new() }) });
-        assert!(result.is_ok());
-
-        let resolved = result.unwrap();
-        assert!(!resolved.external_decls.contains_key("lib"),
-            "Package with only private types should not appear in external_decls");
     }
 
     #[test]
