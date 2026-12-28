@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A program may declare its own `Random` or `Rack`. The bare name then
+// means the program's type, and the module-qualified name still means the
+// stdlib's (#2491). A first fix for #2491 resolved `random.Random` by its
+// bare name, so `random.Random.from_seed(42)` called the program's
+// `from_seed`.
+import random
+import memory
+
+struct Random {
+    seed: i64
+}
+
+extend Random {
+    func from_seed(seed: u64) -> Random {
+        return Random(seed: 12345)
+    }
+    func u64(mutate self) -> u64 {
+        return 7
+    }
+}
+
+struct Rack {
+    n: i64
+}
+
+extend Rack {
+    func new() -> Rack {
+        return Rack(n: 3)
+    }
+}
+
+struct Node {
+    v: i64
+}
+
+test "random.Random is the stdlib's beside a program Random" {
+    mut mine = Random.from_seed(1)
+    mut a = random.Random.from_seed(42)
+    mut b = random.Random.from_seed(42)
+    assert mine.seed == 12345
+    assert mine.u64() == 7
+    assert a.u64() == b.u64()
+    assert a.u64() != 7
+}
+
+test "memory.Rack is the stdlib's beside a program Rack" {
+    let mine = Rack.new()
+    mut theirs: memory.Rack<Node> = memory.Rack.new()
+    let l = theirs.insert(Node(v: 8))
+    assert mine.n == 3
+    assert l.v == 8
+}

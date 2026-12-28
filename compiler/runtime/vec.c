@@ -2068,48 +2068,6 @@ void rask_vec_swap(RaskVec *v, int64_t i, int64_t j) {
     swap_bytes(v->data + i * es, v->data + j * es, es);
 }
 
-// contains(vec, value) — returns 1 if any element equals value.
-int64_t rask_vec_contains(const RaskVec *v, const void *elem) {
-    if (!v) return 0;
-    for (int64_t i = 0; i < v->len; i++) {
-        if (memcmp(v->data + i * v->elem_size, elem, (size_t)v->elem_size) == 0) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
-// contains(vec, needle) — string elements. A heap RaskStr holds a pointer, so
-// two equal strings differ byte-for-byte; memcmp can't be used here.
-int64_t rask_vec_contains_str(const RaskVec *v, const RaskStr *needle) {
-    if (!v || !needle) return 0;
-    for (int64_t i = 0; i < v->len; i++) {
-        const RaskStr *elem = (const RaskStr *)(v->data + i * v->elem_size);
-        if (rask_string_eq(elem, needle)) return 1;
-    }
-    return 0;
-}
-
-// dedup(vec) — remove consecutive duplicates in-place.
-void rask_vec_dedup(RaskVec *v) {
-    vec_check_no_borrows(v, "dedup");
-    if (!v || v->len <= 1) return;
-    int64_t write = 1;
-    for (int64_t read = 1; read < v->len; read++) {
-        if (memcmp(v->data + read * v->elem_size,
-                   v->data + (write - 1) * v->elem_size,
-                   (size_t)v->elem_size) != 0) {
-            if (write != read) {
-                memcpy(v->data + write * v->elem_size,
-                       v->data + read * v->elem_size,
-                       (size_t)v->elem_size);
-            }
-            write++;
-        }
-    }
-    v->len = write;
-}
-
 // first(vec) — pointer to the first element, or NULL when empty.
 // `first()` is declared `-> Option<T>`, so empty is `none`, not a panic.
 void *rask_vec_first(const RaskVec *v) {

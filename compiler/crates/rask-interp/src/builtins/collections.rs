@@ -164,14 +164,6 @@ impl Interpreter {
                     None => Ok(Value::none()),
                 }
             }
-            "contains" => {
-                if let Some(needle) = args.first() {
-                    let found = v.lock().unwrap().iter().any(|item| Self::value_eq(item, needle));
-                    Ok(Value::Bool(found))
-                } else {
-                    Err(RuntimeError::ArityMismatch { expected: 1, got: 0 })
-                }
-            }
             "reverse" => { v.lock().unwrap().reverse(); Ok(Value::Unit) }
             "swap" => {
                 let i = self.expect_int(&args, 0)?;
@@ -475,11 +467,6 @@ impl Interpreter {
                     }
                 }
                 Ok(Value::none())
-            }
-            "remove_adjacent_duplicates" => {
-                let mut vec = v.lock().unwrap();
-                vec.dedup_by(|a, b| Self::value_eq(a, b));
-                Ok(Value::Unit)
             }
             "sum" => {
                 let vec = v.lock().unwrap();
