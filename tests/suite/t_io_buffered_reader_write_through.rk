@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A BufferedReader over a connection writes to it too (io/B7): a line
+// protocol reads a request and answers on the same handle, with no dup (#2485).
+
+import io.BufferedReader
+import net
+
+test "a server answers each line through the reader it reads from" {
+    let listener = net.tcp_listen("127.0.0.1:0")!
+    ensure listener.close()
+    let addr = listener.local_addr()
+    using Multitasking {
+        let server = spawn {
+            ensure listener.close()
+            mut reader = BufferedReader.new(listener.accept()!)
+            ensure reader.take().close()
+            // read_line, not `for line in reader.lines()`: the sequence holds
+            // the reader for the whole loop, so the body can't write to it.
+            for _ in 0..2 {
+                let text = reader.read_line()!
+                reader.write_text("echo {text}\n")!
+            }
+            reader.take().close()!
+            listener.close()!
+        }
+        ensure server.detach()
+
+        mut client = BufferedReader.new(net.tcp_connect(addr)!)
+        ensure client.take().close()
+        client.write_text("one\n")!
+        client.write_bytes([116, 119, 111])!   // "two"
+        assert client.write([10])! == 1
+        client.flush()!
+        assert client.read_line()! == "echo one"
+        assert client.read_line()! == "echo two"
+        client.take().close()!
+        server.join()!
+    }
+}

@@ -645,6 +645,18 @@ impl TypeChecker {
                 let has = |name: &str| {
                     crate::interfaces::implements_interface(&self.types, ty, name)
                 };
+                // `show<T>(p: Pair<T>)` rendering `{p}`, with `to_string` in
+                // `extend Pair<i64>` and `extend Pair<string>`: neither block
+                // holds for `Pair<T>`, and each instantiation picks the one
+                // its argument fits (#1777). The conformance check refuses a
+                // type parameter a concrete header, so rendering asks only
+                // whether some block writes `to_string`.
+                let generic_body = matches!(ty, Type::Generic { args, .. } if args.iter().any(|GenericArg::Type(t)| {
+                    t.contains(&|t| matches!(t, Type::UnresolvedNamed(_)))
+                }));
+                if generic_body && self.types.declares_method_in_any_block(*id, "to_string") {
+                    return true;
+                }
                 has("Displayable") || has("Error")
             }
             // std.fmt/D3: a container has no `to_string`. `{v}` on one used to
