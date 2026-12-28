@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a `Shared` method called against what stdlib/sync.rk declares
+//
+// Spec: conc.sync
+//
+// The checker types a `Shared` method from its declaration. A table of its own
+// used to answer them, and it dropped the failure when `set` or `replace` got
+// a value of the wrong type (#1561).
+
+import sync.Shared
+
+func wrong_value() {
+    let s = Shared.new(1)
+    // ERROR: the box holds an `i64` [E0308]
+    s.set("one")
+    // ERROR: the same for `replace` [E0308]
+    let old = s.replace(true)
+    println("{old}")
+}
+
+func undeclared() {
+    let s = Shared.new(1)
+    // ERROR: sync.rk declares no `peek` [E0313]
+    println("{s.peek()}")
+}
+
+func main() {
+    wrong_value()
+    undeclared()
+}

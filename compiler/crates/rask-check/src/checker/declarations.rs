@@ -1602,6 +1602,10 @@ impl TypeChecker {
             }
             return;
         }
+        if self.types.stdlib_mode && i.interface.is_none() && base_name == "Shared" {
+            self.register_shared_methods(i);
+            return;
+        }
         let type_id = match self.impl_target_id(&i.target_ty) {
             Some(id) => id,
             None => {
@@ -2875,6 +2879,17 @@ impl TypeChecker {
             }
         }
         changed
+    }
+
+    /// stdlib/sync.rk's `extend Shared<T, S>`: compiler-provided, so there is
+    /// no type to register on; the signatures are kept for the resolver.
+    fn register_shared_methods(&mut self, i: &ImplDecl) {
+        let owner_params: Vec<String> = i.target_ty.args().iter().filter_map(|a| a.name()).collect();
+        for m in &i.methods {
+            let sig = self.method_signature(m, &owner_params, &[], &[]);
+            self.types.shared_methods.push(sig);
+        }
+        self.types.shared_params = owner_params;
     }
 
     pub(super) fn method_signature(
