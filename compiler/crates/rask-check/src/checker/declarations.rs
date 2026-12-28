@@ -3621,6 +3621,66 @@ impl TypeChecker {
     /// Check a declaration with the type parameters it owns in scope for
     /// everything inside it: fields, payloads, and every method's signature
     /// and body. `check_fn` stacks a method's own on top.
+    /// TM2: C passes a function as a bare code address, `*func(...)`. A
+    /// `func(...)` is a Rask closure, a pointer to its code and captures, and
+    /// C handed one jumps into the block as if it were code (#2408).
+    fn refuse_closure_crossing_to_c(&mut self, ty: &Type, span: Span) {
+        let mut seen = Vec::new();
+        if let Some((closure, field)) = self.closure_in_c_type(ty, None, &mut seen) {
+            let fix = format!("*{closure}");
+            self.errors.push(TypeError::ClosureCrossesToC { ty: closure.to_string(), fix, field, span });
+        }
+    }
+
+    /// The first closure type C would see in `ty`, and the struct field
+    /// holding it. C sees through a function pointer's own parameters and
+    /// result, a pointer's pointee, a newtype, and a struct or union's fields
+    /// at the instance's type arguments.
+    fn closure_in_c_type(&self, ty: &Type, field: Option<String>, seen: &mut Vec<Type>) -> Option<(Type, Option<String>)> {
+        match ty {
+            Type::Fn { .. } => Some((ty.clone(), field)),
+            Type::RawPtr(inner) => match &**inner {
+                Type::Fn { params, ret } => params
+                    .iter()
+                    .map(|p| &p.ty)
+                    .chain(std::iter::once(&**ret))
+                    .find_map(|t| self.closure_in_c_type(t, field.clone(), seen)),
+                // C reads through a pointer to a struct too: an ops table
+                // of callbacks is the usual shape.
+                pointee => self.closure_in_c_type(pointee, field, seen),
+            },
+            Type::Array { elem, .. } => self.closure_in_c_type(elem, field, seen),
+            Type::Tuple(items) => items.iter().find_map(|t| self.closure_in_c_type(t, field.clone(), seen)),
+            Type::Result { ok, .. } => self.closure_in_c_type(ok, field, seen),
+            Type::Named(id) | Type::Generic { base: id, .. } => {
+                // Keyed on the whole type: `Hx<Hx<func(i64)>>` meets `Hx` twice
+                // at different arguments.
+                if seen.contains(ty) {
+                    return None;
+                }
+                seen.push(ty.clone());
+                let subst = crate::reflect::instance_subst(&self.types, ty);
+                let (name, members) = match self.types.get(*id)? {
+                    TypeDef::Struct { name, fields, .. } | TypeDef::Union { name, fields, .. } => {
+                        (name.clone(), fields.clone())
+                    }
+                    // A newtype crosses as what it wraps.
+                    TypeDef::NominalAlias { underlying, .. } => {
+                        let underlying = crate::reflect::substituted(underlying, &subst);
+                        return self.closure_in_c_type(&underlying, field, seen);
+                    }
+                    _ => return None,
+                };
+                let name = self.types.written_name(&name).to_string();
+                members.iter().find_map(|(f, t)| {
+                    let here = field.clone().unwrap_or_else(|| format!("{name}.{f}"));
+                    self.closure_in_c_type(&crate::reflect::substituted(t, &subst), Some(here), seen)
+                })
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn check_decl(&mut self, decl: &Decl) {
         let params = owner_type_params(&decl.kind, &self.types);
         self.with_type_params(params, |this| this.check_decl_scoped(decl));
@@ -3628,7 +3688,19 @@ impl TypeChecker {
 
     fn check_decl_scoped(&mut self, decl: &Decl) {
         match &decl.kind {
-            DeclKind::Fn(f) => self.check_fn(f),
+            DeclKind::Fn(f) => {
+                if f.abi.is_some() {
+                    for p in &f.params {
+                        if let Some(ty) = p.ty.as_ref().and_then(|t| resolve_type_expr(t, &self.types).ok()) {
+                            self.refuse_closure_crossing_to_c(&ty, p.name_span);
+                        }
+                    }
+                    if let Some(ty) = f.ret_ty.as_ref().and_then(|t| resolve_type_expr(t, &self.types).ok()) {
+                        self.refuse_closure_crossing_to_c(&ty, f.span);
+                    }
+                }
+                self.check_fn(f)
+            }
             DeclKind::Struct(s) => {
                 // PC2: field types must name declared types (single letters
                 // stay auto-generic, matching function signatures).
@@ -3933,11 +4005,15 @@ impl TypeChecker {
             DeclKind::Extern(e) => {
                 for p in &e.params {
                     if let Some(ty) = &p.ty {
-                        self.resolve_written(ty, p.name_span);
+                        if let Some(ty) = self.resolve_written(ty, p.name_span) {
+                            self.refuse_closure_crossing_to_c(&ty, p.name_span);
+                        }
                     }
                 }
                 if let Some(ret) = &e.ret_ty {
-                    self.resolve_written(ret, decl.span);
+                    if let Some(ty) = self.resolve_written(ret, decl.span) {
+                        self.refuse_closure_crossing_to_c(&ty, decl.span);
+                    }
                 }
             }
             DeclKind::TypeAlias(a) => {

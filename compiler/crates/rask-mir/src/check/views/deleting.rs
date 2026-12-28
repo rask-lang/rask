@@ -16,13 +16,13 @@
 //! }
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rask_ast::ty::ParamMode;
 
 use super::{Frame, Program};
 use crate::analysis::uses;
-use crate::check::{keeps_arg, Finding, Modes, UnnamedDelete};
+use crate::check::{keeps_arg, EntryHolder, Finding, Modes, UnnamedDelete};
 use crate::{ContainerKind, LocalId, MirOperand, MirRValue, MirStmtKind, MirType};
 
 pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
@@ -43,7 +43,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         }
         func.params[i].name.clone()
     };
-    let links = Links::of(frame);
+    let links = Links::of(frame, modes);
     let identified = |l: LocalId| links.origin(l).is_some();
     let is_rack = |l: LocalId| matches!(ty(l), Some(MirType::Container(ContainerKind::Rack(_))));
     let holds_rack = |l: LocalId| ty(l).is_some_and(|t| program.edges.holds_rack(t));
@@ -146,6 +146,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
 /// to one node it knows by name.
 pub(super) struct Links<'f> {
     frame: &'f Frame<'f>,
+    modes: &'f Modes,
     /// Links from `insert`, by the local the call writes, with the rack
     /// local the call inserted into.
     placed: HashMap<LocalId, Option<LocalId>>,
@@ -158,7 +159,7 @@ pub(super) struct Links<'f> {
 }
 
 impl<'f> Links<'f> {
-    pub(super) fn of(frame: &'f Frame<'f>) -> Self {
+    pub(super) fn of(frame: &'f Frame<'f>, modes: &'f Modes) -> Self {
         let placed = frame
             .func
             .blocks
@@ -171,7 +172,7 @@ impl<'f> Links<'f> {
                 _ => None,
             })
             .collect();
-        let mut links = Links { frame, placed, kept_in: HashMap::new() };
+        let mut links = Links { frame, modes, placed, kept_in: HashMap::new() };
         let mut kept_in = HashMap::new();
         for stmt in frame.func.blocks.iter().flat_map(|b| &b.statements) {
             match &stmt.kind {
@@ -267,15 +268,48 @@ impl<'f> Links<'f> {
     /// may be the one that left, so its links can't be vouched for.
     pub(super) fn stays_home(&self, rack: LocalId) -> bool {
         let func = self.frame.func;
-        let ours = |u: LocalId| self.root(u) == rack;
+        // The address a `mutate` argument is passed by (`&world`) counts as
+        // the rack: its uses are checked like the rack's own.
+        let lent: HashSet<LocalId> = func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .filter_map(|s| match &s.kind {
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(u) } if self.root(*u) == rack => Some(*dst),
+                _ => None,
+            })
+            .collect();
+        let ours = |u: LocalId| self.root(u) == rack || lent.contains(&u);
         let stmt_ok = |stmt: &crate::MirStmt| match &stmt.kind {
             MirStmtKind::Drop { .. } | MirStmtKind::ScopeEnd { .. } => true,
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(_) } => lent.contains(dst),
             MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(u)) } => {
                 self.frame.copied_from.get(dst) == Some(u)
             }
             MirStmtKind::Call { func: f, args, .. } => {
-                f.borrows_receiver()
-                    && args.iter().skip(1).all(|a| uses::operand_local(a).is_none_or(|u| !ours(u)))
+                let arg = |i: usize| args.get(i).and_then(uses::operand_local);
+                let theirs = |i: usize| arg(i).is_none_or(|u| !ours(u));
+                if f.borrows_receiver() && (1..args.len()).all(theirs) {
+                    return true;
+                }
+                // Lent to a function that keeps none of what it is handed
+                // (#2391). A read-only lend can't send the rack anywhere. A
+                // `mutate` one can swap it with another rack the call can
+                // reach, so it stays home only when nothing else handed over
+                // can hold one.
+                let known = f.shape.is_some() || self.modes.of(f).is_some();
+                let plain = |j: usize| {
+                    arg(j).is_none_or(|u| {
+                        func.local_ty(u).is_none_or(|t| t.is_plain_scalar() || t.as_link().is_some())
+                    })
+                };
+                known
+                    && (0..args.len()).all(|i| {
+                        theirs(i)
+                            || !keeps_arg(self.modes, f, i)
+                                && (self.modes.of(f).and_then(|m| m.get(i)) == Some(&ParamMode::Borrow)
+                                    || (0..args.len()).all(|j| j == i || plain(j)))
+                    })
             }
             _ => false,
         };
@@ -283,6 +317,44 @@ impl<'f> Links<'f> {
             b.statements.iter().all(|s| stmt_ok(s) || !uses::stmt_uses(s).into_iter().any(ours))
                 && !uses::terminator_uses(&b.terminator).into_iter().any(ours)
         })
+    }
+
+    /// Was the rack `rack` (a root) made here from nothing (`Rack.new()`),
+    /// with nothing moved into it, and does it stay here? Then its storage
+    /// is reached through it alone and holds only nodes inserted into it
+    /// here: freeing it frees no node of another rack (#2388).
+    pub(super) fn fresh(&self, rack: LocalId) -> bool {
+        let frame = self.frame;
+        let stmts = || frame.func.blocks.iter().flat_map(|b| &b.statements);
+        let new_call = |s: &crate::MirStmt| matches!(&s.kind, MirStmtKind::Call { args, .. } if args.is_empty());
+        // Written only by a call taking nothing, or a copy of such a value.
+        let made = |v: LocalId| {
+            let v = self.root(v);
+            let mut defs = stmts().filter(|s| uses::stmt_def(s) == Some(v)).peekable();
+            defs.peek().is_some() && defs.all(new_call)
+        };
+        let into_rack = |s: &crate::MirStmt| match &s.kind {
+            MirStmtKind::Store { addr, value, .. } if self.root(frame.place(*addr).root) == rack => {
+                Some(uses::operand_local(value))
+            }
+            _ => None,
+        };
+        let mut written = false;
+        let writes_ok = stmts().all(|s| match into_rack(s) {
+            Some(value) => {
+                written = true;
+                value.is_some_and(made)
+            }
+            None if uses::stmt_def(s) == Some(rack) => {
+                written = true;
+                new_call(s)
+            }
+            None => true,
+        });
+        written
+            && writes_ok
+            && !self.kept_in.values().any(|&h| h == rack)
+            && self.stays_home(rack)
     }
 
     /// The local `l` is a copy of, followed back as far as it goes.
@@ -311,13 +383,20 @@ impl<'f> Links<'f> {
 /// known to be another one is fine: nodes never move.
 pub(super) fn held_nodes(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
     let func = frame.func;
-    let links = Links::of(frame);
+    let links = Links::of(frame, modes);
     let index: HashMap<crate::BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
     let is_link = |l: LocalId| func.local_ty(l).is_some_and(|t| t.as_link().is_some());
     let mut found = Vec::new();
     // A plain `for` copies each item out; only `with` and `for mutate` keep
     // a place inside the node.
     for hold in func.holds.iter().filter(|h| h.form != crate::HoldForm::For) {
+        // The held element can be an entry a delete removes wherever its
+        // container lives, a node's field included: "nodes never move" keeps
+        // the node in place, not the entries of a vector inside it.
+        if let Some(f) = held_entry_removed(frame, program, hold, &index) {
+            found.push(f);
+            continue;
+        }
         let node = frame.place(hold.source).root;
         if !is_link(node) {
             continue;
@@ -345,6 +424,120 @@ pub(super) fn held_nodes(frame: &Frame, program: &Program, modes: &Modes) -> Vec
                     at: stmt.span,
                 });
                 break;
+            }
+        }
+    }
+    found
+}
+
+/// A delete inside a `with` or `for mutate` that can remove the entry the block
+/// holds. An entry that is a link, or holds a plain `Link<T>`, has no `none` to
+/// take, so the delete removes it (mem.racks/RK15) and the entries after it
+/// shift under the binding. Any delete into a rack of those nodes can be it:
+/// which entries name the node isn't known here.
+fn held_entry_removed(
+    frame: &Frame,
+    program: &Program,
+    hold: &crate::Hold,
+    index: &HashMap<crate::BlockId, usize>,
+) -> Option<Finding> {
+    let func = frame.func;
+    let (binding, name) = hold.binding.as_ref()?;
+    let ty = func.local_ty(*binding)?;
+    let mut nodes = program.edges.required_links(ty);
+    if let Some(n) = ty.as_link() {
+        nodes.push(n);
+    }
+    if nodes.is_empty() {
+        return None;
+    }
+    let of_nodes = |l: LocalId| func.local_ty(l).and_then(|t| t.as_link()).is_some_and(|n| nodes.contains(&n));
+    let rack_of_nodes = |l: LocalId| match func.local_ty(l) {
+        Some(MirType::Container(ContainerKind::Rack(n))) => n.is_none_or(|n| nodes.contains(&n)),
+        _ => false,
+    };
+    for &(b, i) in &hold.body {
+        let Some(stmt) = index.get(&b).and_then(|&bi| func.blocks[bi].statements.get(i)) else { continue };
+        let MirStmtKind::Call { func: f, args, .. } = &stmt.kind else { continue };
+        let arg = |i: usize| args.get(i).and_then(uses::operand_local);
+        let shape = f.shape;
+        let clears = f.nodes_gone.is_some() || shape.is_some_and(|s| s.empties()) && arg(0).is_some_and(rack_of_nodes);
+        let deletes = shape.is_some_and(|s| s.shrinks()) && (0..args.len()).any(|i| arg(i).is_some_and(of_nodes));
+        let forwards = f
+            .func_id()
+            .and_then(|id| program.deleting.get(&id))
+            .is_some_and(|d| d.iter().enumerate().any(|(i, &del)| del && arg(i).is_some()));
+        if clears || deletes || forwards {
+            return Some(Finding::HeldEntryRemoved {
+                collection: hold.collection.clone(),
+                binding: Some(name.clone()),
+                holder_span: hold.at,
+                holder: if hold.form == crate::HoldForm::ForMutate { EntryHolder::ForMutate } else { EntryHolder::With },
+                at: stmt.span,
+            });
+        }
+    }
+    None
+}
+
+/// A call given a container entry as `mutate v[i]` and, beside it, a rack
+/// it may delete from, or a link it deletes. The delete can remove that very
+/// entry (mem.racks/RK15) while the call writes to it, so the call is
+/// refused where it is made (mem.racks/RK5). Routes this can't see (a
+/// closure, a rack behind a `Shared`) still meet the runtime's borrow guard.
+pub(super) fn lent_entries_removed(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
+    let func = frame.func;
+    if func.lent_entries.is_empty() {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for block in &func.blocks {
+        for stmt in &block.statements {
+            let MirStmtKind::Call { func: f, args, .. } = &stmt.kind else { continue };
+            let arg = |i: usize| args.get(i).and_then(uses::operand_local);
+            for lent in &func.lent_entries {
+                let Some(i) = (0..args.len()).find(|&i| arg(i) == Some(lent.arg)) else { continue };
+                let mut nodes = program.edges.required_links(&lent.entry);
+                if let Some(n) = lent.entry.as_link() {
+                    nodes.push(n);
+                }
+                if nodes.is_empty() {
+                    continue;
+                }
+                let racks_of_nodes = |l: LocalId| {
+                    let root = frame.place(l).root;
+                    func.local_ty(root).is_some_and(|t| {
+                        program.edges.rack_nodes(t).iter().any(|n| n.is_none_or(|n| nodes.contains(&n)))
+                    })
+                };
+                let of_nodes = |l: LocalId| func.local_ty(l).and_then(|t| t.as_link()).is_some_and(|n| nodes.contains(&n));
+                let others = (0..args.len()).filter(|&j| j != i);
+                let removes = match f.shape {
+                    Some(shape) => {
+                        f.nodes_gone.is_some()
+                            || shape.empties() && arg(0).is_some_and(racks_of_nodes)
+                            || shape.shrinks() && others.clone().any(|j| arg(j).is_some_and(of_nodes))
+                    }
+                    None => {
+                        let writes = |j: usize| {
+                            modes.of(f).and_then(|m| m.get(j)).is_some_and(|m| *m != ParamMode::Borrow)
+                        };
+                        let deleting = |j: usize| f.func_id().and_then(|id| program.deleting.get(&id)).is_some_and(|d| d.get(j) == Some(&true));
+                        others.clone().any(|j| {
+                            arg(j).is_some_and(|l| writes(j) && racks_of_nodes(l) || deleting(j) && of_nodes(l))
+                        })
+                    }
+                };
+                if removes {
+                    found.push(Finding::HeldEntryRemoved {
+                        collection: lent.collection.clone(),
+                        binding: None,
+                        holder_span: lent.at,
+                        holder: EntryHolder::Call,
+                        at: stmt.span,
+                    });
+                    break;
+                }
             }
         }
     }

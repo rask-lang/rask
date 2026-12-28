@@ -38,6 +38,7 @@ export RASK TMP
 export -f slot
 
 checked=0
+unchanged=0
 broken=0
 
 # A worker that dies before writing its verdict — killed, out of memory, a rask
@@ -50,15 +51,19 @@ died=0
 dead=()
 
 # --- Self-contained files ---
-# Verdict file: `skip` (didn't check before formatting either), `checked`, or
-# `broken` followed by the first error line.
+# Verdict file: `skip` (didn't check before formatting either), `unchanged`
+# (the formatter gave back the file byte for byte), `checked`, or `broken`
+# followed by the first error line.
+#
+# A file the formatter leaves untouched is the same program by construction, so
+# it gets no `check` at all. Checking it twice was most of this gate's time:
+# each `rask check` loads the whole stdlib, about half a second, and 1166 of
+# the 1865 files here are already formatted. Two checks per file took the step
+# from 41s to 8–13 minutes as the corpus grew, past gates-surface's 20-minute
+# limit (#2423).
 roundtrip_one() {
     local f="$1" s out
     s="$(slot "$f")"
-    if ! "$RASK" check "$f" > /dev/null 2>&1; then
-        echo skip > "$TMP/r/$s"
-        return 0
-    fi
     # The copy keeps the file's name: `@embed_file("t_embed_file.rk")` reads
     # a path relative to the file being compiled, and finds the copy itself.
     mkdir -p "$TMP/f/$s"
@@ -66,7 +71,19 @@ roundtrip_one() {
     # A file that doesn't parse is reported by fmt itself and has nothing to
     # round-trip.
     if ! "$RASK" fmt "$f" > "$out" 2>/dev/null; then
-        echo checked > "$TMP/r/$s"
+        if "$RASK" check "$f" > /dev/null 2>&1; then
+            echo checked > "$TMP/r/$s"
+        else
+            echo skip > "$TMP/r/$s"
+        fi
+        return 0
+    fi
+    if cmp -s "$f" "$out"; then
+        echo unchanged > "$TMP/r/$s"
+        return 0
+    fi
+    if ! "$RASK" check "$f" > /dev/null 2>&1; then
+        echo skip > "$TMP/r/$s"
         return 0
     fi
     if "$RASK" check "$out" > "$TMP/r/$s.err" 2>&1; then
@@ -87,6 +104,7 @@ for f in "${selfcontained[@]}"; do
     res="$TMP/r/$(slot "$f")"
     case "$(sed -n 1p "$res" 2>/dev/null)" in
         skip) ;;
+        unchanged) unchanged=$((unchanged + 1)) ;;
         checked) checked=$((checked + 1)) ;;
         broken)
             checked=$((checked + 1))
@@ -234,7 +252,8 @@ if ! "$RASK" fmt --check examples/ > "$TMP/check.log" 2>&1; then
 fi
 
 echo "──────────────────────────────────────────────────"
-echo "fmt round-trip: $checked files formatted, $broken still-compiles failures"
+echo "fmt round-trip: $checked files changed by formatting and re-checked, $broken still-compiles failures"
+echo "                $unchanged files already formatted (same bytes, nothing to check)"
 echo "fmt stability:  $parsed files reformatted, $unstable parse/idempotence failures"
 if [ "$unformattable" -gt 0 ]; then
     echo "fmt skipped:    $unformattable files the formatter can't read —"

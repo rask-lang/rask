@@ -159,13 +159,16 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                             "`{closure}` captured `{view}`, which views `{path}` where it sits in the node, so calling `{closure}` reads that node"
                         ))
                         .with_fix(format!("bind a copy that outlives the node: `let {view} = {path}.clone()`")),
+                    crate::check::LinkReader::Holder { name } => d.with_note(format!(
+                        "`{name}` holds a closure that may have captured `{link}`, so calling it may follow `{link}`"
+                    )),
                     crate::check::LinkReader::View { name, path } => d
                         .with_note(format!("`{name}` views `{path}` where it sits in the node, so reading `{name}` reads that node"))
                         .with_fix(format!("bind a copy that outlives the node: `let {name} = {path}.clone()`")),
                 }
             }
 
-            MutableCaptureConflict { name, holder, captured_at, second_closure } => {
+            MutableCaptureConflict { name, holder, captured_at, second_closure, lent_by_call } => {
                 let primary = if *second_closure {
                     format!("`{}` can't be captured again while `{}` holds it", name, holder)
                 } else {
@@ -177,7 +180,14 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 ))
                 .with_code("E0878")
                 .with_primary(self.span, primary)
-                .with_secondary(*captured_at, format!("`{}` writes `{}`, so it holds it exclusively", holder, name))
+                .with_secondary(
+                    *captured_at,
+                    if *lent_by_call {
+                        format!("`{}` was lent `{}` for writing here, so it holds it exclusively", holder, name)
+                    } else {
+                        format!("`{}` writes `{}`, so it holds it exclusively", holder, name)
+                    },
+                )
                 .with_fix(format!(
                     "move this below `{}`'s last call, or put the variable in a box \
                      both can share: `let {} = Shared.new(…)`, then \
@@ -1987,6 +1997,61 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                      move, so deleting a different node is fine, but this one is where the held \
                      element lives [mem.racks/RK1, mem.borrowing/W2]",
                 )
+            }
+
+            HeldEntryRemoved { collection, binding, holder_span, holder } => {
+                use crate::check::EntryHolder;
+                let why = "an entry that is a link, or holds a plain `Link<T>`, has no `none` to take, \
+                     so a delete of its node removes the entry and the ones after it shift down";
+                if *holder == EntryHolder::Call {
+                    return Diagnostic::error(format!(
+                        "this call can remove the entry of `{}` it is given to modify",
+                        collection
+                    ))
+                    .with_code("E1000")
+                    .with_primary(
+                        self.span,
+                        format!("this call can delete a node, and a delete removes every entry of `{}` that links to it", collection),
+                    )
+                    .with_secondary(*holder_span, format!("this entry of `{}` is lent to the call to modify", collection))
+                    .with_fix(format!(
+                        "delete after the call returns, or pass `{}` and the index so the call reaches the entry itself",
+                        collection
+                    ))
+                    .with_why(format!(
+                        "{}. The call would go on writing to whatever moved into its place \
+                         [mem.racks/RK5, mem.racks/RK15]",
+                        why
+                    ));
+                }
+                let entry = binding.as_ref().map_or_else(|| "the held entry".to_string(), |b| format!("`{}`", b));
+                let (block, fix) = if *holder == EntryHolder::ForMutate {
+                    (
+                        "the `for mutate` loop",
+                        format!(
+                            "update in the `for mutate` loop, then delete in a second, plain `for` loop over `{}`",
+                            collection
+                        ),
+                    )
+                } else {
+                    (
+                        "the `with` block",
+                        format!("delete after the block ends, or copy what you need out of `{}` first", collection),
+                    )
+                };
+                Diagnostic::error(format!(
+                    "this delete can remove {} from `{}`, and {} is still using it",
+                    entry, collection, block
+                ))
+                .with_code("E1000")
+                .with_primary(self.span, format!("a delete removes every entry of `{}` that links to the node", collection))
+                .with_secondary(*holder_span, format!("{} sits in `{}` from here until the block ends", entry, collection))
+                .with_fix(fix)
+                .with_why(format!(
+                    "{}. The block would go on writing to whatever moved into its place \
+                     [mem.racks/RK15, mem.borrowing/W2]",
+                    why
+                ))
             }
 
             PointerDangles { name, pointee, loss, lost_at } => {

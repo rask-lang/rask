@@ -396,6 +396,21 @@ pub struct Hold {
     pub body: Vec<(BlockId, usize)>,
 }
 
+/// An entry of a collection passed to a call as `mutate v[i]`: the call
+/// writes it where it sits, so nothing else the call is given may remove
+/// it (mem.racks/RK5).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LentEntry {
+    /// The argument the call receives: the entry's address, or a part's.
+    pub arg: LocalId,
+    /// The whole entry's type, whichever part `arg` points at.
+    pub entry: MirType,
+    /// The collection as written, for messages.
+    pub collection: String,
+    /// The argument as written.
+    pub at: rask_ast::Span,
+}
+
 /// A block scope: the variables declared in it end with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Scope {
@@ -474,6 +489,8 @@ pub struct MirFunction {
     pub with_values: Vec<WithValue>,
     /// The `with` blocks and loops holding a place in a collection.
     pub holds: Vec<Hold>,
+    /// Collection entries passed to a call as `mutate v[i]`.
+    pub lent_entries: Vec<LentEntry>,
     /// The names `for` loops bind to elements their collection keeps.
     pub loop_items: Vec<LoopItem>,
     /// Addresses of a part, `a = t + 8`, mapped to the variable holding it

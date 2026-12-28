@@ -197,6 +197,10 @@ pub enum LinkReader {
     Closure { name: String, view: Option<(String, String)> },
     /// A view bound through the link, `let k = a.kids`: it sits in the node.
     View { name: String, path: String },
+    /// A value holding a closure that may have captured the link: a struct
+    /// field or vector element it was stored in, or what a call the link
+    /// went into handed back.
+    Holder { name: String },
 }
 
 /// What ended a local link.
@@ -340,8 +344,9 @@ pub enum Finding {
     SideConflict { name: String, at: Span, other_writes: bool, other_at: Span },
     /// `name` reached at `at` while the closure `holder`, built at
     /// `captured_at`, still holds it for writing; `second_closure` when what
-    /// reaches it is another closure that writes it too.
-    CaptureHeld { name: String, holder: String, captured_at: Span, second_closure: bool, at: Span },
+    /// reaches it is another closure that writes it too; `lent_by_call` when
+    /// the holder is a closure a call answered after being lent it `mutate`.
+    CaptureHeld { name: String, holder: String, captured_at: Span, second_closure: bool, lent_by_call: bool, at: Span },
     /// A task and the code beside it both name something only one thread
     /// may use: a `Local` box, or a function value nothing here can read
     /// (`function_value`), which may be the same closure on both sides.
@@ -380,6 +385,9 @@ pub enum Finding {
     UndeclaredDelete { param: String, how: UnnamedDelete, at: Span },
     /// A delete that can free the node a block holds a place in (E0928).
     HeldNodeDeleted { collection: String, link: String, holder_span: Span, in_loop: bool, at: Span },
+    /// A delete that can remove the container entry a block or a call holds
+    /// in place, because the entry is a link or holds a plain one (E1000).
+    HeldEntryRemoved { collection: String, binding: Option<String>, holder_span: Span, holder: EntryHolder, at: Span },
     /// A link read at `used` after a delete at `deleted_at` freed, or may
     /// have freed, its node (`maybe` when only some paths delete it).
     /// `reader`: what read the node at `used` without naming `name`.
@@ -436,6 +444,16 @@ pub enum PointerSink {
     Place(String),
     /// A task, as this capture.
     Task(String),
+}
+
+/// What keeps a container entry in place while a delete could remove it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EntryHolder {
+    With,
+    ForMutate,
+    /// A call given the entry as `mutate v[i]`, and with it something
+    /// that can delete.
+    Call,
 }
 
 /// Whether a call to `func` keeps argument `i`.
@@ -2445,6 +2463,7 @@ fn check_moves(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> V
         | Finding::PointerWriteUnderView { at, .. }
         | Finding::UndeclaredDelete { at, .. }
         | Finding::HeldNodeDeleted { at, .. }
+        | Finding::HeldEntryRemoved { at, .. }
         | Finding::LinkDeleted { used: at, .. }
         | Finding::NodeWriteNeedsWritableRack { at, .. }
         | Finding::TaskBoundSent { at, .. }

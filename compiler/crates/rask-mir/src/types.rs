@@ -588,6 +588,58 @@ impl CopyLayouts {
     }
 }
 
+/// The node layouts of the required links (`Link<T>`, no `?`) a value of
+/// this type holds as its own: a tuple or array element, a struct's field,
+/// or what a `Heap` holds. A delete has no `none` to set those to, so a
+/// container entry holding one is removed with the node (mem.racks/RK15),
+/// and a local holding one is a link the checker guards (RK5). Empty for a
+/// bare link, and for a `Link<T>?`, which the rack nulls.
+pub fn required_links(ty: &MirType, fields: &FieldTypes) -> Vec<StructLayoutId> {
+    required_links_by(ty, &|id| fields.structs.get(id as usize).cloned().unwrap_or_default())
+}
+
+/// `required_links`, with each struct layout's field types coming from
+/// `struct_fields`: for lowering, which has no `FieldTypes` yet.
+pub fn required_links_by(ty: &MirType, struct_fields: &dyn Fn(u32) -> Vec<MirType>) -> Vec<StructLayoutId> {
+    fn walk(
+        struct_fields: &dyn Fn(u32) -> Vec<MirType>,
+        ty: &MirType,
+        seen: &mut std::collections::HashSet<u32>,
+        out: &mut Vec<StructLayoutId>,
+    ) {
+        match ty {
+            MirType::Link(node) => {
+                if !out.contains(node) {
+                    out.push(*node);
+                }
+            }
+            MirType::Struct(id) => {
+                if seen.insert(id.id) {
+                    for t in struct_fields(id.id) {
+                        walk(struct_fields, &t, seen, out);
+                    }
+                }
+            }
+            MirType::Tuple(parts) => parts.iter().for_each(|p| walk(struct_fields, p, seen, out)),
+            MirType::Array { elem, .. } => walk(struct_fields, elem, seen, out),
+            // The block a `Heap` owns is the holder's own, like an inline
+            // part: the rack can't reach in and null it (#2390).
+            MirType::Heap(inner) => walk(struct_fields, inner, seen, out),
+            MirType::Option(inner) if !matches!(inner.as_ref(), MirType::Link(_)) => walk(struct_fields, inner, seen, out),
+            MirType::Result { ok, err } => {
+                walk(struct_fields, ok, seen, out);
+                walk(struct_fields, err, seen, out);
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if ty.as_link().is_none() {
+        walk(struct_fields, ty, &mut std::collections::HashSet::new(), &mut out);
+    }
+    out
+}
+
 /// Every place a value of type `ty` holds an edge, offsets from the value's
 /// start.
 ///

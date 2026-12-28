@@ -3168,6 +3168,11 @@ fn error_rack_delete_while_held() {
     // a link read after a closure deleted or cleared its node (#1665).
     // Deleting a different node, directly or in a closure, reports nothing.
     assert_eq!(out.matches("error[E0928]").count(), 3, "held node: {}", out);
+    // A delete that can remove a held container entry, because the entry
+    // links to the node (RK15): in a `with`, a `for mutate`, a `with` over a
+    // node's vector, and a call given the entry beside a rack it can delete
+    // from. The same call with the rack only read reports nothing.
+    assert_eq!(out.matches("error[E1000]").count(), 4, "held entry: {}", out);
     assert_eq!(out.matches("error[E0328]").count(), 2, "through a closure: {}", out);
 }
 
@@ -4638,6 +4643,11 @@ fn assert_panics_both(fixture: &str, needle: &str) {
             fixture, mode, needle, combined,
         );
     }
+}
+
+#[test]
+fn rack_delete_lent_entry_panics() {
+    assert_panics_both("rack_delete_lent_entry_panics.rk", "still borrowed in place");
 }
 
 #[test]

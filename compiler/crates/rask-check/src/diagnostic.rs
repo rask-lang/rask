@@ -2048,6 +2048,17 @@ impl ToDiagnostic for crate::TypeError {
             .with_help("pass the state through the C API's context pointer, or capture nothing and reach it another way")
             .with_why("C calls a function pointer with only its own arguments, so there's nowhere for a capture to come from [struct.c-interop/CB6]"),
 
+            ClosureCrossesToC { ty, fix, field, span } => Diagnostic::error(format!(
+                "a C function can't take or return `{ty}`, a Rask closure"
+            ))
+            .with_code("E1001")
+            .with_primary(*span, match field {
+                Some(field) => format!("its field `{field}` is a closure"),
+                None => "a closure type in a C signature".to_string(),
+            })
+            .with_fix(format!("write `{fix}`: a C function pointer, which an `extern \"C\" func` or a closure that captures nothing fills"))
+            .with_why("a Rask closure is a pointer to a block holding its code and its captures, which C would call as if it were code [struct.c-interop/TM2]"),
+
             RepeatNotCopy { ty, cause, span } => {
                 use crate::MoveCause;
                 let because = match cause {

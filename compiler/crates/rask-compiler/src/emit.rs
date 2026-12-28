@@ -1380,6 +1380,9 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 Finding::HeldNodeDeleted { collection, link, holder_span, in_loop, at } => {
                     (K::HeldNodeDeleted { collection, link, holder_span, in_loop }, at)
                 }
+                Finding::HeldEntryRemoved { collection, binding, holder_span, holder, at } => {
+                    (K::HeldEntryRemoved { collection, binding, holder_span, holder }, at)
+                }
                 Finding::UndeclaredDelete { param, how, at } => {
                     use rask_mir::check::UnnamedDelete as D;
                     let operation = match how {
@@ -1402,8 +1405,8 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 Finding::SideBound { name, at, other, other_at, function_value } => {
                     (K::SideTaskBound { name, other, other_span: other_at, function_value }, at)
                 }
-                Finding::CaptureHeld { name, holder, captured_at, second_closure, at } => {
-                    (K::MutableCaptureConflict { name, holder, captured_at, second_closure }, at)
+                Finding::CaptureHeld { name, holder, captured_at, second_closure, lent_by_call, at } => {
+                    (K::MutableCaptureConflict { name, holder, captured_at, second_closure, lent_by_call }, at)
                 }
                 Finding::SideConflict { name, at, other_writes, other_at } => {
                     (K::SideConflict { name, other_writes, other_span: other_at }, at)

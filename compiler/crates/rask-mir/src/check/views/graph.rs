@@ -22,15 +22,58 @@ use rask_ast::Span;
 
 use crate::{link_slots, rack_holding_structs, ContainerKind, FieldTypes, LocalId, MirStmt, MirStmtKind, MirType};
 
+fn fn_in(ty: &MirType, structs: &HashSet<u32>, enums: &HashSet<u32>) -> bool {
+    match ty {
+        MirType::FuncPtr(_) => true,
+        MirType::Struct(id) => structs.contains(&id.id),
+        MirType::Enum(id) => enums.contains(&id.id),
+        MirType::Tuple(parts) | MirType::Union(parts) => parts.iter().any(|p| fn_in(p, structs, enums)),
+        MirType::Array { elem, .. } | MirType::Option(elem) | MirType::Heap(elem) => fn_in(elem, structs, enums),
+        MirType::Result { ok, err } => fn_in(ok, structs, enums) || fn_in(err, structs, enums),
+        _ => false,
+    }
+}
+
+fn fn_holding_layouts(fields: &FieldTypes) -> (HashSet<u32>, HashSet<u32>) {
+    let (mut structs, mut enums) = (HashSet::new(), HashSet::new());
+    loop {
+        let before = structs.len() + enums.len();
+        for (id, tys) in fields.structs.iter().enumerate() {
+            if tys.iter().any(|t| fn_in(t, &structs, &enums)) {
+                structs.insert(id as u32);
+            }
+        }
+        for (id, variants) in fields.variants.iter().enumerate() {
+            if variants.iter().flatten().any(|t| fn_in(t, &structs, &enums)) {
+                enums.insert(id as u32);
+            }
+        }
+        if structs.len() + enums.len() == before {
+            return (structs, enums);
+        }
+    }
+}
+
 /// What tells a value that reaches a rack from one that doesn't.
 pub struct Edges {
     fields: FieldTypes,
     rack_holders: HashSet<u32>,
+    /// Struct and enum layouts holding a function value by value.
+    fn_structs: HashSet<u32>,
+    fn_enums: HashSet<u32>,
 }
 
 impl Edges {
     pub fn new(fields: FieldTypes) -> Self {
-        Edges { rack_holders: rack_holding_structs(&fields), fields }
+        let (fn_structs, fn_enums) = fn_holding_layouts(&fields);
+        Edges { rack_holders: rack_holding_structs(&fields), fn_structs, fn_enums, fields }
+    }
+
+    /// Whether a value of this type can hold a closure inline: bare, or in a
+    /// field, variant, tuple, array, optional or result. A collection's
+    /// elements don't show in its type, so a `Vec` answers no.
+    pub(super) fn holds_fn(&self, ty: &MirType) -> bool {
+        fn_in(ty, &self.fn_structs, &self.fn_enums)
     }
 
     /// A link, or a value holding one where a store would record it.
@@ -82,40 +125,12 @@ impl Edges {
     }
 
     /// The node layouts of the required links (`Link<T>`, no `?`) a value of
-    /// this type holds inline: a tuple or array element, or a generic
-    /// struct's field. A delete has no `none` to set those to, so they are
+    /// this type holds as its own: a tuple or array element, a generic
+    /// struct's field, or what a `Heap` holds. A delete has no `none` to set those to, so they are
     /// local links the checker guards (mem.racks/RK5). Empty for a bare
     /// link, and for a `Link<T>?`, which the rack nulls.
     pub(super) fn required_links(&self, ty: &MirType) -> Vec<crate::StructLayoutId> {
-        fn walk(fields: &FieldTypes, ty: &MirType, seen: &mut HashSet<u32>, out: &mut Vec<crate::StructLayoutId>) {
-            match ty {
-                MirType::Link(node) => {
-                    if !out.contains(node) {
-                        out.push(*node);
-                    }
-                }
-                MirType::Struct(id) => {
-                    if seen.insert(id.id) {
-                        for t in fields.structs.get(id.id as usize).into_iter().flatten() {
-                            walk(fields, t, seen, out);
-                        }
-                    }
-                }
-                MirType::Tuple(parts) => parts.iter().for_each(|p| walk(fields, p, seen, out)),
-                MirType::Array { elem, .. } => walk(fields, elem, seen, out),
-                MirType::Option(inner) if !matches!(inner.as_ref(), MirType::Link(_)) => walk(fields, inner, seen, out),
-                MirType::Result { ok, err } => {
-                    walk(fields, ok, seen, out);
-                    walk(fields, err, seen, out);
-                }
-                _ => {}
-            }
-        }
-        let mut out = Vec::new();
-        if ty.as_link().is_none() {
-            walk(&self.fields, ty, &mut HashSet::new(), &mut out);
-        }
-        out
+        crate::required_links(ty, &self.fields)
     }
 
     /// Does a value of this type reach a rack's nodes?
