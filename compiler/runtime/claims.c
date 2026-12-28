@@ -191,6 +191,30 @@ static uint32_t draw_char(void) {
 
 static int64_t elements_left;
 
+// Where the bytes the current element may read end. Each element of a list
+// or map is held to half the elements and half the bytes left, so the first
+// one's subtree can't use them all and leave its siblings none. Without it a
+// `Vec<Beta>` whose `Beta` holds a `Map<string, Alpha>` came out with one
+// map entry whose value ate every byte, and a claim about a wide top level
+// held for a thousand samples (#2402).
+static size_t bytes_end;
+
+// Hands the next element its share; `leave_element` gives back what it
+// didn't use.
+struct Share { int64_t left; size_t end; };
+
+static struct Share enter_element(void) {
+    struct Share outer = { elements_left, bytes_end };
+    elements_left /= 2;
+    if (ch_pos < bytes_end) bytes_end = ch_pos + (bytes_end - ch_pos) / 2;
+    return outer;
+}
+
+static void leave_element(struct Share outer, int64_t given) {
+    elements_left = outer.left - (given - elements_left);
+    bytes_end = outer.end;
+}
+
 // Whether a list, map or string takes another element: one in four stops it.
 // The byte is read even when the depth or the budget stops the list anyway:
 // a list that ended for free would make a bigger value read fewer bytes than
@@ -199,7 +223,7 @@ static int64_t elements_left;
 static int another(int depth) {
     int wants = draw(4) != 0;
     if (!wants) return 0;
-    if (depth >= MAX_DEPTH || elements_left <= 0) {
+    if (depth >= MAX_DEPTH || elements_left <= 0 || ch_pos > bytes_end) {
         // Reported as zero, the smallest byte that stops it: the byte chose
         // nothing, and a leftover one would cost the shrinker a round.
         if (!ch_by_index && ch_pos - 1 < SAMPLE_BYTES) ch_used[ch_pos - 1] = 0;
@@ -237,6 +261,8 @@ static void fill_container_elems(RaskJsonShape *shape, int depth, void *containe
     char *cell = slot <= (int64_t)sizeof stack_slot ? stack_slot : (char *)rask_alloc(slot);
     while (another(depth)) {
         memset(cell, 0, (size_t)slot);
+        struct Share outer = enter_element();
+        int64_t given = elements_left;
         if (is_map) {
             // A string key unless the shape names another; those are
             // primitives, at most 16 bytes.
@@ -252,6 +278,7 @@ static void fill_container_elems(RaskJsonShape *shape, int depth, void *containe
             fill(cell, shape->elem, depth + 1);
             rask_vec_push((RaskVec *)container, cell);
         }
+        leave_element(outer, given);
     }
     if (cell != stack_slot) rask_free(cell);
 }
@@ -588,6 +615,7 @@ static int run_input(void (*fn)(void), uint64_t sim_seed, int64_t budget, char *
     // An exhaustive walk only reaches shapes without lists, so it spends no
     // digit on a budget.
     elements_left = ch_by_index ? INT64_MAX : (int64_t)draw(256) * ELEMENTS_PER_UNIT;
+    bytes_end = ch_by_index ? SIZE_MAX : SAMPLE_BYTES;
 #ifdef RASK_SIM
     if (!rask_sim_reseed(sim_seed)) {
         *msg = strdup("a task the previous input started was still running when this one began; "

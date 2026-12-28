@@ -426,7 +426,7 @@ fn a_type_with_its_own_generator_is_built_through_it_and_shrinks() {
 }
 
 #[test]
-fn every_input_is_shrunk_however_big_the_first_one_is() {
+fn every_input_is_shrunk_and_wide_values_are_sampled() {
     let dir = copy_of("shrinking");
     let run = rask(&dir, &["check", "--claims", "."]);
     assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
@@ -434,4 +434,6 @@ fn every_input_is_shrunk_however_big_the_first_one_is() {
     assert!(stderr.contains("v: 0)], v: 0), x = 1000"), "{}", run.stderr);
     assert!(stderr.contains("v: 0)], v: 0), xs = [0, 0, 0]"), "{}", run.stderr);
     assert!(!stderr.contains("v: 1"), "every node's value shrinks to 0:\n{}", run.stderr);
+    assert!(stderr.contains("claim `few_entries` is false"), "{}", run.stderr);
+    assert!(stderr.contains("assertion failed: 15 < 15"), "{}", run.stderr);
 }

@@ -14,3 +14,9 @@ claim tree_then_vec(n: shrinking.Node, xs: Vec<u8>) {
         assert shrinking.count(n) < 60
     }
 }
+
+// Sampling builds a wide top level even when each element could hold a
+// subtree that eats every byte (#2402).
+claim few_entries(a: shrinking.Alpha) {
+    assert shrinking.entries(a) < 15
+}

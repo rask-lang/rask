@@ -13,3 +13,21 @@ public func count(n: Node) -> i64 {
     }
     return c
 }
+
+public struct Alpha {
+    public bs: Vec<Beta>
+    public n: u8
+}
+
+public struct Beta {
+    public as_: Map<string, Alpha>
+}
+
+/// Map entries one level down, not counting deeper ones.
+public func entries(a: Alpha) -> usize {
+    mut c = 0
+    for b in a.bs {
+        c += b.as_.len()
+    }
+    return c
+}
