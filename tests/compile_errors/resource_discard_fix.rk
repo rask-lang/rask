@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// The fix on a refused `discard` names the type's own consuming calls (#2483).
+// It used to say `.close()` for every resource, including ones with no `close`.
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    public func close(take self) {
+    }
+
+    public func finish(take self) -> i64 {
+        return self.id
+    }
+}
+
+@resource
+struct Lock {
+    id: i64
+}
+
+extend Lock {
+    public func release(take self) {
+    }
+}
+
+@resource
+struct Boxed {
+    c: Conn
+}
+
+func main() {
+    let c = Conn(id: 1)
+    discard c            // ERROR: fix offers `c.close()` or `c.finish()` [E0389]
+    let l = Lock(id: 2)
+    discard l            // ERROR: fix offers `l.release()`, not `.close()` [E0389]
+    let b = Boxed(c: Conn(id: 3))
+    discard b            // ERROR: `Boxed` has no consuming method [E0389]
+}

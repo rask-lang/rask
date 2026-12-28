@@ -234,6 +234,7 @@ go down.
 | [resource_part_consumed_twice.rk](resource_part_consumed_twice.rk) | A resource in a struct field or tuple element consumed twice (L1, E0800). Each part was owed on its own, but a second consume of the same part went unnoticed |
 | [resource_dup.rk](resource_dup.rk) | `dup` on a connection or listener makes a second handle owed like the first (std.net/N9): never closed is E0805, code before its cleanup is E0882 (#865) |
 | [resource_discarded.rk](resource_discarded.rk) | `discard` on a `@resource` (D3, E0389) |
+| [resource_discard_fix.rk](resource_discard_fix.rk) | The E0389 fix names the type's own consuming calls (#2483) |
 | [resource_branch_value_read.rk](resource_branch_value_read.rk) | A resource made by an `if` or a block and only read (`.id`, lent to a borrowing call) is still owed (E0840) |
 | [resource_call_field_read.rk](resource_call_field_read.rk) | A resource a call hands back and nobody names, read for one field (`make().id`, `v.remove(0).id`), is dropped after the read (E0840) |
 | [module_function_value_type.rk](module_function_value_type.rk) | A stdlib module's function used as a value (`fs.exists`, or `exists` after `import fs.exists`) has a function's type, so storing it as an `i64` is E0308. The imported bare name had no type of its own and this compiled (#1783) |

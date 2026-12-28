@@ -2270,6 +2270,19 @@ fn module_names_can_be_bound_as_locals() {
     }
 }
 
+// #2483: the fix on a refused `discard` names the calls that consume that
+// type, the list the leak errors use. It used to say `.close()` for every
+// resource, so following it on a type without one was a "no method" error.
+#[test]
+fn discard_fix_names_the_types_consuming_calls() {
+    let (failed, out) = compile_error_output("resource_discard_fix.rk");
+    assert!(failed, "discard on a resource is refused: {}", out);
+    assert!(out.contains("fix: replace `discard c` with `c.close()` or `c.finish()`"), "{}", out);
+    assert!(out.contains("fix: replace `discard l` with `l.release()`"), "{}", out);
+    assert!(!out.contains("l.close()") && !out.contains("b.close()"), "no made-up `close`: {}", out);
+    assert!(out.contains("fix: `Boxed` has no consuming method"), "{}", out);
+}
+
 // #530 / PM4: an argument going into a `mutate` parameter is written
 // `mutate arg`. The asymmetry is the point — a misread *move* is caught by the
 // use-after-move check, a misread mutation isn't, so the uncatchable one gets
