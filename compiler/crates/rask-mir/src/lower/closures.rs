@@ -662,7 +662,7 @@ impl<'a> MirLowerer<'a> {
             let mode = checked_fn_params.get(i).map(|p| p.mode)
                 .unwrap_or_else(|| rask_ast::ty::ParamMode::from_flags(param.is_take, param.is_mutate));
             let takes = mode == rask_ast::ty::ParamMode::Take;
-            let (scalar_mutate, _) = super::mutate_param_passing(mode, &param.name, &param_ty);
+            let (scalar_mutate, _) = super::mutate_param_passing(mode, false, &param_ty);
             let local_ty = if scalar_mutate.is_some() { MirType::Ptr } else { param_ty.clone() };
             let param_id = closure_builder.add_param(param.name.clone(), local_ty.clone(), mode);
             let checked = checked_param_types.get(i).cloned();

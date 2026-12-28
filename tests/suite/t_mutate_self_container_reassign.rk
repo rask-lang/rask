@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `self = …` in a Rask-bodied `mutate self` method on a container replaces
+// the caller's container. The receiver used to arrive as the bare handle, so
+// the new vector was stored over the old one's header and the old one freed
+// while the caller still held it (#2508).
+
+extend Vec<i64> {
+    func refill(mutate self) {
+        self = Vec.from([4, 5, 6, 7, 8])
+    }
+
+    func bump(mutate self) {
+        self.push(9)
+        self[0] = 100
+    }
+}
+
+extend Map<string, i64> {
+    func reset(mutate self) {
+        mut fresh = Map.new()
+        fresh.insert("only", 1)
+        self = fresh
+    }
+}
+
+struct Holder { v: Vec<i64> }
+
+test "self = a new vector replaces the variable" {
+    mut v = Vec.from([1])
+    v.refill()
+    assert v.len() == 5
+    assert v[4] == 8
+    v.bump()
+    assert v[0] == 100
+    assert v.len() == 6
+}
+
+test "a field and an element as the receiver" {
+    mut h = Holder(v: Vec.from([1, 2]))
+    h.v.refill()
+    assert h.v.len() == 5
+    mut vv = Vec.from([Vec.from([1]), Vec.from([2])])
+    vv[1].refill()
+    vv[0].bump()
+    assert vv[1].len() == 5
+    assert vv[0][0] == 100
+    assert vv[0].len() == 2
+}
+
+test "self = a new map" {
+    mut m: Map<string, i64> = Map.new()
+    m.insert("a", 1)
+    m.insert("b", 2)
+    m.reset()
+    assert m.len() == 1
+    assert (m.get("only") ?? 0) == 1
+}

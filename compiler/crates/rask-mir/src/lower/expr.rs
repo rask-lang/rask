@@ -1472,7 +1472,7 @@ impl<'a> MirLowerer<'a> {
         let mut aggregate_mutate_params = Vec::with_capacity(params.len());
         for p in params {
             let ty = self.ctx.type_to_mir(&p.ty);
-            let (scalar, aggregate) = super::mutate_param_passing(p.mode, "", &ty);
+            let (scalar, aggregate) = super::mutate_param_passing(p.mode, false, &ty);
             scalar_mutate_params.push(scalar);
             aggregate_mutate_params.push(aggregate);
         }
@@ -12408,7 +12408,7 @@ impl<'a> MirLowerer<'a> {
                             .lookup_raw_type(arg.expr.id)
                             .map(|t| self.ctx.type_to_mir(&t))
                             .unwrap_or(MirType::Ptr);
-                        let (scalar, aggregate) = super::mutate_param_passing(mode, "", &ty);
+                        let (scalar, aggregate) = super::mutate_param_passing(mode, false, &ty);
                         sig.scalar_mutate_params.push(scalar);
                         sig.aggregate_mutate_params.push(aggregate);
                         arg_tys.push(ty);
