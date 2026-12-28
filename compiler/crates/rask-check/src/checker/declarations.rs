@@ -1919,7 +1919,10 @@ impl TypeChecker {
                 sig
             })
             .collect();
-        if interface.is_none() {
+        // Every block but `Debug`'s own, whose conformance check already
+        // holds `debug` to that shape (E0888). A block for some other
+        // interface still writes the type's `debug`, which `{x:debug}` calls.
+        if interface.as_ref().is_none_or(|(_, name)| name != "Debug") {
             self.check_debug_shape(base_name, &i.methods, &new_methods);
         }
         // Two `extend` blocks with different headers can declare one method

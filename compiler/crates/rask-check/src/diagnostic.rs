@@ -2719,7 +2719,7 @@ impl ToDiagnostic for crate::TypeError {
 
             DebugSignatureMismatch { ty, found, span } => {
                 Diagnostic::error(format!("`{}.debug` doesn't match what `Debug` requires", ty))
-                    .with_code("E0888")
+                    .with_code("E1008")
                     .with_primary(*span, format!("this is `{}`", found))
                     .with_fix("write it as `func debug(self) -> string`, or give the method another name")
                     .with_why("every type has `Debug`, and a type's own `debug` replaces the derived one, so `{x:debug}` calls it as `func debug(self) -> string` [stdlib.fmt/G1]")
