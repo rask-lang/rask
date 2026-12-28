@@ -689,9 +689,19 @@ impl Frame<'_> {
         let l = uses::operand_local(op)?;
         let l = self.root.get(&l).copied().unwrap_or(l);
         let part = self.rebound.get(&l).copied().unwrap_or(l);
-        // Only a part a pattern named (`Bag(items, n)`). What `r!` or
-        // `s.c!` reads out is handed on where it is bound: `mut w = r!`
-        // would be a writable copy sharing the caller's heap fields (#2150).
+        // A capture's payload read inside the closure (`let x = o!`, `let x
+        // = o ?? d`) is the capture's under a new name, as `let x = h.v` is
+        // a view of `h`: reading it hands nothing on, handing `x` on later
+        // is reported as handing on `o`. `mut w = o!` isn't rebound
+        // (`mut_joins`), so it still hands the payload on.
+        let of_capture = self.func.parts.iter().any(|p| p.local == part && self.func.borrowed_captures.iter().any(|c| c.local == p.root));
+        if of_capture {
+            return lender(self.func, part, true).is_some().then_some(part);
+        }
+        // Otherwise only a part a pattern named (`Bag(items, n)`). What `r!`
+        // or `s.c!` of a loop item or parameter reads out is handed on where
+        // it is bound: `mut w = r!` would be a writable copy sharing the
+        // caller's heap fields (#2150).
         if !self.named(part) {
             return None;
         }

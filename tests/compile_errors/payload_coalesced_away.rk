@@ -25,6 +25,28 @@ func in_closure() {
     f()
 }
 
+func bound_then_given() {
+    let o: Bag? = Bag(items: [4])
+    let f = || {
+        let x = o ?? Bag(items: [])
+        // ERROR: `x` is the capture's payload under another name [E0891]
+        eat(x)
+    }
+    f()
+    f()
+}
+
+func writable_name() {
+    let o: Bag? = Bag(items: [5])
+    let f = || {
+        // ERROR: a writable copy would share the capture's vector [E0891]
+        mut w = o!
+        w.items.push(1)
+    }
+    f()
+    f()
+}
+
 func returned() -> func() -> Bag {
     let o: Bag? = Bag(items: [2])
     // ERROR: every caller would get the same `Bag` [E0907]
@@ -34,5 +56,7 @@ func returned() -> func() -> Bag {
 func main() {
     borrowed(Bag(items: [3]))
     in_closure()
+    bound_then_given()
+    writable_name()
     eat(returned()())
 }
