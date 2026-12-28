@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A rack in a `mutate` parameter is the caller's, and so are the links into
+// it. Overwriting it, or taking it out and then freeing or sending it,
+// deletes nodes the caller never named, so the parameter has to say
+// `deleting` (#2290). Swapping it for another rack the caller holds frees
+// nothing.
+import memory.Rack
+
+struct Conn { fd: i64, name: string }
+struct Hub { r: Rack<Conn>, spare: Rack<Conn> }
+
+func reset(mutate h: Hub) {
+    // ERROR: the old rack is freed with its nodes [E0329]
+    h.r = Rack.new()
+}
+
+func ship(mutate h: Hub) {
+    let old = h.r
+    h.r = Rack.new()
+    // ERROR: `old` is the caller's rack [E0329]
+    drop(old)
+}
+
+func swap(mutate h: Hub) {
+    let old = h.r
+    h.r = h.spare
+    h.spare = old
+}
+
+func wipe(deleting h: Hub) {
+    h.r = Rack.new()
+}
+
+func main() {
+    mut h = Hub(r: Rack.new(), spare: Rack.new())
+    h.r.insert(Conn(fd: 1, name: "a"))
+    reset(mutate h)
+    ship(mutate h)
+    swap(mutate h)
+    let b = h.r.insert(Conn(fd: 2, name: "b"))
+    wipe(deleting h)
+    // ERROR: `wipe` may have deleted `b`'s node [E0328]
+    println("{b.fd}")
+}

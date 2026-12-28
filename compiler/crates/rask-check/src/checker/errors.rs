@@ -1472,6 +1472,8 @@ pub enum TypeError {
         ty: String,
         /// The handle inside, or the value itself.
         handle: String,
+        /// The handle is an `any I` box, which shares rather than frees twice.
+        boxed: bool,
         span: Span,
     },
 

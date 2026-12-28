@@ -445,16 +445,39 @@ impl<'a> MirLowerer<'a> {
             .iter()
             .map(|(name, ..)| self.meta(name).and_then(|m| m.checked_type.clone()))
             .collect();
-        let mut captures = crate::stmt::lay_out_captures(
-            free_vars.iter().map(|(_, id, ty, moves)| (*id, ty.clone(), by_ref, moves.is_none())),
-            self.ctx.target(),
-        );
         // CM3: a carried capture that is a lent parameter of this frame is the
         // caller's, held for it. The environment must not free it.
-        if let Some(lent) = closure_id.and_then(|id| self.ctx.lent_captures.get(&id)) {
-            for (cap, (name, ..)) in captures.iter_mut().zip(free_vars.iter()) {
-                cap.lent = lent.iter().any(|l| l == name);
-            }
+        let lent: Vec<bool> = match closure_id.and_then(|id| self.ctx.lent_captures.get(&id)) {
+            Some(lent) => free_vars.iter().map(|(name, ..)| lent.iter().any(|l| l == name)).collect(),
+            None => vec![false; free_vars.len()],
+        };
+        // A carried `mutate` parameter that is an aggregate is reached through
+        // the caller's address, and the closure must write there: copying its
+        // bytes into the environment left the caller's struct untouched by
+        // every call. The slot holds that address, as a borrow's would. A
+        // scalar or a container is passed as a pointer already, so its value
+        // is the address.
+        let points_at_caller: Vec<bool> = free_vars
+            .iter()
+            .zip(&lent)
+            .map(|((_, outer, ty, _), lent)| {
+                carries
+                    && !for_spawn
+                    && *lent
+                    && self.builder.mutate_param(*outer)
+                    && crate::lower::mutate_param_by_pointer(ty)
+                    && !crate::lower::is_runtime_handle(ty)
+            })
+            .collect();
+        let mut captures = crate::stmt::lay_out_captures(
+            free_vars
+                .iter()
+                .zip(&points_at_caller)
+                .map(|((_, id, ty, moves), at)| (*id, ty.clone(), by_ref || *at, moves.is_none())),
+            self.ctx.target(),
+        );
+        for (cap, lent) in captures.iter_mut().zip(lent) {
+            cap.lent = lent;
         }
         // What the environment owns: everything carried in by value (CM2), and
         // a task's copies (conc.async/S6). A lent parameter stays the caller's,
@@ -597,7 +620,7 @@ impl<'a> MirLowerer<'a> {
             if self.meta(name).and_then(|m| m.checked_type.as_ref()).is_some_and(|t| self.ctx.type_defs.holds_local_box(t)) {
                 closure_builder.note_local_box(local_id);
             }
-            let access = capture_access;
+            let access = if points_at_caller[i] { crate::CaptureAccess::Borrowed } else { capture_access };
             if access.is_addressed() {
                 addressed_locals.insert(local_id);
             }
@@ -614,7 +637,9 @@ impl<'a> MirLowerer<'a> {
                     closure_at: body.span,
                     ty: checked.as_ref().map(|t| self.ctx.type_defs.display_type_names(t).to_string()).unwrap_or_default(),
                     linear: checked.as_ref().is_some_and(|t| self.ctx.type_defs.is_linear_value(t)),
-                    carried: access == crate::CaptureAccess::Owned,
+                    // A lent parameter is held for its caller, not moved in
+                    // (mem.closures/CM3): the caller still consumes it (#2343).
+                    carried: access == crate::CaptureAccess::Owned && !cap.lent,
                     cloneable: cap.lent
                         || checked.as_ref().is_none_or(|t| self.ctx.cloneable(t)),
                     param: self.builder.borrowed_param(*outer_id),
@@ -1300,17 +1325,29 @@ impl<'a> MirLowerer<'a> {
         Ok(())
     }
 
+    /// Can a value of this type take rack nodes with it: does it hold a rack,
+    /// or an `any I` box of a type that may?
+    pub(super) fn carries_nodes(&self, checked: &rask_types::Type) -> bool {
+        self.ctx.type_defs.rack_nodes(checked).is_none_or(|nodes| !nodes.is_empty())
+    }
+
     /// The nodes that leave this task with values of these types: those of
     /// every rack they hold.
     pub(super) fn left_nodes(&self, checked: &[&rask_types::Type]) -> crate::NodesGone {
         let layouts = checked
             .iter()
-            .flat_map(|t| self.ctx.type_defs.rack_nodes(t))
-            .map(|node| match self.ctx.type_to_mir(&node) {
-                MirType::Struct(sid) => Some(sid),
-                _ => None,
-            })
-            .collect::<Option<Vec<_>>>();
+            .map(|t| self.ctx.type_defs.rack_nodes(t))
+            .collect::<Option<Vec<_>>>()
+            .and_then(|nodes| {
+                nodes
+                    .into_iter()
+                    .flatten()
+                    .map(|node| match self.ctx.type_to_mir(&node) {
+                        MirType::Struct(sid) => Some(sid),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<_>>>()
+            });
         crate::NodesGone::Left(layouts)
     }
 
