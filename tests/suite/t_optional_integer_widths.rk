@@ -103,3 +103,28 @@ test "a bare number written first compares with an optional of another width" {
     let gone: u64? = none
     assert i != gone
 }
+
+// A signed and an unsigned integer compare by value, as they do bare.
+// Widened to the larger alone, `-1` read as `u64::MAX` and `-56i8` as
+// `200u8`, and both compares answered true.
+test "a negative number never equals an unsigned optional" {
+    let a: i32 = -1
+    let max: u64? = 18446744073709551615
+    assert a != max
+    assert max != a
+    let oa: i32? = a
+    assert oa != max
+    assert max != oa
+    let c: i8 = -56
+    let d: u8? = 200
+    assert c != d
+    assert d != c
+    let wide: i64 = -1
+    let top: u32? = 4294967295
+    assert wide != top
+    assert top != wide
+    let seven: i32 = 7
+    let s: u64? = 7
+    assert seven == s
+    assert s == seven
+}
