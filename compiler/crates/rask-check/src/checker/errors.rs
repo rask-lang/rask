@@ -779,6 +779,18 @@ pub enum TypeError {
     /// (struct.c-interop/CB6).
     #[error("a closure handed to C as a function pointer captures `{captured}`")]
     CCallbackCaptures { captured: String, span: Span },
+    /// A Rask closure type in a C signature, where C wants a function
+    /// pointer (struct.c-interop/TM2).
+    #[error("`{ty}` is a Rask closure, which C can't take or give")]
+    ClosureCrossesToC {
+        /// The closure type, as written.
+        ty: String,
+        /// The function pointer type to write instead.
+        fix: String,
+        /// The struct field it sits in, when it isn't the written type itself.
+        field: Option<String>,
+        span: Span,
+    },
     /// `[x; n]` of a value that isn't plain data (mem.value/VS11).
     #[error("`[x; n]` repeats a `{ty}`, which isn't plain data")]
     RepeatNotCopy {
@@ -2522,6 +2534,7 @@ impl TypeError {
             | ZipOfLentItems { .. }
             | RepeatNotCopy { .. }
             | CCallbackCaptures { .. }
+            | ClosureCrossesToC { .. }
             | WithNeedsElementOrBox { .. }
             | WithOverCall { .. }
             | UnsafeRequired { .. }

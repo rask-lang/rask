@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a Rask closure type in a C signature (#2408). C wants a
+// function pointer, `*func(...)`; handed a closure, it jumped into the
+// closure's heap block as if it were code and crashed.
+
+struct Handlers {
+    cb: func(i64) -> i64
+}
+
+// ERROR: a closure parameter where C wants a function pointer [E1000]
+extern "C" func k_call(f: func(i64) -> i64) -> i64
+
+// ERROR: a closure among a function pointer's own parameters [E1000]
+extern "C" func k_nested(f: *func(func(i64) -> i64) -> i64) -> i64
+
+// ERROR: a struct field that is a closure, passed by value [E1000]
+extern "C" func k_struct(h: Handlers) -> i64
+
+// ERROR: a closure returned to C [E1000]
+extern "C" func make() -> func(i64) -> i64 {
+    return |x: i64| -> i64 { return x }
+}
+
+// A function pointer is fine.
+extern "C" func k_ptr(f: *func(i64) -> i64) -> i64
+
+extern "C" func twice(x: i64) -> i64 {
+    return x * 2
+}
+
+func main() {
+    unsafe {
+        println("{k_call(twice)} {k_ptr(twice)}")
+    }
+}
