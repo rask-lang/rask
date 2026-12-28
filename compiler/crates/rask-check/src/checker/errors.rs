@@ -2190,6 +2190,17 @@ pub enum TypeError {
         array: Type,
         span: Span,
     },
+
+    /// mem.resources/RC6: a fixed array whose elements must be consumed.
+    /// Nothing takes an element out of an array, so it could only be
+    /// dropped whole, along with what it holds.
+    #[error("`{array}` holds values that must be consumed")]
+    ResourceArray {
+        array: Type,
+        /// The type written, when the array is inside it (`Pair<Conn>`).
+        within: Option<Type>,
+        span: Span,
+    },
 }
 
 /// What would have kept a `@temporary` value (type.temporary/TM2).
@@ -2346,6 +2357,12 @@ impl TypeError {
             | VariadicArg { ty, .. } => *ty = f(ty),
 
             FixedArrayGrowth { array, .. } => *array = f(array),
+            ResourceArray { array, within, .. } => {
+                *array = f(array);
+                if let Some(w) = within {
+                    *w = f(w);
+                }
+            }
 
             IncomparableOperands { left, right, .. } => {
                 *left = f(left);

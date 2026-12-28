@@ -24,5 +24,5 @@ func main() -> void {
     // ERROR: `toss` throws a `Tok` away [E0849]
     toss(Tok(id: 2))
     // ERROR: `toss_all` drops `Tok`s [E0849]
-    toss_all(Vec.from([Tok(id: 3)]))
+    toss_all([Tok(id: 3)])
 }

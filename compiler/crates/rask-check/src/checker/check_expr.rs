@@ -123,6 +123,9 @@ impl TypeChecker {
         // elements — `expected Vec<i64>, found [i32; 2]` (#1233). The layer it
         // skipped is added back by the ordinary optional widening at the
         // binding.
+        if matches!(expected, Type::Error) {
+            self.refused_slot(expr);
+        }
         if matches!(expr.kind, ExprKind::Int(..) | ExprKind::Float(..) | ExprKind::Array(..)) {
             if let Some(inner) = expected.as_option() {
                 let inner = inner.clone();
@@ -709,6 +712,9 @@ impl TypeChecker {
             self.slot_closures.extend(args.iter()
                 .filter(|a| matches!(a.expr.kind, ExprKind::Closure { .. }))
                 .map(|a| a.expr.id));
+        }
+        if matches!(expr.kind, ExprKind::Array(..)) {
+            self.pending_array_values.push((expr.id, expr.span));
         }
         let ty = self.infer_expr_kind(expr, reach, is_stmt);
         self.node_types.insert(expr.id, ty.clone());
@@ -8309,6 +8315,30 @@ impl TypeChecker {
             if let Some(bytes) = too_large {
                 self.errors.push(TypeError::ValueTooLarge { ty, bytes, span });
             }
+        }
+    }
+
+    /// `expr` fills a slot whose written type was refused and reported. A
+    /// literal there that is a fixed array of resources is the same mistake.
+    pub(super) fn refused_slot(&mut self, expr: &Expr) {
+        if matches!(expr.kind, ExprKind::Array(..)) {
+            self.refused_slot_literals.insert(expr.id);
+        }
+    }
+
+    /// RC6: a collection literal that came out a fixed array of values that
+    /// must be consumed. Read after inference, since the slot a literal lands
+    /// in can make it a `Vec`.
+    pub(super) fn validate_pending_array_values(&mut self) {
+        let mut spans = std::collections::HashSet::new();
+        for (id, span) in std::mem::take(&mut self.pending_array_values) {
+            if !spans.insert(span) || self.refused_slot_literals.contains(&id) {
+                continue;
+            }
+            let Some(ty) = self.node_types.get(&id) else { continue };
+            let ty = self.ctx.apply(ty);
+            let Some(array) = self.types.resource_array(&ty) else { continue };
+            self.errors.push(TypeError::ResourceArray { array, within: None, span });
         }
     }
 
