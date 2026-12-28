@@ -1588,6 +1588,9 @@ impl TypeChecker {
                 self.check_index_types(&obj_ty, &idx_ty, index.span);
                 return (**inner).clone();
             }
+            if let ExprKind::Int(n, _) = index.kind {
+                self.pending_lane_index.push((raw_obj_ty.clone(), n, index.span));
+            }
             // A rejected index has no result to constrain, and registering
             // one would report the same error a second time when the
             // deferred check runs.
@@ -3648,7 +3651,7 @@ impl TypeChecker {
 
     pub(super) fn index_result_type(&self, obj_ty: &Type) -> Option<Type> {
         match obj_ty {
-            Type::Array { elem, .. } | Type::RawPtr(elem) => Some(*elem.clone()),
+            Type::Array { elem, .. } | Type::SimdVector { elem, .. } | Type::RawPtr(elem) => Some(*elem.clone()),
             // `s[i]` reads one byte (std.strings/U1b). It used to yield a
             // `char` at a *character* index, so the same bracket counted two
             // different units and `s[i]` in a loop scanned from byte zero.
@@ -7945,6 +7948,9 @@ impl TypeChecker {
         let names_type = matches!(&object.kind, ExprKind::Ident(name) if self.lookup_local(name).is_none());
         let applied = self.ctx.apply(obj_ty);
         let (id, type_args): (_, &[GenericArg]) = match &applied {
+            // type.simd/A2: a lane-wise operator's operand is the vector
+            // itself, so `v + [1.0, 2.0, 3.0, 4.0]` is a lane literal.
+            Type::SimdVector { .. } if matches!(method, "add" | "sub" | "mul" | "div" | "rem") => return Some(vec![applied]),
             Type::Named(id) => (*id, &[]),
             Type::Generic { base, args } => (*base, args.as_slice()),
             _ => return None,
@@ -8799,7 +8805,9 @@ impl TypeChecker {
     /// whose index type we don't police (user generics, type vars, `Handle`).
     fn classify_index_container(&self, ty: &Type) -> Option<IndexContainer> {
         match ty {
-            Type::Array { .. } | Type::String | Type::Bytes | Type::RawPtr(_) => Some(IndexContainer::Sequence),
+            Type::Array { .. } | Type::SimdVector { .. } | Type::String | Type::Bytes | Type::RawPtr(_) => {
+                Some(IndexContainer::Sequence)
+            }
             Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => {
                 match self.generic_base_name(ty)? {
                     "Vec" => Some(IndexContainer::Sequence),
@@ -9109,6 +9117,18 @@ impl TypeChecker {
                             span: pi.span,
                         });
                     }
+                }
+            }
+        }
+    }
+
+    /// type.simd/LA1: a lane index known at compile time is in range.
+    pub(super) fn validate_lane_indices(&mut self) {
+        for (container, index, span) in std::mem::take(&mut self.pending_lane_index) {
+            let ty = self.ctx.apply(&container);
+            if let Type::SimdVector { lanes: ArrayLen::Known(lanes), .. } = ty {
+                if usize::try_from(index).map_or(true, |i| i >= lanes) {
+                    self.errors.push(TypeError::LaneIndexOutOfRange { ty, index, lanes, span });
                 }
             }
         }

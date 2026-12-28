@@ -652,7 +652,7 @@ impl TypeChecker {
             // the interpreter refused at run time with "no method to_string on
             // type Vec", so the two backends disagreed about a program that
             // shouldn't compile. `{v:debug}` renders it and needs nothing.
-            Type::Tuple(_) | Type::Array { .. } => false,
+            Type::Tuple(_) | Type::Array { .. } | Type::SimdVector { .. } => false,
             // Bytes aren't text (std.bytes/BY6).
             Type::Bytes => false,
             Type::UnresolvedGeneric { name, .. } => !matches!(
@@ -1020,7 +1020,7 @@ impl TypeChecker {
             }
             if !is_debug && !self.is_displayable(&ty) {
                 let debug_only = match &ty {
-                    Type::Tuple(_) | Type::Array { .. } | Type::Bytes => true,
+                    Type::Tuple(_) | Type::Array { .. } | Type::SimdVector { .. } | Type::Bytes => true,
                     Type::Generic { base, .. } => {
                         matches!(self.types.type_name(*base).as_str(), "Vec" | "Map" | "Set" | "Rack")
                     }
@@ -1238,6 +1238,14 @@ impl TypeChecker {
                 {
                     if let [arg] = args.as_slice() {
                         let arg_ty = self.ctx.apply(arg);
+                        // `2.0 * v`: the literal is a lane's value (type.simd/A3).
+                        if let Type::SimdVector { elem, .. } = &arg_ty {
+                            if Self::is_homogeneous_arithmetic(&method) {
+                                let elem = self.ctx.apply(elem);
+                                self.unify(&ty, &elem, span)?;
+                                return self.resolve_method(elem, method, args, ret, span, call_node);
+                            }
+                        }
                         if Self::is_numeric_primitive(&arg_ty) {
                             // `1.5 + n` on an `i64` is the int/float mix: say
                             // that, not that the float should be an `i64`
@@ -2371,6 +2379,18 @@ impl TypeChecker {
         span: Span,
     ) -> Option<Result<bool, TypeError>> {
         let (params, want_ret) = self.provided_signature(ty, method).filter(|(p, _)| p.len() == args.len())?;
+        // type.simd/A3: `k * v` fills every lane with the scalar on the left,
+        // as `v * k` does on the right. The answer is the vector.
+        if let ([operand], "add" | "sub" | "mul" | "div" | "rem") = (args, method) {
+            if let Type::SimdVector { elem, .. } = self.ctx.apply(operand) {
+                let elem = self.ctx.apply(&elem);
+                if let Err(e) = self.reject_int_float_mix(method, ty, &elem, span).and_then(|()| self.unify(&elem, ty, span).map(drop)) {
+                    let _ = self.unify(ret, operand, span);
+                    return Some(Err(e));
+                }
+                return Some(self.unify(ret, operand, span));
+            }
+        }
         if let [operand] = args {
             let arithmetic = rask_stdlib::operators::operator_interface(method).is_some();
             let judged = if arithmetic {
@@ -3384,6 +3404,7 @@ impl TypeChecker {
             | Type::F32 | Type::F64
             | Type::Named(_) | Type::Tuple(_)
             | Type::Result { .. } | Type::Union(_)
+            | Type::SimdVector { .. }
         ) || Self::integer_is_signed(&arg).is_some();
         if !arg_is_resolved {
             return Ok(());
@@ -3563,8 +3584,19 @@ impl TypeChecker {
     ) -> Result<bool, TypeError> {
         let Type::SimdVector { elem, .. } = ty else { unreachable!("dispatched on this variant") };
         let no_such = || TypeError::NoSuchMethod { ty: ty.clone(), method: method.to_string(), span };
-        let arithmetic = matches!(**elem, Type::F32 | Type::F64) || Self::integer_is_signed(elem).is_some();
-        if !arithmetic {
+        // A type-parameter element (`Lanes<T, N>` with `T: Numeric`) has the
+        // lane-wise operators its bounds give `T` itself.
+        let elem_param_has = |name: &str| match self.ctx.apply(elem) {
+            Type::UnresolvedNamed(p) => {
+                let checker = crate::interfaces::InterfaceChecker::new(&self.types);
+                self.current_type_param_bounds.get(&p).is_some_and(|bounds| {
+                    bounds.iter().any(|b| checker.interface_methods_written(b).iter().any(|m| m.name == name))
+                })
+            }
+            _ => false,
+        };
+        let concrete = matches!(**elem, Type::F32 | Type::F64) || Self::integer_is_signed(elem).is_some();
+        if !concrete && !elem_param_has(method) {
             return Err(no_such());
         }
         match (method, args) {

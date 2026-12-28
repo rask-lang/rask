@@ -2036,6 +2036,10 @@ pub enum TypeError {
     #[error("`{ty}` has {lanes} lanes, which no vector can have")]
     LaneCountInvalid { ty: Type, lanes: usize, span: Span },
 
+    /// type.simd/LA1: `v[4]` on a four-lane vector.
+    #[error("lane {index} of `{ty}`, which has {lanes} lanes")]
+    LaneIndexOutOfRange { ty: Type, index: i128, lanes: usize, span: Span },
+
     #[error("`{ty}` is over the 64 KiB a value can take")]
     ValueTooLarge {
         ty: Type,
@@ -2702,6 +2706,7 @@ impl TypeError {
             | ArrayRepeatCount { .. }
             | LaneCountMismatch { .. }
             | LaneCountInvalid { .. }
+            | LaneIndexOutOfRange { .. }
             | AtomicOrderDoesNotFit { .. }
             | FieldGivenTwice { .. }
             | LiteralConversionNotComptime { .. }

@@ -2500,7 +2500,14 @@ impl<'a> MirContext<'a> {
     /// moves, for no reason it can name.
     pub fn move_cause(&self, node_id: NodeId) -> Option<rask_check::MoveCause> {
         let ty = self.lookup_raw_type(node_id)?;
-        (!self.is_copy(&ty)).then(|| self.move_cause_of(&ty))
+        if !self.is_copy(&ty) {
+            return Some(self.move_cause_of(&ty));
+        }
+        // The generic body's type can move whatever an instance makes of
+        // it: a `Lanes<T, N>` at a `comptime N` moves in the body as written,
+        // so `dupl<2>` must not pass where `dupl<16>` fails (type.simd/T6).
+        let declared = self.node_types.global.get(&node_id)?;
+        (self.declared_verdict(declared) == rask_check::CopyVerdict::Move).then(|| self.move_cause_of(declared))
     }
 
     /// Is a value of this checked type text: a `string`, or a nominal type

@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a lane index known at compile time that is past the last lane.
+//
+// The lane count is part of the type, so `v[4]` on an `f32x4` can't be in
+// range. It used to compile and panic when it ran.
+
+import math.f32x4
+
+func main() {
+    mut v: f32x4 = [1.0, 2.0, 3.0, 4.0]
+    // ERROR: lanes are 0 to 3 [E1006]
+    let x = v[4]
+    // ERROR: a write past the last lane [E1006]
+    v[7] = 1.0
+    println("{x} {v[0]}")
+}

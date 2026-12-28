@@ -346,6 +346,10 @@ impl MirType {
             // as a word, the slot held the address of the literal's temporary
             // and `x[0][1]` read through the element's bytes as a pointer.
             MirType::Array { .. } => true,
+            // `[f32x4; 2]`: a vector's lanes are the element, as an inner
+            // array's are. Stored as a word, the slot held the address of the
+            // vector's own slot and `vs[1][3]` read through garbage.
+            MirType::SimdVector { .. } => true,
             // A `T?` element occupies its slot the way a struct does — tag beside
             // payload, 16 bytes for a scalar `T`. Left out, the store wrote one
             // word where the tag belongs and the read loaded one word back, so

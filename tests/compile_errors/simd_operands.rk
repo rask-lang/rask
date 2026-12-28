@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a vector operator whose other side isn't the lane type, and
+// printing a vector without `:debug`.
+//
+// With the scalar on the left these were accepted and printed garbage.
+
+import math.i32x4
+import math.f32x4
+
+func main() {
+    let w: i32x4 = [1, 2, 3, 4]
+    let k: i32 = 3
+    let n: i64 = 2
+    let v: f32x4 = [1.0, 2.0, 3.0, 4.0]
+    // ERROR: an i64 times f32 lanes [E0401]
+    let a = n * v
+    // ERROR: a scalar compared with a vector [E0382]
+    let b = k == w
+    // ERROR: a float times int lanes [E0308]
+    let c = 2.5 * w
+    // ERROR: a vector has no plain display [E0826]
+    println("{v}")
+}

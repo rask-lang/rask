@@ -4239,6 +4239,10 @@ impl ToDiagnostic for crate::TypeError {
                     "call it with a lane count of 2, 4, 8, 16, 32 or 64; for {} values, use the next power of two up and ignore the extra lanes",
                     lanes
                 )),
+            LaneIndexOutOfRange { ty, index, lanes, span } => Diagnostic::error(format!("`{}` has no lane {}", ty, index))
+                .with_code("E1006")
+                .with_why("an index known at compile time is checked against the lane count, which is part of the vector's type [type.simd/LA1]")
+                .with_primary(*span, format!("lanes are numbered 0 to {}", lanes - 1)),
             ValueTooLarge { ty, bytes, span } => {
                 let d = Diagnostic::error(format!("`{}` is too large for a value", ty))
                     .with_code("E0980")

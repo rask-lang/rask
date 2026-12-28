@@ -1069,7 +1069,7 @@ pub fn monomorphize(
         if roots == Roots::Comptime { rask_ast::Target::host() } else { program.types.target() },
     );
 
-    if let Some(err) = refused_instance_value(&mono.results, program, &layout_cache) {
+    if let Some(err) = refused_instance_value(&mono.results, program, &layout_cache, &struct_layouts, &enum_layouts) {
         return Err(err);
     }
 
@@ -1136,18 +1136,45 @@ pub enum MonomorphizeError {
 }
 
 /// The first value a generic instance makes that can't be one: too large, or
-/// a vector with a lane count no vector has.
+/// a vector with a lane count no vector has. A type instance counts too:
+/// `Buf<3>` holding a `Lanes<f32, N>` makes an `f32x3` though no function
+/// body names one, so it is refused where a body first uses the instance.
 fn refused_instance_value(
     functions: &[MonoFunction],
     program: &TypedProgram,
     cache: &rask_layout::LayoutCache,
+    struct_layouts: &[StructLayout],
+    enum_layouts: &[EnumLayout],
 ) -> Option<MonomorphizeError> {
-    for f in functions.iter().filter(|f| !f.type_args.is_empty()) {
+    let instance_fields = struct_layouts
+        .iter()
+        .map(|l| (&l.key, l.fields.iter().collect::<Vec<_>>()))
+        .chain(enum_layouts.iter().map(|l| (&l.key, l.variants.iter().flat_map(|v| &v.fields).collect())));
+    let bad_instances: Vec<(Type, (Type, usize))> = instance_fields
+        .filter_map(|(key, fields)| {
+            let key = key.as_ref().filter(|k| !k.args.is_empty())?;
+            fields.iter().find_map(|f| invalid_lane_count(&f.ty)).map(|bad| (key.ty(), bad))
+        })
+        .collect();
+    let mut in_stdlib = None;
+    for f in functions {
         let inst = Instance::new(&f.type_args, &f.projections, program);
         for (id, span) in reachability::body_nodes_with_spans(&f.body) {
             let Some(ty) = inst.node_type(id) else { continue };
-            if let Some(lanes) = invalid_lane_count(&ty) {
-                return Some(MonomorphizeError::LaneCountInvalid { ty, lanes, span });
+            let bad = invalid_lane_count(&ty).or_else(|| {
+                bad_instances.iter().find(|(inst, _)| ty.contains(&|t| t == inst)).map(|(_, bad)| bad.clone())
+            });
+            if let Some((ty, lanes)) = bad {
+                let err = MonomorphizeError::LaneCountInvalid { ty, lanes, span };
+                // Pointed at the program's own code when it has the value
+                // too: `splat<f32, 3>` makes it in the stdlib's body first.
+                if !is_stdlib_span(span) {
+                    return Some(err);
+                }
+                in_stdlib.get_or_insert(err);
+            }
+            if f.type_args.is_empty() {
+                continue;
             }
             let Some((size, _)) = rask_layout::known_size_align(&ty, cache) else { continue };
             if size > rask_layout::MAX_VALUE_SIZE {
@@ -1155,20 +1182,20 @@ fn refused_instance_value(
             }
         }
     }
-    None
+    in_stdlib
 }
 
-/// The lane count of a vector in `ty` that type.simd/T3 refuses.
-fn invalid_lane_count(ty: &Type) -> Option<usize> {
-    let bad = std::cell::Cell::new(None);
+/// A vector in `ty` whose lane count type.simd/T3 refuses, and that count.
+fn invalid_lane_count(ty: &Type) -> Option<(Type, usize)> {
+    let bad = std::cell::RefCell::new(None);
     ty.contains(&|t| match t {
         Type::SimdVector { lanes: rask_types::ArrayLen::Known(n), .. } if !rask_ast::primitives::is_simd_lane_count(*n) => {
-            bad.set(Some(*n));
+            *bad.borrow_mut() = Some((t.clone(), *n));
             true
         }
         _ => false,
     });
-    bad.get()
+    bad.into_inner()
 }
 
 impl std::fmt::Display for MonomorphizeError {
