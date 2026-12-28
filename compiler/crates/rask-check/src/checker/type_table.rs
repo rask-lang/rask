@@ -2607,10 +2607,14 @@ impl TypeTable {
 
     /// A slot inside an aggregate: does it leave the aggregate owing a consume?
     ///
-    /// A `Heap<T>` doesn't — the aggregate's release gives the block back. A
-    /// `@resource` does, and the aggregate is the only name left to charge.
+    /// A `Heap<T>` doesn't — the aggregate's release gives the block back —
+    /// and neither does a `Heap<T>?`, whose release gives it back when one is
+    /// there. Seen only bare, `[Heap<i64>?; 2]` owed a consume that
+    /// `[Heap<i64>; 2]` didn't, and its derived `clone` was refused (#2431).
+    /// A `@resource` does, and the aggregate is the only name left to charge.
     fn slot_owes(&self, ty: &Type) -> bool {
-        ty.heap_payload().is_none() && self.is_linear_value(ty)
+        let slot = ty.as_option().unwrap_or(ty);
+        slot.heap_payload().is_none() && self.is_linear_value(ty)
     }
 
     /// Does this type hold a linear value anywhere inside it?

@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An array of optional heaps clones like an array of heaps: each present
+// block is copied, and the struct holding one gets its derived `clone`.
+// Declaring the struct used to fail E0917 at line 1: the array's
+// optional-heap slot was taken to owe a consume, so its clone was refused
+// inside the compiler-written `clone` (#2431). The leak gate runs this.
+import memory.Heap
+
+struct Item { tag: string, n: i64 }
+
+struct Bag {
+    boxes: [Heap<Item>?; 3]
+    label: string
+}
+
+test "an array of optional heaps clones each block" {
+    let a: [Heap<Item>?; 2] = [Heap(Item(tag: "one-long-enough-to-allocate", n: 1)), none]
+    mut d = a.clone()
+    d[0] = Heap(Item(tag: "five-long-enough-to-allocate", n: 5))
+    if a[0]? as h {
+        assert h.n == 1
+    } else {
+        assert false
+    }
+    if d[0]? as h {
+        assert h.n == 5
+    }
+    assert d[1] is none
+}
+
+test "a struct holding one derives clone" {
+    let b = Bag(boxes: [none, Heap(Item(tag: "two-long-enough-to-allocate", n: 2)), none], label: "bag-label-long-enough")
+    let c = b.clone()
+    if c.boxes[1]? as h {
+        assert h.n == 2
+        assert h.tag == "two-long-enough-to-allocate"
+    } else {
+        assert false
+    }
+    assert c.boxes[0] is none
+    assert c.label == "bag-label-long-enough"
+}
