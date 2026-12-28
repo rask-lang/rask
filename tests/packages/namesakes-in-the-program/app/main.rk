@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Every name libpkg uses is also declared here, differently. Each line must
+// reach libpkg's own: its bound, its interface object, its field defaults,
+// its static method and its generic struct.
+import libpkg
+
+interface Show {
+    func display(self) -> string
+}
+struct Cat {
+    s: string
+}
+enum Mode {
+    Slow
+    Medium
+}
+func seed() -> i64 { return 99 }
+
+func main() {
+    println(libpkg.show_it(libpkg.Cat(n: 5)))
+    println(libpkg.boxed(libpkg.Cat.named(6)))
+    let c = libpkg.Cfg()
+    println("{libpkg.describe(c)} {c.k} {seed()}")
+    let b = libpkg.Box<i64>(item: 3)
+    println("{b.item} {Cat(s: "app").s} {Mode.Medium == Mode.Slow}")
+}
