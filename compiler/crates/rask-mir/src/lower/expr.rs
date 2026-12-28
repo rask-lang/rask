@@ -554,6 +554,27 @@ impl<'a> MirLowerer<'a> {
     /// Same job `wrap_sum_field_value` does for a struct field — a `T` going
     /// into a `T?` slot acquires the tag — with the niche `Handle<T>?` carved out
     /// the same way, because there the handle *is* the value.
+    /// A scalar operand at a slot of another word-sized scalar type, moved
+    /// through an Assign so it is widened (or zero-extended, #326) once
+    /// before it is stored.
+    fn widen_scalar_into(&mut self, op: MirOperand, target_ty: &MirType) -> MirOperand {
+        let src_ty = match &op {
+            MirOperand::Local(id) => self.builder.local_type(*id),
+            MirOperand::Constant(_) => None,
+        };
+        let coerces = src_ty.as_ref().is_some_and(|s| {
+            s != target_ty
+                && rask_layout::size_of(s, self.ctx.target()) <= 8
+                && rask_layout::size_of(target_ty, self.ctx.target()) <= 8
+        });
+        if !coerces {
+            return op;
+        }
+        let widened = self.builder.alloc_temp(target_ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: widened, rvalue: MirRValue::Use(op) }));
+        MirOperand::Local(widened)
+    }
+
     pub(super) fn wrap_collection_element(
         &mut self,
         elem_ty: &MirType,
@@ -1461,12 +1482,10 @@ impl<'a> MirLowerer<'a> {
     /// what the closure literal or the named function behind the value
     /// expects. `None` when the callee isn't a function value.
     fn value_call_sig(&self, func: &Expr) -> Option<super::FuncSig> {
-        if let Some(name) = func.name() {
-            // A name that holds no value is a function, a constructor or an
-            // intrinsic, and has its own signature.
-            if !self.name_holds_a_value(name) {
-                return None;
-            }
+        // A name that holds no value is a function, a constructor or an
+        // intrinsic, and has its own signature.
+        if func.name().is_some() && !self.holds_a_value(func) {
+            return None;
         }
         self.fn_type_sig(func.id)
     }
@@ -2099,7 +2118,7 @@ impl<'a> MirLowerer<'a> {
             }
 
             // Array repeat ([value; count])
-            ExprKind::ArrayRepeat { value, count } => self.lower_array_repeat(value, count),
+            ExprKind::ArrayRepeat { value, count } => self.lower_array_repeat(expr, value, count),
 
             // Optional chaining (a?.b)
             ExprKind::OptionalField { object, field } => {
@@ -2439,6 +2458,7 @@ impl<'a> MirLowerer<'a> {
                 self.comptime_len_here(name).and_then(|n| u32::try_from(n).ok())
             }
             ExprKind::Ident(name) => {
+                let name = self.ctx.const_key_at(count.id).unwrap_or(name);
                 let fact = self.const_facts.get(name)?;
                 let still_the_const = self.locals.get(name).is_none_or(|(l, _)| self.builder.is_const(*l));
                 match fact {
@@ -2573,10 +2593,20 @@ impl<'a> MirLowerer<'a> {
         (MirOperand::Local(result), ty)
     }
 
-    fn lower_array_repeat(&mut self, value: &Expr, count: &Expr) -> Result<TypedOperand, LoweringError> {
+    fn lower_array_repeat(&mut self, expr: &Expr, value: &Expr, count: &Expr) -> Result<TypedOperand, LoweringError> {
             // Expand to a fixed-size array, the same as a literal.
             if let Some(len) = self.constant_array_length(count) {
-                let (val, elem_ty) = self.lower_expr(value)?;
+                let (val, val_ty) = self.lower_expr(value)?;
+                // Built at the checker's element type, as a literal is: the
+                // value was coerced to the slot, so `[7; 3]` into `[i64?; 3]`
+                // stores `7` with its tag and `[b; 2]` into `[i64; 2]` a
+                // widened `b` (#2429).
+                let elem_ty = match self.ctx.node_types.get(&expr.id).map(std::borrow::Cow::into_owned) {
+                    Some(rask_types::Type::Array { elem, .. }) => self.ctx.type_to_mir(&elem),
+                    _ => val_ty.clone(),
+                };
+                let val = self.wrap_collection_element(&elem_ty, &val_ty, val);
+                let val = self.widen_scalar_into(val, &elem_ty);
                 // An element that moves (a tuple or array of strings, plain
                 // data under VS11) can't be stored n times as itself: n slots
                 // would share its one reference and the array's release would
@@ -2836,6 +2866,12 @@ impl<'a> MirLowerer<'a> {
     }
 
     fn lower_ident(&mut self, expr: &Expr, name: &str) -> Result<TypedOperand, LoweringError> {
+            // A dependency's const goes by its key, not the name as written;
+            // a function's name used as a value reads no local.
+            let Some(name) = self.ctx.value_key(expr.id, name) else {
+                return self.lower_named_fn_value(expr)
+                    .ok_or_else(|| LoweringError::UnresolvedVariable(name.to_string()));
+            };
             // A `comptime N` parameter: the number this instance was made for.
             // It shadows a module const of the same name, not a local.
             if let Some(n) = self.comptime_len_here(name) {
@@ -3160,7 +3196,7 @@ impl<'a> MirLowerer<'a> {
             if let Some(name) = func.name() {
                 if args.len() == 1
                     && self.ctx.call_targets.get(&expr.id).is_none()
-                    && !self.locals.contains_key(name)
+                    && self.local_at(func).is_none()
                 {
                     if let Some((op, ty)) =
                         self.lower_newtype_wrap(expr, Some(&args[0].expr))?
@@ -3170,7 +3206,7 @@ impl<'a> MirLowerer<'a> {
                 }
             }
             // `encode(v)` after `import json.encode` is `json.encode(v)`.
-            if func.name().is_some_and(|n| !self.locals.contains_key(n)) {
+            if func.name().is_some() && self.local_at(func).is_none() {
                 if let Some((module, function)) = self.ctx.module_function(expr.id) {
                     if module == "reflect" {
                         if let Some(done) = self.try_lower_reflect_call(expr.id, &function, args)? {
@@ -3190,7 +3226,7 @@ impl<'a> MirLowerer<'a> {
             // copy of the callee is lowered under that symbol: the checker's
             // type for the callee is its signature, modes and all.
             let stand_in_sig: Option<super::FuncSig> = (self.ctx.stand_in
-                && func.name().is_some_and(|n| !self.name_holds_a_value(n))
+                && func.name().is_some() && !self.holds_a_value(func)
                 && self.callee_sig(expr.id).is_none())
             .then(|| self.fn_type_sig(func.id))
             .flatten();
@@ -3232,8 +3268,8 @@ impl<'a> MirLowerer<'a> {
             // Non-ident callees (field access, returned functions) and module
             // consts holding a function: lower the callee expression and emit
             // an indirect ClosureCall. A local is called through below.
-            let named_function = func.name().filter(|name| {
-                self.locals.contains_key(*name) || !self.name_holds_a_value(name)
+            let named_function = func.name().filter(|_| {
+                self.local_at(func).is_some() || !self.holds_a_value(func)
             });
             // A builtin is a name with no Rask body behind it. `skip`, `drop`
             // and `expect_fail` aren't reserved, so a program's own function
@@ -3952,17 +3988,8 @@ impl<'a> MirLowerer<'a> {
             // enum variant resolution on the resolved type.
             if let Some(name) = object.name() {
                 if self.ctx.package_modules.contains(name) {
-                    // A value first. `libpkg.LIMIT` names the dependency's
-                    // `public const LIMIT`, and everything below this reads
-                    // the field as a *type* — so the const fell through to
-                    // the opaque fallback and every reference to one came
-                    // out as an uninitialised i64, which prints 0 whatever
-                    // the const's type is (#1123).
-                    if self.name_holds_a_value(field) {
-                        if let Some((local_id, ty)) = self.materialize_module_const(field)? {
-                            return Ok((MirOperand::Local(local_id), ty));
-                        }
-                    }
+                    // `libpkg.LIMIT`, a value, arrives as the bare `LIMIT`
+                    // (`call_module_functions_bare`); what's left is a type.
                     // A type reached through the package: what the checker
                     // typed the path as.
                     let named = self.ctx.lookup_raw_type(expr.id).map(|t| self.ctx.type_to_mir(&t));
@@ -4002,7 +4029,7 @@ impl<'a> MirLowerer<'a> {
             // is the middle segment naming an enum that has this variant,
             // with the head naming no local.
             if let ExprKind::Field { object: head, .. } = &object.kind {
-                if matches!(&head.kind, ExprKind::Ident(n) if !self.name_holds_a_value(n)) {
+                if matches!(&head.kind, ExprKind::Ident(_)) && !self.holds_a_value(head) {
                     if let Some(op) = self.enum_type_of_node(expr.id).and_then(|t| self.lower_enum_variant(&t, field)) {
                         return Ok(op);
                     }
@@ -4017,8 +4044,8 @@ impl<'a> MirLowerer<'a> {
             // A module const isn't a local either, and it holds a value:
             // `ORIGIN.y` on `const ORIGIN: Point` read as a variant of a type
             // named `ORIGIN`, came back as the tag stub, and printed 0.
-            if let Some(name) = object.name() {
-                if !self.name_holds_a_value(name) {
+            if object.name().is_some() {
+                if !self.holds_a_value(object) {
                     if let Some(op) = self.enum_type_of_node(expr.id).and_then(|t| self.lower_enum_variant(&t, field)) {
                         return Ok(op);
                     }
@@ -4524,8 +4551,11 @@ impl<'a> MirLowerer<'a> {
     /// value, as it would in a struct literal.
     pub(super) fn lower_literal_part(&mut self, elem: &Expr, last: bool) -> Result<TypedOperand, LoweringError> {
         let (op, ty) = self.lower_expr(elem)?;
+        // A function handed on as its code address is a plain word, not the
+        // function value moving (struct.c-interop/CB1).
         let moves = !last
             && matches!(elem.kind, ExprKind::Ident(_))
+            && !self.ctx.c_fn_pointers.contains(&elem.id)
             && self.ctx.lookup_raw_type(elem.id).is_some_and(|t| !self.ctx.is_copy(&t));
         match op {
             MirOperand::Local(l) if moves => {
@@ -4566,12 +4596,18 @@ impl<'a> MirLowerer<'a> {
                 Some(MirType::Tuple(target)) if target.len() == elem_types.len() => Some(target),
                 _ => None,
             };
+            let got_types = elem_types.clone();
             let elem_types: Vec<MirType> = match target_elems {
                 None => elem_types,
                 Some(target) => elem_types
                     .into_iter()
                     .zip(target.into_iter())
                     .map(|(got, want)| {
+                        // A bare value filling an optional or result slot
+                        // gains its layer: `(5, 3)` into `(i64?, i64)` (#2429).
+                        if want != got && matches!(want, MirType::Option(_) | MirType::Result { .. }) {
+                            return want;
+                        }
                         // A part the checker knows is a container keeps that
                         // kind where lowering only had an address, or the
                         // temporary's release reads `Vec` as a plain word and
@@ -4594,24 +4630,13 @@ impl<'a> MirLowerer<'a> {
             // knows unsigned widening zero-extends (#326) instead of two.
             let lowered_elems: Vec<MirOperand> = lowered_elems
                 .into_iter()
+                .zip(got_types.iter())
                 .zip(elem_types.iter())
-                .map(|(op, target_ty)| {
-                    let src_ty = match &op {
-                        MirOperand::Local(id) => self.builder.local_type(*id),
-                        MirOperand::Constant(_) => None,
-                    };
-                    let coerces = src_ty.as_ref().is_some_and(|s| {
-                        s != target_ty && rask_layout::size_of(s, self.ctx.target()) <= 8 && rask_layout::size_of(target_ty, self.ctx.target()) <= 8
-                    });
-                    if !coerces {
-                        return op;
+                .map(|((op, got_ty), target_ty)| {
+                    if got_ty != target_ty && matches!(target_ty, MirType::Option(_) | MirType::Result { .. }) {
+                        return self.wrap_collection_element(target_ty, got_ty, op);
                     }
-                    let widened = self.builder.alloc_temp(target_ty.clone());
-                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                        dst: widened,
-                        rvalue: MirRValue::Use(op),
-                    }));
-                    MirOperand::Local(widened)
+                    self.widen_scalar_into(op, target_ty)
                 })
                 .collect();
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: result_local }));
@@ -6872,6 +6897,15 @@ impl<'a> MirLowerer<'a> {
             return Ok(r);
         }
 
+        // `x.debug()` with no `debug` of the type's own is the derived
+        // rendering, the one `{x:debug}` writes (std.fmt/G2). There's no
+        // function behind it: `Point_debug` and `i64_debug` don't exist. A box
+        // dispatches through its vtable instead.
+        if method == "debug" && args.is_empty() && !matches!(obj_ty, MirType::InterfaceObject { .. }) {
+            let text = self.lower_debug(expr, object, &obj_op, &obj_ty)?;
+            return Ok((text, MirType::Buffer));
+        }
+
         if let Some(r) = self.try_lower_array_intrinsic(object, method, args, &obj_op, &obj_ty)? {
             return Ok(r);
         }
@@ -8300,7 +8334,7 @@ impl<'a> MirLowerer<'a> {
         let Some(enum_name) = object.name() else {
             return Ok(None);
         };
-        if self.name_holds_a_value(enum_name) {
+        if self.holds_a_value(object) {
             return Ok(None);
         }
         // `E?`, as the checker typed the call.
@@ -9356,7 +9390,7 @@ impl<'a> MirLowerer<'a> {
     /// The runtime takes the bytes as two words plus a width rather than an
     /// address: a 128-bit value lives in a register pair and has no address to
     /// spell here.
-    fn lower_scalar_hash(
+    pub(super) fn lower_scalar_hash(
         &mut self,
         obj_op: &MirOperand,
         obj_ty: &MirType,
@@ -9875,7 +9909,7 @@ impl<'a> MirLowerer<'a> {
         match &pattern.kind {
             PatternKind::Literal(lit) => Ok(Some(self.emit_literal_eq(value, lit)?)),
             PatternKind::Ident(name) if self.pattern_constant(pattern) => {
-                Ok(Some(self.emit_constant_eq(value, name)?))
+                Ok(Some(self.emit_constant_eq(value, pattern.id, name)?))
             }
             PatternKind::Ident(_) => Ok(None),
             PatternKind::Range { start, end } => {
@@ -10313,6 +10347,29 @@ impl<'a> MirLowerer<'a> {
         Ok(None)
     }
 
+    /// `x.debug()` and `{x:debug}`: the type's own `debug` when it writes one
+    /// (std.fmt/G3, G4), else the derived rendering. The checker records
+    /// both as a call to `debug`, so the body is the call's.
+    fn lower_debug(
+        &mut self,
+        call: &Expr,
+        object: &Expr,
+        obj_op: &MirOperand,
+        obj_ty: &MirType,
+    ) -> Result<MirOperand, LoweringError> {
+        if let Some(own) = self.ctx.method_call(call.id).map(super::resolved_callee) {
+            let dst = self.builder.alloc_temp(MirType::Buffer);
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: Some(dst),
+                func: self.ctx.call_ref(own),
+                args: vec![obj_op.clone()],
+            }));
+            return Ok(MirOperand::Local(dst));
+        }
+        let decl = self.ctx.node_types.get(&object.id).map(std::borrow::Cow::into_owned);
+        self.debug_render_value(obj_op, obj_ty, decl.as_ref(), 0)
+    }
+
     /// Derived `Debug` for a struct or enum: the layout, rendered.
     ///
     /// `Point(x: 1, y: 2)` for a struct, `Shape.Circle(1.5)` for an enum
@@ -10511,6 +10568,39 @@ impl<'a> MirLowerer<'a> {
                 Ok(call(self, FunctionRef::borrowing(render).writing_string(), vec![op.clone()]))
             }
             MirType::Char => Ok(call(self, FunctionRef::borrowing("rask_char_debug").writing_string(), vec![op.clone()])),
+            // A box renders through the `debug` its vtable holds: the boxed
+            // type's own, or the one the compiler writes for it. Rendering the
+            // box itself has nothing to read, and printed `…` (#2407).
+            MirType::InterfaceObject { interface_name } => {
+                let slot = self
+                    .ctx
+                    .interface_methods
+                    .get(interface_name)
+                    .and_then(|ms| ms.iter().position(|m| m == "debug"));
+                let Some(idx) = slot else { return Ok(elided(self)) };
+                let obj = match op {
+                    MirOperand::Local(id) => *id,
+                    other => {
+                        let tmp = self.builder.alloc_temp(ty.clone());
+                        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                            dst: tmp,
+                            rvalue: MirRValue::Use(other.clone()),
+                        }));
+                        tmp
+                    }
+                };
+                let dst = self.builder.alloc_temp(MirType::Buffer);
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::InterfaceCall {
+                    dst: Some(dst),
+                    interface_object: obj,
+                    method_name: "debug".to_string(),
+                    vtable_offset: crate::vtable_layout::method_offset(idx),
+                    args: vec![],
+                    mutated: vec![],
+                    takes_receiver: false,
+                }));
+                Ok(MirOperand::Local(dst))
+            }
             MirType::Struct(_) | MirType::Enum(_) if depth + 1 < MAX_DEPTH => {
                 Ok(self
                     .lower_derived_debug(op, ty, decl, depth + 1)?
@@ -11524,10 +11614,7 @@ impl<'a> MirLowerer<'a> {
             // routing the leftovers to `to_string` instead handed the receiver
             // to the padder as though the pointer were text, so `{v:debug}` on
             // a Vec printed its address.
-            SpecType::Debug => {
-                let decl = self.ctx.node_types.get(&object.id).map(std::borrow::Cow::into_owned);
-                self.debug_render_value(obj_op, obj_ty, decl.as_ref(), 0)?
-            }
+            SpecType::Debug => self.lower_debug(expr, object, obj_op, obj_ty)?,
             SpecType::Display if is_float && spec.precision.is_some() => {
                 let prec = spec.precision.unwrap() as i64;
                 call(self, FunctionRef::borrowing("rask_f64_to_precision").writing_string(), vec![obj_op.clone(), int_const(prec)])

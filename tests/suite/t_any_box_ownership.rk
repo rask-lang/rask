@@ -174,3 +174,42 @@ test "a box made for a take parameter behind a vtable owns its value" {
     assert s.put(Bag(items: Vec.new(), n: 6)) == 2
     assert junk.len() == 10
 }
+
+func dbg(x: any Debug) -> string {
+    return x.debug()
+}
+
+func hashed(x: any Hashable) -> u64 {
+    return x.hash()
+}
+
+struct Tag {
+    id: i64
+}
+
+struct Hidden {
+    key: string
+}
+
+extend Hidden {
+    func debug(self) -> string {
+        return "Hidden"
+    }
+}
+
+// #2407: boxed as `any Debug` or `any Hashable`, a built-in had empty vtable
+// slots, and so did a struct's derived `debug`. The program didn't link.
+test "builtins and derived debug box as any Debug and any Hashable" {
+    let a: i64 = 42
+    assert dbg(a) == "42"
+    assert dbg("str") == "\"str\""
+    assert dbg('z') == "'z'"
+    assert dbg(Tag(id: 3)) == "Tag(id: 3)"
+    assert dbg(Hidden(key: "k")) == "Hidden"
+    assert hashed(a) == a.hash()
+    assert hashed("str") == "str".hash()
+    assert hashed(true) == true.hash()
+    let b: u8 = 7
+    assert hashed(b) == b.hash()
+    assert hashed(Tag(id: 3)) == Tag(id: 3).hash()
+}

@@ -2373,11 +2373,46 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("transmute keeps the bits and changes the type, so the type has to be one you wrote — inference falling back to a default would pick it for you")
             }
 
-            InterfaceObjectSelfReturn { interface_name, method, span } => {
-                Diagnostic::error(format!("method `{}` returns Self — cannot be called through `any {}`", method, interface_name))
-                    .with_code("E0332")
-                    .with_primary(*span, "Self-returning method")
-                    .with_help("Self-returning methods are incompatible with interface objects because the concrete type is erased (TR2)")
+            InterfaceObjectSelfMethod { interface_name, method, returns, operator, span } => {
+                let d = Diagnostic::error(if *operator {
+                    format!("two `any {}` values can't be compared with an operator", interface_name)
+                } else {
+                    format!("`{}` can't be called through `any {}`", method, interface_name)
+                })
+                .with_code("E0332");
+                if *returns {
+                    d.with_primary(*span, "returns `Self`, which `any` has erased")
+                        .with_why("the box has forgotten its concrete type, so there is no type to give the result")
+                        .with_fix(format!("call `{}` on the concrete value before boxing it, or take a generic `T: {}` instead of `any {}`", method, interface_name, interface_name))
+                } else {
+                    d.with_primary(*span, "takes a `Self`, which `any` has erased")
+                        .with_why("the two sides could hold different types, and nothing can check the argument is the same type as the boxed value")
+                        .with_fix(if *operator {
+                            format!("compare the concrete values before boxing them, or take a generic `T: {}` for both sides", interface_name)
+                        } else {
+                            format!("call `{}` on the concrete values, or take a generic `T: {}` instead of `any {}`", method, interface_name, interface_name)
+                        })
+                }
+            }
+
+            MethodlessBox { interface, span } => Diagnostic::error(format!("`any {}` has no method a box can call", interface))
+                .with_code("E1004")
+                .with_primary(*span, format!("every method of `{}` takes or returns `Self`, or is generic", interface))
+                .with_why("a box has erased its concrete type, so a method that names `Self` has nothing to name, and a generic one has no single body to put in the vtable. A box with no callable method can only be moved and dropped [type.interfaces/TR2]")
+                .with_fix(format!("take a generic `T: {}` instead, or box as an interface with a method that doesn't name `Self`", interface)),
+
+            NoEquality { ty, part, span } => {
+                let boxed = matches!(part, crate::Type::InterfaceObject { .. });
+                let d = Diagnostic::error(format!("`{}` can't be compared with `==`", ty))
+                    .with_code("E1003")
+                    .with_primary(*span, format!("`{}` has no `eq`", part));
+                if boxed {
+                    d.with_why("a tuple or optional compares part by part, and an `any` box can't run `eq`: the other box could hold a different type")
+                        .with_fix("compare the concrete values before boxing them, or give the interface a method that returns a comparable key and compare those")
+                } else {
+                    d.with_why("a tuple or optional compares part by part, through each part's own `eq`")
+                        .with_fix(format!("implement `Equal` for `{}`, or compare the parts that have one", part))
+                }
             }
 
             ErrorInterfaceMember { member, span } => {
@@ -3320,12 +3355,19 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("an address points at storage: a variable, or a field or element of one. A computed value has none until it's put somewhere")
             }
 
-            NotCCallable { name, span } => {
+            NotCCallable { name: Some(name), span } => {
                 Diagnostic::error(format!("`{name}` can't be handed to C as a function pointer"))
                     .with_code("E0935")
                     .with_primary(*span, "a Rask function, not a C one")
                     .with_help(format!("declare it `extern \"C\" func {name}(…)` so C can call it"))
                     .with_why("C calls a function pointer with C's convention and can't stop a panic; an `extern \"C\"` function stops one at the boundary [struct.c-interop/CB1]")
+            }
+            NotCCallable { name: None, span } => {
+                Diagnostic::error("only a named `extern \"C\"` function or a closure literal can be a C function pointer")
+                    .with_code("E0935")
+                    .with_primary(*span, "picks a function value when it runs")
+                    .with_help("give each choice a `*func` type first (`let a: *func(c_int) -> c_int = add`), then pick between those")
+                    .with_why("a C function pointer is the address of code fixed when it's compiled; a Rask function value is a closure, which C can't call [struct.c-interop/CB1]")
             }
 
             UnionOwningMember { union_name, member, ty, span } => {
@@ -4216,23 +4258,24 @@ impl ToDiagnostic for crate::TypeError {
                         ty = ty,
                     ))
             }
-            UnhashableMapKey { key, fix, span } => {
-                use crate::MapKeyFix;
-                let d = Diagnostic::error(format!("`{}` can't be a Map key", key))
+            UnhashableKey { key, container, fix, span } => {
+                use crate::KeyFix;
+                let what = if *container == "Set" { "Set value" } else { "Map key" };
+                let d = Diagnostic::error(format!("`{}` can't be a {}", key, what))
                     .with_code("E0834")
                     .with_primary(*span, format!("`{}` is not Hashable", key));
                 match fix {
-                    MapKeyFix::Float => {
+                    KeyFix::Float => {
                         let bits = if *key == crate::Type::F32 { 32 } else { 64 };
                         d.with_fix(format!(
-                            "key on the bits — `map.insert(x.to_bits(), v)` with a `u{bits}` key — or on a rounded integer if that is what the key means"
+                            "key on the bits — `x.to_bits()`, a `u{bits}` — or on a rounded integer if that is what the key means"
                         ))
                         .with_why(
                             "a Map key has to hash equal whenever it compares equal, and `NaN != NaN` breaks that — a NaN key can never be looked up again, and `-0.0` and `0.0` compare equal while their bits differ [type.generics/HA4]"
                                 .to_string(),
                         )
                     }
-                    MapKeyFix::NominalClause => d
+                    KeyFix::NominalClause => d
                         .with_fix(format!(
                             "list it where the type is declared: `type {key} = … implements Equal, Hashable`"
                         ))
@@ -4240,7 +4283,15 @@ impl ToDiagnostic for crate::TypeError {
                             "a nominal newtype inherits exactly the interfaces its `implements` clause names — it deliberately doesn't pick up the wrapped type's, so a Map key has to be asked for [type.aliases/T11, type.generics/HA1]"
                                 .to_string(),
                         ),
-                    MapKeyFix::ExtendBlock => d
+                    KeyFix::Boxed => d
+                        .with_fix(format!(
+                            "key on a concrete value: give the interface a method that returns one (`func key(self) -> string`) and use `{container}<string>`"
+                        ))
+                        .with_why(
+                            "hashing and comparing a box would call its `eq`, which takes a `Self` the box has erased: two boxes can hold different types [type.interfaces/TR2]. Nothing can implement `Hashable` for an `any` box either [type.generics/XC1]"
+                                .to_string(),
+                        ),
+                    KeyFix::ExtendBlock => d
                         .with_fix(format!(
                             "{key} implements Equal {{ func eq(self, other: {key}) -> bool {{ … }} }}\n  {key} implements Hashable {{ func hash(self) -> u64 {{ … }} }}"
                         ))

@@ -1722,8 +1722,8 @@ pub fn interface_requires(interface: &str, method: &str) -> bool {
 ///
 /// Declared interfaces answer from their declaration, compiler-provided ones from
 /// the builtin table. Object compatibility applies either way (TR2/TR3): a
-/// method with its own type parameters, or one returning `Self`, has no vtable
-/// slot.
+/// method with its own type parameters, or one with `Self` in its signature,
+/// has no vtable slot.
 pub fn object_compatible_methods(types: &TypeTable, interface_name: &str) -> Vec<String> {
     object_compatible_methods_seen(types, interface_name, &mut Vec::new())
 }
@@ -1769,10 +1769,7 @@ fn object_compatible_methods_seen(
     checker
         .get_interface_methods_public(base)
         .into_iter()
-        .filter(|m| {
-            m.type_params.is_empty()
-                && !matches!(&m.ret, Type::UnresolvedNamed(n) if n == "Self")
-        })
+        .filter(|m| m.type_params.is_empty() && !m.mentions_self())
         .map(|m| m.name)
         .collect()
 }

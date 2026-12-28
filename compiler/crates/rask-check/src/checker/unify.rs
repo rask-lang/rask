@@ -1706,6 +1706,19 @@ impl TypeChecker {
         }
     }
 
+    /// A slot whose coercion changes the value at its node: a `*func` takes a
+    /// function's code address (CB1) and a `Sequence<T>` a collection's
+    /// `as_sequence()` (SEQ48). An optional around one has to look inside
+    /// before it wraps, or the value goes in unconverted.
+    fn converts_at_node(&self, slot: &Type) -> bool {
+        match self.resolve_named(slot) {
+            Type::RawPtr(pointee) => matches!(self.resolve_named(&self.ctx.apply(&pointee)), Type::Fn { .. }),
+            Type::Generic { base, .. } => self.types.get_type_id("Sequence") == Some(base),
+            Type::UnresolvedGeneric { name, .. } => name == "Sequence",
+            _ => false,
+        }
+    }
+
     /// The `value.as_sequence()` a chain head stands for (SEQ48), typed on a
     /// node of its own and recorded for `attach_derived` to write around
     /// `node`. `None` when `value` isn't one of the stdlib's chain heads.
@@ -2019,9 +2032,10 @@ impl TypeChecker {
                             ok: ok.clone(),
                             err: Box::new(resolved_err),
                         }
-                    } else if matches!(resolved_ok, Type::InterfaceObject { .. }) {
+                    } else if matches!(resolved_ok, Type::InterfaceObject { .. }) || self.converts_at_node(&resolved_ok) {
                         // The success side boxes the value, a coercion of
-                        // its own (TR5).
+                        // its own (TR5); so does one that becomes a code
+                        // address or a sequence (#2429).
                         return self.resolve_coercion(ret_ty, *ok.clone(), site, value_node, span);
                     } else if resolved_ok.is_option() {
                         // `return k` in a `KV? or E` function fills the
@@ -2058,6 +2072,9 @@ impl TypeChecker {
                     // Boxed first, then wrapped: the box is a coercion of
                     // its own (TR5).
                     Some(inner @ Type::InterfaceObject { .. }) => {
+                        self.resolve_coercion(ret_ty, inner, site, value_node, span)
+                    }
+                    Some(inner) if self.converts_at_node(&inner) => {
                         self.resolve_coercion(ret_ty, inner, site, value_node, span)
                     }
                     _ => {
@@ -3102,24 +3119,6 @@ impl TypeChecker {
     /// arithmetic operator's operands, where the narrower side widens to the
     /// other (`widened_integer_result`). Where neither fits the other there's no
     /// answer: C picks one anyway, and it's why `-1 < 1u` is true there.
-    /// A scalar coercion that cannot lose information — the set where a tuple
-    /// literal may adopt the annotated element type rather than its own.
-    ///
-    /// Integer widening plus `f32` → `f64`. The float case can't type-check yet
-    /// (CV1a doesn't make it implicit), so it changes nothing today; it's here so
-    /// that when #624 does make it implicit, the tuple-literal layout bug doesn't
-    /// come back for `(f64, f32)` — element-derived offsets of 0 and 4 against a
-    /// declared 0 and 8, which reads back as a plausible wrong number rather than
-    /// a crash (#660). MIR's `is_sized_scalar` is the other half of the pair.
-    pub(super) fn is_lossless_scalar_widening(from: &Type, to: &Type) -> bool {
-        if matches!((from, to), (Type::F32, Type::F64) | (Type::F32, Type::F32)
-            | (Type::F64, Type::F64))
-        {
-            return true;
-        }
-        Self::is_integer_widening(from, to)
-    }
-
     pub(super) fn is_integer_widening(from: &Type, to: &Type) -> bool {
         // On every target: the widest the source can be against the narrowest
         // the target can be. `usize` → `u64` fits everywhere; `u64` → `usize`

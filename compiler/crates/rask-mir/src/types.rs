@@ -516,24 +516,27 @@ pub struct LinkSlot {
     pub offset: u32,
 }
 
+/// Does a value of this type hold a rack as its own, given the struct
+/// layouts that do? A tuple, array, option or result holds what its parts hold.
+pub fn holds_rack(ty: &MirType, holders: &std::collections::HashSet<u32>) -> bool {
+    match ty {
+        MirType::Container(ContainerKind::Rack(_)) => true,
+        MirType::Struct(id) => holders.contains(&id.id),
+        MirType::Tuple(parts) => parts.iter().any(|p| holds_rack(p, holders)),
+        MirType::Array { elem, .. } | MirType::Option(elem) => holds_rack(elem, holders),
+        MirType::Result { ok, err } => holds_rack(ok, holders) || holds_rack(err, holders),
+        _ => false,
+    }
+}
+
 /// The struct layouts that hold a `Rack` anywhere inside them, by value: in a
 /// field, a nested struct, a tuple or array, or an optional's payload.
 pub fn rack_holding_structs(fields: &FieldTypes) -> std::collections::HashSet<u32> {
-    fn holds(ty: &MirType, holders: &std::collections::HashSet<u32>) -> bool {
-        match ty {
-            MirType::Container(ContainerKind::Rack(_)) => true,
-            MirType::Struct(id) => holders.contains(&id.id),
-            MirType::Tuple(parts) => parts.iter().any(|p| holds(p, holders)),
-            MirType::Array { elem, .. } | MirType::Option(elem) => holds(elem, holders),
-            MirType::Result { ok, err } => holds(ok, holders) || holds(err, holders),
-            _ => false,
-        }
-    }
     let mut holders = std::collections::HashSet::new();
     loop {
         let before = holders.len();
         for (id, tys) in fields.structs.iter().enumerate() {
-            if !holders.contains(&(id as u32)) && tys.iter().any(|t| holds(t, &holders)) {
+            if !holders.contains(&(id as u32)) && tys.iter().any(|t| holds_rack(t, &holders)) {
                 holders.insert(id as u32);
             }
         }

@@ -245,7 +245,7 @@ impl TypedProgram {
                 }
                 Callee::Free(sym) => {
                     let local = self.symbols.get(*sym).is_some_and(|s| {
-                        matches!(s.kind, SymbolKind::Variable { .. } | SymbolKind::Constant | SymbolKind::Parameter { .. })
+                        matches!(s.kind, SymbolKind::Variable { .. } | SymbolKind::Constant { .. } | SymbolKind::Parameter { .. })
                     });
                     if local {
                         out.value_calls.insert(*node);
@@ -288,15 +288,15 @@ impl TypedProgram {
     }
 
     /// Program functions whose name is already some method's symbol, each
-    /// against a symbol of its own: `Vec_len` → `Vec_len#fn`.
+    /// against a symbol of its own, by `Decl` id: `Vec_len` → `Vec_len#fn`.
     ///
     /// A method `m` on `T` is `T_m` to every backend, and a function is its
     /// name, so `func Vec_len` and `Vec.len` were one symbol. `#` is in no
     /// identifier, so the new name can't be one either. The method keeps its
     /// symbol because the stdlib's tables, and MIR's own spellings for it, are
-    /// keyed on that. `main` and a function with a foreign ABI keep theirs:
+    /// keyed on that. The entry point and a function with a foreign ABI keep theirs:
     /// something outside the program calls them by it.
-    fn functions_needing_symbols(&self, decls: &[rask_ast::decl::Decl]) -> HashMap<String, String> {
+    fn functions_needing_symbols(&self, decls: &[rask_ast::decl::Decl]) -> HashMap<NodeId, String> {
         use rask_ast::decl::DeclKind;
         let method_symbols: std::collections::HashSet<String> = self
             .types
@@ -327,13 +327,14 @@ impl TypedProgram {
             .iter()
             .filter_map(|d| match &d.kind {
                 DeclKind::Fn(f)
-                    if f.name != "main"
+                    if Some(f.id) != self.entry
                         && f.abi.is_none()
+                        && !self.link_symbols.contains_key(&d.id)
                         && (method_symbols.contains(&f.name)
                             || c_symbols.contains(&f.name)
                             || rask_stdlib::mir_metadata::is_method_symbol(&f.name)) =>
                 {
-                    Some((f.name.clone(), format!("{}#fn", f.name)))
+                    Some((d.id, format!("{}#fn", f.name)))
                 }
                 _ => None,
             })
@@ -494,17 +495,10 @@ impl TypedProgram {
         // A program function the same way, when its name is a symbol the
         // backends already use for a method: `func Vec_len(v)` and `v.len()`
         // were one `Vec_len` to native, and the method call ran the program's
-        // body (#1307).
-        let renamed = self.functions_needing_symbols(decls);
-        rask_ast::qualify::qualify_in_place(decls, &renamed);
-        for (written, symbol) in &renamed {
-            if let Some(ret) = self.inferred_fn_ret.remove(written) {
-                self.inferred_fn_ret.insert(symbol.clone(), ret);
-            }
-            if let Some(params) = self.inferred_fn_params.remove(written) {
-                self.inferred_fn_params.insert(symbol.clone(), params);
-            }
-        }
+        // body (#1307). By declaration, not by name: a dependency's `extern
+        // func labs` keeps its name while the program's `func labs` moves.
+        let symbols = self.functions_needing_symbols(decls);
+        self.link_symbols.extend(symbols);
 
         let mut derived = std::mem::take(&mut self.derived_decls);
         rask_ast::rewrite::rewrite_decls(&mut derived, &mut Calls(&self.wrapper_calls, &self.copied_clones));
@@ -755,6 +749,13 @@ pub struct TypedProgram {
     /// its file id, so this answers "whose code is this?" for anything after
     /// the checker — the merged decl list has no packages left in it.
     pub file_packages: HashMap<u16, String>,
+    /// The symbol a function or const links under, by `Decl` id, where it
+    /// isn't its name: a dependency's (`ResolvedProgram::link_symbols`), and
+    /// a program function whose name a method or C function already links
+    /// under (`Vec_len#fn`).
+    pub link_symbols: HashMap<NodeId, String>,
+    /// See `ResolvedProgram::entry`.
+    pub entry: Option<NodeId>,
     /// XC5: `extend` blocks whose methods need the declaring package in their
     /// symbol, because another package declares the same method on the same
     /// type. Impl decl id → package name. Empty in every program without a
@@ -886,19 +887,19 @@ pub struct TypedProgram {
     pub call_modes: HashMap<NodeId, CallModes>,
     /// Placed calls whose arguments are bound first, by call.
     pub arg_hoists: HashMap<NodeId, ArgHoist>,
-    /// Function name → inferred return type, for functions that don't declare one
+    /// Function declaration → inferred return type, for functions that don't declare one
     /// (`func f() { return 41 }`). An absent annotation is not the same as
     /// returning nothing, and the declaration string is the only thing lowering
     /// can otherwise see — so without this the signature came out `void` while
     /// the body returned a value.
-    pub inferred_fn_ret: HashMap<String, Type>,
-    /// Function name → the types inferred for its untyped parameters
+    pub inferred_fn_ret: HashMap<NodeId, Type>,
+    /// Function declaration → the types inferred for its untyped parameters
     /// (`func greet(name) { … }`), in declaration order and paired with the
     /// parameter name. The declaration string is empty for those, and empty
     /// reads as `void` everywhere downstream — which is how an inferred
     /// `string` parameter reached MIR as a void and printed as an address
     /// (#905). Written back into the declarations after checking.
-    pub inferred_fn_params: HashMap<String, Vec<(String, Type)>>,
+    pub inferred_fn_params: HashMap<NodeId, Vec<(String, Type)>>,
     /// Declarations the checker wrote and checked (`checker/derive.rs`).
     /// `attach_derived` moves them into the program.
     pub derived_decls: Vec<rask_ast::decl::Decl>,

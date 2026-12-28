@@ -415,7 +415,8 @@ impl TypeChecker {
         }
     }
 
-    /// RK14 and HA1/HA4 at every recorded site, one error per span. Deferred
+    /// RK14, HA1/HA4 and TR2's box with nothing to call at every recorded
+    /// site, one error per span. Deferred
     /// because a `Rack.new()` node type or a `Map.new()` key type isn't known
     /// until the inserts have been seen. `Map<f64, V>` was accepted once, and
     /// a NaN key found its own entry natively and missed on the interpreter
@@ -424,6 +425,7 @@ impl TypeChecker {
         let pending = std::mem::take(&mut self.pending_container_sites);
         let mut bad_key_reported: Vec<Span> = Vec::new();
         let mut rack_reported: Vec<Span> = Vec::new();
+        let mut box_reported: Vec<String> = Vec::new();
         for (span, ty) in pending {
             let ty = self.ctx.apply(&ty);
             if let Some(node) = self.types.find_rack_of_non_struct(&ty) {
@@ -432,10 +434,19 @@ impl TypeChecker {
                     self.errors.push(TypeError::RackNodeNotStruct { node, span });
                 }
             }
-            if let Some((key, fix)) = self.types.find_unhashable_map_key(&ty) {
+            // Once per interface: `let x = 5 as any Equal` writes the type
+            // at the cast and again at the binding, and the type is what's
+            // wrong, not either place.
+            if let Some(interface) = self.types.find_methodless_box(&ty) {
+                if !box_reported.contains(&interface) {
+                    box_reported.push(interface.clone());
+                    self.errors.push(TypeError::MethodlessBox { interface, span });
+                }
+            }
+            if let Some((container, key, fix)) = self.types.find_unhashable_key(&ty) {
                 if !bad_key_reported.contains(&span) {
                     bad_key_reported.push(span);
-                    self.errors.push(TypeError::UnhashableMapKey { key, fix, span });
+                    self.errors.push(TypeError::UnhashableKey { key, container, fix, span });
                 }
             }
         }

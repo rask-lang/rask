@@ -123,7 +123,14 @@ impl TypeChecker {
         // elements — `expected Vec<i64>, found [i32; 2]` (#1233). The layer it
         // skipped is added back by the ordinary optional widening at the
         // binding.
-        if matches!(expr.kind, ExprKind::Int(..) | ExprKind::Float(..) | ExprKind::Array(..)) {
+        // A tuple or struct literal is the same again: `Boxed(v: 10)` into
+        // `Boxed<i64?>?` reads its type arguments from the `Boxed<i64?>`
+        // (#2429).
+        if matches!(
+            expr.kind,
+            ExprKind::Int(..) | ExprKind::Float(..) | ExprKind::Array(..) | ExprKind::ArrayRepeat { .. }
+                | ExprKind::Tuple(..) | ExprKind::StructLit { .. }
+        ) {
             if let Some(inner) = expected.as_option() {
                 let inner = inner.clone();
                 return self.infer_expr_expecting(expr, &inner);
@@ -181,33 +188,16 @@ impl TypeChecker {
             ExprKind::Tuple(elements) => {
                 if let Type::Tuple(expected_elems) = expected {
                     if expected_elems.len() == elements.len() && !elements.is_empty() {
-                        let elem_types: Vec<_> = elements
-                            .iter()
-                            .zip(expected_elems.iter())
-                            .map(|(e, want)| self.infer_expr_expecting(e, want))
-                            .collect();
-                        // The expectation only wins where the element actually
-                        // coerced to it; anything else keeps its own type so a
-                        // genuine mismatch is still reported downstream.
-                        // Any lossless scalar widening, not just integers. The
-                        // float case can't type-check yet, so it changes nothing
-                        // today — it's here so `(f64, f32)` doesn't go back to
-                        // being laid out at its elements' widths the moment #624
-                        // makes `f32` → `f64` implicit (#660).
-                        let ty = Type::Tuple(
-                            elem_types
-                                .iter()
-                                .zip(expected_elems.iter())
-                                .map(|(got, want)| {
-                                    let got_r = self.ctx.apply(got);
-                                    if Self::is_lossless_scalar_widening(&got_r, want) {
-                                        want.clone()
-                                    } else {
-                                        got.clone()
-                                    }
-                                })
-                                .collect(),
-                        );
+                        // An element fills its slot as a collection element
+                        // does: `(one, 3)` into `(*func(), i64)` passes `one`'s
+                        // code address (struct.c-interop/CB1), `(v, 3)` into
+                        // `(Sequence<i64>, i64)` starts a sequence (SEQ48), and
+                        // `(5, 3)` into `(i64?, i64)` gains the layer (#2429).
+                        for (e, want) in elements.iter().zip(expected_elems.iter()) {
+                            let got = self.infer_expr_expecting(e, want);
+                            self.coerce_into(CoercionSite::CollectionElement, got, want.clone(), Some(e.id), e.span);
+                        }
+                        let ty = expected.clone();
                         self.node_types.insert(expr.id, ty.clone());
                         return ty;
                     }
@@ -249,6 +239,7 @@ impl TypeChecker {
                             CoercionSite::CollectionElement,
                             got,
                             want_elem.clone(),
+                            Some(element.id),
                             element.span,
                         );
                     }
@@ -281,6 +272,21 @@ impl TypeChecker {
                     }
                     let ty = expected.clone();
                     self.node_types.insert(expr.id, ty.clone());
+                    return ty;
+                }
+            }
+            ExprKind::StructLit { .. } => {
+                self.struct_lit_expectations.insert(expr.id, self.ctx.apply(expected));
+            }
+            // `[one; 2]` into `[*func(); 2]`: the repeated value fills an
+            // element slot like any listed element does, so it is coerced to
+            // it (struct.c-interop/CB1, SEQ48). Typed on its own it came out
+            // `func()` and the array was refused (#2429).
+            ExprKind::ArrayRepeat { .. } => {
+                if let Type::Array { elem, .. } = self.ctx.apply(expected) {
+                    let ty = self.infer_array_repeat(expr, Some(&elem));
+                    self.node_types.insert(expr.id, ty.clone());
+                    self.note_node_origin(expr);
                     return ty;
                 }
             }
@@ -854,7 +860,7 @@ impl TypeChecker {
 
             ExprKind::WithAs { .. } => return self.infer_with_as_expr(expr),
 
-            ExprKind::ArrayRepeat { .. } => return self.infer_array_repeat_expr(expr),
+            ExprKind::ArrayRepeat { .. } => return self.infer_array_repeat(expr, None),
 
 
             ExprKind::NullCoalesce { .. } => return self.infer_null_coalesce_expr(expr),
@@ -876,7 +882,10 @@ impl TypeChecker {
             let ty = self
                 .check_method_call(expr.id, object, method, args, type_args.as_deref(), expr.span);
             if method == "eq" && args.len() == 1 && self.operator_calls.contains(&expr.id) {
-                self.pending_wrapper_eq.push((expr.id, object.id, args[0].expr.id));
+                // Against a bare `none` only the tag is read, so the payload needs
+                // no `eq` of its own.
+                let against_none = matches!(object.kind, ExprKind::None) || matches!(args[0].expr.kind, ExprKind::None);
+                self.pending_wrapper_eq.push((expr.id, object.id, args[0].expr.id, expr.span, against_none));
             }
             if method == "clone" && args.is_empty() {
                 self.pending_wrapper_clone.push((expr.id, object.id));
@@ -1299,7 +1308,7 @@ impl TypeChecker {
             if let Some(ty) = self.spelled_out_enum(name, expr.written_type_args(), expr.span) {
                 return ty;
             }
-            if let Some(ty) = self.lookup_local(name) {
+            if let Some(ty) = self.lookup_local(name).filter(|_| self.local_is_meant(expr.id, name)) {
                 ty
             } else if let Some(type_id) = self
                 .types
@@ -1754,7 +1763,7 @@ impl TypeChecker {
                             match members.iter().find(|(n, _)| n == &field_init.name) {
                                 Some((_, want)) => {
                                     let got = self.infer_expr_expecting(&field_init.value, want);
-                                    self.coerce_into(CoercionSite::StructField, got, want.clone(), field_init.value.span);
+                                    self.coerce_into(CoercionSite::StructField, got, want.clone(), Some(field_init.value.id), field_init.value.span);
                                 }
                                 None => {
                                     self.infer_expr(&field_init.value);
@@ -1858,6 +1867,7 @@ impl TypeChecker {
                                     CoercionSite::StructField,
                                     field_ty,
                                     expected,
+                                    Some(field_init.value.id),
                                     field_init.value.span,
                                 );
                             }
@@ -1866,8 +1876,13 @@ impl TypeChecker {
                     } else {
                         // Generic struct: use explicit args if written
                         // (`Ring<i64> { }`), else fresh inference vars.
-                        let fresh_args: Vec<GenericArg> = match &explicit_args {
-                            Some(args) if args.len() == type_params.len() => args.clone(),
+                        let from_slot = match self.struct_lit_expectations.remove(&expr.id) {
+                            Some(Type::Generic { base, args }) if base == *type_id && args.len() == type_params.len() => Some(args),
+                            _ => None,
+                        };
+                        let fresh_args: Vec<GenericArg> = match (&explicit_args, from_slot) {
+                            (Some(args), _) if args.len() == type_params.len() => args.clone(),
+                            (_, Some(args)) => args,
                             _ => type_params.iter()
                                 .map(|_| GenericArg::Type(Box::new(self.ctx.fresh_var())))
                                 .collect(),
@@ -1888,6 +1903,7 @@ impl TypeChecker {
                                     CoercionSite::StructField,
                                     field_ty,
                                     sub,
+                                    Some(field_init.value.id),
                                     field_init.value.span,
                                 );
                             }
@@ -1973,6 +1989,7 @@ impl TypeChecker {
                                         CoercionSite::StructField,
                                         got,
                                         want,
+                                        Some(field_init.value.id),
                                         field_init.value.span,
                                     );
                                 }
@@ -2733,7 +2750,7 @@ impl TypeChecker {
                 self.poison(&closure_return_type);
             } else if let Some(want) = &expected_ret {
                 if !matches!(self.ctx.apply(&inferred_ret), Type::Never) {
-                    self.coerce_into_node(
+                    self.coerce_into(
                         CoercionSite::Return,
                         inferred_ret.clone(),
                         want.clone(),
@@ -2756,7 +2773,7 @@ impl TypeChecker {
                 // would. Unified instead, `i64` met `? or E`, failed in
                 // silence, and left `?` open: `|| try parse(s)` was "type
                 // is still open", and the same block under `spawn` crashed.
-                self.coerce_into_node(
+                self.coerce_into(
                     CoercionSite::Return,
                     inferred_ret.clone(),
                     closure_return_type.clone(),
@@ -2873,6 +2890,7 @@ impl TypeChecker {
 
             // Validate interface satisfaction for `as any Interface` casts
             if let Type::InterfaceObject { ref interface_name, decl, ref args } = target {
+                self.note_container_site(expr.span, target.clone());
                 let boxed = super::type_defs::BoxedAs {
                     interface: self.types.interface_symbol(interface_name, decl),
                     decl: decl,
@@ -3231,10 +3249,17 @@ impl TypeChecker {
     }
 
     #[inline(never)]
-    fn infer_array_repeat_expr(&mut self, expr: &Expr) -> Type {
+    fn infer_array_repeat(&mut self, expr: &Expr, want_elem: Option<&Type>) -> Type {
         let ExprKind::ArrayRepeat { value, count } = &expr.kind else { unreachable!("dispatched on this variant") };
         let ty = {
-            let elem_ty = self.infer_expr(value);
+            let elem_ty = match want_elem {
+                Some(want) => {
+                    let got = self.infer_expr_expecting(value, want);
+                    self.coerce_into(CoercionSite::CollectionElement, got, want.clone(), Some(value.id), value.span);
+                    want.clone()
+                }
+                None => self.infer_expr(value),
+            };
             // A length is a `usize`: `[0; -1]` asked the interpreter for
             // a capacity that overflowed and got native killed for memory.
             let count_ty = self.infer_expr_expecting(count, &Type::Usize);
@@ -4092,7 +4117,7 @@ impl TypeChecker {
                     let arg_ty = self.infer_expr_expecting(&arg.expr, param);
                     // OPT6: optional parameters widen bare arguments. Bind
                     // position keeps non-optional sums strict (ER11).
-                    self.coerce_into_node(CoercionSite::Argument, arg_ty, param.clone(), Some(arg.expr.id), arg.expr.span);
+                    self.coerce_into(CoercionSite::Argument, arg_ty, param.clone(), Some(arg.expr.id), arg.expr.span);
                 }
 
                 // AT6: `func doubled<T: Mul<f64>>(x: T) -> T.Out` answers with
@@ -4367,7 +4392,7 @@ impl TypeChecker {
             let sym = self.resolved.resolutions.get(&func.id).and_then(|&id| self.resolved.symbols.get(id));
             // A declared function was checked by name, with its parameter
             // names in the messages; a constructor has no modes to check.
-            if !matches!(sym.map(|s| &s.kind), Some(SymbolKind::Variable { .. } | SymbolKind::Constant | SymbolKind::Parameter { .. })) {
+            if !matches!(sym.map(|s| &s.kind), Some(SymbolKind::Variable { .. } | SymbolKind::Constant { .. } | SymbolKind::Parameter { .. })) {
                 return;
             }
         }
@@ -4861,7 +4886,7 @@ impl TypeChecker {
         }
         for (arg, want) in args.iter().zip(params.iter().map(|p| &p.ty)) {
             let got = self.infer_expr_expecting(&arg.expr, want);
-            self.coerce_into_node(
+            self.coerce_into(
                 rask_ast::coercion::CoercionSite::Argument,
                 got,
                 want.clone(),
@@ -5226,7 +5251,7 @@ impl TypeChecker {
                 // A payload is a field, so it widens like one: `Po.Num(5)` fills
                 // an `i64?` payload as `Po.Num(n: 5)` does (#2136).
                 for ((arg_ty, field_ty), arg) in arg_types.iter().zip(instantiated.iter()).zip(args) {
-                    self.coerce_into_node(
+                    self.coerce_into(
                         CoercionSite::StructField,
                         arg_ty.clone(),
                         field_ty.clone(),
@@ -5306,7 +5331,9 @@ impl TypeChecker {
             .iter()
             .enumerate()
             .map(|(i, a)| match (&a.expr.kind, slots.get(i).cloned().flatten()) {
-                (ExprKind::Array(_), Some(want)) => self.infer_expr_expecting(&a.expr, &want),
+                (ExprKind::Array(_) | ExprKind::ArrayRepeat { .. } | ExprKind::Tuple(_) | ExprKind::StructLit { .. }, Some(want)) => {
+                        self.infer_expr_expecting(&a.expr, &want)
+                    }
                 _ => self.infer_expr(&a.expr),
             })
             .collect();
@@ -5522,6 +5549,9 @@ impl TypeChecker {
         // `Map<string, Vec<i64>>` (#1388) and `sink.feed([1, 2])` on a plain
         // struct each typed the literal from its own elements and then failed
         // against the parameter: "expected `Vec<i64>`, found `[i32; 2]`".
+        // A tuple, repeat or struct literal takes its slot the same way, so
+        // `v.push((add, s))` into `Vec<(*func(), string)>` passes `add`'s
+        // address (#2429).
         //
         // A slot that still has unknowns in it, on a receiver whose element type
         // hasn't been pinned yet, says nothing, and the literal types itself.
@@ -5544,7 +5574,9 @@ impl TypeChecker {
                     }
                 }
                 match (&a.expr.kind, slot) {
-                    (ExprKind::Array(_), Some(want)) => self.infer_expr_expecting(&a.expr, &want),
+                    (ExprKind::Array(_) | ExprKind::ArrayRepeat { .. } | ExprKind::Tuple(_) | ExprKind::StructLit { .. }, Some(want)) => {
+                        self.infer_expr_expecting(&a.expr, &want)
+                    }
                     // No declaration to read yet: the receiver is still a
                     // variable, as on `Bytes.new().add([7, 8])`. The literal
                     // waits for the call to resolve instead of typing itself
@@ -5957,7 +5989,9 @@ impl TypeChecker {
             .iter()
             .enumerate()
             .map(|(i, a)| match (&a.expr.kind, slots.get(i).cloned().flatten()) {
-                (ExprKind::Array(_), Some(want)) => self.infer_expr_expecting(&a.expr, &want),
+                (ExprKind::Array(_) | ExprKind::ArrayRepeat { .. } | ExprKind::Tuple(_) | ExprKind::StructLit { .. }, Some(want)) => {
+                        self.infer_expr_expecting(&a.expr, &want)
+                    }
                 _ => self.infer_expr(&a.expr),
             })
             .collect();
@@ -6035,7 +6069,7 @@ impl TypeChecker {
     /// ER14 puts the handler's value where the `T` was, and a `T?` takes a
     /// value by widening (OPT31), the same as an `if` arm next to a `T?` one.
     fn catch_widens_into(&mut self, body: &Expr, body_ty: Type, ok_ty: Type, span: Span) -> Type {
-        self.coerce_into_node(
+        self.coerce_into(
             rask_ast::coercion::CoercionSite::Branch,
             body_ty,
             ok_ty.clone(),
@@ -6676,7 +6710,7 @@ impl TypeChecker {
                     }
                     return Type::fn_borrowing(param_types, ret);
                 }
-                SymbolKind::Variable { .. } | SymbolKind::Constant | SymbolKind::Parameter { .. } => {
+                SymbolKind::Variable { .. } | SymbolKind::Constant { .. } | SymbolKind::Parameter { .. } => {
                     if let Some(ty_str) = &sym.ty {
                         if let Ok(ty) = resolve_type_expr(ty_str, &self.types) {
                             return ty;
@@ -7265,7 +7299,7 @@ impl TypeChecker {
         match &p.kind {
             PatternKind::Literal(e) => e.as_literal(),
             PatternKind::Ident(name) if self.is_constant_pattern(p) => {
-                if let Some(v) = self.const_values.get(name) {
+                if let Some(v) = self.const_value_at(p.id) {
                     return Some(v.clone());
                 }
                 let (ty, field) = name.split_once('.')?;
@@ -9744,7 +9778,7 @@ impl TypeChecker {
                 // Into an `any I` arm the others are boxed, which only a
                 // coercion does; equal they'd have to be the interface.
                 if matches!(self.ctx.apply(&target), Type::InterfaceObject { .. }) {
-                    self.coerce_into_node(CoercionSite::Branch, ty, target.clone(), Some(node), span);
+                    self.coerce_into(CoercionSite::Branch, ty, target.clone(), Some(node), span);
                 } else {
                     self.ctx.add_constraint(TypeConstraint::Equal(target.clone(), ty, span));
                 }
@@ -9765,7 +9799,7 @@ impl TypeChecker {
             if depths[i] > 0 && !shallower {
                 self.ctx.add_constraint(TypeConstraint::Equal(target.clone(), ty, span));
             } else {
-                self.coerce_into_node(
+                self.coerce_into(
                     rask_ast::coercion::CoercionSite::Branch,
                     ty,
                     target.clone(),

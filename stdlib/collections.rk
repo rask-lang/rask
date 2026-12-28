@@ -357,10 +357,6 @@ extend Vec<T> {
         return taken
     }
 
-    /// True if the vector contains the given value.
-    @native("rask_vec_contains")
-    public func contains(self, value: T) -> bool {}
-
     /// Reverse elements in place.
     @native("rask_vec_reverse")
     @reorders
@@ -382,13 +378,6 @@ extend Vec<T> {
     @native
     @reorders
     public func sort_by_key<K: Comparable>(mutate self, f: func(T) -> K) {}
-
-    /// Remove consecutive duplicate elements. Only runs of equal neighbors
-    /// collapse — sort first for full dedup.
-    @native("rask_vec_dedup")
-    @shrinks
-    @drops_elements
-    public func remove_adjacent_duplicates(mutate self) {}
 
     /// Map then flatten results. Lazy (type.sequence/SEQ41).
     ///
@@ -535,6 +524,17 @@ extend Vec<T> where T: Cloneable {
 // `hash`, so a map keyed by `Vec<Name>` and `==` on two of them agree on both
 // backends.
 extend Vec<T> where T: Equal {
+    /// True if the vector contains the given value.
+    @native("rask_vec_contains")
+    public func contains(self, value: T) -> bool {}
+
+    /// Remove consecutive duplicate elements. Only runs of equal neighbors
+    /// collapse — sort first for full dedup.
+    @native("rask_vec_dedup")
+    @shrinks
+    @drops_elements
+    public func remove_adjacent_duplicates(mutate self) {}
+
     public func eq(self, other: Vec<T>) -> bool {
         if self.len() != other.len() {
             return false
