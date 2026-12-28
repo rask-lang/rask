@@ -7,17 +7,22 @@
 //! It is the IR the native backend compiles, so the two agree by
 //! construction: every MIR instruction reaches here through the same
 //! lowering. What differs is only what the machine would do: instructions
-//! are executed one at a time, and a call into C goes through libffi.
+//! are executed one at a time, and a call into C goes through libffi, or in
+//! the playground build (wasm64) through a caller generated per signature
+//! shape (`ffi`).
 //!
-//! Panics: a C call runs under `rask_panic_catch`, so a panic comes back as a
+//! Panics: a C call runs under `rask_panic_catch_passing`, so a panic comes back as a
 //! value instead of a `longjmp` over Rust frames. It travels up the
 //! interpreted frames as `Trap::Panic`, each running the unwind records it
 //! pushed, and is raised again (`rask_panic_rethrow`) where the interpreter
 //! was entered from C.
 
+mod c;
 mod ct;
 mod exec;
 mod ffi;
+#[cfg(target_arch = "wasm64")]
+mod fibers;
 mod load;
 mod track;
 pub mod memory;
@@ -45,6 +50,8 @@ pub struct Program {
     origin_files: Option<(usize, u64)>,
     /// `dlopen` handles of the libraries loaded with the program, searched
     /// before the process for a C function.
+    /// Always empty in the playground build, which loads no libraries.
+    #[cfg_attr(target_arch = "wasm64", allow(dead_code))]
     libraries: Vec<usize>,
     /// The user's source files.
     sources: rask_ast::SourceMap,
@@ -55,7 +62,7 @@ struct Func {
     sig: ir::Signature,
     body: Option<ir::Function>,
     /// `SourceLoc` `n` of the body is `places[n - 1]`.
-    places: Vec<rask_ast::Span>,
+    places: Vec<rask_codegen::Place>,
     /// The calls inlined into the body.
     inlined: Vec<rask_mir::InlineRegion>,
     /// For each `SourceLoc`, the innermost place in the user's files it
@@ -153,7 +160,7 @@ fn run(program: &'static Program, idx: usize, args: &[u128], limits: &Limits<'_>
         Err(Trap::Panic { msg, located }) => {
             // SAFETY: a malloc'd C string, owned here.
             let text = unsafe { std::ffi::CStr::from_ptr(msg) }.to_string_lossy().into_owned();
-            unsafe { libc::free(msg as *mut c_void) };
+            unsafe { c::free(msg as *mut c_void) };
             let trace = ct::take_trace()
                 .into_iter()
                 .flat_map(|(idx, loc)| {
@@ -171,26 +178,18 @@ fn run(program: &'static Program, idx: usize, args: &[u128], limits: &Limits<'_>
 
 /// The frames a place in `f` stands for, innermost first: the functions
 /// inlined around it, then `f` itself at the outermost inlined call.
-///
-/// A region is known by the callee's body, so a function inlined at two
-/// calls in `f` names the first of them: the function is right, the call
-/// may not be.
-fn frames(f: &Func, at: Option<rask_ast::Span>) -> Vec<Frame> {
+fn frames(f: &Func, at: Option<rask_codegen::Place>) -> Vec<Frame> {
     let name = rask_codegen::program_fn_name(&f.name).to_string();
     let Some(at) = at else {
         return vec![Frame { function: name, at: None }];
     };
-    let within = |outer: rask_ast::Span, s: rask_ast::Span| {
-        outer.file_id == s.file_id && outer.start <= s.start && s.end <= outer.end && outer.end > 0
-    };
-    let mut around: Vec<&rask_mir::InlineRegion> = f.inlined.iter().filter(|r| within(r.callee_body_span, at)).collect();
-    around.sort_by_key(|r| r.callee_body_span.end - r.callee_body_span.start);
-    around.dedup_by_key(|r| r.callee_body_span);
     let mut out = Vec::new();
-    let mut here = at;
-    for r in around {
+    let mut here = at.span;
+    let mut region = at.inlined;
+    while let Some(r) = region.and_then(|i| f.inlined.get(i as usize)) {
         out.push(Frame { function: r.callee_name.clone(), at: Some(here) });
         here = r.call_site;
+        region = r.parent;
     }
     out.push(Frame { function: name, at: Some(here) });
     out
@@ -243,11 +242,8 @@ pub(crate) unsafe fn raise(trap: Trap) -> ! {
 }
 
 fn fatal(msg: &str) -> ! {
-    // SAFETY: flushing C's stdout so output printed before the error stays
-    // ahead of it, as it would natively.
-    unsafe { libc::fflush(std::ptr::null_mut()) };
-    eprintln!("error: interpreter: {msg}");
-    std::process::exit(70);
+    c::eprint(&format!("error: interpreter: {msg}\n"));
+    c::exit_with(70)
 }
 
 extern "C" fn entry_main(ctx: *mut c_void) {
@@ -285,12 +281,15 @@ pub fn run_main(program: &'static Program, args: &[String]) -> i32 {
         .iter()
         .map(|a| CString::new(a.as_str()).unwrap_or_else(|_| CString::new("?").unwrap()))
         .collect();
-    // SAFETY: before the runtime starts anything.
-    unsafe { rask_runtime_sys::set_stack_scale(STACK_SCALE) };
-    // The program's main thread too: run it on one with a scaled stack.
+    start_main(argv)
+}
+
+#[cfg(not(target_arch = "wasm64"))]
+fn start_main(argv: Vec<CString>) -> i32 {
+    // The program's main thread gets the stack a native one would.
     let main = std::thread::Builder::new()
         .name("main".to_string())
-        .stack_size(main_stack_bytes() * STACK_SCALE)
+        .stack_size(main_stack_bytes())
         .spawn(move || {
             let ptrs: Vec<*const c_char> = argv.iter().map(|a| a.as_ptr()).collect();
             // SAFETY: once per process (the CLI runs one program), entry set above.
@@ -306,13 +305,18 @@ pub fn run_main(program: &'static Program, args: &[String]) -> i32 {
     }
 }
 
-/// How many times the native stack an interpreted program gets. Each Rask
-/// call costs the interpreter about 1 KiB of its own stack, where a native
-/// frame is tens of bytes; at 32× a recursion native finishes doesn't run out
-/// here. The stacks are reserved address space, touched only as used.
-const STACK_SCALE: usize = 32;
+/// The playground has one thread, whose stack the page set; Rask threads are
+/// fibers on it.
+#[cfg(target_arch = "wasm64")]
+fn start_main(argv: Vec<CString>) -> i32 {
+    fibers::install();
+    let ptrs: Vec<*const c_char> = argv.iter().map(|a| a.as_ptr()).collect();
+    // SAFETY: once per instance (the page makes a fresh one per run), entry set.
+    unsafe { rask_runtime_sys::run_main(&ptrs) }
+}
 
 /// The size a native program's main thread gets.
+#[cfg(not(target_arch = "wasm64"))]
 fn main_stack_bytes() -> usize {
     const DEFAULT: usize = 8 << 20;
     let mut rl = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
@@ -331,6 +335,7 @@ fn main_stack_bytes() -> usize {
 /// in the program ends only the child. Forking is only sound while this
 /// process has one thread, which the CLI guarantees by calling this from the
 /// main thread before it starts any.
+#[cfg(not(target_arch = "wasm64"))]
 pub fn output(program: &'static Program, args: &[String], env: &[(&str, &str)]) -> std::io::Result<std::process::Output> {
     use std::io::Read;
     use std::os::fd::FromRawFd;

@@ -55,7 +55,8 @@ fn portable_sources(runtime_dir: &Path) -> Result<Vec<String>, String> {
 }
 
 /// Every file with extension `ext` under `dir`, as `/`-separated paths
-/// relative to it, sorted.
+/// relative to it, sorted. `wasm/` is left out: the libc and threads the
+/// playground's build of the runtime supplies for itself (`wasm/README.md`).
 pub fn runtime_files(dir: &Path, ext: &str) -> Result<Vec<String>, String> {
     fn walk(dir: &Path, prefix: &str, ext: &str, out: &mut Vec<String>) -> Result<(), String> {
         let entries = std::fs::read_dir(dir)
@@ -64,6 +65,9 @@ pub fn runtime_files(dir: &Path, ext: &str) -> Result<Vec<String>, String> {
             let Ok(name) = entry.file_name().into_string() else { continue };
             let rel = format!("{prefix}{name}");
             let path = entry.path();
+            if rel == "wasm" {
+                continue;
+            }
             if path.is_dir() {
                 walk(&path, &format!("{rel}/"), ext, out)?;
             } else if path.extension().and_then(|e| e.to_str()) == Some(ext) {

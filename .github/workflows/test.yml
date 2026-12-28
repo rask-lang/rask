@@ -618,8 +618,6 @@ jobs:
     - uses: actions/checkout@v4
     - name: Setup Rust
       uses: dtolnay/rust-toolchain@stable
-      with:
-        targets: wasm32-unknown-unknown
     - name: Compiler cache (sccache)
       uses: mozilla-actions/sccache-action@v0.0.11
     # GitHub's cache store has refused sccache's startup read (503, "egress is
@@ -754,13 +752,84 @@ jobs:
       if: ${{ !cancelled() }}
       run: tests/clang_gate.sh
 
-    # The playground's wasm build. Nothing here compiled for wasm32, so a
-    # cfg-gated stdlib module could lose its callers' guards and only break in
-    # the deploy workflow — which is how docs deploys stayed red for 30
-    # consecutive runs (#622). `check` not `build`: enough to catch it, cheap.
-    - name: Wasm target builds
-      if: ${{ !cancelled() }}
-      run: cargo check -p rask-wasm --target wasm32-unknown-unknown
+
+  # The playground: rask-miri and the C runtime built for wasm64 the way the
+  # deploy builds them, then every example with a golden output run in a real
+  # browser. Nothing else compiles for wasm, so a cfg-gated module losing its
+  # guards, or a runtime function the browser can't reach, only shows here
+  # (docs deploys once stayed red for 30 runs, #622).
+  gates-playground:
+    name: gates-playground (wasm64 in Chrome)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v4
+    - name: Setup Rust nightly
+      uses: dtolnay/rust-toolchain@nightly
+      with:
+        components: rust-src
+    - name: Cache Cargo
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+          compiler/target/
+        key: ${{ runner.os }}-cargo-wasm64-${{ hashFiles('**/Cargo.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-cargo-wasm64-
+    - name: Install clang for wasm64
+      run: pip install ziglang
+    - name: Build the playground
+      run: sh docs/playground/build-wasm.sh
+    # The runner's Chrome is new enough for memory64 and JSPI; Playwright's
+    # own download is skipped.
+    - name: Run examples in the browser
+      env:
+        PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        CHROMIUM_CHANNEL: chrome
+      run: |
+        npm install --prefix "$RUNNER_TEMP/pw" playwright
+        NODE_PATH="$RUNNER_TEMP/pw/node_modules" node docs/playground/smoke.js
+
+  # rask-miri's calls into C, cross-compiled for aarch64 and run under qemu.
+  # libffi doesn't place an `i128` where aarch64's C reads it, so the
+  # interpreter does part of that itself (#2303); only this run checks it.
+  gates-miri-aarch64:
+    name: gates-miri-aarch64 (interpreter's C calls on aarch64 under qemu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RASK_RUNTIME_DIR: ${{ github.workspace }}/compiler/runtime
+      CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+      AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64 -L /usr/aarch64-linux-gnu
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install qemu and the aarch64 toolchain
+      timeout-minutes: 8
+      uses: ./.github/actions/apt-install
+      with:
+        packages: qemu-user gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+    - name: Setup Rust
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: aarch64-unknown-linux-gnu
+    - name: Cache Cargo
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+          compiler/target/
+        key: ${{ runner.os }}-cargo-miri-aarch64-${{ hashFiles('**/Cargo.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-cargo-miri-aarch64-
+    - name: rask-miri ffi tests (aarch64 under qemu)
+      run: cargo test -p rask-miri --target aarch64-unknown-linux-gnu "ffi::"
       working-directory: compiler
 
   # Branch protection on main requires a check with this exact name. It used to
@@ -782,7 +851,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: ${{ always() }}
-    needs: [gates-suite, gates-matrix, gates-memory, gates-memcheck, gates-target32, gates-names, gates-surface, gates-concurrency]
+    needs: [gates-suite, gates-matrix, gates-memory, gates-memcheck, gates-target32, gates-names, gates-surface, gates-concurrency, gates-playground, gates-miri-aarch64]
     steps:
     - name: Every gate passed
       env:
@@ -795,6 +864,8 @@ jobs:
           gates-names=${{ needs.gates-names.result }}
           gates-surface=${{ needs.gates-surface.result }}
           gates-concurrency=${{ needs.gates-concurrency.result }}
+          gates-playground=${{ needs.gates-playground.result }}
+          gates-miri-aarch64=${{ needs.gates-miri-aarch64.result }}
       run: |
         echo "$RESULTS"
         failed=0

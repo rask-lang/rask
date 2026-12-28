@@ -75,6 +75,17 @@ fn with<R>(f: impl FnOnce(&State) -> R) -> Option<R> {
     (!s.is_null()).then(|| f(unsafe { &*s }))
 }
 
+/// This thread's comptime run, taken out for a fiber switch (`crate::fibers`).
+#[cfg(target_arch = "wasm64")]
+pub(crate) fn take_state() -> *const State {
+    ACTIVE.with(|a| a.replace(std::ptr::null()))
+}
+
+#[cfg(target_arch = "wasm64")]
+pub(crate) fn put_state(s: *const State) {
+    ACTIVE.with(|a| a.set(s));
+}
+
 pub(crate) fn active() -> bool {
     ACTIVE.with(|a| !a.get().is_null())
 }

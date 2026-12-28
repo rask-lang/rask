@@ -25,20 +25,7 @@ impl fmt::Display for LoadError {
 pub(crate) fn load(program: ClifProgram, libraries: &[&std::path::Path]) -> Result<&'static Program, LoadError> {
     let ClifProgram { functions, data, sources } = program;
 
-    let mut handles = Vec::with_capacity(libraries.len());
-    for lib in libraries {
-        let path = std::ffi::CString::new(lib.as_os_str().as_encoded_bytes())
-            .map_err(|_| LoadError(format!("`{}` has a NUL in its path", lib.display())))?;
-        // SAFETY: loading a library the caller built for this program; kept
-        // open for the rest of the process, like the program.
-        let h = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
-        if h.is_null() {
-            // SAFETY: dlerror's message is valid until the next dl call.
-            let why = unsafe { std::ffi::CStr::from_ptr(libc::dlerror()) }.to_string_lossy().into_owned();
-            return Err(LoadError(format!("loading `{}`: {why}", lib.display())));
-        }
-        handles.push(h as usize);
-    }
+    let handles = crate::ffi::open_libraries(libraries).map_err(LoadError)?;
 
     let mut addrs = Vec::with_capacity(data.len());
     for d in &data {

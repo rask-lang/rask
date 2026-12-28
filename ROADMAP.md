@@ -136,10 +136,10 @@ is a MIR interpreter over real memory that calls the C runtime, not a JIT.
 *Number:* suite programs whose `rask run --interp` output comes from MIR.
 2026-12-18 (#2300): `--interp`, comptime, build scripts and the manifest loader
 all run on `rask-miri`, so it is every suite program the differential gate runs
-— 1260 of 1262, the other two being pending features that fail on both. Not
-deleted yet: `rask-interp` and `rask-comptime` (31k lines) stay for the
-browser playground only, because neither libffi nor the C runtime builds for
-wasm32 (#2344).
+— 1260 of 1262, the other two being pending features that fail on both.
+**Done** with #2344: the playground runs `rask-miri` over the C runtime built
+for wasm64, with `spawn` tasks taking turns on the browser's one thread, and
+`rask-interp` and `rask-comptime` are deleted.
 *Cost, accepted:* no independent second implementation. A lowering bug is wrong
 on both paths and only a test's expected output catches it.
 
@@ -158,23 +158,18 @@ and a MIR call still names its callee by a string (`FunctionRef.name`).
    reassignment. They're the theme itself, so by the rule they join v0.8, and
    two are soundness holes (#2333, #2335). Each is small, and part A and B mean
    each fix lands in one place.
-2. **#2344, the playground on `rask-miri`.** Build the C runtime for wasm32,
-   swap libffi for direct calls there, then delete `rask-interp`,
-   `rask-comptime` and `comptime_ast.rs`. Closes #1556, #1575, #1758 and the
-   two interpreter-only bugs (#2298, #2299) by deletion. Largest single item and
-   the least about ownership.
-3. **#2282, identity by declaration id.** Unblocked now that #1564 and #1566
+2. **#2282, identity by declaration id.** Unblocked now that #1564 and #1566
    are closed, but nothing else waits on it and it's labelled low.
 
-The bugs lead because they're what a user would hit; #2344 is worth more lines
-deleted but buys no correctness the gates don't already have.
+The bugs lead because they're what a user would hit.
 
 **What came off this list since 2026-11-30:**
 
 - Part A (native frees from declarations): done 2026-12-03, old passes deleted.
 - Part B (ownership check on MIR): done 2026-12-05; `rask-ownership` deleted
   2026-12-10.
-- Part C's number: done 2026-12-18; only the playground's deletion remains.
+- Part C: the number done 2026-12-18; the playground moved to `rask-miri` and
+  the old interpreters were deleted with #2344.
 - The #2123 corpus: 188 of 191 issues closed.
 - #1218, the v0.5 double free: closed 2026-12-18 after 80,000 handoffs and
   valgrind came back clean; `t_shared_two_tasks_channel.rk` now holds the shape.

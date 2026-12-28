@@ -9,12 +9,11 @@ import { indentWithTab } from 'https://esm.sh/@codemirror/commands@6';
 import { linter } from 'https://esm.sh/@codemirror/lint@6';
 import { EXAMPLES, EXAMPLE_METADATA, DEFAULT_CODE } from './examples.js';
 
-// Rask language definition for CodeMirror
-// The interpreter, under the build stamp. `?v=dev` is a placeholder the build
-// replaces with the commit; both spellings have to stay identical wherever they
-// appear, since the URL is the module-map key.
-const WASM_GLUE = './pkg/rask_wasm.js?v=dev';
-const WASM_BINARY = './pkg/rask_wasm_bg.wasm?v=dev';
+import { load } from './rask.js?v=dev';
+
+// The compiler and runtime, under the build stamp. `?v=dev` is a placeholder
+// the build replaces with the commit.
+const WASM_BINARY = './pkg/rask.wasm?v=dev';
 
 // One alternation per word class, anchored, longest-first so `i64` can't be
 // eaten by a shorter prefix. `window.RASK_VOCAB` is set by a plain script in
@@ -154,13 +153,12 @@ function raskHighlightStyle() {
 }
 
 // Rask syntax error linter
-function raskLinter(view) {
+async function raskLinter(view) {
     if (!playground) return [];
 
     try {
         const code = view.state.doc.toString();
-        const diagnosticsJson = playground.check(code);
-        const report = JSON.parse(diagnosticsJson);
+        const report = await playground.check(code);
 
         return report.diagnostics.map(diag => {
             // Find primary label for position
@@ -188,20 +186,8 @@ async function init() {
     try {
         showLoading(true);
 
-        // Load WASM module. Both URLs carry the build stamp, and the binary
-        // needs its own: the glue resolves it as `new URL('rask_wasm_bg.wasm',
-        // import.meta.url)`, and resolving a relative path against a URL drops
-        // the query, so stamping the glue alone leaves the 6 MB module on a
-        // fixed name. The stamp here has to match `reviveInterpreter`'s
-        // exactly, or the two imports are two module-map entries and the
-        // interpreter gets loaded twice.
-        const wasm = await import(WASM_GLUE);
-        await wasm.default({ module_or_path: WASM_BINARY });
-        playground = new wasm.Playground();
-
-        // Get version
-        const version = wasm.Playground.version();
-        document.getElementById('version').textContent = version;
+        playground = await load(WASM_BINARY);
+        document.getElementById('version').textContent = await playground.version();
 
         // Initialize editor
         initEditor();
@@ -301,11 +287,11 @@ function runCode() {
 }
 
 function runTests() {
-    return invoke('Running tests\u2026', code => playground.run_tests(code));
+    return invoke('Running tests\u2026', code => playground.test(code));
 }
 
-// `Playground::run` and `run_tests` both answer `Result<String, String>`, so
-// the two differ only in which one to call.
+// `run` and `test` both answer `{ ok, html }`, so the two differ only in which
+// one to call.
 async function invoke(pending, call) {
     if (!playground) {
         showError('Playground not initialized');
@@ -318,49 +304,13 @@ async function invoke(pending, call) {
     output.textContent = pending;
     output.className = 'output-content running';
 
-    try {
-        const result = call(code);
-        output.textContent = result || '(no output)';
-        output.className = 'output-content success';
-    } catch (error) {
-        // A compiler or runtime diagnostic arrives as a JS string — already
-        // HTML-escaped by the Rust side, with spans for the ANSI colours.
-        // Those spans do the colouring, so the block keeps the normal code
-        // foreground; painting it all red would swallow the source line and
-        // the text after `fix:`, which carry no span of their own.
-        // Anything else is an object, and means the interpreter fell over.
-        if (typeof error === 'string') {
-            output.className = 'output-content diagnostic';
-            output.innerHTML = error;
-            return;
-        }
-
-        output.className = 'output-content error';
-        output.textContent =
-            'The interpreter crashed on this program. That is a compiler bug, not your code:\n\n' +
-            `  ${error}\n\n` +
-            'Please report it at https://github.com/rask-lang/rask/issues — the program above\n' +
-            'is the whole repro. Restarting the interpreter; your code is untouched.';
-        await reviveInterpreter();
-    }
-}
-
-// Replace a wasm instance that has stopped being usable.
-//
-// A Rust panic or trap inside the module skips every destructor, so
-// wasm-bindgen's mutable borrow of `Playground` is never handed back: every
-// later call answers "recursive use of an object detected" instead of running
-// anything. Nothing on the JS side can release that borrow, and the fix used to
-// be for the reader to guess they should reload the page.
-async function reviveInterpreter() {
-    try {
-        const wasm = await import(WASM_GLUE);
-        playground = new wasm.Playground();
-    } catch (error) {
-        playground = null;
-        console.error('Could not restart the interpreter:', error);
-        showToast('Could not restart the interpreter — reload the page', 'error');
-    }
+    // Escaped by the Rust side, with spans for the ANSI colours. Those spans do
+    // the colouring, so a failure keeps the normal code foreground; painting
+    // it all red would swallow the source line and the text after `fix:`,
+    // which carry no span of their own.
+    const { ok, html } = await call(code);
+    output.className = ok ? 'output-content success' : 'output-content diagnostic';
+    output.innerHTML = html || '(no output)';
 }
 
 // Reset editor to default code

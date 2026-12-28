@@ -2,7 +2,7 @@
 <!-- status: decided -->
 <!-- summary: One type, `Shared<T, S>` — several accessors reach one value; the strategy says what synchronization it costs -->
 <!-- depends: memory/ownership.md, types/generics.md -->
-<!-- implemented-by: compiler/crates/rask-interp/ -->
+<!-- implemented-by: compiler/crates/rask-mir/ -->
 
 # Shared Values
 

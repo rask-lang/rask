@@ -2,7 +2,7 @@
 <!-- status: decided -->
 <!-- summary: All types are values; builtin values and payload-free enums copy, a struct or data-carrying enum moves unless declared @copies (16 bytes at most), tuples and arrays move, an optional follows its inside -->
 <!-- depends: memory/ownership.md -->
-<!-- implemented-by: compiler/crates/rask-check/, compiler/crates/rask-interp/ -->
+<!-- implemented-by: compiler/crates/rask-check/, compiler/crates/rask-mir/ -->
 
 # Value Semantics
 

@@ -57,10 +57,9 @@ A confusing error is a bug.
 - **rask-miri**: `--interp`, comptime and build scripts. Runs the same MIR as
   native against the same C runtime, so a backend disagreement is in codegen or
   in how one side calls the runtime. A MIR lowering bug gives the same wrong
-  answer on both; only a test's expected output catches it.
-- **rask-interp** (and rask-comptime): the browser playground's AST interpreter
-  until the C runtime runs on wasm (#2344). Nothing else uses it; it gets
-  nothing the playground doesn't need.
+  answer on both; only a test's expected output catches it. On wasm64 (the
+  playground) it calls the runtime directly instead of through libffi, so the
+  set of C functions it can reach is closed: `@native` symbols only.
 - **rask-stdlib**: a new stdlib function is declared in `stdlib/*.rk` and says
   where its body lives: a Rask body, `comptime func`, `@native("symbol")`,
   `@builtin` (the compiler lowers it, e.g. `Shared.read`) or `@unimplemented`.

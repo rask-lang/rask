@@ -130,6 +130,9 @@ void rask_alloc_stats(RaskAllocStats *out) {
 // and printed as an address otherwise (`nm -C <binary> | grep <addr>` finishes
 // the job, or `addr2line -fe <binary> <addr>`).
 //
+// wasm has no return address to read, so there every site is null and the
+// trace groups all survivors under one line.
+//
 // Off by default and by construction: without the environment variable nothing
 // is recorded and the table is never touched.
 
@@ -322,20 +325,26 @@ static void *realloc_at(void *ptr, int64_t old_size, int64_t new_size, int64_t a
     return new_ptr;
 }
 
+#if defined(__wasm__)
+#define CALL_SITE ((void *)0)
+#else
+#define CALL_SITE __builtin_return_address(0)
+#endif
+
 void *rask_alloc(int64_t size) {
-    return alloc_at(size, 0, __builtin_return_address(0));
+    return alloc_at(size, 0, CALL_SITE);
 }
 
 void *rask_realloc(void *ptr, int64_t old_size, int64_t new_size) {
-    return realloc_at(ptr, old_size, new_size, 0, __builtin_return_address(0));
+    return realloc_at(ptr, old_size, new_size, 0, CALL_SITE);
 }
 
 void *rask_alloc_aligned(int64_t size, int64_t align) {
-    return alloc_at(size, align, __builtin_return_address(0));
+    return alloc_at(size, align, CALL_SITE);
 }
 
 void *rask_realloc_aligned(void *ptr, int64_t old_size, int64_t new_size, int64_t align) {
-    return realloc_at(ptr, old_size, new_size, align, __builtin_return_address(0));
+    return realloc_at(ptr, old_size, new_size, align, CALL_SITE);
 }
 
 // ─── Closure blocks ────────────────────────────────────────

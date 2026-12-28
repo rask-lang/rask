@@ -361,14 +361,9 @@ Each stage is independently shippable and testable.
 - Reuse: `rask-mir/src/lower/closures.rs` `lower_closure()` at line 18
 - **Test**: `tests/suite/t26_custom_sequence.rk` — custom sequence, for-loop, break/continue/return
 
-### Stage 4 — Interpreter: for-loop over callable values
+### Stage 4 — Interpreter
 
-- **File**: `compiler/crates/rask-interp/src/interp/exec_stmt.rs`, `StmtKind::For` handler at line ~175
-- Add a branch: if the iter value is `Value::Closure` or `Value::Function`, treat as Sequence
-- Build a yield closure that runs the body and returns `bool` using the translation above
-- Invoke via `call_value` (already handles closures — `interp/dispatch.rs:11-93`)
-- Use existing `ControlFlow` / break / continue / return propagation infrastructure
-- **Test**: same `.rk` tests as Stage 3, run under interpreter
+Nothing to do: `rask-miri` runs the MIR Stage 3 produced.
 
 ### Stage 5 — Stdlib adapters as extension methods on `Sequence<T>`
 
@@ -390,13 +385,11 @@ Each stage is independently shippable and testable.
   }
   ```
 - Per `type.sequence/SEQ13a`: adapters must return `false` from their own yield when the downstream yield returns `false`
-- Interpreter side: pure-Rask adapters first. If performance requires it, add `rask-interp/src/builtins/sequence.rs`
 
 ### Stage 6 — Migrate collection iteration methods to `Sequence<T>`
 
 - **`stdlib/collections.rk`** — `Vec::take_all()` returns `Sequence<T>` (line 83)
 - **`stdlib/string.rk`** — `chars()`, `bytes()`, `char_indices()`, `split()`, `split_whitespace()`, `lines()` (lines 102–117)
-- **Runtime** (`compiler/crates/rask-interp/src/builtins/collections.rs`): rewrite `take_all()`, `keys()`, `values()` to return `Value::Closure` driving the underlying data
 - **Type checker** (`compiler/crates/rask-check/src/checker/resolve.rs`): remove the Iterator-return references for `drain()`/`take_all()` (lines 1365, 1746–1748)
 - The existing chain fusion (`rask-mir/src/lower/iterators.rs`) for `vec.filter(...).map(...)` remains — it operates on the AST chain pattern, not on the runtime Iterator interface
 
@@ -422,8 +415,6 @@ Each stage is independently shippable and testable.
 ### Stage 8 — Retire `Iterator<Item>` interface
 
 - **File**: `compiler/crates/rask-check/src/interfaces.rs` — delete the `"Iterator" =>` arm at lines 330–336
-- **File**: `rask-interp/src/builtins/iterators.rs` — the pull-based `IteratorState` and `iter_next()` may stay as internal-only or be removed. Remove if Stage 6 rewrote all builtins
-- `Value::Iterator` variant in `rask-interp/src/value.rs:396` — remove if no runtime uses it
 - Update remaining error messages mentioning `Iterator<T>` to reference `Sequence<T>`
 - **Test**: `git grep -n "Iterator<"` returns zero hits in `compiler/` and `stdlib/`
 
@@ -458,10 +449,6 @@ Each stage is independently shippable and testable.
 | Stdlib Vec methods | `stdlib/collections.rk:80,83` | return types |
 | Stdlib string methods | `stdlib/string.rk:102-117` | return types |
 | Stdlib Channel | `stdlib/async.rk` | add `stream()` |
-| Interp for-loop | `compiler/crates/rask-interp/src/interp/exec_stmt.rs:175` | `StmtKind::For` |
-| Interp closure call | `compiler/crates/rask-interp/src/interp/dispatch.rs:11` | `call_value()` |
-| Interp iterator builtins | `compiler/crates/rask-interp/src/builtins/iterators.rs` | migrate/retire |
-| Interp collection builtins | `compiler/crates/rask-interp/src/builtins/collections.rs` | rewrite iter methods |
 | Tests | `tests/suite/t16_iterators.rk`, `t25_iterator_adapters.rk` | update |
 
 ## Reuse opportunities
@@ -478,7 +465,6 @@ Each stage is independently shippable and testable.
 **Per-stage (CI):**
 - Stage 1: `cargo test -p rask-parser`
 - Stage 2–3: `cargo test -p rask-check -p rask-mir`
-- Stage 4: `cargo test -p rask-interp`
 - Stages 5–7: `compiler/target/release/rask run tests/suite/t26_custom_sequence.rk`
 - Stage 8: `git grep -n "Iterator<"` returns zero hits
 - Stage 9: `compiler/target/release/rask test-project tests/suite/`

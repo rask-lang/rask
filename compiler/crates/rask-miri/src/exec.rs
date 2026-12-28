@@ -9,6 +9,7 @@
 //! its own frame are real addresses C can read.
 
 use std::alloc::Layout;
+use std::ffi::c_char;
 use std::mem::MaybeUninit;
 use std::sync::OnceLock;
 
@@ -73,13 +74,6 @@ enum Gv {
     Tls(String, i64),
     Unsupported(String),
 }
-
-/// Stack slots up to this size live on the Rust stack; bigger frames are
-/// allocated.
-const SMALL_FRAME: usize = 512;
-
-#[repr(align(16))]
-struct SmallFrame([u8; SMALL_FRAME]);
 
 fn decoded(p: &'static Program, idx: usize) -> Result<&'static Decoded, Trap> {
     let f = &p.funcs[idx];
@@ -197,6 +191,135 @@ fn decode(p: &Program, func: &ir::Function) -> Result<Decoded, String> {
     Ok(Decoded { blocks, entry, nvalues: dfg.num_values(), frame_size, frame_align, sigs, gvs })
 }
 
+/// What a native frame costs on the stack besides its slots: the return
+/// address, the saved frame pointer and a few saved registers. A recursion
+/// of small functions compiled natively takes about this much per call.
+const FRAME_OVERHEAD: usize = 48;
+
+/// What the C frames between an interpreted call into C and C's call back
+/// into Rask (a sort and its comparator call, say) cost natively, roughly.
+const C_BETWEEN: usize = 256;
+
+/// Slot memory a run loop has before it allocates: enough for the frames of
+/// a callback from C that calls nothing deep.
+const FIRST_CHUNK: usize = 1024;
+
+#[repr(align(16))]
+struct FirstChunk {
+    _bytes: [u8; FIRST_CHUNK],
+}
+
+/// The stack slots of one run loop's frames, freed in the reverse order of
+/// taking. A frame's slots are real memory whose address the program may
+/// hand to C, so they never move: the arena grows by adding chunks, not by
+/// reallocating. Chunk 0 is the loop's own `FirstChunk`, on the host stack.
+struct Slots {
+    /// Start and size of each chunk.
+    chunks: Vec<(usize, usize)>,
+    cur: usize,
+    top: usize,
+}
+
+type Mark = (usize, usize);
+
+impl Slots {
+    fn new(first: usize) -> Slots {
+        Slots { chunks: vec![(first, FIRST_CHUNK)], cur: 0, top: 0 }
+    }
+
+    fn mark(&self) -> Mark {
+        (self.cur, self.top)
+    }
+
+    fn release(&mut self, m: Mark) {
+        (self.cur, self.top) = m;
+    }
+
+    fn take(&mut self, size: usize, align: usize) -> Result<usize, Trap> {
+        loop {
+            let (base, cap) = self.chunks[self.cur];
+            let at = (base + self.top).next_multiple_of(align);
+            if at + size <= base + cap {
+                self.top = at + size - base;
+                return Ok(at);
+            }
+            // The rest of this chunk stays unused until the frames in it go.
+            let want = (cap * 2).clamp(64 << 10, 4 << 20).max(size + align);
+            self.cur += 1;
+            self.top = 0;
+            if self.cur < self.chunks.len() && self.chunks[self.cur].1 >= size + align {
+                continue;
+            }
+            if self.cur < self.chunks.len() {
+                // Too small for this frame, and nothing in it is in use.
+                let (old, old_cap) = self.chunks[self.cur];
+                // SAFETY: allocated below with this layout.
+                unsafe { std::alloc::dealloc(old as *mut u8, Self::layout(old_cap)) };
+            }
+            // SAFETY: nonzero size; freed on release or drop.
+            let ptr = unsafe { std::alloc::alloc(Self::layout(want)) };
+            if ptr.is_null() {
+                self.chunks.truncate(self.cur);
+                self.cur -= 1;
+                return Err(Trap::Fatal("out of memory for a stack frame".to_string()));
+            }
+            if self.cur < self.chunks.len() {
+                self.chunks[self.cur] = (ptr as usize, want);
+            } else {
+                self.chunks.push((ptr as usize, want));
+            }
+        }
+    }
+
+    fn layout(size: usize) -> Layout {
+        Layout::from_size_align(size, 16).expect("chunk layout")
+    }
+}
+
+impl Drop for Slots {
+    fn drop(&mut self) {
+        for &(ptr, cap) in &self.chunks[1..] {
+            // SAFETY: allocated in `take` with this layout.
+            unsafe { std::alloc::dealloc(ptr as *mut u8, Self::layout(cap)) };
+        }
+    }
+}
+
+/// An interpreted call in progress.
+struct Frame {
+    idx: usize,
+    d: &'static Decoded,
+    regs: Vec<u128>,
+    block: u32,
+    /// The next instruction of `block`; while the frame waits on a call,
+    /// one past that call.
+    pc: usize,
+    /// This frame's stack slots.
+    slots: usize,
+    /// The arena before them.
+    mark: Mark,
+    /// The runtime's unwind stack head when the frame began.
+    head: *mut std::ffi::c_void,
+    /// What the frame counts for against the stack limit.
+    cost: usize,
+    /// The call record of the call the frame waits on.
+    calling: Option<usize>,
+}
+
+impl Frame {
+    /// The call the frame waits on.
+    fn call_inst(&self) -> &'static DInst {
+        &self.d.blocks[self.block as usize].insts[self.pc - 1]
+    }
+}
+
+enum Exit {
+    /// Call interpreted function `idx` with the arguments in `tmp`.
+    Call(usize),
+    /// Return the values in `tmp`.
+    Return,
+}
+
 /// A panic leaving function `idx` through its call at `loc` goes in a
 /// comptime run's trace.
 #[cold]
@@ -208,50 +331,158 @@ fn unwinding(e: &Trap, idx: usize, loc: u32) {
 
 /// Call function `idx` of the program: interpreted when it has a body,
 /// through libffi when it's C.
+///
+/// One call here runs every interpreted call the program makes until it
+/// returns, on a frame stack of its own: a Rask call doesn't recurse in the
+/// interpreter, so a deep recursion costs heap, not host stack. Only C
+/// calling back into Rask (a comparator handed to a sort, a task's entry)
+/// comes back here and starts another loop.
+///
+/// The program's stack checks still work: `get_stack_pointer` answers with
+/// where the loop's first frame would be natively, less what the frames
+/// above it would cost natively. So the stack limit stops a recursion at
+/// about the depth a native build reaches, with the same panic. A loop C
+/// started also really uses host stack, and starts no higher than that; a
+/// recursion through a callback costs the host a few KiB a level and runs
+/// out sooner than native, with the same panic.
 pub(crate) fn call(p: &'static Program, idx: usize, args: &[u128]) -> Result<Vec<u128>, Trap> {
     if p.funcs[idx].body.is_none() {
         return ffi::call_import(p, idx, args);
     }
-    let d = decoded(p, idx)?;
-    ct::enter().map_err(|n| Trap::Stop(ct::Stop::Depth(n)))?;
-    let result = call_body(p, idx, d, args);
-    ct::leave();
-    result
+    let mut first = MaybeUninit::<FirstChunk>::uninit();
+    let mut slots = Slots::new(first.as_mut_ptr() as usize);
+    let host = &first as *const _ as usize;
+    // SAFETY: reads a thread-local.
+    let caller = unsafe { ffi::rask_stack_program_sp() } as usize;
+    let sp = match caller {
+        0 => host,
+        // C called back into Rask: the program's stack goes on below the
+        // interpreted frame that called C, past the C frames between. The
+        // host stack is the floor: what this loop itself uses is real.
+        caller => host.min(caller.saturating_sub(C_BETWEEN)),
+    };
+    let mut used = 0usize;
+    let mut spare: Vec<Vec<u128>> = Vec::new();
+    let mut stack: Vec<Frame> = Vec::new();
+    let mut tmp = args.to_vec();
+
+    let mut cur = enter(p, idx, &tmp, &mut slots, &mut spare, &mut used)?;
+    let failed = loop {
+        match exec(p, &mut cur, &mut tmp, sp - used) {
+            Ok(Exit::Call(target)) => {
+                let at = cur.call_inst();
+                let calling = track::push(cur.idx, at.loc);
+                match enter(p, target, &tmp, &mut slots, &mut spare, &mut used) {
+                    Ok(callee) => {
+                        cur.calling = calling;
+                        stack.push(std::mem::replace(&mut cur, callee));
+                    }
+                    Err(e) => {
+                        track::pop(calling);
+                        unwinding(&e, cur.idx, at.loc);
+                        break e;
+                    }
+                }
+            }
+            Ok(Exit::Return) => {
+                leave(cur, &mut slots, &mut spare, &mut used);
+                match stack.pop() {
+                    None => return Ok(tmp),
+                    Some(caller) => {
+                        cur = caller;
+                        track::pop(cur.calling.take());
+                        for (&r, &v) in cur.call_inst().results.iter().zip(tmp.iter()) {
+                            cur.regs[r as usize] = v;
+                        }
+                    }
+                }
+            }
+            Err(e) => break e,
+        }
+    };
+
+    // `failed` leaves every frame, innermost first.
+    loop {
+        if matches!(failed, Trap::Panic { .. }) {
+            // The unwind records this frame pushed may live in its slots:
+            // run them before the slots go.
+            // They run where the frame is, as natively.
+            // SAFETY: `head` is a record below this frame's, still live.
+            unsafe {
+                let outer = ffi::rask_stack_program_sp_swap((sp - used) as *mut c_char);
+                ffi::rask_unwind_run_to(cur.head);
+                ffi::rask_stack_program_sp_swap(outer);
+            }
+        }
+        leave(cur, &mut slots, &mut spare, &mut used);
+        match stack.pop() {
+            None => {
+                if caller == 0 && matches!(failed, Trap::Panic { .. }) {
+                    // The program's frames on this stack are all gone, so an
+                    // overflow is over (the C catches on the way here passed
+                    // it on).
+                    // SAFETY: plain thread-local update.
+                    unsafe { ffi::rask_stack_limit_restore() };
+                }
+                return Err(failed);
+            }
+            Some(caller) => {
+                cur = caller;
+                track::pop(cur.calling.take());
+                unwinding(&failed, cur.idx, cur.call_inst().loc);
+            }
+        }
+    }
 }
 
-fn call_body(p: &'static Program, idx: usize, d: &'static Decoded, args: &[u128]) -> Result<Vec<u128>, Trap> {
+/// Begin a frame for interpreted function `idx` with `args`.
+fn enter(
+    p: &'static Program,
+    idx: usize,
+    args: &[u128],
+    slots: &mut Slots,
+    spare: &mut Vec<Vec<u128>>,
+    used: &mut usize,
+) -> Result<Frame, Trap> {
+    let d = decoded(p, idx)?;
+    let entry = &d.blocks[d.entry as usize];
+    if entry.params.len() != args.len() {
+        return Err(Trap::Fatal(format!(
+            "`{}` called with {} arguments, takes {}",
+            p.funcs[idx].name,
+            args.len(),
+            entry.params.len()
+        )));
+    }
+    ct::enter().map_err(|n| Trap::Stop(ct::Stop::Depth(n)))?;
     // SAFETY: reads the runtime's thread-local unwind stack head.
     let head = unsafe { ffi::rask_unwind_head() };
-
-    let mut small = MaybeUninit::<SmallFrame>::uninit();
-    let big = (d.frame_size > SMALL_FRAME).then(|| {
-        Layout::from_size_align(d.frame_size, d.frame_align).expect("frame layout")
-    });
-    let frame = match big {
-        // SAFETY: nonzero size; freed below.
-        Some(layout) => unsafe { std::alloc::alloc(layout) },
-        // SAFETY: only the address is taken.
-        None => unsafe { std::ptr::addr_of_mut!((*small.as_mut_ptr()).0) as *mut u8 },
+    let mark = slots.mark();
+    let at = match slots.take(d.frame_size, d.frame_align) {
+        Ok(at) => at,
+        Err(e) => {
+            ct::leave();
+            return Err(e);
+        }
     };
-    if frame.is_null() {
-        return Err(Trap::Fatal("out of memory for a stack frame".to_string()));
+    let mut regs = spare.pop().unwrap_or_default();
+    regs.clear();
+    regs.resize(d.nvalues, 0);
+    for (&r, &a) in entry.params.iter().zip(args) {
+        regs[r as usize] = a;
     }
-
-    let result = run(p, idx, d, args, frame as usize);
-
-    if matches!(result, Err(Trap::Panic { .. })) {
-        // The unwind records this frame pushed may live in its slots: run
-        // them before the slots go.
-        // SAFETY: `head` is a record below this frame's, still on the stack.
-        unsafe { ffi::rask_unwind_run_to(head) };
-    }
-    if let Some(layout) = big {
-        // SAFETY: allocated above with this layout.
-        unsafe { std::alloc::dealloc(frame, layout) };
-    }
-    result
+    let cost = d.frame_size.next_multiple_of(16) + FRAME_OVERHEAD;
+    *used += cost;
+    Ok(Frame { idx, d, regs, block: d.entry, pc: 0, slots: at, mark, head, cost, calling: None })
 }
 
+/// End frame `f`.
+fn leave(f: Frame, slots: &mut Slots, spare: &mut Vec<Vec<u128>>, used: &mut usize) {
+    slots.release(f.mark);
+    *used -= f.cost;
+    ct::leave();
+    spare.push(f.regs);
+}
 #[inline]
 fn bits(ty: Type) -> u32 {
     ty.bits()
@@ -276,37 +507,26 @@ fn sx(v: u128, bits: u32) -> i128 {
     }
 }
 
-fn signal(sig: libc::c_int, what: &str) -> Trap {
+fn signal(sig: std::ffi::c_int, what: &str) -> Trap {
     if ct::active() {
         return Trap::Fatal(what.to_string());
     }
     // SAFETY: raising a signal the runtime handles (flush, then die by it),
     // as the native instruction would have.
-    unsafe { libc::raise(sig) };
+    unsafe { crate::c::raise(sig) };
     Trap::Fatal(format!("{what} (signal {sig} returned)"))
 }
 
-fn run(p: &'static Program, idx: usize, d: &Decoded, args: &[u128], frame: usize) -> Result<Vec<u128>, Trap> {
-    let mut regs = vec![0u128; d.nvalues];
-    let mut tmp: Vec<u128> = Vec::new();
-    let entry = &d.blocks[d.entry as usize];
-    if entry.params.len() != args.len() {
-        return Err(Trap::Fatal(format!(
-            "`{}` called with {} arguments, takes {}",
-            p.funcs[idx].name,
-            args.len(),
-            entry.params.len()
-        )));
-    }
-    for (&r, &a) in entry.params.iter().zip(args) {
-        regs[r as usize] = a;
-    }
-    let sp_marker = 0u8;
-    let sp = &sp_marker as *const u8 as usize;
-
-    let mut block = &d.blocks[d.entry as usize];
+/// Run frame `f` until it calls an interpreted function or returns.
+fn exec(p: &'static Program, f: &mut Frame, tmp: &mut Vec<u128>, sp: usize) -> Result<Exit, Trap> {
+    let (idx, d, frame) = (f.idx, f.d, f.slots);
+    let regs = &mut f.regs;
+    let mut at = f.block;
+    let mut block = &d.blocks[at as usize];
+    let mut pc = f.pc;
     'blocks: loop {
-        for inst in block.insts.iter() {
+        while let Some(inst) = block.insts.get(pc) {
+            pc += 1;
             let a = |k: usize| regs[inst.args[k] as usize];
             let w = bits(inst.res_ty);
             let value: u128 = match inst.op {
@@ -321,18 +541,18 @@ fn run(p: &'static Program, idx: usize, d: &Decoded, args: &[u128], frame: usize
                 Opcode::Udiv | Opcode::Urem => {
                     let (x, y) = (a(0), a(1));
                     if y == 0 {
-                        return Err(signal(libc::SIGFPE, "integer division by zero"));
+                        return Err(signal(crate::c::SIGFPE, "integer division by zero"));
                     }
                     if inst.op == Opcode::Udiv { x / y } else { x % y }
                 }
                 Opcode::Sdiv | Opcode::Srem => {
                     let (x, y) = (sx(a(0), w), sx(a(1), w));
                     if y == 0 {
-                        return Err(signal(libc::SIGFPE, "integer division by zero"));
+                        return Err(signal(crate::c::SIGFPE, "integer division by zero"));
                     }
                     if inst.op == Opcode::Sdiv {
                         if y == -1 && x == sx(1u128 << (w - 1), w) {
-                            return Err(signal(libc::SIGFPE, "integer division overflow"));
+                            return Err(signal(crate::c::SIGFPE, "integer division overflow"));
                         }
                         mask(x.wrapping_div(y) as u128, w)
                     } else {
@@ -454,36 +674,39 @@ fn run(p: &'static Program, idx: usize, d: &Decoded, args: &[u128], frame: usize
                 Opcode::FuncAddr => ffi::func_addr(p, inst.imm as usize).map_err(Trap::Fatal)? as u128,
                 Opcode::GetStackPointer => sp as u128,
 
-                Opcode::Call => {
+                Opcode::Call | Opcode::CallIndirect => {
+                    let target = if inst.op == Opcode::Call {
+                        Some(inst.imm as usize)
+                    } else {
+                        p.trampolines.read().unwrap().get(&(a(0) as usize)).copied()
+                    };
+                    let skip = (inst.op == Opcode::CallIndirect) as usize;
                     tmp.clear();
-                    tmp.extend(inst.args.iter().map(|&r| regs[r as usize]));
-                    let rets = track::calling(idx, inst.loc, || call(p, inst.imm as usize, &tmp))
-                        .inspect_err(|e| unwinding(e, idx, inst.loc))?;
-                    for (&r, v) in inst.results.iter().zip(rets) {
-                        regs[r as usize] = v;
+                    tmp.extend(inst.args[skip..].iter().map(|&r| regs[r as usize]));
+                    if let Some(t) = target.filter(|&t| p.funcs[t].body.is_some()) {
+                        (f.block, f.pc) = (at, pc);
+                        return Ok(Exit::Call(t));
                     }
-                    continue;
-                }
-                Opcode::CallIndirect => {
-                    let callee = a(0) as usize;
-                    tmp.clear();
-                    tmp.extend(inst.args[1..].iter().map(|&r| regs[r as usize]));
-                    let interpreted = p.trampolines.read().unwrap().get(&callee).copied();
-                    let rets = track::calling(idx, inst.loc, || match interpreted {
-                        Some(target) => call(p, target, &tmp),
+                    // SAFETY: plain thread-local swaps; put back below.
+                    let outer = unsafe { ffi::rask_stack_program_sp_swap(sp as *mut c_char) };
+                    let rets = track::calling(idx, inst.loc, || match target {
+                        Some(t) => ffi::call_import(p, t, tmp),
                         None => {
+                            let callee = a(0) as usize;
                             let (sig, native) = &d.sigs[inst.imm as usize];
                             let native = native
                                 .get_or_init(|| ffi::NativeSig::new(sig))
                                 .as_ref()
                                 .map_err(|e| Trap::Fatal(e.clone()))?;
                             if callee == 0 {
-                                return Err(signal(libc::SIGSEGV, "call through a null function pointer"));
+                                return Err(signal(crate::c::SIGSEGV, "call through a null function pointer"));
                             }
-                            native.call(callee, &tmp)
+                            native.call(callee, tmp)
                         }
-                    })
-                    .inspect_err(|e| unwinding(e, idx, inst.loc))?;
+                    });
+                    // SAFETY: as above.
+                    unsafe { ffi::rask_stack_program_sp_swap(outer) };
+                    let rets = rets.inspect_err(|e| unwinding(e, idx, inst.loc))?;
                     for (&r, v) in inst.results.iter().zip(rets) {
                         regs[r as usize] = v;
                     }
@@ -509,13 +732,15 @@ fn run(p: &'static Program, idx: usize, d: &Decoded, args: &[u128], frame: usize
                     for (&r, &v) in next.params.iter().zip(tmp.iter()) {
                         regs[r as usize] = v;
                     }
-                    block = next;
+                    (at, block, pc) = (dest.block, next, 0);
                     continue 'blocks;
                 }
                 Opcode::Return => {
-                    return Ok(inst.args.iter().map(|&r| regs[r as usize]).collect());
+                    tmp.clear();
+                    tmp.extend(inst.args.iter().map(|&r| regs[r as usize]));
+                    return Ok(Exit::Return);
                 }
-                Opcode::Trap => return Err(signal(libc::SIGILL, "trap")),
+                Opcode::Trap => return Err(signal(crate::c::SIGILL, "trap")),
 
                 Opcode::Fpromote => (f32::from_bits(a(0) as u32) as f64).to_bits() as u128,
                 Opcode::Fdemote => (f64::from_bits(a(0) as u64) as f32).to_bits() as u128,

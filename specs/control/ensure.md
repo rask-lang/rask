@@ -2,7 +2,7 @@
 <!-- status: decided -->
 <!-- summary: Block-scoped scope-exit cleanup with LIFO ordering -->
 <!-- depends: memory/resource-types.md, memory/ownership.md -->
-<!-- implemented-by: compiler/crates/rask-interp/ -->
+<!-- implemented-by: compiler/crates/rask-mir/ -->
 
 # Ensure
 

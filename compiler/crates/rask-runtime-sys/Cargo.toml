@@ -6,8 +6,7 @@ edition.workspace = true
 license.workspace = true
 links = "rask_runtime"
 
-# The C runtime compiled into the compiler, for the backends that run a
-# program in-process: rask-miri calls every runtime function, rask-interp the
-# float math (build.rs).
+# The C runtime compiled into the compiler, for rask-miri, which runs a program
+# in-process and calls every runtime function (build.rs).
 [build-dependencies]
 cc = "1"

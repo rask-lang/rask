@@ -10,13 +10,12 @@ Practical reference for working in the codebase.
 | Add a new keyword | `rask-ast/src/token.rs` + `rask-lexer/src/lexer.rs` |
 | Add new syntax | `rask-parser/src/parser.rs` |
 | Add a new AST node | `rask-ast/src/expr.rs`, `stmt.rs`, or `decl.rs` |
-| Add a built-in type method | `rask-stdlib/` (type checker) + `rask-interp/src/builtins/` (runtime) |
+| Add a built-in type method | `stdlib/*.rk` (repo root; the body too when it can be Rask) + `compiler/runtime/*.c` for an `@native` one |
 | Change type checking rules | `rask-check/src/checker/check_expr.rs`, `check_stmt.rs` |
 | Change ownership rules | `rask-mir/src/check/` (verdict and messages) |
 | Change error messages | `rask-diagnostics/` or the stage's error module |
 | Add a CLI command | `rask-cli/src/main.rs` + `rask-cli/src/commands/` |
-| Add an interpreter stdlib module | `rask-interp/src/stdlib/` + `rask-interp/src/value.rs` (ModuleKind) |
-| Change interpreter execution | `rask-interp/src/interp/eval_expr.rs`, `exec_stmt.rs`, `call.rs` |
+| Change interpreter execution | `rask-miri/src/exec.rs` |
 | Change MIR lowering | `rask-mir/src/lower/` |
 | Change native codegen | `rask-codegen/src/builder.rs` |
 | Add a lint rule | `rask-lint/src/` (naming.rs, style.rs, idiom.rs) |
@@ -47,12 +46,10 @@ every stage in order:
    MIR the new statement lowers to. Check its errors still point at the right
    source.
 
-8. **`rask-interp`** — Handle it in `exec_stmt.rs`. Execute the body at scope
-   exit.
+8. **`rask-mir`** — Handle it in `lower/stmt.rs`. Emit MIR blocks for it.
 
-9. **`rask-mir`** — Handle it in `lower/stmt.rs`. Emit MIR blocks for it.
-
-10. **`rask-codegen`** — Usually no changes needed if MIR handles it.
+9. **`rask-codegen`** — Usually no changes needed if MIR handles it. The
+   interpreter runs codegen's output, so it needs nothing either.
 
 Every new language feature follows this pattern: define the data structure,
 add lexer/parser support, then handle it in each subsequent stage.
@@ -62,16 +59,15 @@ add lexer/parser support, then handle it in each subsequent stage.
 
 If you want to add `string.reverse()`:
 
-1. **`rask-stdlib/src/types.rs`** — Add `"reverse"` to the string method list
-   with its signature. This is what the type checker sees.
+1. **`stdlib/string.rk`** (repo root) — Declare it in `extend string` and write
+   the body in Rask if you can. Then native and the interpreter run the same
+   source and you're done.
 
-2. **`rask-interp/src/builtins/strings.rs`** — Implement the actual runtime
-   behavior. Take the string value, reverse it, return it.
+2. If it needs C, declare it `@native("rask_string_reverse")` instead, add the
+   function to `compiler/runtime/` and its prototype to `rask_runtime.h`. Both
+   backends call it; the playground's caller table picks it up from the header.
 
-3. **`rask-codegen/src/dispatch.rs`** — If the method needs native codegen
-   support, add a mapping to the C runtime function.
-
-4. **`runtime/runtime.c`** — If needed, add the C implementation.
+`stdlib/*.rk` is compiled into the binary, so rebuild before testing.
 
 
 ## Adding a CLI command

@@ -646,7 +646,7 @@ _Noreturn void rask_panic_fmt(const char *fmt, ...) {
 // unwinds the frames `fn` pushed and releases the access it took, and no
 // more, then comes back here as a message; the caller's frame, its ensures
 // and its locks are left exactly as they were.
-RaskCaughtPanic *rask_panic_catch(void (*fn)(void *, void *), void *a, void *b) {
+static RaskCaughtPanic *catch_in_place(void (*fn)(void *, void *), void *a, void *b, int ends) {
     struct RaskPanicCtx saved = panic_ctx;
     RaskCaughtPanic *volatile caught = NULL;
     if (setjmp(panic_ctx.buf) == 0) {
@@ -656,7 +656,11 @@ RaskCaughtPanic *rask_panic_catch(void (*fn)(void *, void *), void *a, void *b) 
         panic_ctx.access_floor = tl_held_access;
         fn(a, b);
     } else {
-        catch_landed();
+        if (ends) {
+            catch_landed();
+        } else {
+            rask_release_unwound();
+        }
         caught = (RaskCaughtPanic *)malloc(sizeof(RaskCaughtPanic));
         caught->message = panic_ctx.message ? panic_ctx.message : strdup("(unknown panic)");
         caught->located = panic_ctx.located;
@@ -664,6 +668,18 @@ RaskCaughtPanic *rask_panic_catch(void (*fn)(void *, void *), void *a, void *b) 
     }
     panic_ctx = saved;
     return caught;
+}
+
+RaskCaughtPanic *rask_panic_catch(void (*fn)(void *, void *), void *a, void *b) {
+    return catch_in_place(fn, a, b, 1);
+}
+
+// The panic isn't over here: the caller (the interpreter) unwinds frames of
+// its own and raises it again. So an overflow's lowered stack limit stays
+// lowered for those frames' ensures, as it would for compiled frames, until
+// the catch that ends the panic.
+RaskCaughtPanic *rask_panic_catch_passing(void (*fn)(void *, void *), void *a, void *b) {
+    return catch_in_place(fn, a, b, 0);
 }
 
 void rask_panic_discard(RaskCaughtPanic *caught) {

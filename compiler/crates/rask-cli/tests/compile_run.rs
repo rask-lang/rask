@@ -4880,6 +4880,25 @@ fn comptime_todo_in_a_function_names_it_and_points_at_it() {
     assert!(output.contains("computed here"), "{}", output);
 }
 
+#[test]
+fn comptime_trace_points_at_the_call_that_ran() {
+    // #2304: with `probe` inlined twice into `both`, the trace marked
+    // `probe(1)`, which returned fine, instead of `probe(5)`, which hit the
+    // `todo()`.
+    let (ok, output) = compile_only_succeeds("comptime_todo_second_call.rk");
+    assert!(!ok, "{}", output);
+    let lines: Vec<&str> = output.lines().collect();
+    let call = lines.iter().position(|l| l.contains("return probe(1) + probe(5)")).expect(&output);
+    let marks = lines[call + 1];
+    assert!(marks.contains("`probe` is called here"), "{}", output);
+    assert_eq!(
+        marks.find('-'),
+        lines[call].find("probe(5)"),
+        "the mark must sit under `probe(5)`: {}",
+        output
+    );
+}
+
 // ─── Panic semantics: ensure × panic (ctrl.panic, issue #299) ────
 //
 // Step 1 of task 1.5 covers the interpreter (issues #289/#290/#291). Native
@@ -4919,9 +4938,7 @@ fn panic_ensure_e3_first_panic_wins() {
 // last trigger was a pool still holding a resource; with pools gone, every
 // unconsumed linear value is a compile error, so the guard and that half of
 // the rule were deleted (rask-lang/rask#1296). A guard that comes back needs
-// its unwind behaviour specified and tested here. The interpreter's
-// RASK_RUNTIME_CHECKS leak check isn't one: it skips a scope a panic is
-// unwinding (rask-interp `resource::tests`).
+// its unwind behaviour specified and tested here.
 
 #[test]
 fn panic_detached_task_reports_to_stderr() {
@@ -7297,7 +7314,7 @@ fn json_value_encodes_the_same_on_both_backends() {
 //   the name. Reachability names it now and lowering reads the answer.
 //
 //   interp — right output, wrong code. `json.encode` ran a Rust encoder inside
-//   rask-interp, a second implementation of this same output, and the two
+//   the old AST interpreter, a second implementation of this same output, and the two
 //   disagreed on Map key order: the Rust one walks the insertion-ordered
 //   backing store while native walks seeded order (determinism/D7).
 // `json.encode_pretty` exists at all, and runs the Rask printer on both backends.
@@ -7945,17 +7962,16 @@ nocopy=1
     }
 }
 
-// The interpreter died at ~245 nested calls by overflowing the host stack —
-// SIGABRT, nothing printed, no exit code — where native manages millions (#759).
-// It now moves onto a fresh stack instead of stopping at the end of one, so the
-// depth is bounded by memory rather than by a single thread's stack. 1,000 is
-// past the old cliff and inside what a debug build reaches too.
+// The interpreter died at ~245 nested calls by overflowing the host stack:
+// SIGABRT, nothing printed, no exit code (#759). Later it reached about 1200
+// in the playground (#2355). Its Rask frames now live on the heap and count
+// against the stack as native frames would, so both backends go as deep.
 #[test]
 fn deep_recursion_runs_on_both_backends() {
     let expected = "\
-down=1000
+down=100000
 even=true odd=true
-sum=500500
+sum=5000050000
 ";
     for mode in ["--interp", "--native"] {
         let (stdout, stderr, code) = run_capture(mode, "deep_recursion.rk");
@@ -10758,6 +10774,78 @@ description = "line table across two files"
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Inlined calls nested inside other inlined calls all hung directly off the
+// function in the debug info, each spanning its lowest to highest address. A
+// debugger asking "what was inlined here" got whichever flat entry came first:
+// a panic three inlines deep read `probe :3 / main :7`, a line in a function
+// that wasn't on the path. Each inlined call now sits under the one it was
+// inlined into and covers only its own code, so the panic reads
+// probe → mid → both → main, with the line of each call.
+#[cfg(target_os = "linux")]
+#[test]
+fn nested_inlined_calls_unwind_through_each_caller_in_debug_info() {
+    let dir = std::env::temp_dir()
+        .join(format!("rask_inlinedwarf_{}_{}", std::process::id(), next_tmp_id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("d.rk");
+    std::fs::write(&src, "\
+func probe(n: i64) -> i64 {
+    if n > 3 { panic(\"big {n}\") }
+    return n * 3 + 1
+}
+func mid(n: i64) -> i64 {
+    return probe(n) + probe(n + 1)
+}
+func both(k: i64) -> i64 {
+    return mid(k) + mid(k + 2)
+}
+func main() {
+    println(\"{both(0)}\")
+    println(\"{both(1)}\")
+}
+").unwrap();
+    let exe = dir.join("d");
+    let built = Command::new(rask_binary())
+        .arg("compile").arg(&src).arg("-o").arg(&exe)
+        .env("RASK_RUNTIME_DIR", runtime_dir())
+        .output()
+        .expect("failed to run rask compile");
+    assert!(built.status.success(), "compile failed: {}", String::from_utf8_lossy(&built.stderr));
+
+    let Ok(dis) = Command::new("objdump").arg("-d").arg("--no-show-raw-insn").arg(&exe).output() else {
+        eprintln!("no objdump here; skipping");
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    };
+    let dis = String::from_utf8_lossy(&dis.stdout);
+    let calls: Vec<String> = dis.lines()
+        .filter(|l| l.contains("call") && l.contains("<rask_panic"))
+        .filter_map(|l| l.split(':').next().map(|a| format!("0x{}", a.trim())))
+        .collect();
+    let Ok(a2l) = Command::new("addr2line").arg("-f").arg("-i").arg("-e").arg(&exe).args(&calls).output() else {
+        eprintln!("no addr2line here; skipping");
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    };
+    let a2l = String::from_utf8_lossy(&a2l.stdout);
+    // Pairs of `function` / `file:line`, innermost first, one chain after another.
+    let rows: Vec<&str> = a2l.lines().collect();
+    let chains: Vec<String> = rows.chunks(2)
+        .map(|p| format!("{}@{}", p[0], p.get(1).and_then(|l| l.rsplit(':').next()).unwrap_or("?")))
+        .collect::<Vec<_>>()
+        .split(|r| r.starts_with("probe@"))
+        .skip(1)
+        .map(|rest| rest.join(" "))
+        .collect();
+    // probe(4) panics: both(1) on line 13 → mid(3) on line 9 → probe(n + 1) on line 6.
+    assert!(
+        chains.iter().any(|c| c == "mid@6 both@9 main@13"),
+        "a panic site should unwind probe → mid@6 → both@9 → main@13; got:\n{a2l}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 const BUILT_MESSAGE_SRC: &str = r#"
 func label(n: i64) -> string {
     return "label number {n} of many"
@@ -11464,18 +11552,18 @@ fn an_overflow_in_an_unwinding_ensure_is_a_reported_secondary_panic() {
 // which has no stack limit check of its own. Done by plain recursion, an
 // 8000-link chain dropped in a task ran past its 1 MiB stack and aborted in
 // the stack guard. The runtime now queues a nested free near the limit
-// instead of recursing. Native only: the interpreter's own drop of a value
-// this deep overflows the Rust stack (#2077), and at depths it
-// survives it takes minutes.
+// instead of recursing.
 #[test]
 fn a_value_too_deep_to_free_recursively_is_freed() {
-    let (stdout, stderr, code) = run_capture("--native", "deep_drop.rk");
-    assert_eq!(code, 0, "{}", stderr);
-    assert_eq!(
-        stdout,
-        "chain 199999\ntree 199999\ntask chain 49999\ntask tree 49999\n",
-        "{}", stderr,
-    );
+    for mode in ["--native", "--interp"] {
+        let (stdout, stderr, code) = run_capture(mode, "deep_drop.rk");
+        assert_eq!(code, 0, "{mode}: {stderr}");
+        assert_eq!(
+            stdout,
+            "chain 199999\ntree 199999\ntask chain 49999\ntask tree 49999\n",
+            "{mode}: {stderr}",
+        );
+    }
 }
 
 // A stack overflow is reported at the function whose entry caught it. A

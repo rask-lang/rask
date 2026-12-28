@@ -378,13 +378,11 @@ All four are useful for other purposes too. The string RC pass is a client of th
 | **CT3: Stdlib dispatch** | Stdlib calls route through an interface — comptime uses pure implementations (no I/O), runtime uses real implementations |
 | **CT4: Step limit** | Backwards branch quota (`ctrl.comptime/CT7`) enforced by counting executed terminators |
 | **CT5: Debug stepping** | Each MIR statement is a step. Comptime debugger hooks in here (post-v1.0) |
-| **CT6: Replaces AST interpreter for comptime** | `rask-interp` stays for `rask run` scripting mode. Comptime switches to MIR interpreter |
+| **CT6: One interpreter** | Comptime, `rask run --interp`, build scripts and the browser playground all run MIR in `rask-miri` |
 
-### Why Not One Interpreter for Everything?
+### Why one interpreter
 
-The AST interpreter has faster startup (skip mono + MIR lowering) which matters for scripting. For comptime, correctness matters more than startup — MIR interpretation guarantees the same behavior as compiled code.
-
-Long-term, the AST interpreter can be retired once MIR interpretation is fast enough for scripting. But that's not a priority — it works fine today.
+There used to be an AST interpreter too, kept for its faster startup. Every feature had to be written twice and the two drifted, so a program could pass under one and fail compiled. I deleted it: running the same MIR against the same C runtime means the interpreter can only disagree with native in how it calls the runtime.
 
 ### Structure
 

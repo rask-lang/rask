@@ -32,90 +32,43 @@ compiler/crates/
 ├── rask-mono/           Stage 6: Eliminate generics
 ├── rask-mir/            Stage 7: Flatten into basic blocks (MIR)
 ├── rask-codegen/        Stage 8: Generate machine code (Cranelift)
-├── rask-miri/           Alternative to 8: run MIR against the C runtime (--interp, comptime, build scripts)
-├── rask-interp/         Playground only: interpret the AST, until the runtime runs on wasm
+├── rask-miri/           Alternative to 8: run MIR against the C runtime (--interp, comptime, build scripts, playground)
 ├── rask-cli/            The `rask` command—dispatches to everything
 ├── rask-diagnostics/    Error formatting (shared by all stages)
 ├── rask-stdlib/         Built-in type methods (print, Vec, etc.)
-├── rask-comptime/       Playground only: comptime on the AST
 ├── rask-fmt/            Code formatter
 ├── rask-lint/           Linter
 ├── rask-describe/       Public API display
 ├── rask-lsp/            Editor integration (Language Server Protocol)
 ├── rask-rt/             Runtime library (green threads, channels)
 ├── rask-spec-test/      Spec validation
-└── rask-wasm/           WebAssembly (experimental)
+└── rask-wasm/           The browser playground: rask-miri and the C runtime on wasm64
 ```
 
 ## The two execution paths
 
-When you run `rask run hello.rk`, the CLI runs each stage in sequence. You can
-read this directly in `rask-cli/src/commands/run.rs`:
-
-```rust
-// 1. Lex
-let lex_result = rask_lexer::Lexer::new(&source).tokenize();
-// 2. Parse
-let mut parse_result = rask_parser::Parser::new(lex_result.tokens).parse();
-// 3. Desugar operators to method calls
-rask_desugar::desugar(&mut parse_result.decls);
-// 4. Resolve names to symbols
-let resolved = rask_resolve::resolve(&parse_result.decls)?;
-// 5. Type check
-let typed = rask_types::typecheck(resolved, &parse_result.decls)?;
-// 6. Execute
-rask_interp::Interpreter::with_args(args).run(&parse_result.decls)?;
-```
-
-After stage 5, the pipeline forks:
+Every path runs the same front end and lowers to the same MIR. What happens to
+the MIR is the fork:
 
 ```
-                    Source Code
-                        │
-                   ┌────▼────┐
-                   │  Lexer  │
-                   └────┬────┘
-                   ┌────▼────┐
-                   │ Parser  │
-                   └────┬────┘
-                   ┌────▼─────┐
-                   │ Desugar  │
-                   └────┬─────┘
-                   ┌────▼─────┐
-                   │ Resolver │
-                   └────┬─────┘
-                   ┌────▼──────┐
-                   │ Typecheck │
-                   └────┬──────┘
-                   ┌────▼───────┐
-                   │ Ownership  │
-                   └────┬───────┘
-                        │
-           ┌────────────┴────────────┐
-           │                         │
-      ┌────▼──────┐          ┌───────▼────────┐
-      │ Interpret │          │ Hidden Params  │
-      │ (rask run)│          └───────┬────────┘
-      └───────────┘          ┌───────▼────────┐
-                             │ Monomorphize   │
-                             └───────┬────────┘
-                             ┌───────▼────────┐
-                             │ MIR Lowering   │
-                             └───────┬────────┘
-                             ┌───────▼────────┐
-                             │ Codegen + Link │
-                             │(rask compile)  │
-                             └────────────────┘
+.rk → Lexer → Parser → Desugar → Resolve → TypeCheck → Comptime → Mono → MIR (ownership check)
+                                                                          │
+                                                ┌─────────────────────────┴──────────┐
+                                                │                                    │
+                                      Codegen + Link (Cranelift)           rask-miri (interpret the CLIF)
+                                      rask run, rask compile, rask build   rask run --interp, comptime,
+                                                                           build scripts, the playground
 ```
 
-- **Interpretation** (`rask run`): Stages 1–6, then the tree-walk interpreter
-  executes the AST directly.
-- **Interpretation via native** (`rask run --native`): Full compilation to a
-  temp binary, execute it, delete it.
-- **Compilation** (`rask compile`): Full pipeline to native binary via
-  Cranelift codegen + C runtime linking.
-- **Build** (`rask build`): Multi-package compilation from `rask.toml`, with `build.rk` scripts,
-  dependency resolution, and profile support.
+- **Native** (`rask run`, `rask compile`, `rask build`): Cranelift codegen,
+  linked against the C runtime. `rask run` builds a temp binary, runs it and
+  deletes it. `rask build` adds `rask.toml`, `build.rk` scripts, dependencies
+  and profiles.
+- **Interpreted** (`rask run --interp`): codegen builds the same Cranelift IR,
+  and `rask-miri` executes it one instruction at a time over real memory,
+  calling the same C runtime: through libffi on a host, directly on wasm64. Comptime and
+  build scripts run the same way, and so does the browser playground
+  (`rask-wasm`), where `spawn` tasks take turns on the one thread.
 
 Each stage also has a CLI command for inspection: `rask lex`, `rask parse`,
 `rask resolve`, `rask check`, `rask mono`, `rask mir`.
@@ -126,7 +79,7 @@ Each stage also has a CLI command for inspection: `rask lex`, `rask parse`,
 |----------|----------------|
 | [Pipeline Stages](docs/01-pipeline.md) | Each compilation stage: what it does, its input/output, key code |
 | [Type System](docs/02-types.md) | Type inference, unification, constraints, how generics work |
-| [Interpreter](docs/03-interpreter.md) | How the tree-walk interpreter executes programs |
+| [Interpreter](docs/03-interpreter.md) | How `rask-miri` runs a program, and how the playground runs it in a browser |
 | [Code Generation](docs/04-codegen.md) | MIR, Cranelift, linking, the C runtime |
 | [Maintainer Guide](docs/05-maintainer.md) | Where to find things, how to add features, Rust cheat sheet |
 

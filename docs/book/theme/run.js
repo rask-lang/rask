@@ -33,13 +33,10 @@
 
     function interpreter() {
         if (!loading) {
-            // Both URLs carry the build stamp; the binary needs its own,
-            // because the glue resolves it relative to `import.meta.url` and
-            // that drops the query.
-            loading = import('/app/pkg/rask_wasm.js?v=dev')
-                .then(async module => {
-                    await module.default({ module_or_path: '/app/pkg/rask_wasm_bg.wasm?v=dev' });
-                    wasm = new module.Playground();
+            loading = import('/app/rask.js?v=dev')
+                .then(module => module.load('/app/pkg/rask.wasm?v=dev'))
+                .then(loaded => {
+                    wasm = loaded;
                     return wasm;
                 })
                 .catch(err => {
@@ -94,18 +91,14 @@
             try {
                 const rask = await interpreter();
                 const program = source();
-                say((tests ? rask.run_tests(program) : rask.run(program)) || '(no output)', 'ok');
+                // HTML, escaped by the Rust side and carrying spans for its
+                // colours.
+                const { ok, html } = await (tests ? rask.test(program) : rask.run(program));
+                out.hidden = false;
+                out.innerHTML = html || '(no output)';
+                out.className = `rask-output ${ok ? 'ok' : 'diag'}`;
             } catch (error) {
-                // A compiler or runtime diagnostic arrives as a string, already
-                // escaped by the Rust side and carrying spans for its colours.
-                // Anything else means the module itself fell over.
-                if (typeof error === 'string') {
-                    out.hidden = false;
-                    out.innerHTML = error;
-                    out.className = 'rask-output diag';
-                } else {
-                    say(`Couldn't start the interpreter: ${error.message || error}`, 'bad');
-                }
+                say(`Couldn't start the interpreter: ${error.message || error}`, 'bad');
             } finally {
                 button.disabled = false;
             }

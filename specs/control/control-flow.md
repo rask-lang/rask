@@ -2,7 +2,7 @@
 <!-- status: decided -->
 <!-- summary: Context-dependent expressions, explicit return, break values, block-scoped labels -->
 <!-- depends: types/enums.md, types/error-types.md -->
-<!-- implemented-by: compiler/crates/rask-parser/, compiler/crates/rask-interp/ -->
+<!-- implemented-by: compiler/crates/rask-parser/, compiler/crates/rask-mir/ -->
 
 # Control Flow
 

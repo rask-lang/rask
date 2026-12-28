@@ -214,9 +214,10 @@ fn pass_entry_points(crates: &Path) -> Vec<String> {
         "rask-resolve/src/lib.rs",
         "rask-check/src/lib.rs",
         "rask-effects/src/lib.rs",
-        "rask-comptime/src/lib.rs",
     ];
-    let prefixes = ["parse", "desugar", "resolve", "check", "infer_effects", "fold_comptime"];
+    // Comptime has no crate of its own: it runs MIR in rask-miri, from the
+    // driver, so its one entry (`fold_comptime`) is the driver's.
+    let prefixes = ["parse", "desugar", "resolve", "check", "infer_effects"];
     source_lines(crates, &libs, &[])
         .into_iter()
         .filter(|(_, _, code)| {
@@ -232,7 +233,7 @@ fn pass_entry_points(crates: &Path) -> Vec<String> {
 fn size_models(crates: &Path) -> Vec<String> {
     let dirs = [
         "rask-mir/src", "rask-codegen/src", "rask-mono/src", "rask-check/src", "rask-compiler/src",
-        "rask-interp/src", "rask-miri/src",
+        "rask-miri/src",
     ];
     // `FieldAccess::size` says how a field is read, not how wide a type is.
     let skip = ["rask-mir/src/operand.rs"];

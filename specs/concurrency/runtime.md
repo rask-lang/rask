@@ -2033,44 +2033,7 @@ using Multitasking {
 
 ## Implementation Notes for Interpreter
 
-**Current interpreter** (compiler/crates/rask-interp) uses a **simplified threading model**:
-
-| Feature | Spec (ideal runtime) | Interpreter (current) |
-|---------|---------------------|----------------------|
-| `spawn { }` | Green tasks (stackless) | OS threads (std::thread::spawn) |
-| Scheduler | M:N work-stealing | 1:1 thread-per-task |
-| Event loop | Central reactor (epoll/kqueue) | None (blocking I/O) |
-| Channels | Async with parking | Sync (std::mpsc::SyncSender) |
-| Context detection | Hidden parameter | Thread-local (TODO) |
-| Affine handles | Compile error + runtime panic | Runtime panic only |
-| Cancellation | Cooperative flag + ensure | Not implemented |
-
-**Why the gap?**
-
-Interpreter is an MVP for validating language semantics, not a full runtime. Building the M:N scheduler, fiber context switching, and pluggable reactor is a multi-month project best suited for the compiled version.
-
-**What works:**
-- ThreadPool (correct implementation, uses OS thread pool)
-- Channels (work correctly but are synchronous blocking)
-- Thread.spawn (correct, creates OS threads)
-- Basic spawn/join/detach (using OS threads)
-
-**What doesn't work:**
-- Scalability: 100k concurrent connections would create 100k OS threads (crash)
-- Transparent I/O pausing: I/O blocks the entire OS thread
-- Cancellation: No cancel flag, no ensure hook execution
-
-**Path to full runtime:**
-
-Planned for compiled version:
-1. Stackful fiber implementation (mmap stack pool, `fiber_switch` in assembly)
-2. M:N scheduler implementation (work-stealing queues)
-3. Pluggable reactor (io_uring on Linux 5.1+, epoll/kqueue/IOCP fallbacks)
-4. Signal-based preemption (safe-point instrumentation + SIGURG handler)
-5. Process-global runtime slot install/uninstall for `using Multitasking` blocks
-6. Static must-use handle checking (must-consume types in type system)
-
-Interpreter remains as-is (OS threads) for semantics validation and examples.
+`rask-miri` calls the same C runtime as compiled code, so `spawn`, channels and join behave the same. The browser playground is the exception: it has one thread, so tasks take turns on it, a task switching away whenever it blocks on a channel, a join, a lock or a sleep. Output matches native for programs that don't depend on timing.
 
 ---
 

@@ -15,6 +15,13 @@ use std::sync::OnceLock;
 
 include!(concat!(env!("OUT_DIR"), "/symbols.rs"));
 
+#[cfg(any(target_arch = "wasm64", test))]
+mod float_text;
+#[cfg(target_arch = "wasm64")]
+mod wasm;
+#[cfg(target_arch = "wasm64")]
+pub use wasm::{set_switch_hook, take_output, Written};
+
 /// The address of runtime function `name`, when `rask_runtime.h` declares it.
 pub fn symbol(name: &str) -> Option<*const c_void> {
     static TABLE: OnceLock<HashMap<&'static str, usize>> = OnceLock::new();
@@ -100,13 +107,17 @@ pub unsafe fn set_origin_files(table: *const *const c_char, count: u64) {
     rask_origin_file_count = count;
 }
 
+#[cfg(not(target_arch = "wasm64"))]
 extern "C" {
     fn rask_runtime_main(argc: c_int, argv: *const *const c_char) -> c_int;
 }
+#[cfg(target_arch = "wasm64")]
+use wasm::run_main as rask_runtime_main;
 
 /// Run the runtime's `main` with `argv`: it sets the process up, calls
 /// `rask_main`, waits for detached tasks, frees the module constants and
-/// returns the exit status. A panic or `exit` ends the process.
+/// returns the exit status. A panic or `exit` ends the process; in the
+/// playground build it ends only the run, and this returns its status.
 ///
 /// # Safety
 /// Once per process, with `set_entry` called first.
@@ -114,17 +125,6 @@ pub unsafe fn run_main(argv: &[*const c_char]) -> c_int {
     let mut v = argv.to_vec();
     v.push(std::ptr::null());
     rask_runtime_main(argv.len() as c_int, v.as_ptr())
-}
-
-/// Give every stack the runtime starts for Rask code — threads and task
-/// fibers — `k` times its usual size.
-///
-/// # Safety
-/// Before the runtime starts any thread or task.
-pub unsafe fn set_stack_scale(k: usize) {
-    let set = symbol("rask_stack_scale_set").expect("rask_runtime.h declares rask_stack_scale_set");
-    let set: unsafe extern "C" fn(usize) = std::mem::transmute(set);
-    set(k);
 }
 
 /// The runtime's allocator (`RaskAllocator` in `rask_runtime.h`): every

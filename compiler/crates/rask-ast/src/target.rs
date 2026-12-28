@@ -14,10 +14,10 @@
 //! needed the width behind a call that took no argument.
 //!
 //! The width is the *target's*, never the compiler host's. The browser
-//! playground is a wasm32 build of the compiler that emits no code: it
-//! interprets, on 64-bit values, so it asks for an x86-64 configuration. Read
-//! from the host, `usize` there was 32 bits and the playground rejected its own
-//! standard library's `n as usize`.
+//! playground is a wasm build of the compiler that emits no code: it
+//! interprets the x86-64 configuration's IR. Read from the host, `usize` was
+//! once 32 bits there and the playground rejected its own standard library's
+//! `n as usize`.
 
 /// What a compilation is for. Copy it freely; it is two words of facts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

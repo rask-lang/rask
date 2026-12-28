@@ -12,17 +12,17 @@ pub mod package;
 pub mod capabilities;
 pub mod semver;
 pub mod features;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 pub mod lockfile;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 pub mod registry;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 pub mod cache;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 pub mod tarball;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 pub mod advisory;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 pub mod signing;
 mod diagnostic;
 
@@ -32,7 +32,7 @@ pub use symbol::{Symbol, SymbolId, SymbolKind, SymbolTable, BuiltinFunctionKind,
 pub use symbol::{is_builtin_type, is_reserved_builtin_fn, is_always_in_scope};
 pub use resolver::Resolver;
 pub use package::{ImportIndex, Package, PackageId, PackageRegistry, PackageError, SourceFile};
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 pub use lockfile::LockFile;
 
 use rask_ast::decl::Decl;
