@@ -58,7 +58,8 @@ test "a chain held in a local, consumed later in the frame" {
         calls += 1
         return x != 6
     })
-    assert calls == 0
+    // Reading `calls` here would be a second name for it while `chain`,
+    // whose predicate writes it, still lives (E0878, mem.closures/MC2).
     assert chain.count() == 2
     assert calls == 3
 }
