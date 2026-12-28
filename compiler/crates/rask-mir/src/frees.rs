@@ -907,6 +907,9 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 MirStmtKind::MovedOut { local } | MirStmtKind::Drop { local } if frame.tracked(local) => {
                     ev.push(Event::HandOver(*local))
                 }
+                MirStmtKind::ScopeEnd { locals } => {
+                    ev.extend(locals.iter().filter(|l| frame.kind(l) == Some(Kind::Moves)).map(|l| Event::Leaves(*l)))
+                }
                 _ => {
                     if let Some(d) = uses::stmt_def(stmt).filter(|d| frame.named(d)) {
                         ev.push(Event::Other(d));
@@ -1057,7 +1060,10 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         // A held capture is the outer frame's to release on a panic, as a
         // `mutate` parameter's slot is the caller's.
         caller_slots: slots.iter().chain(held_captures.iter()).chain(held_aggregates.iter()).copied().collect(),
-        moved_parts: parts.keys().copied().collect(),
+        moved_parts: parts
+            .iter()
+            .map(|(n, p)| (*n, slot_of(&read_from, p.root, p.offset)))
+            .collect(),
     };
     let mut def_count: HashMap<LocalId, usize> = HashMap::new();
     for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
