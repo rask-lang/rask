@@ -90,6 +90,26 @@ impl Edges {
         }
     }
 
+    /// Can a value of this type be shown to hold no rack? A `Vec` or `Map`
+    /// can't: its MIR type doesn't say what it holds. Nor can a pointer.
+    pub(super) fn rack_free(&self, ty: &MirType) -> bool {
+        fn free(fields: &FieldTypes, ty: &MirType, seen: &mut HashSet<u32>) -> bool {
+            match ty {
+                t if t.is_plain_scalar() || t.as_link().is_some() => true,
+                MirType::Buffer => true,
+                MirType::Struct(id) => {
+                    !seen.insert(id.id)
+                        || fields.structs.get(id.id as usize).is_some_and(|tys| tys.iter().all(|t| free(fields, t, seen)))
+                }
+                MirType::Tuple(parts) => parts.iter().all(|p| free(fields, p, seen)),
+                MirType::Array { elem, .. } | MirType::Option(elem) => free(fields, elem, seen),
+                MirType::Result { ok, err } => free(fields, ok, seen) && free(fields, err, seen),
+                _ => false,
+            }
+        }
+        free(&self.fields, ty, &mut HashSet::new())
+    }
+
     /// The node layouts of the racks a value of this type holds, `None`
     /// for a rack whose node layout isn't known here. Empty when it holds
     /// none: handing such a value away frees no rack's nodes.

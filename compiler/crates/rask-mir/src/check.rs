@@ -215,6 +215,8 @@ pub enum LinkLoss {
     RackLeft,
     /// Its rack was freed: `discard r`, or a value holding the rack.
     RackFreed,
+    /// Its rack was freed when the variable holding it went out of scope.
+    RackOutOfScope,
 }
 
 /// One thing the check found wrong.
