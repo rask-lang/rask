@@ -8364,9 +8364,15 @@ impl TypeChecker {
     /// its declaration when it has one.
     pub(super) fn validate_pending_value_sizes(&mut self) {
         let mut seen = std::collections::HashSet::new();
+        // A written type already refused for its size: the value filling it
+        // is the same type, and the same mistake.
+        let written: std::collections::HashSet<Type> = self.errors.iter().filter_map(|e| match e {
+            TypeError::ValueTooLarge { ty, .. } => Some(ty.clone()),
+            _ => None,
+        }).collect();
         for (ty, span, params) in std::mem::take(&mut self.pending_value_sizes) {
             let ty = self.ctx.apply(&ty);
-            if !seen.insert((ty.clone(), params.clone())) {
+            if written.contains(&ty) || !seen.insert((ty.clone(), params.clone())) {
                 continue;
             }
             let mark = self.types.push_implied_type_params(params);

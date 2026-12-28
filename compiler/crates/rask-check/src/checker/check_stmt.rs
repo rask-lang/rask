@@ -159,15 +159,25 @@ impl TypeChecker {
                     // asking for a value nothing can produce, and the type
                     // error would blame the initializer for it.
                     self.reject_annotation_binding_type(ty_str, *name_span);
-                    if let Some(declared) = self.resolve_written(ty_str, *name_span) {
-                        // ER3/ER4: validate `T or E` in let annotation.
-                        self.validate_result_types_in(&declared, *name_span);
-                        self.note_type_bounds(&declared, *name_span);
-                        let init_ty = self.infer_expr_expecting(init, &declared);
-                        (init_ty, Some(declared))
-                    } else {
-                        self.refused_slot(init);
-                        (self.infer_expr(init), None)
+                    match self.resolve_written_shape(ty_str, *name_span) {
+                        Ok(declared) => {
+                            // ER3/ER4: validate `T or E` in let annotation.
+                            self.validate_result_types_in(&declared, *name_span);
+                            self.note_type_bounds(&declared, *name_span);
+                            let init_ty = self.infer_expr_expecting(init, &declared);
+                            (init_ty, Some(declared))
+                        }
+                        // Refused and reported: the initializer is still
+                        // read as filling that shape, so it gets no second
+                        // error for the same line.
+                        Err(shape) => {
+                            self.refused_slot(init);
+                            let init_ty = match shape {
+                                Some(shape) => self.infer_expr_expecting(init, &shape),
+                                None => self.infer_expr(init),
+                            };
+                            (init_ty, None)
+                        }
                     }
                 } else {
                     (self.infer_expr(init), None)
@@ -210,15 +220,25 @@ impl TypeChecker {
                     // asking for a value nothing can produce, and the type
                     // error would blame the initializer for it.
                     self.reject_annotation_binding_type(ty_str, *name_span);
-                    if let Some(declared) = self.resolve_written(ty_str, *name_span) {
-                        // ER3/ER4: validate `T or E` in const annotation.
-                        self.validate_result_types_in(&declared, *name_span);
-                        self.note_type_bounds(&declared, *name_span);
-                        let init_ty = self.infer_expr_expecting(init, &declared);
-                        (init_ty, Some(declared))
-                    } else {
-                        self.refused_slot(init);
-                        (self.infer_expr(init), None)
+                    match self.resolve_written_shape(ty_str, *name_span) {
+                        Ok(declared) => {
+                            // ER3/ER4: validate `T or E` in const annotation.
+                            self.validate_result_types_in(&declared, *name_span);
+                            self.note_type_bounds(&declared, *name_span);
+                            let init_ty = self.infer_expr_expecting(init, &declared);
+                            (init_ty, Some(declared))
+                        }
+                        // Refused and reported: the initializer is still
+                        // read as filling that shape, so it gets no second
+                        // error for the same line.
+                        Err(shape) => {
+                            self.refused_slot(init);
+                            let init_ty = match shape {
+                                Some(shape) => self.infer_expr_expecting(init, &shape),
+                                None => self.infer_expr(init),
+                            };
+                            (init_ty, None)
+                        }
                     }
                 } else {
                     (self.infer_expr(init), None)

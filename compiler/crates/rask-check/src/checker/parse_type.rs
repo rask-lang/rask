@@ -31,11 +31,21 @@ impl TypeChecker {
     /// signatures) has no such scope and would size `Pair<T>` with `T` read
     /// as a concrete type.
     pub(super) fn resolve_written(&mut self, ty: &TypeExpr, span: Span) -> Option<Type> {
+        self.resolve_written_shape(ty, span).ok()
+    }
+
+    /// `resolve_written`, keeping the type of one refused for what it is
+    /// rather than how it's built: too large (VS12) or a fixed array of
+    /// resources (RC6). That type is still the right shape for the value
+    /// that fills it. Left with nothing to go by, `let a: [Heap<Conn>?; 2]
+    /// = [Heap(..), none]` couldn't tell the `none` was an empty optional
+    /// and got a second, wrong error on top of RC6's (#2500).
+    pub(super) fn resolve_written_shape(&mut self, ty: &TypeExpr, span: Span) -> Result<Type, Option<Type>> {
         let resolved = match resolve_type_expr(ty, &self.types) {
             Ok(t) => t,
             Err(e) => {
                 self.errors.push(e.at(span));
-                return None;
+                return Err(None);
             }
         };
         let unknown = self.unknown_type_names(&resolved);
@@ -43,18 +53,18 @@ impl TypeChecker {
             for name in unknown {
                 self.report_unknown_type_name(name, span);
             }
-            return None;
+            return Err(None);
         }
         if let Some((ty, bytes)) = self.types.first_too_large(&resolved) {
             self.errors.push(TypeError::ValueTooLarge { ty, bytes, span });
-            return None;
+            return Err(Some(resolved));
         }
         if let Some(array) = self.types.resource_array(&resolved) {
-            let within = (array != resolved).then_some(resolved);
+            let within = (array != resolved).then(|| resolved.clone());
             self.errors.push(TypeError::ResourceArray { array, within, span });
-            return None;
+            return Err(Some(resolved));
         }
-        Some(resolved)
+        Ok(resolved)
     }
 
     /// Resolve written types with `params` in scope on top of whatever

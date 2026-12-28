@@ -3662,6 +3662,24 @@ fn error_resource_array() {
 }
 
 #[test]
+fn error_refused_written_type_reports_once() {
+    // #2500: a written type the checker refuses for its shape (RC6, VS12)
+    // is reported once. The initializer still fills that shape, so it isn't
+    // blamed again with a mismatch (RC6) or a second size error (VS12).
+    let out = check_output(
+        "import memory.Heap\n@resource\nstruct Conn { id: i32 }\n\
+         func main() {\n    let a: [Heap<Conn>?; 2] = [Heap(Conn(id: 1)), none]\n}\n",
+    );
+    assert!(out.contains("E0860"), "{out}");
+    assert!(!out.contains("E0308"), "no mismatch on the same line: {out}");
+
+    let out = check_output(
+        "func main() {\n    let big: [i64?; 100000000] = [none; 100000000]\n}\n",
+    );
+    assert_eq!(out.matches("E0980").count(), 1, "one size error: {out}");
+}
+
+#[test]
 fn error_cross_task_ownership() {
     // T1–T3 / #296: sending a value over a channel transfers ownership (use
     // after send is use-after-move), a `take` parameter consumes its argument
