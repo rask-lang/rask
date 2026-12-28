@@ -4027,11 +4027,12 @@ impl TypeChecker {
             }
             DeclKind::Const(c) => {
                 let (init_ty, declared_ty) = if let Some(ty) = &c.ty {
-                    if let Some(declared) = self.resolve_written(ty, decl.span) {
-                        let init_ty = self.infer_expr_expecting(&c.init, &declared);
-                        (init_ty, Some(declared))
-                    } else {
-                        (self.infer_expr(&c.init), None)
+                    match self.resolve_written_shape(ty, decl.span) {
+                        Ok(declared) => {
+                            let init_ty = self.infer_expr_expecting(&c.init, &declared);
+                            (init_ty, Some(declared))
+                        }
+                        Err(shape) => (self.infer_into_refused(&c.init, shape), None),
                     }
                 } else {
                     (self.infer_expr(&c.init), None)

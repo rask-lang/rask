@@ -159,16 +159,7 @@ impl TypeChecker {
                     // asking for a value nothing can produce, and the type
                     // error would blame the initializer for it.
                     self.reject_annotation_binding_type(ty_str, *name_span);
-                    if let Some(declared) = self.resolve_written(ty_str, *name_span) {
-                        // ER3/ER4: validate `T or E` in let annotation.
-                        self.validate_result_types_in(&declared, *name_span);
-                        self.note_type_bounds(&declared, *name_span);
-                        let init_ty = self.infer_expr_expecting(init, &declared);
-                        (init_ty, Some(declared))
-                    } else {
-                        self.refused_slot(init);
-                        (self.infer_expr(init), None)
-                    }
+                    self.infer_initializer_of_written(ty_str, *name_span, init)
                 } else {
                     (self.infer_expr(init), None)
                 };
@@ -210,16 +201,7 @@ impl TypeChecker {
                     // asking for a value nothing can produce, and the type
                     // error would blame the initializer for it.
                     self.reject_annotation_binding_type(ty_str, *name_span);
-                    if let Some(declared) = self.resolve_written(ty_str, *name_span) {
-                        // ER3/ER4: validate `T or E` in const annotation.
-                        self.validate_result_types_in(&declared, *name_span);
-                        self.note_type_bounds(&declared, *name_span);
-                        let init_ty = self.infer_expr_expecting(init, &declared);
-                        (init_ty, Some(declared))
-                    } else {
-                        self.refused_slot(init);
-                        (self.infer_expr(init), None)
-                    }
+                    self.infer_initializer_of_written(ty_str, *name_span, init)
                 } else {
                     (self.infer_expr(init), None)
                 };
@@ -407,7 +389,9 @@ impl TypeChecker {
                     }
                 }
                 let ret_ty = if let Some(expr) = value {
-                    let ty = if let Some(expected) = &self.current_return_type.clone() {
+                    let ty = if let Some(shape) = self.refused_return_shape.clone() {
+                        self.infer_into_refused(expr, Some(shape))
+                    } else if let Some(expected) = &self.current_return_type.clone() {
                         // Expecting `T or E`, the value is asked for as the `T`, so
                         // `return 42` infers the ok side's type. An optional is a
                         // `Result` whose error is `none` and isn't peeled: `none`
