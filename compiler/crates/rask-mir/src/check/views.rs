@@ -1233,7 +1233,12 @@ fn refilled_by_its_statement(frame: &Frame, replaces: &Replaces, v: LocalId) -> 
                 // Freeing the old value puts nothing back: `drop(c[0]!)`
                 // releases the box it reads, and is a give-away.
                 && !matches!(s.kind, MirStmtKind::ReleaseSlot { .. })
-                && frame.refills(s, replaces).iter().any(|w| w.covers(r))
+                // The read must be the whole of what's refilled: `s.chain =
+                // Link(v, Heap(s.chain))` moves all of the old value into
+                // the new one. `v = [v[1], v[0]]` reads one element of what
+                // it replaces, and the old array's release frees it.
+                && r.len != u32::MAX
+                && frame.refills(s, replaces).iter().any(|w| w.covers(r) && r.covers(*w))
         })
     })
 }
