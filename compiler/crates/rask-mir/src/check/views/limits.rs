@@ -498,14 +498,16 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                         let wrote = footprint(c).0;
                         if !wrote.is_empty() {
                             writers.extend(super::exclusive::holders_of(frame, program, modes, c));
-                            parts.extend(wrote);
+                            parts.extend(wrote.into_iter().map(|r| (r, c != *closure)));
                         }
                     }
                     parts
                 }
-                _ => frame.changes(stmt, replaces, modes),
+                _ => frame.changes(stmt, replaces, modes).into_iter().map(|r| (r, false)).collect(),
             };
-            for part in parts {
+            // `in_body`: the change is in a closure handed to the call, a
+            // `for` body its sequence runs.
+            for (part, in_body) in parts {
                 let changed = part.root;
                 let live = &live_after[&b.id][si];
                 let here = crate::analysis::uses::stmt_uses(stmt);
@@ -527,7 +529,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 if !changed_seen.insert((changed, holder.clone())) {
                     continue;
                 }
-                found.push(Finding::PointedAtChanged { changed: frame.name_of(changed).unwrap_or_default(), holder, at: stmt.span });
+                found.push(Finding::PointedAtChanged { changed: frame.name_of(changed).unwrap_or_default(), holder, in_body, at: stmt.span });
             }
             let stored: Vec<(LocalId, LocalId)> = match &stmt.kind {
                 MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) } => vec![(*dst, *v)],
