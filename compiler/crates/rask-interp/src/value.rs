@@ -1558,15 +1558,11 @@ impl RngState {
     }
 }
 
-/// A socket as the interpreter holds it. The raw `listen`/`connect`/`accept`
-/// seams in stdlib/net.rk answer a handle the Rask body then inspects: native's
-/// -1 is `Failed` (errno says why) and -2 is `Unresolved`. Closing leaves
-/// `Failed` too.
+/// A socket as the interpreter holds it: `Closed` once `close` took it.
 #[derive(Debug)]
 pub enum Socket<T> {
     Open(T),
-    Failed,
-    Unresolved,
+    Closed,
 }
 
 impl<T> Socket<T> {
@@ -1588,9 +1584,9 @@ impl<T> Socket<T> {
         }
     }
 
-    /// The socket, leaving `Failed` behind.
+    /// The socket, leaving `Closed` behind.
     pub fn take(&mut self) -> Option<T> {
-        match std::mem::replace(self, Socket::Failed) {
+        match std::mem::replace(self, Socket::Closed) {
             Socket::Open(s) => Some(s),
             _ => None,
         }

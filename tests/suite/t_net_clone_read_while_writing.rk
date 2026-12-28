@@ -13,27 +13,33 @@ import time.Duration
 
 test "a read on one clone doesn't hold up a write on another" {
     let listener = net.tcp_listen("127.0.0.1:0")!
+    ensure listener.close()
     let addr = listener.local_addr()
     using Multitasking {
         // Echoes one line back, upper-cased, then closes.
         let echo = spawn {
+            ensure listener.close()
             mut conn = listener.accept()!
+            ensure conn.close()
             mut lines = BufferedReader.new(conn.clone())
+            ensure lines.take().close()
             let line = lines.read_line()!
             conn.write_text("{line.to_uppercase()}\n")!
-            let _ = lines.take().close()
             conn.close()!
             listener.close()!
         }
         ensure echo.detach()
 
         mut conn = net.tcp_connect(addr)!
+        ensure conn.close()
         let reading = conn.clone()
+        ensure reading.close()
         let (got, answer) = Channel<string>.buffered(1)
         let reader = spawn {
+            ensure reading.close()
             mut lines = BufferedReader.new(reading)
+            ensure lines.take().close()
             got.send(lines.read_line()!)!
-            let _ = lines.take().close()
         }
         ensure reader.detach()
 

@@ -434,17 +434,6 @@ fn sockaddr_of(sa: &std::net::SocketAddr) -> (libc::c_int, libc::sockaddr_storag
     }
 }
 
-/// What a failed `bind`/`connect` hands back: `Unresolved` when the address
-/// never became a socket address (no errno, native's -2), else `Failed` with
-/// the error recorded for `IoError.last_os_error()` (native's -1).
-fn failed_socket<T>(e: &std::io::Error) -> Socket<T> {
-    if e.raw_os_error().is_none() && !is_cancelled(e) {
-        return Socket::Unresolved;
-    }
-    set_last_os_error(e);
-    Socket::Failed
-}
-
 impl Interpreter {
     /// The raw seams under `net`'s module functions. `tcp_listen`,
     /// `tcp_connect` and the address check are the Rask bodies in net.rk over
@@ -459,32 +448,34 @@ impl Interpreter {
             // `rask_net_tcp_listen`
             "listen_handle" => {
                 let addr = self.expect_string(&args, 0)?;
-                let socket = match std::net::TcpListener::bind(&addr) {
-                    Ok(listener) => Socket::Open(listener),
-                    Err(e) => failed_socket(&e),
-                };
-                let open = socket.is_open();
-                let arc = Arc::new(Mutex::new(socket));
-                if open {
-                    let ptr = Arc::as_ptr(&arc) as usize;
-                    self.resource_tracker.register_file(ptr, self.env.scope_depth());
+                match std::net::TcpListener::bind(&addr) {
+                    Ok(sock) => {
+                        let arc = Arc::new(Mutex::new(Socket::Open(sock)));
+                        let ptr = Arc::as_ptr(&arc) as usize;
+                        self.resource_tracker.register_file(ptr, self.env.scope_depth());
+                        Ok(Value::some(Value::TcpListener(arc)))
+                    }
+                    Err(e) => {
+                        set_last_os_error(&e);
+                        Ok(Value::none())
+                    }
                 }
-                Ok(Value::TcpListener(arc))
             }
             // `rask_net_tcp_connect`
             "connect_handle" => {
                 let addr = self.expect_string(&args, 0)?;
-                let socket = match connect_cancellable(&addr) {
-                    Ok(stream) => Socket::Open(stream),
-                    Err(e) => failed_socket(&e),
-                };
-                let open = socket.is_open();
-                let arc = Arc::new(Mutex::new(socket));
-                if open {
-                    let ptr = Arc::as_ptr(&arc) as usize;
-                    self.resource_tracker.register_file(ptr, self.env.scope_depth());
+                match connect_cancellable(&addr) {
+                    Ok(sock) => {
+                        let arc = Arc::new(Mutex::new(Socket::Open(sock)));
+                        let ptr = Arc::as_ptr(&arc) as usize;
+                        self.resource_tracker.register_file(ptr, self.env.scope_depth());
+                        Ok(Value::some(Value::TcpConnection(arc)))
+                    }
+                    Err(e) => {
+                        set_last_os_error(&e);
+                        Ok(Value::none())
+                    }
                 }
-                Ok(Value::TcpConnection(arc))
             }
             _ => {
                 // A bodiless `@native` in net.rk (`udp_bind_handle`).
@@ -509,8 +500,8 @@ impl Interpreter {
         _args: Vec<Value>,
     ) -> Result<Value, RuntimeError> {
         match method {
-            // `rask_net_tcp_accept`: the connection, or one with no socket
-            // behind it and the OS error recorded. `accept` is the Rask body
+            // `rask_net_tcp_accept`: the connection, or `none` with the OS
+            // error recorded. `accept` is the Rask body
             // in net.rk that turns the second into an `IoError` (#1562).
             "accept_handle" => {
                 let guard = listener.lock().unwrap();
@@ -523,18 +514,14 @@ impl Interpreter {
                         let ptr = Arc::as_ptr(&arc) as usize;
                         self.resource_tracker
                             .register_file(ptr, self.env.scope_depth());
-                        Ok(Value::TcpConnection(arc))
+                        Ok(Value::some(Value::TcpConnection(arc)))
                     }
                     Err(e) => {
                         set_last_os_error(&e);
-                        Ok(Value::TcpConnection(Arc::new(Mutex::new(Socket::Failed))))
+                        Ok(Value::none())
                     }
                 }
             }
-            // `rask_net_is_invalid` / `rask_net_is_unresolved`: what a failed
-            // seam handed back.
-            "is_invalid" => Ok(Value::Bool(matches!(*listener.lock().unwrap(), Socket::Failed))),
-            "is_unresolved" => Ok(Value::Bool(matches!(*listener.lock().unwrap(), Socket::Unresolved))),
             "close" => {
                 if !listener.lock().unwrap().is_open() {
                     return Ok(make_result_ok(Value::Unit));
@@ -590,10 +577,6 @@ impl Interpreter {
         args: Vec<Value>,
     ) -> Result<Value, RuntimeError> {
         match method {
-            // `rask_net_is_invalid`: a failed syscall's handle, which is what
-            // `accept_handle` hands back when the accept fails.
-            "is_invalid" => Ok(Value::Bool(matches!(*stream.lock().unwrap(), Socket::Failed))),
-            "is_unresolved" => Ok(Value::Bool(matches!(*stream.lock().unwrap(), Socket::Unresolved))),
             // `rask_net_read_bytes` / `rask_net_write_bytes`: the bytes or
             // `none`, a count or -1, with the OS error recorded. `read_bytes`,
             // `write_bytes`, `read_text` and `write_text` are the Rask bodies

@@ -7,27 +7,25 @@ extend net {
     /// Listen for TCP connections on the given address.
     public func tcp_listen(addr: string) -> TcpListener or IoError {
         try net.check_addr(addr)
-        let l = net.listen_handle(addr)
-        if l.is_unresolved() {
+        if !net.resolves(addr) {
             return IoError.Other("could not resolve {addr}")
         }
-        if l.is_invalid() {
-            return IoError.last_os_error()
+        if net.listen_handle(addr) is TcpListener as l {
+            return l
         }
-        return l
+        return IoError.last_os_error()
     }
 
     /// Connect to a remote TCP address. Returns a connection or error.
     public func tcp_connect(addr: string) -> TcpConnection or IoError {
         try net.check_addr(addr)
-        let c = net.connect_handle(addr)
-        if c.is_unresolved() {
+        if !net.resolves(addr) {
             return IoError.Other("could not resolve {addr}")
         }
-        if c.is_invalid() {
-            return IoError.last_os_error()
+        if net.connect_handle(addr) is TcpConnection as c {
+            return c
         }
-        return c
+        return IoError.last_os_error()
     }
 
     /// An address is a host *and* a port.
@@ -74,16 +72,24 @@ extend net {
     @blocks
     func resolve_raw(host: string) -> Vec<string>? {}
 
-    /// The raw `bind`/`listen` pair. -1 means the syscall failed and errno says
-    /// why; -2 means the address named nothing that resolves.
+    /// Whether `addr` names an IPv4 address. Asked before the socket is made:
+    /// a socket is a resource, and a constructor that answered "unresolved"
+    /// through the handle itself had a handle on every path to account for.
+    /// Asked apart from the errno-setting failures because `getaddrinfo`
+    /// doesn't set errno: `last_os_error()` answered "Success (os error 0)".
+    @native("rask_net_resolves")
+    @blocks
+    func resolves(addr: string) -> bool {}
+
+    /// The raw `bind`/`listen` pair: `none` with errno set when it fails.
     @native("rask_net_tcp_listen")
     @blocks
-    func listen_handle(addr: string) -> TcpListener {}
+    func listen_handle(addr: string) -> TcpListener? {}
 
-    /// The raw `connect`. Same -1/-2 convention as `listen_handle`.
+    /// The raw `connect`: `none` with errno set when it fails.
     @native("rask_net_tcp_connect")
     @blocks
-    func connect_handle(addr: string) -> TcpConnection {}
+    func connect_handle(addr: string) -> TcpConnection? {}
 }
 
 /// A listening TCP socket.
@@ -91,41 +97,23 @@ extend net {
 /// Declared here rather than only in the type registry: without a struct
 /// declaration, `self.accept_handle()` inside `extend TcpListener` mangled to
 /// `Self_accept_handle` and codegen couldn't find it.
+@resource
 @handle
 public struct TcpListener { }
 
 extend TcpListener {
     /// Accept an incoming TCP connection.
     public func accept(self) -> TcpConnection or IoError {
-        let c = self.accept_handle()
-        if c.is_invalid() {
-            return IoError.last_os_error()
+        if self.accept_handle() is TcpConnection as c {
+            return c
         }
-        return c
+        return IoError.last_os_error()
     }
 
-    /// The raw `accept`, -1 on failure.
+    /// The raw `accept`: `none` with errno set when it fails.
     @native("rask_net_tcp_accept")
     @blocks
-    func accept_handle(self) -> TcpConnection {}
-
-    /// True when the handle is a failed syscall's -1.
-    ///
-    /// The check lives in Rask because only Rask can build an `IoError` — the
-    /// runtime reports failure as -1, and the adapter that turned a negative
-    /// return into the error side put that -1 in the payload. Reading -1 as an
-    /// `IoError` tag is an out-of-range match, which traps: SIGILL on the first
-    /// refused connection (#863). `fs.open` had this shape too (#858) until its
-    /// native returned `File?`.
-    @native("rask_net_is_invalid")
-    func is_invalid(self) -> bool {}
-
-    /// True when the runtime's -2 came back: the address parsed but named
-    /// nothing that resolves. Kept apart from `is_invalid` because
-    /// `getaddrinfo` doesn't set errno — asking `last_os_error()` about it
-    /// answered "Success (os error 0)" for a failure.
-    @native("rask_net_is_unresolved")
-    func is_unresolved(self) -> bool {}
+    func accept_handle(self) -> TcpConnection? {}
 
     /// Get the local address the listener is bound to.
     @native("rask_net_local_addr")
@@ -143,6 +131,7 @@ extend TcpListener {
 }
 
 /// A TCP connection (socket).
+@resource
 @handle
 public struct TcpConnection { }
 
@@ -245,15 +234,6 @@ extend TcpConnection {
     /// Clone the connection handle.
     @native("rask_net_clone")
     public func clone(self) -> TcpConnection {}
-
-    /// True when the handle is a failed syscall's -1. See `TcpListener.is_invalid`.
-    @native("rask_net_is_invalid")
-    func is_invalid(self) -> bool {}
-
-    /// True when the address named nothing that resolves. See
-    /// `TcpListener.is_unresolved`.
-    @native("rask_net_is_unresolved")
-    func is_unresolved(self) -> bool {}
 }
 
 // ─── UDP ────────────────────────────────────────────────────
@@ -271,12 +251,6 @@ extend net {
         }
         return IoError.last_os_error()
     }
-
-    /// Whether `addr` names an IPv4 address. Asked before the bind because a
-    /// socket is a resource: a bind that answered "invalid" through the
-    /// handle itself had a handle on every path to account for.
-    @native("rask_net_resolves")
-    func resolves(addr: string) -> bool {}
 
     /// The raw `socket`/`bind`: `none` with errno set when it fails.
     @native("rask_net_udp_bind")

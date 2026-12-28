@@ -20,52 +20,47 @@
 //   4. `tcp_listen("not-an-address")` succeeded. The runtime filled in whichever
 //      half of "host:port" was missing, so it bound 0.0.0.0:0 and handed back a
 //      listener. `tcp_listen("127.0.0.1:99999")` bound port 34463.
-//
-// One thing still differs and isn't tested here: `clone` on a connection dups
-// the descriptor natively and shares one stream on the interpreter, so closing
-// the original ends the connection on one backend and not the other.
 
 import net
 import io.IoError
-import net.TcpConnection
-import net.TcpListener
 
 // Everything the happy path does, in one function so the handles stay in scope.
 func echo_once(payload: string) -> string or IoError {
     mut listener = try net.tcp_listen("127.0.0.1:0")
+    ensure listener.close()
     let addr = listener.local_addr()
     mut client = try net.tcp_connect(addr)
+    ensure client.close()
     mut server = try listener.accept()
+    ensure server.close()
 
     try client.write_text(payload)
     let _ = client.close()
 
     let text = server.read_text()
-    let _ = server.close()
-    let _ = listener.close()
     return try text
 }
 
 func echo_bytes(payload: Vec<u8>) -> Vec<u8> or IoError {
     mut listener = try net.tcp_listen("127.0.0.1:0")
+    ensure listener.close()
     let addr = listener.local_addr()
     mut client = try net.tcp_connect(addr)
+    ensure client.close()
     mut server = try listener.accept()
+    ensure server.close()
 
     try client.write_bytes(payload)
     let _ = client.close()
 
     let got = server.read_bytes()
-    let _ = server.close()
-    let _ = listener.close()
     return try got
 }
 
 func bound_addr() -> string or IoError {
     mut listener = try net.tcp_listen("127.0.0.1:0")
-    let addr = listener.local_addr()
-    let _ = listener.close()
-    return addr
+    ensure listener.close()
+    return listener.local_addr()
 }
 
 test "std.net — a listener binds loopback on a real port" {
@@ -126,86 +121,49 @@ test "std.net — an empty payload reads as empty" {
     }
 }
 
+// Why a connect or listen failed, or "ok" when it didn't.
+func connect_error(addr: string) -> string {
+    let c = net.tcp_connect(addr) catch e => {
+        return e.message()
+    }
+    ensure c.close()
+    return "ok"
+}
+
+func listen_error(addr: string) -> string {
+    let l = net.tcp_listen(addr) catch e => {
+        return e.message()
+    }
+    ensure l.close()
+    return "ok"
+}
+
 // This used to be a SIGILL: the -1 the syscall returned became the error
 // payload, and matching it as an `IoError` tag trapped.
 test "std.net — a refused connection is an error, not a trap" {
-    let c = net.tcp_connect("127.0.0.1:1")
-    if c is TcpConnection as conn {
-        assert false
-    } else as e {
-        assert e.message().contains("refused")
-    }
+    assert connect_error("127.0.0.1:1").contains("refused")
 }
 
-// A name that resolves to nothing says so. The interpreter answers this from
-// the same Rask body as native since #1562; its Rust copy built the message
-// itself.
-test "std.net — an unresolvable host says it didn't resolve" {
-    let c = net.tcp_connect("no-such-host.invalid:80")
-    if c is TcpConnection as conn {
-        assert false
-    } else as e {
-        assert e.message() == "could not resolve no-such-host.invalid:80"
-    }
+// getaddrinfo doesn't set errno, so asking the OS why answered "Success
+// (os error 0)" for a failure. It's its own case, and the interpreter answers
+// it from the same Rask body as native since #1562.
+test "std.net — a name that resolves to nothing says so" {
+    assert connect_error("no-such-host.invalid:80") == "could not resolve no-such-host.invalid:80"
+    assert listen_error("no-such-host.invalid:80") == "could not resolve no-such-host.invalid:80"
 }
 
 // An address is a host and a port. The runtime used to fill in the missing half.
 test "std.net — a malformed address is refused, not guessed at" {
-    let no_colon = net.tcp_listen("not-an-address")
-    if no_colon is TcpListener as l {
-        assert false
-    } else as e {
-        assert e.message() == "invalid socket address"
-    }
-
-    let no_host = net.tcp_listen(":8080")
-    if no_host is TcpListener as l {
-        assert false
-    } else as e {
-        assert e.message() == "invalid socket address"
-    }
-
-    let no_port = net.tcp_connect("127.0.0.1")
-    if no_port is TcpConnection as c {
-        assert false
-    } else as e {
-        assert e.message() == "invalid socket address"
-    }
-
-    // 99999 & 0xFFFF is 34463 — native bound that and reported success.
+    assert listen_error("not-an-address") == "invalid socket address"
+    assert listen_error(":8080") == "invalid socket address"
+    assert connect_error("127.0.0.1") == "invalid socket address"
 }
 
+// 99999 & 0xFFFF is 34463: native bound that and reported success.
 test "std.net — a port outside 0..65535 is refused" {
-    let empty = net.tcp_connect("127.0.0.1:")
-    if empty is TcpConnection as c {
-        assert false
-    } else as e {
-        assert e.message() == "invalid port value"
-    }
-
-    let words = net.tcp_connect("127.0.0.1:notanumber")
-    if words is TcpConnection as c {
-        assert false
-    } else as e {
-        assert e.message() == "invalid port value"
-    }
-    let too_big = net.tcp_listen("127.0.0.1:99999")
-    if too_big is TcpListener as l {
-        assert false
-    } else as e {
-        assert e.message() == "invalid port value"
-    }
-}
-
-// getaddrinfo doesn't set errno, so asking the OS why answered "Success
-// (os error 0)" for a failure. It's its own case now.
-test "std.net — a name that resolves to nothing says so" {
-    let u = net.tcp_connect("no-such-host.invalid:80")
-    if u is TcpConnection as c {
-        assert false
-    } else as e {
-        assert e.message() == "could not resolve no-such-host.invalid:80"
-    }
+    assert connect_error("127.0.0.1:") == "invalid port value"
+    assert connect_error("127.0.0.1:notanumber") == "invalid port value"
+    assert listen_error("127.0.0.1:99999") == "invalid port value"
 }
 
 func main() {}
