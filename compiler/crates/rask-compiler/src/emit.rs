@@ -1420,6 +1420,10 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
         }
         for (j, at) in calls(i) {
             let mut path = vec![j];
+            // One copy through a call is one mistake: `push_all` clones each
+            // element, and saying so again for the `clone` inside it adds
+            // nothing.
+            let mut copy_reported = false;
             blame_instance(j, &mut path, &findings, &functions, &calls, &mut |chain, blamed, inst| {
                 use rask_mir::check::Finding;
                 use rask_mir::check::error::OwnershipErrorKind as K;
@@ -1433,6 +1437,18 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         holder: loss.holder,
                         at: loss.at,
                     },
+                    Blamed::Copy(_) if copy_reported => return,
+                    Blamed::Copy(c) => {
+                        copy_reported = true;
+                        K::CopyHandleInGenericInstance {
+                            chain,
+                            method: c.method.clone(),
+                            ty: c.ty.clone(),
+                            handle: c.handle.clone(),
+                            boxed: c.boxed,
+                            at: c.at,
+                        }
+                    }
                     Blamed::Replace(r) => K::ReplaceLentInGenericInstance {
                         chain,
                         param: r.param.clone(),
@@ -1503,6 +1519,7 @@ enum Blamed<'f> {
     Element(&'f rask_mir::ElementLoss),
     Take(&'f rask_mir::PlainTake),
     Replace(&'f rask_mir::LentReplacement),
+    Copy(&'f rask_mir::HandleCopy),
 }
 
 /// A mistake in a copy of a generic body that the caller's choice of types
@@ -1537,6 +1554,9 @@ fn blame_instance<'f, I: Iterator<Item = (usize, Span)>>(
     }
     for r in &inst.lent_replacements {
         report(chain(path), Blamed::Replace(r), inst);
+    }
+    for c in &inst.handle_copies {
+        report(chain(path), Blamed::Copy(c), inst);
     }
     for (k, _) in calls(j) {
         if path.contains(&k) {

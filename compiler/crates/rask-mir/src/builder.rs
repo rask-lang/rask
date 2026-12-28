@@ -304,6 +304,18 @@ impl BlockBuilder {
         }
     }
 
+    /// A copy this instance can't make: see `InstanceOf::handle_copies`.
+    pub fn note_handle_copy(&mut self, copy: crate::HandleCopy) {
+        if let Some(instance) = self.function.instance.as_mut() {
+            instance.handle_copies.push(copy);
+        }
+    }
+
+    /// This function is a copy of a generic body.
+    pub fn in_instance(&self) -> bool {
+        self.function.instance.is_some()
+    }
+
     /// `local` holds a value that has to be consumed exactly once.
     pub fn note_linear(&mut self, local: LocalId, owed: crate::Owed) {
         self.function.linear_locals.insert(local, owed);

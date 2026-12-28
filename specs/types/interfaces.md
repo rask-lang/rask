@@ -75,7 +75,7 @@ Creating an `any Interface` value heap-allocates the concrete data.
 |------|-------------|
 | **TR9: Heap allocation** | `any Interface` heap-allocates the concrete value and constructs a fat pointer (data pointer + vtable pointer) |
 | **TR10: Owned data** | `any Interface` owns its heap data — same ownership model as Vec or string |
-| **TR11: Move-only** | `any Interface` is never Copy; assignment moves. Cloneable only if the interface provides a clone method. A `Vec`, `Map`, tuple or struct holding one doesn't clone either: its copy would share the boxed value (E0965) |
+| **TR11: Move-only** | `any Interface` is never Copy; assignment moves. Cloneable only if the interface provides a clone method. A `Vec`, `Map`, tuple or struct holding one doesn't clone either: its copy would share the boxed value (E0965). A generic body that clones a `T`, or copies a `Vec<T>`'s elements (`chunks`, `push_all`), is checked again for each type it's called with, and a call that makes `T` such a box is refused there |
 
 The `as any Interface` cast marks the allocation site (TR5).
 

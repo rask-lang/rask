@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a generic body copies values its caller made uncopyable
+// Rejects: `clone`, `chunks` and `push_all` on a `T` or `Vec<T>`, called with
+// `T` = `any Grows` or `T` = `Random`
+//
+// The checker passes the generic body, where `T` clones. Called with an
+// `any Grows`, each copy would point at the same `Bag`, so growing one grew the
+// other; called with a `Random`, both copies would free one block. So each
+// instance is checked again and the call that chose the type is refused (E1000,
+// #2406).
+
+import random.Random
+
+struct Bag { public items: Vec<i64> }
+interface Grows {
+    func grow(mutate self, n: i64)
+    func size(self) -> i64
+}
+Bag implements Grows {}
+extend Bag {
+    public func grow(mutate self, n: i64) { for i in 0..n { self.items.push(i) } }
+    public func size(self) -> i64 { return self.items.len().to<i64>()! }
+}
+
+func dup<T>(v: Vec<T>) -> Vec<Vec<T>> { return v.chunks(1) }
+func cl<T>(v: Vec<T>) -> Vec<T> { return v.clone() }
+func pa<T>(mutate w: Vec<T>, v: Vec<T>) { w.push_all(v.as_sequence()) }
+func one<T>(x: T) -> T { return x.clone() }
+func outer<T>(v: Vec<T>) -> i64 { return dup(v).len().to<i64>()! }
+
+func boxes() {
+    mut v: Vec<any Grows> = Vec.new()
+    v.push(Bag(items: Vec.new()))
+    // ERROR: `chunks` copies each box [E1000]
+    let a = dup(v)
+    // ERROR: so does the Vec's `clone` [E1000]
+    let b = cl(v)
+    mut w: Vec<any Grows> = Vec.new()
+    // ERROR: and `push_all` [E1000]
+    pa(mutate w, v)
+    // ERROR: a bare box has no `clone` [E1000]
+    let c = one(v[0])
+    // ERROR: one generic deeper [E1000]
+    let n = outer(v)
+}
+
+func handles() {
+    // ERROR: a `Random` is a handle the runtime frees [E1000]
+    let r = one(Random.from_seed(1))
+}
+
+// FIX: the same generics on values that clone
+func plain() {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    let a = dup(v)
+    let b = cl(v)
+    mut w: Vec<i64> = Vec.new()
+    pa(mutate w, v)
+    let c = one(v[0])
+    let n = outer(v)
+}
+
+func main() {
+    boxes()
+    handles()
+    plain()
+}

@@ -518,6 +518,31 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 )
             }
 
+            CopyHandleInGenericInstance { chain, method, ty, handle, boxed, at } => {
+                let func = chain.last().map(String::as_str).unwrap_or("?");
+                let via = if chain.len() > 1 {
+                    format!(" (reached through {})", chain.iter().map(|c| format!("`{}`", c)).collect::<Vec<_>>().join(" → "))
+                } else {
+                    String::new()
+                };
+                let what = if method == "clone" {
+                    format!("clones `{}`", ty)
+                } else {
+                    format!("copies the elements of `{}` with `{}`", ty, method)
+                };
+                let why = if *boxed {
+                    "each copy would share the boxed value with the original, so a change through one would show in the other, and two tasks could write it at once. The body is checked against each type it's called with [type.interfaces/TR11, type.generics/G6]"
+                } else {
+                    "a copy duplicates the handle's pointer, and then both copies would free the same block. The body is checked against each type it's called with [type.generics/G6]"
+                };
+                Diagnostic::error(format!("`{}` {}, and `{}` has no `clone`", func, what, handle))
+                    .with_code("E1000")
+                    .with_primary(self.span, format!("this call makes it copy `{}`{}", handle, via))
+                    .with_secondary(*at, format!("the copy, in `{}`", func))
+                    .with_fix(format!("move the values where they're wanted instead of copying them in `{}`, or call it with a type that clones", func))
+                    .with_why(why)
+            }
+
             ReplaceLentInGenericInstance { chain, param, ty, at } => {
                 let func = chain.last().map(String::as_str).unwrap_or("?");
                 Diagnostic::error(format!(

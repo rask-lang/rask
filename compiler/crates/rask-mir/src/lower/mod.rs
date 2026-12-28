@@ -5452,6 +5452,7 @@ impl<'a> MirLowerer<'a> {
                     .collect(),
                 plain_takes: Vec::new(),
                 lent_replacements: Vec::new(),
+                handle_copies: Vec::new(),
             });
         }
         // A stdlib method that hands back a view says so in its declaration;

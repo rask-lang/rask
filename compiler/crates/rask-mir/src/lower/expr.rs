@@ -6363,6 +6363,43 @@ impl<'a> MirLowerer<'a> {
         Some((MirOperand::Local(dst), ret_ty))
     }
 
+    /// type.interfaces/TR11 per instance: `clone`, or a method that copies a
+    /// container's elements into storage (`chunks`, `push_all`), on a value
+    /// that here holds an `any I` box or a handle with no `clone`. The checker
+    /// passed the generic body, where `T` clones, so a generic copy records
+    /// it for the call that chose the type. Returns the handle for a `clone`,
+    /// which has nothing to run.
+    fn note_handle_copy(&mut self, expr: &Expr, object: &Expr, method: &str, args: &[CallArg]) -> Option<String> {
+        let recv = self.ctx.lookup_raw_type(object.id)?;
+        let defs = self.ctx.type_defs;
+        let cloned = method == "clone" && args.is_empty();
+        let handle = if cloned {
+            defs.uncloneable_handle(&recv)?
+        } else {
+            if !self.builder.in_instance() {
+                return None;
+            }
+            let Type::Generic { base, args } = &*recv else { return None };
+            if !rask_check::TypeTable::is_obligation_container(&defs.type_name(*base))
+                || !defs.copies_into_storage(*base, method)
+            {
+                return None;
+            }
+            args.iter().find_map(|a| match a {
+                rask_types::GenericArg::Type(t) => defs.uncloneable_handle(t),
+            })?
+        };
+        let shown = defs.display_type_names(&handle).to_string();
+        self.builder.note_handle_copy(crate::HandleCopy {
+            method: method.to_string(),
+            ty: defs.display_type_names(&recv).to_string(),
+            handle: shown.clone(),
+            boxed: matches!(handle, Type::InterfaceObject { .. }),
+            at: expr.span,
+        });
+        cloned.then_some(shown)
+    }
+
     fn lower_method_call(
         &mut self,
         expr: &Expr,
@@ -6373,6 +6410,26 @@ impl<'a> MirLowerer<'a> {
         let method = method.to_string();
         let method = &method;
         self.note_element_loss(expr, method);
+        if let Some(handle) = self.note_handle_copy(expr, object, method, args) {
+            // Nothing runs this. In a generic copy the call that chose the
+            // type is refused; elsewhere it's a stdlib body (`push_all`)
+            // reached only through a method that declares it copies
+            // elements, which its caller is refused for. The panic is the
+            // backstop if a declaration is missing.
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: None,
+                func: FunctionRef::internal("panic".to_string()),
+                args: vec![MirOperand::Constant(MirConst::String(format!(
+                    "compiler bug: a clone of `{handle}`, which has no `clone`, was let through"
+                )))],
+            }));
+            self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Unreachable));
+            let after = self.builder.create_block();
+            self.builder.switch_to_block(after);
+            let ty = self.ctx.lookup_node_type(expr.id).unwrap_or(MirType::Void);
+            let dst = self.builder.alloc_temp(ty.clone());
+            return Ok((MirOperand::Local(dst), ty));
+        }
         if let Some(param) = self.ctx.typed.and_then(|t| t.generic_shared_takes.get(&expr.id)) {
             self.builder.note_generic_take(param, expr.span);
         }

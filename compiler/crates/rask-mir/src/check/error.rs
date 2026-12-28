@@ -758,6 +758,20 @@ pub enum OwnershipErrorKind {
         at: Span,
     },
 
+    /// type.interfaces/TR11 per instantiation: a generic body clones a `T`,
+    /// or copies a container's elements, and this call makes them hold an
+    /// `any I` box or a handle with no `clone`.
+    CopyHandleInGenericInstance {
+        chain: Vec<String>,
+        /// `clone`, or the element-copying method.
+        method: String,
+        /// What gets copied, here.
+        ty: String,
+        handle: String,
+        boxed: bool,
+        at: Span,
+    },
+
     /// conc.async/S5 per instantiation: a leaving task in a generic body reads
     /// a borrowed `x: T`, and this call makes `T` a type that moves.
     TaskBorrowInGenericInstance {
