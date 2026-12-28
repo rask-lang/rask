@@ -1512,6 +1512,7 @@ mod tests {
         TypeDef::Enum {
             name: name.to_string(),
             type_params: vec![],
+            comptime_params: Vec::new(),
             variant_decls: variants
                 .iter()
                 .map(|(_, tys)| rask_types::VariantDecl {
@@ -1902,6 +1903,7 @@ mod tests {
         TypeDef::Struct {
             name: name.to_string(),
             type_params: vec![],
+            comptime_params: Vec::new(),
             field_decls: vec![rask_types::MemberDecl::default(); fields.len()],
             fields: fields.into_iter().map(|(n, ty)| (n.to_string(), written(ty))).collect(),
             methods: vec![],

@@ -2029,6 +2029,7 @@ mod tests {
         let ring = types.register_type(TypeDef::Struct {
             name: "Ring".to_string(),
             type_params: vec!["T".to_string()],
+            comptime_params: Vec::new(),
             fields: vec![],
             methods: vec![show()],
             is_resource: false,
@@ -2048,6 +2049,7 @@ mod tests {
         let coin = types.register_type(TypeDef::Struct {
             name: "Coin".to_string(),
             type_params: vec![],
+            comptime_params: Vec::new(),
             fields: vec![],
             methods: vec![show()],
             is_resource: false,
@@ -2067,6 +2069,7 @@ mod tests {
         let blob = types.register_type(TypeDef::Struct {
             name: "Blob".to_string(),
             type_params: vec![],
+            comptime_params: Vec::new(),
             fields: vec![],
             methods: vec![],
             is_resource: false,

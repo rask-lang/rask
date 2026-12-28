@@ -509,6 +509,7 @@ impl TypeTable {
         let option_id = self.register_type(TypeDef::Enum {
             name: "Option".to_string(),
             type_params: vec!["T".to_string()],
+            comptime_params: Vec::new(),
             variants: vec![
                 ("Some".to_string(), vec![Type::Var(TypeVarId(0))]),
                 ("None".to_string(), vec![]),
@@ -527,6 +528,7 @@ impl TypeTable {
         let result_id = self.register_type(TypeDef::Enum {
             name: "Result".to_string(),
             type_params: vec!["T".to_string(), "E".to_string()],
+            comptime_params: Vec::new(),
             variants: vec![
                 ("Ok".to_string(), vec![Type::Var(TypeVarId(0))]),
                 ("Err".to_string(), vec![Type::Var(TypeVarId(1))]),
@@ -549,6 +551,7 @@ impl TypeTable {
         let ordering = self.register_type(TypeDef::Enum {
             name: "Ordering".to_string(),
             type_params: vec![],
+            comptime_params: Vec::new(),
             variants: rask_stdlib::ORDERING_VARIANTS
                 .iter()
                 .map(|v| (v.to_string(), vec![]))
