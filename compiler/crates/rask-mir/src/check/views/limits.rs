@@ -110,22 +110,24 @@ fn set(limits: &mut Limits, to: LocalId, from: BTreeSet<Limit>) {
 
 pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::Replaces, modes: &Modes) -> Vec<Finding> {
     let func = frame.func;
-    // What the closure `h` touches of what it captured.
-    let footprints: std::cell::RefCell<std::collections::HashMap<LocalId, Vec<super::Region>>> = Default::default();
-    // Whether `h` reaches `part`: a closure reading `w.width` doesn't hold
-    // `w.xs` (mem.borrowing/F4). A holder that isn't a closure, or one whose
-    // footprint says nothing of that variable, holds all of it.
+    // A closure's footprint: what it writes, then what it reads.
+    type Footprint = (Vec<super::Region>, Vec<super::Region>);
+    let footprints: std::cell::RefCell<std::collections::HashMap<LocalId, Footprint>> = Default::default();
+    let footprint = |h: LocalId| -> Footprint {
+        footprints.borrow_mut().entry(h).or_insert_with(|| super::tasks::footprint(frame, program, h)).clone()
+    };
     let reaches = |h: LocalId, part: super::Region| {
         if !frame.closure_fn.contains_key(&h) {
             return true;
         }
-        let mut cache = footprints.borrow_mut();
-        let touched = cache.entry(h).or_insert_with(|| {
-            let (w, r) = super::tasks::footprint(frame, program, h);
-            w.into_iter().chain(r).collect()
-        });
-        let mine: Vec<&super::Region> = touched.iter().filter(|x| x.root == part.root).collect();
+        let (w, r) = footprint(h);
+        let mine: Vec<&super::Region> = w.iter().chain(&r).filter(|x| x.root == part.root).collect();
         mine.is_empty() || mine.iter().any(|x| x.overlaps(part))
+    };
+    // A closure that writes `part` itself shares the variable with the one
+    // being called (`let g = f.clone()`); it is another writer, not a reader.
+    let writes = |h: LocalId, part: super::Region| {
+        frame.closure_fn.contains_key(&h) && footprint(h).0.iter().any(|x| x.root == part.root && x.overlaps(part))
     };
     let ty_of = |l: LocalId| func.locals.iter().chain(&func.params).find(|x| x.id == l).map(|x| &x.ty);
     let named = |l: LocalId| func.locals.iter().chain(&func.params).any(|x| x.id == l && x.name.is_some());
@@ -476,12 +478,13 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
             // (a `for` body run by a sequence), writes. Those closures and
             // whatever carries them are the writers, not readers.
             let mut writers: HashSet<LocalId> = HashSet::new();
+            let called_closure = matches!(stmt.kind, MirStmtKind::ClosureCall { .. });
             let parts = match &stmt.kind {
                 MirStmtKind::ClosureCall { closure, args, .. } => {
                     let mut parts = Vec::new();
                     let called = std::iter::once(*closure).chain(args.iter().filter_map(crate::analysis::uses::operand_local));
                     for c in called.filter(|c| frame.closure_fn.contains_key(c)) {
-                        let wrote = super::tasks::footprint(frame, program, c).0;
+                        let wrote = footprint(c).0;
                         if !wrote.is_empty() {
                             writers.extend(super::exclusive::holders_of(frame, program, modes, c));
                             parts.extend(wrote);
@@ -498,6 +501,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 let mut holders = state.limits.iter().filter(|(h, lims)| {
                     **h != changed
                         && !writers.contains(h)
+                        && !(called_closure && writes(**h, part))
                         && (live.contains(h) || here.contains(h))
                         && lims.iter().any(|&(l, link, _)| l == changed && !link)
                         && reaches(**h, part)

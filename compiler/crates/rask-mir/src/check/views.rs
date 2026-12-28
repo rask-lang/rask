@@ -769,9 +769,15 @@ impl<'a> Frame<'a> {
         out.extend(self.element_writes(stmt, replaces));
         out.extend(self.refills(stmt, replaces));
         // A write to an element, or through a name bound to a place
-        // (`for mutate x in v`), changes what holds it.
+        // (`for mutate x in v`), changes what holds it. Assigning any other
+        // name rebinds it: `g = ...` changes `g`, not the container `g` was
+        // read out of.
+        let rebinds = match &stmt.kind {
+            MirStmtKind::Assign { dst, .. } if !self.place_bound.contains_key(dst) => Some(*dst),
+            _ => None,
+        };
         out.into_iter()
-            .map(|r| match self.containers.get(&r.root) {
+            .map(|r| match self.containers.get(&r.root).filter(|_| rebinds != Some(r.root)) {
                 Some(c) => *c,
                 None => match self.place_bound.get(&r.root) {
                     Some(a) => self.containers.get(a).copied().unwrap_or_else(|| part(*a)),
