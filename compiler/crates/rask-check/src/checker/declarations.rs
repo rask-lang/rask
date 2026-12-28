@@ -635,7 +635,7 @@ impl TypeChecker {
                 }
 
                 // Store for check_fn to reuse
-                self.inferred_fn_types.insert(f.name.clone(), (param_vars, ret_ty));
+                self.inferred_fn_types.insert(f.id, (param_vars, ret_ty));
             }
         }
     }
@@ -2738,7 +2738,7 @@ impl TypeChecker {
                 _ => false,
             };
             if !ok {
-                self.errors.push(TypeError::NotCCallable { name: symbol.name.clone(), span });
+                self.errors.push(TypeError::NotCCallable { name: Some(symbol.name.clone()), span });
             }
         }
     }
@@ -3929,7 +3929,7 @@ impl TypeChecker {
                     self.define_local_module_const(c.name.clone(), init_ty);
                 }
                 if let Some(value) = self.constant_initializer_value(&c.init) {
-                    self.const_values.insert(c.name.clone(), value);
+                    self.const_values.insert(decl.id, value);
                 }
 
             }

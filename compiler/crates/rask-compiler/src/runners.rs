@@ -13,7 +13,7 @@ use rask_ast::{NodeId, Span};
 /// Turn `test` blocks into `test#N` functions, named so no program
 /// function can be spelled the same. Returns `(display name,
 /// function name)` for each test that matches `filter`.
-pub fn extract_tests(decls: &mut Vec<Decl>, filter: Option<&str>) -> Vec<(String, String)> {
+pub fn extract_tests(decls: &mut Vec<Decl>, entry: Option<NodeId>, filter: Option<&str>) -> Vec<(String, String)> {
     let mut tests = Vec::new();
     let mut test_fns = Vec::new();
 
@@ -55,17 +55,17 @@ pub fn extract_tests(decls: &mut Vec<Decl>, filter: Option<&str>) -> Vec<(String
             }
         }
     }
-    install_runner(decls, test_fns, &tests);
+    install_runner(decls, entry, test_fns, &tests);
     tests
 }
 
 /// The program with every `test` and `benchmark` block added as a function
 /// the runner would call, and `main` kept: what any entry reaches, for an
 /// analysis that isn't building one runner.
-pub fn with_every_entry(decls: &[Decl]) -> Vec<Decl> {
+pub fn with_every_entry(decls: &[Decl], entry: Option<NodeId>) -> Vec<Decl> {
     let mut runner = decls.to_vec();
-    extract_tests(&mut runner, None);
-    extract_benchmarks(&mut runner, None);
+    extract_tests(&mut runner, entry, None);
+    extract_benchmarks(&mut runner, entry, None);
     let entries: Vec<Decl> = runner
         .into_iter()
         .filter(|d| matches!(&d.kind, DeclKind::Fn(f) if f.attrs.iter().any(|a| a.is(rask_mono::RUNNER_ENTRY))))
@@ -96,7 +96,7 @@ pub(crate) fn entry_marker() -> rask_ast::attr::Attr {
 
 /// Turn `benchmark` blocks into `bench#N` functions, named as tests are. Returns `(display
 /// name, function name)` for each benchmark that matches `filter`.
-pub fn extract_benchmarks(decls: &mut Vec<Decl>, filter: Option<&str>) -> Vec<(String, String)> {
+pub fn extract_benchmarks(decls: &mut Vec<Decl>, entry: Option<NodeId>, filter: Option<&str>) -> Vec<(String, String)> {
     let mut benchmarks = Vec::new();
     let mut bench_fns = Vec::new();
 
@@ -112,7 +112,7 @@ pub fn extract_benchmarks(decls: &mut Vec<Decl>, filter: Option<&str>) -> Vec<(S
     }
 
     decls.retain(|d| !matches!(&d.kind, DeclKind::Benchmark(_)));
-    install_runner(decls, bench_fns, &benchmarks);
+    install_runner(decls, entry, bench_fns, &benchmarks);
     benchmarks
 }
 
@@ -122,8 +122,11 @@ pub fn extract_benchmarks(decls: &mut Vec<Decl>, filter: Option<&str>) -> Vec<(S
 /// nothing replaces `main`, and dropping it would leave the program with no
 /// entry point (#330). A file with neither, like one whose only tests are
 /// comptime ones, gets an empty `main` so monomorphization has a root; the
-/// runner sees nothing to run and never builds a binary from it.
-fn install_runner(decls: &mut Vec<Decl>, body_fns: Vec<Decl>, entries: &[(String, String)]) {
+/// runner sees nothing to run and never builds a binary from it. `entry` is
+/// the resolver's pick: a dependency's own `main` is an ordinary function
+/// and stays.
+fn install_runner(decls: &mut Vec<Decl>, entry: Option<NodeId>, body_fns: Vec<Decl>, entries: &[(String, String)]) {
+    let is_main = |d: &Decl| matches!(&d.kind, DeclKind::Fn(f) if Some(f.id) == entry);
     let has_main = decls.iter().any(is_main);
     if !entries.is_empty() {
         decls.retain(|d| !is_main(d));
@@ -132,10 +135,6 @@ fn install_runner(decls: &mut Vec<Decl>, body_fns: Vec<Decl>, entries: &[(String
     if !entries.is_empty() || !has_main {
         decls.push(empty_main());
     }
-}
-
-fn is_main(d: &Decl) -> bool {
-    matches!(&d.kind, DeclKind::Fn(f) if f.name == "main")
 }
 
 /// A test block's body as a function the runner calls.

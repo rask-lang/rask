@@ -19,7 +19,16 @@ pub fn check(decls: &[Decl], typed: &TypedProgram) -> Vec<TypeError> {
         for stmt in body.stmts {
             rask_ast::visit::walk_stmt(stmt, &mut |e| {
                 let ExprKind::ArrayRepeat { value, .. } = &e.kind else { return };
-                let Some(ty) = typed.node_types.get(&value.id) else { return };
+                // What each slot holds: the array's element, which the value
+                // was coerced to. `[one; 2]` into `[*func(); 2]` copies a
+                // code address, not the `func()` closure `one` is on its own.
+                let ty = match typed.node_types.get(&e.id) {
+                    Some(Type::Array { elem, .. }) => &**elem,
+                    _ => match typed.node_types.get(&value.id) {
+                        Some(ty) => ty,
+                        None => return,
+                    },
+                };
                 let plain = |t: &Type| typed.types.plain_verdict_params_move(t, &is_param, &is_copy_param);
                 if plain(ty) != CopyVerdict::Move {
                     return;

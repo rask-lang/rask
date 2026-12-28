@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A rack can sit two holders deep: in a `Vec` inside a struct, in a `Vec`
+// of `Vec`s, in a `Vec` handed through a call and back, in a `Map`. Freeing
+// the outer holder frees it, so a link into it is dead after. So is the
+// rack in a field or an element written over (`p.conns = Rack.new()`,
+// `v[0] = Rack.new()`), and the rack a container held when a new container
+// is written over it, even after the container went through a call whole
+// (`v = grow(v)`). Each of these compiled and read freed memory (#2445).
+//
+// Writing over a different field or index, moving the container on first,
+// or making the link after the write leaves the link good.
+import memory.Rack
+
+struct Conn { fd: i64 }
+struct Pool { conns: Rack<Conn>, spare: Rack<Conn> }
+struct Bag { racks: Vec<Rack<Conn>> }
+
+func passv(take v: Vec<Rack<Conn>>) -> Vec<Rack<Conn>> {
+    return v
+}
+
+func out_of_scope() {
+    mut r1: Rack<Conn> = Rack.new()
+    let a = r1.insert(Conn(fd: 1))
+    {
+        mut v: Vec<Rack<Conn>> = Vec.new()
+        v.push(r1)
+        let b = Bag(racks: v)
+        println("{b.racks.len()}")
+    }
+    // ERROR: `a` points into a rack that went out of scope [E0328]
+    println("{a.fd}")
+
+    mut r2: Rack<Conn> = Rack.new()
+    let b = r2.insert(Conn(fd: 2))
+    {
+        mut inner: Vec<Rack<Conn>> = Vec.new()
+        inner.push(r2)
+        mut outer: Vec<Vec<Rack<Conn>>> = Vec.new()
+        outer.push(inner)
+        println("{outer.len()}")
+    }
+    // ERROR: `b` points into a rack that went out of scope [E0328]
+    println("{b.fd}")
+
+    mut r3: Rack<Conn> = Rack.new()
+    let c = r3.insert(Conn(fd: 3))
+    {
+        mut v: Vec<Rack<Conn>> = Vec.new()
+        v.push(r3)
+        let v2 = passv(v)
+        println("{v2.len()}")
+    }
+    // ERROR: `c` points into a rack that went out of scope [E0328]
+    println("{c.fd}")
+
+    mut r4: Rack<Conn> = Rack.new()
+    let d = r4.insert(Conn(fd: 4))
+    {
+        mut m: Map<i64, Rack<Conn>> = Map.new()
+        m.insert(1, r4)
+        println("{m.len()}")
+    }
+    // ERROR: `d` points into a rack that went out of scope [E0328]
+    println("{d.fd}")
+}
+
+func written_over() {
+    mut r1: Rack<Conn> = Rack.new()
+    let a = r1.insert(Conn(fd: 1))
+    mut v1: Vec<Rack<Conn>> = Vec.new()
+    v1.push(r1)
+    mut bag = Bag(racks: v1)
+    bag = Bag(racks: Vec.new())
+    // ERROR: `a` points into a rack that was freed [E0328]
+    println("{a.fd} {bag.racks.len()}")
+
+    mut r2: Rack<Conn> = Rack.new()
+    let b = r2.insert(Conn(fd: 2))
+    mut p = Pool(conns: r2, spare: Rack.new())
+    p.conns = Rack.new()
+    // ERROR: `b` points into a rack that was freed [E0328]
+    println("{b.fd} {p.conns.len()}")
+
+    mut v2: Vec<Rack<Conn>> = Vec.new()
+    v2.push(Rack.new())
+    let c = v2[0].insert(Conn(fd: 3))
+    v2[0] = Rack.new()
+    // ERROR: `c` points into a rack that was freed [E0328]
+    println("{c.fd} {v2.len()}")
+
+    mut r4: Rack<Conn> = Rack.new()
+    let d = r4.insert(Conn(fd: 4))
+    mut m: Map<i64, Rack<Conn>> = Map.new()
+    m.insert(1, r4)
+    m = Map.new()
+    // ERROR: `d` points into a rack that was freed [E0328]
+    println("{d.fd} {m.len()}")
+
+    mut r5: Rack<Conn> = Rack.new()
+    let e = r5.insert(Conn(fd: 5))
+    mut v5: Vec<Rack<Conn>> = Vec.new()
+    v5.push(r5)
+    v5 = passv(v5)
+    v5 = Vec.new()
+    // ERROR: `e` points into a rack that was freed [E0328]
+    println("{e.fd} {v5.len()}")
+}
+
+func not_freed() {
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(Rack.new())
+    v.push(Rack.new())
+    let a = v[0].insert(Conn(fd: 1))
+    v[1] = Rack.new()
+    println("{a.fd} {v.len()}")
+
+    mut p = Pool(conns: Rack.new(), spare: Rack.new())
+    let b = p.conns.insert(Conn(fd: 2))
+    p.spare = Rack.new()
+    println("{b.fd}")
+    p.conns = Rack.new()
+    let c = p.conns.insert(Conn(fd: 3))
+    println("{c.fd}")
+
+    mut r: Rack<Conn> = Rack.new()
+    let d = r.insert(Conn(fd: 4))
+    mut m: Map<i64, Rack<Conn>> = Map.new()
+    m.insert(1, r)
+    m.insert(2, Rack.new())
+    println("{d.fd} {m.len()}")
+
+    mut r1: Rack<Conn> = Rack.new()
+    let e = r1.insert(Conn(fd: 5))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r1)
+    w = passv(w)
+    let w2 = w
+    w = Vec.new()
+    println("{e.fd} {w.len()} {w2.len()}")
+
+    mut r2: Rack<Conn> = Rack.new()
+    let f = r2.insert(Conn(fd: 6))
+    {
+        mut keep: Vec<Rack<Conn>> = Vec.new()
+        keep.push(r2)
+        let bag = Bag(racks: keep)
+        println("{f.fd} {bag.racks.len()}")
+    }
+
+    // A fresh rack stored each time round: the link is into the new one.
+    for i in 0..3 {
+        mut r3: Rack<Conn> = Rack.new()
+        let g = r3.insert(Conn(fd: i))
+        p.conns = r3
+        println("{g.fd}")
+    }
+
+    // The index changed between the read and the write.
+    mut i = 0
+    let h = v[i].insert(Conn(fd: 7))
+    i = 1
+    v[i] = Rack.new()
+    println("{h.fd}")
+}
+
+func main() {
+    out_of_scope()
+    written_over()
+    not_freed()
+}

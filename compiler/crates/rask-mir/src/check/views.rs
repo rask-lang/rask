@@ -170,6 +170,7 @@ pub struct Program {
     pub deleting: HashMap<FuncId, Vec<bool>>,
     /// What calling each closure body deletes of what its caller holds.
     pub link_kills: HashMap<FuncId, dead_links::Kill>,
+    pub capture_writes: deleting::CaptureWrites,
     /// Where each function sends the closures handed to it: back to its
     /// caller, or through a `mutate` parameter.
     pub call_flows: dead_links::CallFlows,
@@ -209,9 +210,14 @@ impl Program {
             .collect();
         let rack_flow = rack_flow::rack_flow_of(fns, &rack_params, &deleting, modes);
         let racks = dead_links::Racks { params: &rack_params, flow: &rack_flow };
+        let capture_writes: deleting::CaptureWrites = fns
+            .iter()
+            .map(|f| (f.id, deleting::capture_writes(f)))
+            .filter(|(_, w)| !w.is_empty())
+            .collect();
         let link_kills = frames
             .iter()
-            .filter_map(|f| Some((f.func.id, dead_links::closure_kills(f, &deleting, &racks, modes, &edges)?)))
+            .filter_map(|f| Some((f.func.id, dead_links::closure_kills(f, &deleting, &racks, modes, &edges, &capture_writes)?)))
             .collect();
         let call_flows = dead_links::call_flows_of(&frames);
         Program {
@@ -221,6 +227,7 @@ impl Program {
             rack_params,
             rack_flow,
             link_kills,
+            capture_writes,
             pointer_returns,
             pointer_stores,
             replaces,
@@ -318,6 +325,9 @@ struct Frame<'a> {
     /// A local assigned once, from another local or a clone of one
     /// (`let g = f.clone()`).
     copied_from: HashMap<LocalId, LocalId>,
+    /// A temporary assigned once from a variable's own slot (`_t = *v`,
+    /// `v` a variable a closure borrows), mapped to that variable.
+    slot_read: HashMap<LocalId, LocalId>,
     /// A temporary assigned on several paths, mapped to the variable whose
     /// storage it reads on one of them. Only who owns the value: the
     /// temporary's own bytes are written on the other paths.
@@ -352,7 +362,7 @@ impl<'a> Frame<'a> {
         }
         let once = |l: LocalId| defs.get(&l) == Some(&1);
         let named = |l: LocalId| func.locals.iter().any(|x| x.id == l && x.name.is_some());
-        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashSet::new(), copied_from: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new() };
+        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashSet::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new() };
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
             match &stmt.kind {
                 MirStmtKind::InterfaceLend { dst, addr: MirOperand::Local(a), concrete_size, .. } => {
@@ -449,6 +459,13 @@ impl<'a> Frame<'a> {
                         frame.closure_fn.insert(*dst, (*func, captures.as_slice()));
                     }
                     _ => {}
+                }
+            }
+            for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+                if let MirStmtKind::Assign { dst, rvalue: MirRValue::Deref(MirOperand::Local(s)) } = &stmt.kind {
+                    if once(*dst) && !named(*dst) && named(*s) && !matches!(func.local_ty(*s), Some(MirType::Ptr)) {
+                        frame.slot_read.insert(*dst, *s);
+                    }
                 }
             }
             // A name given a function value twice (`mut pick = both`, then
@@ -680,6 +697,28 @@ impl<'a> Frame<'a> {
     fn gives_whole(&self, stmt: &MirStmt, modes: &Modes) -> Vec<LocalId> {
         let ops: Vec<&MirOperand> = match &stmt.kind {
             MirStmtKind::Drop { local } => return self.whole(*local).into_iter().collect(),
+            // `eat(v)` with `v` a `mutate` parameter takes the caller's value
+            // out whole through the pointer.
+            MirStmtKind::Call { dst, func, args } if func.is_native(crate::runtime_ops::FIELD_TAKE) => {
+                let Some(addr) = args.first().and_then(uses::operand_local) else { return Vec::new() };
+                let p = self.place(addr);
+                let param = self.func.declared_params.iter().any(|d| d.local == p.root)
+                    && self.func.params.iter().position(|x| x.id == p.root).and_then(|i| self.func.param_modes.get(i)) == Some(&ParamMode::Mutate);
+                return if param && p.off == 0 && !p.dynamic && crate::check::takes_all_of(self.func, p.root, *dst) {
+                    vec![p.root]
+                } else {
+                    Vec::new()
+                };
+            }
+            // Moved into a closure's environment (`spawn { eat(v) }`, a
+            // closure handed to a `take` parameter): the closure owns it now.
+            MirStmtKind::ClosureCreate { captures, .. } => {
+                return captures
+                    .iter()
+                    .filter(|c| !c.by_ref && !c.copy && !c.lent)
+                    .filter_map(|c| self.whole(self.slot_read.get(&c.local_id).copied().unwrap_or(c.local_id)))
+                    .collect();
+            }
             MirStmtKind::Call { func, args, .. } => {
                 args.iter().enumerate().filter(|(i, _)| keeps_arg(modes, func, *i)).map(|(_, a)| a).collect()
             }

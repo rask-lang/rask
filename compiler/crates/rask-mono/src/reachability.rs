@@ -147,6 +147,9 @@ pub struct Monomorphizer<'a> {
     pub decoded_instances: Vec<(rask_types::TypeId, Vec<Type>)>,
     /// Type -> its `__encode_json` (`queue_custom_encodes`).
     pub custom_encodes: HashMap<String, crate::FuncId>,
+    /// Type -> its own `debug`, for each type a derived debug renders as a
+    /// part (`note_debug_parts`).
+    pub own_debugs: HashMap<Type, crate::FuncId>,
     /// Node ids handed out to instantiated copies. Starts above every id the
     /// original program used, so a copy's nodes can never be mistaken for the
     /// nodes they were cloned from.
@@ -178,8 +181,8 @@ pub struct Monomorphizer<'a> {
     decls: &'a [Decl],
     /// Every vtable a box site needs (`mark_boxed`).
     pub vtables: HashMap<(Type, rask_check::BoxedAs), crate::VTable>,
-    /// Built-in types' `to_string` vtable bodies (`render_thunk`).
-    pub render_thunks: Vec<crate::RenderThunk>,
+    /// Vtable bodies the compiler writes itself (`written_slot`).
+    pub written_slots: Vec<crate::WrittenSlot>,
 }
 
 use crate::symbols::MethodOwner;
@@ -311,11 +314,13 @@ fn register_method(
 impl<'a> Monomorphizer<'a> {
     /// `conformance_interfaces` is the checker's: each `implements` block's
     /// interface by its own name, which decides how an operator conformance's
-    /// methods are filed (OR4).
+    /// methods are filed (OR4). `link_symbols` is the resolver's: the
+    /// symbol of each dependency function that can't go by its name.
     pub fn new(
         decls: &'a [Decl],
         call_type_args: &'a HashMap<NodeId, Vec<TypeBinding>>,
         conformance_interfaces: &HashMap<NodeId, String>,
+        link_symbols: &HashMap<NodeId, String>,
     ) -> Self {
         let mut fn_table: HashMap<String, &Decl> = HashMap::new();
         let mut method_table = HashMap::new();
@@ -343,6 +348,9 @@ impl<'a> Monomorphizer<'a> {
 
         for decl in decls {
             match &decl.kind {
+                DeclKind::Fn(_) if link_symbols.contains_key(&decl.id) => {
+                    fn_table.insert(link_symbols[&decl.id].clone(), decl);
+                }
                 DeclKind::Fn(f) => {
                     // One entry per declaration. A program function named like
                     // a stdlib one keeps the plain name and the stdlib's goes
@@ -424,7 +432,7 @@ impl<'a> Monomorphizer<'a> {
             }
         }
 
-        Self {
+        let mut mono = Self {
             fn_table,
             method_table,
             call_type_args,
@@ -448,6 +456,7 @@ impl<'a> Monomorphizer<'a> {
             custom_decodes: HashMap::new(),
             decoded_instances: Vec::new(),
             custom_encodes: HashMap::new(),
+            own_debugs: HashMap::new(),
             in_test_body: false,
             records: crate::InstanceCalls::default(),
             instance_args: Vec::new(),
@@ -458,8 +467,10 @@ impl<'a> Monomorphizer<'a> {
             decls,
             symbols: crate::Symbols { by_decl: HashMap::new(), owners: method_owners, instantiable: HashSet::new(), instances: HashMap::new() },
             vtables: HashMap::new(),
-            render_thunks: Vec::new(),
-        }
+            written_slots: Vec::new(),
+        };
+        mono.symbols.by_decl = mono.symbols_by_decl();
+        mono
     }
 
     /// Build a reachability pass that resolves methods through the type checker.
@@ -470,13 +481,14 @@ impl<'a> Monomorphizer<'a> {
     /// entry, and calls on the other type reach the wrong body. The checker
     /// already bound every method to a TypeId; this rebinds the table to match.
     pub fn with_typed_program(decls: &'a [Decl], typed: &'a TypedProgram) -> Self {
-        let mut mono = Self::new(decls, &typed.call_type_args, &typed.conformance_interfaces);
+        let mut mono = Self::new(decls, &typed.call_type_args, &typed.conformance_interfaces, &typed.link_symbols);
         mono.typed = Some(typed);
         // One method list per interface declaration, keyed the way MIR and the
         // vtables name it. Read off the declarations by name, a program's
         // `interface Writer` and the stdlib's shared one entry (#1426).
         mono.interface_methods = rask_check::interface_vtable_methods(&typed.types);
         mono.bind_methods_by_type(typed);
+        // Again: methods are filed by type now.
         mono.symbols.by_decl = mono.symbols_by_decl();
         mono.symbols.instantiable = mono
             .method_table
@@ -567,15 +579,28 @@ impl<'a> Monomorphizer<'a> {
         let ty = &key.0;
         let interface_name = boxed.interface.as_str();
         let Some(methods) = self.interface_methods.get(interface_name).cloned() else { return };
+        let name = format!(".vtable.{}.{}", self.vtables.len(), interface_name);
         let mut slots = Vec::with_capacity(methods.len());
         for method in methods {
-            // No body is left empty, and codegen reports the slot by name.
             let Some(qualified) = typed
                 .types
                 .boxed_method_body(ty, &method, boxed)
                 .and_then(|decl| self.symbols.by_decl.get(&decl).cloned())
             else {
-                let func = (method == "to_string" && renders_builtin(ty)).then(|| self.render_thunk(ty));
+                // A method the compiler answers for this type, as it does a
+                // direct call, gets a body written for the slot. Anything
+                // else is left empty, and codegen reports the slot by name.
+                let written = match method.as_str() {
+                    "debug" => true,
+                    "to_string" => renders_builtin(ty),
+                    "hash" => renders_builtin(ty) && !matches!(ty, Type::F32 | Type::F64),
+                    _ => false,
+                };
+                let func = written.then(|| self.written_slot(ty, &method, format!("{name}.{method}")));
+                if func.is_some() && method == "debug" {
+                    let ty = ty.clone();
+                    self.note_debug_parts(&ty, &mut HashSet::new());
+                }
                 slots.push(crate::VTableSlot { method, func });
                 continue;
             };
@@ -586,7 +611,6 @@ impl<'a> Monomorphizer<'a> {
             let func = self.enqueue(qualified, bindings);
             slots.push(crate::VTableSlot { method, func });
         }
-        let name = format!(".vtable.{}.{}", self.vtables.len(), interface_name);
         self.vtables.insert(key, crate::VTable { name, slots });
     }
 
@@ -668,7 +692,7 @@ impl<'a> Monomorphizer<'a> {
                 && rask_ast::type_params::signature_type_param_names(f).is_empty()
                 && !rask_stdlib::is_stdlib_span(decl.span)
             {
-                self.enqueue_root(f.name.clone());
+                self.enqueue_root(self.fn_symbol(f));
             }
         }
         // Methods too, from type declarations and `extend` blocks alike. One
@@ -709,7 +733,7 @@ impl<'a> Monomorphizer<'a> {
             {
                 continue;
             }
-            self.enqueue_stand_in(f.name.clone(), &params);
+            self.enqueue_stand_in(self.fn_symbol(f), &params);
         }
         // A method binds its owner's parameters first (`Box<T>` in
         // `extend Box<T>`), then its own, the order `method_call` uses. A
@@ -769,7 +793,7 @@ impl<'a> Monomorphizer<'a> {
         for decl in self.decls {
             let DeclKind::Fn(f) = &decl.kind else { continue };
             if f.abi.as_deref() == Some("C") && !f.body_lives_elsewhere() && f.type_params.is_empty() {
-                self.enqueue_root(f.name.clone());
+                self.enqueue_root(self.fn_symbol(f));
             }
         }
     }
@@ -835,7 +859,13 @@ impl<'a> Monomorphizer<'a> {
         }
     }
 
-    fn enqueue_root(&mut self, name: String) -> Option<crate::FuncId> {
+    /// The symbol a top-level function is filed under: a dependency's
+    /// `min` is `liba.min`, not the stdlib's `min`.
+    fn fn_symbol(&self, f: &FnDecl) -> String {
+        self.symbols.by_decl.get(&f.id).cloned().expect("every top-level function is in `fn_table`")
+    }
+
+        fn enqueue_root(&mut self, name: String) -> Option<crate::FuncId> {
         let id = self.enqueue(name, Vec::new());
         self.roots.extend(id);
         id
@@ -1041,8 +1071,18 @@ impl<'a> Monomorphizer<'a> {
                 interface_name: interface_name.clone(),
                 args: args.iter().map(|a| Self::nameable_type(a, types)).collect::<Option<_>>()?,
             }),
-            Type::None | Type::Unit => Some(ty.clone()),
-            _ => None,
+            // `Two<*c_int, string>` is its own instance (#2444): a method
+            // on it has to be too, or its body expects the shared layout.
+            Type::RawPtr(inner) => Some(Type::RawPtr(Box::new(Self::nameable_type(inner, types)?))),
+            Type::Union(members) => Some(Type::Union(
+                members.iter().map(|m| Self::nameable_type(m, types)).collect::<Option<_>>()?,
+            )),
+            Type::SimdVector { elem, lanes } => {
+                Some(Type::SimdVector { elem: Box::new(Self::nameable_type(elem, types)?), lanes: *lanes })
+            }
+            Type::None | Type::Unit | Type::Never | Type::Len(_) => Some(ty.clone()),
+            // Not settled: nothing to name an instance by.
+            Type::Var(_) | Type::Assoc { .. } | Type::Error => None,
         }
     }
 
@@ -1458,6 +1498,102 @@ impl<'a> Monomorphizer<'a> {
         };
         let ty = &ty;
         self.queue_decode_defaults(&ty, &mut HashSet::new());
+        // A counterexample prints the input in its debug form.
+        self.note_debug_parts(ty, &mut HashSet::new());
+    }
+
+    /// A derived debug renders a value part by part at compile time, and a
+    /// part whose type writes its own `debug` renders through that body
+    /// (std.fmt/G3, G6): `Wrap(p: custom)` for a `Wrap { p: Pt }` whose `Pt`
+    /// has one. No call node names those bodies, so they're queued here and
+    /// recorded by layout for lowering to call (#2420).
+    ///
+    /// `ty` is the whole value. It is walked the way lowering renders it:
+    /// struct fields, enum payloads, and whatever a wrapper, tuple, array or
+    /// container holds. A part that writes its own `debug` is its body's
+    /// business from there, so the walk stops at it.
+    fn note_debug_parts(&mut self, ty: &Type, seen: &mut HashSet<Type>) {
+        let Some(typed) = self.typed else { return };
+        if !seen.insert(ty.clone()) {
+            return;
+        }
+        match ty {
+            Type::Named(_) | Type::Generic { .. } => {
+                let (id, args) = match ty {
+                    Type::Named(id) => (*id, &[][..]),
+                    Type::Generic { base, args } => (*base, args.as_slice()),
+                    _ => unreachable!(),
+                };
+                let callee = Callee::Method {
+                    recv: ty.clone(),
+                    method: "debug".to_string(),
+                    package: None,
+                    body: typed.types.method_body(ty, "debug", None),
+                };
+                // Only the spec's form, `func debug(self) -> string`, and only
+                // one this instance has: a derived debug lends it the part, so
+                // a `take self` or `mutate self` body would empty or change a
+                // value it only borrowed, and `extend Bx<i64>`'s body isn't a
+                // `Bx<string>`'s. Anything else renders by its fields.
+                let usable = rask_check::reflect::instance_method(&typed.types, ty, "debug").is_some_and(|sig| {
+                    sig.self_param == rask_types::SelfParam::Value
+                        && sig.params.is_empty()
+                        && sig.ret == Type::String
+                });
+                let call = if usable { self.symbols.method_call(&callee, Vec::new(), &typed.types) } else { None };
+                if let Some(call) = call {
+                    if let Some(f) = self.enqueue(call.qualified, call.type_args) {
+                        // Spelled by name, as lowering spells the type it
+                        // renders, whichever way each side wrote it.
+                        self.own_debugs.insert(typed.types.resolve_type_names(ty), f);
+                    }
+                    return;
+                }
+                for rask_types::GenericArg::Type(t) in args {
+                    self.note_debug_parts(t, seen);
+                }
+                let held: Vec<Type> = match typed.types.get(id) {
+                    Some(rask_types::TypeDef::Struct { type_params, fields, .. }) => {
+                        let subst = rask_check::TypeTable::generic_field_subst(type_params, args);
+                        fields.iter().map(|(_, t)| rask_check::TypeTable::substitute_generic_field(t, &subst)).collect()
+                    }
+                    Some(rask_types::TypeDef::Enum { type_params, variants, .. }) => {
+                        let subst = rask_check::TypeTable::generic_field_subst(type_params, args);
+                        variants
+                            .iter()
+                            .flat_map(|(_, p)| p.iter())
+                            .map(|t| rask_check::TypeTable::substitute_generic_field(t, &subst))
+                            .collect()
+                    }
+                    _ => return,
+                };
+                for t in held {
+                    self.note_debug_parts(&t, seen);
+                }
+            }
+            // A field's own spelling of a declared type.
+            Type::UnresolvedNamed(name) => {
+                if let Some(id) = typed.types.get_type_id(name) {
+                    self.note_debug_parts(&Type::Named(id), seen);
+                }
+            }
+            Type::UnresolvedGeneric { args, .. } => {
+                for rask_types::GenericArg::Type(t) in args {
+                    self.note_debug_parts(t, seen);
+                }
+            }
+            Type::Result { ok, err } => {
+                self.note_debug_parts(ok, seen);
+                self.note_debug_parts(err, seen);
+            }
+            Type::Tuple(parts) | Type::Union(parts) => {
+                for t in parts {
+                    self.note_debug_parts(t, seen);
+                }
+            }
+            Type::Array { elem, .. } => self.note_debug_parts(elem, seen),
+            _ => {}
+        }
     }
 
     fn decodes_json_value(&self, id: NodeId) -> bool {
@@ -1510,15 +1646,11 @@ impl<'a> Monomorphizer<'a> {
         self.seen.len() as u32
     }
 
-    /// The id of `ty`'s rendered `to_string`, made the first time a vtable
-    /// asks for it.
-    fn render_thunk(&mut self, ty: &Type) -> crate::FuncId {
-        let symbol = format!("{ty}_to_string$render");
-        if let Some(id) = self.seen.get(&symbol) {
-            return *id;
-        }
+    /// The id of a vtable body the compiler writes for `ty`'s `method`
+    /// (`WrittenSlot`), emitted as `symbol`.
+    fn written_slot(&mut self, ty: &Type, method: &str, symbol: String) -> crate::FuncId {
         let id = self.new_id(symbol.clone());
-        self.render_thunks.push(crate::RenderThunk { id, symbol, ty: ty.clone() });
+        self.written_slots.push(crate::WrittenSlot { id, symbol, ty: ty.clone(), method: method.to_string() });
         id
     }
 
@@ -1756,6 +1888,17 @@ impl<'a> Monomorphizer<'a> {
                         self.enqueue(cmp, Vec::new());
                     }
                 }
+                // `x.debug()` and `{x:debug}` (`x.__fmt(…)`, which the checker
+                // records as `debug`) with no body of the type's own: the
+                // derived rendering, whose parts may have one.
+                if matches!(
+                    self.call_target(expr.id),
+                    Some(Callee::Method { method: m, body: None, .. }) if m == "debug"
+                ) {
+                    if let Some(ty) = self.node_type(object.id) {
+                        self.note_debug_parts(&ty, &mut HashSet::new());
+                    }
+                }
 
                 match self.call_target(expr.id) {
                     // A wrapper's method at an instance: the function the
@@ -1983,6 +2126,17 @@ impl<'a> Monomorphizer<'a> {
             }
             ExprKind::Assert { condition, message }
             | ExprKind::Check { condition, message } => {
+                // A failed comparison with no message shows both sides in
+                // their debug form.
+                if message.is_none() {
+                    if let Some((left, right, _)) = condition.assert_comparison() {
+                        for side in [left.id, right.id] {
+                            if let Some(ty) = self.node_type(side) {
+                                self.note_debug_parts(&ty, &mut HashSet::new());
+                            }
+                        }
+                    }
+                }
                 self.visit_expr(condition);
                 if let Some(msg) = message {
                     self.visit_expr(msg);
@@ -2043,7 +2197,7 @@ pub(crate) fn body_nodes_with_spans(decl: &Decl) -> Vec<(NodeId, rask_ast::Span)
     c.0
 }
 
-/// A built-in type whose `to_string` the compiler renders, with no Rask
+/// A built-in type whose `to_string`, `eq` and `hash` the compiler writes, with no Rask
 /// body to put in a vtable: the numbers, `bool`, `char` and `string`.
 fn renders_builtin(ty: &Type) -> bool {
     matches!(

@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A static call written through the module, `io.BufferedReader.new(src)`,
+// instantiates the generic type like the imported spelling does. It used to
+// lose its type arguments and fail in MIR (#2472).
+import io
+
+test "a module-qualified generic constructor reads its source" {
+    mut lines = io.BufferedReader.new(io.Buffer.from([104u8, 105, 10, 121, 111, 10]))
+    assert lines.read_line()! == "hi"
+    assert lines.read_line()! == "yo"
+    let _ = lines.take()
+}
+
+test "a module-qualified constructor takes its type from an annotation" {
+    mut lines: io.BufferedReader<io.Buffer> = io.BufferedReader.new(io.Buffer.from([97u8, 10]))
+    mut n = 0
+    for line in lines.lines() {
+        assert line! == "a"
+        n += 1
+    }
+    assert n == 1
+}

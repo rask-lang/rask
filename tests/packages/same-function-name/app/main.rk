@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+import libpkg
+import libpkg.answer
+
+// Named like the library's private `helper`, with another inferred return
+// type. A function used to be told apart from its namesake by a rename to
+// `helper_libpkg`; now the resolver keeps each package's names apart.
+func helper() {
+    return "mine"
+}
+
+// Named like the library's `twice`, which the library still calls.
+const twice: i64 = 3
+
+// Named like the C function the library's extern links to.
+func labs(x: i64) -> i64 {
+    return 0
+}
+
+func apply(f: func(i64) -> i64, n: i64) -> i64 {
+    return f(n)
+}
+
+func main() {
+    println(helper())
+    println("{answer()}")
+    println("{libpkg.answer()}")
+    // A dependency's function as a value.
+    println("{apply(libpkg.twice, 21)}")
+    println("{libpkg.quadruple(1)} {twice}")
+    println("{libpkg.smallest()}")
+    println("{libpkg.distance(-5)} {labs(-5)}")
+    return
+}

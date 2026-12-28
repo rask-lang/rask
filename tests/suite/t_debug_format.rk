@@ -75,3 +75,33 @@ test "an interpolation spec reaches the same renderer" {
     let p = Point(x: 1.0, y: 2.0)
     assert "{p:debug}" == "Point(x: 1, y: 2)"
 }
+
+// #2407: `x.debug()` called directly had no function behind it natively —
+// `Point_debug`, `i64_debug` — though `{x:debug}` rendered the same value.
+test "debug() called directly renders like a debug placeholder" {
+    let p = Point(x: 1.0, y: 2.0)
+    assert p.debug() == "Point(x: 1, y: 2)"
+    let n: i64 = 5
+    assert n.debug() == "5"
+    assert "hi".debug() == "\"hi\""
+    assert Shape.Circle(1.5).debug() == "Shape.Circle(1.5)"
+}
+
+struct Secret {
+    key: string
+}
+
+extend Secret {
+    func debug(self) -> string {
+        return "Secret(…)"
+    }
+}
+
+// std.fmt/G3, G4: a type's own `debug` is what `{:debug}` calls. The
+// interpolation rendered the fields anyway, key included.
+test "a debug placeholder runs a type's own debug" {
+    let s = Secret(key: "hunter2")
+    assert s.debug() == "Secret(…)"
+    assert "{s:debug}" == "Secret(…)"
+    assert format("{:debug}", s) == "Secret(…)"
+}

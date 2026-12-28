@@ -224,8 +224,8 @@ pub fn cmd_dump_mir(path: &str, format: Format, release: bool, target: Option<&s
 pub fn cmd_test_dump_mir(path: &str, filter: Option<&str>, format: Format, target: Option<&str>) {
     let cfg = target_cfg_or_exit(target, false);
     let mut tests = Vec::new();
-    let (result, source) = run_pipeline_with(path, format, &cfg, |decls, _typed| {
-        tests = rask_compiler::runners::extract_tests(decls, filter);
+    let (result, source) = run_pipeline_with(path, format, &cfg, |decls, typed| {
+        tests = rask_compiler::runners::extract_tests(decls, typed.entry, filter);
     });
     if tests.is_empty() {
         eprintln!("{}: no runtime tests in {} to lower", output::error_label(), path);

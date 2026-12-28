@@ -4530,7 +4530,7 @@ mod tests {
     fn dummy_mono() -> rask_mono::MonoProgram {
         rask_mono::MonoProgram {
         vtables: Default::default(),
-        render_thunks: Vec::new(),
+        written_slots: Vec::new(),
         symbols: Default::default(),
         roots: Vec::new(),
         entries: Default::default(),
@@ -4546,6 +4546,7 @@ mod tests {
             claim_generators: std::collections::HashMap::new(),
             custom_decodes: std::collections::HashMap::new(),
             custom_encodes: std::collections::HashMap::new(),
+            own_debugs: std::collections::HashMap::new(),
         }
     }
 
@@ -4553,7 +4554,7 @@ mod tests {
     fn mono_with_point_struct() -> rask_mono::MonoProgram {
         rask_mono::MonoProgram {
         vtables: Default::default(),
-        render_thunks: Vec::new(),
+        written_slots: Vec::new(),
         symbols: Default::default(),
         roots: Vec::new(),
         entries: Default::default(),
@@ -4609,6 +4610,7 @@ mod tests {
             claim_generators: std::collections::HashMap::new(),
             custom_decodes: std::collections::HashMap::new(),
             custom_encodes: std::collections::HashMap::new(),
+            own_debugs: std::collections::HashMap::new(),
         }
     }
 
@@ -4618,7 +4620,7 @@ mod tests {
             type_names: Default::default(),
             handle_releases: Default::default(),
         vtables: Default::default(),
-        render_thunks: Vec::new(),
+        written_slots: Vec::new(),
         symbols: Default::default(),
         roots: Vec::new(),
         entries: Default::default(),
@@ -4692,6 +4694,7 @@ mod tests {
             claim_generators: std::collections::HashMap::new(),
             custom_decodes: std::collections::HashMap::new(),
             custom_encodes: std::collections::HashMap::new(),
+            own_debugs: std::collections::HashMap::new(),
         }
     }
 }

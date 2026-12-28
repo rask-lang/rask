@@ -506,6 +506,12 @@ pub struct FieldTypes {
     /// types, because a `Vec<Link<T>>` and a `Vec<i64>` are the same
     /// `MirType::Container` and only the element type tells them apart.
     pub struct_links: Vec<Vec<LinkSlot>>,
+    /// The byte ranges `(offset, size)` of each struct layout that hold a
+    /// rack, at any depth of inline nesting, a collection's elements
+    /// included. Computed from the checker's types for the same reason as
+    /// `struct_links`: a `Vec<Rack<T>>` field and a `Vec<i64>` field are the
+    /// same `MirType::Container`.
+    pub struct_racks: Vec<Vec<(u32, u32)>>,
 }
 
 /// One place a value holds an edge the rack must know about: a link, or a
@@ -516,24 +522,27 @@ pub struct LinkSlot {
     pub offset: u32,
 }
 
+/// Does a value of this type hold a rack as its own, given the struct
+/// layouts that do? A tuple, array, option or result holds what its parts hold.
+pub fn holds_rack(ty: &MirType, holders: &std::collections::HashSet<u32>) -> bool {
+    match ty {
+        MirType::Container(ContainerKind::Rack(_)) => true,
+        MirType::Struct(id) => holders.contains(&id.id),
+        MirType::Tuple(parts) => parts.iter().any(|p| holds_rack(p, holders)),
+        MirType::Array { elem, .. } | MirType::Option(elem) => holds_rack(elem, holders),
+        MirType::Result { ok, err } => holds_rack(ok, holders) || holds_rack(err, holders),
+        _ => false,
+    }
+}
+
 /// The struct layouts that hold a `Rack` anywhere inside them, by value: in a
 /// field, a nested struct, a tuple or array, or an optional's payload.
 pub fn rack_holding_structs(fields: &FieldTypes) -> std::collections::HashSet<u32> {
-    fn holds(ty: &MirType, holders: &std::collections::HashSet<u32>) -> bool {
-        match ty {
-            MirType::Container(ContainerKind::Rack(_)) => true,
-            MirType::Struct(id) => holders.contains(&id.id),
-            MirType::Tuple(parts) => parts.iter().any(|p| holds(p, holders)),
-            MirType::Array { elem, .. } | MirType::Option(elem) => holds(elem, holders),
-            MirType::Result { ok, err } => holds(ok, holders) || holds(err, holders),
-            _ => false,
-        }
-    }
     let mut holders = std::collections::HashSet::new();
     loop {
         let before = holders.len();
         for (id, tys) in fields.structs.iter().enumerate() {
-            if !holders.contains(&(id as u32)) && tys.iter().any(|t| holds(t, &holders)) {
+            if !holders.contains(&(id as u32)) && tys.iter().any(|t| holds_rack(t, &holders)) {
                 holders.insert(id as u32);
             }
         }
@@ -712,6 +721,12 @@ impl FieldTypes {
     /// table doesn't cover it.
     pub fn struct_links(&self, id: u32) -> &[LinkSlot] {
         self.struct_links.get(id as usize).map_or(&[], Vec::as_slice)
+    }
+
+    /// Where struct layout `id` holds racks (`struct_racks`). Empty when the
+    /// table doesn't cover it.
+    pub fn struct_racks(&self, id: u32) -> &[(u32, u32)] {
+        self.struct_racks.get(id as usize).map_or(&[], Vec::as_slice)
     }
 
     /// The fields of variant `variant` of enum layout `id`, in layout order.

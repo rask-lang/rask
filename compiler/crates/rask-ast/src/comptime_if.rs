@@ -189,10 +189,21 @@ pub fn decide(cond: &Expr, fact: &mut impl FnMut(&Expr) -> Option<Fact>) -> Opti
 pub fn const_facts<'a>(
     consts: impl IntoIterator<Item = (&'a str, &'a Expr, Option<&'a str>)>,
 ) -> std::collections::HashMap<String, Fact> {
+    const_facts_keyed(consts, &|_| None)
+}
+
+/// `const_facts` with each const under a key of the caller's choosing. A
+/// name in an initializer finds its const by `key_at`, falling back to the
+/// name as written: MIR keys a dependency's consts by link symbol, and a
+/// package's `LIMIT` is not the program's.
+pub fn const_facts_keyed<'a, 'k>(
+    consts: impl IntoIterator<Item = (&'a str, &'a Expr, Option<&'a str>)>,
+    key_at: &dyn Fn(crate::NodeId) -> Option<&'k str>,
+) -> std::collections::HashMap<String, Fact> {
     let mut table = std::collections::HashMap::new();
     for (name, init, declared) in consts {
         let folded = value(init, &mut |e| match &e.kind {
-            ExprKind::Ident(n) => table.get(n.as_str()).cloned(),
+            ExprKind::Ident(n) => table.get(key_at(e.id).unwrap_or(n.as_str())).cloned(),
             _ => None,
         });
         let folded = match (folded, declared) {

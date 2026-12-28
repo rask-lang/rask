@@ -149,9 +149,12 @@ fn lower_then<R>(
         }
     }
 
-    functions.extend(
-        input.mono.render_thunks.iter().map(|t| rask_mir::lower::MirLowerer::lower_render_thunk(t, &ctx)),
-    );
+    for slot in &input.mono.written_slots {
+        match rask_mir::lower::MirLowerer::lower_written_slot(slot, &ctx) {
+            Ok(fns) => functions.extend(fns),
+            Err(e) => errors.push(format!("MIR lowering {}: {}", slot.symbol, e)),
+        }
+    }
 
     let main = input.mono.entries.get("main");
     for mono_fn in &input.mono.functions {
@@ -282,7 +285,7 @@ fn run_passes(
             .collect());
     }
 
-    let const_inits = module_const_names(input.decls)
+    let const_inits = module_const_keys(input.decls, input.typed)
         .iter()
         .filter(|name| ctx.const_slot_types.borrow().contains_key(*name))
         .map(|name| ctx.const_init_fn(name))
@@ -786,12 +789,13 @@ fn mono_decls(mono: &MonoProgram, decls: &[Decl]) -> Vec<Decl> {
     all
 }
 
-/// Module-level constant names in declaration order — the order their init
-/// thunks have to run in, since a later const can read an earlier one.
-fn module_const_names(decls: &[Decl]) -> Vec<String> {
+/// Module-level constants' keys (`rask_mir::lower::const_key`) in
+/// declaration order — the order their init thunks have to run in, since a
+/// later const can read an earlier one.
+fn module_const_keys(decls: &[Decl], typed: &TypedProgram) -> Vec<String> {
     decls.iter()
         .filter_map(|d| match &d.kind {
-            DeclKind::Const(c) => Some(c.name.clone()),
+            DeclKind::Const(c) => Some(rask_mir::lower::const_key(&typed.link_symbols, d, c)),
             _ => None,
         })
         .collect()
@@ -1192,6 +1196,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (kind, at)
                 }
+                Finding::PointedAtGiven { given, freed, holder, at } => (K::PointedAtGiven { given, freed, holder }, at),
                 Finding::OutlivesLimit { value, limit, into, caller, link, carried, at } => {
                     let kind = if link {
                         K::LinkOutlivesRack {
@@ -1391,7 +1396,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         D::Clear => "`clear` here chooses which nodes die".to_string(),
                         D::Consumed(link) => format!("handing `{link}` to something that consumes it chooses which nodes die"),
                         D::Forwarded(rack) => format!("handing `{rack}` to a `deleting` parameter chooses which nodes die"),
-                        D::Replaced(param) => format!("overwriting the rack in `{param}` frees every node in it"),
+                        D::Replaced(param) => format!("overwriting racks held in `{param}` frees every node in them"),
                         D::Freed(rack) => format!("freeing `{rack}`, the caller's rack, frees every node in it"),
                         D::Sent(rack) => format!("sending `{rack}`, the caller's rack, away cuts every link into it"),
                     };

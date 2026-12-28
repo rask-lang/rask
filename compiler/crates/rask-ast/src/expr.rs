@@ -912,6 +912,37 @@ pub enum Literal {
 }
 
 impl Expr {
+    /// The two sides of an `assert`/`check` condition that compares, and the
+    /// operator as written, for a failure message that shows both values. By
+    /// here `a == b` is `a.eq(b)` and `a != b` is `!a.eq(b)`. `None` for any
+    /// other condition.
+    pub fn assert_comparison(&self) -> Option<(&Expr, &Expr, &'static str)> {
+        match &self.kind {
+            // Desugared comparison: a.eq(b), a.lt(b), etc.
+            ExprKind::MethodCall { object, method, args, .. } if args.len() == 1 => {
+                let op_str = match method.as_str() {
+                    "eq" => "==",
+                    "lt" => "<",
+                    "gt" => ">",
+                    "le" => "<=",
+                    "ge" => ">=",
+                    _ => return None,
+                };
+                Some((object.as_ref(), &args[0].expr, op_str))
+            }
+            // Desugared !=: !(a.eq(b))
+            ExprKind::Unary { op: UnaryOp::Not, operand } => {
+                if let ExprKind::MethodCall { object, method, args, .. } = &operand.kind {
+                    if method == "eq" && args.len() == 1 {
+                        return Some((object.as_ref(), &args[0].expr, "!="));
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
     /// `Heap(x)` as written, a call of one argument to a callee spelled
     /// `Heap`, made the allocation `memory.Heap` stands for (mem.heap/HP3).
     /// Whether the `Heap` is that one is the caller's to know: a program can

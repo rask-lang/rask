@@ -286,7 +286,7 @@ impl FuncSig {
     fn declared(f: &rask_ast::decl::FnDecl, symbol: &str, sig: Option<rask_types::FnSignature>, ctx: &MirContext) -> Self {
         let (ret_ty, ret_vec_elem) = match &sig {
             Some(s) => (ctx.type_to_mir(&s.ret), ctx.vec_elem_mir(&s.ret)),
-            None => (ctx.fn_ret_ty(symbol, f.ret_ty.as_ref()), vec_elem_of_type(f.ret_ty.as_ref(), ctx)),
+            None => (ctx.fn_ret_ty(f.id, f.ret_ty.as_ref()), vec_elem_of_type(f.ret_ty.as_ref(), ctx)),
         };
         FuncSig {
             ret_ty,
@@ -375,7 +375,8 @@ pub struct Folded {
     /// Each folded node — a `comptime` block, a call to a `comptime func` —
     /// and where its value lives.
     pub nodes: HashMap<NodeId, FoldedNode>,
-    /// Module consts whose value is folded, and the node holding it.
+    /// Module consts whose value is folded, by key (`const_key`), and the
+    /// node holding it.
     pub consts: HashMap<String, NodeId>,
     /// The data the values live in, by symbol.
     pub data: HashMap<String, ComptimeGlobalMeta>,
@@ -453,6 +454,14 @@ pub const CONST_SLOT_PREFIX: &str = "__rask_const_slot__";
 /// wrapper that reports it (`MirLowerer::entry_wrapper`).
 pub const ENTRY_BODY_FN: &str = "main$body";
 
+/// The name a module const goes by in MIR: a dependency's by its link
+/// symbol, so a program's `LIMIT` and a package's `LIMIT` each get their own
+/// slot, init thunk and local; any other const by its own name. A reference
+/// finds it through what the name resolved to (`MirContext::const_key_at`).
+pub fn const_key(link_symbols: &HashMap<NodeId, String>, decl: &Decl, c: &ConstDecl) -> String {
+    link_symbols.get(&decl.id).cloned().unwrap_or_else(|| c.name.clone())
+}
+
 /// Data-slot name for a module-level const.
 pub fn const_slot_name(const_name: &str) -> String {
     format!("{}{}", CONST_SLOT_PREFIX, const_name)
@@ -504,6 +513,7 @@ mod empty {
     empty_of!(claim_generators, HashMap<String, crate::FuncId>);
     empty_of!(custom_decodes, HashMap<String, rask_mono::CustomDecodeFn>);
     empty_of!(custom_encodes, HashMap<String, crate::FuncId>);
+    empty_of!(own_debugs, HashMap<rask_types::Type, crate::FuncId>);
     empty_of!(vtables, HashMap<(rask_types::Type, rask_check::BoxedAs), rask_mono::VTable>);
     empty_of!(symbols, rask_mono::Symbols);
     empty_of!(erased_try_errors, HashMap<NodeId, rask_check::ErasedError>);
@@ -598,6 +608,7 @@ impl<'a> MirContext<'a> {
             claim_generators: empty::claim_generators(),
             custom_decodes: empty::custom_decodes(),
             custom_encodes: empty::custom_encodes(),
+            own_debugs: empty::own_debugs(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
             unreached_consts: empty::strings(),
@@ -749,6 +760,7 @@ impl<'a> MirContext<'a> {
         self.decode_defaults = &mono.decode_defaults;
         self.claim_generators = &mono.claim_generators;
         self.custom_decodes = &mono.custom_decodes;
+        self.own_debugs = &mono.own_debugs;
         self.custom_encodes = &mono.custom_encodes;
         self.vtables = &mono.vtables;
         self.symbols = &mono.symbols;
@@ -888,6 +900,9 @@ pub struct MirContext<'a> {
     pub claim_generators: &'a HashMap<String, crate::FuncId>,
     pub custom_decodes: &'a HashMap<String, rask_mono::CustomDecodeFn>,
     pub custom_encodes: &'a HashMap<String, crate::FuncId>,
+    /// A type's own `debug`, for a derived debug that renders a value of it
+    /// as a part (`rask_mono::MonoProgram::own_debugs`).
+    pub own_debugs: &'a HashMap<rask_types::Type, crate::FuncId>,
     /// Every function's symbol, and what a method call runs, from
     /// monomorphization.
     pub symbols: &'a rask_mono::Symbols,
@@ -950,7 +965,7 @@ pub struct MirContext<'a> {
     pub const_slot_types: std::cell::RefCell<HashMap<String, MirType>>,
     /// Function name → return type the checker inferred, for the ones that don't
     /// declare it. Only consulted when there's no annotation to read.
-    pub inferred_fn_ret: &'a HashMap<String, Type>,
+    pub inferred_fn_ret: &'a HashMap<NodeId, Type>,
     /// Each checked function's signature, by `FnDecl::id`.
     pub fn_sigs: &'a HashMap<NodeId, rask_types::FnSignature>,
     /// The checker's output, which an instance's records are read from.
@@ -1063,7 +1078,7 @@ pub static EMPTY_FN_SIGS: std::sync::LazyLock<HashMap<NodeId, rask_types::FnSign
 
 /// For contexts built without checker data (tests, comptime): no function has an
 /// inferred return type, so every signature comes from its annotation.
-pub static EMPTY_INFERRED_RET: std::sync::LazyLock<HashMap<String, Type>> =
+pub static EMPTY_INFERRED_RET: std::sync::LazyLock<HashMap<NodeId, Type>> =
     std::sync::LazyLock::new(HashMap::new);
 
 impl<'a> MirContext<'a> {
@@ -1320,11 +1335,11 @@ impl<'a> MirContext<'a> {
     /// — `func f() { }`. A missing annotation on `func f() { return 41 }` used to
     /// land there too, so the signature said void while the body returned an i64
     /// and Cranelift rejected the function (#571).
-    pub fn fn_ret_ty(&self, name: &str, declared: Option<&TypeExpr>) -> MirType {
+    pub fn fn_ret_ty(&self, decl: NodeId, declared: Option<&TypeExpr>) -> MirType {
         if let Some(s) = declared {
             return self.resolve_type_expr(s);
         }
-        match self.inferred_fn_ret.get(name) {
+        match self.inferred_fn_ret.get(&decl) {
             Some(ty) => self.type_to_mir(ty),
             None => MirType::Void,
         }
@@ -1404,6 +1419,7 @@ impl<'a> MirContext<'a> {
             claim_generators: empty::claim_generators(),
             custom_decodes: empty::custom_decodes(),
             custom_encodes: empty::custom_encodes(),
+            own_debugs: empty::own_debugs(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
             unreached_consts: empty::strings(),
@@ -2053,7 +2069,23 @@ impl<'a> MirContext<'a> {
                 .map(|l| l.variants.iter().map(|v| v.fields.iter().map(field).collect()).collect())
                 .collect(),
             struct_links: (0..self.struct_layouts.len()).map(|id| self.struct_link_slots(id)).collect(),
+            struct_racks: (0..self.struct_layouts.len()).map(|id| self.struct_rack_ranges(id, 0, 0)).collect(),
         }
+    }
+
+    /// Where struct layout `id` holds racks, as byte ranges from `base`,
+    /// a `Vec<Rack<T>>` field's included: the checker's types say so where
+    /// the MIR ones can't.
+    fn struct_rack_ranges(&self, id: usize, base: u32, depth: u32) -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        let Some(layout) = self.struct_layouts.get(id) else { return out };
+        for f in layout.fields.iter().filter(|f| self.type_defs.holds_rack(&f.ty)) {
+            match self.type_layout(&f.ty) {
+                MirType::Struct(inner) if depth < 16 => out.extend(self.struct_rack_ranges(inner.id as usize, base + f.offset, depth + 1)),
+                _ => out.push((base + f.offset, f.size)),
+            }
+        }
+        out
     }
 
     /// Which struct and enum layouts copy, by the checker's rule
@@ -2414,6 +2446,42 @@ impl<'a> MirContext<'a> {
     pub fn symbol_at(&self, node: NodeId) -> Option<&'a rask_resolve::Symbol> {
         let typed = self.typed?;
         typed.symbols.get(*typed.resolutions.get(&node)?)
+    }
+
+    /// See `const_key`.
+    pub fn const_key(&self, decl: &Decl, c: &ConstDecl) -> String {
+        match self.typed {
+            Some(typed) => const_key(&typed.link_symbols, decl, c),
+            None => c.name.clone(),
+        }
+    }
+
+    /// The key of the dependency const the name at `node` resolved to. `None`
+    /// for anything else, whose key is the name as written.
+    pub fn const_key_at(&self, node: NodeId) -> Option<&'a str> {
+        let rask_resolve::SymbolKind::Constant { decl: Some(decl) } = self.symbol_at(node)?.kind else {
+            return None;
+        };
+        self.typed?.link_symbols.get(&decl).map(String::as_str)
+    }
+
+    /// The name a value read at `node` is held under: a module const's key
+    /// (`const_key_at`), else the name as written. `None` when the name
+    /// resolved to something that isn't a value, such as a function: module
+    /// consts sit in every function's locals by key, and a dependency's own
+    /// `helper()` must not read the program's `const helper`.
+    ///
+    /// A resolution counts only for the name it resolved: lowering parks an
+    /// assert operand such as `maybe(1)` in a local it names itself, read
+    /// through the call's node id so the checker's type still applies
+    /// (`bind_assert_operand`).
+    pub fn value_key<'s>(&'s self, node: NodeId, written: &'s str) -> Option<&'s str> {
+        use rask_resolve::SymbolKind as K;
+        match self.symbol_at(node) {
+            Some(s) if matches!(s.kind, K::Constant { .. }) => Some(self.const_key_at(node).unwrap_or(written)),
+            Some(s) if !matches!(s.kind, K::Variable { .. } | K::Parameter { .. }) && s.name == written => None,
+            _ => Some(written),
+        }
     }
 
     /// The name at `node` is a module: `io` in `io.IoError`, `lib` for a package.
@@ -3064,14 +3132,25 @@ impl<'a> MirLowerer<'a> {
         MirContext::type_prefix(&ty, self.ctx.type_names).map(|p| p.trim().to_string())
     }
 
-    /// True when this name refers to a value here — a local, a module-level
-    /// const (materialised or still pending), or a comptime global. Used to
-    /// stop a capitalised value name from being read as a type.
-    pub(crate) fn name_holds_a_value(&self, name: &str) -> bool {
+    /// True when the name `e` is refers to a value here — a local, a
+    /// module-level const (materialised or still pending), or a comptime
+    /// global. Used to stop a capitalised value name from being read as a
+    /// type. False when `e` is not a name.
+    pub(crate) fn holds_a_value(&self, e: &Expr) -> bool {
+        let Some(name) = e.name() else { return false };
+        let Some(name) = self.ctx.value_key(e.id, name) else { return false };
         self.locals.contains_key(name)
             || self.const_slots.contains_key(name)
             || self.pending_module_consts.contains_key(name)
             || self.ctx.folded.consts.contains_key(name)
+    }
+
+    /// The local the name `e` reads, by what it resolved to: a function the
+    /// name resolved to reads none, even with a module const of that name
+    /// among the locals (`value_key`).
+    pub(crate) fn local_at(&self, e: &Expr) -> Option<(LocalId, MirType)> {
+        let name = self.ctx.value_key(e.id, e.name()?)?;
+        self.locals.get(name).cloned()
     }
 
     /// Record a module-level const's type from its initializer, e.g.
@@ -3732,7 +3811,7 @@ impl<'a> MirLowerer<'a> {
         callee: &Expr,
     ) -> Result<Option<(LocalId, MirType, Vec<ParamMode>)>, LoweringError> {
         let ExprKind::Ident(name) = &callee.kind else { return Ok(None) };
-        let Some((local, _)) = self.locals.get(name).cloned() else { return Ok(None) };
+        let Some((local, _)) = self.local_at(callee) else { return Ok(None) };
         let Some(ty) = self.ctx.lookup_raw_type(callee.id) else { return Ok(None) };
         let Some((ret, modes)) = self.ctx.callable_sig(&ty, self.ctx.type_names) else { return Ok(None) };
         if self.meta(name).is_some_and(|m| m.scalar_through_ptr.is_some()) {
@@ -3867,6 +3946,7 @@ impl<'a> MirLowerer<'a> {
         // A comptime-built global — `const SQUARES = comptime { … }` — records
         // what it holds alongside its bytes.
         if let ExprKind::Ident(name) = &expr.kind {
+            let name = self.ctx.const_key_at(expr.id).unwrap_or(name);
             if let Some(elem) = self.ctx.folded.consts.get(name)
                 .and_then(|node| self.ctx.folded.nodes.get(node))
                 .and_then(|f| self.ctx.folded.data.get(&f.symbol))
@@ -5363,12 +5443,13 @@ impl<'a> MirLowerer<'a> {
     /// Reuses the normal function path so the initializer sees the same
     /// signature tables and const metadata every other function does.
     fn lower_const_init(
+        key: &str,
         c: &ConstDecl,
         all_decls: &[Decl],
         ctx: &MirContext,
     ) -> Result<Vec<MirFunction>, LoweringError> {
-        let name = const_init_fn_name(&c.name);
-        let id = ctx.const_init_fn(&c.name);
+        let name = const_init_fn_name(key);
+        let id = ctx.const_init_fn(key);
         let decl = Decl {
             id: NodeId(0),
             span: Span::new(0, 0),
@@ -5390,7 +5471,7 @@ impl<'a> MirLowerer<'a> {
                 decl_start: 0,
             }),
         };
-        Self::lower_function_inner(&decl, all_decls, ctx, (id, name, None), Some((&c.name, &c.init)))
+        Self::lower_function_inner(&decl, all_decls, ctx, (id, name, None), Some((key, &c.init)))
     }
 
     /// Measure what each module-level const's global slot has to hold, by
@@ -5406,18 +5487,19 @@ impl<'a> MirLowerer<'a> {
         let mut measured = HashMap::new();
         for d in all_decls {
             let DeclKind::Const(c) = &d.kind else { continue };
-            if const_init_is_literal(&c.init, ctx) || measured.contains_key(&c.name) {
+            let key = ctx.const_key(d, c);
+            if const_init_is_literal(&c.init, ctx) || measured.contains_key(&key) {
                 continue;
             }
             // `const N = comptime …` is already evaluated and folded into a
             // data section. Giving it a slot would turn the folded constant
             // back into a runtime load, and any const computed from it would
             // stop folding too.
-            if ctx.folded.consts.contains_key(&c.name) {
+            if ctx.folded.consts.contains_key(&key) {
                 continue;
             }
-            if let Ok(Some(ty)) = Self::measure_const_init_ty(c, all_decls, ctx) {
-                measured.insert(c.name.clone(), ty);
+            if let Ok(Some(ty)) = Self::measure_const_init_ty(&key, c, all_decls, ctx) {
+                measured.insert(key, ty);
             }
         }
         *ctx.const_slot_types.borrow_mut() = measured;
@@ -5439,45 +5521,139 @@ impl<'a> MirLowerer<'a> {
         let mut seen = std::collections::HashSet::new();
         for d in all_decls {
             let DeclKind::Const(c) = &d.kind else { continue };
-            if !ctx.const_slot_types.borrow().contains_key(&c.name) || !seen.insert(c.name.clone()) {
+            let key = ctx.const_key(d, c);
+            if !ctx.const_slot_types.borrow().contains_key(&key) || !seen.insert(key.clone()) {
                 continue;
             }
-            out.extend(Self::lower_const_init(c, all_decls, ctx)?);
+            out.extend(Self::lower_const_init(&key, c, all_decls, ctx)?);
         }
         Ok(out)
     }
 
-    /// The vtable body of a built-in type's `to_string` (#2312): `self` as
-    /// text, by the runtime renderer a direct `x.to_string()` calls, or for
-    /// a `string` the value itself. Boxed as `any Displayable`, these types
-    /// had an empty slot and the program didn't link.
-    pub fn lower_render_thunk(thunk: &rask_mono::RenderThunk, ctx: &MirContext) -> MirFunction {
-        let ty = &thunk.ty;
+    /// A lowerer for a function the compiler writes itself, with nothing
+    /// lowered into it yet: `func_name` (function `id`) returning `ret_ty`,
+    /// ordinary pointer checks, no test, instance or const-initializer role.
+    fn blank(ctx: &'a MirContext<'a>, id: crate::FuncId, func_name: String, ret_ty: MirType) -> Self {
+        MirLowerer {
+            builder: BlockBuilder::new(id, func_name.clone(), ret_ty),
+            locals: HashMap::new(),
+            field_type_tests: HashMap::new(),
+            loop_stack: Vec::new(),
+            ctx,
+            synthesized_functions: Vec::new(),
+            closure_counter: 0,
+            take_writes: Default::default(),
+            read_only_withs: Default::default(),
+            json_encoding: Vec::new(),
+            json_shapes_building: Vec::new(),
+            json_encoders: Vec::new(),
+            spawn_result_boxed: false,
+            task_sources: Vec::new(),
+            c_callback: false,
+            borrowed_arg: None,
+            addressed_locals: std::collections::HashSet::new(),
+            guard_views: HashMap::new(),
+            matched_var: None,
+            placed_locals: HashMap::new(),
+            open_with_elements: Vec::new(),
+            assign_loan: None,
+            linear_bindings: HashMap::new(),
+            lent_captures: std::collections::HashSet::new(),
+            instance: None,
+            seq_exits: None,
+            parent_name: func_name,
+            pointer_checks: PointerChecks::DebugOnly,
+            local_meta: HashMap::new(),
+            reassigned_names: std::collections::HashSet::new(),
+            pointer_rebound: std::collections::HashSet::new(),
+            ensure_read_names: std::collections::HashSet::new(),
+            inline_return_target: None,
+            inline_return_taken: None,
+            fused_fns: HashMap::new(),
+            ensure_stack: Vec::new(),
+            elem_writebacks: Vec::new(),
+            ensure_flags: HashMap::new(),
+            pending_module_consts: HashMap::new(),
+            literal_consts: HashMap::new(),
+            const_facts: HashMap::new(),
+            const_slots: HashMap::new(),
+            const_init_target: None,
+            collected_elem_types: HashMap::new(),
+            field_type_hint: None,
+            catch_frames: Vec::new(),
+            in_ensure_body: 0,
+            in_test_body: false,
+            keeps_own_items: false,
+            pending_try_step: None,
+            comptime_strings: HashMap::new(),
+            expr_views: HashMap::new(),
+            ptr_blocks: HashMap::new(),
+        }
+    }
+
+    /// The body of a vtable slot whose method has no Rask body behind it
+    /// (`WrittenSlot`): `ty` boxed as an interface the compiler
+    /// answers for it. Lowered the way a direct call on a `ty` is, so a box
+    /// does what the unboxed value does:
+    ///
+    /// - `to_string` on a number, `bool`, `char` or `string` (#2312);
+    /// - `debug` on any type without a `debug` of its own, the derived
+    ///   rendering (std.fmt/G2);
+    /// - `hash` on a number, `bool`, `char` or `string`.
+    ///
+    /// Boxed as `any Debug` or `any Hashable`, these types had an empty slot
+    /// and the program didn't link (#2407). `eq` and `compare` take a `Self`,
+    /// so they have no slot at all (type.interfaces/TR2).
+    pub fn lower_written_slot(
+        slot: &rask_mono::WrittenSlot,
+        ctx: &'a MirContext<'a>,
+    ) -> Result<Vec<MirFunction>, LoweringError> {
+        let (ty, method) = (&slot.ty, slot.method.as_str());
         let self_ty = ctx.type_to_mir(ty);
-        let mut b = BlockBuilder::new(thunk.id, thunk.symbol.clone(), MirType::Buffer);
-        let this = b.add_param("self".to_string(), self_ty.clone(), rask_ast::ty::ParamMode::Borrow);
-        let text = if matches!(ty, Type::String) {
-            MirOperand::Local(this)
-        } else {
-            let out = b.alloc_temp(MirType::Buffer);
-            b.push_stmt(MirStmt::dummy(MirStmtKind::Call {
-                dst: Some(out),
-                func: FunctionRef::borrowing(expr::scalar_render_fn(&self_ty)).writing_string(),
-                args: vec![MirOperand::Local(this)],
-            }));
+        let ret_ty = if method == "hash" { MirType::U64 } else { MirType::Buffer };
+        let mut l = MirLowerer::blank(ctx, slot.id, slot.symbol.clone(), ret_ty.clone());
+        let this = MirOperand::Local(l.builder.add_param(
+            "self".to_string(),
+            self_ty.clone(),
+            rask_ast::ty::ParamMode::Borrow,
+        ));
+        let call = |l: &mut Self, func: FunctionRef, args: Vec<MirOperand>, ty: MirType| {
+            let out = l.builder.alloc_temp(ty);
+            l.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call { dst: Some(out), func, args }));
             MirOperand::Local(out)
         };
-        b.terminate(MirTerminator::dummy(MirTerminatorKind::Return { value: Some(text) }));
-        b.finish()
+        let unsupported = || {
+            LoweringError::InvalidConstruct(format!("no compiler-written `{method}` for a boxed `{ty}`"))
+        };
+        let answer = match method {
+            "to_string" if matches!(ty, Type::String) => this,
+            "to_string" => call(
+                &mut l,
+                FunctionRef::borrowing(expr::scalar_render_fn(&self_ty)).writing_string(),
+                vec![this],
+                MirType::Buffer,
+            ),
+            "debug" => l.debug_render_value(&this, &self_ty, Some(ty), 0)?,
+            "hash" if matches!(ty, Type::String) => {
+                call(&mut l, FunctionRef::borrowing("string_hash"), vec![this], MirType::U64)
+            }
+            "hash" => l.lower_scalar_hash(&this, &self_ty).ok_or_else(unsupported)?.0,
+            _ => return Err(unsupported()),
+        };
+        l.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Return { value: Some(answer) }));
+        let mut out = vec![l.builder.finish()];
+        out.extend(l.synthesized_functions);
+        Ok(out)
     }
 
     /// Lower one const initializer in isolation and report its MIR type.
     fn measure_const_init_ty(
+        key: &str,
         c: &ConstDecl,
         all_decls: &[Decl],
         ctx: &MirContext,
     ) -> Result<Option<MirType>, LoweringError> {
-        let fns = Self::lower_const_init(c, all_decls, ctx)?;
+        let fns = Self::lower_const_init(key, c, all_decls, ctx)?;
         Ok(fns
             .first()
             .and_then(|f| {
@@ -5541,7 +5717,7 @@ impl<'a> MirLowerer<'a> {
         let own_sig = ctx.instance_sig(fn_decl, instance);
         let ret_ty = match &own_sig {
             Some(sig) => ctx.type_to_mir(&sig.ret),
-            None => ctx.fn_ret_ty(&fn_decl.name, fn_decl.ret_ty.as_ref()),
+            None => ctx.fn_ret_ty(fn_decl.id, fn_decl.ret_ty.as_ref()),
         };
 
         // Every callable's signature, by the symbol it is emitted under. Made
@@ -5550,7 +5726,7 @@ impl<'a> MirLowerer<'a> {
 
         // Const slots are filled from main, so only main emits the thunk calls.
         let is_entry_point = func_name == "main" && const_init.is_none();
-        let mut const_init_thunks: Vec<ConstDecl> = Vec::new();
+        let mut const_init_thunks: Vec<(String, ConstDecl)> = Vec::new();
 
         // A `main` that can return an error is lowered as an ordinary function
         // under another name, and `main` becomes a wrapper that calls it and
@@ -5565,61 +5741,11 @@ impl<'a> MirLowerer<'a> {
             .and_then(|sig| ctx.symbols.error_messages(&sig.ret, ctx.type_defs));
         let (body_id, func_name) = if fallible_entry { (ctx.fresh_func(), ENTRY_BODY_FN.to_string()) } else { (own_id, func_name) };
 
-        let mut lowerer = MirLowerer {
-            builder: BlockBuilder::new(body_id, func_name.clone(), ret_ty.clone()),
-            locals: HashMap::new(),
-            field_type_tests: HashMap::new(),
-            loop_stack: Vec::new(),
-            ctx,
-            synthesized_functions: Vec::new(),
-            closure_counter: 0,
-            take_writes: Default::default(),
-            read_only_withs: Default::default(),
-            json_encoding: Vec::new(),
-            json_shapes_building: Vec::new(),
-            json_encoders: Vec::new(),
-            spawn_result_boxed: false,
-            task_sources: Vec::new(),
-            c_callback: false,
-            borrowed_arg: None,
-            addressed_locals: std::collections::HashSet::new(),
-            guard_views: HashMap::new(),
-            matched_var: None,
-            placed_locals: HashMap::new(),
-            open_with_elements: Vec::new(),
-            assign_loan: None,
-            linear_bindings: HashMap::new(),
-            lent_captures: std::collections::HashSet::new(),
-            instance: None,
-            seq_exits: None,
-            parent_name: func_name,
-            pointer_checks: PointerChecks::of(&fn_decl.attrs),
-            local_meta: HashMap::new(),
-            reassigned_names: std::collections::HashSet::new(),
-            pointer_rebound: std::collections::HashSet::new(),
-            ensure_read_names: std::collections::HashSet::new(),
-            inline_return_target: None,
-            inline_return_taken: None,
-            fused_fns: HashMap::new(),
-            ensure_stack: Vec::new(),
-            elem_writebacks: Vec::new(),
-            ensure_flags: HashMap::new(),
-            pending_module_consts: HashMap::new(),
-            literal_consts: HashMap::new(),
-            const_facts: HashMap::new(),
-            const_slots: HashMap::new(),
-            const_init_target: const_init.map(|(n, _)| n.to_string()),
-            collected_elem_types: HashMap::new(),
-            field_type_hint: None,
-            catch_frames: Vec::new(),
-            in_ensure_body: 0,
-            in_test_body: fn_decl.attrs.iter().any(|a| a.is("test_body")),
-            keeps_own_items: ["keeps_items", "picks_item"].iter().any(|a| rask_ast::attr::has(&fn_decl.attrs, a)),
-            pending_try_step: None,
-            comptime_strings: HashMap::new(),
-            expr_views: HashMap::new(),
-            ptr_blocks: HashMap::new(),
-        };
+        let mut lowerer = MirLowerer::blank(ctx, body_id, func_name.clone(), ret_ty.clone());
+        lowerer.pointer_checks = PointerChecks::of(&fn_decl.attrs);
+        lowerer.const_init_target = const_init.map(|(n, _)| n.to_string());
+        lowerer.in_test_body = fn_decl.attrs.iter().any(|a| a.is("test_body"));
+        lowerer.keeps_own_items = ["keeps_items", "picks_item"].iter().any(|a| rask_ast::attr::has(&fn_decl.attrs, a));
         if let Some(mono) = instance.filter(|m| !m.type_args.is_empty()) {
             let mut args: Vec<&rask_types::TypeBinding> = mono.type_args.iter().collect();
             args.sort_by(|a, b| a.param.cmp(&b.param));
@@ -5770,62 +5896,60 @@ impl<'a> MirLowerer<'a> {
             lowerer.locals.insert(name, (copy, ty));
         }
 
-        let module_consts = all_decls.iter().filter_map(|d| match &d.kind {
-            DeclKind::Const(c) => Some((
-                c.name.as_str(),
-                &c.init,
-                c.ty.as_ref().and_then(|t| t.bare_name()),
-            )),
-            _ => None,
-        });
-        lowerer.const_facts = rask_ast::comptime_if::const_facts(module_consts)
-            .into_iter()
+        // Module consts under their keys (`const_key`).
+        let module_consts: Vec<(String, &ConstDecl)> = all_decls
+            .iter()
+            .filter_map(|d| match &d.kind {
+                DeclKind::Const(c) => Some((ctx.const_key(d, c), c)),
+                _ => None,
+            })
             .collect();
+        lowerer.const_facts = rask_ast::comptime_if::const_facts_keyed(
+            module_consts.iter().map(|(key, c)| (key.as_str(), &c.init, c.ty.as_ref().and_then(|t| t.bare_name()))),
+            &|node| ctx.const_key_at(node),
+        )
+        .into_iter()
+        .collect();
 
         // Inject module-level constants as locals so functions can reference them.
         // Literal consts are evaluated directly; complex initializers (constructor
         // calls, etc.) are lowered as regular expressions at function entry.
-        for d in all_decls {
-            if let DeclKind::Const(c) = &d.kind {
-                if lowerer.locals.contains_key(&c.name) {
-                    continue;
-                }
-                if let Some((op, ty)) = lowerer.try_eval_const_init(&c.init, c.ty.as_ref()) {
-                    lowerer.literal_consts.insert(c.name.clone(), (op.clone(), ty.clone()));
-                    let local_id = lowerer.builder.alloc_local(c.name.clone(), ty.clone());
-                    lowerer.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                        dst: local_id,
-                        rvalue: MirRValue::Use(op),
-                    }));
-                    lowerer.locals.insert(c.name.clone(), (local_id, ty));
-                    lowerer.builder.note_const(local_id);
-                } else if lowerer.ctx.folded.consts.contains_key(&c.name) {
-                    // Folded at compile time: a reference reads the folded value
-                    // (`load_folded`). Queueing the initializer as well
-                    // ran the `comptime` block again at runtime, at the first
-                    // reference in every function — inside a loop, once a turn —
-                    // and each run built a Vec nothing freed
-                    // (examples/17_comptime.rk, #1399).
-                } else {
-                    // Non-literal init (e.g. Shared<T>.new(...)). The type
-                    // metadata is recorded here regardless — it costs nothing,
-                    // emits no code, and method dispatch reads the const's box
-                    // type (`Mutex<Store>`) from more places than just the
-                    // reference site.
-                    lowerer.record_module_const_meta(&c.name, &c.init);
-                    match lowerer.module_const_slot_ty(&c.name) {
-                        // One value in a global slot, filled once before main.
-                        Some(ty) => {
-                            lowerer.const_slots.insert(c.name.clone(), ty);
-                        }
-                        // Type not pinned down: fall back to re-running the
-                        // initializer at the first reference in this function.
-                        None => {
-                            lowerer.pending_module_consts.insert(
-                                c.name.clone(),
-                                (c.init.clone(), c.ty.clone()),
-                            );
-                        }
+        for (key, c) in &module_consts {
+            if lowerer.locals.contains_key(key) {
+                continue;
+            }
+            if let Some((op, ty)) = lowerer.try_eval_const_init(&c.init, c.ty.as_ref()) {
+                lowerer.literal_consts.insert(key.clone(), (op.clone(), ty.clone()));
+                let local_id = lowerer.builder.alloc_local(key.clone(), ty.clone());
+                lowerer.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst: local_id,
+                    rvalue: MirRValue::Use(op),
+                }));
+                lowerer.locals.insert(key.clone(), (local_id, ty));
+                lowerer.builder.note_const(local_id);
+            } else if lowerer.ctx.folded.consts.contains_key(key) {
+                // Folded at compile time: a reference reads the folded value
+                // (`load_folded`). Queueing the initializer as well
+                // ran the `comptime` block again at runtime, at the first
+                // reference in every function — inside a loop, once a turn —
+                // and each run built a Vec nothing freed
+                // (examples/17_comptime.rk, #1399).
+            } else {
+                // Non-literal init (e.g. Shared<T>.new(...)). The type
+                // metadata is recorded here regardless — it costs nothing,
+                // emits no code, and method dispatch reads the const's box
+                // type (`Mutex<Store>`) from more places than just the
+                // reference site.
+                lowerer.record_module_const_meta(key, &c.init);
+                match lowerer.module_const_slot_ty(key) {
+                    // One value in a global slot, filled once before main.
+                    Some(ty) => {
+                        lowerer.const_slots.insert(key.clone(), ty);
+                    }
+                    // Type not pinned down: fall back to re-running the
+                    // initializer at the first reference in this function.
+                    None => {
+                        lowerer.pending_module_consts.insert(key.clone(), (c.init.clone(), c.ty.clone()));
                     }
                 }
             }
@@ -5836,20 +5960,19 @@ impl<'a> MirLowerer<'a> {
         // const nothing reachable reads isn't run (#1622).
         if is_entry_point {
             let mut seen = std::collections::HashSet::new();
-            for d in all_decls {
-                let DeclKind::Const(c) = &d.kind else { continue };
-                if !lowerer.const_slots.contains_key(&c.name)
-                    || ctx.unreached_consts.contains(&c.name)
-                    || !seen.insert(c.name.clone())
+            for (key, c) in &module_consts {
+                if !lowerer.const_slots.contains_key(key)
+                    || ctx.unreached_consts.contains(key)
+                    || !seen.insert(key.clone())
                 {
                     continue;
                 }
                 lowerer.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: None,
-                    func: FunctionRef::func(ctx.const_init_fn(&c.name)),
+                    func: FunctionRef::func(ctx.const_init_fn(key)),
                     args: Vec::new(),
                 }));
-                const_init_thunks.push(c.clone());
+                const_init_thunks.push((key.clone(), (*c).clone()));
             }
         }
 
@@ -5941,8 +6064,8 @@ impl<'a> MirLowerer<'a> {
             f.made_for = Some(made_for);
             f
         }));
-        for c in &const_init_thunks {
-            result.extend(Self::lower_const_init(c, all_decls, ctx)?);
+        for (key, c) in &const_init_thunks {
+            result.extend(Self::lower_const_init(key, c, all_decls, ctx)?);
         }
         Ok(result)
     }
@@ -8925,6 +9048,7 @@ mod tests {
             claim_generators: empty::claim_generators(),
             custom_decodes: empty::custom_decodes(),
             custom_encodes: empty::custom_encodes(),
+            own_debugs: empty::own_debugs(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
             unreached_consts: empty::strings(),
@@ -9041,6 +9165,7 @@ mod tests {
             claim_generators: empty::claim_generators(),
             custom_decodes: empty::custom_decodes(),
             custom_encodes: empty::custom_encodes(),
+            own_debugs: empty::own_debugs(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
             unreached_consts: empty::strings(),
@@ -9164,6 +9289,7 @@ mod tests {
             claim_generators: empty::claim_generators(),
             custom_decodes: empty::custom_decodes(),
             custom_encodes: empty::custom_encodes(),
+            own_debugs: empty::own_debugs(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
             unreached_consts: empty::strings(),

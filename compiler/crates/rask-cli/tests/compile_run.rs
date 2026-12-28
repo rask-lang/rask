@@ -3654,6 +3654,14 @@ fn error_linear_containers() {
 }
 
 #[test]
+fn error_resource_array() {
+    // RC6: a fixed array of values that must be consumed is refused wherever
+    // the type turns up. The marker gate checks each line.
+    assert!(compile_error("resource_array.rk"),
+        "should reject a fixed array of resources");
+}
+
+#[test]
 fn error_cross_task_ownership() {
     // T1–T3 / #296: sending a value over a channel transfers ownership (use
     // after send is use-after-move), a `take` parameter consumes its argument
@@ -4071,6 +4079,55 @@ fn error_message_shows_undefined_symbol() {
 fn error_message_includes_fix_hint() {
     let output = check_output("func main() {\n    let x: i32 = \"hello\"\n}");
     assert!(output.contains("fix:"), "should include fix suggestion: {}", output);
+}
+
+/// A consuming method that hands back another resource only moves the
+/// obligation, so the E0882 fix chains it to what consumes that value, and
+/// never offers the bare call (#2462).
+#[test]
+fn cleanup_fix_chains_through_a_returned_resource() {
+    let wrapper = "@resource\nstruct Conn {\n    id: i64\n}\n\n\
+        @resource\nstruct Reader<R> {\n    inner: R\n}\n\n\
+        extend Reader<R> {\n    public func take(take self) -> R {\n        return self.inner\n    }\n}\n\n";
+    let main = "func main() {\n    let reader = Reader(inner: Conn(id: 1))\n    println(\"working\")\n    let _ = reader.take()\n}\n";
+
+    let closable = format!(
+        "{wrapper}extend Conn {{\n    public func close(take self) {{\n    }}\n}}\n\n{main}"
+    );
+    let out = check_output(&closable);
+    assert!(out.contains("ensure reader.take().close()"), "should chain to close: {}", out);
+
+    // Nothing consumes the inner `Conn`: no concrete call is safe to offer.
+    let out = check_output(&format!("{wrapper}{main}"));
+    assert!(out.contains("E0882"), "should still report the leak: {}", out);
+    assert!(!out.contains("ensure reader.take()`"), "must not offer the bare take: {}", out);
+
+    // The `extend` header names the parameter its own way.
+    let renamed = closable.replace("extend Reader<R> {\n    public func take(take self) -> R", "extend Reader<T> {\n    public func take(take self) -> T");
+    assert_ne!(renamed, closable);
+    let out = check_output(&renamed);
+    assert!(out.contains("ensure reader.take().close()"), "header names its own parameter: {}", out);
+}
+
+/// A method that returns the type it was called on gets no closer to
+/// consuming it, and freeing a `Heap` that holds a resource loses it: neither
+/// is offered as the cleanup (#2462).
+#[test]
+fn cleanup_fix_skips_loops_and_boxed_resources() {
+    let out = check_output("@resource\nstruct Conn {\n    id: i64\n}\n\n\
+        extend Conn {\n    public func close(take self) {\n    }\n\n    \
+        public func bumped(take self) -> Conn {\n        return Conn(id: self.id + 1)\n    }\n}\n\n\
+        func main() {\n    let c = Conn(id: 1)\n    println(\"working\")\n    c.close()\n}\n");
+    assert!(out.contains("add `ensure c.close()` on"), "only close: {}", out);
+    assert!(!out.contains("bumped"), "a self-returning method is no cleanup: {}", out);
+
+    let out = check_output("import memory.Heap\n\n@resource\nstruct Conn {\n    id: i64\n}\n\n\
+        extend Conn {\n    public func close(take self) {\n    }\n}\n\n\
+        @resource\nstruct Boxed {\n    c: Conn\n}\n\n\
+        extend Boxed {\n    public func into_heap(take self) -> Heap<Conn> {\n        return Heap(self.c)\n    }\n}\n\n\
+        func main() {\n    let b = Boxed(c: Conn(id: 1))\n    println(\"working\")\n    let h = b.into_heap()\n}\n");
+    assert!(out.contains("E0882"), "should still report the leak: {}", out);
+    assert!(!out.contains("drop(b.into_heap())"), "dropping the box loses the Conn: {}", out);
 }
 
 // ─── rask fmt integration ───────────────────────────────────
@@ -7649,7 +7706,7 @@ fn a_map_key_that_is_not_hashable_is_rejected_per_kind() {
     assert!(out.contains("`Id` is not Hashable"), "{}", out);
     assert!(out.contains("implements Equal, Hashable"), "{}", out);
     assert!(out.contains("`f64` is not Hashable"), "{}", out);
-    assert!(out.contains("`map.insert(x.to_bits(), v)`"), "{}", out);
+    assert!(out.contains("`x.to_bits()`"), "{}", out);
     assert!(out.contains("`Floaty` is not Hashable"), "{}", out);
     assert!(out.contains("Floaty implements Hashable"), "{}", out);
     // The two good keys stay good.
@@ -7707,6 +7764,46 @@ filtered to_map: 2
 ";
     for mode in ["--interp", "--native"] {
         let (stdout, stderr, code) = run_capture(mode, "sequence_terminals.rk");
+        assert_eq!(code, 0, "{}: {}", mode, stderr);
+        assert_eq!(stdout, expected, "{}", mode);
+    }
+}
+
+// type.sequence SEQ48: a collection filling a `Sequence<T>` struct field, array
+// element or variant payload becomes a sequence, the same as an argument does.
+// Fields and elements skipped the coercion and were refused with E0308 (#2427).
+/// A value filling a tuple element, a repeat array or a generic struct's
+/// field gains its optional layer, widens or starts a sequence there, as it
+/// does in a listed array element (#2429).
+#[test]
+fn a_value_fills_tuple_repeat_and_generic_slots_on_both_backends() {
+    let expected = "\
+optional sequence: 6
+tuple sequence: 6 4
+boxed sequence: 6
+tuple optional: 5 3
+repeat optional: 7
+repeat widened: 400
+tuple widened: 200 7
+boxed optional: 9
+";
+    for mode in ["--interp", "--native"] {
+        let (stdout, stderr, code) = run_capture(mode, "values_fill_tuple_and_repeat_slots.rk");
+        assert_eq!(code, 0, "{}: {}", mode, stderr);
+        assert_eq!(stdout, expected, "{}", mode);
+    }
+}
+
+#[test]
+fn a_collection_fills_a_sequence_field_element_or_payload_on_both_backends() {
+    let expected = "\
+field: 6
+elements: 36
+payload: 30
+over a parameter: 6
+";
+    for mode in ["--interp", "--native"] {
+        let (stdout, stderr, code) = run_capture(mode, "sequence_in_a_slot.rk");
         assert_eq!(code, 0, "{}: {}", mode, stderr);
         assert_eq!(stdout, expected, "{}", mode);
     }
@@ -9602,6 +9699,8 @@ fn callbacks_and_variadics_reach_c() {
         "fold 312",
         "variadic 42 12 1.5",
         "consts 3004",
+        "stored 17 7",
+        "slots 9 8 7 6",
     ] {
         assert!(text.contains(expected), "expected `{expected}` in:\n{text}");
     }

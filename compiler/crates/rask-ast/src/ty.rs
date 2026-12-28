@@ -458,6 +458,8 @@ impl TypeExpr {
         match self {
             TypeExpr::Result { .. } => true,
             TypeExpr::Func { ret, .. } => **ret != TypeExpr::Unit,
+            // `*func() -> i32` ends where its function type ends.
+            TypeExpr::RawPtr(inner) => inner.runs_on(),
             _ => false,
         }
     }

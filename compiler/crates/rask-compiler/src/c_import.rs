@@ -199,8 +199,9 @@ pub fn expand(
                     })
                     .collect();
                 // Each header's names are its own: `Point_c`, `labs_c`, and a
-                // macro `c.F`.
-                let mut map = package_scope::qualify_declarations(&mut new, &qualifier, false);
+                // macro `c.F`. A translated header is no package, so the
+                // resolver has no scope to keep them apart in.
+                let mut map = qualify_header(&mut new, &qualifier);
                 for d in &new {
                     if let DeclKind::Extern(e) = &d.kind {
                         if !is_macro(e) {
@@ -572,4 +573,21 @@ fn preprocess(path: &Path, dir: &Path, cx: &Context) -> Option<Result<String, St
         return Some(Err(format!("the C preprocessor ({}) failed:\n{}", cc.program, first.join("\n"))));
     }
     Some(Ok(String::from_utf8_lossy(&output.stdout).into_owned()))
+}
+
+/// Rename what a translated header declares, and every reference to it: a C
+/// macro becomes `alias.F`, a dotted name no Rask declaration can take, and
+/// everything else `name_alias`. Returns each original name against its new
+/// one.
+fn qualify_header(decls: &mut [Decl], alias: &str) -> HashMap<String, String> {
+    let map: HashMap<String, String> = decls
+        .iter()
+        .filter_map(|d| match &d.kind {
+            DeclKind::Extern(e) if is_macro(e) => Some((e.name.clone(), format!("{}.{}", alias, e.name))),
+            DeclKind::Extern(e) => Some((e.name.clone(), package_scope::qualified(alias, &e.name))),
+            _ => d.name().map(|name| (name.to_string(), package_scope::qualified(alias, name))),
+        })
+        .collect();
+    rask_ast::qualify::qualify_in_place(decls, &map);
+    map
 }

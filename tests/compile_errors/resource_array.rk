@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a fixed array of resources (mem.resource-types/RC6)
+//
+// Nothing moves one element out of an array, so an array of values that must
+// be consumed could only be dropped whole. The type is refused wherever it
+// turns up: written, built by a literal, made by a generic's return, or inside
+// another type. A `Vec` holds them instead; the same literal builds one.
+
+import memory.Heap
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    public func close(take self) -> void {
+        return
+    }
+}
+
+struct Two {
+    a: Conn
+    n: i64
+}
+
+struct Pair<T> {
+    xs: [T; 2]
+}
+
+struct Arr {
+    n: i64
+    // ERROR: a field that is an array of resources [E0860]
+    cs: [Conn; 2]
+}
+
+// ERROR: a parameter [E0860]
+func param(mutate a: [Conn; 2]) {}
+
+// ERROR: a struct holding a resource, as the element [E0860]
+func of_struct(t: (i64, [Two; 3])) {}
+
+// ERROR: a generic struct whose `[T; 2]` field holds a `Conn` here [E0860]
+func nested(p: Pair<Conn>) {}
+
+// ERROR: a Heap of a resource, as the element [E0860]
+func boxed(h: [Heap<Conn>; 2]) {}
+
+// ERROR: a Vec of resources, as the element [E0860]
+func vecs(v: [Vec<Conn>; 1]) {}
+
+func pair<T>(take a: T, take b: T) -> [T; 2] {
+    return [a, b]
+}
+
+func main() {
+    // Fine: arrays of things a drop releases.
+    let q = pair(1, 2)
+    // ERROR: a literal [E0860]
+    let a = [Conn(id: 1), Conn(id: 2)]
+    // ERROR: a generic's return [E0860]
+    let p = pair(Conn(id: 3), Conn(id: 4))
+    // ERROR: a generic's return, never bound [E0860]
+    for c in pair(Conn(id: 7), Conn(id: 8)) {
+        println("{c.id}")
+    }
+    // ERROR: one mistake in two arms is one error [E0860]
+    let b = if q[0] == 1 { [Conn(id: 9)] } else { [Conn(id: 10)] }
+    // ERROR: and in a struct literal's field [E0860]
+    let pc = Pair(xs: [Conn(id: 11), Conn(id: 12)])
+
+    // Fine: a Vec of them, each one consumed.
+    let v: Vec<Conn> = [Conn(id: 5), Conn(id: 6)]
+    ensure v.consume(|take c| c.close())
+    println("{q[0]}")
+}

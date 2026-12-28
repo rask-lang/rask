@@ -23,7 +23,7 @@ use rask_ast::ty::ParamMode;
 use super::{Frame, Program};
 use crate::analysis::uses;
 use crate::check::{keeps_arg, EntryHolder, Finding, Modes, UnnamedDelete};
-use crate::{ContainerKind, LocalId, MirOperand, MirRValue, MirStmtKind, MirType};
+use crate::{CaptureAccess, ContainerKind, LocalId, MirOperand, MirRValue, MirStmtKind, MirType};
 
 pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
     let func = frame.func;
@@ -43,7 +43,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         }
         func.params[i].name.clone()
     };
-    let links = Links::of(frame, modes, &program.edges);
+    let links = Links::of(frame, modes, &program.edges, &program.capture_writes, &program.rack_flow);
     let identified = |l: LocalId| links.origin(l).is_some();
     let is_rack = |l: LocalId| matches!(ty(l), Some(MirType::Container(ContainerKind::Rack(_))));
     let holds_rack = |l: LocalId| ty(l).is_some_and(|t| program.edges.holds_rack(t));
@@ -62,6 +62,25 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         })
         .collect();
     let taken_from = |l: LocalId| taken.get(&links.root(l)).cloned();
+    // May the slot `ty` at `addr` hold a rack? A slot inside a parameter is
+    // judged by the checker's type of what it sits in: `b.racks` in a `Bag`
+    // holds racks though its MIR type is a bare `Vec`.
+    let slot_holds_rack = |addr: LocalId, offset: u32, slot: &MirType| {
+        let place = frame.place(addr);
+        let len = rask_layout::size_of(slot, frame.target);
+        let off = place.off + offset;
+        let declared = func.declared_params.iter().find(|d| d.local == place.root);
+        match ty(place.root).and_then(|t| program.edges.holds_rack_at(t, off, len)) {
+            Some(holds) => holds,
+            None => declared.is_some_and(|d| d.holds_rack) || program.edges.holds_rack(slot),
+        }
+    };
+    // A parameter written over whole (`b = Bag(..)` on a `mutate b`): the
+    // release pass frees the value it held.
+    let whole_holds_rack = |l: LocalId| {
+        func.declared_params.iter().any(|d| d.local == l && d.holds_rack)
+            && func.params.iter().position(|p| p.id == l).is_some_and(|i| func.param_modes.get(i) == Some(&ParamMode::Mutate))
+    };
     let mut found = Vec::new();
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
         let mut report = |param: String, how: UnnamedDelete| {
@@ -72,8 +91,14 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         };
         match &stmt.kind {
             // `h.r = Rack.new()` frees the rack it replaces.
-            MirStmtKind::ReleaseSlot { addr, ty: slot, .. } if program.edges.holds_rack(slot) => {
-                if let Some(param) = undeclared(*addr) {
+            MirStmtKind::ReleaseSlot { addr, offset, ty: slot } => {
+                if let Some(param) = undeclared(*addr).filter(|_| slot_holds_rack(*addr, *offset, slot)) {
+                    report(param.clone(), UnnamedDelete::Replaced(param));
+                }
+                continue;
+            }
+            MirStmtKind::ZeroAggregate { local } if whole_holds_rack(*local) => {
+                if let Some(param) = undeclared(*local) {
                     report(param.clone(), UnnamedDelete::Replaced(param));
                 }
                 continue;
@@ -87,8 +112,29 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             }
             _ => {}
         }
-        let MirStmtKind::Call { func: f, args, .. } = &stmt.kind else { continue };
+        let MirStmtKind::Call { dst, func: f, args } = &stmt.kind else { continue };
         let arg = |i: usize| args.get(i).and_then(uses::operand_local);
+        // A rack taken out of a parameter (`v[0] = Rack.new()` hands the old
+        // one back, `let x = v.pop()`) and left to die in this body.
+        if let (true, Some(d), Some(param)) = (f.moves_out(), *dst, arg(0).and_then(undeclared)) {
+            // What comes out of a container that holds racks holds them,
+            // unless its type rules that out: a bare MIR `Vec` element of
+            // a `Vec<Vec<Rack>>` doesn't say.
+            let from_racks = || {
+                let place = frame.place(arg(0).unwrap_or(d));
+                !func.local_ty(d).is_some_and(|t| program.edges.rack_free(t))
+                    && match ty(place.root).and_then(|t| program.edges.holds_rack_at(t, place.off, place.len)) {
+                        Some(holds) => holds,
+                        None => func.declared_params.iter().any(|p| p.local == place.root && p.holds_rack),
+                    }
+            };
+            if !f.is_native(crate::runtime_ops::FIELD_TAKE) && (holds_rack(d) || from_racks()) && links.stays_home(links.root(d)) {
+                match frame.name_of(d) {
+                    Some(name) => report(param, UnnamedDelete::Freed(name)),
+                    None => report(param.clone(), UnnamedDelete::Replaced(param)),
+                }
+            }
+        }
         let taken_arg = |i: usize| arg(i).and_then(|l| Some((l, taken_from(l)?)));
         let named = |l: LocalId, param: &String| frame.name_of(l).unwrap_or_else(|| param.clone());
         // A rack that leaves for another task was the caller's to give when
@@ -157,10 +203,53 @@ pub(super) struct Links<'f> {
     /// vector's MIR type doesn't say it holds racks, so this is the only
     /// way to know freeing `rs` frees `r`'s nodes.
     kept_in: HashMap<LocalId, LocalId>,
+    /// Where each `kept_in` move happens, `[block][statement]`, with the
+    /// moved root and the holder's root.
+    kept_at: Vec<((usize, usize), LocalId, LocalId)>,
+    /// The by-reference captures each closure body writes a value over,
+    /// by environment offset.
+    capture_writes: &'f CaptureWrites,
+}
+
+/// The by-reference captures each closure body writes a value over, by
+/// environment offset: `|| { w = Rack.new() }` frees the rack `w` held.
+pub type CaptureWrites = HashMap<crate::FuncId, HashSet<u32>>;
+
+/// The by-reference captures `func`, a closure body, stores through.
+pub(super) fn capture_writes(func: &crate::MirFunction) -> HashSet<u32> {
+    let loaded: HashMap<LocalId, u32> = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::LoadCapture { dst, offset, access: CaptureAccess::Borrowed, .. } => {
+                Some((*dst, *offset))
+            }
+            _ => None,
+        })
+        .collect();
+    // A write lands in the builder's variable either as a store through the
+    // loaded address or as a plain assignment to the loaded name, which
+    // codegen sends through the slot's pointer.
+    func.blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::LoadCapture { .. } => None,
+            MirStmtKind::Store { addr, .. } => loaded.get(addr).copied(),
+            _ => loaded.get(&uses::stmt_def(s)?).copied(),
+        })
+        .collect()
 }
 
 impl<'f> Links<'f> {
-    pub(super) fn of(frame: &'f Frame<'f>, modes: &'f Modes, edges: &'f super::graph::Edges) -> Self {
+    pub(super) fn of(
+        frame: &'f Frame<'f>,
+        modes: &'f Modes,
+        edges: &'f super::graph::Edges,
+        capture_writes: &'f CaptureWrites,
+        flow: &super::rack_flow::RackFlow,
+    ) -> Self {
         let placed = frame
             .func
             .blocks
@@ -173,15 +262,16 @@ impl<'f> Links<'f> {
                 _ => None,
             })
             .collect();
-        let mut links = Links { frame, modes, edges, placed, kept_in: HashMap::new() };
-        let mut kept_in = HashMap::new();
-        for stmt in frame.func.blocks.iter().flat_map(|b| &b.statements) {
+        let mut links = Links { frame, modes, edges, placed, kept_in: HashMap::new(), kept_at: Vec::new(), capture_writes };
+        let mut kept_at = Vec::new();
+        let stmts = frame.func.blocks.iter().enumerate().flat_map(|(bi, b)| b.statements.iter().enumerate().map(move |(si, s)| ((bi, si), s)));
+        for (at, stmt) in stmts {
             match &stmt.kind {
                 MirStmtKind::Store { addr, value: MirOperand::Local(v), .. } => {
-                    kept_in.insert(links.root(*v), links.root(frame.place(*addr).root));
+                    kept_at.push((at, links.root(*v), links.root(frame.place(*addr).root)));
                 }
                 MirStmtKind::Assign { dst, rvalue: MirRValue::WrapSome(MirOperand::Local(v)) } => {
-                    kept_in.insert(links.root(*v), links.root(*dst));
+                    kept_at.push((at, links.root(*v), links.root(*dst)));
                 }
                 // A container method that takes an argument keeps it in
                 // the container.
@@ -193,15 +283,47 @@ impl<'f> Links<'f> {
                     }
                     for (i, a) in args.iter().enumerate().skip(1) {
                         if let (true, Some(v)) = (f.gives(i), uses::operand_local(a)) {
-                            kept_in.insert(links.root(v), links.root(recv));
+                            kept_at.push((at, links.root(v), links.root(recv)));
+                        }
+                    }
+                }
+                // A call that hands back the rack it took
+                // (`v2 = passv(v)`) keeps it in what it returns.
+                MirStmtKind::Call { dst: Some(d), func: f, args } if f.shape.is_none() => {
+                    let Some(id) = f.func_id() else { continue };
+                    for (i, a) in args.iter().enumerate() {
+                        if let (true, Some(v)) = (flow.returns(id, i), uses::operand_local(a)) {
+                            kept_at.push((at, links.root(v), links.root(*d)));
                         }
                     }
                 }
                 _ => {}
             }
         }
-        links.kept_in = kept_in;
+        links.kept_in = kept_at.iter().map(|&(_, v, h)| (v, h)).collect();
+        links.kept_at = kept_at;
         links
+    }
+
+    /// Where values are moved into the holder `h` (a root), and the root
+    /// of what was moved.
+    pub(super) fn kept_into(&self, h: LocalId) -> impl Iterator<Item = ((usize, usize), LocalId)> + '_ {
+        self.kept_at.iter().filter(move |e| e.2 == h).map(|&(at, v, _)| (at, v))
+    }
+
+    /// Where the value rooted at `v` is moved into another, and that one's root.
+    pub(super) fn kept_from(&self, v: LocalId) -> impl Iterator<Item = ((usize, usize), LocalId)> + '_ {
+        self.kept_at.iter().filter(move |e| e.1 == v).map(|&(at, _, h)| (at, h))
+    }
+
+    /// Does the closure value `c` made here, or one it calls, write a value
+    /// over the variable `l` it captured by reference?
+    pub(super) fn closure_writes(&self, c: LocalId, l: LocalId) -> bool {
+        super::tasks::footprint_closures(self.frame, c).into_iter().any(|inner| {
+            let Some(&(body, captures)) = self.frame.closure_fn.get(&inner) else { return false };
+            let written = self.capture_writes.get(&body);
+            captures.iter().any(|x| x.by_ref && self.root(x.local_id) == self.root(l) && written.is_some_and(|w| w.contains(&x.offset)))
+        })
     }
 
     /// The `insert` result or `take` link parameter `l` is a copy of. Two
@@ -243,7 +365,40 @@ impl<'f> Links<'f> {
         self.kept_in.iter().any(|(&v, &h)| h == l && may_be_rack(v))
     }
 
-    fn inserted_into(&self, l: LocalId) -> Option<LocalId> {
+    /// Was a rack moved into `l`, directly or through holders moved or
+    /// copied into it (`v.push(r)` then `b = Bag(racks: v)`)?
+    pub(super) fn keeps_rack(&self, l: LocalId, is_rack: &dyn Fn(LocalId) -> bool) -> bool {
+        let copies: Vec<(LocalId, LocalId)> = self
+            .frame
+            .func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .filter_map(|s| match &s.kind {
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(u)) } => Some((self.root(*u), self.root(*dst))),
+                _ => None,
+            })
+            .collect();
+        let mut todo = vec![l];
+        let mut seen = HashSet::new();
+        while let Some(h) = todo.pop() {
+            if !seen.insert(h) {
+                continue;
+            }
+            let kept = self.kept_in.iter().map(|(&v, &into)| (v, into));
+            for (v, into) in kept.chain(copies.iter().copied()) {
+                if into == h && v != h {
+                    if is_rack(v) {
+                        return true;
+                    }
+                    todo.push(v);
+                }
+            }
+        }
+        false
+    }
+
+    pub(super) fn inserted_into(&self, l: LocalId) -> Option<LocalId> {
         Some(self.root((*self.placed.get(&self.origin(l)?)?)?))
     }
 
@@ -268,6 +423,17 @@ impl<'f> Links<'f> {
     /// `if` or `match` that yields it, a call that returns it. Such a rack
     /// may be the one that left, so its links can't be vouched for.
     pub(super) fn stays_home(&self, rack: LocalId) -> bool {
+        self.stays(rack, false)
+    }
+
+    /// Like `stays_home`, but moving the whole value on (`w = v`,
+    /// `v = grow(v)` with `grow` taking it) counts as staying: nothing
+    /// left it piecemeal while it held what it held.
+    pub(super) fn stays_whole(&self, rack: LocalId) -> bool {
+        self.stays(rack, true)
+    }
+
+    fn stays(&self, rack: LocalId, whole: bool) -> bool {
         let func = self.frame.func;
         // The address a `mutate` argument is passed by (`&world`) counts as
         // the rack: its uses are checked like the rack's own.
@@ -290,7 +456,7 @@ impl<'f> Links<'f> {
             }
             MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(_) } => lent.contains(dst),
             MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(u)) } => {
-                self.frame.copied_from.get(dst) == Some(u)
+                whole || self.frame.copied_from.get(dst) == Some(u)
             }
             // A part read out of a value that holds racks (`h.r.len()`)
             // leaves it home when the part does.
@@ -298,10 +464,32 @@ impl<'f> Links<'f> {
                 func.local_ty(*dst).is_some_and(|t| t.is_plain_scalar() || t.as_link().is_some())
                     || self.root(*dst) != rack && self.stays_home(self.root(*dst))
             }
-            MirStmtKind::Call { func: f, args, .. } => {
+            // Captured by reference (`|| w2.len()`): the closure works on
+            // the variable in place, like a `mutate` lend. One that writes a
+            // value over it (`|| { w2 = Rack.new() }`) frees the rack.
+            MirStmtKind::ClosureCreate { dst, captures, .. } => captures.iter().all(|c| {
+                if ours(c.local_id) {
+                    c.by_ref && !self.closure_writes(*dst, c.local_id)
+                } else {
+                    func.local_ty(c.local_id).is_some_and(|t| self.edges.rack_free(t))
+                }
+            }),
+            MirStmtKind::Call { dst, func: f, args, .. } => {
                 let arg = |i: usize| args.get(i).and_then(uses::operand_local);
                 let theirs = |i: usize| arg(i).is_none_or(|u| !ours(u));
+                // Taken out of it (`v.remove(0)`): a rack it held may be
+                // what comes back, and then lives on under the result. A
+                // result nothing reads (what `m.insert(k, r)` displaces) is
+                // released where it is made, so nothing leaves.
+                let rack_free = |u: LocalId| func.local_ty(u).is_some_and(|t| self.edges.rack_free(t));
+                if f.moves_out() && !theirs(0) && !dst.is_none_or(rack_free) && !dst.is_some_and(|d| self.only_released(d)) {
+                    return false;
+                }
                 if f.borrows_receiver() && (1..args.len()).all(theirs) {
+                    return true;
+                }
+                let taken = |i: usize| self.modes.of(f).and_then(|m| m.get(i)) == Some(&ParamMode::Take);
+                if whole && f.shape.is_none() && (0..args.len()).all(|i| theirs(i) || taken(i)) {
                     return true;
                 }
                 // Lent to a function that keeps none of what it is handed
@@ -310,12 +498,8 @@ impl<'f> Links<'f> {
                 // reach, so it stays home only when nothing else handed over,
                 // and nothing handed back, can hold one.
                 let known = f.shape.is_some() || self.modes.of(f).is_some();
-                let rack_free = |u: LocalId| func.local_ty(u).is_some_and(|t| self.edges.rack_free(t));
                 let plain = |j: usize| arg(j).is_none_or(rack_free);
-                let back_plain = match &stmt.kind {
-                    MirStmtKind::Call { dst, .. } => dst.is_none_or(rack_free),
-                    _ => true,
-                };
+                let back_plain = dst.is_none_or(rack_free);
                 known
                     && (0..args.len()).all(|i| {
                         theirs(i)
@@ -329,6 +513,16 @@ impl<'f> Links<'f> {
         func.blocks.iter().all(|b| {
             b.statements.iter().all(|s| stmt_ok(s) || !uses::stmt_uses(s).into_iter().any(ours))
                 && !uses::terminator_uses(&b.terminator).into_iter().any(ours)
+        })
+    }
+
+    /// Is `l` never read, only released (`scope_end`, `discard`)?
+    pub(super) fn only_released(&self, l: LocalId) -> bool {
+        let func = self.frame.func;
+        func.blocks.iter().all(|b| {
+            b.statements.iter().all(|s| {
+                matches!(s.kind, MirStmtKind::Drop { .. } | MirStmtKind::ScopeEnd { .. }) || !uses::stmt_uses(s).contains(&l)
+            }) && !uses::terminator_uses(&b.terminator).contains(&l)
         })
     }
 
@@ -614,7 +808,7 @@ impl<'f> Links<'f> {
 /// known to be another one is fine: nodes never move.
 pub(super) fn held_nodes(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
     let func = frame.func;
-    let links = Links::of(frame, modes, &program.edges);
+    let links = Links::of(frame, modes, &program.edges, &program.capture_writes, &program.rack_flow);
     let index: HashMap<crate::BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
     let is_link = |l: LocalId| func.local_ty(l).is_some_and(|t| t.as_link().is_some());
     let mut found = Vec::new();
