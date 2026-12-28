@@ -329,7 +329,7 @@ impl<'a> MirLowerer<'a> {
                 None => {
                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                         dst: None,
-                        func: FunctionRef::internal("panic".to_string()),
+                        func: FunctionRef::native("panic".to_string()),
                         args: vec![MirOperand::Constant(MirConst::String(
                             TRY_PROPAGATED_NOWHERE.to_string(),
                         ))],
@@ -522,8 +522,8 @@ impl<'a> MirLowerer<'a> {
         if let Some(sig) = self.callee_sig(call.id) {
             return Some(sig.ret_ty.clone());
         }
-        let symbol = self.ctx.call_symbol(call.id)?;
-        Some(super::stdlib_return_mir_type_in(&symbol, Some(self.ctx)))
+        let callee = self.ctx.call_target(call.id)?;
+        Some(super::stdlib_return_mir_type_in(callee.native()?, Some(self.ctx)))
     }
 
     /// The Ok side of a `try`: read the payload and continue at `merge_block`.

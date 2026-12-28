@@ -121,8 +121,10 @@ mod tests {
     #[test]
     fn removes_unreachable_block() {
         let mut func = MirFunction {
+            id: crate::fid("test"),
             name: "test".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -200,8 +202,10 @@ mod tests {
     #[test]
     fn removes_dead_assignment() {
         let mut func = MirFunction {
+            id: crate::fid("test"),
             name: "test".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
@@ -282,8 +286,10 @@ mod tests {
     #[test]
     fn keeps_live_assignment() {
         let mut func = MirFunction {
+            id: crate::fid("test"),
             name: "test".to_string(),
             moving_locals: Default::default(),
+            unwind_glue: None,
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),

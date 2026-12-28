@@ -239,7 +239,7 @@ impl<'a> MirLowerer<'a> {
                     let dst = self.builder.alloc_temp(MirType::Buffer);
                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                         dst: Some(dst),
-                        func: FunctionRef::internal("Vec_join".to_string()),
+                        func: FunctionRef::native("Vec_join".to_string()),
                         args: vec![vec_op, sep_op],
                     }));
                     return Ok(Some((MirOperand::Local(dst), MirType::Buffer)));
@@ -444,7 +444,7 @@ impl<'a> MirLowerer<'a> {
         let present = self.builder.alloc_temp(MirType::Bool);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(present),
-            func: FunctionRef::internal("Map_contains".to_string()),
+            func: FunctionRef::native("Map_contains".to_string()),
             args: vec![MirOperand::Local(map), MirOperand::Local(key)],
         }));
 
@@ -463,7 +463,7 @@ impl<'a> MirLowerer<'a> {
         let default_op = self.as_slot_value(default_op, &default_ty);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: None,
-            func: FunctionRef::internal("Map_insert".to_string()),
+            func: FunctionRef::native("Map_insert".to_string()),
             args: vec![MirOperand::Local(map), MirOperand::Local(key), default_op],
         }));
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
@@ -549,7 +549,7 @@ impl<'a> MirLowerer<'a> {
         let present = self.builder.alloc_temp(MirType::Bool);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(present),
-            func: FunctionRef::internal("Map_contains".to_string()),
+            func: FunctionRef::native("Map_contains".to_string()),
             args: vec![MirOperand::Local(map), MirOperand::Local(key)],
         }));
 
@@ -638,7 +638,7 @@ impl<'a> MirLowerer<'a> {
         let len = self.builder.alloc_temp(MirType::I64);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(len),
-            func: FunctionRef::internal("Vec_len".to_string()),
+            func: FunctionRef::native("Vec_len".to_string()),
             args: vec![MirOperand::Local(collection)],
         }));
 
@@ -1007,7 +1007,7 @@ impl<'a> MirLowerer<'a> {
         } else {
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: Some(len_local),
-                func: FunctionRef::internal("Vec_len".to_string()),
+                func: FunctionRef::native("Vec_len".to_string()),
                 args: vec![MirOperand::Local(collection)],
             }));
         }
@@ -1513,7 +1513,7 @@ impl<'a> MirLowerer<'a> {
         let vec_new_pos = self.builder.next_stmt_pos();
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(result_vec),
-            func: FunctionRef::internal("Vec_new".to_string()),
+            func: FunctionRef::native("Vec_new".to_string()),
             args: vec![],
         }));
 
@@ -1528,14 +1528,14 @@ impl<'a> MirLowerer<'a> {
         // the vector held 4-byte elements that every reader took 8 at a time.
         let slot_ty = elem.unwrap_or_else(|| final_ty.clone());
         let (ctor, args) = self.internal_ctor("Vec_new", &[slot_ty.clone()], None)?;
-        self.builder.set_call(vec_new_pos.0, vec_new_pos.1, "Vec_new", &ctor.name, args);
+        self.builder.set_call(vec_new_pos.0, vec_new_pos.1, "Vec_new", &ctor.callee, args);
         self.collected_elem_types.insert(result_vec, slot_ty.clone());
 
         let final_op = self.owned_item(chain, &setup, final_op, &final_ty);
         let final_op = self.as_slot_value(final_op, &slot_ty);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: None,
-            func: FunctionRef::internal("Vec_push".to_string()),
+            func: FunctionRef::native("Vec_push".to_string()),
             args: vec![MirOperand::Local(result_vec), final_op],
         }));
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: setup.inc_block }));
@@ -1570,7 +1570,7 @@ impl<'a> MirLowerer<'a> {
         let map_new_pos = self.builder.next_stmt_pos();
         let (ctor, args) = match (&key, &value) {
             (Some(k), Some(v)) => self.internal_ctor("Map_new", &[k.clone(), v.clone()], Some(call))?,
-            _ => (FunctionRef::internal("Map_new".to_string()), vec![]),
+            _ => (FunctionRef::native("Map_new".to_string()), vec![]),
         };
         let deferred = args.is_empty();
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
@@ -1609,7 +1609,7 @@ impl<'a> MirLowerer<'a> {
                 )));
             }
             let (ctor, args) = self.internal_ctor("Map_new", &[key_slot.clone(), val_slot.clone()], None)?;
-            self.builder.set_call(map_new_pos.0, map_new_pos.1, "Map_new", &ctor.name, args);
+            self.builder.set_call(map_new_pos.0, map_new_pos.1, "Map_new", &ctor.callee, args);
         }
 
         // The pair is a `(key, value)` tuple, each field at its own offset
@@ -2680,16 +2680,16 @@ impl<'a> MirLowerer<'a> {
             }));
             return less;
         }
-        let compare = matches!(ty, MirType::Struct(_) | MirType::Enum(_))
-            .then(|| self.mir_type_name(ty))
-            .flatten()
-            .map(|n| format!("{n}_compare"))
-            .and_then(|n| self.signature(&n).map(|s| (n, s.ret_ty.clone())));
-        if let Some((name, ret)) = compare {
+        let compare = self
+            .ctx
+            .declared_type(ty)
+            .and_then(|t| self.ctx.method_on(&t, "compare"))
+            .and_then(|c| self.signature(&c).map(|s| (c.clone(), s.ret_ty.clone())));
+        if let Some((callee, ret)) = compare {
             let ord = self.builder.alloc_temp(ret);
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: Some(ord),
-                func: FunctionRef::internal(name),
+                func: self.ctx.call_ref(callee),
                 args: vec![left, right],
             }));
             let tag = self.emit_ordering_tag_i64(MirOperand::Local(ord));
@@ -2776,7 +2776,7 @@ impl<'a> MirLowerer<'a> {
         let other_len = self.builder.alloc_temp(MirType::I64);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(other_len),
-            func: FunctionRef::internal("Vec_len".to_string()),
+            func: FunctionRef::native("Vec_len".to_string()),
             args: vec![MirOperand::Local(other_vec)],
         }));
 
@@ -2787,7 +2787,7 @@ impl<'a> MirLowerer<'a> {
         let vec_new_pos = self.builder.next_stmt_pos();
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(result_vec),
-            func: FunctionRef::internal("Vec_new".to_string()),
+            func: FunctionRef::native("Vec_new".to_string()),
             args: vec![],
         }));
 
@@ -2847,12 +2847,12 @@ impl<'a> MirLowerer<'a> {
         let second = self.as_slot_value(MirOperand::Local(other_elem), &second_ty);
         let (pair_op, pair_ty) = self.build_pair_tuple((first, first_ty), (second, second_ty));
         let (ctor, args) = self.internal_ctor("Vec_new", &[pair_ty.clone()], None)?;
-        self.builder.set_call(vec_new_pos.0, vec_new_pos.1, "Vec_new", &ctor.name, args);
+        self.builder.set_call(vec_new_pos.0, vec_new_pos.1, "Vec_new", &ctor.callee, args);
         self.collected_elem_types.insert(result_vec, pair_ty);
 
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: None,
-            func: FunctionRef::internal("Vec_push".to_string()),
+            func: FunctionRef::native("Vec_push".to_string()),
             args: vec![MirOperand::Local(result_vec), pair_op],
         }));
         let pair_idx_next = self.builder.alloc_temp(MirType::I64);
@@ -2946,7 +2946,8 @@ impl<'a> MirLowerer<'a> {
         let wrapper_name = format!("{}__keycmp_{}", self.parent_name, self.closure_counter);
         self.closure_counter += 1;
 
-        let mut wb = crate::BlockBuilder::new(wrapper_name.clone(), MirType::I64);
+        let wrapper_id = self.ctx.fresh_func();
+        let mut wb = crate::BlockBuilder::new(wrapper_id, wrapper_name, MirType::I64);
         wb.add_param("__env".to_string(), MirType::Ptr, rask_ast::ty::ParamMode::Borrow);
         let a = wb.add_param("__a".to_string(), key_ty.clone(), rask_ast::ty::ParamMode::Borrow);
         let b = wb.add_param("__b".to_string(), key_ty.clone(), rask_ast::ty::ParamMode::Borrow);
@@ -2991,7 +2992,7 @@ impl<'a> MirLowerer<'a> {
         let block = self.builder.alloc_temp(MirType::FuncPtr(crate::types::SignatureId(0)));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ClosureCreate {
             dst: block,
-            func_name: wrapper_name,
+            func: wrapper_id,
             captures: Vec::new(),
             heap: false,
             task_bound: false,
@@ -3025,7 +3026,7 @@ impl<'a> MirLowerer<'a> {
         let n = self.builder.alloc_temp(MirType::I64);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(n),
-            func: FunctionRef::internal("Vec_len".to_string()),
+            func: FunctionRef::native("Vec_len".to_string()),
             args: vec![MirOperand::Local(vec_local)],
         }));
 
@@ -3034,7 +3035,7 @@ impl<'a> MirLowerer<'a> {
         let keys_new_pos = self.builder.next_stmt_pos();
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(keys),
-            func: FunctionRef::internal("Vec_new".to_string()),
+            func: FunctionRef::native("Vec_new".to_string()),
             args: vec![],
         }));
 
@@ -3076,7 +3077,7 @@ impl<'a> MirLowerer<'a> {
         let key_op = self.as_slot_value(key_op, &key_ty);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: None,
-            func: FunctionRef::internal("Vec_push".to_string()),
+            func: FunctionRef::native("Vec_push".to_string()),
             args: vec![MirOperand::Local(keys), key_op],
         }));
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: ex_inc }));
@@ -3101,7 +3102,7 @@ impl<'a> MirLowerer<'a> {
         // The keys vector owns its keys: each is the closure's result, a new
         // reference or a new value, and freeing the vector releases them.
         let (ctor, args) = self.internal_ctor("Vec_new", &[key_ty.clone()], None)?;
-        self.builder.set_call(keys_new_pos.0, keys_new_pos.1, "Vec_new", &ctor.name, args);
+        self.builder.set_call(keys_new_pos.0, keys_new_pos.1, "Vec_new", &ctor.callee, args);
 
         // The sort itself is the runtime's merge sort, over the keys.
         //

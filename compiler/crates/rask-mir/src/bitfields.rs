@@ -117,7 +117,7 @@ pub fn expand_stores(functions: &mut [MirFunction], layouts: &[StructLayout]) {
                 statements: vec![MirStmt::new(
                     MirStmtKind::Call {
                         dst: None,
-                        func: FunctionRef::internal("panic".to_string()),
+                        func: FunctionRef::native("panic".to_string()),
                         args: vec![MirOperand::Constant(MirConst::String(format!(
                             "value doesn't fit in a {}-bit field",
                             bits.width
