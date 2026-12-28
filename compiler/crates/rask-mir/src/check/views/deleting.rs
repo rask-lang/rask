@@ -43,7 +43,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         }
         func.params[i].name.clone()
     };
-    let links = Links::of(frame, modes);
+    let links = Links::of(frame, modes, &program.edges);
     let identified = |l: LocalId| links.origin(l).is_some();
     let is_rack = |l: LocalId| matches!(ty(l), Some(MirType::Container(ContainerKind::Rack(_))));
     let holds_rack = |l: LocalId| ty(l).is_some_and(|t| program.edges.holds_rack(t));
@@ -147,6 +147,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
 pub(super) struct Links<'f> {
     frame: &'f Frame<'f>,
     modes: &'f Modes,
+    edges: &'f super::graph::Edges,
     /// Links from `insert`, by the local the call writes, with the rack
     /// local the call inserted into.
     placed: HashMap<LocalId, Option<LocalId>>,
@@ -159,7 +160,7 @@ pub(super) struct Links<'f> {
 }
 
 impl<'f> Links<'f> {
-    pub(super) fn of(frame: &'f Frame<'f>, modes: &'f Modes) -> Self {
+    pub(super) fn of(frame: &'f Frame<'f>, modes: &'f Modes, edges: &'f super::graph::Edges) -> Self {
         let placed = frame
             .func
             .blocks
@@ -172,7 +173,7 @@ impl<'f> Links<'f> {
                 _ => None,
             })
             .collect();
-        let mut links = Links { frame, modes, placed, kept_in: HashMap::new() };
+        let mut links = Links { frame, modes, edges, placed, kept_in: HashMap::new() };
         let mut kept_in = HashMap::new();
         for stmt in frame.func.blocks.iter().flat_map(|b| &b.statements) {
             match &stmt.kind {
@@ -306,20 +307,21 @@ impl<'f> Links<'f> {
                 // Lent to a function that keeps none of what it is handed
                 // (#2391). A read-only lend can't send the rack anywhere. A
                 // `mutate` one can swap it with another rack the call can
-                // reach, so it stays home only when nothing else handed over
-                // can hold one.
+                // reach, so it stays home only when nothing else handed over,
+                // and nothing handed back, can hold one.
                 let known = f.shape.is_some() || self.modes.of(f).is_some();
-                let plain = |j: usize| {
-                    arg(j).is_none_or(|u| {
-                        func.local_ty(u).is_none_or(|t| t.is_plain_scalar() || t.as_link().is_some())
-                    })
+                let rack_free = |u: LocalId| func.local_ty(u).is_some_and(|t| self.edges.rack_free(t));
+                let plain = |j: usize| arg(j).is_none_or(rack_free);
+                let back_plain = match &stmt.kind {
+                    MirStmtKind::Call { dst, .. } => dst.is_none_or(rack_free),
+                    _ => true,
                 };
                 known
                     && (0..args.len()).all(|i| {
                         theirs(i)
                             || !keeps_arg(self.modes, f, i)
                                 && (self.modes.of(f).and_then(|m| m.get(i)) == Some(&ParamMode::Borrow)
-                                    || (0..args.len()).all(|j| j == i || plain(j)))
+                                    || back_plain && (0..args.len()).all(|j| j == i || plain(j)))
                     })
             }
             _ => false,
@@ -346,7 +348,13 @@ impl<'f> Links<'f> {
             }
             let Some(v) = uses::operand_local(value) else { continue };
             match func.local_ty(v) {
-                Some(t) if t.is_plain_scalar() || t.as_link().is_some() || matches!(t, MirType::Buffer) => {}
+                Some(t) if self.edges.rack_free(t) => {}
+                Some(MirType::Container(crate::ContainerKind::Rack(_))) => racks.push(self.root(v)),
+                _ => return None,
+            }
+        }
+        for v in self.put_into(holder)? {
+            match func.local_ty(v) {
                 Some(MirType::Container(crate::ContainerKind::Rack(_))) => racks.push(self.root(v)),
                 _ => return None,
             }
@@ -354,40 +362,120 @@ impl<'f> Links<'f> {
         Some(racks)
     }
 
-    /// Is the rack `rack` (a root) storage this body got new, from calls
-    /// that hand over no rack (`build(2)`, `world.snapshot()`)? Then it
-    /// holds no node of a rack this body had before, and the only links into
-    /// it are those inserted into it or read out of it. A call that returns
-    /// a rack inside something else (`(Rack<T>, Link<T>)`) may hand back
-    /// links into it beside it, so only a bare rack result counts.
-    pub(super) fn new_storage(&self, rack: LocalId) -> bool {
+    /// What calls handed `target` (a root), or its address, other than to
+    /// read may have put into it: `put(mutate p, r)` can store `r` in `p`,
+    /// `swap(mutate w, r)` can make `w` be `r`. Values that hold no rack
+    /// are left out. None when a callee's modes aren't known.
+    fn put_into(&self, target: LocalId) -> Option<Vec<LocalId>> {
         let func = self.frame.func;
-        if func.params.iter().any(|p| p.id == rack) {
-            return false;
-        }
-        let mut defs = func.blocks.iter().flat_map(|b| &b.statements).filter(|s| uses::stmt_def(s) == Some(rack)).peekable();
-        defs.peek().is_some()
-            && defs.all(|s| match &s.kind {
-                MirStmtKind::Call { dst: Some(d), func: f, args, .. } if *d == rack => {
-                    args.iter().enumerate().all(|(i, a)| {
-                        let Some(u) = uses::operand_local(a) else { return true };
-                        match func.local_ty(u) {
-                            Some(t) if t.is_plain_scalar() || t.as_link().is_some() || matches!(t, MirType::Buffer) => return true,
-                            // A pointer can hand over whatever it points at
-                            // (`rask_field_take(&world, 8)`).
-                            Some(MirType::Ptr) | None => return false,
-                            Some(_) => {}
-                        }
-                        // A borrowed receiver hands nothing over unless the
-                        // call takes an element out of it (`v.remove(0)`).
-                        match f.shape {
-                            Some(_) => i == 0 && f.borrows_receiver() && !f.moves_out() && !f.returns_a_view(),
-                            None => self.modes.of(f).and_then(|m| m.get(i)) == Some(&ParamMode::Borrow),
-                        }
-                    })
-                }
-                _ => false,
+        let lent: HashSet<LocalId> = func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .filter_map(|s| match &s.kind {
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(u) } if self.root(*u) == target => Some(*dst),
+                _ => None,
             })
+            .collect();
+        let ours = |u: LocalId| self.root(u) == target || lent.contains(&u);
+        let mut out = Vec::new();
+        for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+            let MirStmtKind::Call { func: f, args, .. } = &stmt.kind else { continue };
+            let arg = |j: usize| args.get(j).and_then(uses::operand_local);
+            let Some(i) = (0..args.len()).find(|&j| arg(j).is_some_and(ours)) else { continue };
+            // Whether the call can keep argument `j`, in `target` or elsewhere.
+            let keeps = |j: usize| match f.shape {
+                // A shaped call fills only its own receiver.
+                Some(_) => i == 0 && f.borrows_receiver() && f.gives(j),
+                None => self.modes.of(f).and_then(|m| m.get(j)) != Some(&ParamMode::Borrow),
+            };
+            if f.shape.is_none() && self.modes.of(f).is_none() {
+                return None;
+            }
+            if f.shape.is_none() && !keeps(i) {
+                continue;
+            }
+            for j in (0..args.len()).filter(|&j| j != i) {
+                let Some(u) = arg(j) else { continue };
+                if !ours(u) && keeps(j) && !func.local_ty(u).is_some_and(|t| self.edges.rack_free(t)) {
+                    out.push(u);
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// The racks whose nodes the rack `rack` (a root) can hold, when each
+    /// was made in this body from calls that handed over no rack this body
+    /// had before (`build(2)`, `world.snapshot()`), or only such racks
+    /// (`w = pass(Rack.new())`). Then the only links into it are those
+    /// inserted into or read out of one of these. None when a rack from
+    /// elsewhere may have gone in. A call that returns a rack inside
+    /// something else (`(Rack<T>, Link<T>)`) may hand back links into it
+    /// beside it, so only a bare rack result counts.
+    pub(super) fn sources(&self, rack: LocalId) -> Option<Vec<LocalId>> {
+        let func = self.frame.func;
+        let stmts = || func.blocks.iter().flat_map(|b| &b.statements);
+        let is_rack = |u: LocalId| matches!(func.local_ty(u), Some(MirType::Container(crate::ContainerKind::Rack(_))));
+        let mut out = Vec::new();
+        let mut todo = vec![rack];
+        while let Some(r) = todo.pop() {
+            if out.contains(&r) {
+                continue;
+            }
+            out.push(r);
+            if func.params.iter().any(|p| p.id == r) {
+                return None;
+            }
+            // What a value handed to the call that makes `r` adds to it.
+            let mut handed = |u: LocalId| -> Option<()> {
+                if is_rack(u) {
+                    todo.push(self.root(u));
+                } else if func.local_ty(u).is_some_and(|t| self.edges.holds_rack(t)) {
+                    let root = self.root(u);
+                    todo.push(root);
+                    todo.extend(self.filled_with(root)?);
+                } else {
+                    return None;
+                }
+                Some(())
+            };
+            let mut made = false;
+            for s in stmts() {
+                match &s.kind {
+                    MirStmtKind::Call { dst: Some(d), func: f, args, .. } if *d == r => {
+                        made = true;
+                        for (i, a) in args.iter().enumerate() {
+                            let Some(u) = uses::operand_local(a) else { continue };
+                            if func.local_ty(u).is_some_and(|t| self.edges.rack_free(t)) {
+                                continue;
+                            }
+                            // A borrowed receiver hands nothing over unless
+                            // the call takes an element out of it (`v.remove(0)`).
+                            let borrowed = match f.shape {
+                                Some(_) => i == 0 && f.borrows_receiver() && !f.moves_out() && !f.returns_a_view(),
+                                None => self.modes.of(f).and_then(|m| m.get(i)) == Some(&ParamMode::Borrow),
+                            };
+                            if !borrowed {
+                                handed(u)?;
+                            }
+                        }
+                    }
+                    _ if uses::stmt_def(s) == Some(r) => return None,
+                    MirStmtKind::Store { addr, value, .. } if self.root(self.frame.place(*addr).root) == r => {
+                        handed(uses::operand_local(value)?)?;
+                    }
+                    _ => {}
+                }
+            }
+            if !made {
+                return None;
+            }
+            for u in self.put_into(r)? {
+                handed(u)?;
+            }
+        }
+        Some(out)
     }
 
     /// The locals whose value may come out of the rack `rack` (a root):
@@ -526,7 +614,7 @@ impl<'f> Links<'f> {
 /// known to be another one is fine: nodes never move.
 pub(super) fn held_nodes(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
     let func = frame.func;
-    let links = Links::of(frame, modes);
+    let links = Links::of(frame, modes, &program.edges);
     let index: HashMap<crate::BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
     let is_link = |l: LocalId| func.local_ty(l).is_some_and(|t| t.as_link().is_some());
     let mut found = Vec::new();

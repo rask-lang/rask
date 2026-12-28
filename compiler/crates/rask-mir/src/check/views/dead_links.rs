@@ -74,7 +74,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     if func.blocks.is_empty() || !func.locals.iter().any(|l| is_link(l.id) || is_holder(l.id)) {
         return Vec::new();
     }
-    let known = Links::of(frame, modes);
+    let known = Links::of(frame, modes, &program.edges);
     // A holder built here dies with the links stored into it. One whose
     // links came some other way (a call's result, a parameter, a holder
     // stored inside it) is a link this body can't vouch for.
@@ -173,15 +173,33 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         };
         built && !known.holds_moved(g, &may_be_rack)
     };
-    // The links a rack holding only its own nodes takes with it: those
-    // inserted into it, and untraced ones read out of it.
-    let read_out = |gone: LocalId| known.read_out_of(gone);
-    let of_new = |gone: LocalId, how: LinkLoss| -> Vec<(LocalId, LinkLoss)> {
-        let out = read_out(gone);
+    // The racks whose nodes a rack, or a value built here holding racks
+    // (`Holder(r: Rack.new())`), can hold, when each holds only nodes
+    // inserted into it here (#2388, #2394). A link into a rack kept in
+    // such a value is homed at the value, so its root counts too.
+    let rack_sources = |r: LocalId| known.sources(r).or_else(|| known.fresh(r).then(|| vec![r]));
+    let own_nodes = |l: LocalId| -> Option<Vec<LocalId>> {
+        let root = known.root(l);
+        if is_rack(l) {
+            return rack_sources(root);
+        }
+        if !holds_rack(l) {
+            return None;
+        }
+        let mut all = vec![root];
+        for r in known.filled_with(root)? {
+            all.extend(rack_sources(r)?);
+        }
+        Some(all)
+    };
+    // The links such a value takes with it: those inserted into one of its
+    // racks, and untraced ones read out of one.
+    let of_new = |racks: &[LocalId], how: LinkLoss| -> Vec<(LocalId, LinkLoss)> {
+        let out: HashSet<LocalId> = racks.iter().flat_map(|&r| known.read_out_of(r)).collect();
         links
             .iter()
             .filter(|&&l| match known.rack_home(l) {
-                Some(h) => h == gone,
+                Some(h) => racks.contains(&h),
                 None => out.contains(&l),
             })
             .map(|&l| (l, how))
@@ -195,8 +213,8 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     let gave = |g: LocalId| -> Vec<(LocalId, LinkLoss)> {
         let nodes = func.local_ty(g).map(|t| program.edges.rack_nodes(t)).unwrap_or_default();
         let gone = known.root(g);
-        if is_rack(g) && known.new_storage(gone) {
-            return of_new(gone, LinkLoss::Revoked);
+        if let Some(racks) = own_nodes(g) {
+            return of_new(&racks, LinkLoss::Revoked);
         }
         links
             .iter()
@@ -209,7 +227,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                     return true;
                 }
                 if made_here(g) {
-                    return known.rack_home(l).is_none() && read_out(gone).contains(&l);
+                    return known.rack_home(l).is_none() && known.read_out_of(gone).contains(&l);
                 }
                 !known.stays_put(l)
             })
@@ -242,14 +260,11 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // local survive; any other link may point into this one. What a
     // value holding racks holds isn't traced, so freeing one kills all.
     let freed = |local: LocalId| -> Vec<(LocalId, LinkLoss)> {
+        if let Some(racks) = own_nodes(local) {
+            return of_new(&racks, LinkLoss::RackFreed);
+        }
         if is_rack(local) {
             let gone = known.root(local);
-            // A rack made here that never left, or got new from calls that
-            // handed over no rack, holds only the nodes inserted into it:
-            // a link into any other rack survives (#2388, #2394).
-            if known.fresh(gone) || known.new_storage(gone) {
-                return of_new(gone, LinkLoss::RackFreed);
-            }
             // The rack freed may itself be one reached inside a
             // container, which any untraced rack can be. Or it is a rack
             // that moved here under a new name: `w2 = pass(world)` then
@@ -262,24 +277,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 .collect();
         }
         if holds_rack(local) {
-            // A value built here from racks that each hold only their own
-            // nodes (`Holder(r: Rack.new())`) takes only links into those.
-            let gone = known.root(local);
-            return match known.filled_with(gone) {
-                Some(racks) if racks.iter().all(|&r| known.fresh(r) || known.new_storage(r)) => {
-                    // A link into a rack kept in this value is homed here.
-                    let mut out: Vec<_> = links
-                        .iter()
-                        .filter(|&&l| known.rack_home(l) == Some(gone))
-                        .map(|&l| (l, LinkLoss::RackFreed))
-                        .chain(racks.iter().flat_map(|&r| of_new(r, LinkLoss::RackFreed)))
-                        .collect();
-                    out.sort_by_key(|&(l, _)| l);
-                    out.dedup();
-                    out
-                }
-                _ => every(LinkLoss::RackFreed),
-            };
+            return every(LinkLoss::RackFreed);
         }
         // A vector's type doesn't say it holds racks, but a link into
         // a rack reached inside this value does.
@@ -911,7 +909,7 @@ pub(super) fn closure_kills(
         _ => None,
     };
     let holds_rack = |l: LocalId| func.local_ty(l).is_some_and(|t| edges.holds_rack(t));
-    let known = Links::of(frame, modes);
+    let known = Links::of(frame, modes, edges);
     let capture_of = |mut l: LocalId| {
         for _ in 0..16 {
             if let Some(&o) = captured.get(&l) {

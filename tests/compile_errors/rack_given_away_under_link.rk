@@ -6,8 +6,11 @@
 // A function that hands the rack straight back keeps the links good while the
 // returned rack lives; once that one is dropped, goes out of scope, or is
 // handed to a function that frees it, they are dead too (#2335, #2394).
+// Lending it with `mutate` to a call that can't swap it out leaves it the
+// block's, so the block's end still frees it.
 // A rack in a slot the caller keeps (`mutate`) isn't one this body frees, and
-// a rack got new from a call holds none of the nodes linked to before.
+// a rack got new from a call, or passed through one, holds none of the nodes
+// linked to before: freeing or giving it away kills no other link.
 import memory.Rack
 
 struct Conn { fd: i64 }
@@ -58,6 +61,41 @@ func held() {
     println("{a.fd}")
 }
 
+func add(mutate r: Rack<Conn>, c: Conn) {
+    r.insert(Conn(fd: c.fd + 1))
+}
+
+// Lending the moved rack to a call that can't swap it out leaves it this
+// block's, so the block's end frees it.
+func lent_then_freed() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 41))
+    {
+        mut w = pass(r)
+        add(mutate w, Conn(fd: 1))
+    }
+    // ERROR: `a` lived in a rack freed where `w`'s block ended [E0328]
+    println("{a.fd}")
+}
+
+func put(deleting p: Pool, take r: Rack<Conn>) {
+    p.conns = r
+}
+
+func eat_pool(take p: Pool) {
+    println("eat {p.conns.len()}")
+}
+
+func put_then_given() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(conns: Rack.new())
+    put(deleting p, r)
+    eat_pool(p)
+    // ERROR: `a` lived in a rack `put` took [E0328]
+    println("{a.fd}")
+}
+
 func fill(n: i64) -> Rack<Conn> {
     mut r: Rack<Conn> = Rack.new()
     r.insert(Conn(fd: n))
@@ -82,6 +120,13 @@ func new_racks_go() {
     mut w2: Rack<Conn> = Rack.new()
     w2.insert(Conn(fd: 14))
     close_all(w2)
+    {
+        let other: Rack<Conn> = Rack.new()
+        let w3 = pass(other)
+        println("{w3.len()}")
+    }
+    close_all(pass(Rack.new()))
+    eat_pool(Pool(conns: Rack.new()))
     println("{a.fd} {b.fd} {keep.len()}")
 }
 
