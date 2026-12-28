@@ -15,13 +15,13 @@
 use std::collections::HashMap;
 
 use gimli::write::{
-    Address, AttributeValue, DwarfUnit, EndianVec, LineProgram, LineString,
+    Address, AttributeValue, DwarfUnit, Range, RangeList, EndianVec, LineProgram, LineString,
     Sections, UnitEntryId, Writer,
 };
 use gimli::{
     DW_AT_abstract_origin, DW_AT_byte_size, DW_AT_call_file, DW_AT_call_line,
     DW_AT_comp_dir, DW_AT_encoding, DW_AT_external, DW_AT_high_pc, DW_AT_inline,
-    DW_AT_language, DW_AT_low_pc, DW_AT_name, DW_AT_producer, DW_AT_stmt_list,
+    DW_AT_language, DW_AT_low_pc, DW_AT_name, DW_AT_producer, DW_AT_ranges, DW_AT_stmt_list,
     DW_AT_type,
     DW_ATE_address, DW_ATE_boolean, DW_ATE_float, DW_ATE_signed, DW_ATE_unsigned,
     DW_INL_inlined, DW_LANG_C99, DW_TAG_base_type, DW_TAG_formal_parameter,
@@ -40,6 +40,8 @@ use crate::CodegenError;
 pub struct SrcLocEntry {
     /// Offset within the function's native code
     pub native_offset: u32,
+    /// Past-the-end offset of the code this entry covers
+    pub native_end: u32,
     /// Which file (`Span.file_id`) the offset is in
     pub file_id: u16,
     /// Byte offset in that file
@@ -126,14 +128,19 @@ pub struct VarInfo {
     pub type_kind: TypeKind,
 }
 
-/// DI5: An inlined callee with its native address range.
+/// DI5: An inlined call with the native code that came from it.
 #[derive(Debug, Clone)]
 pub struct InlinedCalleeInfo {
     pub callee_name: String,
     pub call_site_file: u16,
     pub call_site_offset: u32,
-    pub native_start: u32,
-    pub native_end: u32,
+    /// The inlined call this one sits in, an index into the same list;
+    /// `None` when it sits directly in the function.
+    pub parent: Option<usize>,
+    /// Native `[start, end)` ranges, sorted and merged. Code inlined from
+    /// one call need not be contiguous: the optimizer interleaves it with
+    /// the caller's, and a nested call's code is inside its parent's.
+    pub ranges: Vec<(u32, u32)>,
 }
 
 /// Per-function debug info collected after compilation.
@@ -185,6 +192,7 @@ pub fn collect_function_debug(
         if let Some(p) = places.place(entry.loc) {
             srclocs.push(SrcLocEntry {
                 native_offset: entry.start,
+                native_end: entry.end,
                 file_id: p.span.file_id,
                 source_offset: p.span.start as u32,
                 inlined: p.inlined,
@@ -298,8 +306,9 @@ fn mir_type_to_var_info(
 
 // ── DI5: inline range computation ────────────────────────────────────────────
 
-/// For each inline region, the native offset range of the instructions
-/// inside it, its nested regions' included.
+/// For each inline region that has code, the native ranges of the
+/// instructions inside it, its nested regions' included, and the region it
+/// is nested in.
 fn compute_inline_ranges(
     srclocs: &[SrcLocEntry],
     inline_regions: &[rask_mir::InlineRegion],
@@ -314,24 +323,54 @@ fn compute_inline_ranges(
         false
     };
     let mut result = Vec::new();
+    let mut slot = vec![None; inline_regions.len()];
     for (i, region) in inline_regions.iter().enumerate() {
-        let mut native_min = u32::MAX;
-        let mut native_max = 0u32;
-        for entry in srclocs.iter().filter(|e| within(e.inlined, i as u32)) {
-            native_min = native_min.min(entry.native_offset);
-            native_max = native_max.max(entry.native_offset);
+        let mut ranges: Vec<(u32, u32)> = Vec::new();
+        for e in srclocs.iter().filter(|e| within(e.inlined, i as u32) && e.native_end > e.native_offset) {
+            match ranges.last_mut() {
+                Some(last) if last.1 >= e.native_offset => last.1 = last.1.max(e.native_end),
+                _ => ranges.push((e.native_offset, e.native_end)),
+            }
         }
-        if native_min < u32::MAX {
+        if !ranges.is_empty() {
+            slot[i] = Some(result.len());
             result.push(InlinedCalleeInfo {
                 callee_name: region.callee_name.clone(),
                 call_site_file: region.call_site.file_id,
                 call_site_offset: region.call_site.start as u32,
-                native_start: native_min,
-                native_end: native_max + 1, // past-the-end
+                parent: None,
+                ranges,
             });
         }
     }
+    // A region with code has a parent with code: the parent's ranges
+    // include it.
+    for (i, region) in inline_regions.iter().enumerate() {
+        if let (Some(me), Some(p)) = (slot[i], region.parent) {
+            result[me].parent = slot[p as usize];
+        }
+    }
     result
+}
+
+/// The DIE of inlined call `i`, made under its parent's DIE (made first).
+fn inlined_die(
+    unit: &mut gimli::write::Unit,
+    calls: &[InlinedCalleeInfo],
+    dies: &mut [Option<UnitEntryId>],
+    function: UnitEntryId,
+    i: usize,
+) -> UnitEntryId {
+    if let Some(d) = dies[i] {
+        return d;
+    }
+    let parent = match calls[i].parent {
+        Some(p) => inlined_die(unit, calls, dies, function, p),
+        None => function,
+    };
+    let d = unit.add(parent, DW_TAG_inlined_subroutine);
+    dies[i] = Some(d);
+    d
 }
 
 // ── Internal writer with relocation tracking ─────────────────────────────────
@@ -646,28 +685,31 @@ pub fn emit_dwarf(
             None => continue,
         };
 
-        for ic in &func.inlined_callees {
-            let callee_sp = match subprogram_map.get(&ic.callee_name) {
-                Some(&sp) => sp,
-                None => continue,
-            };
-
-            let is = dwarf.unit.add(caller_sp, DW_TAG_inlined_subroutine);
-            dwarf.unit.get_mut(is).set(
-                DW_AT_abstract_origin,
-                AttributeValue::UnitRef(callee_sp),
-            );
-            dwarf.unit.get_mut(is).set(
-                DW_AT_low_pc,
-                AttributeValue::Address(Address::Symbol {
-                    symbol: idx,
-                    addend: ic.native_start as i64,
-                }),
-            );
-            dwarf.unit.get_mut(is).set(
-                DW_AT_high_pc,
-                AttributeValue::Udata((ic.native_end - ic.native_start) as u64),
-            );
+        // Each inlined call's DIE goes under the DIE of the call it was
+        // inlined into, so a debugger can walk from the innermost frame out.
+        let mut dies: Vec<Option<UnitEntryId>> = vec![None; func.inlined_callees.len()];
+        for i in 0..func.inlined_callees.len() {
+            inlined_die(&mut dwarf.unit, &func.inlined_callees, &mut dies, caller_sp, i);
+        }
+        for (ic, is) in func.inlined_callees.iter().zip(&dies) {
+            let is = is.expect("every inlined call has a DIE");
+            if let Some(&callee_sp) = subprogram_map.get(&ic.callee_name) {
+                dwarf.unit.get_mut(is).set(
+                    DW_AT_abstract_origin,
+                    AttributeValue::UnitRef(callee_sp),
+                );
+            }
+            let at = |off: u32| Address::Symbol { symbol: idx, addend: off as i64 };
+            if let [(start, end)] = ic.ranges[..] {
+                dwarf.unit.get_mut(is).set(DW_AT_low_pc, AttributeValue::Address(at(start)));
+                dwarf.unit.get_mut(is).set(DW_AT_high_pc, AttributeValue::Udata((end - start) as u64));
+            } else {
+                let list = ic.ranges.iter()
+                    .map(|&(start, end)| Range::StartLength { begin: at(start), length: (end - start) as u64 })
+                    .collect();
+                let id = dwarf.unit.ranges.add(RangeList(list));
+                dwarf.unit.get_mut(is).set(DW_AT_ranges, AttributeValue::RangeListRef(id));
+            }
             if let (Some(f), Some(&fid)) = (sources.get(ic.call_site_file), line_files.get(&ic.call_site_file)) {
                 let call_line = f.line_map.line_of(ic.call_site_offset as usize);
                 dwarf.unit.get_mut(is).set(DW_AT_call_file, AttributeValue::FileIndex(Some(fid)));

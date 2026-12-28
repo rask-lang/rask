@@ -10774,6 +10774,78 @@ description = "line table across two files"
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Inlined calls nested inside other inlined calls all hung directly off the
+// function in the debug info, each spanning its lowest to highest address. A
+// debugger asking "what was inlined here" got whichever flat entry came first:
+// a panic three inlines deep read `probe :3 / main :7`, a line in a function
+// that wasn't on the path. Each inlined call now sits under the one it was
+// inlined into and covers only its own code, so the panic reads
+// probe → mid → both → main, with the line of each call.
+#[cfg(target_os = "linux")]
+#[test]
+fn nested_inlined_calls_unwind_through_each_caller_in_debug_info() {
+    let dir = std::env::temp_dir()
+        .join(format!("rask_inlinedwarf_{}_{}", std::process::id(), next_tmp_id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("d.rk");
+    std::fs::write(&src, "\
+func probe(n: i64) -> i64 {
+    if n > 3 { panic(\"big {n}\") }
+    return n * 3 + 1
+}
+func mid(n: i64) -> i64 {
+    return probe(n) + probe(n + 1)
+}
+func both(k: i64) -> i64 {
+    return mid(k) + mid(k + 2)
+}
+func main() {
+    println(\"{both(0)}\")
+    println(\"{both(1)}\")
+}
+").unwrap();
+    let exe = dir.join("d");
+    let built = Command::new(rask_binary())
+        .arg("compile").arg(&src).arg("-o").arg(&exe)
+        .env("RASK_RUNTIME_DIR", runtime_dir())
+        .output()
+        .expect("failed to run rask compile");
+    assert!(built.status.success(), "compile failed: {}", String::from_utf8_lossy(&built.stderr));
+
+    let Ok(dis) = Command::new("objdump").arg("-d").arg("--no-show-raw-insn").arg(&exe).output() else {
+        eprintln!("no objdump here; skipping");
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    };
+    let dis = String::from_utf8_lossy(&dis.stdout);
+    let calls: Vec<String> = dis.lines()
+        .filter(|l| l.contains("call") && l.contains("<rask_panic"))
+        .filter_map(|l| l.split(':').next().map(|a| format!("0x{}", a.trim())))
+        .collect();
+    let Ok(a2l) = Command::new("addr2line").arg("-f").arg("-i").arg("-e").arg(&exe).args(&calls).output() else {
+        eprintln!("no addr2line here; skipping");
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    };
+    let a2l = String::from_utf8_lossy(&a2l.stdout);
+    // Pairs of `function` / `file:line`, innermost first, one chain after another.
+    let rows: Vec<&str> = a2l.lines().collect();
+    let chains: Vec<String> = rows.chunks(2)
+        .map(|p| format!("{}@{}", p[0], p.get(1).and_then(|l| l.rsplit(':').next()).unwrap_or("?")))
+        .collect::<Vec<_>>()
+        .split(|r| r.starts_with("probe@"))
+        .skip(1)
+        .map(|rest| rest.join(" "))
+        .collect();
+    // probe(4) panics: both(1) on line 13 → mid(3) on line 9 → probe(n + 1) on line 6.
+    assert!(
+        chains.iter().any(|c| c == "mid@6 both@9 main@13"),
+        "a panic site should unwind probe → mid@6 → both@9 → main@13; got:\n{a2l}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 const BUILT_MESSAGE_SRC: &str = r#"
 func label(n: i64) -> string {
     return "label number {n} of many"
