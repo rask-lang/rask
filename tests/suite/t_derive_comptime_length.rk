@@ -16,6 +16,17 @@ struct Tagged<T, comptime N: usize> {
     data: [i64; N]
 }
 
+// A type holding a `Buf<3>` asks whether `Buf<3>` has `eq`, and that check
+// asked the length 3 too, so the outer type derived nothing.
+struct Outer {
+    b: Buf<3>
+}
+
+enum Msg {
+    Data(Buf<2>)
+    Empty
+}
+
 test "struct with a comptime length compares" {
     let a: Buf<2> = Buf(data: [1, 2])
     let b: Buf<2> = Buf(data: [1, 2])
@@ -30,4 +41,15 @@ test "a type parameter beside the length still has to be Equal, and is" {
     let c: Tagged<string, 3> = Tagged(tag: "y", data: [1, 2, 3])
     assert a == b
     assert !(a == c)
+}
+
+test "a type holding a comptime-length instance compares and hashes" {
+    let a = Outer(b: Buf(data: [1, 2, 3]))
+    let b = Outer(b: Buf(data: [1, 2, 3]))
+    let c = Outer(b: Buf(data: [1, 2, 4]))
+    assert a == b
+    assert a != c
+    assert a.hash() == b.hash()
+    assert Msg.Data(Buf(data: [1, 2])) == Msg.Data(Buf(data: [1, 2]))
+    assert Msg.Data(Buf(data: [1, 2])) != Msg.Empty
 }

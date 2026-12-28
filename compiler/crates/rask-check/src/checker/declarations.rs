@@ -3588,14 +3588,21 @@ impl TypeChecker {
         method: &str,
         params: &[String],
     ) -> bool {
-        let Some(def @ (TypeDef::Struct { methods, type_params, .. } | TypeDef::Enum { methods, type_params, .. })) =
-            self.types.get(base)
+        let Some(
+            def @ (TypeDef::Struct { methods, type_params, comptime_params, .. }
+            | TypeDef::Enum { methods, type_params, comptime_params, .. }),
+        ) = self.types.get(base)
         else {
             return false;
         };
+        // A `comptime N` argument is a length (`Buf<3>` binds `N` to 3), which
+        // has no methods to ask for, the same as in `derive_bounds` (#2571).
         let args_have = || {
-            args.iter().all(|a| match a {
-                rask_types::GenericArg::Type(t) => self.type_has_method_in(t, method, params),
+            args.iter().zip(type_params).all(|(a, p)| {
+                comptime_params.contains(p)
+                    || match a {
+                        rask_types::GenericArg::Type(t) => self.type_has_method_in(t, method, params),
+                    }
             })
         };
         let family = if Self::is_ordering_method(method) { "compare" } else { method };
