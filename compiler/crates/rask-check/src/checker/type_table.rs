@@ -942,7 +942,12 @@ impl TypeTable {
         if let Some(target) = self.alias_target(name) {
             return super::parse_type::resolve_type_expr(target, self).ok();
         }
-        self.resolve_name(name).map(Type::Named)
+        self.resolve_name(name).map(Type::Named).or_else(|| {
+            // type.simd: `f32x4` is `Lanes<f32, 4>`. Whether the program
+            // imported it is the resolver's question.
+            let (elem, lanes) = rask_ast::primitives::simd_alias(name)?;
+            Some(Type::SimdVector { elem: Box::new(self.builtins.get(elem)?.clone()), lanes: lanes.into() })
+        })
     }
 
     /// The payload field names of `variant` of the enum `enum_id`, as declared.
@@ -3616,7 +3621,7 @@ impl TypeTable {
             t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| self.named(a, written)),
             Type::SimdVector { elem, lanes } => Type::SimdVector {
                 elem: Box::new(self.named(elem, written)),
-                lanes: *lanes,
+                lanes: lanes.map(|t| self.named(t, written)),
             },
             other => other.clone(),
         }

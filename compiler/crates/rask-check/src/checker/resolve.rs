@@ -1535,6 +1535,7 @@ impl TypeChecker {
                     Err(Self::removed_string_method(&method, &args, span)
                         .unwrap_or(TypeError::NoSuchMethod { ty: Type::String, method, span }))
                 }),
+            Type::SimdVector { .. } => self.resolve_simd_method(&ty, &method, &args, &ret, span),
             Type::Array { .. } => {
                 self.resolve_array_method(&ty, &method, &args, &ret, span, call_node)
             }
@@ -2208,6 +2209,10 @@ impl TypeChecker {
             Type::Array { elem, len } => Type::Array {
                 elem: Box::new(Self::substitute_self_placeholder(elem, receiver)),
                 len: len.map(|t| Self::substitute_self_placeholder(t, receiver)),
+            },
+            Type::SimdVector { elem, lanes: len } => Type::SimdVector {
+                elem: Box::new(Self::substitute_self_placeholder(elem, receiver)),
+                lanes: len.map(|t| Self::substitute_self_placeholder(t, receiver)),
             },
             Type::RawPtr(elem) => Type::RawPtr(Box::new(Self::substitute_self_placeholder(elem, receiver))),
             t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| Self::substitute_self_placeholder(a, receiver)),
@@ -3544,6 +3549,38 @@ impl TypeChecker {
     /// The float operators (`add`, `eq`, `compare`, …): the widths'
     /// conformances, which the compiler provides. Every named float method is
     /// declared in stdlib/float.rk, and the caller tries that declaration first.
+    /// Lane-wise operators on a `Lanes<T, N>` (type.simd/A1–A3). The other
+    /// operand is the same vector type or a scalar `T`, which fills every
+    /// lane; the result is the vector type. An unsettled operand is a literal,
+    /// so it is the scalar.
+    pub(super) fn resolve_simd_method(
+        &mut self,
+        ty: &Type,
+        method: &str,
+        args: &[Type],
+        ret: &Type,
+        span: Span,
+    ) -> Result<bool, TypeError> {
+        let Type::SimdVector { elem, .. } = ty else { unreachable!("dispatched on this variant") };
+        let no_such = || TypeError::NoSuchMethod { ty: ty.clone(), method: method.to_string(), span };
+        let arithmetic = matches!(**elem, Type::F32 | Type::F64) || Self::integer_is_signed(elem).is_some();
+        if !arithmetic {
+            return Err(no_such());
+        }
+        match (method, args) {
+            ("neg", []) if !matches!(Self::integer_is_signed(elem), Some(false)) => self.unify(ret, ty, span),
+            ("add" | "sub" | "mul" | "div" | "rem", [arg]) => {
+                let arg = self.resolve_named(&self.ctx.apply(arg));
+                let progress = match arg {
+                    Type::SimdVector { .. } => self.unify(ty, &arg, span)?,
+                    _ => self.unify(elem, &arg, span)?,
+                };
+                Ok(self.unify(ret, ty, span)? || progress)
+            }
+            _ => Err(no_such()),
+        }
+    }
+
     pub(super) fn resolve_float_method(
         &mut self,
         ty: &Type,

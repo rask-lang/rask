@@ -859,6 +859,9 @@ pub(crate) fn mono_error_diagnostic(e: &rask_mono::MonomorphizeError) -> Diagnos
             rask_check::TypeError::ValueTooLarge { ty: ty.clone(), bytes: Some(*bytes), span: *span }
                 .to_diagnostic()
         }
+        rask_mono::MonomorphizeError::LaneCountInvalid { ty, lanes, span } => {
+            rask_check::TypeError::LaneCountInvalid { ty: ty.clone(), lanes: *lanes, span: *span }.to_diagnostic()
+        }
         _ => Diagnostic::error(e.to_string()),
     }
 }
@@ -951,9 +954,10 @@ fn comptime_diagnostics_for(
     layout_decls.extend(stdlib);
     let mono = match rask_mono::monomorphize(typed, &layout_decls, Default::default(), rask_mono::Roots::Analysis) {
         Ok(mono) => mono,
-        // A value too large at an instance is a compile error the checker
-        // can't see, so check and the interpreter report it here.
-        Err(e @ rask_mono::MonomorphizeError::ValueTooLarge { .. }) => {
+        // A value too large or a vector with an impossible lane count at an
+        // instance is a compile error the checker can't see, so check and the
+        // interpreter report it here.
+        Err(e @ (rask_mono::MonomorphizeError::ValueTooLarge { .. } | rask_mono::MonomorphizeError::LaneCountInvalid { .. })) => {
             diags.push(mono_error_diagnostic(&e));
             return diags;
         }

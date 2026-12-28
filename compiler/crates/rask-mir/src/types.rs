@@ -169,8 +169,9 @@ pub enum MirType {
     },
     /// Union of error types — tracks variant sizes for layout.
     Union(Vec<MirType>),
-    /// SIMD vector: elem × lanes (e.g., F32 × 8 = f32x8).
-    /// Passed as pointer in codegen (like structs/arrays).
+    /// SIMD vector: elem × lanes (e.g., F32 × 8 = f32x8), laid out like an
+    /// array of its lanes in a slot of its own. Apart from an array, it
+    /// copies at 16 bytes or less.
     SimdVector {
         elem: Box<MirType>,
         lanes: u32,
@@ -271,11 +272,9 @@ impl MirType {
     }
 
     /// Does a value of this type live in a stack slot of its own, with its
-    /// local holding the slot's address? The slot is `size_of` bytes. A SIMD
-    /// vector is addressed too, but its buffer lives elsewhere and its local is
-    /// the pointer.
+    /// local holding the slot's address? The slot is `size_of` bytes.
     pub fn needs_slot(&self) -> bool {
-        self.passed_by_address() && !matches!(self, MirType::SimdVector { .. })
+        self.passed_by_address()
     }
 
     /// True for the one-word niche payloads: a link and a raw pointer.

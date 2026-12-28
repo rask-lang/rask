@@ -382,6 +382,9 @@ go down.
 | [comptime_loop.rk](comptime_loop.rk) | Comptime iteration limits |
 | [comptime_length_misuse.rk](comptime_length_misuse.rk) | An array length that is no length: a type name, a plain type parameter, a `comptime N` used as a type, an undeclared name (#1623). Any other name used to pass as a parameter nobody declared |
 | [comptime_length_too_large.rk](comptime_length_too_large.rk) | A value over 64 KiB that only an instance makes, `zeros<70000>()` (E0980, #1623). The checker can't size `[u8; N]` until a call fills `N` in, so mono reports it |
+| [simd_lane_count.rk](simd_lane_count.rk) | A generic call that makes `Lanes<f32, 3>` (E1005, #1059). A lane count is a power of two from 2 to 64; only the instance knows `N` |
+| [simd_literal_lanes.rk](simd_literal_lanes.rk) | A vector literal or repeat with the wrong number of values for its lanes (E0989) |
+| [simd_lane_type_unbounded.rk](simd_lane_type_unbounded.rk) | `Lanes<T, N>` with `T` unbounded: a lane type has to be a number (E0319) |
 | [comptime_imported_io_name.rk](comptime_imported_io_name.rk) | A `comptime func` calling `exists` after `import fs.exists`, or `files.exists` after `import fs as files` (E0875). Effect inference names a callee by the imports, so a program's own `exists` is not I/O and these still are |
 | [resource_leak.rk](resource_leak.rk) | A `File` never closed, closed after other work, closed on one branch, closed twice (E0881, E0882, E0821, E0800). `File` was a plain struct until this file was rewritten, and the old version was only rejected for stale syntax |
 | [responder_mistakes.rk](responder_mistakes.rk) | An HTTP `Responder` that some path never answers, or answers twice (E0882, E0805, E0800, std.http/S2). The fixes name `respond(…)`, not a `.close()` it doesn't have |

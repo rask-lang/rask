@@ -1055,6 +1055,10 @@ impl<'a> Monomorphizer<'a> {
                 elem: Box::new(Self::nameable_type(elem, types)?),
                 len: len.map_opt(|t| Self::nameable_type(t, types))?,
             }),
+            Type::SimdVector { elem, lanes: len } => Some(Type::SimdVector {
+                elem: Box::new(Self::nameable_type(elem, types)?),
+                lanes: len.map_opt(|t| Self::nameable_type(t, types))?,
+            }),
             // `Wrap<any Shape>` is an instance of its own: the object is two
             // words where the shared layout's slot is one. Without a name its
             // methods ran the shared body, whose `self` is a `Wrap<T>`.

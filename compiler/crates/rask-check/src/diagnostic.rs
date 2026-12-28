@@ -4224,6 +4224,21 @@ impl ToDiagnostic for crate::TypeError {
                 .with_why("a fixed-size array's length is part of its type, so the count has to be a literal, a module `const` or a `comptime` parameter")
                 .with_primary(*span, "known only when the program runs")
                 .with_help("for a count known only at run time, push the elements into a `Vec`"),
+            LaneCountMismatch { ty, lanes, found, span } => {
+                Diagnostic::error(format!("`{}` has {} lanes, but the literal gives {}", ty, lanes, found))
+                    .with_code("E0989")
+                    .with_why("a lane vector's lane count is part of its type, and a literal fills every lane [type.simd/C1]")
+                    .with_primary(*span, format!("{} values for {} lanes", found, lanes))
+                    .with_help(format!("list {} values, or write `[x; {}]` to repeat one", lanes, lanes))
+            }
+            LaneCountInvalid { ty, lanes, span } => Diagnostic::error(format!("`{}` has {} lanes, which no vector can have", ty, lanes))
+                .with_code("E1005")
+                .with_why("a lane count is a power of two from 2 to 64, the widths vector hardware has [type.simd/T3]")
+                .with_primary(*span, format!("this makes a vector of {} lanes", lanes))
+                .with_help(format!(
+                    "call it with a lane count of 2, 4, 8, 16, 32 or 64; for {} values, use the next power of two up and ignore the extra lanes",
+                    lanes
+                )),
             ValueTooLarge { ty, bytes, span } => {
                 let d = Diagnostic::error(format!("`{}` is too large for a value", ty))
                     .with_code("E0980")

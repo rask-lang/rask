@@ -2280,7 +2280,7 @@ impl<'a> MirContext<'a> {
             // SIMD vector → MirType::SimdVector
             Type::SimdVector { elem, lanes } => MirType::SimdVector {
                 elem: Box::new(self.type_to_mir(elem)),
-                lanes: *lanes as u32,
+                lanes: lanes.known().expect("an instance has a number for every lane count") as u32,
             },
             // Should not reach MIR lowering
             Type::Var(_) | Type::Error => MirType::Ptr,

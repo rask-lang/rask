@@ -64,9 +64,50 @@ pub fn is_builtin_value_type(name: &str) -> bool {
     is_scalar(name) || name == "string" || name == "bytes"
 }
 
+/// type.simd/T2: the element types a `Lanes<T, N>` takes. `bool` lanes are masks.
+pub const SIMD_ELEMS: &[&str] = &["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool"];
+
+/// type.simd/T3: a power of two from 2 to 64.
+pub fn is_simd_lane_count(n: usize) -> bool {
+    n.is_power_of_two() && (2..=64).contains(&n)
+}
+
+/// The `{T}x{N}` shorthand for `Lanes<T, N>` (`f32x4`): its element spelling
+/// and lane count. The `math` module exports every one of these and `Lanes`.
+pub fn simd_alias(name: &str) -> Option<(&'static str, usize)> {
+    let (elem, lanes) = name.rsplit_once('x')?;
+    let elem = SIMD_ELEMS.iter().find(|e| **e == elem)?;
+    // `f32x04` is not a spelling of `f32x4`.
+    if lanes.starts_with('0') {
+        return None;
+    }
+    let lanes: usize = lanes.parse().ok()?;
+    is_simd_lane_count(lanes).then_some((elem, lanes))
+}
+
+/// Every `{T}x{N}` shorthand, for the `math` module's export list.
+pub fn simd_alias_names() -> impl Iterator<Item = String> {
+    SIMD_ELEMS.iter().flat_map(|e| {
+        (1..=6).map(move |p| format!("{e}x{}", 1usize << p))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simd_aliases_follow_the_pattern() {
+        assert_eq!(simd_alias("f32x4"), Some(("f32", 4)));
+        assert_eq!(simd_alias("boolx64"), Some(("bool", 64)));
+        assert_eq!(simd_alias("f32x3"), None);
+        assert_eq!(simd_alias("f32x128"), None);
+        assert_eq!(simd_alias("f32x1"), None);
+        assert_eq!(simd_alias("charx4"), None);
+        assert_eq!(simd_alias("f32x04"), None);
+        assert_eq!(simd_alias_names().count(), SIMD_ELEMS.len() * 6);
+        assert!(simd_alias_names().all(|n| simd_alias(&n).is_some()));
+    }
 
     #[test]
     fn the_spec_set_excludes_string() {

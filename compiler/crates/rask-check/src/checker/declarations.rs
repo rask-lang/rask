@@ -454,7 +454,7 @@ impl TypeChecker {
         match &decl.kind {
             DeclKind::Struct(s) => {
                 self.check_declared_type_name(&s.name, "struct", decl.span, s.fields.is_empty());
-                self.check_length_params(&s.type_params, s.fields.iter().map(|f| &f.ty), decl.span);
+                self.check_param_kinds(&s.type_params, s.fields.iter().map(|f| &f.ty), decl.span);
                 let id = self.register_struct(s);
                 if s.type_params.is_empty() {
                     self.pending_value_sizes.push((Type::Named(id), decl.span, self.types.type_params_in_scope()));
@@ -4092,6 +4092,36 @@ pub(super) fn owner_type_params(kind: &DeclKind, types: &crate::TypeTable) -> Ve
         DeclKind::Impl(i) => header_type_params(i, types),
         DeclKind::TypeAlias(a) if !a.is_transparent => a.type_params.iter().map(|p| p.name.clone()).collect(),
         _ => Vec::new(),
+    }
+}
+
+/// Every unresolved name standing as a length: an array's `N` in `[T; N]`,
+/// a vector's in `Lanes<T, N>`.
+pub(super) fn for_each_length_name(ty: &Type, f: &mut dyn FnMut(&str)) {
+    use rask_types::{ArrayLen, GenericArg};
+    match ty {
+        Type::Array { elem, len } | Type::SimdVector { elem, lanes: len } => {
+            if let ArrayLen::Of(t) = len {
+                if let Type::UnresolvedNamed(name) = &**t {
+                    f(name);
+                }
+            }
+            for_each_length_name(elem, f);
+        }
+        Type::UnresolvedGeneric { args, .. } | Type::Generic { args, .. } => {
+            args.iter().for_each(|GenericArg::Type(t)| for_each_length_name(t, f))
+        }
+        Type::Result { ok, err } => {
+            for_each_length_name(ok, f);
+            for_each_length_name(err, f);
+        }
+        Type::Tuple(elems) | Type::Union(elems) => elems.iter().for_each(|t| for_each_length_name(t, f)),
+        Type::RawPtr(inner) => for_each_length_name(inner, f),
+        Type::Fn { params, ret } => {
+            params.iter().for_each(|p| for_each_length_name(&p.ty, f));
+            for_each_length_name(ret, f);
+        }
+        _ => {}
     }
 }
 

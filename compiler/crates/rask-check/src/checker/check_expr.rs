@@ -232,6 +232,32 @@ impl TypeChecker {
             // "expected `i64?`, found `i64`" — the literal never learned that its
             // elements fill optional slots, so no element could widen (#771).
             ExprKind::Array(elements) => {
+                // type.simd/C1: a lane literal lists every lane, each at the
+                // lane type.
+                if let Type::SimdVector { elem, lanes } = self.ctx.apply(expected) {
+                    for element in elements.iter() {
+                        let got = self.infer_expr_expecting(element, &elem);
+                        self.coerce_into(
+                            CoercionSite::CollectionElement,
+                            got,
+                            (*elem).clone(),
+                            Some(element.id),
+                            element.span,
+                        );
+                    }
+                    let found = ArrayLen::Known(elements.len());
+                    if found != lanes {
+                        self.errors.push(TypeError::LaneCountMismatch {
+                            ty: Type::SimdVector { elem: elem.clone(), lanes: lanes.clone() },
+                            lanes: lanes.clone(),
+                            found,
+                            span: expr.span,
+                        });
+                    }
+                    let ty = Type::SimdVector { elem, lanes };
+                    self.node_types.insert(expr.id, ty.clone());
+                    return ty;
+                }
                 if let Some(want_elem) = self.collection_elem_type(expected) {
                     for element in elements.iter() {
                         let got = self.infer_expr_expecting(element, &want_elem);
@@ -283,6 +309,19 @@ impl TypeChecker {
             // it (struct.c-interop/CB1, SEQ48). Typed on its own it came out
             // `func()` and the array was refused (#2429).
             ExprKind::ArrayRepeat { .. } => {
+                // type.simd/C2: `[x; N]` fills every lane with `x`.
+                if let Type::SimdVector { elem, lanes } = self.ctx.apply(expected) {
+                    let got = self.infer_array_repeat(expr, Some(&elem));
+                    let ty = Type::SimdVector { elem, lanes: lanes.clone() };
+                    if let Type::Array { len: found, .. } = self.ctx.apply(&got) {
+                        if found != lanes {
+                            self.errors.push(TypeError::LaneCountMismatch { ty: ty.clone(), lanes, found, span: expr.span });
+                        }
+                    }
+                    self.node_types.insert(expr.id, ty.clone());
+                    self.note_node_origin(expr);
+                    return ty;
+                }
                 if let Type::Array { elem, .. } = self.ctx.apply(expected) {
                     let ty = self.infer_array_repeat(expr, Some(&elem));
                     self.node_types.insert(expr.id, ty.clone());

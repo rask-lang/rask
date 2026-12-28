@@ -1069,7 +1069,7 @@ pub fn monomorphize(
         if roots == Roots::Comptime { rask_ast::Target::host() } else { program.types.target() },
     );
 
-    if let Some(err) = oversized_value(&mono.results, program, &layout_cache) {
+    if let Some(err) = refused_instance_value(&mono.results, program, &layout_cache) {
         return Err(err);
     }
 
@@ -1126,10 +1126,18 @@ pub enum MonomorphizeError {
         bytes: u64,
         span: rask_ast::Span,
     },
+    /// An instance gives a `Lanes<T, N>` a count type.simd/T3 refuses
+    /// (E1005): `splat<f32, 3>`. Like the size, only the instance knows it.
+    LaneCountInvalid {
+        ty: Type,
+        lanes: usize,
+        span: rask_ast::Span,
+    },
 }
 
-/// The first value a generic instance makes that is too large to be one.
-fn oversized_value(
+/// The first value a generic instance makes that can't be one: too large, or
+/// a vector with a lane count no vector has.
+fn refused_instance_value(
     functions: &[MonoFunction],
     program: &TypedProgram,
     cache: &rask_layout::LayoutCache,
@@ -1138,6 +1146,9 @@ fn oversized_value(
         let inst = Instance::new(&f.type_args, &f.projections, program);
         for (id, span) in reachability::body_nodes_with_spans(&f.body) {
             let Some(ty) = inst.node_type(id) else { continue };
+            if let Some(lanes) = invalid_lane_count(&ty) {
+                return Some(MonomorphizeError::LaneCountInvalid { ty, lanes, span });
+            }
             let Some((size, _)) = rask_layout::known_size_align(&ty, cache) else { continue };
             if size > rask_layout::MAX_VALUE_SIZE {
                 return Some(MonomorphizeError::ValueTooLarge { ty, bytes: u64::from(size), span });
@@ -1145,6 +1156,19 @@ fn oversized_value(
         }
     }
     None
+}
+
+/// The lane count of a vector in `ty` that type.simd/T3 refuses.
+fn invalid_lane_count(ty: &Type) -> Option<usize> {
+    let bad = std::cell::Cell::new(None);
+    ty.contains(&|t| match t {
+        Type::SimdVector { lanes: rask_types::ArrayLen::Known(n), .. } if !rask_ast::primitives::is_simd_lane_count(*n) => {
+            bad.set(Some(*n));
+            true
+        }
+        _ => false,
+    });
+    bad.get()
 }
 
 impl std::fmt::Display for MonomorphizeError {
@@ -1174,6 +1198,9 @@ impl std::fmt::Display for MonomorphizeError {
             }
             Self::ValueTooLarge { ty, bytes, .. } => {
                 write!(f, "`{}` is too large for a value ({} bytes)", ty, bytes)
+            }
+            Self::LaneCountInvalid { ty, lanes, .. } => {
+                write!(f, "`{}` has {} lanes, which no vector can have", ty, lanes)
             }
         }
     }

@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a generic vector whose lane type could be anything.
+//
+// Lanes hold numbers or bools. Unbounded, `first<string, 4>` would make a
+// vector of strings that neither backend can lay out.
+
+import math.Lanes
+
+func first<T, comptime N: usize>(v: Lanes<T, N>) -> T { // ERROR: `T` is a vector's lane type, so it has to be a number [E0319]
+    return v[0]
+}
+
+func main() {
+    println("done")
+}

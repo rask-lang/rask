@@ -162,16 +162,10 @@ fn rask_implemented_types_have_no_rust_copy() {
 
 #[test]
 fn all_registered_type_methods_implemented() {
-    use rask_stdlib::registry::is_codegen_only_type;
-
     let mut interp = Interpreter::new();
     let reg = rask_stdlib::StubRegistry::load();
     let mut missing = Vec::new();
     for &type_name in rask_stdlib::registry::REGISTERED_TYPES {
-        // Skip types that only exist for native codegen
-        if is_codegen_only_type(type_name) {
-            continue;
-        }
         let dummy = dummy_value(type_name);
         // Written in Rask: `rask_implemented_types_have_no_rust_copy` checks
         // the opposite for these.

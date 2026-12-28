@@ -2027,6 +2027,15 @@ pub enum TypeError {
     #[error("the count of an array repeat isn't known at compile time")]
     ArrayRepeatCount { span: Span },
 
+    /// A lane literal whose length isn't the vector's lane count.
+    #[error("`{ty}` has a different number of lanes than the literal gives")]
+    LaneCountMismatch { ty: Type, lanes: rask_types::ArrayLen, found: rask_types::ArrayLen, span: Span },
+
+    /// A generic instance gives `Lanes<T, N>` a count that isn't a power of
+    /// two from 2 to 64: `splat<f32, 3>`. Only the instance has the number.
+    #[error("`{ty}` has {lanes} lanes, which no vector can have")]
+    LaneCountInvalid { ty: Type, lanes: usize, span: Span },
+
     #[error("`{ty}` is over the 64 KiB a value can take")]
     ValueTooLarge {
         ty: Type,
@@ -2691,6 +2700,8 @@ impl TypeError {
             | EmbedFileNeedsType { found: None, .. }
             | EmbedFileNotUtf8 { .. }
             | ArrayRepeatCount { .. }
+            | LaneCountMismatch { .. }
+            | LaneCountInvalid { .. }
             | AtomicOrderDoesNotFit { .. }
             | FieldGivenTwice { .. }
             | LiteralConversionNotComptime { .. }

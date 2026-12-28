@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a vector literal with the wrong number of values.
+//
+// A literal fills every lane, so `f32x4` takes exactly four (E0989), and a
+// repeat `[x; 2]` makes two lanes, not four.
+
+import math.f32x4
+
+func main() {
+    // ERROR: `f32x4` has 4 lanes, but the literal gives 3 [E0989]
+    let a: f32x4 = [1.0, 2.0, 3.0]
+    // ERROR: [E0989]
+    let b: f32x4 = [1.0; 2]
+    println("{a[0]} {b[0]}")
+}
