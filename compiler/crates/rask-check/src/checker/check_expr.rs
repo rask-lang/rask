@@ -235,7 +235,12 @@ impl TypeChecker {
                 {
                     let _ = self.unify(&got, &want, expr.span);
                 }
-                self.note_interface_coercion(expr, expected, &got);
+                // An arm of a branch leaves the boxing to the whole branch,
+                // like every other arm: boxed here, a `try` arm next to a
+                // plain one handed lowering two types for one result.
+                if note {
+                    self.note_interface_coercion(expr, expected, &got);
+                }
                 return got;
             }
             // std.collections: `[1, 2, 3]` is a collection literal, and the slot
