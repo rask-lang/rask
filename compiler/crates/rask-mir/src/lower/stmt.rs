@@ -2669,16 +2669,17 @@ impl<'a> MirLowerer<'a> {
     /// `mut` binding, or a `mutate` or `take` parameter. A `let`, a pattern's
     /// binding or a borrowing parameter refuses it (E0366).
     ///
-    /// A path through a collection element (`v[0].next`, or `s.next` in
-    /// `for mutate s in v`) is not offered either: the ownership check
-    /// refuses giving away a part still in its collection (E0994), so the
-    /// hint would trade one error for another (#2411).
+    /// A path through a collection element (`v[0].next`, or `s.next` where
+    /// `s` names storage a collection or box owns: `for mutate s in v`,
+    /// `with a[0] as s`) is not offered either: giving away a part still in
+    /// its collection is refused (E0994), and where it isn't, writing `none`
+    /// back frees what the taker now owns (#2411).
     fn root_is_writable(&self, place: &Expr) -> bool {
         use rask_resolve::SymbolKind as K;
         match &place.kind {
             ExprKind::Field { object, .. } => self.root_is_writable(object),
             ExprKind::Ident(n) => {
-                !self.locals.get(n).is_some_and(|(l, _)| self.builder.in_collection(*l))
+                !self.locals.get(n).is_some_and(|(l, _)| self.placed_locals.contains_key(l))
                     && matches!(
                         self.ctx.symbol_at(place.id).map(|s| &s.kind),
                         Some(K::Variable { mutable: true } | K::Parameter { is_take: true, .. } | K::Parameter { is_mutate: true, .. })
