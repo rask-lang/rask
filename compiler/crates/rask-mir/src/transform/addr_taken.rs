@@ -244,7 +244,12 @@ fn withdraw_borrows(fns: &mut [MirFunction], by_value: &HashSet<String>, target:
     // a by-value one is as wide as the type — so the offsets have to be rebuilt
     // to match on both sides. Rebuilding from the local's own MIR type is what
     // lowering did.
-    let mut layouts: Vec<(String, Vec<u32>)> = Vec::new();
+    //
+    // A lent aggregate held by address stays a borrow: the address is the
+    // caller's, not this frame's, so it outlives the frame exactly as long as
+    // the loan does (CM3). Copying it would send the body's writes to the copy.
+    let keeps_address = |c: &crate::ClosureCapture, ty: &MirType| c.by_ref && c.lent && ty.needs_slot();
+    let mut layouts: Vec<(String, Vec<(u32, bool)>)> = Vec::new();
 
     for func in fns.iter_mut() {
         let types: Vec<(LocalId, MirType)> = func
@@ -265,12 +270,19 @@ fn withdraw_borrows(fns: &mut [MirFunction], by_value: &HashSet<String>, target:
                     .iter()
                     .map(|c| types.iter().find(|(id, _)| *id == c.local_id).map_or(MirType::Ptr, |(_, ty)| ty.clone()))
                     .collect();
+                let kept: Vec<bool> = captures.iter().zip(&tys).map(|(c, ty)| keeps_address(c, ty)).collect();
                 let laid = crate::lay_out_captures(
-                    captures.iter().zip(&tys).map(|(c, ty)| (c.local_id, ty.clone(), false, c.copy)),
+                    captures.iter().zip(&tys).zip(&kept).map(|((c, ty), k)| (c.local_id, ty.clone(), *k, c.copy)),
                     target,
                 );
                 let mut offsets = Vec::with_capacity(captures.len());
-                for ((c, l), ty) in captures.iter_mut().zip(&laid).zip(tys) {
+                for (((c, l), ty), keep) in captures.iter_mut().zip(&laid).zip(tys).zip(kept) {
+                    c.size = l.size;
+                    c.offset = l.offset;
+                    offsets.push((l.offset, keep));
+                    if keep {
+                        continue;
+                    }
                     // A Copy value is copied in with references of its own,
                     // taken at the create (the free pass runs after this), so the
                     // environment gives them back. `|| tag` handed to
@@ -280,9 +292,6 @@ fn withdraw_borrows(fns: &mut [MirFunction], by_value: &HashSet<String>, target:
                         c.owns = Some(ty);
                     }
                     c.by_ref = false;
-                    c.size = l.size;
-                    c.offset = l.offset;
-                    offsets.push(l.offset);
                 }
                 layouts.push((func_name.clone(), offsets));
             }
@@ -301,15 +310,17 @@ fn withdraw_borrows(fns: &mut [MirFunction], by_value: &HashSet<String>, target:
         for block in &mut func.blocks {
             for stmt in &mut block.statements {
                 if let MirStmtKind::LoadCapture { offset, access, .. } = &mut stmt.kind {
-                    if let Some(o) = offsets.get(nth) {
-                        *offset = *o;
+                    let Some(&(o, keep)) = offsets.get(nth) else { continue };
+                    *offset = o;
+                    nth += 1;
+                    if keep {
+                        continue;
                     }
                     // The environment now holds the value rather than a pointer
                     // to a frame that has gone. It is the variable's home from
                     // here on, so the body still works through its address —
                     // dropping to a loaded copy would throw away every write.
                     *access = crate::CaptureAccess::Owned;
-                    nth += 1;
                 }
             }
         }

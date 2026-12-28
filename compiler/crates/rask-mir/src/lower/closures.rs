@@ -500,16 +500,26 @@ impl<'a> MirLowerer<'a> {
             .iter()
             .map(|(name, ..)| self.meta(name).and_then(|m| m.checked_type.clone()))
             .collect();
-        let mut captures = crate::stmt::lay_out_captures(
-            free_vars.iter().map(|(_, id, ty, moves)| (*id, ty.clone(), by_ref, moves.is_none())),
-            self.ctx.target(),
-        );
         // CM3: a carried capture that is a lent parameter of this frame is the
         // caller's, held for it. The environment must not free it.
-        if let Some(lent) = closure_id.and_then(|id| self.ctx.lent_captures.get(&id)) {
-            for (cap, (name, ..)) in captures.iter_mut().zip(free_vars.iter()) {
-                cap.lent = lent.iter().any(|l| l == name);
-            }
+        let lent_names = closure_id.and_then(|id| self.ctx.lent_captures.get(&id));
+        let is_lent = |name: &str| lent_names.is_some_and(|l| l.iter().any(|n| n == name));
+        // A lent `mutate` aggregate is held by the caller's address, which the
+        // parameter already is. Copying its bytes in sent every write the body
+        // made to the copy: `self.bump()` inside a `Sequence` left the
+        // caller's counter at 0 (#2337). A scalar `mutate` parameter is a
+        // pointer value already, so copying it carries the address too.
+        let holds_address = |name: &str, id: LocalId, ty: &MirType| {
+            !by_ref && is_lent(name) && ty.needs_slot() && self.builder.mutate_param(id)
+        };
+        let mut captures = crate::stmt::lay_out_captures(
+            free_vars.iter().map(|(name, id, ty, moves)| {
+                (*id, ty.clone(), by_ref || holds_address(name, *id, ty), moves.is_none())
+            }),
+            self.ctx.target(),
+        );
+        for (cap, (name, ..)) in captures.iter_mut().zip(free_vars.iter()) {
+            cap.lent = is_lent(name);
         }
         // What the environment owns: everything carried in by value (CM2), and
         // a task's copies (conc.async/S6). A lent parameter stays the caller's,
@@ -652,7 +662,7 @@ impl<'a> MirLowerer<'a> {
             if self.meta(name).and_then(|m| m.checked_type.as_ref()).is_some_and(|t| self.ctx.type_defs.holds_local_box(t)) {
                 closure_builder.note_local_box(local_id);
             }
-            let access = capture_access;
+            let access = if cap.by_ref { crate::CaptureAccess::Borrowed } else { capture_access };
             if access.is_addressed() {
                 addressed_locals.insert(local_id);
             }
