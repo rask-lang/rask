@@ -7688,6 +7688,11 @@ fn is_widening_arithmetic(op: &crate::operand::BinOp) -> bool {
     matches!(op, B::Add | B::Sub | B::Mul | B::Div | B::Mod | B::BitAnd | B::BitOr | B::BitXor)
 }
 
+fn is_comparison(op: &crate::operand::BinOp) -> bool {
+    use crate::operand::BinOp as B;
+    matches!(op, B::Eq | B::Ne | B::Lt | B::Gt | B::Le | B::Ge)
+}
+
 /// What `align_optional_compare` leaves for the caller: two operands to
 /// compare, or the finished answer.
 pub(crate) enum OptionalCompare {

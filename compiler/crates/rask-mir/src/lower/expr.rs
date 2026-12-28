@@ -5,7 +5,7 @@
 use crate::call_abi::CallAbi;
 use crate::FieldAccess;
 use super::{
-    binop_result_type, is_widening_arithmetic, lower_binop,
+    binop_result_type, is_comparison, is_widening_arithmetic, lower_binop,
     lower_unaryop, operator_method_to_binop, operator_method_to_unaryop, LoopContext,
     LoweringError, MirLowerer, TypedOperand,
 };
@@ -9004,7 +9004,17 @@ impl<'a> MirLowerer<'a> {
         rhs: MirOperand,
         rhs_ty: &MirType,
     ) -> (MirOperand, MirOperand, MirType) {
-        if !is_widening_arithmetic(op) || !lhs_ty.is_int_like() || !rhs_ty.is_int_like() || lhs_ty == rhs_ty {
+        if !lhs_ty.is_int_like() || !rhs_ty.is_int_like() || lhs_ty == rhs_ty {
+            return (lhs, rhs, lhs_ty.clone());
+        }
+        // A compare of one signedness meets at the wider width too; codegen
+        // otherwise read the right side at the left's width and cut it down,
+        // so `1u8 == 257u16` was true. A signed and an unsigned side have no
+        // common type in general (none over `u128`), and codegen answers that
+        // pair by value from each side's own width.
+        let widens = is_widening_arithmetic(op)
+            || (is_comparison(op) && lhs_ty.is_unsigned() == rhs_ty.is_unsigned());
+        if !widens {
             return (lhs, rhs, lhs_ty.clone());
         }
         if rask_layout::size_of(rhs_ty, self.ctx.target()) > rask_layout::size_of(lhs_ty, self.ctx.target()) {

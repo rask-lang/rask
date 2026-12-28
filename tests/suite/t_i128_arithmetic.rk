@@ -378,3 +378,25 @@ test "i128 and u128 compare by value" {
     assert wide > neg
     assert neg < wide
 }
+
+// The narrower side on the left: codegen read the right side at the left's
+// width and cut it down, so `1u8 == 257i128` answered true (#2419).
+test "a narrow integer compares with a wider one on its right by value" {
+    let one: u8 = 1
+    let big: i128 = 257
+    assert one != big
+    assert one < big
+    let low: i128 = -255
+    assert one != low
+    assert one > low
+    let small: i64 = 5
+    let huge: u128 = 18446744073709551621
+    assert small != huge
+    assert small < huge
+    let m: u32 = 4294967295
+    let k: i128 = 4294967295
+    assert m == k
+    let same: u16 = 257
+    assert one != same
+    assert one < same
+}

@@ -3434,10 +3434,18 @@ impl<'a> FunctionBuilder<'a> {
             }
         }
 
+        // A signed and an unsigned operand of a compare are each read at
+        // their own width (#2419). Read at the left's, a wider right was cut
+        // down first, so `1u8 == 257i16` answered true.
+        let mixed_sign = is_comparison && matches!(
+            (Self::operand_mir_type(left, ctx.locals), Self::operand_mir_type(right, ctx.locals)),
+            (Some(l), Some(r)) if l.is_int_like() && r.is_int_like() && l.is_unsigned() != r.is_unsigned()
+        );
         let operand_ty = if answers_bool { None } else { expected_ty };
         let lhs_val = Self::lower_operand_typed(builder, left, operand_ty, ctx)?;
         let lhs_ty = builder.func.dfg.value_type(lhs_val);
-        let rhs_val = Self::lower_operand_typed(builder, right, Some(lhs_ty), ctx)?;
+        let rhs_hint = if mixed_sign { None } else { Some(lhs_ty) };
+        let rhs_val = Self::lower_operand_typed(builder, right, rhs_hint, ctx)?;
         let rhs_ty = builder.func.dfg.value_type(rhs_val);
 
         let is_float = lhs_ty.is_float() || rhs_ty.is_float();

@@ -148,3 +148,25 @@ test "a u128 optional compares with a signed number by value" {
     assert gone != neg
     assert also != five
 }
+
+// The optional's payload narrower than the other side: its compare must not
+// cut the wider value down to the payload's width (#2419).
+test "a narrow optional compares with a wider number by value" {
+    let a: u8? = 1
+    let b: i16 = 257
+    assert a != b
+    assert b != a
+    let c: i16? = 257
+    assert a != c
+    let d: u32? = 5
+    let e: i64 = 4294967301
+    assert d != e
+    let f: i8? = 1
+    let g: u64 = 257
+    assert f != g
+    let h: i8? = -1
+    let i: u16 = 65535
+    assert h != i
+    let j: u32? = 5
+    assert !j.eq(4294967301 as i64)
+}
