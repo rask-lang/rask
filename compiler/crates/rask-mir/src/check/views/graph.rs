@@ -81,8 +81,8 @@ impl Edges {
     }
 
     /// The node layouts of the required links (`Link<T>`, no `?`) a value of
-    /// this type holds inline: a tuple or array element, or a generic
-    /// struct's field. A delete has no `none` to set those to, so they are
+    /// this type holds as its own: a tuple or array element, a generic
+    /// struct's field, or what a `Heap` holds. A delete has no `none` to set those to, so they are
     /// local links the checker guards (mem.racks/RK5). Empty for a bare
     /// link, and for a `Link<T>?`, which the rack nulls.
     pub(super) fn required_links(&self, ty: &MirType) -> Vec<crate::StructLayoutId> {
@@ -102,6 +102,9 @@ impl Edges {
                 }
                 MirType::Tuple(parts) => parts.iter().for_each(|p| walk(fields, p, seen, out)),
                 MirType::Array { elem, .. } => walk(fields, elem, seen, out),
+                // The block a `Heap` owns is the holder's own, like an
+                // inline part: the rack can't reach in and null it (#2390).
+                MirType::Heap(inner) => walk(fields, inner, seen, out),
                 MirType::Option(inner) if !matches!(inner.as_ref(), MirType::Link(_)) => walk(fields, inner, seen, out),
                 MirType::Result { ok, err } => {
                     walk(fields, ok, seen, out);
