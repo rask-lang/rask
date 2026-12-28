@@ -539,17 +539,41 @@ fn rename_block(
     let mut pushed: Vec<usize> = Vec::new(); // original local indices that got a new version
 
     // Rename all statements in this block.
+    //
+    // Assigning a variable again ends the value it held, the way a scope's
+    // end does. Once renamed, nothing names the old version past the
+    // assignment, so without the mark its value waited for the function's
+    // end: `keep = tc` left the old `Sender` open and a drain of its
+    // receiver hung (#2332). The release pass decides whether the old value
+    // is still ours and still needed; the mark only says where it could go.
     let num_stmts = func.blocks[bidx].statements.len();
+    let mut reassigned: Vec<(usize, LocalId)> = Vec::new();
     for si in 0..num_stmts {
         // We need to temporarily take the statement out to pass func mutably.
         let mut stmt = func.blocks[bidx].statements[si].clone();
+        let is_phi = matches!(stmt.kind, MirStmtKind::Phi { .. });
         if let Some(orig) = rename_stmt(
             &mut stmt, func, version_counter, version_stack,
             orig_local_info, num_orig_locals,
         ) {
             pushed.push(orig);
+            let stack = &version_stack[orig];
+            let releasable = orig_local_info[orig].0.is_some() && !orig_local_info[orig].1.is_plain_scalar();
+            // A parameter's first assignment writes over what the caller passed.
+            let before = match stack.len() {
+                0 => None,
+                1 => func.params.iter().any(|p| p.id.0 as usize == orig).then_some(LocalId(orig as u32)),
+                n => Some(stack[n - 2]),
+            };
+            if let Some(old) = before.filter(|_| !is_phi && releasable) {
+                reassigned.push((si, old));
+            }
         }
         func.blocks[bidx].statements[si] = stmt;
+    }
+    for (si, old) in reassigned.into_iter().rev() {
+        let span = func.blocks[bidx].statements[si].span;
+        func.blocks[bidx].statements.insert(si + 1, MirStmt::new(MirStmtKind::ScopeEnd { locals: vec![old] }, span));
     }
 
     // Rename terminator.

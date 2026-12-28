@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+// Assigning a variable again releases the value it held, there and then.
+// The old value used to wait for the function's end, so a `Sender` written
+// over kept its channel open and draining the receiver hung (#2332).
+
+import async.{Receiver, Sender}
+
+func drain(rx: Receiver<i64>) -> i64 {
+    mut total = 0
+    while rx.receive() is i64 as m {
+        total += m
+    }
+    return total
+}
+
+struct Named {
+    name: string
+}
+
+func rename(take n: Named, to: string) -> Named {
+    return Named(name: "{n.name}->{to}")
+}
+
+func replaced_param(take tx: Sender<i64>, other: Receiver<i64>) -> i64 {
+    tx.send(5) catch _ => panic("send")
+    let (fresh, rx) = Channel<i64>.buffered(4)
+    tx = fresh
+    tx.send(1) catch _ => panic("send")
+    let got = drain(other)
+    discard tx
+    return got + drain(rx)
+}
+
+test "writing over a sender closes the old channel" {
+    let (t0, r0) = Channel<i64>.buffered(16)
+    let (tc, rc) = Channel<i64>.buffered(16)
+    mut keep = t0
+    keep.send(1) catch _ => panic("send")
+    keep = tc
+    keep.send(2) catch _ => panic("send")
+    assert drain(r0) == 1
+    discard keep
+    assert drain(rc) == 2
+}
+
+test "writing over a take parameter closes the caller's channel" {
+    let (tx, rx) = Channel<i64>.buffered(4)
+    assert replaced_param(tx, rx) == 6
+}
+
+test "a value handed on before the write stays with its new holder" {
+    mut s = Named(name: "first")
+    let kept = s
+    s = Named(name: "second")
+    assert kept.name == "first"
+    assert s.name == "second"
+}
+
+test "a value the write's own right side takes is not released twice" {
+    mut n = Named(name: "a")
+    n = rename(n, "b")
+    n = rename(n, "c")
+    assert n.name == "a->b->c"
+}
+
+test "strings written over in a loop" {
+    mut last = "start"
+    mut i = 0
+    while i < 5 {
+        last = "item {i} of a string long enough to live on the heap"
+        i += 1
+    }
+    assert last == "item 4 of a string long enough to live on the heap"
+}
+
+test "a vector written over twice in a row" {
+    mut v: Vec<string> = Vec.new()
+    v.push("one string long enough to live on the heap")
+    v = Vec.new()
+    v.push("two")
+    v = Vec.new()
+    assert v.len() == 0
+}
