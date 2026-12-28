@@ -960,9 +960,11 @@ impl CodeGenerator {
         }
 
         // rask_closure_alloc(block_size: i64, entries: i64, count: i64,
-        // flags: i64, env_align: i64) -> i64 (pointer past the header words)
+        // flags: i64, env_align: i64, clone: i64) -> i64 (pointer past the
+        // header words)
         {
             let mut sig = self.module.make_signature();
+            sig.params.push(AbiParam::new(types::I64));
             sig.params.push(AbiParam::new(types::I64));
             sig.params.push(AbiParam::new(types::I64));
             sig.params.push(AbiParam::new(types::I64));

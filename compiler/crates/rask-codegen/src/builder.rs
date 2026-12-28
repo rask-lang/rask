@@ -1350,7 +1350,7 @@ impl<'a> FunctionBuilder<'a> {
 
             // ── Closure support ──────────────────────────────────────────
 
-            MirStmtKind::ClosureCreate { dst, func, captures, heap, task_bound } => Self::lower_closure_create(builder, dst, *func, captures, *heap, *task_bound, ctx)?,
+            MirStmtKind::ClosureCreate { dst, func, captures, heap, task_bound, clone } => Self::lower_closure_create(builder, dst, *func, captures, *heap, *task_bound, *clone, ctx)?,
 
             MirStmtKind::ClosureCall { dst, closure, args, .. } => Self::lower_closure_call(builder, dst, closure, args, ctx)?,
 
@@ -2950,6 +2950,7 @@ impl<'a> FunctionBuilder<'a> {
         captures: &[rask_mir::ClosureCapture],
         heap: bool,
         task_bound: bool,
+        clone: Option<rask_mir::FuncId>,
         ctx: &CodegenCtx,
     ) -> CodegenResult<()> {
         // The environment is laid out by MIR, which is also where the
@@ -3003,15 +3004,24 @@ impl<'a> FunctionBuilder<'a> {
                 (zero, zero)
             }
         };
+        let clone = match clone {
+            Some(f) => {
+                let r = ctx.func_refs.funcs.get(&f)
+                    .ok_or_else(|| CodegenError::FunctionNotFound(f.to_string()))?;
+                builder.ins().func_addr(types::I64, *r)
+            }
+            None => builder.ins().iconst(types::I64, 0),
+        };
         let closure_ptr = if heap {
             let alloc_ref = ctx.func_refs.get("rask_closure_alloc")
                 .ok_or_else(|| CodegenError::FunctionNotFound("rask_closure_alloc".to_string()))?;
             crate::closures::allocate_closure_heap(
-                builder, func_ptr, &env_layout, ctx.var_map, *alloc_ref, entries, count, task_bound,
+                builder, func_ptr, &env_layout, ctx.var_map, *alloc_ref, entries, count, clone,
+                task_bound,
             )?
         } else {
             crate::closures::allocate_closure_stack(
-                builder, func_ptr, &env_layout, ctx.var_map, entries, count, task_bound,
+                builder, func_ptr, &env_layout, ctx.var_map, entries, count, clone, task_bound,
             )?
         };
         // The environment's copies of captured links are slots the rack must

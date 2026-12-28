@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// Cloning a closure clones what it carries. A carried value whose type writes
+// its own `clone` gets that clone, not a copy of its bytes: before #2531 both
+// closures shared one boxed `Bag`, so growing it through one showed in the
+// other. Other carried values (a string, a Vec) are still copied as before.
+
+struct Bag {
+    public items: Vec<i64>
+}
+
+interface Grows {
+    func grow(mutate self, n: i64)
+    func size(self) -> i64
+}
+
+Bag implements Grows {}
+
+extend Bag {
+    public func grow(mutate self, n: i64) {
+        for i in 0..n {
+            self.items.push(i)
+        }
+    }
+
+    public func size(self) -> i64 {
+        return self.items.len().to<i64>()!
+    }
+}
+
+struct Wrap {
+    public b: any Grows
+}
+
+extend Wrap {
+    // A fresh, empty bag: nothing is shared with the original.
+    public func clone(self) -> Wrap {
+        return Wrap(b: Bag(items: Vec.new()))
+    }
+}
+
+Wrap implements Cloneable {}
+
+struct Holder {
+    public f: func() -> i64
+}
+
+test "a cloned closure calls the carried value's own clone" {
+    mut w = Wrap(b: Bag(items: Vec.new()))
+    w.b.grow(2)
+    let f = || w.b.size()
+    let h = Holder(f: f)
+    let h2 = h.clone()
+    assert (h2.f)() == 0
+    assert (h.f)() == 2
+}
+
+test "other carried values are copied beside it" {
+    mut w = Wrap(b: Bag(items: Vec.new()))
+    w.b.grow(3)
+    let name = "bag"
+    let extra = Vec.from([1, 2, 3, 4])
+    let f = || w.b.size() * 100 + name.len().to<i64>()! * 10 + extra.len().to<i64>()!
+    let h = Holder(f: f)
+    let h2 = h.clone()
+    assert (h.f)() == 334
+    assert (h2.f)() == 34
+}
+
+func carry(take f: func() -> i64) -> func() -> i64 {
+    return f
+}
+
+func nested() -> func() -> i64 {
+    mut w = Wrap(b: Bag(items: Vec.new()))
+    w.b.grow(2)
+    let inner = carry(|| w.b.size())
+    return || inner() * 10
+}
+
+func over_array() -> func() -> i64 {
+    mut a = [Wrap(b: Bag(items: Vec.new())), Wrap(b: Bag(items: Vec.new()))]
+    a[0].b.grow(3)
+    return || a[0].b.size()
+}
+
+test "a carried closure and a carried array clone through their contents" {
+    let f = nested()
+    let g = f.clone()
+    assert g() == 0
+    assert f() == 20
+    let a = over_array()
+    let a2 = a.clone()
+    assert a2() == 0
+    assert a() == 3
+}

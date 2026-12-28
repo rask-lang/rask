@@ -2228,6 +2228,25 @@ impl<'a> Monomorphizer<'a> {
                 }
             }
             ExprKind::Closure { body, .. } | ExprKind::Spawn { body, .. } => {
+                // A carrying closure's clone clones what it carries, each
+                // value through its own `clone` where that runs program code
+                // (mem.closures/CV4). No call node names those bodies.
+                if let Some(names) = self.typed.and_then(|t| t.moved_captures.get(&expr.id)) {
+                    let mut types = Vec::new();
+                    let mut seen = HashSet::new();
+                    rask_ast::visit::walk_expr(body, &mut |e| {
+                        if let ExprKind::Ident(name) = &e.kind {
+                            if names.contains(name) && seen.insert(name.clone()) {
+                                types.push(e.id);
+                            }
+                        }
+                    });
+                    for id in types {
+                        if let Some(ty) = self.node_type(id) {
+                            self.note_elem_clone(&ty);
+                        }
+                    }
+                }
                 self.visit_expr(body);
             }
             ExprKind::Cast { expr: inner, .. } => {

@@ -165,9 +165,9 @@ Neither is something a reader can see in `let g = f`.
 | Rule | Description |
 |------|-------------|
 | **CV1: Function values move** | Every `func(…) -> R` value moves on assignment, on a `take` and on a store, whatever it captured. Each mention of a declared function's name is a fresh value, so `keep(add)` twice is fine; a value bound to a local (`let f = add`) moves like any other |
-| **CV2: `.clone()` copies the environment** | `f.clone()` builds a second closure with its own environment. A carried capture is cloned into it; a pointed-at capture is pointed at again, so the clone has the same limit (MC3). A closure with nothing to clone (a named function, a closure with no captures) clones for the cost of a pointer |
+| **CV2: `.clone()` copies the environment** | `f.clone()` builds a second closure with its own environment. A carried capture is cloned into it with its type's own clone, written or derived, so a `Wrap` that writes `clone` gets that clone and the two closures share nothing; a pointed-at capture is pointed at again, so the clone has the same limit (MC3). A closure with nothing to clone (a named function, a closure with no captures) clones for the cost of a pointer |
 | **CV3: The limit rides the environment** | A closure carried into another closure's environment brings its limit along (SL5 applied to environments). `b.on_click = \|\| p() + 1`, `register(\|\| p() + 1)` with `register(take f)`, or sending it on a channel, with `p` pointing at a local, is an error there (SL5), the same as doing it with `p` itself |
-| **CV4: A closure carries only what it can clone** | A carried capture must be Cloneable (`type.generics/CL1`), so every closure can be cloned and `f.clone()` never needs to know what `f` captured. Carrying something that isn't is an error at the capture: an `any Interface` with no clone, a `Handles`. Put it in a `Shared` and carry that, which clones as a reference. A pointed-at capture can be anything: the clone points at it again |
+| **CV4: A closure carries only what it can clone** | A carried capture must be Cloneable (`type.generics/CL1`). That is enough: a closure's clone runs each carried value's own clone (CV2), so every closure can be cloned and the code calling `f.clone()` never needs to know what `f` captured. Carrying something that isn't is an error at the capture: an `any Interface` with no clone, a `Handles`. Put it in a `Shared` and carry that, which clones as a reference. A pointed-at capture can be anything: the clone points at it again |
 
 Most code never moves a closure at all. `v.map(f)`, `for x in seq` and a callback that is
 only called all borrow it, and a borrow is free. The move shows up when one closure
@@ -495,18 +495,22 @@ the environment gives it back when it dies, the same way the frame would have. A
 ### Closure block layout
 
 ```
-[block size | owned entries | entry count | flags | func_ptr | captured_var_0 | ...]
- ^ closure_ptr - 32                                  ^ closure_ptr
+[block size | owned entries | entry count | flags | clone_fn | func_ptr | captured_var_0 | ...]
+ ^ closure_ptr - 40                                             ^ closure_ptr
 ```
 
 The closure value points at `func_ptr`. `closure_ptr + 8` is the environment pointer,
 the implicit first argument to the closure function.
 
-The four header words are on every block, stack or heap. The entries list the
+The five header words are on every block, stack or heap. The entries list the
 captures the environment owns (CM2), by offset and kind. Dropping a closure walks
 that list and releases each one, then frees the block if the heap flag is set.
 `.clone()` copies the block to the heap and gives the copy its own of each entry
-(CV2). Neither needs to know who built the closure, which is usually some other
+(CV2). When a carried capture's clone runs program code (a written clone, an
+`any I` box, an array of either), the compiler writes a clone function for that
+closure and stores it in `clone_fn`; the copy then calls it to fill each carried
+slot with the value's own clone. Otherwise `clone_fn` is null and the entries
+are enough. Neither needs to know who built the closure, which is usually some other
 frame.
 
 ### Heap vs. stack

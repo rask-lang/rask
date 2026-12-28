@@ -97,6 +97,7 @@ impl<'a> MirLowerer<'a> {
             captures: Vec::new(),
             heap: false,
             task_bound: false,
+            clone: None,
         }));
         Some((MirOperand::Local(closure), MirType::Ptr))
     }
@@ -184,6 +185,7 @@ impl<'a> MirLowerer<'a> {
             captures: Vec::new(),
             heap: false,
             task_bound: false,
+            clone: None,
         }));
         Some((MirOperand::Local(result_local), MirType::Ptr))
     }
@@ -253,6 +255,7 @@ impl<'a> MirLowerer<'a> {
             captures: Vec::new(),
             heap: false,
             task_bound: false,
+            clone: None,
         }));
         Some((MirOperand::Local(result_local), MirType::Ptr))
     }
@@ -926,6 +929,11 @@ impl<'a> MirLowerer<'a> {
                 }
             }
         }
+        let clone = if carries {
+            self.synthesize_closure_clone(&closure_name, body.span, &captures, &capture_types)?
+        } else {
+            None
+        };
         let result_local = self.builder.alloc_temp(MirType::FuncPtr(crate::types::SignatureId(0)));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ClosureCreate {
             dst: result_local,
@@ -933,6 +941,7 @@ impl<'a> MirLowerer<'a> {
             captures,
             heap: carries,
             task_bound: closure_id.is_some_and(|id| self.ctx.task_bound_closures.contains(&id)),
+            clone,
         }));
 
         Ok((MirOperand::Local(result_local), MirType::Ptr))
@@ -1348,6 +1357,7 @@ impl<'a> MirLowerer<'a> {
             captures,
             heap: false,
             task_bound: false,
+            clone: None,
         }));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ClosureCall {
             dst: None,
@@ -1598,6 +1608,141 @@ impl<'a> MirLowerer<'a> {
         self.synthesized_functions.push(b.finish());
         thunk
     }
+
+    /// A carrying closure's own clone function, when one of the values it
+    /// carries has a clone that runs Rask code: a written `clone`, a derived
+    /// one that reaches such, an `any I` box's (mem.closures/CV4). Cloning the
+    /// closure by copying its bytes and taking references skipped that code,
+    /// so the copy shared what the value's clone meant to copy (#2531).
+    ///
+    /// It runs after the runtime copied the environment's bytes, with the
+    /// copy's environment and the source's. Each carried value with such a
+    /// clone is cloned into the copy; every other carried value takes
+    /// references of its own, as the whole environment's would without the
+    /// function. What the environment only points at, and plain data, the
+    /// byte copy already did.
+    fn synthesize_closure_clone(
+        &mut self,
+        closure_name: &str,
+        at: rask_ast::Span,
+        captures: &[crate::ClosureCapture],
+        capture_types: &[Option<rask_types::Type>],
+    ) -> Result<Option<crate::FuncId>, LoweringError> {
+        let carried: Vec<(&crate::ClosureCapture, MirType, Option<rask_types::Type>)> = captures
+            .iter()
+            .zip(capture_types)
+            .filter(|(c, _)| !c.by_ref && !c.copy && !c.lent)
+            .filter_map(|(c, t)| {
+                let owns = c.owns.clone()?;
+                let by_code = t.clone().filter(|t| self.ctx.type_defs.clone_runs_program_code(t));
+                Some((c, owns, by_code))
+            })
+            .collect();
+        if carried.iter().all(|(_, _, by_code)| by_code.is_none()) {
+            return Ok(None);
+        }
+        let id = self.ctx.fresh_func();
+        let b = BlockBuilder::new(id, format!("{closure_name}__clone"), MirType::Void);
+        let saved = std::mem::replace(&mut self.builder, b);
+        let copy = self.builder.add_param("__copy_env".to_string(), MirType::Ptr, rask_ast::ty::ParamMode::Borrow);
+        let src = self.builder.add_param("__src_env".to_string(), MirType::Ptr, rask_ast::ty::ParamMode::Borrow);
+        let result = self.fill_closure_clone(copy, src, at, &carried);
+        let mut b = std::mem::replace(&mut self.builder, saved);
+        result?;
+        b.terminate(MirTerminator::new(MirTerminatorKind::Return { value: None }, at));
+        let mut f = b.finish();
+        f.span = at;
+        self.synthesized_functions.push(f);
+        Ok(Some(id))
+    }
+
+    fn fill_closure_clone(
+        &mut self,
+        copy: crate::LocalId,
+        src: crate::LocalId,
+        at: rask_ast::Span,
+        carried: &[(&crate::ClosureCapture, MirType, Option<rask_types::Type>)],
+    ) -> Result<(), LoweringError> {
+        for (cap, ty, by_code) in carried {
+            let Some(checked) = by_code else {
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                    dst: None,
+                    func: crate::runtime_ops::closure_retain_slot(),
+                    args: vec![
+                        MirOperand::Local(copy),
+                        MirOperand::Constant(crate::MirConst::Int(i64::from(cap.offset))),
+                        crate::elem_strs::elem(ty.clone()),
+                    ],
+                }));
+                continue;
+            };
+            // Read where it lies in the source, which keeps it: the clone
+            // below only borrows it.
+            let value = self.builder.alloc_temp(ty.clone());
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::LoadCapture {
+                dst: value,
+                env_ptr: src,
+                offset: cap.offset,
+                access: crate::CaptureAccess::Value,
+            }));
+            self.builder.borrow_capture(crate::BorrowedCapture {
+                local: value,
+                closure_at: at,
+                ty: self.ctx.type_defs.display_type_names(checked).to_string(),
+                linear: false,
+                carried: false,
+                cloneable: true,
+                param: None,
+            });
+            if let (rask_types::Type::Array { elem, .. }, MirType::Array { elem: elem_mir, len }) = (checked, ty) {
+                self.clone_elems_into(&MirOperand::Local(value), copy, cap.offset, elem_mir, elem, *len)?;
+                continue;
+            }
+            let cloned = self.builder.alloc_temp(ty.clone());
+            if let MirType::InterfaceObject { interface_name } = ty {
+                let idx = self
+                    .ctx
+                    .interface_methods
+                    .get(interface_name)
+                    .and_then(|methods| methods.iter().position(|m| m == "clone"))
+                    .ok_or_else(|| {
+                        LoweringError::InvalidConstruct(format!(
+                            "closure clone: `any {interface_name}` has no `clone` slot"
+                        ))
+                    })?;
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::InterfaceCall {
+                    dst: Some(cloned),
+                    interface_object: value,
+                    method_name: "clone".to_string(),
+                    vtable_offset: crate::vtable_layout::method_offset(idx),
+                    args: Vec::new(),
+                    mutated: Vec::new(),
+                    takes_receiver: false,
+                }));
+            } else {
+                let key = self.ctx.type_defs.resolve_type_names(checked);
+                let own = self.ctx.elem_clones.get(&key).copied().ok_or_else(|| {
+                    LoweringError::InvalidConstruct(format!(
+                        "closure clone: no `clone` was queued for captured type `{key:?}`"
+                    ))
+                })?;
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                    dst: Some(cloned),
+                    func: self.ctx.call_func(own),
+                    args: vec![MirOperand::Local(value)],
+                }));
+            }
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
+                addr: copy,
+                offset: cap.offset,
+                value: MirOperand::Local(cloned),
+                store_size: cap.size,
+                field: None,
+            }));
+        }
+        Ok(())
+    }
+
 
     /// Collect free variables from a block of statements (no params to bind).
     pub(super) fn collect_free_vars_block(

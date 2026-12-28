@@ -3209,6 +3209,7 @@ mod tests {
                         captures: vec![],
                         heap: false,
                         task_bound: false,
+                        clone: None,
                     }),
                     MirStmt::dummy(MirStmtKind::ClosureCall {
                         dst: Some(LocalId(1)),
@@ -3397,6 +3398,7 @@ mod tests {
                         ],
                         heap: false,
                         task_bound: false,
+                        clone: None,
                     }),
                     MirStmt::dummy(MirStmtKind::ClosureCall {
                         dst: Some(LocalId(2)),
@@ -3579,6 +3581,7 @@ mod tests {
                         ],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                 ], ret(Some(local_op(1)))),
             ],
@@ -3818,6 +3821,7 @@ mod tests {
                         ],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                     MirStmt::dummy(MirStmtKind::ClosureDrop {
                         closure: LocalId(1),
@@ -4000,6 +4004,7 @@ mod tests {
                         ],
                         heap: false,
                         task_bound: false,
+                        clone: None,
                     }),
                     MirStmt::dummy(MirStmtKind::ClosureCall {
                         dst: Some(LocalId(3)),
@@ -4083,6 +4088,7 @@ mod tests {
                         ],
                         heap: false,
                         task_bound: false,
+                        clone: None,
                     }),
                     MirStmt::dummy(MirStmtKind::ClosureCall {
                         dst: Some(LocalId(2)),
@@ -4270,6 +4276,7 @@ mod tests {
                         captures: vec![],
                         heap: false,
                         task_bound: false,
+                        clone: None,
                     }),
                     MirStmt::dummy(MirStmtKind::ClosureCall {
                         dst: Some(LocalId(2)),
@@ -4531,6 +4538,7 @@ mod tests {
                         captures: vec![],
                         heap: false,
                         task_bound: false,
+                        clone: None,
                     }),
                 ], goto(3)),
                 // block2: arm 2 — sub closure
@@ -4541,6 +4549,7 @@ mod tests {
                         captures: vec![],
                         heap: false,
                         task_bound: false,
+                        clone: None,
                     }),
                 ], goto(3)),
                 // block3: merge — call whichever closure was created

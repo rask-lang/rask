@@ -1230,6 +1230,7 @@ mod tests {
                         captures: vec![],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                     MirStmt::dummy(MirStmtKind::ClosureCall {
                         dst: Some(LocalId(1)),
@@ -1316,6 +1317,7 @@ mod tests {
                         captures: vec![],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                 ], ret(Some(MirOperand::Local(LocalId(0))))),
             ],
@@ -1395,6 +1397,7 @@ mod tests {
                         captures: vec![],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                     MirStmt::dummy(MirStmtKind::Call {
                         dst: None,
@@ -1549,6 +1552,7 @@ mod tests {
                         captures: vec![],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                     MirStmt::dummy(MirStmtKind::Call {
                         dst: Some(LocalId(1)),
@@ -1705,6 +1709,7 @@ mod tests {
                         captures: vec![],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                     MirStmt::dummy(MirStmtKind::Call {
                         dst: None,
@@ -1812,6 +1817,7 @@ mod tests {
                         captures: vec![],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                     MirStmt::dummy(MirStmtKind::ClosureCall {
                         dst: Some(LocalId(2)),
@@ -1888,6 +1894,7 @@ mod tests {
                         captures: vec![],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                     MirStmt::dummy(MirStmtKind::ClosureCall {
                         dst: Some(LocalId(1)),
@@ -1999,6 +2006,7 @@ mod tests {
                         captures: vec![],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                 ], ret(Some(MirOperand::Local(LocalId(1))))),  // return inner
             ],
@@ -2073,6 +2081,7 @@ mod tests {
                         captures: vec![],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                     MirStmt::dummy(MirStmtKind::ClosureCall {
                         dst: Some(LocalId(1)),
@@ -2201,6 +2210,7 @@ mod tests {
                         captures: vec![],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                     MirStmt::dummy(MirStmtKind::ClosureCall {
                         dst: Some(LocalId(2)),
@@ -2309,6 +2319,7 @@ mod tests {
                         captures: vec![],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                     MirStmt::dummy(MirStmtKind::ClosureCall {
                         dst: Some(LocalId(2)),
@@ -2324,6 +2335,7 @@ mod tests {
                         captures: vec![],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                     MirStmt::dummy(MirStmtKind::ClosureCall {
                         dst: Some(LocalId(4)),
@@ -2432,6 +2444,7 @@ mod tests {
                         captures: vec![],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                 ], ret(Some(MirOperand::Local(LocalId(1))))),
                 block(2, vec![],

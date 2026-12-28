@@ -12431,7 +12431,7 @@ impl<'a> MirLowerer<'a> {
     /// `offset`, each through its own type's `clone`. An element that is an
     /// array itself is walked the same way. Monomorphization queued each
     /// element type's clone (`rask_mono::MonoProgram::elem_clones`).
-    fn clone_elems_into(
+    pub(super) fn clone_elems_into(
         &mut self,
         src: &MirOperand,
         dst: crate::LocalId,

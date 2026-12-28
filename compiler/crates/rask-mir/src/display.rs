@@ -216,7 +216,7 @@ impl fmt::Display for MirStmt {
                 write!(f, "ensure_push(bb{})", cleanup_block.0)
             }
             MirStmtKind::EnsurePop => write!(f, "ensure_pop"),
-            MirStmtKind::ClosureCreate { dst, func: body, captures, heap, task_bound } => {
+            MirStmtKind::ClosureCreate { dst, func: body, captures, heap, task_bound, clone: _ } => {
                 let alloc = match (*heap, *task_bound) {
                     (true, true) => "heap, task-bound",
                     (true, false) => "heap",

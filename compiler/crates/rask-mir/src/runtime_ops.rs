@@ -89,6 +89,14 @@ pub fn heap_clone() -> FunctionRef {
     FunctionRef::borrowing("rask_heap_clone").with_abi(CallAbi::DIRECT)
 }
 
+/// One owned capture of a closure copy takes references of its own: the
+/// copy's environment, the capture's offset in it, and its type's
+/// description. Called from a closure's clone function for a capture whose
+/// clone runs no Rask code (alloc.c, `rask_closure_retain_slot`).
+pub fn closure_retain_slot() -> FunctionRef {
+    FunctionRef::borrowing("rask_closure_retain_slot").with_abi(CallAbi::DIRECT)
+}
+
 /// A string's clone: its 16 bytes copied into the destination, then shared
 /// there.
 pub fn string_clone() -> FunctionRef {

@@ -702,6 +702,24 @@ void rask_clone_contents(RaskCloneKind kind, void *copy) {
     clone_drain((CloneWork){ .kind = kind, .copy = copy });
 }
 
+// A closure's clone function is Rask code: it clones values and those clones
+// drain their own work. Inside a drain that's running, a nested drain only
+// queues its work and returns, and the Rask code would go on with a copy not
+// yet made its own. So the running list is set aside for the call.
+void rask_clone_run_code(RaskClosureCloneFn fn, void *copy_env, const void *src_env) {
+    CloneWork *work = clone_work;
+    int64_t len = clone_len, cap = clone_cap;
+    int on_heap = clone_on_heap;
+    clone_work = NULL;
+    clone_len = clone_cap = 0;
+    clone_on_heap = 0;
+    fn(copy_env, src_env);
+    clone_work = work;
+    clone_len = len;
+    clone_cap = cap;
+    clone_on_heap = on_heap;
+}
+
 static void clone_heap_contents(char *copy, const int32_t *entries, int64_t count,
                                 const int32_t *root, int64_t root_count) {
     clone_drain((CloneWork){ .kind = CLONE_HEAP, .copy = copy, .entries = entries,

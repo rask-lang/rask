@@ -119,9 +119,9 @@
 
 // A closure value is a function pointer with its environment after it,
 // and these words in front: block size, owned-entry list, its length,
-// flags (`rask_closure_alloc` in alloc.c). Codegen writes the same
-// header for a closure on the stack.
-#define RASK_CLOSURE_HEADER_WORDS 4
+// flags, clone function (`rask_closure_alloc` in alloc.c). Codegen writes
+// the same header for a closure on the stack.
+#define RASK_CLOSURE_HEADER_WORDS 5
 
 // Flag bits: it captured a link or a `Local` box, which `spawn` refuses
 // (#1356); and the block is a heap one, clear for a stack closure.
