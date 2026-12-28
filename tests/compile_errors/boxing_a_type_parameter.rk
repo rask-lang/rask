@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a type parameter boxes only into an interface its bounds give it
+// Rejects: `T` does not implement `Bump`
+//
+// Inside a generic body `T` has what its bounds say and nothing more, so
+// `t as any Bump` needs a bound of `Bump` or of an interface that extends it.
+// Returning `t` where `any Bump` is expected used to pass with any bound at all,
+// and the instance had no vtable to build (#2323).
+
+interface Bump {
+    func bump(self) -> i64
+}
+
+interface Other {
+    func other(self) -> i64
+}
+
+// ERROR: no bound, no methods [E0333]
+func unbounded<T>(take t: T) -> any Bump {
+    return t as any Bump
+}
+
+// ERROR: the bound is some other interface [E0333]
+func cast_wrong<T: Other>(take t: T) -> any Bump {
+    return t as any Bump
+}
+
+// ERROR: boxed implicitly by the return type [E0333]
+func return_wrong<T: Other>(take t: T) -> any Bump {
+    return t
+}
+
+// ERROR: unbounded, boxed implicitly [E0333]
+func return_unbounded<T>(take t: T) -> any Bump {
+    return t
+}
+
+// Legal: the bound is the interface.
+func boxit<T: Bump>(take t: T) -> any Bump {
+    return t
+}
+
+func main() {}

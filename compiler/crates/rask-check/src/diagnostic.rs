@@ -3389,7 +3389,19 @@ impl ToDiagnostic for crate::TypeError {
                     .with_fix(fix)
                     .with_why("a value that must be consumed exactly once can't have two copies: one of them would be closed twice or never [mem.linear/L8]")
             }
-            CloneHandle { ty, handle, span } => {
+            CloneHandle { ty, handle, boxed: true, span } => {
+                let label = if ty == handle {
+                    "a box holds one value, and its interface has no `clone`".to_string()
+                } else {
+                    format!("this holds `{}` boxes, and a copy would share them", handle)
+                };
+                Diagnostic::error(format!("`{}` can't be cloned", ty))
+                    .with_code("E0965")
+                    .with_primary(*span, label)
+                    .with_fix("move it, or borrow it where a copy was wanted")
+                    .with_why("the copy would share each boxed value, so a change through one copy would show in the other, and two tasks could write it at once [type.interfaces/TR11]")
+            }
+            CloneHandle { ty, handle, boxed: false, span } => {
                 let label = if ty == handle {
                     format!("a `{}` owns state the runtime frees, and it can't be copied", ty)
                 } else {

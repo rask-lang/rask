@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A required link in a tuple or array element has no `none` the rack could
+// set it to, so it is a local link: it dies when its node may be deleted,
+// as a bare link does (#2289).
+import memory.Link
+import memory.Rack
+
+struct Conn { fd: i64, peer: Link<Conn>? }
+
+func main() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1, peer: none))
+    let b = r.insert(Conn(fd: 2, peer: none))
+    let t = (a, 5)
+    let pair = [a, b]
+    r.delete(b)
+    // ERROR: `b` was deleted, and `pair` holds it [E0328]
+    println("{pair[1].fd}")
+    r.clear()
+    // ERROR: the clear may have deleted the node `t.0` names [E0328]
+    println("{t.0.fd}")
+}
