@@ -63,6 +63,7 @@ typedef struct SimSock {
     char           *in;
     size_t          in_head, in_len, in_cap;
     int             peer_closed;
+    int             wr_shut;    // shutdown_write: this end sends no more
     size_t          window;     // most unread bytes this end holds before writers wait
     int             sick;       // sim/F4: this end's operations may fail
     int             reset;      // cut by an injected Disconnect
@@ -386,9 +387,11 @@ int64_t rask_sim_net_write(int64_t fd, const void *buf, size_t n) {
     }
     if (injected(s, "write")) return -1;
     SimSock *p = s->peer;
-    // A full window waits for the reader, as a real send buffer does.
+    // A full window waits for the reader, as a real send buffer does. A
+    // shutdown_write on any dup ends the wait: the write fails with EPIPE
+    // below, as a blocked send() does on Linux.
     SimWait sw = {0};
-    while (p && !p->closed && !p->reset && !s->closed && !s->reset && p->in_len >= p->window) {
+    while (p && !p->closed && !p->reset && !s->closed && !s->reset && !s->wr_shut && p->in_len >= p->window) {
         if (sim_wait(&sw, p, "room in the peer's receive window")) return cancelled(&sw);
     }
     sim_wait_done(&sw, 0);
@@ -400,7 +403,7 @@ int64_t rask_sim_net_write(int64_t fd, const void *buf, size_t n) {
         errno = ECONNRESET;
         return -1;
     }
-    if (!p || p->closed || p->reset) {
+    if (!p || p->closed || p->reset || s->wr_shut) {
         errno = EPIPE;
         return -1;
     }
@@ -455,6 +458,30 @@ int rask_sim_net_close(int64_t fd) {
         // Closing with bytes still unread resets the connection, as TCP does:
         // the peer learns that what it sent wasn't all read.
         if (s->in_len > 0) reset_conn(s);
+        s->peer->peer_closed = 1;
+        rask_sim_notify(s->peer);
+    }
+    return 0;
+}
+
+// Half-close (net/N10): the peer reads what was sent, then end of stream.
+// It's the socket's state, so every dup of this end stops sending. Asking
+// again, or after the peer has gone, succeeds: the native runtime counts
+// Linux's ENOTCONN for a finished connection as done too.
+int rask_sim_net_shutdown_write(int64_t fd) {
+    SimSock *s = sock_at((int)fd);
+    RASK_SIM_POINT();
+    if (!s || s->closed) {
+        errno = EBADF;
+        return -1;
+    }
+    if (s->kind != SOCK_CONN) {
+        errno = ENOTCONN;
+        return -1;
+    }
+    if (s->wr_shut) return 0;
+    s->wr_shut = 1;
+    if (s->peer) {
         s->peer->peer_closed = 1;
         rask_sim_notify(s->peer);
     }

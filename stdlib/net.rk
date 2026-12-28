@@ -250,6 +250,20 @@ extend TcpConnection {
     /// The raw `dup`: `none` with errno set when it fails.
     @native("rask_net_dup")
     func dup_handle(self) -> TcpConnection? {}
+
+    /// Stop sending (N10). The peer reads end of stream once what was
+    /// written has arrived, and this end can still read the reply. It acts
+    /// on the socket, so it ends sending for every dup of it too.
+    public func shutdown_write(mutate self) -> void or IoError {
+        if self.shutdown_write_raw() < 0 {
+            return IoError.last_os_error()
+        }
+        return
+    }
+
+    /// The raw `shutdown(fd, SHUT_WR)`: -1 with errno set when it fails.
+    @native("rask_net_shutdown_write")
+    func shutdown_write_raw(self) -> i64 {}
 }
 
 // ─── UDP ────────────────────────────────────────────────────

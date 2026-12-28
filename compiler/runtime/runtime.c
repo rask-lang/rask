@@ -703,6 +703,17 @@ static int64_t sock_dup(int64_t fd) {
     return (int64_t)dup((int)fd);
 }
 
+static int sock_shutdown_write(int64_t fd) {
+#ifdef RASK_SIM
+    if (rask_sim_net_owns(fd)) return rask_sim_net_shutdown_write(fd);
+#endif
+    // ENOTCONN means the connection is already over (the peer finished and
+    // the socket moved on, or it was reset): the write side is gone, which
+    // is what was asked, so it counts as done (net/N10).
+    if (shutdown((int)fd, SHUT_WR) < 0 && errno != ENOTCONN) return -1;
+    return 0;
+}
+
 static int sock_accept(int64_t listen_fd) {
 #ifdef RASK_SIM
     if (rask_sim_net_owns(listen_fd)) return (int)rask_sim_net_accept(listen_fd);
@@ -1499,6 +1510,16 @@ int64_t rask_net_dup(int64_t fd) {
         return -1;
     }
     return sock_dup(fd);
+}
+
+// Half-close: no more sending, reads still work (net/N10). 0, or -1 with
+// errno set.
+int64_t rask_net_shutdown_write(int64_t fd) {
+    if (fd < 0) {
+        errno = EBADF;
+        return -1;
+    }
+    return (int64_t)sock_shutdown_write(fd);
 }
 
 // Read all available data from a TCP connection into a string.
