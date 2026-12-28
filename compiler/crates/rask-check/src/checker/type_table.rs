@@ -320,6 +320,10 @@ pub struct TypeTable {
     /// is nearly all of them — the use-site check reads this first and does
     /// nothing when it's empty.
     pub(super) ambiguous_conformances: std::collections::HashSet<(TypeId, ConformanceKey)>,
+    /// MN2 across the stdlib boundary: each method a stdlib block gives a
+    /// type, with the interface the block conforms to (`None` for a plain
+    /// `extend`). A program conformance writing one of these is E0806.
+    pub(super) stdlib_block_methods: HashMap<(TypeId, String), Option<InterfaceIdent>>,
     /// XC1: who declares each type. Anything unrecorded is a builtin, and
     /// builtins are the stdlib's.
     pub(super) declared_by: HashMap<TypeId, TypeOwner>,
@@ -406,6 +410,7 @@ impl TypeTable {
             declared_param_bounds: HashMap::new(),
             declared_by: HashMap::new(),
             ambiguous_conformances: std::collections::HashSet::new(),
+            stdlib_block_methods: HashMap::new(),
             impl_method_packages: HashMap::new(),
             primitive_ids: HashMap::new(),
             filed_methods: HashMap::new(),

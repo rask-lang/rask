@@ -2267,7 +2267,7 @@ impl TypeChecker {
     /// The interfaces the compiler gives `ty` without an `extend` block: a
     /// primitive's (`primitive_conformances`), or what a tuple, an optional or
     /// a link has from its shape (`shape_of`).
-    fn provided_conformances(&self, ty: &Type) -> &'static [&'static str] {
+    pub(super) fn provided_conformances(&self, ty: &Type) -> &'static [&'static str] {
         match crate::interfaces::shape_of(&self.types, ty) {
             Some(shape) => shape.conformances,
             None => crate::interfaces::primitive_conformances(ty),
@@ -2280,7 +2280,7 @@ impl TypeChecker {
     /// interface it comes from says the shape; `Self` reads as the receiver.
     /// An operator interface from `stdlib/ops.rk` takes one `Self` when it has
     /// an `Rhs` and nothing when it's unary, and answers `Self`.
-    fn provided_signature(&self, ty: &Type, method: &str) -> Option<(Vec<Type>, Type)> {
+    pub(super) fn provided_signature(&self, ty: &Type, method: &str) -> Option<(Vec<Type>, Type)> {
         let conformances = self.provided_conformances(ty);
         if let Some(op) = conformances
             .iter()

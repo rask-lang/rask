@@ -2625,6 +2625,14 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("a type has one method per name (type.generics/MN1), and the block read last used to win without a word, so reordering two files changed what a program did. This is a rule about one name, not about who owns the type or the interface: there is no orphan rule [type.generics/MN2]")
             }
 
+            BuiltinMethodClash { ty, method, interface, span } => {
+                Diagnostic::error(format!("`{}` already has `{}` from the standard library", ty, method))
+                    .with_code("E0806")
+                    .with_primary(*span, format!("a second `{}` for `{}`", method, ty))
+                    .with_fix(format!("rename the method in `{i}` if the interface is yours, or conform a nominal type of your own: `type … = {t}` then `… implements {i}`", i = interface, t = ty))
+                    .with_why(format!("a type has one method per name (type.generics/MN2), and the standard library is part of every program. With two, `x.{m}()` ran the standard library's while `{i}`'s was never called [type.generics/MN3]", m = method, i = interface))
+            }
+
             StaticCallOnInterface { interface_name, method, span } => {
                 Diagnostic::error(format!("`{}` is an interface, and an interface has no static methods", interface_name))
                     .with_code("E0897")

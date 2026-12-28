@@ -1022,6 +1022,16 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// MN2 across the stdlib boundary: a program conformance writes a method
+    /// the stdlib already gives the type.
+    #[error("`{ty}` already has `{method}` from the standard library")]
+    BuiltinMethodClash {
+        ty: String,
+        method: String,
+        interface: String,
+        span: Span,
+    },
+
     /// MN1: an interface names what a type can do; its methods run on a value
     /// of a conforming type, never on the interface's own name.
     #[error("`{interface_name}` is an interface, and an interface has no static methods")]
@@ -2534,6 +2544,7 @@ impl TypeError {
             | MethodOutsideInterface { .. }
             | StaticCallOnInterface { .. }
             | DuplicateMethod { .. }
+            | BuiltinMethodClash { .. }
             | TypeArgCount { .. }
             | MissingAssocType { .. }
             | UnknownAssocType { .. }

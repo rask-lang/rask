@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A conformance on a builtin type adds methods the type doesn't have, and a
+// nominal type carries a method the builtin already has (#2313).
+//
+// Spec: type.generics (MN2, MN3, XC2)
+
+interface Rooty { func sqrt(self) -> string }
+
+type Root = f64
+
+Root implements Rooty {
+    func sqrt(self) -> string { return "mine" }
+}
+
+interface Halfy { func half(self) -> f64 }
+
+f64 implements Halfy {
+    func half(self) -> f64 { return self / 2.0 }
+}
+
+func via_bound<T: Halfy>(x: T) -> f64 {
+    return x.half()
+}
+
+func root_of<T: Rooty>(x: T) -> string {
+    return x.sqrt()
+}
+
+test "a nominal type's sqrt is its own, f64's is the standard library's" {
+    let r = Root(9.0)
+    assert r.sqrt() == "mine"
+    assert root_of(r) == "mine"
+    let boxed = r as any Rooty
+    assert boxed.sqrt() == "mine"
+    let e: f64 = 9.0
+    assert e.sqrt() == 3.0
+}
+
+test "a conformance adds a method f64 doesn't have" {
+    let e: f64 = 9.0
+    assert e.half() == 4.5
+    assert via_bound(e) == 4.5
+    let boxed = e as any Halfy
+    assert boxed.half() == 4.5
+}
