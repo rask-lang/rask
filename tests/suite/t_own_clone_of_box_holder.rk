@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A struct holding an `any I` box can't take the checker's field-by-field
+// clone: the copy would share the box. A struct that writes its own `clone`
+// isn't using that copy, so `w.clone()` calls it (#2436), and so does the
+// clone of a struct, tuple or optional holding one. It used to be refused
+// with E0965. A `Vec<Wrap>` still copies its elements without calling their
+// clone (#2493), so that stays refused.
+
+struct Bag {
+    public items: Vec<i64>
+}
+
+interface Grows {
+    func grow(mutate self, n: i64)
+    func size(self) -> i64
+}
+
+Bag implements Grows {}
+
+extend Bag {
+    public func grow(mutate self, n: i64) {
+        for i in 0..n {
+            self.items.push(i)
+        }
+    }
+
+    public func size(self) -> i64 {
+        return self.items.len().to<i64>()!
+    }
+}
+
+struct Wrap {
+    public b: any Grows
+}
+
+extend Wrap {
+    // A fresh, empty bag: nothing is shared with the original.
+    public func clone(self) -> Wrap {
+        return Wrap(b: Bag(items: Vec.new()))
+    }
+}
+
+test "a box holder's own clone runs" {
+    mut w = Wrap(b: Bag(items: Vec.new()))
+    w.b.grow(3)
+    mut w2 = w.clone()
+    assert w2.b.size() == 0
+    w2.b.grow(1)
+    assert w.b.size() == 3
+    assert w2.b.size() == 1
+}
+
+struct Outer {
+    public w: Wrap
+    public n: i64
+}
+
+test "what holds a box holder clones it with its own clone" {
+    mut o = Outer(w: Wrap(b: Bag(items: Vec.new())), n: 4)
+    o.w.b.grow(2)
+    let o2 = o.clone()
+    assert o2.n == 4
+    assert o2.w.b.size() == 0
+    let t = (Wrap(b: Bag(items: Vec.new())), 1)
+    let t2 = t.clone()
+    assert t2.0.b.size() == 0
+    let m: Wrap? = Wrap(b: Bag(items: Vec.new()))
+    let m2 = m.clone()
+    assert m2!.b.size() == 0
+    assert o.w.b.size() == 2
+}
+
+// A clone written for one instance is that instance's alone: `Gx<string>`
+// has none, and still can't be cloned.
+struct Gx<T> {
+    public v: T
+    public b: any Grows
+}
+
+extend Gx<i64> {
+    public func clone(self) -> Gx<i64> {
+        return Gx<i64>(v: self.v, b: Bag(items: Vec.new()))
+    }
+}
+
+test "an instance's own clone runs" {
+    mut g = Gx<i64>(v: 7, b: Bag(items: Vec.new()))
+    g.b.grow(2)
+    let g2 = g.clone()
+    assert g2.v == 7
+    assert g2.b.size() == 0
+    assert g.b.size() == 2
+}

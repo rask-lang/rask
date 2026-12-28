@@ -6651,7 +6651,7 @@ impl<'a> MirLowerer<'a> {
         let defs = self.ctx.type_defs;
         let cloned = method == "clone" && args.is_empty();
         let handle = if cloned {
-            defs.uncloneable_handle(&recv)?
+            defs.clone_call_handle(&recv)?
         } else {
             if !self.in_instance() {
                 return None;
