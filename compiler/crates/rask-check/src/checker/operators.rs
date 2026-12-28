@@ -91,7 +91,7 @@ impl TypeChecker {
             return PairOutcome::NotAnOperator;
         };
         let iface = self.operator_iface(self_id, interface_base);
-        let declared = self.types.applied_conformances(self_id, &iface);
+        let declared = self.types.applied_conformances_at(recv, self_id, &iface);
         if declared.is_empty() {
             // OR1: an operator answers to a conformance. A primitive receiver
             // is the exception — `i64 + i64` is the language's own pair, and
@@ -181,7 +181,7 @@ impl TypeChecker {
             TypeExpr::generic(interface_base, vec![TypeExpr::named(spelling)])
         };
 
-        if !self.types.declares_conformance_to(self_id, iface.clone(), &applied) {
+        if !self.types.declares_conformance_to_at(recv, self_id, iface.clone(), &applied) {
             // Two primitives are the language's own pair, answered below — a
             // conformance someone wrote on `f64` doesn't take `f64 * f64` away
             // from it.
