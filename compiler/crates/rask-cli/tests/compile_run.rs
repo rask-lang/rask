@@ -4101,6 +4101,33 @@ fn cleanup_fix_chains_through_a_returned_resource() {
     let out = check_output(&format!("{wrapper}{main}"));
     assert!(out.contains("E0882"), "should still report the leak: {}", out);
     assert!(!out.contains("ensure reader.take()`"), "must not offer the bare take: {}", out);
+
+    // The `extend` header names the parameter its own way.
+    let renamed = closable.replace("extend Reader<R> {\n    public func take(take self) -> R", "extend Reader<T> {\n    public func take(take self) -> T");
+    assert_ne!(renamed, closable);
+    let out = check_output(&renamed);
+    assert!(out.contains("ensure reader.take().close()"), "header names its own parameter: {}", out);
+}
+
+/// A method that returns the type it was called on gets no closer to
+/// consuming it, and freeing a `Heap` that holds a resource loses it: neither
+/// is offered as the cleanup (#2462).
+#[test]
+fn cleanup_fix_skips_loops_and_boxed_resources() {
+    let out = check_output("@resource\nstruct Conn {\n    id: i64\n}\n\n\
+        extend Conn {\n    public func close(take self) {\n    }\n\n    \
+        public func bumped(take self) -> Conn {\n        return Conn(id: self.id + 1)\n    }\n}\n\n\
+        func main() {\n    let c = Conn(id: 1)\n    println(\"working\")\n    c.close()\n}\n");
+    assert!(out.contains("add `ensure c.close()` on"), "only close: {}", out);
+    assert!(!out.contains("bumped"), "a self-returning method is no cleanup: {}", out);
+
+    let out = check_output("import memory.Heap\n\n@resource\nstruct Conn {\n    id: i64\n}\n\n\
+        extend Conn {\n    public func close(take self) {\n    }\n}\n\n\
+        @resource\nstruct Boxed {\n    c: Conn\n}\n\n\
+        extend Boxed {\n    public func into_heap(take self) -> Heap<Conn> {\n        return Heap(self.c)\n    }\n}\n\n\
+        func main() {\n    let b = Boxed(c: Conn(id: 1))\n    println(\"working\")\n    let h = b.into_heap()\n}\n");
+    assert!(out.contains("E0882"), "should still report the leak: {}", out);
+    assert!(!out.contains("drop(b.into_heap())"), "dropping the box loses the Conn: {}", out);
 }
 
 // ─── rask fmt integration ───────────────────────────────────

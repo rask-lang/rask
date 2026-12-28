@@ -2252,13 +2252,20 @@ impl TypeTable {
     /// so it's chained to what consumes that: `lines.take().close()`, not
     /// `lines.take()`, which would leave the socket unclosed.
     pub fn consume_calls(&self, ty: &Type, name: &str) -> Vec<String> {
-        self.consume_calls_within(ty, name, 3)
+        self.consume_calls_from(ty, name, &[])
     }
 
-    /// `consume_calls`, following methods that return a resource at most
-    /// `depth` calls deep.
-    fn consume_calls_within(&self, ty: &Type, name: &str, depth: u32) -> Vec<String> {
-        if ty.heap_payload().is_some() {
+    /// `consume_calls` for a value reached through the calls that returned
+    /// the types in `chain`. A method that returns a type already on the
+    /// chain gets no closer to consuming it (`c.renamed(…).close()` is only
+    /// `c.close()` with more steps), so it's skipped; three calls deep is
+    /// the backstop.
+    fn consume_calls_from(&self, ty: &Type, name: &str, chain: &[Type]) -> Vec<String> {
+        if let Some(payload) = ty.heap_payload() {
+            // Freeing a box that holds a resource loses the resource.
+            if self.type_is_transitive_resource(payload) {
+                return Vec::new();
+            }
             return vec![format!("drop({})", name)];
         }
         let (id, args) = match ty {
@@ -2273,29 +2280,38 @@ impl TypeTable {
             Some(def @ (TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. })) => (methods, def.type_params()),
             _ => return Vec::new(),
         };
-        let subst: HashMap<String, Type> = params
+        let declared: HashMap<String, Type> = params
             .iter()
             .cloned()
             .zip(args.iter().map(|a| match a {
                 GenericArg::Type(t) => (**t).clone(),
             }))
             .collect();
+        let mut chain = chain.to_vec();
+        chain.push(self.resolve_type_names(ty));
         methods
             .iter()
             .filter(|m| m.self_param == SelfParam::Take && m.is_public)
             .filter(|m| self.header_fits(m, id, &args))
             .flat_map(|m| {
                 let call = format!("{}.{}({})", name, m.name, if m.params.is_empty() { "" } else { "…" });
+                // The method's types are spelled with its `extend` header's
+                // names (`extend Reader<T>` on a `struct Reader<R>`), bound
+                // against the receiver's arguments on top of the declaration's.
+                let mut subst = declared.clone();
+                if let Some(bound) = super::bind_header_patterns(self, &m.owner_patterns, &args) {
+                    subst.extend(bound.into_iter().filter(|(leaf, _)| m.header_params.contains(leaf)));
+                }
                 let ret = crate::interfaces::substitute_type(&m.ret, &subst);
                 if !self.type_is_transitive_resource(&ret) {
                     return vec![call];
                 }
-                // Nothing to chain to (too deep, or no public consumer):
-                // offering the bare call would advise a leak.
-                if depth == 0 {
+                // Nothing to chain to (a loop, too deep, or no public
+                // consumer): offering the bare call would advise a leak.
+                if chain.len() >= 3 || chain.contains(&self.resolve_type_names(&ret)) {
                     return Vec::new();
                 }
-                self.consume_calls_within(&ret, &call, depth - 1)
+                self.consume_calls_from(&ret, &call, &chain)
             })
             .collect()
     }
