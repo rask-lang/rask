@@ -51,6 +51,9 @@ enum Through {
     /// A view bound through the link, `let k = a.kids`: it sits in the
     /// node (#2297).
     Viewed(LocalId),
+    /// A value holding a closure that may have captured the link (#2325,
+    /// #2333).
+    Held(LocalId),
 }
 
 type State = HashMap<LocalId, Death>;
@@ -147,6 +150,11 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             views_of.entry(root).or_default().push(v);
         }
     }
+
+    // The runtime nulls a captured `Link<T>?` (#1821); only a plain link
+    // stays behind in what holds the closure.
+    let is_plain_link = |l: LocalId| matches!(func.local_ty(l), Some(MirType::Link(_)));
+    let held_by = held_by(frame, &is_plain_link, &program.captured_returns);
 
     // A rack made here from nothing (`Rack.new()`), with nothing moved
     // into it: it holds only nodes this body inserted.
@@ -279,13 +287,23 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     let run = |bi: usize, state: &mut State, report: &mut dyn FnMut(LocalId, Span, Death, Option<u32>)| {
         let block = &func.blocks[bi];
         for stmt in &block.statements {
-            // A closure holding a dead link may be released or copied;
-            // only calling it, or handing it on, follows the link.
+            // A closure holding a dead link may be released or copied, or
+            // read back out of what holds it; only calling it, or handing it
+            // on, follows the link.
             let copied = match &stmt.kind {
                 MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(s)) } => state
                     .get(s)
-                    .filter(|d| matches!(d.through, Some(Through::Captured { .. })) || is_holder(*s))
+                    .filter(|d| matches!(d.through, Some(Through::Captured { .. } | Through::Held(_))) || is_holder(*s))
                     .map(|&d| (*dst, d)),
+                MirStmtKind::Assign { dst, .. } | MirStmtKind::Call { dst: Some(dst), func: crate::FunctionRef { runtime: true, .. }, .. }
+                    if may_hold_closure(func.local_ty(*dst)) =>
+                {
+                    uses::stmt_uses(stmt)
+                        .into_iter()
+                        .filter_map(|u| state.get(&u))
+                        .find(|d| matches!(d.through, Some(Through::Captured { .. } | Through::Held(_))))
+                        .map(|&d| (*dst, d))
+                }
                 _ => None,
             };
             let releases = matches!(
@@ -332,6 +350,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                     if let Some(view) = captured {
                         state.insert(c, Death { through: Some(Through::Captured { link: l, view }), ..death });
                     }
+                }
+                for &h in held_by.get(&l).into_iter().flatten() {
+                    state.entry(h).or_insert(Death { through: Some(Through::Held(l)), ..death });
                 }
             }
         }
@@ -400,11 +421,194 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                     let path = view_path(l, &name);
                     (link_name(link), Some(LinkReader::View { name, path }))
                 }
+                Some(Through::Held(link)) => (link_name(link), Some(LinkReader::Holder { name })),
             };
             found.push(Finding::LinkDeleted { name, used, deleted_at: d.at, maybe: d.maybe, how: d.how, reader });
         });
     }
     found
+}
+
+/// Whether a value of this type can hold a closure. A closure is a
+/// function value; anything built of parts may hold one, and a vector's or
+/// map's MIR type doesn't say what it holds. A string, a scalar, a link or
+/// a rack can't.
+fn may_hold_closure(ty: Option<&MirType>) -> bool {
+    matches!(
+        ty,
+        Some(
+            MirType::FuncPtr(_)
+                | MirType::Ptr
+                | MirType::Container(ContainerKind::Vec | ContainerKind::Map)
+                | MirType::Struct(_)
+                | MirType::Enum(_)
+                | MirType::Tuple(_)
+                | MirType::Array { .. }
+                | MirType::Option(_)
+                | MirType::Result { .. }
+                | MirType::Union(_)
+                | MirType::Heap(_)
+                | MirType::InterfaceObject { .. }
+        )
+    )
+}
+
+/// Per function, the plain-link parameters a closure it hands back may have
+/// captured. A `Link<T>?` isn't one: the rack nulls a captured optional
+/// link (#1821).
+pub type CapturedReturns = HashMap<String, Vec<usize>>;
+
+pub(super) fn captured_returns_of(frames: &[Frame]) -> CapturedReturns {
+    let mut out = CapturedReturns::new();
+    // A function handing back what another one did needs that one first.
+    for _ in 0..8 {
+        let mut next = CapturedReturns::new();
+        for frame in frames {
+            let func = frame.func;
+            let is_plain_link = |l: LocalId| matches!(func.local_ty(l), Some(MirType::Link(_)));
+            let carries = carriers(frame, &is_plain_link, &out);
+            let mut params: Vec<usize> = func
+                .blocks
+                .iter()
+                .filter_map(|b| match &b.terminator.kind {
+                    crate::MirTerminatorKind::Return { value: Some(op) }
+                    | crate::MirTerminatorKind::CleanupReturn { value: Some(op), .. } => uses::operand_local(op),
+                    _ => None,
+                })
+                .filter_map(|r| carries.get(&r))
+                .flatten()
+                .filter_map(|l| func.params.iter().position(|p| p.id == *l))
+                .collect();
+            params.sort_unstable();
+            params.dedup();
+            if !params.is_empty() {
+                next.insert(func.name.clone(), params);
+            }
+        }
+        if next == out {
+            break;
+        }
+        out = next;
+    }
+    out
+}
+
+/// For each link, the values that may hold a closure which captured it,
+/// other than the closure itself (#2325, #2333). Calling any of them may
+/// follow the link, so each dies with it.
+fn held_by(frame: &Frame, is_link: &dyn Fn(LocalId) -> bool, returns: &CapturedReturns) -> HashMap<LocalId, Vec<LocalId>> {
+    let mut held_by: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
+    for (h, links) in carriers(frame, is_link, returns) {
+        // A closure's own captures are followed where it's made.
+        let own: HashSet<LocalId> = frame
+            .closure_fn
+            .get(&h)
+            .map(|(_, caps)| caps.iter().map(|x| x.local_id).collect())
+            .unwrap_or_default();
+        for l in links.into_iter().filter(|l| !own.contains(l)) {
+            held_by.entry(l).or_default().push(h);
+        }
+    }
+    held_by
+}
+
+/// The links each value may hold a closure over: a closure that captured
+/// one, another closure that captured that one, a struct, tuple or array
+/// it was stored into, a vector or map it went into, a value read back out
+/// of any of these, and what a call hands back that `returns` says may
+/// have captured a link handed to it. Worked out over the whole body
+/// regardless of order: a value that holds the closure on some path is
+/// taken to hold it on every one.
+fn carriers(
+    frame: &Frame,
+    is_link: &dyn Fn(LocalId) -> bool,
+    returns: &CapturedReturns,
+) -> HashMap<LocalId, HashSet<LocalId>> {
+    let func = frame.func;
+    let may_hold = |l: LocalId| may_hold_closure(func.local_ty(l));
+    let mut carries: HashMap<LocalId, HashSet<LocalId>> = HashMap::new();
+    let add = |carries: &mut HashMap<LocalId, HashSet<LocalId>>, into: LocalId, from: &[LocalId]| -> bool {
+        let mut got: HashSet<LocalId> = HashSet::new();
+        for f in from {
+            if is_link(*f) {
+                continue;
+            }
+            if let Some(c) = carries.get(f) {
+                got.extend(c.iter().copied());
+            }
+        }
+        if got.is_empty() {
+            return false;
+        }
+        let e = carries.entry(into).or_default();
+        let before = e.len();
+        e.extend(got);
+        e.len() != before
+    };
+    for (&c, (_, captures)) in &frame.closure_fn {
+        let links: HashSet<LocalId> = captures.iter().map(|x| x.local_id).filter(|&x| is_link(x)).collect();
+        if !links.is_empty() {
+            carries.entry(c).or_default().extend(links);
+        }
+    }
+    let stmts = || func.blocks.iter().flat_map(|b| &b.statements);
+    let mut changed = true;
+    let mut rounds = 0;
+    while changed && rounds < 64 {
+        changed = false;
+        rounds += 1;
+        for (&c, (_, captures)) in &frame.closure_fn {
+            let caught: Vec<LocalId> = captures.iter().map(|x| x.local_id).collect();
+            changed |= add(&mut carries, c, &caught);
+        }
+        for s in stmts() {
+            match &s.kind {
+                MirStmtKind::Store { addr, value, .. } => {
+                    if let Some(v) = uses::operand_local(value) {
+                        changed |= add(&mut carries, frame.place(*addr).root, &[v]);
+                    }
+                }
+                MirStmtKind::ArrayStore { base, value, .. } => {
+                    if let Some(v) = uses::operand_local(value) {
+                        changed |= add(&mut carries, frame.place(*base).root, &[v]);
+                    }
+                }
+                MirStmtKind::Call { func: f, args, dst } => {
+                    let operands = args;
+                    let args: Vec<LocalId> = args.iter().filter_map(uses::operand_local).collect();
+                    if let Some(d) = dst.filter(|&d| may_hold(d)) {
+                        changed |= add(&mut carries, d, &args);
+                        if let Some(idx) = returns.get(&f.name) {
+                            let links: Vec<LocalId> = idx
+                                .iter()
+                                .filter_map(|&i| operands.get(i).and_then(uses::operand_local))
+                                .filter(|&a| is_link(a))
+                                .collect();
+                            if !links.is_empty() {
+                                let e = carries.entry(d).or_default();
+                                let before = e.len();
+                                e.extend(links);
+                                changed |= e.len() != before;
+                            }
+                        }
+                    }
+                    // `fs.push(f)`: the vector holds the closure from here.
+                    for &h in &args {
+                        if matches!(func.local_ty(h), Some(MirType::Container(ContainerKind::Vec | ContainerKind::Map))) {
+                            let others: Vec<LocalId> = args.iter().copied().filter(|&a| a != h).collect();
+                            changed |= add(&mut carries, h, &others);
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(d) = uses::stmt_def(s).filter(|&d| may_hold(d)) {
+                        changed |= add(&mut carries, d, &uses::stmt_uses(s));
+                    }
+                }
+            }
+        }
+    }
+    carries
 }
 
 /// The links stored into each holder built here (`zero_aggregate`, then

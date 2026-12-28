@@ -159,6 +159,9 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                             "`{closure}` captured `{view}`, which views `{path}` where it sits in the node, so calling `{closure}` reads that node"
                         ))
                         .with_fix(format!("bind a copy that outlives the node: `let {view} = {path}.clone()`")),
+                    crate::check::LinkReader::Holder { name } => d.with_note(format!(
+                        "`{name}` holds a closure that may have captured `{link}`, so calling it may follow `{link}`"
+                    )),
                     crate::check::LinkReader::View { name, path } => d
                         .with_note(format!("`{name}` views `{path}` where it sits in the node, so reading `{name}` reads that node"))
                         .with_fix(format!("bind a copy that outlives the node: `let {name} = {path}.clone()`")),

@@ -197,6 +197,10 @@ pub enum LinkReader {
     Closure { name: String, view: Option<(String, String)> },
     /// A view bound through the link, `let k = a.kids`: it sits in the node.
     View { name: String, path: String },
+    /// A value holding a closure that may have captured the link: a struct
+    /// field or vector element it was stored in, or what a call the link
+    /// went into handed back.
+    Holder { name: String },
 }
 
 /// What ended a local link.
