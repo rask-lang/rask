@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `==`, `.hash()` and `<` on a generic struct or enum whose fields are typed
+// by its parameter.
+//
+// `Bx<i64> == Bx<i64>` was "no method `eq` found": deriving asked whether a
+// bare `T` has `eq`, heard no, and gave `Bx` no `eq` at all. A derived `eq`
+// now carries the condition a written one would, `where T: Equal`, so each
+// instance whose argument compares gets one (#2471).
+
+struct Bx<T> {
+    v: T
+}
+
+struct Pr<T> {
+    l: T
+    r: i64
+}
+
+enum Tree<T> {
+    Leaf(T)
+    Node(Vec<Tree<T>>)
+}
+
+// No field mentions `T`, so nothing is asked of it.
+struct Id<T> {
+    n: i64
+}
+
+struct Sock {
+    f: func() -> i64
+}
+
+func same<T: Equal>(a: T, b: T) -> bool {
+    return a == b
+}
+
+func hash_of<T: Hashable>(a: T) -> u64 {
+    return a.hash()
+}
+
+test "a struct over its parameter compares" {
+    let a: Bx<i64> = Bx(v: 1)
+    let b: Bx<i64> = Bx(v: 1)
+    let c: Bx<i64> = Bx(v: 2)
+    assert a == b
+    assert a != c
+    assert Pr(l: "x", r: 2) == Pr(l: "x", r: 2)
+    assert Pr(l: "x", r: 2) != Pr(l: "y", r: 2)
+    assert Bx(v: Bx(v: 4)) == Bx(v: Bx(v: 4))
+}
+
+test "through a bound" {
+    assert same(Bx(v: "s"), Bx(v: "s"))
+    assert !same(Bx(v: "s"), Bx(v: "t"))
+    assert hash_of(Bx(v: "s")) == hash_of(Bx(v: "s"))
+}
+
+test "as a map key" {
+    mut m = Map<Bx<string>, i64>.new()
+    m.insert(Bx(v: "k"), 3)
+    m.insert(Bx(v: "j"), 4)
+    assert (m.get(Bx(v: "k")) ?? 0) == 3
+    assert m.len() == 2
+}
+
+test "ordered" {
+    assert Pr(l: 1, r: 2) < Pr(l: 2, r: 0)
+    assert Bx(v: 1.5) < Bx(v: 2.5)
+    mut xs: Vec<Bx<i64>> = [Bx(v: 3), Bx(v: 1), Bx(v: 2)]
+    xs.sort()
+    assert xs[0].v == 1
+    assert xs[2].v == 3
+}
+
+test "an enum over its parameter" {
+    assert Tree.Leaf(1) == Tree.Leaf(1)
+    assert Tree.Node([Tree.Leaf(1)]) != Tree.Node([Tree.Leaf(2)])
+    assert Tree.Node([Tree.Leaf("a")]) == Tree.Node([Tree.Leaf("a")])
+}
+
+test "a parameter no field holds asks nothing" {
+    let a: Id<Sock> = Id(n: 1)
+    let b: Id<Sock> = Id(n: 1)
+    assert a == b
+}

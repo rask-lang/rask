@@ -94,9 +94,9 @@ impl TypeChecker {
             match &def {
                 // A generic type's methods are written once over its
                 // parameters and instantiated like hand-written ones. Its
-                // derived `eq`, `hash` or `compare` never reads a bare `T`
-                // (`auto_derive_interfaces` gives none to a type whose fields
-                // need it), but a field like `Vec<string>` still needs its own
+                // derived `eq`, `hash` or `compare` reads a bare `T` only
+                // where `T` has one (`derive_bounds`), and a field like
+                // `Vec<string>` still needs its own
                 // `eq`: left structural, codegen compared the vectors by
                 // pointer, and two equal values were unequal. Without a
                 // written `clone`, native copied the value in place and freed
@@ -594,10 +594,30 @@ impl TypeChecker {
                         let outer_mode = self.types.stdlib_mode;
                         self.types.stdlib_mode = matches!(self.types.declared_by(id), TypeOwner::Stdlib);
                         let params = super::declarations::header_type_params(&imp, &self.types);
+                        // A derived `eq` over a `T` field calls `T`'s `eq`,
+                        // which it may: it exists only where `T: Equal`
+                        // (`derive_bounds`). The body is checked under that
+                        // condition, as a written `where` would put it.
+                        let conditions: Vec<_> = match self.types.get(id) {
+                            Some(TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. }) => imp
+                                .methods
+                                .iter()
+                                .map(|f| {
+                                    methods
+                                        .iter()
+                                        .find(|m| m.name == f.name)
+                                        .map(|m| m.owner_bounds.iter().cloned().collect())
+                                        .unwrap_or_default()
+                                })
+                                .collect(),
+                            _ => vec![std::collections::HashMap::new(); imp.methods.len()],
+                        };
                         self.with_type_params(params, |this| {
-                            for m in &imp.methods {
+                            for (m, bounds) in imp.methods.iter().zip(conditions) {
+                                this.current_impl_type_param_bounds = bounds;
                                 this.check_fn(m);
                             }
+                            this.current_impl_type_param_bounds = std::collections::HashMap::new();
                         });
                         self.types.stdlib_mode = outer_mode;
                         self.current_self_type = outer;

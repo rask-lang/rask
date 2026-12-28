@@ -3240,23 +3240,30 @@ impl TypeChecker {
             let clone_ok = !self.frees_itself(id) && self.parts_derive(&shape, "clone");
             let cmp_ok = !reads && self.parts_derive(&shape, "compare");
 
+            // A derived `eq` reads each field's `eq`, so a field typed by a
+            // parameter makes it conditional, like a written `extend Bx<T>
+            // where T: Equal`.
+            let held = |iface: &str, mut s: MethodSig| {
+                s.owner_bounds = Self::derive_bounds(&shape, iface);
+                s
+            };
             let mut new_methods = Vec::new();
             if eq_ok && !declared("eq") {
-                new_methods.push(sig("eq", SelfParam::Value, other.clone(), Type::Bool));
+                new_methods.push(held("Equal", sig("eq", SelfParam::Value, other.clone(), Type::Bool)));
             }
             if hash_ok && !declared("hash") {
-                new_methods.push(sig("hash", SelfParam::Value, vec![], Type::U64));
+                new_methods.push(held("Hashable", sig("hash", SelfParam::Value, vec![], Type::U64)));
             }
             if clone_ok && !declared("clone") {
                 new_methods.push(sig("clone", SelfParam::Value, vec![], self_ty.clone()));
             }
             if cmp_ok && !declared("compare") {
                 let ordering_ty = self.ordering_type();
-                new_methods.push(sig("compare", SelfParam::Value, other.clone(), ordering_ty));
+                new_methods.push(held("Comparable", sig("compare", SelfParam::Value, other.clone(), ordering_ty)));
                 // ORD1: lt/le/gt/ge derived from compare
                 for op in ["lt", "le", "gt", "ge"] {
                     if !declared(op) {
-                        new_methods.push(sig(op, SelfParam::Value, other.clone(), Type::Bool));
+                        new_methods.push(held("Comparable", sig(op, SelfParam::Value, other.clone(), Type::Bool)));
                     }
                 }
             }
@@ -3270,13 +3277,34 @@ impl TypeChecker {
 
             // G1: mark auto-derived conformances so the nominal check
             // accepts eligible types without an explicit `T implements`.
-            if eq_ok { self.types.record_derived_conformance(id, "Equal"); }
-            if hash_ok { self.types.record_derived_conformance(id, "Hashable"); }
+            // A conformance whose methods carry a `where` carries it too, so a
+            // `T: Equal` bound refuses `Bx<Sock>` as `==` on it does.
+            for (ok, iface) in [(eq_ok, "Equal"), (hash_ok, "Hashable"), (cmp_ok, "Comparable")] {
+                if !ok {
+                    continue;
+                }
+                self.types.record_derived_conformance(id, iface);
+                let condition = Self::derive_bounds(&shape, iface);
+                if !condition.is_empty() {
+                    self.types.record_conformance_condition(id, &TypeExpr::named(iface), condition);
+                }
+            }
             if clone_ok { self.types.record_derived_conformance(id, "Cloneable"); }
-            if cmp_ok { self.types.record_derived_conformance(id, "Comparable"); }
             self.types.record_derived_conformance(id, "Debug");
         }
         self.derive_assumed.clear();
+    }
+
+    /// The `where` clause a derived method carries: each type parameter a
+    /// field or payload mentions has to meet `iface`. A parameter no field
+    /// mentions (`Id<T> { n: i64 }`) asks nothing.
+    fn derive_bounds(shape: &DeriveShape, iface: &str) -> Vec<(String, Vec<TypeExpr>)> {
+        shape
+            .type_params
+            .iter()
+            .filter(|p| shape.parts.iter().any(|ty| ty.mentions_type_param(&|n| n == p.as_str())))
+            .map(|p| (p.clone(), vec![TypeExpr::named(iface)]))
+            .collect()
     }
 
     /// The Comparable family — `compare` and the four operators ORD1 derives
@@ -3294,8 +3322,11 @@ impl TypeChecker {
     /// parameters are `params`.
     ///
     /// A parameter clones: `.clone()` on a `T` is written once and means the
-    /// instantiation's own clone, a copy for a scalar (#1210). Nothing else
-    /// is known about it — `==` on a bare `T` is a type error.
+    /// instantiation's own clone, a copy for a scalar (#1210). It counts as
+    /// having `eq`, `hash` and `compare` too, but only for deriving: what is
+    /// derived from it is held back to the instances whose argument has them
+    /// (`derive_bounds`), so `Bx<i64> == Bx<i64>` compares and `Bx<Sock>`
+    /// has no `eq`.
     fn type_has_method_in(&self, ty: &Type, method: &str, params: &[String]) -> bool {
         // A `Heap`'s clone is a new block holding a clone of its payload.
         if let Some(payload) = ty.heap_payload() {
@@ -3316,7 +3347,9 @@ impl TypeChecker {
             // A type that names itself in its own fields — `Node(Vec<Tree>)` —
             // is registered with that use still a name, because the type
             // didn't exist yet when its fields were read.
-            Type::UnresolvedNamed(name) if params.contains(name) => method == "clone",
+            Type::UnresolvedNamed(name) if params.contains(name) => {
+                matches!(method, "clone" | "eq" | "hash") || Self::is_ordering_method(method)
+            }
             Type::UnresolvedNamed(name) => match self.types.get_type_id(name) {
                 Some(id) => self.type_has_method_in(&Type::Named(id), method, params),
                 None => false,

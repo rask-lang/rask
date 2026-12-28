@@ -1288,6 +1288,31 @@ impl<'a> InterfaceChecker<'a> {
 
 impl<'a> InterfaceChecker<'a> {
     /// Get methods available on a type.
+    /// Whether an instance with these arguments meets `m`'s `where` clause.
+    /// The clause is in the block's names for the parameters (`extend
+    /// Boxy<U> where U: Equal`), or the declaration's for a derived method,
+    /// which has no block. Not yet known while an argument is still abstract.
+    fn meets_owner_bounds(&self, m: &MethodSig, decl_params: &[String], args: &[rask_types::GenericArg]) -> bool {
+        if m.owner_bounds.is_empty() {
+            return true;
+        }
+        let names: Vec<&str> = if m.owner_patterns.is_empty() {
+            decl_params.iter().map(|p| p.as_str()).collect()
+        } else {
+            m.owner_patterns.iter().map(|p| p.bare_name().unwrap_or("")).collect()
+        };
+        m.owner_bounds.iter().all(|(param, bounds)| {
+            let Some(arg) = names.iter().position(|n| n == param).and_then(|i| args.get(i)) else {
+                return true;
+            };
+            let rask_types::GenericArg::Type(t) = arg;
+            is_abstract_arg(t)
+                || bounds.iter().all(|b| {
+                    InterfaceChecker::new(self.types).check_satisfies(t, b, Span::new(0, 0)).is_ok()
+                })
+        })
+    }
+
     fn get_type_methods(&self, ty: &Type) -> Vec<MethodSig> {
         let id = match ty {
             Type::Named(id) => Some(*id),
@@ -1307,10 +1332,17 @@ impl<'a> InterfaceChecker<'a> {
         // signatures compare against required ones read off the same instance
         // (AT10): `get(self) -> U` in `Boxed<U> implements Unwrap` is
         // `-> f64` on a `Boxed<f64>`, whatever the header called it.
+        //
+        // A method whose block has a `where` the instance doesn't meet isn't
+        // there: `Bx<f64>`'s derived `hash` needs `f64: Hashable`. Kept, a
+        // `T: Hashable` bound took `Bx<f64>` on the strength of a method no
+        // call could reach.
         let on_instance = |methods: &Vec<MethodSig>| -> Vec<MethodSig> {
-            let Type::Generic { args, .. } = ty else { return methods.clone() };
+            let Type::Generic { base, args } = ty else { return methods.clone() };
+            let decl_params = self.types.get(*base).map(|d| d.type_params().to_vec()).unwrap_or_default();
             methods
                 .iter()
+                .filter(|m| self.meets_owner_bounds(m, &decl_params, args))
                 .map(|m| {
                     let map: HashMap<String, Type> = m
                         .owner_patterns
