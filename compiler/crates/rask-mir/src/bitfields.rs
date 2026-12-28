@@ -21,7 +21,7 @@ use crate::{
     MirStmtKind, MirTerminator, MirTerminatorKind, MirType,
 };
 
-pub fn expand_stores(functions: &mut [MirFunction], layouts: &[StructLayout]) {
+pub fn expand_stores(functions: &mut [MirFunction], layouts: &[StructLayout], target: rask_ast::Target) {
     if !layouts.iter().any(|l| l.fields.iter().any(|f| f.bits.is_some())) {
         return;
     }
@@ -49,7 +49,7 @@ pub fn expand_stores(functions: &mut [MirFunction], layouts: &[StructLayout]) {
                 unreachable!("found as a bitfield store")
             };
             let bits = bits_of(&slot).expect("found as a bitfield store");
-            let read_index = field_holding(layouts, func.local_ty(addr), &slot, offset);
+            let read_index = field_holding(layouts, func.local_ty(addr), &slot, offset, target);
             let span = store.span;
             let ty = unit_type(store_size, bits.signed);
             let unit_bits = (store_size * 8) as i64;
@@ -154,16 +154,26 @@ fn unit_type(size: u32, signed: bool) -> MirType {
 ///
 /// Lowering flattens `f.p.h.kind = 2` into one store at `kind`'s offset from
 /// `f` (#411), so the slot names a field of `Header` while the address is a
-/// `Frame`. A field read names a field of its base, so the unit read names
-/// the `Frame` field that encloses the unit and says it wants the scalar at
-/// `offset` inside it (#1802).
-fn field_holding(layouts: &[StructLayout], base: Option<&MirType>, slot: &FieldSlot, offset: u32) -> u32 {
-    let Some(MirType::Struct(sid)) = base else { return slot.field };
-    if sid.id == slot.layout {
-        return slot.field;
-    }
-    layouts
-        .get(sid.id as usize)
-        .and_then(|l| l.fields.iter().position(|f| f.offset <= offset && offset < f.offset + f.size))
-        .map_or(slot.field, |i| i as u32)
+/// `Frame` or a tuple (`t.1.kind = 2`). A field read names a field of its
+/// base, so the unit read names the field or element that encloses the unit
+/// and says it wants the scalar at `offset` inside it (#1802).
+fn field_holding(
+    layouts: &[StructLayout],
+    base: Option<&MirType>,
+    slot: &FieldSlot,
+    offset: u32,
+    target: rask_ast::Target,
+) -> u32 {
+    let enclosing = match base {
+        Some(MirType::Struct(sid)) if sid.id == slot.layout => return slot.field,
+        Some(MirType::Struct(sid)) => layouts
+            .get(sid.id as usize)
+            .and_then(|l| l.fields.iter().position(|f| f.offset <= offset && offset < f.offset + f.size)),
+        Some(MirType::Tuple(parts)) => rask_layout::tuple_offsets(parts, target)
+            .iter()
+            .zip(parts)
+            .position(|(at, p)| *at <= offset && offset < at + rask_layout::size_of(p, target)),
+        _ => None,
+    };
+    enclosing.map_or(slot.field, |i| i as u32)
 }

@@ -97,6 +97,21 @@ test "a write two structs down keeps its neighbours" {
     assert f.seq == 3
 }
 
+test "a write through a tuple element keeps its neighbours" {
+    mut t = (77, Header(fin: 1, kind: 5, channel: 9, len: 300))
+    t.1.kind = 2
+    assert t.0 == 77
+    assert t.1.fin == 1
+    assert t.1.kind == 2
+    assert t.1.channel == 9
+    assert t.1.len == 300
+    mut u = (Header(fin: 1, kind: 5, channel: 9, len: 300), 5)
+    u.0.channel = 3
+    assert u.0.kind == 5
+    assert u.0.channel == 3
+    assert u.1 == 5
+}
+
 test "a value too wide for its field panics" {
     expect_fail()
     mut h = Header(fin: 0, kind: 0, channel: 0, len: 0)

@@ -4452,6 +4452,23 @@ impl<'a> FunctionBuilder<'a> {
         acc
     }
 
+    /// A `@bits` storage unit of `n` bytes at `at` inside an aggregate,
+    /// read as the scalar it is.
+    fn load_bits_unit(
+        builder: &mut ClifFunctionBuilder,
+        base_val: Value,
+        n: u32,
+        at: u32,
+        expected_ty: Option<Type>,
+    ) -> Value {
+        let ty = Self::field_scalar_type(false, n);
+        let loaded = builder.ins().load(ty, MemFlags::new(), base_val, at as i32);
+        match expected_ty {
+            Some(exp) if exp != ty => Self::convert_value(builder, loaded, ty, exp, None),
+            _ => loaded,
+        }
+    }
+
     fn field_address_and_load(
         builder: &mut ClifFunctionBuilder,
         base: &MirOperand,
@@ -4484,12 +4501,7 @@ impl<'a> FunctionBuilder<'a> {
                         // `m` (#411), and the unit read mirrors that store.
                         if let (FieldAccess::InRegister(n), Some(at)) = (access, byte_offset) {
                             if field_mir.is_some_and(|t| t.passed_by_address()) {
-                                let ty = Self::field_scalar_type(false, *n);
-                                let loaded = builder.ins().load(ty, MemFlags::new(), base_val, *at as i32);
-                                return Ok(match expected_ty {
-                                    Some(exp) if exp != ty => Self::convert_value(builder, loaded, ty, exp, None),
-                                    _ => loaded,
-                                });
+                                return Ok(Self::load_bits_unit(builder, base_val, *n, *at, expected_ty));
                             }
                         }
                         // Aggregate field: return pointer into parent struct.
@@ -4590,6 +4602,13 @@ impl<'a> FunctionBuilder<'a> {
                     ))
                 })?;
                 let f = &fields[idx];
+                // A `@bits` unit inside an aggregate element (`t.1.kind = 2`),
+                // read as the struct arm reads one inside a field.
+                if let (FieldAccess::InRegister(n), Some(at)) = (access, byte_offset) {
+                    if f.passed_by_address() {
+                        return Ok(Self::load_bits_unit(builder, base_val, *n, *at, expected_ty));
+                    }
+                }
                 // Aggregate element: return pointer, don't load scalar.
                 // `passed_by_address` is the type's own answer and
                 // already covers the struct/enum/tuple cases; the size

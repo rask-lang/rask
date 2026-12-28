@@ -182,11 +182,11 @@ fn run_passes(
 ) -> Result<Lowered, Vec<String>> {
     // A `@bits` field shares its storage unit; its stores become
     // read-modify-write before anything reasons about them.
-    rask_mir::bitfields::expand_stores(&mut functions, &input.mono.struct_layouts);
+    let target = ctx.target();
+    rask_mir::bitfields::expand_stores(&mut functions, &input.mono.struct_layouts, target);
 
     // A captured scalar has to live in memory before SSA runs, or SSA builds
     // phis over a variable whose real home is a stack slot (#1038).
-    let target = ctx.target();
     // Which body each vtable slot can land in, for the passes that follow a
     // call through one to the body it reaches.
     let mut vtable_bodies = rask_mir::vtable_layout::VtableBodies::default();
