@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A conformance declared on one instance holds for the instances its header
+// fits, and only those (#2545).
+
+interface Marker {}
+
+interface Shout {
+    func shout(self) -> string
+}
+
+struct Pair<T> {
+    a: T
+}
+
+Pair<string> implements Marker {}
+
+struct Wrap<T> {
+    v: T
+}
+
+extend Wrap<i64> {
+    public func shout(self) -> string {
+        return "i64 {self.v + 1}"
+    }
+}
+
+extend Wrap<string> {
+    public func shout(self) -> string {
+        return "str {self.v.len()}"
+    }
+}
+
+Wrap<i64> implements Shout {}
+
+struct Holder<T> {
+    h: T
+}
+
+Holder<Vec<T>> implements Marker {}
+
+func marked<M: Marker>(m: M) -> i64 {
+    return 1
+}
+
+func loud<S: Shout>(s: S) -> string {
+    return s.shout()
+}
+
+test "a conformance on an instance holds for the instances it fits" {
+    assert marked(Pair(a: "s")) == 1
+    assert loud(Wrap(v: 4)) == "i64 5"
+    let s: any Shout = Wrap(v: 9i64)
+    assert s.shout() == "i64 10"
+    let w: Wrap<string> = Wrap(v: "abc")
+    assert w.shout() == "str 3"
+    let v: Vec<i64> = Vec.new()
+    assert marked(Holder(h: v)) == 1
+}

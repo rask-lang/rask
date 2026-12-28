@@ -328,6 +328,10 @@ pub struct TypeTable {
     /// `where` bounds (type-param name → required interface names) that must hold
     /// for the conformance, checked per instantiation.
     pub(super) conformance_conditions: HashMap<(TypeId, InterfaceIdent), Vec<(String, Vec<TypeExpr>)>>,
+    /// The header a conformance was declared on, when it names a concrete
+    /// argument: `Pair<string> implements Marker` holds for `Pair<string>`
+    /// only. (patterns as written, the header's own parameter names.)
+    pub(super) conformance_headers: HashMap<(TypeId, ConformanceKey), (Vec<TypeExpr>, Vec<String>)>,
     /// XC4/XC5: which package's `extend` block each method on a type came from,
     /// and which block that was. `(TypeId, method name) → [(package, impl decl)]`.
     ///
@@ -429,6 +433,7 @@ impl TypeTable {
             assoc_bindings: HashMap::new(),
             conformance_spans: HashMap::new(),
             conformance_conditions: HashMap::new(),
+            conformance_headers: HashMap::new(),
             declared_at: HashMap::new(),
             layout_types: std::collections::HashSet::new(),
             declared_types: HashMap::new(),
@@ -2111,7 +2116,8 @@ impl TypeTable {
     /// before the two compare; the plain lookup never did, and every bound
     /// like `T: Render<U>` failed for a generic type (#1759).
     pub fn declares_conformance_at(&self, ty: &Type, type_id: TypeId, interface: &TypeExpr) -> bool {
-        if self.declares_conformance(type_id, interface) {
+        let iface = self.written_interface_ident(interface);
+        if self.declares_conformance_filtered(type_id, iface, interface, &|k| self.header_admits(ty, type_id, k)) {
             return true;
         }
         if interface.args().is_empty() {
@@ -2137,7 +2143,7 @@ impl TypeTable {
         let map = self.own_arg_map(ty, type_id);
         let Some(set) = self.conformances.get(&type_id) else { return false };
         set.iter()
-            .filter(|k| k.iface == *iface)
+            .filter(|k| k.iface == *iface && self.header_admits(ty, type_id, k))
             .any(|k| self.conformance_args(k, &map).is_some_and(|declared| declared == asked))
     }
 
@@ -2313,15 +2319,28 @@ impl TypeTable {
         iface: InterfaceIdent,
         interface: &TypeExpr,
     ) -> bool {
+        self.declares_conformance_filtered(type_id, iface, interface, &|_| true)
+    }
+
+    /// `declares_conformance_to` counting only the declarations `admits`
+    /// lets through: the ones whose header fits the instance asked about.
+    fn declares_conformance_filtered(
+        &self,
+        type_id: TypeId,
+        iface: InterfaceIdent,
+        interface: &TypeExpr,
+        admits: &dyn Fn(&ConformanceKey) -> bool,
+    ) -> bool {
         let Some(set) = self.conformances.get(&type_id) else {
             return false;
         };
+        let set: Vec<&ConformanceKey> = set.iter().filter(|k| admits(k)).collect();
         // GT3: `Mul` asks whether any applied form is declared; `Mul<f64>` asks
         // for that one. The canonical key fills in defaults and `Self`, so a
         // bare header and its written-out equivalent agree.
         if !interface.args().is_empty() {
             let key = self.applied_key_for(iface.clone(), interface, &self.type_name(type_id));
-            if set.contains(&key) {
+            if set.contains(&&key) {
                 return true;
             }
         } else if set.iter().any(|k| k.iface == iface) {
@@ -2371,6 +2390,42 @@ impl TypeTable {
         interface: &TypeExpr,
     ) -> Option<&Vec<(String, Vec<TypeExpr>)>> {
         self.conformance_conditions.get(&(type_id, self.written_interface_ident(interface)))
+    }
+
+    /// Record the header of a conformance declared on a concrete instance
+    /// (`Pair<string> implements Marker`). A header of bare parameters holds
+    /// for every instance and records nothing.
+    pub fn record_conformance_header(
+        &mut self,
+        type_id: TypeId,
+        interface: &TypeExpr,
+        patterns: Vec<TypeExpr>,
+        header_params: Vec<String>,
+    ) {
+        let key = self.applied_conformance_key(interface, &self.type_name(type_id));
+        self.conformance_headers.insert((type_id, key), (patterns, header_params));
+    }
+
+    /// Does the declaration filed as `key` hold for `ty`? Its conformance
+    /// used to be filed under the base type alone, so `Pair<string>
+    /// implements Marker` made `Pair<i64>` a `Marker` too, and a bound on
+    /// the interface ran another instance's method on it (#2545).
+    ///
+    /// An argument still being inferred fits: a bound is checked again once
+    /// literals default, and so is a box. A type parameter doesn't: nothing
+    /// says a `Pair<T>` is a `Pair<string>`.
+    fn header_admits(&self, ty: &Type, type_id: TypeId, key: &ConformanceKey) -> bool {
+        let Some((patterns, header_params)) = self.conformance_headers.get(&(type_id, key.clone())) else {
+            return true;
+        };
+        let args = match ty {
+            Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => args.as_slice(),
+            _ => return true,
+        };
+        if args.iter().any(|GenericArg::Type(t)| t.has_unsolved_var()) {
+            return true;
+        }
+        self.patterns_fit(patterns, header_params, type_id, args)
     }
 
     /// Check if a name is registered.
@@ -2543,15 +2598,20 @@ impl TypeTable {
     /// of the `extend` block that declared `sig`. A concrete part has to be
     /// the argument; a parameter binds anything.
     pub fn header_fits(&self, sig: &MethodSig, base: TypeId, args: &[GenericArg]) -> bool {
-        if sig.owner_patterns.is_empty() {
+        self.patterns_fit(&sig.owner_patterns, &sig.header_params, base, args)
+    }
+
+    /// `header_fits` for a header given by its patterns and parameter names.
+    pub fn patterns_fit(&self, patterns: &[TypeExpr], header_params: &[String], base: TypeId, args: &[GenericArg]) -> bool {
+        if patterns.is_empty() {
             return true;
         }
-        if sig.owner_patterns.len() != args.len() {
+        if patterns.len() != args.len() {
             return false;
         }
         let params = self.get(base).map(|d| d.type_params().to_vec()).unwrap_or_default();
-        let is_param = |n: &str| sig.header_params.iter().any(|p| p == n) || params.iter().any(|p| p == n);
-        sig.owner_patterns
+        let is_param = |n: &str| header_params.iter().any(|p| p == n) || params.iter().any(|p| p == n);
+        patterns
             .iter()
             .zip(args)
             .all(|(pattern, GenericArg::Type(actual))| self.pattern_fits(pattern, actual, &is_param))

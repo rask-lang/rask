@@ -1731,6 +1731,15 @@ impl TypeChecker {
             .collect();
         if let Some(interface_name) = &interface_name {
             self.types.record_conformance(type_id, interface_name);
+            // `Pair<string> implements Marker` holds for that instance only.
+            let decl_params = self.types.get(type_id).map(|d| d.type_params().to_vec()).unwrap_or_default();
+            let header_args = i.target_ty.args();
+            let header_params = header_type_params(i, &self.types);
+            let concrete = header_args.len() == decl_params.len()
+                && header_args.iter().any(|a| !a.bare_name().is_some_and(|n| header_params.iter().any(|h| h == n)));
+            if concrete {
+                self.types.record_conformance_header(type_id, interface_name, header_args.to_vec(), header_params);
+            }
             // XC1: six interfaces belong to the package that declares the type.
             // Checked before the duplicate rule below, because a foreign block
             // claiming one of them is wrong whether or not the owner wrote one.
