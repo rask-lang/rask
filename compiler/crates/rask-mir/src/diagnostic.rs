@@ -1984,7 +1984,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     "this delete can remove {} from `{}`, and {} is still using it",
                     entry, collection, holder
                 ))
-                .with_code("E0928")
+                .with_code("E1000")
                 .with_primary(self.span, format!("a delete removes every entry of `{}` that links to the node", collection))
                 .with_secondary(*holder_span, format!("{} sits in `{}` from here until the block ends", entry, collection))
                 .with_fix(format!(

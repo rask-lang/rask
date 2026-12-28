@@ -88,12 +88,12 @@ func held_entry_removed() {
     es.push((1, a))
     es.push((2, b))
     with es[1] as e {
-        r.delete(a)              // ERROR: E0928
+        r.delete(a)              // ERROR: E1000
         e.0 = 7
     }
     for mutate e in es {
         let c = r.insert(Node(v: 3, items: [], next: none))
-        r.delete(c)              // ERROR: E0928
+        r.delete(c)              // ERROR: E1000
         e.0 += 1
     }
     println(b.v)
