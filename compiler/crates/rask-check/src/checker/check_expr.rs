@@ -8384,10 +8384,10 @@ impl TypeChecker {
         // A generic type's instance takes what its declaration does:
         // `Quantity<Meters>` through `Quantity<U> implements FromLiteral<f64>`.
         let (Type::Named(id) | Type::Generic { base: id, .. }) = ty else { return None };
-        if kind == LiteralKind::Integer && self.types.builds_from_literal(*id, false) {
+        if kind == LiteralKind::Integer && self.types.builds_from_literal(ty, *id, false) {
             return Some((*id, false));
         }
-        self.types.builds_from_literal(*id, true).then_some((*id, true))
+        self.types.builds_from_literal(ty, *id, true).then_some((*id, true))
     }
 
     /// L9: every unsuffixed literal that settled on a type building itself
