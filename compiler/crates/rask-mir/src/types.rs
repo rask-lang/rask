@@ -509,6 +509,12 @@ pub struct FieldTypes {
     /// types, because a `Vec<Link<T>>` and a `Vec<i64>` are the same
     /// `MirType::Container` and only the element type tells them apart.
     pub struct_links: Vec<Vec<LinkSlot>>,
+    /// The byte ranges `(offset, size)` of each struct layout that hold a
+    /// rack, at any depth of inline nesting, a collection's elements
+    /// included. Computed from the checker's types for the same reason as
+    /// `struct_links`: a `Vec<Rack<T>>` field and a `Vec<i64>` field are the
+    /// same `MirType::Container`.
+    pub struct_racks: Vec<Vec<(u32, u32)>>,
 }
 
 /// One place a value holds an edge the rack must know about: a link, or a
@@ -718,6 +724,12 @@ impl FieldTypes {
     /// table doesn't cover it.
     pub fn struct_links(&self, id: u32) -> &[LinkSlot] {
         self.struct_links.get(id as usize).map_or(&[], Vec::as_slice)
+    }
+
+    /// Where struct layout `id` holds racks (`struct_racks`). Empty when the
+    /// table doesn't cover it.
+    pub fn struct_racks(&self, id: u32) -> &[(u32, u32)] {
+        self.struct_racks.get(id as usize).map_or(&[], Vec::as_slice)
     }
 
     /// The fields of variant `variant` of enum layout `id`, in layout order.
