@@ -304,6 +304,18 @@ impl TypeChecker {
     ///   so a derived `compare` that went through `<` called NaN equal to
     ///   everything and sorted a vector holding one out of order.
     fn compare_step(&mut self, a: Expr, b: Expr, ty: &Type) -> Vec<Stmt> {
+        // A tuple naming the generic type's parameter has no function (see
+        // `eq_of`): its parts are compared in turn, in place.
+        if let Type::Tuple(elems) = ty {
+            if !is_concrete(ty) {
+                let mut steps = Vec::new();
+                for (i, t) in elems.iter().enumerate() {
+                    let (x, y) = (self.field(a.clone(), &i.to_string()), self.field(b.clone(), &i.to_string()));
+                    steps.extend(self.compare_step(x, y, t));
+                }
+                return steps;
+            }
+        }
         let order = match ty {
             Type::Tuple(_) => self
                 .wrapper_fns(ty)
@@ -1199,6 +1211,13 @@ impl TypeChecker {
     /// `a == b` for two values of `ty`, as the derived code spells it: through
     /// the wrapper's function when it has one, otherwise the operator.
     fn eq_of(&mut self, a: Expr, b: Expr, ty: &Type) -> Expr {
+        // A wrapper naming the generic type's own parameter (`T?`, `(T,
+        // string)`) has no function: those are written per concrete type. It
+        // is spelled out in place, and each `T` part calls the instance's own
+        // `eq`.
+        if Self::is_wrapper(ty) && !is_concrete(ty) {
+            return self.eq_by_shape(a, b, ty);
+        }
         if Self::is_wrapper(ty) && Self::wrapper_needs_fns(ty) {
             if let Some(eq) = self.wrapper_fns(ty).eq {
                 return self.call_wrapper(&eq, vec![a, b]);
@@ -1214,6 +1233,10 @@ impl TypeChecker {
 
     /// The hash of a value of `ty`. A wrapper has no `.hash()`.
     fn hash_of(&mut self, v: Expr, ty: &Type) -> Expr {
+        // Spelled out in place when it names a parameter, as in `eq_of`.
+        if Self::is_wrapper(ty) && !is_concrete(ty) {
+            return self.hash_by_shape(v, ty);
+        }
         if Self::is_wrapper(ty) {
             if let Some(hash) = self.wrapper_fns(ty).hash {
                 return self.call_wrapper(&hash, vec![v]);

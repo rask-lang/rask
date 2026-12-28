@@ -1615,7 +1615,15 @@ pub(crate) fn is_self_placeholder(ty: &Type) -> bool {
 
 /// A generic argument that isn't a concrete type yet — an inference var or a
 /// bare type parameter. CC1 conditions on these are deferred until concrete.
+/// Whether a type argument is still abstract: a type variable or bare
+/// parameter, or a type built from one. `(T, T)` is as unknown as `T` until
+/// `T` is: a condition checked against it would refuse `Grow<(T, T)>` inside
+/// `Grow<T>`'s own derived `eq`.
 fn is_abstract_arg(ty: &Type) -> bool {
+    ty.contains(&is_abstract_leaf)
+}
+
+fn is_abstract_leaf(ty: &Type) -> bool {
     match ty {
         Type::Var(_) | Type::Error => true,
         Type::UnresolvedNamed(n) => {
