@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// Storing a value into an array element hands it to the array, as storing
+// it into a field does. A `Heap` stored that way is the array's to free, so
+// the variable it came from owes nothing more. The checker used to see the
+// store as a read and asked for `ensure drop(x)` on a box the array frees
+// (#2478).
+
+import memory.Heap
+
+struct Item { tag: string, n: i64 }
+
+func mk(n: i64) -> Heap<Item> { return Heap(Item(tag: "tag-long-enough-to-allocate-{n}", n: n)) }
+
+test "a box stored into an element belongs to the array" {
+    mut d: [Heap<Item>; 2] = [mk(3), mk(4)]
+    let x = mk(9)
+    d[0] = x
+    assert (*d[0]).n == 9
+    assert (*d[1]).n == 4
+}
+
+test "a box stored into each element in a loop" {
+    mut d: [Heap<Item>; 3] = [mk(0), mk(0), mk(0)]
+    for i in 0..3 {
+        let x = mk(i + 10)
+        d[i] = x
+    }
+    assert (*d[2]).n == 12
+}
+
+test "a struct stored into an element" {
+    mut a: [Item; 2] = [Item(tag: "a", n: 1), Item(tag: "b", n: 2)]
+    let s = Item(tag: "moved-in-long-enough-to-allocate", n: 3)
+    a[1] = s
+    assert a[1].n == 3
+    assert a[1].tag == "moved-in-long-enough-to-allocate"
+}
