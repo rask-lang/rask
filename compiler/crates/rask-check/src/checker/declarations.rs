@@ -3621,6 +3621,30 @@ impl TypeChecker {
                             methods.iter().any(|m| m.name == method && (method != "clone" || self.types.clone_shaped(m, *id)))
                                 || self.derive_assumed.contains(&(*id, family))
                         }
+                        // A newtype has what its `extend` blocks write, and
+                        // what an interface in its `implements` clause
+                        // declares when the wrapped type has it: that runs
+                        // the wrapped type's body (T11, T12). Answering
+                        // `false` here left `(Cb, i64)` and `Cb?` with no
+                        // clone for a `type Cb = func() -> i64 implements
+                        // Cloneable` (#2627). The newtype's own parameters
+                        // clone inside its declaration; the `Generic` arm
+                        // checks the arguments.
+                        TypeDef::NominalAlias { methods, with_interfaces, underlying, type_params, .. } => {
+                            if methods.iter().any(|m| m.name == method && (method != "clone" || self.types.clone_shaped(m, *id))) {
+                                return true;
+                            }
+                            let family = if Self::is_ordering_method(method) { "compare" } else { method };
+                            let checker = crate::interfaces::InterfaceChecker::new(&self.types);
+                            let declared = with_interfaces
+                                .iter()
+                                .any(|i| checker.interface_methods_written(i).iter().any(|m| m.name == family));
+                            declared && {
+                                let mut inner: Vec<String> = params.to_vec();
+                                inner.extend(type_params.iter().cloned());
+                                self.type_has_method_in(underlying, method, &inner)
+                            }
+                        }
                         _ => false,
                     }
                 } else {

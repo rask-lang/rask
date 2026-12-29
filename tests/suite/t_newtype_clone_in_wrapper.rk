@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A tuple, optional or result clones part by part, so one holding a
+// `Cloneable` newtype runs the newtype's clone, which is what it wraps.
+// The checker answered that no newtype has `clone`, so the tuple got no
+// clone of its own: `(cb, 5).clone()` stopped lowering with "method `clone`
+// on receiver of unresolved type", and `cb?.clone()` called an
+// `Option_clone` nothing emits (#2627).
+
+type Cb = func() -> i64 implements Cloneable
+type Names = Vec<string> implements Cloneable
+type Ws<T> = Vec<T> implements Cloneable
+type UserId = u64 implements Equal, Hashable
+
+func make(n: i64) -> Cb {
+    let s = "captured string long enough for the heap"
+    return Cb(|| n + s.len().to<i64>()!)
+}
+
+test "a tuple holding a closure newtype clones it" {
+    let t = (make(1), 5)
+    let u = t.clone()
+    assert (u.0.value)() == 41
+    assert (t.0.value)() == 41
+    assert u.1 == 5
+}
+
+test "an optional closure newtype clones it" {
+    let o: Cb? = make(2)
+    let p = o.clone()
+    assert (p!.value)() == 42
+    let empty: Cb? = none
+    let q = empty.clone() ?? make(0)
+    assert (q.value)() == 40
+}
+
+test "a tuple holding a vector newtype copies the vector" {
+    let t = (Names(Vec.from(["first-long-enough-name", "b"])), 1)
+    mut u = t.clone()
+    u.0.value.push("c")
+    assert t.0.value.len() == 2
+    assert u.0.value.len() == 3
+    assert u.0.value[0] == "first-long-enough-name"
+}
+
+test "a tuple holding a generic newtype clones it" {
+    let t = (Ws(Vec.from(["a long string on the heap for sure", "b"])), 1)
+    let u = t.clone()
+    assert u.0.value[0] == "a long string on the heap for sure"
+}
+
+test "a tuple of an Equal, Hashable newtype is a map key" {
+    mut m: Map<(UserId, i64), i64> = Map.new()
+    m.insert((UserId(3), 1), 10)
+    m.insert((UserId(3), 2), 20)
+    assert (m.get((UserId(3), 2)) ?? 0) == 20
+    assert (UserId(1), 2) == (UserId(1), 2)
+    assert (UserId(1), 2) != (UserId(2), 2)
+}
