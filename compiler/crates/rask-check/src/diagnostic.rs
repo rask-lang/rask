@@ -2098,20 +2098,6 @@ impl ToDiagnostic for crate::TypeError {
             .with_fix(format!("write `{fix}`: a C function pointer, which an `extern \"C\" func` or a closure that captures nothing fills"))
             .with_why("a Rask closure is a pointer to a block holding its code and its captures, which C would call as if it were code [struct.c-interop/TM2]"),
 
-            CopyBoundSizeUnknown { ty, cause, span } => {
-                let because = cause.note_and_help("x").map(|(note, _)| note)
-                    .unwrap_or_else(|| format!("`{ty}` moves rather than copies"));
-                Diagnostic::error(format!("`{ty}` isn't Copy here"))
-                    .with_code("E0333")
-                    .with_primary(*span, because)
-                    .with_fix("use a version without the `Copy` bound that clones (`get_clone` instead of `get`), or write the function for a concrete type")
-                    .with_why(if matches!(cause, crate::MoveCause::ParamDependent { vector: true, .. }) {
-                        "a vector copies only within 16 bytes, and inside a body generic over its lane type or count that size isn't known, so it moves there for every caller [type.simd/T6]"
-                    } else {
-                        "a `@copies` type copies only within 16 bytes, and inside a body generic over its argument that size isn't known, so it moves there for every caller [type.generics/G1b]"
-                    })
-            }
-
             RepeatNotCopy { ty, cause, span } => {
                 use crate::MoveCause;
                 let because = match cause {
