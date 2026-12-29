@@ -39,15 +39,14 @@ fn literal_fits(kind: super::inference::LiteralKind, ty: &Type) -> bool {
 }
 
 impl TypeChecker {
-    pub(super) fn solve_constraints(&mut self) {
+    /// Solve what can be solved now and keep the rest waiting: no last
+    /// attempts and nothing reported as unsolvable. Copies of functions
+    /// checked per call are picked between rounds of this, once their
+    /// arguments' types have reached the call.
+    pub(super) fn propagate_constraints(&mut self) {
         let mut changed = true;
         let mut iterations = 0;
         const MAX_ITERATIONS: usize = 100;
-
-        for carried in std::mem::take(&mut self.carried_coalesce) {
-            self.ctx.add_constraint(carried);
-        }
-
         while changed && iterations < MAX_ITERATIONS {
             changed = false;
             iterations += 1;
@@ -61,6 +60,14 @@ impl TypeChecker {
                 }
             }
         }
+    }
+
+    pub(super) fn solve_constraints(&mut self) {
+        for carried in std::mem::take(&mut self.carried_coalesce) {
+            self.ctx.add_constraint(carried);
+        }
+
+        self.propagate_constraints();
 
         // One last attempt at the shape constraints that only ever wait on
         // another type settling — `??`, `!`, indexing. A constraint that defers
