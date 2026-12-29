@@ -243,7 +243,7 @@ pub(crate) fn borrowing_joins(decls: &[Decl]) -> std::collections::HashSet<rask_
             rask_ast::tasks::all_windows(body)
                 .iter()
                 .filter(|w| matches!(w.spawn.kind, rask_ast::expr::ExprKind::Spawn { target: rask_ast::expr::SpawnTarget::Pool, .. }))
-                .map(|w| w.join_call.id),
+                .flat_map(|w| std::iter::once(w.join_call.id).chain(w.cancels.iter().map(|c| c.id))),
         );
     };
     for decl in decls {

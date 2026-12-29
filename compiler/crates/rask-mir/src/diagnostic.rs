@@ -1616,11 +1616,12 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     )
                     .with_secondary(*acquired_at, format!("`{}` was spawned here", name))
                     .with_fix(format!(
-                        "keep this call's result and `try` it after the join: `let r = …`, then `{}.join()`, then `try r`",
-                        name
+                        "keep this call's result and `try` it after the join: `let r = …`, then `{n}.join()`, then `try r`; \
+                         or catch the error and end the task before returning: `… catch e => {{ {n}.cancel() catch _ => {{}}; return e }}`",
+                        n = name
                     ))
                     .with_why(
-                        "a task joined where it was spawned borrows from this frame, so it has to be joined before anything leaves; `ensure` would make it carry what it borrows instead",
+                        "a task joined where it was spawned borrows from this frame, so it has to end before anything leaves; `ensure` would make it carry what it borrows instead",
                     )
             }
 
