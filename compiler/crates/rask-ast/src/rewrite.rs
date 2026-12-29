@@ -558,7 +558,7 @@ pub fn rewrite_pattern(pattern: &mut Pattern, r: &mut impl Rewrite) {
             }
         }
         PatternKind::Struct { fields, .. } => {
-            for (_, f) in fields {
+            for (_, _, f) in fields {
                 rewrite_pattern(f, r);
             }
         }

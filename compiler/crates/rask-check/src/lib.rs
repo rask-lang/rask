@@ -26,7 +26,7 @@ mod const_branches;
 // have always used for it.
 use rask_types::{GenericArg, Type, TypeId};
 pub use copy_rule::{CopyVerdict, MoveCause};
-pub use checker::{typecheck, CContext, ConformanceCall, LiteralConversion, LiteralValue, TypeChecker, TypedProgram, WrapperFns, WrapperMethod, TypeTable, CustomDecode, CustomEncode, WireHook, ArgProblem, TypeError, TypeArgSite, KeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, InferenceContext, TypeConstraint, Callee, ErasedError, BoxedAs, receiver_name, BoundFrom, OperatorTarget, operator_interface, primitive_spelling, TaskBound, CallModes, header_type_params, bind_header_patterns, header_pattern_names, UnsafeCategory, resolve_type_expr};
+pub use checker::{typecheck, CContext, ConformanceCall, LiteralConversion, LiteralValue, TypeChecker, TypedProgram, WrittenType, WrapperFns, WrapperMethod, TypeTable, CustomDecode, CustomEncode, WireHook, ArgProblem, TypeError, TypeArgSite, KeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, InferenceContext, TypeConstraint, Callee, ErasedError, BoxedAs, receiver_name, BoundFrom, OperatorTarget, operator_interface, primitive_spelling, TaskBound, CallModes, header_type_params, bind_header_patterns, header_pattern_names, UnsafeCategory, resolve_type_expr};
 /// What `TypeTable::copy_size` and its kin take for "no type parameters in scope".
 pub use rask_layout::no_params;
 pub use interfaces::{

@@ -43,7 +43,7 @@ pub use derive::WrapperFns;
 pub(crate) mod resolved_types;
 
 pub use type_defs::{CContext, Callee, CallModes, ConformanceCall, LiteralConversion, LiteralValue, TypedProgram, WrapperMethod, PlacedArg, receiver_name, ErasedError, BoxedAs};
-pub use type_table::{primitive_spelling, Fit, CustomDecode, CustomEncode, TaskBound, TypeTable, WireHook};
+pub use type_table::{primitive_spelling, Fit, CustomDecode, CustomEncode, TaskBound, TypeTable, WireHook, WrittenType};
 pub use operators::{operator_interface, OperatorTarget};
 pub use inference::{TypeConstraint, InferenceContext};
 pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSite, KeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, TwoBranch, FreeConversion, ExpectTextMisuse};
@@ -414,6 +414,7 @@ pub struct TypeChecker {
     /// Free calls record here immediately; method calls record when their
     /// `HasMethod` constraint resolves.
     pub(super) call_targets: HashMap<NodeId, type_defs::Callee>,
+    pub(super) interface_calls: HashMap<NodeId, rask_types::TypeId>,
     /// OR1: operator calls a conformance answered, keyed by the call's NodeId.
     pub(super) operator_targets: HashMap<NodeId, operators::OperatorTarget>,
     /// L9: literals built by their type's conformance.
@@ -929,6 +930,7 @@ impl TypeChecker {
             try_block_errors: Vec::new(),
             fmt_spec_calls: HashMap::new(),
             call_targets: HashMap::new(),
+            interface_calls: HashMap::new(),
             operator_targets: HashMap::new(),
             literal_conversions: HashMap::new(),
             conformance_calls: HashMap::new(),
@@ -1590,10 +1592,12 @@ impl TypeChecker {
             body_locals: self.resolved.body_locals,
             pattern_bindings: self.resolved.pattern_bindings,
             statement_symbols: self.resolved.statement_symbols,
+            decl_symbols: self.resolved.decl_symbols,
             types: self.types,
             node_types,
             call_type_args,
             call_targets,
+            interface_calls: std::mem::take(&mut self.interface_calls),
             module_function_values: std::mem::take(&mut self.module_function_values),
             operator_targets: std::mem::take(&mut self.operator_targets),
             literal_conversions: std::mem::take(&mut self.literal_conversions),
@@ -1685,6 +1689,7 @@ impl TypeChecker {
             inferred_fn_ret,
             inferred_fn_params,
             derived_decls: self.derived_decls,
+            derived_ids: Default::default(),
             template_copies: HashMap::new(),
             wrapper_calls: self.wrapper_calls,
             copied_clones: self.copied_clones,
@@ -1864,7 +1869,7 @@ fn call_module_functions_bare(mut resolved: ResolvedProgram, decls: &mut [Decl])
                 }
                 return;
             }
-            let ExprKind::MethodCall { object, method, args, type_args } = &mut e.kind else {
+            let ExprKind::MethodCall { object, method, method_span, args, type_args } = &mut e.kind else {
                 return;
             };
             // `libpkg.PICK()` calls the function a package's constant holds.
@@ -1877,10 +1882,11 @@ fn call_module_functions_bare(mut resolved: ResolvedProgram, decls: &mut [Decl])
             }
             let Some(fn_sym) = self.resolved.resolutions.remove(&e.id) else { return };
             let kind = match type_args.take() {
-                Some(type_args) => ExprKind::GenericName { name: method.clone(), type_args },
+                Some(type_args) => ExprKind::GenericName { name: method.clone(), type_args, name_span: *method_span },
                 None => ExprKind::Ident(method.clone()),
             };
-            let func = Expr { id: object.id, span: object.span, kind };
+            // The callee spans the function's name as written, not the module's.
+            let func = Expr { id: object.id, span: *method_span, kind };
             self.resolved.resolutions.insert(object.id, fn_sym);
             e.kind = ExprKind::Call { func: Box::new(func), args: std::mem::take(args) };
         }
@@ -1943,7 +1949,7 @@ fn strip_module_from_patterns(resolved: &ResolvedProgram, decls: &mut [Decl]) {
             let module = self.modules.get(head)?;
             rask_stdlib::modules::exports_type(module, tail).then(|| TypeExpr::Named {
                 path: vec![head.to_string(), tail.to_string()],
-                args: Vec::new(),
+                args: Vec::new(), at: rask_ast::WrittenAt::NONE
             })
         }
     }

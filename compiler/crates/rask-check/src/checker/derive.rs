@@ -528,7 +528,7 @@ impl TypeChecker {
             .iter()
             .map(|(f, ty)| {
                 let v = self.path("self", f);
-                rask_ast::expr::FieldInit { name: f.clone(), value: self.clone_of(v, ty, params, &mut body) }
+                rask_ast::expr::FieldInit { name: f.clone(), value: self.clone_of(v, ty, params, &mut body), name_span: rask_ast::Span::new(0, 0) }
             })
             .collect();
         let lit = self.expr(ExprKind::StructLit {
@@ -538,7 +538,7 @@ impl TypeChecker {
             spread: None,
             comptime_fields: Vec::new(),
             declared: None,
-            reflected: Vec::new(),
+            reflected: Vec::new(), name_span: rask_ast::Span::new(0, 0)
         });
         body.push(self.ret(lit));
         body
@@ -1093,11 +1093,11 @@ impl TypeChecker {
                 return self.expr(ExprKind::StructLit {
                     name,
                     type_args,
-                    fields: vec![rask_ast::expr::FieldInit { name: "value".to_string(), value }],
+                    fields: vec![rask_ast::expr::FieldInit { name: "value".to_string(), value, name_span: rask_ast::Span::new(0, 0) }],
                     spread: None,
                     comptime_fields: Vec::new(),
                     declared: None,
-                    reflected: Vec::new(),
+                    reflected: Vec::new(), name_span: rask_ast::Span::new(0, 0)
                 });
             }
         }
@@ -1499,7 +1499,7 @@ impl TypeChecker {
             for field in &fields {
                 self.pattern_targets.insert(field.id, rask_types::PatternTarget::Binding);
             }
-            self.pat(PatternKind::Constructor { name: path.to_string(), fields, as_type: None })
+            self.pat(PatternKind::Constructor { name: path.to_string(), fields, as_type: None, name_span: rask_ast::Span::new(0, 0) })
         };
         self.pattern_targets.insert(
             pattern.id,
@@ -1514,7 +1514,7 @@ impl TypeChecker {
             self.pat(PatternKind::Ident(path.to_string()))
         } else {
             let fields: Vec<Pattern> = (0..n).map(|_| self.pat(PatternKind::Wildcard)).collect();
-            self.pat(PatternKind::Constructor { name: path.to_string(), fields, as_type: None })
+            self.pat(PatternKind::Constructor { name: path.to_string(), fields, as_type: None, name_span: rask_ast::Span::new(0, 0) })
         };
         self.pattern_targets.insert(
             pattern.id,
@@ -1551,7 +1551,7 @@ impl TypeChecker {
     }
 
     fn field(&mut self, object: Expr, name: &str) -> Expr {
-        self.expr(ExprKind::Field { object: Box::new(object), field: name.to_string(), reflected: false, type_args: Vec::new() })
+        self.expr(ExprKind::Field { object: Box::new(object), field: name.to_string(), reflected: false, type_args: Vec::new(), field_span: rask_ast::Span::new(0, 0) })
     }
 
     /// An operator in its desugared form, marked as one.
@@ -1571,7 +1571,7 @@ impl TypeChecker {
             object: Box::new(object),
             method: method.to_string(),
             type_args: None,
-            args: args.into_iter().map(|e| CallArg { name: None, mode: ArgMode::Default, expr: e }).collect(),
+            args: args.into_iter().map(|e| CallArg { name: None, mode: ArgMode::Default, expr: e, name_span: rask_ast::Span::new(0, 0) }).collect(), method_span: rask_ast::Span::new(0, 0)
         })
     }
 
@@ -1585,7 +1585,7 @@ impl TypeChecker {
         }
         self.expr(ExprKind::Call {
             func: Box::new(callee),
-            args: args.into_iter().map(|e| CallArg { name: None, mode: ArgMode::Default, expr: e }).collect(),
+            args: args.into_iter().map(|e| CallArg { name: None, mode: ArgMode::Default, expr: e, name_span: rask_ast::Span::new(0, 0) }).collect(),
         })
     }
 

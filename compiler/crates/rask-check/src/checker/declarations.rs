@@ -40,20 +40,20 @@ impl TypeChecker {
     /// Runs before the declarations, so a program's own `type alias` of the same
     /// name overwrites this one rather than the other way round.
     pub(super) fn collect_import_aliases(&mut self) {
-        let aliases: Vec<(String, TypeExpr)> = self
+        let aliases: Vec<(String, TypeExpr, rask_resolve::SymbolId)> = self
             .resolved
             .symbols
             .iter()
             .filter_map(|sym| match &sym.kind {
                 rask_resolve::SymbolKind::TypeAlias { target, from_import: true } => {
-                    Some((sym.name.clone(), target.clone()))
+                    Some((sym.name.clone(), target.clone(), sym.id))
                 }
                 _ => None,
             })
             .collect();
-        for (name, target) in aliases {
+        for (name, target, symbol) in aliases {
             if self.types.check_alias_cycle(&name, &target).is_none() {
-                self.types.register_alias(name, Vec::new(), target);
+                self.types.register_alias(name, Vec::new(), target, symbol);
             }
         }
         // `import time as tm`, so `tm.Duration` in a signature finds the
@@ -289,7 +289,7 @@ impl TypeChecker {
         for decl in decls {
             if let DeclKind::TypeAlias(a) = &decl.kind {
                 if a.is_transparent {
-                    self.in_code_at(decl.span, |this| this.register_transparent_alias(a, decl.span));
+                    self.in_code_at(decl.span, |this| this.register_transparent_alias(a, decl));
                 }
             }
         }
@@ -595,7 +595,8 @@ impl TypeChecker {
                         span: decl.span,
                     });
                 }
-                self.register_interface(t);
+                let id = self.register_interface(t);
+                self.types.record_declared_type(decl.id, id);
             }
             DeclKind::Union(u) => {
                 self.check_declared_type_name(&u.name, "union", decl.span, false);
@@ -615,7 +616,7 @@ impl TypeChecker {
                     methods: vec![],
                     is_pub: a.is_pub,
                     attrs: vec![],
-                    doc: a.doc.clone(),
+                    doc: a.doc.clone(), name_span: rask_ast::Span::new(0, 0)
                 };
                 let id = self.register_struct(&s);
                 self.types.record_method_decl(id, decl.id);
@@ -1788,7 +1789,7 @@ impl TypeChecker {
                     let shown = match &i.target_ty {
                         TypeExpr::Named { args, .. } => TypeExpr::Named {
                             path: self.types.shown_name(type_id).split('.').map(str::to_string).collect(),
-                            args: args.clone(),
+                            args: args.clone(), at: rask_ast::WrittenAt::NONE
                         }
                         .to_string(),
                         other => other.to_string(),
@@ -1919,8 +1920,16 @@ impl TypeChecker {
         // name it's filed under so the two don't overwrite each other here —
         // and so they don't emit one symbol between them downstream.
         let interface = i.interface.as_ref().map(|t| (t, self.types.interface_name(t)));
-        if let Some((_, name)) = &interface {
+        if let Some((written, name)) = &interface {
             self.conformance_interfaces.insert(decl_id, name.clone());
+               // The header's interface and its arguments are written type
+            // names like any other, for the navigation tools.
+            if let (TypeExpr::Named { at, .. }, Some(id)) = (written, self.types.interface_decl(written)) {
+                self.types.note_written(*at, super::type_table::WrittenType::Decl(id));
+            }
+            for arg in written.args() {
+                let _ = resolve_type_expr(arg, &self.types);
+            }
         }
         let new_methods: Vec<_> = i
             .methods
@@ -2618,7 +2627,7 @@ impl TypeChecker {
         sigs
     }
 
-    pub(super) fn register_interface(&mut self, t: &InterfaceDecl) {
+    pub(super) fn register_interface(&mut self, t: &InterfaceDecl) -> rask_types::TypeId {
         let methods = self.interface_method_signatures(t);
         let generic_methods = t.methods.iter()
             .filter(|m| !m.type_params.is_empty())
@@ -2658,12 +2667,14 @@ impl TypeChecker {
         if !defaults.is_empty() {
             self.types.interface_defaults.insert(id, defaults);
         }
+        id
     }
 
     /// Put a transparent alias in the table. Runs before any other declaration
     /// is registered; `register_type_alias` checks its target later, once
     /// every type it may name is known.
-    fn register_transparent_alias(&mut self, a: &TypeAliasDecl, span: rask_ast::Span) {
+    fn register_transparent_alias(&mut self, a: &TypeAliasDecl, decl: &Decl) {
+        let span = decl.span;
         // T6: check for cycles before registering
         if let Some(path) = self.types.check_alias_cycle(&a.name, &a.target) {
             self.errors.push(TypeError::CyclicTypeAlias {
@@ -2674,7 +2685,11 @@ impl TypeChecker {
             return;
         }
         let params = a.type_params.iter().map(|p| p.name.clone()).collect();
-        self.types.register_alias(a.name.clone(), params, a.target.clone());
+        // The resolver defines a symbol for every alias declaration it sees,
+        // and the checker only registers declarations the resolver saw.
+        let symbol = *self.resolved.decl_symbols.get(&decl.id)
+            .unwrap_or_else(|| panic!("alias `{}` reached the checker without a resolved symbol", a.name));
+        self.types.register_alias(a.name.clone(), params, a.target.clone(), symbol);
     }
 
     pub(super) fn register_type_alias(&mut self, a: &TypeAliasDecl, span: rask_ast::Span) {

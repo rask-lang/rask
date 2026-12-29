@@ -186,6 +186,7 @@ pub fn expand_stdlib_globs(decls: &mut Vec<Decl>) {
                     is_lazy: false,
                     implicit: true,
                     member_span: None,
+                name_span: None,
                 }),
                 span: d.span,
             });
@@ -254,7 +255,7 @@ impl Rewrite for ReferenceQualifier<'_> {
         // sharing the call's id gave the callee the call's result type, so a
         // const holding a function (`libpkg.PICK()`) was an `i64` to call.
         let replacement = match &e.kind {
-            ExprKind::MethodCall { object, method, type_args, args } => {
+            ExprKind::MethodCall { object, method, type_args, args, .. } => {
                 match package_binding(object) {
                     Some(pkg) => self.resolve(pkg, method).map(|q| ExprKind::Call {
                         func: Box::new(callee_like(object.id, e.span, q, type_args.as_deref())),
@@ -327,7 +328,7 @@ fn package_binding(object: &Expr) -> Option<&str> {
 /// spanning what was written so a diagnostic still points at it.
 fn callee_like(id: NodeId, span: Span, name: &str, type_args: Option<&[TypeExpr]>) -> Expr {
     let kind = match type_args {
-        Some(type_args) => ExprKind::GenericName { name: name.to_string(), type_args: type_args.to_vec() },
+        Some(type_args) => ExprKind::GenericName { name: name.to_string(), type_args: type_args.to_vec(), name_span: rask_ast::Span::new(0, 0) },
         None => ExprKind::Ident(name.to_string()),
     };
     Expr { id, span, kind }

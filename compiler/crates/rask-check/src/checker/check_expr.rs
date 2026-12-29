@@ -972,7 +972,7 @@ impl TypeChecker {
 
     #[inline(never)]
     fn infer_method_call_expr(&mut self, expr: &Expr) -> Type {
-        let ExprKind::MethodCall { object, method, args, type_args } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ExprKind::MethodCall { object, method, args, type_args, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
         let ty = {
             let ty = self
                 .check_method_call(expr.id, object, method, args, type_args.as_deref(), expr.span);
@@ -1751,7 +1751,7 @@ impl TypeChecker {
 
     #[inline(never)]
     fn infer_struct_lit_expr(&mut self, expr: &Expr) -> Type {
-        let ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, declared, reflected } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, declared, reflected, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
         // `T(comptime for f in reflect.fields<T>() { (f.name): v })`: the
         // fields the loops write are known once template expansion unrolls
         // them, and the recheck after it checks the literal in full. Until
@@ -3539,7 +3539,7 @@ impl TypeChecker {
 
     #[inline(never)]
     fn infer_optional_field_expr(&mut self, expr: &Expr) -> Type {
-        let ExprKind::OptionalField { object, field } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ExprKind::OptionalField { object, field, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
         let ty = {
             let inferred = self.infer_expr(object);
             let obj_ty = self.ctx.apply(&inferred);
@@ -5967,7 +5967,7 @@ impl TypeChecker {
     /// element type with no method call. Anything else goes through the method
     /// as before, with the range handed over rather than inferred twice.
     pub(super) fn infer_loop_iterable(&mut self, iter: &Expr) -> (Type, bool) {
-        let ExprKind::MethodCall { object, method, args, type_args: None } = &iter.kind else {
+        let ExprKind::MethodCall { object, method, args, type_args: None, .. } = &iter.kind else {
             return (self.infer_expr(iter), false);
         };
         if method != "step" || args.len() != 1 || !matches!(object.kind, ExprKind::Range { .. }) {
@@ -7576,7 +7576,7 @@ impl TypeChecker {
                 }
             }
             PatternKind::Struct { fields, .. } => {
-                for (_, f) in fields {
+                for (_, _, f) in fields {
                     self.reject_pattern_hiding_constant(f);
                 }
             }
@@ -7675,7 +7675,7 @@ impl TypeChecker {
                     PatternKind::Struct { fields: given, .. } => Some(
                         fields
                             .iter()
-                            .map(|(f, _)| given.iter().find(|(g, _)| g == f).map_or(&WILDCARD, |(_, p)| p))
+                            .map(|(f, _)| given.iter().find(|(g, _, _)| g == f).map_or(&WILDCARD, |(_, _, p)| p))
                             .collect(),
                     ),
                     _ => None,
@@ -7802,7 +7802,7 @@ impl TypeChecker {
                         match declared {
                             Some(declared) if declared.len() == n => declared
                                 .iter()
-                                .map(|f| given.iter().find(|(g, _)| g == f).map_or(&WILDCARD, |(_, p)| p))
+                                .map(|f| given.iter().find(|(g, _, _)| g == f).map_or(&WILDCARD, |(_, _, p)| p))
                                 .collect(),
                             _ => vec![&WILDCARD; n],
                         }

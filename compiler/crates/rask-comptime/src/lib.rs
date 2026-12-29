@@ -1995,7 +1995,7 @@ impl ComptimeInterpreter {
                         found: value.type_name().to_string(),
                     });
                 };
-                for (field_name, pat) in pat_fields {
+                for (field_name, _, pat) in pat_fields {
                     let Some(val) = fields.get(field_name) else {
                         return Err(ComptimeError::NotSupported(format!(
                             "no field `{}` to bind", field_name
@@ -3366,12 +3366,12 @@ impl ComptimeInterpreter {
                     Ok(false)
                 }
             }
-            PatternKind::Struct { name, fields, rest } => {
+            PatternKind::Struct { name, fields, rest, .. } => {
                 if let ComptimeValue::Struct { name: sname, fields: sfields } = value {
                     if name != sname {
                         return Ok(false);
                     }
-                    for (fname, fpat) in fields {
+                    for (fname, _, fpat) in fields {
                         if let Some(fval) = sfields.get(fname) {
                             if !self.pattern_matches(fpat, fval)? {
                                 return Ok(false);
@@ -3462,7 +3462,7 @@ impl ComptimeInterpreter {
             }
             PatternKind::Struct { fields, .. } => {
                 if let ComptimeValue::Struct { fields: sfields, .. } = value {
-                    for (fname, fpat) in fields {
+                    for (fname, _, fpat) in fields {
                         if let Some(fval) = sfields.get(fname) {
                             self.bind_pattern(fpat, fval)?;
                         }

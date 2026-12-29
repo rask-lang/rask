@@ -1330,7 +1330,7 @@ mod tests {
             id: NodeId(102),
             kind: ExprKind::Call {
                 func: Box::new(ident_expr(func_name)),
-                args: args.into_iter().map(|expr| CallArg { name: None, mode: ArgMode::Default, expr }).collect(),
+                args: args.into_iter().map(|expr| CallArg { name: None, mode: ArgMode::Default, expr, name_span: rask_ast::Span::new(0, 0) }).collect(),
             },
             span: sp(),
         }
@@ -1404,6 +1404,7 @@ mod tests {
     fn dummy_typed_program() -> TypedProgram {
         TypedProgram {
             moving_reads: std::collections::HashSet::new(),
+            decl_symbols: HashMap::new(),
             moved_captures: std::collections::HashMap::new(),
             symbols: rask_resolve::SymbolTable::new(),
             mutate_self_fns: std::collections::HashSet::new(),
@@ -1422,6 +1423,7 @@ mod tests {
             node_types: std::collections::HashMap::new(),
             call_type_args: std::collections::HashMap::new(),
             call_targets: std::collections::HashMap::new(),
+            interface_calls: std::collections::HashMap::new(),
             module_function_values: std::collections::HashMap::new(),
             operator_targets: std::collections::HashMap::new(),
             literal_conversions: std::collections::HashMap::new(),
@@ -1465,6 +1467,7 @@ mod tests {
             inferred_fn_ret: std::collections::HashMap::new(),
             inferred_fn_params: std::collections::HashMap::new(),
             derived_decls: Vec::new(),
+            derived_ids: Default::default(),
             template_copies: HashMap::new(),
             wrapper_calls: std::collections::HashMap::new(),
             copied_clones: std::collections::HashSet::new(),
@@ -1538,7 +1541,7 @@ mod tests {
                 object: Box::new(object),
                 method: method.to_string(),
                 type_args: None,
-                args: args.into_iter().map(|expr| CallArg { name: None, mode: ArgMode::Default, expr }).collect(),
+                args: args.into_iter().map(|expr| CallArg { name: None, mode: ArgMode::Default, expr, name_span: rask_ast::Span::new(0, 0) }).collect(), method_span: rask_ast::Span::new(0, 0)
             },
             span: sp(),
         }
@@ -1601,7 +1604,7 @@ mod tests {
                     ],
                     is_pub: false,
                     attrs: vec![],
-                    doc: None,
+                    doc: None, name_span: rask_ast::Span::new(0, 0)
                 }),
                 span: sp(),
             },
@@ -1674,7 +1677,7 @@ mod tests {
                     ],
                     is_pub: false,
                     attrs: vec![],
-                    doc: None,
+                    doc: None, name_span: rask_ast::Span::new(0, 0)
                 }),
                 span: sp(),
             },
@@ -1717,7 +1720,7 @@ mod tests {
                     is_pub: false,
                     attrs: vec![],
                     doc: None,
-                    backing_type: None,
+                    backing_type: None, name_span: rask_ast::Span::new(0, 0)
                 }),
                 span: sp(),
             },

@@ -1983,6 +1983,9 @@ impl TypeChecker {
                 let interface_methods = checker.interface_object_methods(&interface_name, *decl);
 
                 if let Some(method_sig) = interface_methods.iter().find(|m| m.name == method) {
+                    if let (Some(id), Some(node)) = (decl, call_node) {
+                        self.interface_calls.insert(node, *id);
+                    }
                     let mut method_sig = method_sig.clone();
                     for (param, _) in &mut method_sig.params {
                         *param = crate::interfaces::substitute_type(param, &interface_params);
@@ -2263,6 +2266,11 @@ impl TypeChecker {
             declaring.first().cloned()
         };
         let (sig, bound) = chosen.unzip();
+        if let (Some(b), Some(node)) = (&bound, call_node) {
+            if let Some(id) = self.types.interface_decl(b) {
+                self.interface_calls.insert(node, id);
+            }
+        }
 
         // GT7: the bound names the conformance, and which body that is depends
         // on the type `T` turns out to be. Monomorphization and the
