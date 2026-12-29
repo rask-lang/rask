@@ -454,6 +454,15 @@ impl Parser {
         while pos < self.tokens.len() && depth > 0 {
             match &self.tokens[pos].kind {
                 TokenKind::Lt => depth += 1,
+                // A `>` that would close the outer `<` while a paren or bracket
+                // opened after it is still open can't be its closing bracket:
+                // `p.f < (1 >> 2)` is a comparison.
+                TokenKind::Gt if depth == 1 && (paren_depth > 0 || bracket_depth > 0) => {
+                    return None;
+                }
+                TokenKind::GtGt if depth <= 2 && (paren_depth > 0 || bracket_depth > 0) => {
+                    return None;
+                }
                 TokenKind::Gt => depth -= 1,
                 TokenKind::GtGt => {
                     depth -= 2;

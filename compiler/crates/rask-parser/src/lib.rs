@@ -825,6 +825,21 @@ mod tests {
     }
 
     #[test]
+    fn comparison_with_shift_inside_parens() {
+        // Found by tools/fuzz: the generic lookahead took the `>>` as closing `p.f<...>`.
+        for src in ["let c = p.f < (1 >> (2))", "let c = a < (1 >> 2) + (3)", "let c = a < xs[b >> 1]"] {
+            let stmts = parse_body(src);
+            if let StmtKind::Let { ref init, .. } = stmts[0].kind {
+                assert!(matches!(init.kind, ExprKind::Binary { op: BinOp::Lt, .. }), "{src}");
+            } else {
+                panic!("expected let: {src}");
+            }
+        }
+        parse_body("let v = Vec<(Vec<i64>, i64)>.new()");
+        parse_body("let m = Map<(i64, [i64; 2]), Vec<Vec<i64>>>.new()");
+    }
+
+    #[test]
     fn plain_comparison_lt() {
         let stmts = parse_body("a < b");
         assert_eq!(stmts.len(), 1);
