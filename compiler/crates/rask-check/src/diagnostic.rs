@@ -2105,7 +2105,11 @@ impl ToDiagnostic for crate::TypeError {
                     .with_code("E0333")
                     .with_primary(*span, because)
                     .with_fix("use a version without the `Copy` bound that clones (`get_clone` instead of `get`), or write the function for a concrete type")
-                    .with_why("a `@copies` type copies only within 16 bytes, and inside a body generic over its argument that size isn't known, so it moves there for every caller [type.generics/G1b]")
+                    .with_why(if matches!(cause, crate::MoveCause::ParamDependent { vector: true, .. }) {
+                        "a vector copies only within 16 bytes, and inside a body generic over its lane type or count that size isn't known, so it moves there for every caller [type.simd/T6]"
+                    } else {
+                        "a `@copies` type copies only within 16 bytes, and inside a body generic over its argument that size isn't known, so it moves there for every caller [type.generics/G1b]"
+                    })
             }
 
             RepeatNotCopy { ty, cause, span } => {

@@ -44,6 +44,21 @@ extend Pair<T> {
     }
 }
 
+// A `comptime N` length is a parameter too: `Buf<4>` copies, `Buf<32>`
+// doesn't fit.
+@copies
+struct Buf<comptime N: usize> {
+    data: [u8; N]
+}
+
+func twice<comptime N: usize>(take arr: [u8; N]) -> u8 {
+    let b = Buf<N>(data: arr)
+    let x = b
+    // ERROR: the size depends on `N` [E0800]
+    let y = b
+    return x.data[0] + y.data[0]
+}
+
 // FIX: a pair whose type arguments the body names copies as before
 func concrete(p: Pair<i32>) -> i32 {
     let q = p
@@ -54,4 +69,8 @@ func concrete(p: Pair<i32>) -> i32 {
 func main() {
     let k: i32 = 1
     println("{dup(k)} {dup_slot(k)} {Pair<i32>(a: 1, b: 2).swap_twice()} {concrete(Pair<i32>(a: 1, b: 2))}")
+    // Called so its body is checked: an uncalled comptime-generic function
+    // isn't (#2621).
+    let a4: [u8; 4] = [1, 2, 3, 4]
+    println("{twice(a4)}")
 }

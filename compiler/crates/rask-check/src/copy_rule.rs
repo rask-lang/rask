@@ -78,38 +78,57 @@ impl TypeTable {
         }
     }
 
-    /// Replace every type parameter of the body in `ty` with `with`.
-    fn fill_params(ty: &Type, is_param: rask_layout::IsParam, with: &Type) -> Type {
-        let go = |t: &Type| Self::fill_params(t, is_param, with);
+    /// Replace every parameter of the body in `ty`: a type parameter with
+    /// `with`, a `comptime N` length with `len`. Which one a name is shows
+    /// in where it stands: an array's length, a vector's lane count, or a
+    /// generic argument whose own parameter is `comptime` (`Buf<N>`).
+    fn fill_params(&self, ty: &Type, is_param: rask_layout::IsParam, with: &Type, len: usize) -> Type {
+        let go = |t: &Type| self.fill_params(t, is_param, with, len);
+        let go_len = |t: &Type| match t {
+            Type::UnresolvedNamed(name) if is_param(name) => Type::Len(len),
+            t => go(t),
+        };
         match ty {
             Type::UnresolvedNamed(name) if is_param(name) => with.clone(),
-            Type::Array { elem, len } => Type::Array { elem: Box::new(go(elem)), len: len.map(go) },
-            Type::SimdVector { elem, lanes } => Type::SimdVector { elem: Box::new(go(elem)), lanes: lanes.map(go) },
+            Type::Array { elem, len: n } => Type::Array { elem: Box::new(go(elem)), len: n.map(go_len) },
+            Type::SimdVector { elem, lanes } => Type::SimdVector { elem: Box::new(go(elem)), lanes: lanes.map(go_len) },
             Type::Tuple(elems) => Type::Tuple(elems.iter().map(go).collect()),
             ty if ty.is_option() => Type::option(go(ty.as_option().unwrap())),
-            Type::Generic { base, args } => Type::Generic {
-                base: *base,
-                args: args.iter().map(|a| match a {
-                    crate::GenericArg::Type(t) => crate::GenericArg::Type(Box::new(go(t))),
-                }).collect(),
-            },
+            Type::Generic { base, args } => {
+                let (params, comptime): (&[String], &[String]) = match self.get(*base) {
+                    Some(rask_types::TypeDef::Struct { type_params, comptime_params, .. })
+                    | Some(rask_types::TypeDef::Enum { type_params, comptime_params, .. }) => (type_params, comptime_params),
+                    _ => (&[], &[]),
+                };
+                Type::Generic {
+                    base: *base,
+                    args: args.iter().enumerate().map(|(i, a)| match a {
+                        crate::GenericArg::Type(t) => {
+                            let is_len = params.get(i).is_some_and(|p| comptime.contains(p));
+                            crate::GenericArg::Type(Box::new(if is_len { go_len(t) } else { go(t) }))
+                        }
+                    }).collect(),
+                }
+            }
             _ => ty.clone(),
         }
     }
 
-    /// Does whether `ty` fits the 16-byte cap hang on a type parameter of the
-    /// body it appears in? `Pair<T>` fits at `Pair<i32>` and not at
-    /// `Pair<i128>`, so a body generic over `T` can't know, and a second use
-    /// of one there would compile for some callers and not others
+    /// Does whether `ty` fits the 16-byte cap hang on a parameter of the body
+    /// it appears in? `Pair<T>` fits at `Pair<i32>` and not at `Pair<i128>`,
+    /// and `Buf<N>` holding a `[u8; N]` fits at `Buf<4>` and not at
+    /// `Buf<32>`, so a body generic over `T` or `N` can't know, and a second
+    /// use of one there would compile for some callers and not others
     /// (type.generics/G1b). A field that names `T` without holding one,
     /// such as a `Link<T>`, leaves the size alone, and so the verdict.
-    /// Measured at the two ends: every parameter zero bytes, and 32.
+    /// Measured at the two ends: every type parameter zero bytes and every
+    /// length 0, then every type 32 bytes and every length 32.
     fn fit_hangs_on_param(&self, ty: &Type, is_param: rask_layout::IsParam) -> bool {
         if !ty.mentions_type_param(is_param) {
             return false;
         }
-        let at = |with: &Type| self.copy_size(&Self::fill_params(ty, is_param, with), is_param);
-        at(&Type::Unit) <= 16 && at(&Type::Tuple(vec![Type::I128, Type::I128])) > 16
+        let at = |with: &Type, len: usize| self.copy_size(&self.fill_params(ty, is_param, with, len), is_param);
+        at(&Type::Unit, 0) <= 16 && at(&Type::Tuple(vec![Type::I128, Type::I128]), 32) > 16
     }
 
     /// Is a value of this type copied rather than moved (mem.value/VS1)?

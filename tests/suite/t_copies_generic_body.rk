@@ -58,3 +58,25 @@ test "a written instantiation still copies" {
 test "a wrapper whose size doesn't depend on its parameter copies" {
     assert ref_twice(Ref<Node>(id: 3, link: none)) == 6
 }
+
+@copies
+struct Buf<comptime N: usize> {
+    data: [u8; N]
+}
+
+func first_of<comptime N: usize>(take arr: [u8; N]) -> u8 {
+    // Used once, a `Buf<N>` is fine in a body generic over `N`.
+    let b = Buf<N>(data: arr)
+    return b.data[0]
+}
+
+test "a comptime length parameter: a Buf<N> body moves, Buf<4> copies" {
+    let a4: [u8; 4] = [7, 1, 2, 3]
+    let a32: [u8; 32] = [9; 32]
+    assert first_of(a4) == 7
+    assert first_of(a32) == 9
+    let b = Buf<4>(data: [7, 0, 0, 0])
+    let x = b
+    let y = b
+    assert x.data[0] + y.data[0] == 14
+}
