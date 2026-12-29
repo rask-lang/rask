@@ -1424,6 +1424,7 @@ mod tests {
             call_targets: std::collections::HashMap::new(),
             module_function_values: std::collections::HashMap::new(),
             operator_targets: std::collections::HashMap::new(),
+            lanewise_calls: std::collections::HashSet::new(),
             literal_conversions: std::collections::HashMap::new(),
             conformance_calls: std::collections::HashMap::new(),
             interface_coercions: std::collections::HashMap::new(),

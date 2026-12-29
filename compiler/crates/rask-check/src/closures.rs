@@ -33,10 +33,10 @@ use crate::{CopyVerdict, TypedProgram};
 pub struct Closures {
     /// Closures that outlive their frame, so they carry their captures.
     pub escaping: HashSet<NodeId>,
-    /// Each closure's captures by name, in the order the body first reads
-    /// them. A carrying closure holds these and nothing else, and its clone
-    /// copies these (mem.closures/CV2).
-    pub captures: HashMap<NodeId, Vec<String>>,
+    /// Each closure's captures by name, with the body's first read of each,
+    /// in the order the body first reads them. A carrying closure holds these
+    /// and nothing else, and its clone copies these (mem.closures/CV2).
+    pub captures: HashMap<NodeId, Vec<(String, NodeId)>>,
     /// For a carrying closure or a task, the captures that are borrowed or
     /// `mutate` parameters of an enclosing frame: held without being owned,
     /// so never freed through the closure (CM3).
@@ -146,7 +146,7 @@ impl<'a, 'b> Frame<'a, 'b> {
 
         for c in &literals {
             let caps = &captures[&c.id];
-            out.captures.insert(c.id, caps.iter().map(|k| k.name.clone()).collect());
+            out.captures.insert(c.id, caps.iter().map(|k| (k.name.clone(), k.first.id)).collect());
             let carries = escapes.escaping.contains(&c.id);
             if carries || escapes.task_bodies.contains(&c.id) {
                 let lent: Vec<String> =
