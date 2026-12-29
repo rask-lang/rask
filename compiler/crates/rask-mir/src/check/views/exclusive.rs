@@ -18,7 +18,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{tasks, Frame, Program};
+use super::{tasks, Frame, Program, Region};
 use crate::analysis::{cfg, uses};
 use super::limits::can_hold;
 use crate::check::{keeps_arg, Finding, Modes};
@@ -27,9 +27,10 @@ use rask_ast::ty::ParamMode;
 
 pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
     let func = frame.func;
-    let written = |closure: LocalId| -> HashSet<LocalId> {
-        tasks::footprint(frame, program, closure).0.into_iter().map(|r| r.root).collect()
-    };
+    // Per field (mem.borrowing/F4): a closure writing `w.physics` holds
+    // those bytes of `w`, and `w.meshes` stays free.
+    let written = |closure: LocalId| -> Vec<Region> { tasks::footprint(frame, program, closure).0 };
+    let whole = |root: LocalId| Region { root, off: 0, len: u32::MAX };
     let ty_of = |l: LocalId| func.locals.iter().chain(&func.params).find(|x| x.id == l).map(|x| &x.ty);
     // The named variable a `mutate` argument lends.
     let lent = |a: &MirOperand| {
@@ -37,7 +38,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         let r = frame.region(*a).map(|r| r.root).unwrap_or_else(|| frame.place(*a).root);
         frame.name_of(r).map(|_| r)
     };
-    let creates: Vec<((BlockId, usize), LocalId, rask_ast::Span, HashSet<LocalId>, bool)> = func
+    let creates: Vec<((BlockId, usize), LocalId, rask_ast::Span, Vec<Region>, bool)> = func
         .blocks
         .iter()
         .flat_map(|b| b.statements.iter().enumerate().map(move |(i, s)| ((b.id, i), s)))
@@ -47,11 +48,12 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 if callee.shape.is_none() && ty_of(*dst).and_then(can_hold) == Some(false) =>
             {
                 let mutate = modes.of(callee)?;
-                let held: HashSet<LocalId> = args
+                let held: Vec<Region> = args
                     .iter()
                     .enumerate()
                     .filter(|(j, _)| mutate.get(*j) == Some(&ParamMode::Mutate))
                     .filter_map(|(_, a)| lent(a))
+                    .map(whole)
                     .collect();
                 Some((at, *dst, s.span, held, true))
             }
@@ -100,10 +102,14 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 let own = lent_by_call
                     && stmt.span.start >= captured_at.start && stmt.span.end <= captured_at.end;
                 if holding && !own {
-                    let touched = used.iter().copied().chain(def).find(|l| held.contains(l));
+                    let touched = used.iter().copied().chain(def).find(|&l| {
+                        held.iter().any(|h| h.root == l) && reached(frame, program, stmt, l).iter().any(|a| held.iter().any(|h| h.overlaps(*a)))
+                    });
                     if let Some(var) = touched {
                         let second_closure = match &stmt.kind {
-                            MirStmtKind::ClosureCreate { dst, .. } => written(*dst).contains(&var),
+                            MirStmtKind::ClosureCreate { dst, .. } => {
+                                written(*dst).iter().any(|w| held.iter().any(|h| h.overlaps(*w)))
+                            }
                             _ => false,
                         };
                         hits.push((var, second_closure, stmt.span));
@@ -124,6 +130,34 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         }
     }
     found
+}
+
+/// The bytes of `var` that `stmt` reaches. Reading a field out of it
+/// (`_t = w.meshes`) reaches that field; a closure built over it reaches
+/// what its body reads and writes there, or all of it when it copies `var`
+/// in; anything else reaches the whole variable.
+fn reached(frame: &Frame, program: &Program, stmt: &crate::MirStmt, var: LocalId) -> Vec<Region> {
+    let whole = vec![Region { root: var, off: 0, len: u32::MAX }];
+    match &stmt.kind {
+        MirStmtKind::ClosureCreate { dst, captures, .. } => {
+            if captures.iter().any(|c| c.local_id == var && !c.by_ref) {
+                return whole;
+            }
+            let (w, r) = tasks::footprint(frame, program, *dst);
+            w.into_iter().chain(r).filter(|x| x.root == var).collect()
+        }
+        _ => match uses::stmt_def(stmt) {
+            Some(d) if d != var => {
+                let p = frame.place(d);
+                if p.root == var && !p.dynamic {
+                    vec![frame.written(d, 0, u32::MAX)]
+                } else {
+                    whole
+                }
+            }
+            _ => whole,
+        },
+    }
 }
 
 /// `closure` and every value that may carry it on: a copy, a struct, tuple
