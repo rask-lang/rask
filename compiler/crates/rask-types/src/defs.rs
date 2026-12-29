@@ -283,6 +283,14 @@ impl TypeDef {
         }
     }
 
+    /// The type parameters declared `comptime`: numbers, not types.
+    pub fn comptime_params(&self) -> &[String] {
+        match self {
+            TypeDef::Struct { comptime_params, .. } | TypeDef::Enum { comptime_params, .. } => comptime_params,
+            _ => &[],
+        }
+    }
+
     /// TR3: true if `method` is a generic method of this interface (can't dispatch through `any`).
     /// Interface method names carry their type params (`convert<T>`); the call site does
     /// not, so compare on the base name.

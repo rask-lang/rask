@@ -688,6 +688,10 @@ impl TypeChecker {
                         self.types.package = outer_pkg;
                         self.current_self_type = outer;
                         name_self(&mut imp);
+                        // Filed with its type, so mono reads the owner by
+                        // identity: by name, a program `Wide<comptime N>`'s
+                        // `clone` was taken for the stdlib `Wide<T>`'s (#2540).
+                        self.types.record_method_decl(id, decl.id);
                         Decl { id: decl.id, kind: DeclKind::Impl(imp), span: decl.span }
                     }
                     (_, kind) => {

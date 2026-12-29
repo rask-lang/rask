@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A program struct with a comptime length, named like the stdlib's `Wide<T>`
+// (#2540). Its methods must keep `N` bound in every instance.
+
+struct Wide<comptime N: usize> {
+    v: [f32; N]
+
+    func first(self) -> f32 {
+        return self.v[0]
+    }
+}
+
+test "struct with a comptime length named like a stdlib type" {
+    let w: Wide<3> = Wide(v: [1.0, 2.0, 3.0])
+    assert w.first() == 1.0
+    let c = w.clone()
+    assert c == w
+}
