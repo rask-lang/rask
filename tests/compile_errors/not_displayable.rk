@@ -15,6 +15,24 @@
 
 struct Point { x: i64, y: i64 }
 
+// A generic body is checked with its parameter's bounds, so `{x}` needs a
+// bound that renders. Without one, `"{x}"` with `T = Vec<i64>` printed the
+// vector's buffer address, and with `T = Point` asked codegen for a
+// `to_string` nobody wrote (#2635).
+func show<T>(x: T) -> string {
+    // ERROR: `T` does not implement `Displayable` [E0826]
+    return "x={x}"
+}
+
+struct Holder<T> { h: T }
+
+extend Holder<T> {
+    public func show(self) -> string {
+        // ERROR: `T` does not implement `Displayable` [E0826]
+        return "h={self.h}"
+    }
+}
+
 func main() {
     let p = Point(x: 1, y: 2)
     // ERROR: `Point` does not implement `Displayable` [E0826]
@@ -31,4 +49,8 @@ func main() {
     print(maybe)
     // ERROR: `Point` does not implement `Displayable` [E0826]
     println(p)
+
+    println(show(5))
+    let held = Holder(h: 5)
+    println(held.show())
 }

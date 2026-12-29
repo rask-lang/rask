@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `{x}` in a generic body renders through the parameter's bound: a
+// `Displayable` bound uses `to_string`, an `Error` bound uses `message`
+// (std.fmt/D5), and `:debug` needs no bound. Unbounded `{x}` is refused
+// (#2635).
+
+enum Failure {
+    Gone,
+    Late(secs: i64),
+}
+
+extend Failure {
+    public func message(self) -> string {
+        match self {
+            Failure.Gone => return "gone",
+            Failure.Late(secs as s) => return "late by {s}s",
+        }
+    }
+}
+
+struct Spot { x: i64, y: i64 }
+
+Spot implements Displayable {
+    public func to_string(self) -> string {
+        return "({self.x}, {self.y})"
+    }
+}
+
+func shown<T: Displayable>(x: T) -> string {
+    return "[{x}]"
+}
+
+func reason<E: Error>(e: E) -> string {
+    return "failed: {e}"
+}
+
+func dumped<T>(x: T) -> string {
+    return "{x:debug}"
+}
+
+struct Labelled<T: Displayable> { label: string, value: T }
+
+extend Labelled<T> {
+    public func line(self) -> string {
+        return "{self.label}={self.value}"
+    }
+}
+
+test "a Displayable bound renders through to_string" {
+    assert shown(5) == "[5]"
+    assert shown("hi") == "[hi]"
+    assert shown(Spot(x: 1, y: 2)) == "[(1, 2)]"
+    let l = Labelled(label: "at", value: Spot(x: 3, y: 4))
+    assert l.line() == "at=(3, 4)"
+}
+
+test "an Error bound renders through message" {
+    assert reason(Failure.Gone) == "failed: gone"
+    assert reason(Failure.Late(secs: 3)) == "failed: late by 3s"
+}
+
+test ":debug renders any T" {
+    mut v: Vec<i64> = Vec.new()
+    v.push(4)
+    v.push(5)
+    assert dumped(v) == "[4, 5]"
+}
