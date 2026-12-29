@@ -9,7 +9,7 @@
 
 struct Bin<T> { items: Vec<T> }
 
-extend Bin<T> {
+extend Bin<T> where T: Cloneable {
     func new() -> Bin<T> {
         return Bin<T>(items: Vec.new())
     }
