@@ -2340,6 +2340,18 @@ impl<'a> MirLowerer<'a> {
         }
         match &expr.kind {
             ExprKind::Ident(name) => {
+                // A module const is a local once something reads it, and a
+                // place like any other from then on. Taken as a place before
+                // any read, `&TABLE[0]` found no local, fell back to copying
+                // the element into a temp, and `p[1]` read past it.
+                let Some(name) = self.ctx.value_key(expr.id, name).map(str::to_string) else { return Ok(None) };
+                if self.comptime_len_here(&name).is_some() {
+                    return Ok(None);
+                }
+                if !self.locals.contains_key(&name) {
+                    self.materialize_module_const(&name)?;
+                }
+                let name = name.as_str();
                 let Some((id, ty)) = self.locals.get(name).cloned() else { return Ok(None) };
                 // A `mutate h: Heap<T>` or `mutate p: Link<T>` holds the
                 // caller's slot: the block or node is what the slot names
