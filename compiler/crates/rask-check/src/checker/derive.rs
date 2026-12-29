@@ -1714,7 +1714,7 @@ fn fn_decl(id: NodeId, name: &str, params: Vec<Param>, ret: &str, body: Vec<Stmt
         attrs: Vec::new(),
         doc: None,
         span: SP,
-        decl_start: 0,
+        decl_start: 0, header: None,
     }
 }
 

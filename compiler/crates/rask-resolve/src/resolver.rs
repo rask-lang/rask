@@ -1713,13 +1713,7 @@ impl Resolver {
     /// The stdlib module that exports `name`, for the message. `None` when the
     /// name came from a package rather than the stdlib.
     fn owning_module(name: &str) -> Option<String> {
-        rask_stdlib::modules::module_names()
-            .iter()
-            .find(|m| {
-                rask_stdlib::modules::exports(m).exports(name)
-                    || rask_stdlib::modules::exports_interface(m, name)
-            })
-            .map(|m| m.to_string())
+        owning_module(name)
     }
 
     fn declare_function(&mut self, fn_decl: &FnDecl, span: Span, is_pub: bool) -> SymbolId {
@@ -3093,22 +3087,7 @@ impl Resolver {
                 return None;
             }
         }
-        let owned = rask_stdlib::mir_metadata::stdlib_module_names().contains(name)
-            || rask_stdlib::mir_metadata::stdlib_type_names().contains(name)
-            // A stdlib interface needs its module like a struct does: `Reader`
-            // resolved bare because the type list above holds only structs and
-            // enums (#2379). The language's own interfaces are the exception.
-            || rask_stdlib::modules::interface_needs_import(name)
-            || crate::symbol::BUILTIN_TYPES
-                .iter()
-                .any(|t| t.name == name && t.module.is_some())
-            || crate::symbol::module_builtin_type("math", name).is_some();
-        if !owned {
-            return None;
-        }
-        // A module imports as itself; a type imports out of the module that
-        // exports it.
-        Some(Self::owning_module(name).unwrap_or_else(|| name.to_string()))
+        import_for(name)
     }
 
     /// Report `name` as needing an import, once. True when it did.
@@ -4173,7 +4152,7 @@ mod tests {
                 attrs: vec![],
                 doc: None,
                 span: Span::new(0, 10),
-                decl_start: 0,
+                decl_start: 0, header: None,
             }),
             span: Span::new(0, 10),
         }
@@ -4520,7 +4499,7 @@ mod tests {
                 attrs: vec![],
                 doc: None,
                 span: Span::new(0, 10),
-                decl_start: 0,
+                decl_start: 0, header: None,
             }),
             span: Span::new(0, 10),
         }
@@ -4849,7 +4828,7 @@ mod tests {
                 attrs: vec![],
                 doc: None,
                 span: Span::new(0, 20),
-                decl_start: 0,
+                decl_start: 0, header: None,
             }),
             span: Span::new(0, 20),
         };
@@ -4897,4 +4876,40 @@ fn private_stdlib_name(decl: &Decl) -> Option<&str> {
         DeclKind::Extern(e) => Some(&e.name),
         _ => None,
     }
+}
+
+fn owning_module(name: &str) -> Option<String> {
+    rask_stdlib::modules::module_names()
+        .iter()
+        .find(|m| {
+            rask_stdlib::modules::exports(m).exports(name)
+                || rask_stdlib::modules::exports_interface(m, name)
+        })
+        .map(|m| m.to_string())
+}
+
+/// What a file imports to name the stdlib's `name`: the module for a module,
+/// the exporting module for a type or interface. `None` for a name in scope
+/// with no import (BI1, the language's own interfaces) and for names the
+/// stdlib doesn't own. Says nothing about what a program declares itself.
+pub fn import_for(name: &str) -> Option<String> {
+    if crate::symbol::is_always_in_scope(name) {
+        return None;
+    }
+    let owned = rask_stdlib::mir_metadata::stdlib_module_names().contains(name)
+        || rask_stdlib::mir_metadata::stdlib_type_names().contains(name)
+        // A stdlib interface needs its module like a struct does: `Reader`
+        // resolved bare because the type list above holds only structs and
+        // enums (#2379). The language's own interfaces are the exception.
+        || rask_stdlib::modules::interface_needs_import(name)
+        || crate::symbol::BUILTIN_TYPES
+            .iter()
+            .any(|t| t.name == name && t.module.is_some())
+        || crate::symbol::module_builtin_type("math", name).is_some();
+    if !owned {
+        return None;
+    }
+    // A module imports as itself; a type imports out of the module that
+    // exports it.
+    Some(owning_module(name).unwrap_or_else(|| name.to_string()))
 }
