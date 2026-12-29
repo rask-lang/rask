@@ -436,7 +436,11 @@ impl<'a> Frame<'a> {
         // Statements come in program order within a block, and a temporary
         // is defined before it's used, so one sweep in block order settles
         // nearly everything; a second picks up blocks laid out out of order.
-        for _ in 0..2 {
+        // A join is placed from the second sweep on, once every arm's
+        // source is: placed at the first arm, `o ?? p!` saw only `o`'s
+        // read (`p!` sits in a later block) and called the result `o`'s,
+        // so handing it on hid the move out of `p`.
+        for sweep in 0..3 {
             for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
                 match &stmt.kind {
                     // A temporary assigned on several paths joins them:
@@ -451,7 +455,7 @@ impl<'a> Frame<'a> {
                         // `eat((w ?? fresh()).tags)` was refused as taking
                         // from a value nobody owns, and a later `w!.tags`
                         // read the moved field (#2599).
-                        if !frame.places.contains_key(dst) {
+                        if sweep > 0 && !frame.places.contains_key(dst) {
                             if let Some(p) = arms.get(dst).and_then(|a| frame.join_place(a, &named)) {
                                 frame.places.insert(*dst, p);
                             }
