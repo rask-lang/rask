@@ -21,18 +21,12 @@ impl TypeChecker {
         self.resolved.entry == Some(f.id)
     }
 
-    /// struct.targets: what an entry point may look like. No parameters or
-    /// one `Args`, and nothing back or `void or E`. Anything else has no
-    /// caller to supply it: `func main(x: i64)` ran with garbage in `x`
-    /// natively and failed on the interpreter.
+    /// struct.targets: what an entry point may look like. No parameters, and
+    /// nothing back or `void or E`. Anything else has no caller to supply it:
+    /// `func main(x: i64)` ran with garbage in `x` natively and failed on the
+    /// interpreter. The command line is `os.args()`.
     fn check_entry_signature(&mut self, f: &FnDecl) {
-        let params: Vec<_> = f.params.iter().filter(|p| p.name != "self").collect();
-        let args_ok = match params.as_slice() {
-            [] => true,
-            [p] => p.ty.as_ref().is_some_and(|t| t.is_name("Args")),
-            _ => false,
-        };
-        if !args_ok {
+        if f.params.iter().any(|p| p.name != "self") {
             self.errors.push(TypeError::EntrySignature {
                 name: f.name.clone(),
                 problem: "takes parameters nothing supplies",

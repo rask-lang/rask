@@ -167,7 +167,7 @@ go down.
 | [named_args_misfit.rk](named_args_misfit.rk) | Named arguments that don't place on the callee's parameters (E0903): a name it doesn't have, two arguments for one parameter, an unnamed argument after a named one, a label on a tuple variant or a closure value. Labels go in any order; tests/suite/t_named_args_any_order.rk has the calls that work |
 | [duplicate_names.rk](duplicate_names.rk) | One name declared twice at the top level, or twice inside one declaration — fields, variants, a variant's fields, parameters, type parameters, interface methods (E0201) — or bound twice by one pattern or closure (E0218). Each used to keep the last silently |
 | [literal_and_destructure_counts.rk](literal_and_destructure_counts.rk) | A field given twice in a literal (E0941), and a tuple destructure in `let` or `for` with the wrong number of names (E0943) |
-| [entry_point_signature.rk](entry_point_signature.rk) | A `main` that takes a parameter other than `Args`, or returns something other than `void` or `void or E` (E0942) |
+| [entry_point_signature.rk](entry_point_signature.rk) | A `main` that takes any parameter (the command line is `os.args()`), or returns something other than `void` or `void or E` (E0942) |
 | [number_has_no_absent_branch.rk](number_has_no_absent_branch.rk) | `?`, `!`, `catch` and `is none` on an unannotated number literal binding. Its type was still the literal's variable, which passed as "not known yet"; native segfaulted |
 | [as_between_unrelated_types.rk](as_between_unrelated_types.rk) | `as` from a string, an optional or a nominal type to a number, or from a number to a string (E0838) |
 | [assign_to_module_const.rk](assign_to_module_const.rk) | `=` and `+=` on a module-level `const` (E0856) |
