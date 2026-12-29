@@ -186,3 +186,24 @@ test "a field joined with none" {
     assert optional_field_or_none(0, Circle(r: 1.0, tags: ["a"])) == 2
     assert optional_field_or_none(1, Circle(r: 1.0, tags: ["a"])) == 1
 }
+
+func optional_field_joined(k: i64, take h: Holder) -> usize {
+    let y: Circle? = if k == 0 { h.o } else { none }
+    return (y ?? Circle(r: 0.0, tags: [])).tags.len()
+}
+
+func local_optional_field_joined(k: i64) -> usize {
+    let h = Holder(name: "h", o: Circle(r: 1.0, tags: ["a", "b"]))
+    let y: Circle? = if k == 0 { h.o } else { none }
+    return (y ?? Circle(r: 0.0, tags: [])).tags.len()
+}
+
+test "an optional field joined with none" {
+    // The join and the `??` both took `h.o`: the second found `h`'s slot
+    // already empty, left the join holding the circle, and it was freed
+    // twice.
+    assert optional_field_joined(0, Holder(name: "h", o: Circle(r: 1.0, tags: ["a"]))) == 1
+    assert optional_field_joined(1, Holder(name: "h", o: Circle(r: 1.0, tags: ["a"]))) == 0
+    assert local_optional_field_joined(0) == 2
+    assert local_optional_field_joined(1) == 0
+}

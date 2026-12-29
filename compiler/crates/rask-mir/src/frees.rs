@@ -772,7 +772,11 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                         // else { none }` reads `h.tags` where it sits.
                         let carried: Vec<(u32, LocalId)> =
                             wrapped.iter().filter(|((w, _), _)| *w == src).map(|((_, at), v)| (*at, *v)).collect();
-                        if !carried.is_empty() {
+                        // So does a join of a whole optional field with
+                        // `none` (`if c { h.v } else { none }`, `v: T?`).
+                        let with_none =
+                            args.iter().any(|(_, op)| uses::operand_local(op).is_some_and(|a| empty_side.contains(&a)));
+                        if !carried.is_empty() || with_none {
                             joins_as_field.insert(src);
                         }
                         for (at, v) in carried {
@@ -1497,8 +1501,14 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             // reads of the join's payload are reads of `h.tags` where it
             // sits, so taking the field into the option here as well moved
             // it twice and freed it twice.
-            let wraps_field = |p: &LocalId| joins_as_field.contains(p) || wrapped.keys().any(|(w, _)| w == p);
-            for p in into.into_iter().filter(|p| parts.contains_key(p) && !wraps_field(p)) {
+            let joined_with_none = |p: &LocalId| {
+                joins_as_field.contains(p)
+                    || func.blocks.iter().flat_map(|b| &b.statements).any(|s| {
+                        matches!(&s.kind, MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) }
+                            if dst == p && empty_side.contains(v))
+                    })
+            };
+            for p in into.into_iter().filter(|p| parts.contains_key(p) && !joined_with_none(p)) {
                 let part = parts[&p];
                 let (root, offset) = slot_of(&read_from, part.root, part.offset);
                 let read_after = if callers.contains(&root) {
