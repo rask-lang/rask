@@ -698,9 +698,10 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // container's, where, and the index or key when the call names one
     // (`v[0] = r`, `m.insert(1, r)`; a push names none).
     let mut put_in: Vec<(LocalId, LocalId, (usize, usize), Option<&MirOperand>)> = Vec::new();
-    // Every call on a vector, by the vector's root: one may move elements
-    // to other indexes (`insert(0, x)`, `remove(0)`, `swap`).
-    let mut vec_calls: Vec<(LocalId, (usize, usize))> = Vec::new();
+    // Every call on a vector, by the vector's root, with what it does to
+    // where elements sit: one may move them to other indexes
+    // (`insert(0, x)`, `remove(0)`, `swap`).
+    let mut vec_calls: Vec<(LocalId, (usize, usize), VecStep)> = Vec::new();
     let mut used: HashSet<LocalId> = HashSet::new();
     for (bi, b) in func.blocks.iter().enumerate() {
         for (si, s) in b.statements.iter().enumerate() {
@@ -713,7 +714,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             let place = frame.place(recv).root;
             let container = known.root(place);
             if matches!(func.local_ty(place), Some(MirType::Container(ContainerKind::Vec))) {
-                vec_calls.push((container, (bi, si)));
+                vec_calls.push((container, (bi, si), VecStep::of(f, args, modes)));
             }
             // A call with a Rask body (`try_push`) has no shape; its
             // parameter modes say the same: `mutate self`, `take` value.
@@ -795,23 +796,41 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                     }
                 }
             }
-            // An index stays the element's only while no other call on the
-            // vector can run between the put and the take. A key never moves.
-            // Where elements go isn't followed, so a rack popped back out
-            // before the take still counts as maybe there (#2520).
-            let shifted = |put: (usize, usize)| {
-                vec_calls.iter().any(|&(c, p)| {
-                    c == recv && p != put && p != taken && !comes_before(p, put) && !comes_before(taken, p)
-                })
+            // A key never moves. An index does, when another call on the
+            // vector runs between the put and the take; those calls are
+            // followed when they all run, in order, right after the put in
+            // its block (`v.push(r)`, `let back = v.pop()`: the pop hands
+            // `r` back, so a later write can't free it; #2520).
+            let step_at = |at: (usize, usize)| {
+                vec_calls.iter().find(|&&(c, p, _)| c == recv && p == at).map_or(VecStep::Unknown, |&(_, _, s)| s)
+            };
+            let followed = |put: (usize, usize)| -> Option<LinkLoss> {
+                let between: Vec<(usize, usize)> = vec_calls
+                    .iter()
+                    .filter(|&&(c, p, _)| c == recv && p != put && p != taken && !comes_before(p, put) && !comes_before(taken, p))
+                    .map(|&(_, p, _)| p)
+                    .collect();
+                let in_order = between.iter().all(|p| p.0 == put.0 && p.1 > put.1 && (taken.0 != put.0 || p.1 < taken.1));
+                let mut pos = if in_order { Slot::put_by(step_at(put), &constant) } else { Slot::Lost };
+                let mut steps: Vec<usize> = between.iter().map(|p| p.1).collect();
+                steps.sort_unstable();
+                for si in steps {
+                    pos = pos.after(step_at((put.0, si)), &constant);
+                }
+                pos.taken_by(step_at(taken), &constant)
             };
             put_in
                 .iter()
                 .filter(|&&(v, c, put, _)| c == recv && holders.contains(&v) && comes_before(put, taken))
-                .filter_map(|&(_, _, put, index)| match (index, at) {
-                    _ if shifted(put) => Some(LinkLoss::ElementFreed),
-                    (Some(i), Some(at)) if same_index(i, at) => Some(LinkLoss::RackFreed),
-                    (Some(i), Some(at)) if differs(i, at) => None,
-                    _ => Some(LinkLoss::ElementFreed),
+                .filter_map(|&(_, _, put, index)| {
+                    let alone = !vec_calls.iter().any(|&(c, p, _)| {
+                        c == recv && p != put && p != taken && !comes_before(p, put) && !comes_before(taken, p)
+                    });
+                    match (index, at) {
+                        (Some(i), Some(at)) if alone && same_index(i, at) => Some(LinkLoss::RackFreed),
+                        (Some(i), Some(at)) if alone && differs(i, at) => None,
+                        _ => followed(put),
+                    }
                 })
                 .min_by_key(|how| *how != LinkLoss::RackFreed)
         };
@@ -1578,4 +1597,120 @@ fn join(into: &mut State, from: &State) -> bool {
         }
     }
     changed
+}
+
+/// What a call on a vector does to where its elements sit, for following a
+/// rack moved into one (#2520). Calls this doesn't know are `Unknown`.
+#[derive(Clone, Copy)]
+enum VecStep<'a> {
+    /// Reads the vector and leaves every element where it is.
+    Read,
+    Push,
+    Pop,
+    Insert(&'a MirOperand),
+    Remove(&'a MirOperand),
+    /// `v[i] = x`: puts `x` at `i`, handing back what was there.
+    Replace(&'a MirOperand),
+    Unknown,
+}
+
+impl<'a> VecStep<'a> {
+    fn of(f: &crate::FunctionRef, args: &'a [MirOperand], modes: &Modes) -> Self {
+        let index = || args.get(1);
+        match f.native_name() {
+            Some("Vec_push") => return VecStep::Push,
+            Some("Vec_pop") => return VecStep::Pop,
+            Some("Vec_insert") => return index().map_or(VecStep::Unknown, VecStep::Insert),
+            Some("Vec_remove") => return index().map_or(VecStep::Unknown, VecStep::Remove),
+            Some("Vec_replace") => return index().map_or(VecStep::Unknown, VecStep::Replace),
+            _ => {}
+        }
+        let reads = match f.native_name() {
+            Some(name) => rask_stdlib::mir_metadata::lookup(name).is_some_and(|m| !m.mutate_self && !m.take_self),
+            None => f.shape.is_none() && modes.of(f).is_some_and(|m| m.first() == Some(&ParamMode::Borrow)),
+        };
+        if reads {
+            VecStep::Read
+        } else {
+            VecStep::Unknown
+        }
+    }
+}
+
+/// The integer constant an index operand is, if it is one.
+fn int_of(op: &MirOperand, constant: &dyn Fn(&MirOperand) -> Option<MirConst>) -> Option<i64> {
+    match constant(op) {
+        Some(MirConst::Int(i)) => Some(i),
+        _ => None,
+    }
+}
+
+/// Where a rack moved into a vector sits, followed call by call.
+#[derive(Clone, Copy, PartialEq)]
+enum Slot {
+    /// At this index from the front.
+    Front(i64),
+    /// This many elements before the last one: `End(0)` is the last.
+    End(i64),
+    /// Taken back out: the call that took it owns it now.
+    Out,
+    /// Somewhere not followed.
+    Lost,
+}
+
+impl Slot {
+    /// Where the call that moved the rack in put it.
+    fn put_by(step: VecStep, constant: &dyn Fn(&MirOperand) -> Option<MirConst>) -> Slot {
+        let int = |op: &MirOperand| int_of(op, constant);
+        match step {
+            VecStep::Push => Slot::End(0),
+            VecStep::Insert(i) | VecStep::Replace(i) => int(i).map_or(Slot::Lost, Slot::Front),
+            _ => Slot::Lost,
+        }
+    }
+
+    /// Where the rack sits after a later call on the vector.
+    fn after(self, step: VecStep, constant: &dyn Fn(&MirOperand) -> Option<MirConst>) -> Slot {
+        let int = |op: &MirOperand| int_of(op, constant);
+        match (self, step) {
+            (Slot::Out | Slot::Lost, _) | (_, VecStep::Read) => self,
+            (Slot::End(k), VecStep::Push) => Slot::End(k + 1),
+            (Slot::Front(_), VecStep::Push) => self,
+            (Slot::End(0), VecStep::Pop) => Slot::Out,
+            (Slot::End(k), VecStep::Pop) => Slot::End(k - 1),
+            (Slot::Front(k), VecStep::Insert(i)) => match int(i) {
+                Some(i) if i <= k => Slot::Front(k + 1),
+                Some(_) => self,
+                None => Slot::Lost,
+            },
+            (Slot::Front(k), VecStep::Remove(i)) => match int(i) {
+                Some(i) if i < k => Slot::Front(k - 1),
+                Some(i) if i == k => Slot::Out,
+                Some(_) => self,
+                None => Slot::Lost,
+            },
+            (Slot::Front(k), VecStep::Replace(i)) => match int(i) {
+                Some(i) if i == k => Slot::Out,
+                Some(_) => self,
+                None => Slot::Lost,
+            },
+            _ => Slot::Lost,
+        }
+    }
+
+    /// Whether the take frees the rack: surely, maybe, or not.
+    fn taken_by(self, step: VecStep, constant: &dyn Fn(&MirOperand) -> Option<MirConst>) -> Option<LinkLoss> {
+        let int = |op: &MirOperand| int_of(op, constant);
+        match (self, step) {
+            (Slot::Out, _) => None,
+            (Slot::End(0), VecStep::Pop) => Some(LinkLoss::RackFreed),
+            (Slot::End(_), VecStep::Pop) => None,
+            (Slot::Front(k), VecStep::Remove(i) | VecStep::Replace(i)) => match int(i) {
+                Some(i) if i == k => Some(LinkLoss::RackFreed),
+                Some(_) => None,
+                None => Some(LinkLoss::ElementFreed),
+            },
+            _ => Some(LinkLoss::ElementFreed),
+        }
+    }
 }

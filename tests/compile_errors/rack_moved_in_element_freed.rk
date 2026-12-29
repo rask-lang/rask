@@ -6,13 +6,14 @@
 // went in is dead after. Each of these compiled and read freed memory
 // (#2466).
 //
-// Which element a write replaces is known only when both indexes are the
-// same constant, or two different ones, and for a vector only when no other
-// call on it runs between: `insert(0, x)`, `remove(0)` and `swap` move
-// elements to other indexes. A push names no index, so writing over any
-// element of the vector may free the rack, and so may a `pop`. A key that is
-// provably another leaves the link good, as does a write before the rack
-// went in.
+// Which element a write replaces is known when both indexes are the same
+// constant, or two different ones. For a vector, where the rack sits is
+// followed across the calls between the put and the take when they run in
+// order right after the put: a push or pop moves the end, an insert or
+// remove at a constant index moves the indexes past it (#2520). Past any
+// other call (`swap`, an index known only at run time), writing over any
+// element may free the rack. A key that is provably another leaves the
+// link good, as does a write before the rack went in.
 import memory.Rack
 
 struct Conn { fd: i64 }
@@ -87,7 +88,34 @@ func popped() {
     if v.len() > 0 {
         v.pop()
     }
-    // ERROR: `a` may point into a rack that was freed [E0328]
+    // ERROR: `a` points into a rack that was freed [E0328]
+    println("{a.fd}")
+}
+
+// Where a rack sits is followed across the calls between the put and the
+// take (#2520): a pop after another push hands that one back, and an
+// insert in front moves the rack up an index.
+func popped_past() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    v.push(Rack.new())
+    let other = v.pop()
+    v.pop()
+    // ERROR: `a` points into a rack that was freed [E0328]
+    println("{a.fd} {other != none}")
+}
+
+func shifted_up() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(Rack.new())
+    v[0] = r
+    v.insert(0, Rack.new())
+    v[1] = Rack.new()
+    // ERROR: `a` points into a rack that was freed [E0328]
     println("{a.fd}")
 }
 
@@ -155,6 +183,29 @@ func left_alone() {
     u.push(r4)
     let back = u.remove_unordered(0)
     println("{d.fd} {back.len()}")
+
+    // Popped straight back out, the rack lives on in `back2`, so writing
+    // over the vector's element later can't free it (#2520).
+    mut r5: Rack<Conn> = Rack.new()
+    let e = r5.insert(Conn(fd: 5))
+    mut x: Vec<Rack<Conn>> = Vec.new()
+    x.push(r5)
+    let back2 = x.pop()
+    x.push(Rack.new())
+    if x.len() > 0 {
+        x[0] = Rack.new()
+    }
+    println("{e.fd} {back2 != none}")
+
+    // An insert in front moved the rack to index 1; index 0 is another.
+    mut r6: Rack<Conn> = Rack.new()
+    let f = r6.insert(Conn(fd: 6))
+    mut y: Vec<Rack<Conn>> = Vec.new()
+    y.push(Rack.new())
+    y[0] = r6
+    y.insert(0, Rack.new())
+    y[0] = Rack.new()
+    println("{f.fd} {y.len()}")
 }
 
 func main() {
@@ -164,6 +215,8 @@ func main() {
     stored_at_index()
     swapped()
     popped()
+    popped_past()
+    shifted_up()
     removed_unordered()
     try_pushed()
     left_alone()

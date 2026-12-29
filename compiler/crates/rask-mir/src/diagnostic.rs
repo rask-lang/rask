@@ -68,7 +68,7 @@ fn link_deleted_diagnostic(
                 ),
             )
             .with_fix("read what you need before the element is replaced, or keep the rack out of the container until the last read")
-            .with_why("a rack owns its nodes, so freeing it frees them all. Which element a write replaces is only known when both indexes are the same constant or both are different ones, so a rack pushed or stored at any other index may be the one freed [mem.racks/RK9]");
+            .with_why("a rack owns its nodes, so freeing it frees them all. Where a rack moved into a vector sits is followed through pushes, pops, and inserts, removes and writes at constant indexes; past any other call, or at an index known only at run time, it may be the element freed [mem.racks/RK9]");
     }
     if matches!(reason, MoveReason::LinkRackFreed) {
         let primary = if maybe {
