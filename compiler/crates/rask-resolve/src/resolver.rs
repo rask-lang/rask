@@ -105,10 +105,9 @@ pub struct Resolver {
     /// See `ResolvedProgram::entry`; with its name and span, to point at
     /// it when a second entry turns up.
     entry: Option<(NodeId, String, Span)>,
-    /// The root package's own top-level declarations, by name. A dependency
-    /// doesn't depend on the program, so its code can't see them (#2118).
-    root_globals: HashSet<String>,
-    imported_symbols: HashSet<String>,
+    /// What each package's imports bound, by the package's top-level scope.
+    /// One package's imports are nothing to another's code (#2451).
+    imported_symbols: HashMap<ScopeId, HashSet<String>>,
     /// Packages the manifest declares under a `scope` this build doesn't
     /// link, name -> scope. Read when an import fails, so the error says why
     /// the package isn't here instead of "not found" (`struct.build/D4`).
@@ -127,7 +126,10 @@ pub struct Resolver {
     /// resolves against the scrutinee's own enum. Both failed IM8 otherwise, and
     /// the message named the wrong module for it — `string` also has a
     /// `ParseError`, and that's the one the owner lookup found.
-    imported_type_names: HashSet<String>,
+    imported_type_names: HashMap<ScopeId, HashSet<String>>,
+    /// Where each `import a.b.Name` in a package's scope came from, so a
+    /// second import of the same name from somewhere else is caught.
+    import_origins: HashMap<(ScopeId, String), (Vec<String>, Span)>,
     /// Type-parameter names in scope, innermost frame last.
     ///
     /// IM1's annotation check reads type strings by name, and a type parameter
@@ -155,10 +157,6 @@ pub struct Resolver {
     dependency_paths: HashMap<PackageId, String>,
     /// When true, declarations can shadow builtin names without E0209.
     stdlib_mode: bool,
-    /// The stdlib's top-level names, the scope a stdlib body resolves in.
-    /// Kept for an interface default copied into a program type: its body is
-    /// the stdlib's code, written against the stdlib's names (#1624).
-    stdlib_globals: HashMap<String, SymbolId>,
     /// The stdlib's top-level declarations not marked `public`. Program code
     /// can't see them; the stdlib's own bodies and its template copies can.
     stdlib_private: HashSet<SymbolId>,
@@ -234,11 +232,11 @@ impl Resolver {
             link_symbols: HashMap::new(),
             comptime_params: HashSet::new(),
             entry: None,
-            root_globals: HashSet::new(),
-            imported_symbols: HashSet::new(),
+            imported_symbols: HashMap::new(),
             unlinked_scopes: HashMap::new(),
             failed_imports: HashSet::new(),
-            imported_type_names: HashSet::new(),
+            imported_type_names: HashMap::new(),
+            import_origins: HashMap::new(),
             type_param_scopes: Vec::new(),
             reported_missing_imports: HashSet::new(),
             lazy_imports: HashMap::new(),
@@ -248,7 +246,6 @@ impl Resolver {
             package_imports: HashMap::new(),
             dependency_paths: HashMap::new(),
             stdlib_mode: false,
-            stdlib_globals: HashMap::new(),
             stdlib_private: HashSet::new(),
             stdlib_symbols: HashSet::new(),
             stdlib_types: HashMap::new(),
@@ -513,7 +510,7 @@ impl Resolver {
         if !rask_stdlib::modules::exports(module).functions.iter().any(|f| f == name) {
             return None;
         }
-        let sym = *self.scopes.get(ScopeId(0))?.bindings.get(name)?;
+        let sym = *self.scopes.get(ScopeId::GLOBAL)?.bindings.get(name)?;
         match self.symbols.get(sym)?.kind {
             SymbolKind::BuiltinFunction { .. } | SymbolKind::Function { .. } => Some(sym),
             _ => None,
@@ -706,26 +703,20 @@ impl Resolver {
         resolver.collect_declarations(stdlib);
         resolver.check_annotations(stdlib);
         resolver.stdlib_mode = false;
-        resolver.stdlib_globals = resolver.scopes.globals();
+        let global = resolver.scopes.get(ScopeId::GLOBAL).expect("the global scope");
         resolver.stdlib_private = stdlib
             .iter()
             .filter_map(private_stdlib_name)
-            .filter_map(|name| resolver.stdlib_globals.get(name).copied())
+            .filter_map(|name| global.bindings.get(name).copied())
             .collect();
         resolver.root_has_entry = decls.iter().any(|d| {
             matches!(&d.kind, DeclKind::Fn(f) if is_entry(f)) && !resolver.in_dependency(d)
         });
         resolver.collect_declarations(decls);
-        resolver.note_root_globals();
         resolver.check_annotations(decls);
-        resolver.scopes.enter(ScopeId(0));
 
         resolver.stdlib_mode = true;
-        let stdlib_globals = std::mem::take(&mut resolver.stdlib_globals);
-        resolver.scopes.set_stdlib_view(Some(&stdlib_globals));
-        resolver.stdlib_globals = stdlib_globals;
         resolver.resolve_bodies(stdlib);
-        resolver.scopes.set_stdlib_view(None);
         resolver.stdlib_mode = false;
         resolver.resolve_bodies(decls);
         // An attachment desugar resolved is a use of the import that brought
@@ -1108,16 +1099,14 @@ impl Resolver {
         for decl in rest {
             self.collect_declaration(decl);
         }
-        self.scopes.enter(ScopeId(0));
+        self.scopes.enter(ScopeId::GLOBAL);
     }
 
     /// Declare one top-level declaration. Returns the symbol of a function,
     /// extern or type.
     fn collect_declaration(&mut self, decl: &Decl) -> Option<SymbolId> {
-        // A dependency's functions, externs, types and imports are its own.
-        // Its consts and annotations still go by merged names in the global
-        // scope: a const's name also sizes arrays, which the checker still
-        // reads by name.
+        // A dependency's declarations and imports are its own. Its
+        // annotations still go in the global scope.
         let own_scope = matches!(
             decl.kind,
             DeclKind::Fn(_)
@@ -1130,7 +1119,7 @@ impl Resolver {
                 | DeclKind::Union(_)
                 | DeclKind::Const(_)
         );
-        let scope = if own_scope { self.top_level_scope(decl) } else { ScopeId(0) };
+        let scope = if own_scope || !self.in_dependency(decl) { self.top_level_scope(decl) } else { ScopeId::GLOBAL };
         self.scopes.enter(scope);
         {
             match &decl.kind {
@@ -1515,8 +1504,13 @@ impl Resolver {
     /// `imported_symbols` holds what the *program* imported, so the stdlib's own
     /// `import net` inside http.rk doesn't reserve `net` against a program
     /// (#780).
+    /// Whether an import of the package resolving now bound `name`.
+    fn imported_here(&self, by_scope: &HashMap<ScopeId, HashSet<String>>, name: &str) -> bool {
+        by_scope.get(&self.scopes.top_level()).is_some_and(|names| names.contains(name))
+    }
+
     fn check_shadows_import(&mut self, name: &str, span: Span) {
-        if self.stdlib_mode || !self.imported_type_names.contains(name) {
+        if self.stdlib_mode || !self.imported_here(&self.imported_type_names, name) {
             return;
         }
         self.errors.push(ResolveError::shadows_import(
@@ -1795,7 +1789,7 @@ impl Resolver {
                             if let Err(e) = self.scopes.define(name.clone(), *sym_id, span) {
                                 self.errors.push(e);
                             }
-                            self.imported_symbols.insert(name.clone());
+                            self.imported_symbols.entry(self.scopes.top_level()).or_default().insert(name.clone());
                         }
                     }
                     return;
@@ -1823,8 +1817,8 @@ impl Resolver {
             // program, so `net.tcp_listen(…)` compiled with no import while
             // every other module needed one (#780).
             if !self.stdlib_mode {
-                self.imported_symbols.insert(binding_name.clone());
-                self.imported_type_names.insert(binding_name.clone());
+                self.imported_symbols.entry(self.scopes.top_level()).or_default().insert(binding_name.clone());
+                self.imported_type_names.entry(self.scopes.top_level()).or_default().insert(binding_name.clone());
             }
 
             if import_decl.is_lazy {
@@ -1835,6 +1829,30 @@ impl Resolver {
             let pkg_name = &path[0];
             let symbol_name = path.last().unwrap();
             let binding_name = import_decl.alias.as_ref().unwrap_or(symbol_name).clone();
+
+            // `import liba.Cat` and `import libb.Cat` both bind `Cat`; the
+            // second used to replace the first without a word. The same import
+            // written twice is harmless.
+            if !self.stdlib_mode {
+                let key = (self.scopes.top_level(), binding_name.clone());
+                let module = path[..path.len() - 1].to_vec();
+                match self.import_origins.get(&key) {
+                    Some((first, first_span)) if *first != module => {
+                        self.errors.push(ResolveError::imported_twice(
+                            binding_name.clone(),
+                            first.join("."),
+                            module.join("."),
+                            *first_span,
+                            span,
+                        ));
+                        return;
+                    }
+                    Some(_) => {}
+                    None => {
+                        self.import_origins.insert(key, (module, span));
+                    }
+                }
+            }
 
             if let Some(existing_id) = self.scopes.lookup(&binding_name) {
                 // Allow imports to replace builtins and stdlib-defined symbols
@@ -1847,7 +1865,7 @@ impl Resolver {
                     )
                 });
                 let is_stdlib = self.stdlib_symbols.contains(&existing_id);
-                let is_imported = self.imported_symbols.contains(&binding_name);
+                let is_imported = self.imported_here(&self.imported_symbols, &binding_name);
                 // The stdlib's files are collected into one flat scope, so
                 // `import async.spawn` in http.rk meets async.rk's own `spawn`
                 // as if they were the same file. That's an artifact of the
@@ -1871,7 +1889,7 @@ impl Resolver {
                         if let Err(e) = self.scopes.define(binding_name.clone(), exported_sym, span) {
                             self.errors.push(e);
                         }
-                        self.imported_symbols.insert(binding_name.clone());
+                        self.imported_symbols.entry(self.scopes.top_level()).or_default().insert(binding_name.clone());
                         if import_decl.is_lazy {
                             self.lazy_imports.insert(binding_name, path.clone());
                         }
@@ -2027,7 +2045,7 @@ impl Resolver {
             // program, so `net.tcp_listen(…)` compiled with no import while
             // every other module needed one (#780).
             if !self.stdlib_mode {
-                self.imported_symbols.insert(binding_name.clone());
+                self.imported_symbols.entry(self.scopes.top_level()).or_default().insert(binding_name.clone());
                 // A type, an interface or a module namespace is a name IM8
                 // protects. A function (`import async.spawn`) or an enum
                 // variant is not.
@@ -2036,7 +2054,7 @@ impl Resolver {
                     || crate::symbol::module_builtin_type(pkg_name, symbol_name).is_some()
                     || crate::is_builtin_module(symbol_name);
                 if is_type {
-                    self.imported_type_names.insert(binding_name.clone());
+                    self.imported_type_names.entry(self.scopes.top_level()).or_default().insert(binding_name.clone());
                 }
             }
 
@@ -2181,15 +2199,16 @@ impl Resolver {
         // says `IoError` and calls io.rk's private helpers, so it resolves the
         // way the stdlib's own bodies do.
         if !self.stdlib_mode && rask_stdlib::stubs::is_stdlib_span(fn_decl.span) {
-            let globals = std::mem::take(&mut self.stdlib_globals);
+            let outer_scope = self.scopes.current();
+            self.scopes.enter(ScopeId::GLOBAL);
+            let outer_see_root = self.scopes.set_see_root(true);
             self.stdlib_mode = true;
-            self.scopes.set_stdlib_view(Some(&globals));
             let outer_hidden = self.scopes.set_hidden_symbols(HashSet::new());
             self.resolve_function_body(fn_decl, outer_type_params, fn_sym);
             self.scopes.set_hidden_symbols(outer_hidden);
-            self.scopes.set_stdlib_view(None);
             self.stdlib_mode = false;
-            self.stdlib_globals = globals;
+            self.scopes.set_see_root(outer_see_root);
+            self.scopes.enter(outer_scope);
             return;
         }
         let scope_kind = if let Some(sym_id) = fn_sym {
@@ -2299,45 +2318,14 @@ impl Resolver {
         }
     }
 
-    /// Remember which top-level names the root package declared. Packages are
-    /// merged into one list before resolve, and only a dependency's names are
-    /// renamed apart (`MAX` → `MAX_libpkg`), so the root's would otherwise be
-    /// in reach of every dependency.
-    fn note_root_globals(&mut self) {
-        let Some(root) = self.current_package else { return };
-        let names: HashSet<String> = self
-            .scopes
-            .globals()
-            .into_iter()
-            .filter(|(_, id)| {
-                self.symbols.get(*id).is_some_and(|sym| {
-                    matches!(
-                        sym.kind,
-                        SymbolKind::Constant { .. }
-                            | SymbolKind::Function { .. }
-                            | SymbolKind::ExternFunction { .. }
-                            | SymbolKind::Struct { .. }
-                            | SymbolKind::Enum { .. }
-                            | SymbolKind::Interface { .. }
-                    ) && self.package_of(sym.span) == Some(root)
-                })
-            })
-            .map(|(name, _)| name)
-            .collect();
-        self.root_globals = names;
-    }
-
-    /// Resolve the declaration at `span` with what its package can see: a
-    /// dependency's can't see the root package's names.
+    /// Resolve the declaration with what its package can see: its own
+    /// scope, then builtins and the stdlib.
     fn see_from(&mut self, decl: &Decl) {
-        self.code_package = if self.instances.contains(&decl.id) { None } else { Some(self.package_of(decl.span)) };
-        let dependency = self.current_package.is_some()
-            && !self.instances.contains(&decl.id)
-            && self.package_of(decl.span).is_some_and(|p| Some(p) != self.current_package);
-        let hidden = if dependency { self.root_globals.clone() } else { HashSet::new() };
-        self.scopes.set_hidden(hidden);
-        let program = !self.stdlib_mode && !self.instances.contains(&decl.id);
+        let copy = self.instances.contains(&decl.id);
+        self.code_package = if copy { None } else { Some(self.package_of(decl.span)) };
+        let program = !self.stdlib_mode && !copy;
         self.scopes.set_hidden_symbols(if program { self.stdlib_private.clone() } else { HashSet::new() });
+        self.scopes.set_see_root(self.stdlib_mode && copy);
         let scope = self.top_level_scope(decl);
         self.scopes.enter(scope);
     }
@@ -2357,18 +2345,14 @@ impl Resolver {
         }
         let outer_scope = self.scopes.current();
         let outer_code = self.code_package;
-        let dependency = written != self.current_package;
-        let hidden = if dependency { self.root_globals.clone() } else { HashSet::new() };
-        let outer_hidden = self.scopes.set_hidden(hidden);
-        let scope = match written.filter(|_| dependency) {
+        let scope = match written.filter(|w| Some(*w) != self.current_package) {
             Some(pkg) => *self.package_scopes.entry(pkg).or_insert_with(|| self.scopes.package_scope()),
-            None => ScopeId(0),
+            None => ScopeId::ROOT,
         };
         self.scopes.enter(scope);
         self.code_package = Some(written);
         self.resolve_expr(expr);
         self.code_package = outer_code;
-        self.scopes.set_hidden(outer_hidden);
         self.scopes.enter(outer_scope);
     }
 
@@ -2401,16 +2385,19 @@ impl Resolver {
         Some(format!("{}.{}", self.symbol_prefixes.get(&pkg)?, name))
     }
 
-    /// The top-level scope `decl` is declared in: its package's own when it
-    /// belongs to a dependency, the global one otherwise. A template's copy
-    /// belongs to the program that reached it.
+    /// The top-level scope `decl` is declared in: the global one for the
+    /// stdlib, else its package's own. A template's copy belongs to the
+    /// program that reached it.
     fn top_level_scope(&mut self, decl: &Decl) -> ScopeId {
-        if self.stdlib_mode || self.instances.contains(&decl.id) {
-            return ScopeId(0);
+        if self.stdlib_mode {
+            return ScopeId::GLOBAL;
+        }
+        if self.instances.contains(&decl.id) {
+            return ScopeId::ROOT;
         }
         match self.package_of(decl.span).filter(|p| Some(*p) != self.current_package) {
             Some(pkg) => *self.package_scopes.entry(pkg).or_insert_with(|| self.scopes.package_scope()),
-            None => ScopeId(0),
+            None => ScopeId::ROOT,
         }
     }
 
@@ -2908,7 +2895,7 @@ impl Resolver {
     /// `is_always_in_scope` is the exception BI1 names.
     fn needs_import_from(&self, name: &str) -> Option<String> {
         if self.stdlib_mode
-            || self.imported_symbols.contains(name)
+            || self.imported_here(&self.imported_symbols, name)
             || crate::symbol::is_always_in_scope(name)
         {
             return None;
@@ -3021,7 +3008,7 @@ impl Resolver {
         if self.needs_import_from(name).is_some() {
             return false;
         }
-        if self.imported_symbols.contains(name) {
+        if self.imported_here(&self.imported_symbols, name) {
             return true;
         }
         self.scopes.lookup(name).and_then(|id| self.symbols.get(id)).is_some_and(|sym| {
@@ -3307,7 +3294,7 @@ impl Resolver {
                         }
                     }
 
-                    if self.imported_symbols.contains(name) {
+                    if self.imported_here(&self.imported_symbols, name) {
                         // Resolve the imported identifier so the type checker
                         // has a proper NodeId → SymbolId mapping.
                         if let Some(sym_id) = self.scopes.lookup(name) {
@@ -4229,13 +4216,13 @@ mod tests {
         let mut resolver = Resolver::new();
         resolver.collect_declarations(&decls);
         assert!(
-            resolver.imported_symbols.contains("time"),
+            resolver.imported_symbols[&ScopeId::ROOT].contains("time"),
             "`import time` should record the module: {:?}",
             resolver.imported_symbols
         );
         for name in ["Duration", "Instant", "Timer"] {
             assert!(
-                !resolver.imported_symbols.contains(name),
+                !resolver.imported_symbols[&ScopeId::ROOT].contains(name),
                 "`import time` should not record `{}` — it is reached as `time.{}`: {:?}",
                 name,
                 name,
@@ -4251,12 +4238,12 @@ mod tests {
         let mut resolver = Resolver::new();
         resolver.collect_declarations(&decls);
         assert!(
-            resolver.imported_symbols.contains("Duration"),
+            resolver.imported_symbols[&ScopeId::ROOT].contains("Duration"),
             "`import time.Duration` should record `Duration`: {:?}",
             resolver.imported_symbols
         );
         assert!(
-            !resolver.imported_symbols.contains("Instant"),
+            !resolver.imported_symbols[&ScopeId::ROOT].contains("Instant"),
             "and only that one: {:?}",
             resolver.imported_symbols
         );

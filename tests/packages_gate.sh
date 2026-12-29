@@ -31,7 +31,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PKG_DIR="$ROOT/tests/packages"
 KNOWN_FAIL="$ROOT/tests/known_fail_packages.txt"
 
-if [ -x "$ROOT/compiler/target/release/rask" ]; then
+# `RASK` from the environment runs the gate against another build.
+if [ -n "${RASK:-}" ]; then
+    :
+elif [ -x "$ROOT/compiler/target/release/rask" ]; then
     RASK="$ROOT/compiler/target/release/rask"
 elif [ -x "$ROOT/compiler/target/debug/rask" ]; then
     RASK="$ROOT/compiler/target/debug/rask"

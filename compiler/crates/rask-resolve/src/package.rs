@@ -484,7 +484,7 @@ impl PackageRegistry {
     ///
     /// Recursively discovers nested sub-packages and path dependencies.
     pub fn discover(&mut self, root: &Path) -> Result<PackageId, PackageError> {
-        self.discover_with_path(root, vec![])
+        self.discover_with_path(root, vec![], false)
     }
 
     /// Discover a workspace root, returning IDs for all member packages (WS1-WS3).
@@ -535,9 +535,12 @@ impl PackageRegistry {
         let id = PackageId(self.packages.len() as u32);
         package.id = id;
         let name = package.name.clone();
+        // A dependency's sub-package is reached through the dependency, never
+        // by its own name: liba's `inner` is no answer to a dependency `inner`.
+        let by_name = !(package.is_external && pkg_path.len() > 1);
         self.packages.push(package);
         self.path_to_id.insert(pkg_path, id);
-        if !self.name_to_id.contains_key(&name) {
+        if by_name && !self.name_to_id.contains_key(&name) {
             self.name_to_id.insert(name, id);
         }
         id
@@ -565,10 +568,13 @@ impl PackageRegistry {
     }
 
     /// Discover a local package with a given package path prefix.
+    /// `external` for a sub-package of a dependency, which is part of that
+    /// dependency.
     fn discover_with_path(
         &mut self,
         dir: &Path,
         path_prefix: Vec<String>,
+        external: bool,
     ) -> Result<PackageId, PackageError> {
         let dir_name = dir
             .file_name()
@@ -597,7 +603,8 @@ impl PackageRegistry {
         let source_files =
             parse_rk_files(&mut self.next_node_id, &mut self.next_file_id, files)?;
         let mut skipped = HashMap::new();
-        let deps = path_deps(&manifest, &self.root_scopes, &mut skipped);
+        let scopes = if external { Vec::new() } else { self.root_scopes.clone() };
+        let deps = path_deps(&manifest, &scopes, &mut skipped);
         self.unlinked_scopes.extend(skipped);
 
         let package = Package {
@@ -609,15 +616,14 @@ impl PackageRegistry {
             imports: Vec::new(),
             manifest,
             build_decls,
-            is_external: false,
+            is_external: external,
             registry_source: None,
         };
 
         let id = self.register_package(package, pkg_path.clone());
 
-        // Recurse into sub-packages
         for subdir in subdirs {
-            self.discover_with_path(&subdir, pkg_path.clone())?;
+            self.discover_with_path(&subdir, pkg_path.clone(), external)?;
         }
 
         // Discover path dependencies (struct.build/D2)
@@ -662,7 +668,7 @@ impl PackageRegistry {
             }
         }
 
-        let (files, _subdirs) = collect_rk_files(&canonical)?;
+        let (files, subdirs) = collect_rk_files(&canonical)?;
         let source_files =
             parse_rk_files(&mut self.next_node_id, &mut self.next_file_id, files)?;
         let deps = path_deps(&manifest, &[], &mut HashMap::new());
@@ -681,7 +687,12 @@ impl PackageRegistry {
             registry_source: None,
         };
 
-        let id = self.register_package(package, pkg_path);
+        let id = self.register_package(package, pkg_path.clone());
+        // Its sub-packages, `liba.inner`, which liba imports as `inner`
+        // (struct.modules/PO3).
+        for subdir in subdirs {
+            self.discover_with_path(&subdir, pkg_path.clone(), true)?;
+        }
         self.resolve_path_deps(id, deps, &canonical)?;
         self.discovering.remove(&canonical);
 
@@ -893,6 +904,14 @@ impl PackageRegistry {
 }
 
 impl Package {
+    /// The dependency this package is part of: its own name for a
+    /// dependency, the enclosing one's for a dependency's sub-package. `None`
+    /// for the project's own packages. What the manifest's `allow` and the
+    /// lock are keyed by.
+    pub fn dependency(&self) -> Option<&str> {
+        self.is_external.then(|| self.path.first().map_or(self.name.as_str(), String::as_str))
+    }
+
     /// Get all declarations in this package (from all files).
     pub fn all_decls(&self) -> impl Iterator<Item = &Decl> {
         self.files.iter().flat_map(|f| &f.decls)
@@ -1027,8 +1046,11 @@ impl ImportIndex {
             if pkg.id == root {
                 continue;
             }
+            // A dependency's path starts with its name: `liba`, `liba.inner`.
             let key = if !pkg.is_external && pkg.path.len() > root_path.len() && pkg.path.starts_with(&root_path) {
                 pkg.path[root_path.len()..].join(".")
+            } else if pkg.is_external {
+                pkg.path.join(".")
             } else {
                 pkg.name.clone()
             };

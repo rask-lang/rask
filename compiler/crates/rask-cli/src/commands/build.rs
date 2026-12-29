@@ -394,18 +394,10 @@ pub fn prepare_build(path: &str, opts: BuildOptions) -> PreparedBuild {
 
     let has_external_deps = registry.packages().iter().any(|p| p.id != root_id && p.is_external);
     if has_external_deps {
-        use std::collections::BTreeMap;
 
         // PM3 is checked by the compiler, on every backend; what's left here
         // is recording what each package uses.
-        let mut all_caps: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for pkg in registry.packages() {
-            if pkg.id == root_id || !pkg.is_external {
-                continue;
-            }
-            let decls: Vec<_> = pkg.all_decls().cloned().collect();
-            all_caps.insert(pkg.name.clone(), rask_resolve::capabilities::infer_capabilities(&decls));
-        }
+        let all_caps = rask_resolve::capabilities::by_dependency(&registry, &[root_id]);
 
         // PM6: the lock records what each package was seen to use. Updated
         // in place: regenerating from this build's view would drop the

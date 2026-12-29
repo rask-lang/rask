@@ -33,6 +33,22 @@ pub fn infer_capabilities(decls: &[Decl]) -> Vec<String> {
     capability_uses(decls).into_keys().collect()
 }
 
+/// What each dependency uses, its sub-packages included, keyed by the
+/// dependency's name as the manifest and the lock know it. `roots` are the
+/// project's own packages, left out.
+pub fn by_dependency(registry: &PackageRegistry, roots: &[PackageId]) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for pkg in registry.packages().iter().filter(|p| !roots.contains(&p.id)) {
+        let Some(dep) = pkg.dependency() else { continue };
+        let decls: Vec<Decl> = pkg.all_decls().cloned().collect();
+        let caps = out.entry(dep.to_string()).or_default();
+        caps.extend(infer_capabilities(&decls));
+        caps.sort();
+        caps.dedup();
+    }
+    out
+}
+
 /// Each capability the declarations use, against the first declaration
 /// that uses it.
 pub fn capability_uses(decls: &[Decl]) -> BTreeMap<String, Span> {
@@ -90,12 +106,13 @@ pub fn unallowed(registry: &PackageRegistry, root: PackageId) -> Vec<Unallowed> 
         .map(|m| m.deps.iter().map(|d| (d.name.as_str(), d.allow.as_slice())).collect())
         .unwrap_or_default();
     let mut out = Vec::new();
-    for pkg in registry.packages().iter().filter(|p| p.id != root && p.is_external) {
-        let allowed = allows.get(pkg.name.as_str()).copied().unwrap_or_default();
+    for pkg in registry.packages().iter().filter(|p| p.id != root) {
+        let Some(dep) = pkg.dependency() else { continue };
+        let allowed = allows.get(dep).copied().unwrap_or_default();
         let decls: Vec<Decl> = pkg.all_decls().cloned().collect();
         for (capability, span) in capability_uses(&decls) {
             if !allowed.contains(&capability) {
-                out.push(Unallowed { package: pkg.name.clone(), capability, span });
+                out.push(Unallowed { package: dep.to_string(), capability, span });
             }
         }
     }

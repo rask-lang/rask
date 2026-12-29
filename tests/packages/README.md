@@ -40,6 +40,10 @@ links and then prints the wrong number.
 | `embed-file/` | `@embed_file` in the app and in a dependency, each relative to its own package root | green (#1890) |
 | `namesakes-desugar/` | the app and the library each declare `Oops` and a `@binary struct Header`: the library's derived `message()` delegates to its own `Oops`, and `Header.SIZE` / `libpkg.Header.SIZE` read the right struct | green (#2282) |
 | `unallowed-capability/` | a dependency declares `extern "C"` and the app's entry for it has no `allow = ["ffi"]`: refused with E0230. The check lives in the compiler, so `rask run --interp`, `rask test` and `rask check` refuse it too | green (#2452) |
+| `same-name-from-two-imports/` | `import liba.MAX` and `import libb.MAX` in one file: refused with E0208 naming both imports, where the second used to replace the first silently | green (#2447) |
+| `dependency-import-meets-program-name/` | `liba` imports `libb.common`; the program declares its own `common`. Each package sees its own `common` | green (#2449) |
+| `sub-package-in-two-deps/` | `liba` and `libb` each have a sub-package `inner/` and `import inner`; each gets its own (`liba.inner`, `libb.inner`) | green (#2450) |
+| `program-import-stays-in-program/` | the program imports `thread.Thread`; `liba` uses `Thread` without importing it and is refused with E0210 | green (#2451) |
 
 Five of the six are the same root: `check_package` flattens a dependency's public
 declarations into the root's and renames each through `prefix_decl`, which renames
