@@ -21,7 +21,17 @@ impl TypeTable {
     /// A type the table can't place answers yes: the safe direction, since
     /// the answer only ever stops an optimisation.
     pub fn clone_runs_program_code(&self, ty: &Type) -> bool {
-        self.clone_runs_program_code_in(ty, &mut HashSet::new(), 0)
+        self.clone_runs_program_code_in(ty, &mut Walk { seen: HashSet::new(), closures: false }, 0)
+    }
+
+    /// The same question for a clone that's about to be dropped: may it do
+    /// anything a move wouldn't? A closure's clone runs the clone function
+    /// of whatever it carries (mem.closures/CV2), which the type doesn't
+    /// show, so here a closure anywhere inside answers yes. Clone elision
+    /// asks this one; `clone_runs_program_code` asks which clone functions
+    /// to build, and a closure's is the runtime's.
+    pub fn clone_may_run_program_code(&self, ty: &Type) -> bool {
+        self.clone_runs_program_code_in(ty, &mut Walk { seen: HashSet::new(), closures: true }, 0)
     }
 
     /// Can `.clone()` on this type be the runtime's one-pass copy
@@ -40,8 +50,8 @@ impl TypeTable {
         container && !self.clone_runs_program_code(ty)
     }
 
-    fn clone_runs_program_code_in(&self, ty: &Type, seen: &mut HashSet<Type>, depth: usize) -> bool {
-        let any = |tys: &mut dyn Iterator<Item = &Type>, seen: &mut HashSet<Type>| {
+    fn clone_runs_program_code_in(&self, ty: &Type, seen: &mut Walk, depth: usize) -> bool {
+        let any = |tys: &mut dyn Iterator<Item = &Type>, seen: &mut Walk| {
             for t in tys {
                 if self.clone_runs_program_code_in(t, seen, depth) {
                     return true;
@@ -54,7 +64,8 @@ impl TypeTable {
             | Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128 | Type::Isize
             | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::U128 | Type::Usize
             | Type::F32 | Type::F64
-            | Type::RawPtr(_) | Type::Fn { .. } | Type::SimdVector { .. } | Type::Len(_) | Type::Error => false,
+            | Type::RawPtr(_) | Type::SimdVector { .. } | Type::Len(_) | Type::Error => false,
+            Type::Fn { .. } => seen.closures,
             Type::Array { elem, .. } => self.clone_runs_program_code_in(elem, seen, depth),
             Type::Tuple(elems) => any(&mut elems.iter(), seen),
             Type::Result { ok, err } => any(&mut [ok.as_ref(), err.as_ref()].into_iter(), seen),
@@ -82,7 +93,7 @@ impl TypeTable {
         ty: &Type,
         id: TypeId,
         args: &[GenericArg],
-        seen: &mut HashSet<Type>,
+        seen: &mut Walk,
         depth: usize,
     ) -> bool {
         // The same instance reached again through its own fields adds nothing
@@ -102,7 +113,7 @@ impl TypeTable {
         if depth > INSTANTIATION_LIMIT || nodes.get() > INSTANTIATION_SIZE_LIMIT {
             return false;
         }
-        if !seen.insert(ty.clone()) {
+        if !seen.seen.insert(ty.clone()) {
             return false;
         }
         let depth = depth + 1;
@@ -149,6 +160,12 @@ impl TypeTable {
             .into_iter()
             .any(|t| self.clone_runs_program_code_in(&Self::substitute_generic_field(t, &subst), seen, depth))
     }
+}
+
+/// Where a clone-runs-code walk has been, and whether a closure counts.
+struct Walk {
+    seen: HashSet<Type>,
+    closures: bool,
 }
 
 fn type_arg(arg: &GenericArg) -> Option<&Type> {

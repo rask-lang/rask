@@ -1568,6 +1568,22 @@ impl<'a> Monomorphizer<'a> {
         self.note_debug_parts(ty, &mut HashSet::new());
     }
 
+    /// Queue the clones a closure's clone calls for a carried value of type
+    /// `ty`. The closure's clone takes a tuple, optional, result or array
+    /// apart and clones each part where it lies, so only the parts that
+    /// declare a `clone` get one queued.
+    fn note_capture_clone(&mut self, ty: &Type) {
+        match ty {
+            Type::Tuple(parts) => parts.iter().for_each(|p| self.note_capture_clone(p)),
+            Type::Array { elem, .. } => self.note_capture_clone(elem),
+            Type::Result { ok, err } => {
+                self.note_capture_clone(ok);
+                self.note_capture_clone(err);
+            }
+            _ => self.note_elem_clone(ty),
+        }
+    }
+
     /// Queue `ty`'s own `clone` for an array or `Vec.from` that clones each
     /// element through it, and record it by type for lowering
     /// (`MonoProgram::elem_clones`). An array element is walked into: its
@@ -2248,7 +2264,7 @@ impl<'a> Monomorphizer<'a> {
                     .unwrap_or_default();
                 for id in firsts {
                     if let Some(ty) = self.node_type(id) {
-                        self.note_elem_clone(&ty);
+                        self.note_capture_clone(&ty);
                     }
                 }
                 self.visit_expr(body);

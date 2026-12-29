@@ -432,9 +432,10 @@ void rask_closure_crossing(void *ptr, int sever) {
     else rask_owned_refuse_crossing((char *)ptr + 8, entries, base[2]);
 }
 
-// A second closure with an environment of its own (mem.closures/CV2). Always a
-// heap block: the copy outlives whatever frame the source may live in.
-void *rask_closure_clone(const void *ptr) {
+// A copy of the closure's block, the environment's bytes and all, which then
+// takes what it owns for itself: through the closure's clone function when
+// `run_code` and the closure has one, else by the runtime's walk of the slots.
+static void *closure_copy(const void *ptr, int run_code) {
     if (!ptr) return NULL;
     int64_t *base = closure_header(ptr);
     uint64_t flags = (uint64_t)base[3];
@@ -446,8 +447,35 @@ void *rask_closure_clone(const void *ptr) {
     void *copy = rask_closure_alloc(block_size, entries, base[2],
                                     (int64_t)(flags & RASK_CLOSURE_TASK_BOUND), align, clone);
     memcpy(copy, ptr, (size_t)block_size);
-    if (clone) rask_clone_run_code(clone, (char *)copy + 8, (const char *)ptr + 8);
-    else if (entries) rask_clone_contents(RASK_CLONE_CLOSURE, copy);
+    if (clone && run_code) {
+        rask_clone_run_code(clone, (char *)copy + 8, (const char *)ptr + 8);
+        // The links the copy holds sit at its own addresses now, and the rack
+        // has to hear of them or a delete leaves the copy naming a freed
+        // node. The function only stored values, so every slot is recorded
+        // here once, whichever way it was filled.
+        if (entries) rask_link_register_owned((char *)copy + 8, entries, base[2]);
+    } else if (entries) {
+        rask_clone_contents(RASK_CLONE_CLOSURE, copy);
+    }
+    return copy;
+}
+
+// A second closure with an environment of its own (mem.closures/CV2): what a
+// written `.clone()` gives. Always a heap block: the copy outlives whatever
+// frame the source may live in.
+void *rask_closure_clone(const void *ptr) {
+    return closure_copy(ptr, rask_clone_runs_code());
+}
+
+// The copy the compiler makes where no `.clone()` is written: a heap closure
+// that must own a closure it was lent (mem.closures/CV3). Nobody asked for a
+// clone, so no `clone` the program wrote runs, here or in a closure the
+// environment holds; the slots take references as they would with no clone
+// function at all.
+void *rask_closure_copy(const void *ptr) {
+    int skipping = rask_clone_skip_code(1);
+    void *copy = closure_copy(ptr, 0);
+    rask_clone_skip_code(skipping);
     return copy;
 }
 
@@ -465,13 +493,13 @@ void rask_closure_retain_env(void *copy) {
 // One owned capture of a closure the compiler wrote a clone function for,
 // which owns no Rask-code clone: the copy's slot at `env + offset` takes
 // references of its own, as the whole environment's would without the
-// function. `entries` describe a value of the capture's type.
+// function. `entries` describe a value of the capture's type. Its links are
+// recorded with the rest once the function is done (`closure_copy`).
 void rask_closure_retain_slot(char *env, int64_t offset, const int32_t *entries,
                               int64_t count, int64_t align) {
     (void)align;
     if (!entries || count <= 0) return;
     rask_owned_retain_all(env + offset, entries, count);
-    rask_link_register_owned(env + offset, entries, count);
 }
 
 // The captures are stored: record the links among them. Only a closure that

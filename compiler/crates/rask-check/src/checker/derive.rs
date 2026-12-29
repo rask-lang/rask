@@ -808,9 +808,10 @@ impl TypeChecker {
             if let Some(ty) = self.node_types.get(&id) {
                 let ty = self.ctx.apply(ty);
                 collect_wrapper_args(&ty, &mut args);
-                // A wrapper whose clone runs program code: a carrying closure
-                // that holds one clones it with this `clone` when the closure
-                // is cloned (mem.closures/CV2), and no call node asks for it.
+                // A wrapper whose clone runs program code: cloning an array
+                // of them clones each element with this `clone`, and no call
+                // node asks for it. (A closure's clone takes wrappers apart
+                // itself, so a generic instance needs none of these.)
                 if Self::is_wrapper(&ty) && !args.contains(&ty) && self.types.clone_runs_program_code(&ty) {
                     args.push(ty);
                 }

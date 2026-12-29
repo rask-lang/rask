@@ -387,7 +387,7 @@ pub(crate) fn closures_handed_on(fns: &[MirFunction], vtables: &VtableBodies) ->
                 match &stmt.kind {
                     // A clone keeps nothing: it is another name for what
                     // its source points at, followed through the aliases.
-                    MirStmtKind::Call { func: callee, .. } if callee.is_native("rask_closure_clone") => {}
+                    MirStmtKind::Call { func: callee, .. } if callee.copies_closure() => {}
                     MirStmtKind::Call { dst, func: callee, args } => {
                         for (idx, arg) in args.iter().enumerate() {
                             let Some(id) = uses::operand_local(arg) else { continue };
@@ -658,8 +658,11 @@ fn frame_routes(
 /// sequence called into the freed block. So a heap environment owns its own:
 /// a closure this frame made and reads nowhere else is carried in, anything
 /// else (a parameter, a closure read again, one made on the stack or in a
-/// loop that builds the environment more than once) is cloned for it. The
-/// clone points where the original points, so it keeps the same limit (CV2).
+/// loop that builds the environment more than once) is copied for it. The
+/// copy points where the original points, so it keeps the same limit (CV2).
+/// No `.clone()` was written, so the copy runs no clone the program wrote
+/// (`rask_closure_copy`): a carried `Wrap` whose `clone` empties the copy
+/// would otherwise change what the closure computes.
 ///
 /// An environment with its own clone function (#2531) had that function
 /// written at lowering, when these slots were only lent and needed nothing.
@@ -764,7 +767,7 @@ pub(crate) fn carry_closures_heap_environments_point_at(func: &mut MirFunction) 
                 si,
                 MirStmt::dummy(MirStmtKind::Call {
                     dst: Some(copy),
-                    func: crate::FunctionRef::copying("rask_closure_clone"),
+                    func: crate::FunctionRef::copying("rask_closure_copy"),
                     args: vec![MirOperand::Local(of)],
                 }),
             );
@@ -915,7 +918,7 @@ fn find_escaping_closures(
             match &stmt.kind {
                 // A clone reads its source and copies the environment into a
                 // block of its own (mem.closures/CV2); the source stays here.
-                MirStmtKind::Call { func: callee, .. } if callee.is_native("rask_closure_clone") => {}
+                MirStmtKind::Call { func: callee, .. } if callee.copies_closure() => {}
                 MirStmtKind::Call { func: callee, args, .. } => {
                     for (arg_idx, arg) in args.iter().enumerate() {
                         if let Some(id) = uses::operand_local(arg) {
@@ -1150,7 +1153,7 @@ fn aliases_of(
                             .collect(),
                     ),
                     MirStmtKind::Call { dst: Some(dst), func: callee, args }
-                        if through_clones && callee.is_native("rask_closure_clone") =>
+                        if through_clones && callee.copies_closure() =>
                     {
                         (dst, args.iter().filter_map(uses::operand_local).collect())
                     }

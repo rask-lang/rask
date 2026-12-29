@@ -73,6 +73,7 @@ RASK_PANICS void rask_closure_refuse_crossing(void *closure_base);
 RASK_PANICS void rask_closure_refuse_carried(void *closure_base);
 void  rask_closure_free(void *ptr);
 void *rask_closure_clone(const void *ptr);
+void *rask_closure_copy(const void *ptr);
 void  rask_closure_retain_env(void *copy);
 void  rask_closure_retain_slot(char *env, int64_t offset, const int32_t *entries,
                                int64_t count, int64_t align);
@@ -352,6 +353,8 @@ void rask_clone_contents(RaskCloneKind kind, void *copy);
 // Call a compiler-written clone function with no clone walk running, so the
 // Rask code in it finishes each clone it makes before it goes on.
 void rask_clone_run_code(RaskClosureCloneFn fn, void *copy_env, const void *src_env);
+int rask_clone_skip_code(int skip);
+int rask_clone_runs_code(void);
 // `h.clone()` on a `Heap<T>`: a new block holding a copy of the value, with
 // references of its own. `entries` describe a `Heap<T>` at offset 0.
 void *rask_heap_clone(void *block, const int32_t *entries, int64_t count, int64_t align);

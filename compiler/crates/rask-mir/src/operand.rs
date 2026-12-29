@@ -426,6 +426,14 @@ impl FunctionRef {
         self.callee.is_native(name)
     }
 
+    /// A copy of a closure: a written `.clone()` (`rask_closure_clone`) or
+    /// the compiler's own, which runs no clone the program wrote
+    /// (`rask_closure_copy`). Either is a second environment running the
+    /// same body.
+    pub fn copies_closure(&self) -> bool {
+        self.is_native("rask_closure_clone") || self.is_native("rask_closure_copy")
+    }
+
     /// The native operation called, if that's what this is.
     pub fn native_name(&self) -> Option<&str> {
         self.callee.native()

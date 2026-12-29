@@ -507,10 +507,14 @@ captures the environment owns (CM2), by offset and kind. Dropping a closure walk
 that list and releases each one, then frees the block if the heap flag is set.
 `.clone()` copies the block to the heap and gives the copy its own of each entry
 (CV2). When a carried capture's clone runs program code (a written clone, an
-`any I` box, an array of either), the compiler writes a clone function for that
-closure and stores it in `clone_fn`; the copy then calls it to fill each carried
-slot with the value's own clone. Otherwise `clone_fn` is null and the entries
-are enough. Neither needs to know who built the closure, which is usually some other
+`any I` box, a closure that has a clone function, or a tuple, optional, result or
+array holding one), the compiler writes a clone function for that closure and
+stores it in `clone_fn`; the copy then calls it to fill each carried slot with
+the value's own clone. A tuple, optional, result or array is cloned part by part
+in place, so a generic `(T, i64)` works at every instance. Otherwise `clone_fn`
+is null and the entries are enough. A copy the compiler makes on its own, to
+keep a lent closure alive inside one it carries, copies the block without
+running `clone_fn`'s program code: no `.clone()` was written there. Neither needs to know who built the closure, which is usually some other
 frame.
 
 ### Heap vs. stack

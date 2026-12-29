@@ -218,3 +218,118 @@ test "a captured Link? beside the Wrap stays a link in the copy" {
     assert f() == -1
     assert g() == -1
 }
+
+struct Pack {
+    public w: Wrap
+    public l: Link<Node>?
+}
+
+func packed(l: Link<Node>?) -> func() -> i64 {
+    let p = Pack(w: mk(2), l: l)
+    return || {
+        if p.l? as x { return x.v + p.w.b.size() }
+        return -1
+    }
+}
+
+test "a Link? inside a carried struct stays a link in the copy" {
+    mut r = Rack<Node>.new()
+    let a = r.insert(Node(v: 10))
+    let f = packed(a)
+    let g = f.clone()
+    assert f() == 12
+    assert g() == 10
+    r.delete(a)
+    assert f() == -1
+    assert g() == -1
+}
+
+func inner(n: i64) -> func() -> i64 {
+    let w = mk(n)
+    return || w.b.size()
+}
+
+func both(f: func() -> i64) -> func() -> i64 {
+    let a = carry(|| f() * 10)
+    return || a() + f()
+}
+
+test "carrying a lent closure copies it without running the Wrap's clone" {
+    // `both` only borrows `i`; the closure it returns keeps a copy of it.
+    // That hidden copy must not empty the Wrap the way `clone` does.
+    let i = inner(4)
+    let t = both(i)
+    assert t() == 44
+    assert i() == 4
+}
+
+test "cloning a Vec or Map of closures clones each closure" {
+    let v = Vec.from([inner(4)])
+    let v2 = v.clone()
+    assert v2[0]() == 0
+    mut m = Map<i64, func() -> i64>.new()
+    m.insert(1, inner(4))
+    let m2 = m.clone()
+    assert m2.get(1)!() == 0
+}
+
+func gen_tuple<T: Cloneable>(take t: T, read: func(T) -> i64) -> func() -> i64 {
+    let p = (t, 5)
+    return || read(p.0) + p.1 * 10
+}
+
+func gen_opt<T: Cloneable>(take t: T, read: func(T) -> i64) -> func() -> i64 {
+    let o: T? = t
+    return || {
+        if o? as v { return read(v) }
+        return -1
+    }
+}
+
+test "a generic tuple or optional clones the T inside it (#2600)" {
+    let f = gen_tuple(mk(4), sz)
+    let g = f.clone()
+    assert f() == 54
+    assert g() == 50
+    let o = gen_opt(mk(4), sz)
+    let o2 = o.clone()
+    assert o() == 4
+    assert o2() == 0
+}
+
+struct Oops {
+    public n: i64
+}
+
+extend Oops {
+    public func message(self) -> string {
+        return "oops"
+    }
+
+    public func clone(self) -> Oops {
+        return Oops(n: self.n + 200)
+    }
+}
+
+func pick(ok: bool) -> Wrap or Oops {
+    if ok { return mk(3) }
+    return Oops(n: 2)
+}
+
+func over_result(take r: Wrap or Oops) -> func() -> i64 {
+    return || {
+        if r is Oops as e { return -e.n }
+        return (r catch _ => mk(9)).b.size()
+    }
+}
+
+test "a carried result clones the side it holds" {
+    let f = over_result(pick(true))
+    let g = f.clone()
+    assert f() == 3
+    assert g() == 0
+    let e = over_result(pick(false))
+    let e2 = e.clone()
+    assert e() == -2
+    assert e2() == -202
+}

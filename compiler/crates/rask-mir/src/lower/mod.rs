@@ -2444,13 +2444,31 @@ impl<'a> MirContext<'a> {
         }
     }
 
-    /// Whether a value of `ty` can be cloned. In a stand-in a bare type
-    /// parameter can when a bound says so: `Cloneable`, or one that makes it
-    /// Copy (all Copy types are Cloneable, mem.value).
+    /// Whether a value of `ty` can be cloned. In a stand-in a type parameter
+    /// can when a bound says so: `Cloneable`, or one that makes it Copy (all
+    /// Copy types are Cloneable, mem.value).
+    ///
+    /// Inside a tuple, optional or generic the parameter counts the same:
+    /// whether `(T, i64)` or `T?` is Cloneable turns only on whether `T` is,
+    /// so each bounded parameter is asked about as `i64`, a type its bound
+    /// admits. Judging only a bare `T` by its bound refused `T?` with `T:
+    /// Cloneable` (#2600).
     pub fn cloneable(&self, ty: &Type) -> bool {
+        let bounded = |n: &str| self.copy_params.contains(n) || self.param_bounded_by(n, "Cloneable");
         match ty {
-            Type::UnresolvedNamed(n) if self.stand_in && self.is_own_type_param(n) => {
-                self.copy_params.contains(n) || self.param_bounded_by(n, "Cloneable")
+            Type::UnresolvedNamed(n) if self.stand_in && self.is_own_type_param(n) => bounded(n),
+            _ if self.stand_in => {
+                let params = std::cell::RefCell::new(HashMap::new());
+                ty.contains(&|t| {
+                    if let Type::UnresolvedNamed(n) = t {
+                        if self.is_own_type_param(n) && bounded(n) {
+                            params.borrow_mut().insert(n.clone(), Type::I64);
+                        }
+                    }
+                    false
+                });
+                let as_admitted = rask_check::substitute_type(ty, &params.into_inner());
+                rask_check::implements_interface(self.type_defs, &as_admitted, "Cloneable")
             }
             _ => rask_check::implements_interface(self.type_defs, ty, "Cloneable"),
         }

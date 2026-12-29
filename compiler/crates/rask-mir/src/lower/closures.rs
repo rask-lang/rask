@@ -1682,19 +1682,11 @@ impl<'a> MirLowerer<'a> {
     ) -> Result<(), LoweringError> {
         for (cap, ty, by_code) in carried {
             let Some(checked) = by_code else {
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
-                    dst: None,
-                    func: crate::runtime_ops::closure_retain_slot(),
-                    args: vec![
-                        MirOperand::Local(copy),
-                        MirOperand::Constant(crate::MirConst::Int(i64::from(cap.offset))),
-                        crate::elem_strs::capture_slot(ty.clone()),
-                    ],
-                }));
+                self.retain_capture_part(copy, cap.offset, ty);
                 continue;
             };
-            // Read where it lies in the source, which keeps it: the clone
-            // below only borrows it.
+            // Read where it lies in the source, which keeps it: the clones
+            // below only borrow it.
             let value = self.builder.alloc_temp(ty.clone());
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::LoadCapture {
                 dst: value,
@@ -1711,12 +1703,122 @@ impl<'a> MirLowerer<'a> {
                 cloneable: true,
                 param: None,
             });
-            if let (rask_types::Type::Array { elem, .. }, MirType::Array { elem: elem_mir, len }) = (checked, ty) {
-                self.clone_elems_into(&MirOperand::Local(value), copy, cap.offset, elem_mir, elem, *len)?;
-                continue;
+            self.clone_capture_part(value, checked, ty, copy, cap.offset)?;
+        }
+        Ok(())
+    }
+
+    /// The copy's bytes at `copy + offset`, a part of type `ty`, take
+    /// references of their own: what the runtime's walk of the slots does
+    /// without a clone function.
+    fn retain_capture_part(&mut self, copy: crate::LocalId, offset: u32, ty: &MirType) {
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: None,
+            func: crate::runtime_ops::closure_retain_slot(),
+            args: vec![
+                MirOperand::Local(copy),
+                MirOperand::Constant(crate::MirConst::Int(i64::from(offset))),
+                crate::elem_strs::capture_slot(ty.clone()),
+            ],
+        }));
+    }
+
+    /// Clone `value`, a carried value or a part of one, into the copy at
+    /// `copy + offset`, over the bytes the runtime already copied there.
+    ///
+    /// A tuple, optional, result or array is cloned part by part, here: a
+    /// part whose clone runs program code through that clone, any other by
+    /// taking references in place. None of them declares a `clone` to call,
+    /// and a generic body's `(T, i64)` only becomes `(Wrap, i64)` at its
+    /// instance, after the checker wrote what it writes for wrappers.
+    fn clone_capture_part(
+        &mut self,
+        value: crate::LocalId,
+        checked: &rask_types::Type,
+        ty: &MirType,
+        copy: crate::LocalId,
+        offset: u32,
+    ) -> Result<(), LoweringError> {
+        use rask_types::Type;
+        if !self.ctx.type_defs.clone_runs_program_code(checked) {
+            self.retain_capture_part(copy, offset, ty);
+            return Ok(());
+        }
+        let target = self.ctx.target();
+        match (checked, ty) {
+            (Type::Tuple(parts), MirType::Tuple(fields)) if parts.len() == fields.len() => {
+                let offsets = rask_layout::tuple_offsets(fields, target);
+                for (i, (part, field)) in parts.iter().zip(fields).enumerate() {
+                    let size = rask_layout::size_of(field, target);
+                    let held = self.builder.alloc_temp(field.clone());
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                        dst: held,
+                        rvalue: MirRValue::Field {
+                            base: MirOperand::Local(value),
+                            field_index: i as u32,
+                            byte_offset: Some(offsets[i]),
+                            access: crate::FieldAccess::for_field(field, size),
+                        },
+                    }));
+                    self.clone_capture_part(held, part, field, copy, offset + offsets[i])?;
+                }
+                Ok(())
             }
-            let cloned = self.builder.alloc_temp(ty.clone());
-            if let MirType::InterfaceObject { interface_name } = ty {
+            (Type::Array { elem, .. }, MirType::Array { elem: elem_ty, len }) => {
+                let size = rask_layout::size_of(elem_ty.as_ref(), target);
+                for i in 0..*len {
+                    let held = self.builder.alloc_temp((**elem_ty).clone());
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                        dst: held,
+                        rvalue: MirRValue::Field {
+                            base: MirOperand::Local(value),
+                            field_index: i,
+                            byte_offset: Some(i * size),
+                            access: crate::FieldAccess::for_field(elem_ty, size),
+                        },
+                    }));
+                    self.clone_capture_part(held, elem, elem_ty, copy, offset + i * size)?;
+                }
+                Ok(())
+            }
+            // `T?` and `T or E`: only the side the tag names holds a value.
+            // A niche option's payload is a link or a raw pointer, whose
+            // clone never runs program code, so it never gets here.
+            (Type::Result { ok, err }, MirType::Option(_) | MirType::Result { .. }) => {
+                let (ok_ty, err_ty) = match ty {
+                    MirType::Option(inner) => ((**inner).clone(), None),
+                    MirType::Result { ok, err } => ((**ok).clone(), Some((**err).clone())),
+                    _ => unreachable!(),
+                };
+                let payload_at = offset + rask_layout::payload_offset_of(ty, target);
+                let tag = self.builder.alloc_temp(MirType::U8);
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst: tag,
+                    rvalue: MirRValue::EnumTag { value: MirOperand::Local(value) },
+                }));
+                let err_blk = self.builder.create_block();
+                let ok_blk = self.builder.create_block();
+                let done = self.builder.create_block();
+                self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
+                    cond: MirOperand::Local(tag),
+                    then_block: err_blk,
+                    else_block: ok_blk,
+                }));
+                let sides = [(ok_blk, Some((ok.as_ref(), ok_ty))), (err_blk, err_ty.map(|t| (err.as_ref(), t)))];
+                for (blk, side) in sides {
+                    self.builder.switch_to_block(blk);
+                    if let Some((part, part_ty)) = side {
+                        let held = self.builder.alloc_temp(part_ty.clone());
+                        let rvalue = self.payload_field(MirOperand::Local(value), ty, &part_ty);
+                        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: held, rvalue }));
+                        self.clone_capture_part(held, part, &part_ty, copy, payload_at)?;
+                    }
+                    self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: done }));
+                }
+                self.builder.switch_to_block(done);
+                Ok(())
+            }
+            (_, MirType::InterfaceObject { interface_name }) => {
                 let idx = self
                     .ctx
                     .interface_methods
@@ -1727,6 +1829,7 @@ impl<'a> MirLowerer<'a> {
                             "closure clone: `any {interface_name}` has no `clone` slot"
                         ))
                     })?;
+                let cloned = self.builder.alloc_temp(ty.clone());
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::InterfaceCall {
                     dst: Some(cloned),
                     interface_object: value,
@@ -1736,28 +1839,36 @@ impl<'a> MirLowerer<'a> {
                     mutated: Vec::new(),
                     takes_receiver: false,
                 }));
-            } else {
+                self.store_capture_part(copy, offset, cloned, ty);
+                Ok(())
+            }
+            _ => {
                 let key = self.ctx.type_defs.resolve_type_names(checked);
                 let own = self.ctx.elem_clones.get(&key).copied().ok_or_else(|| {
                     LoweringError::InvalidConstruct(format!(
                         "closure clone: no `clone` was queued for captured type `{key:?}`"
                     ))
                 })?;
+                let cloned = self.builder.alloc_temp(ty.clone());
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: Some(cloned),
                     func: self.ctx.call_func(own),
                     args: vec![MirOperand::Local(value)],
                 }));
+                self.store_capture_part(copy, offset, cloned, ty);
+                Ok(())
             }
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
-                addr: copy,
-                offset: cap.offset,
-                value: MirOperand::Local(cloned),
-                store_size: cap.size,
-                field: None,
-            }));
         }
-        Ok(())
+    }
+
+    fn store_capture_part(&mut self, copy: crate::LocalId, offset: u32, cloned: crate::LocalId, ty: &MirType) {
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
+            addr: copy,
+            offset,
+            value: MirOperand::Local(cloned),
+            store_size: rask_layout::size_of(ty, self.ctx.target()),
+            field: None,
+        }));
     }
 
 

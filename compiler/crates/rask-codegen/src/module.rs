@@ -1039,6 +1039,18 @@ impl CodeGenerator {
             self.func_ids.insert("rask_closure_clone".to_string(), id);
         }
 
+        // rask_closure_copy(ptr: i64) -> i64: the compiler's own copy, which
+        // runs no clone the program wrote.
+        {
+            let mut sig = self.module.make_signature();
+            sig.params.push(AbiParam::new(types::I64));
+            sig.returns.push(AbiParam::new(types::I64));
+            let id = self.module
+                .declare_function("rask_closure_copy", Linkage::Import, &sig)
+                .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
+            self.func_ids.insert("rask_closure_copy".to_string(), id);
+        }
+
         // rask_box_alloc(vtable: i64) -> ptr — an interface object's block,
         // sized and aligned from the vtable, with a reference count in the
         // word before the value it returns.

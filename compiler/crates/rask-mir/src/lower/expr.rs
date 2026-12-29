@@ -8200,7 +8200,7 @@ impl<'a> MirLowerer<'a> {
             && self
                 .ctx
                 .lookup_raw_type(object.id)
-                .is_some_and(|ty| !self.ctx.type_defs.clone_runs_program_code(&ty));
+                .is_some_and(|ty| !self.ctx.type_defs.clone_may_run_program_code(&ty));
         // Dropping a rack element frees its nodes; MIR can't see that the
         // elements are racks, so the call says so (#2160). `pop` and `remove`
         // hand the rack out instead, and its nodes live on in it.
