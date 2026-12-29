@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// Views through `h.o!`, `(h.o ?? x)`, an element's `?.` and a two-level `?.`
+// chain are refused when the storage is written over while the view is read
+// (tests/compile_errors/optional_field_view_written_over.rk: #2638, #2664,
+// #2665). These are the reads that must keep working.
+
+struct Circle {
+    r: f64
+    tags: Vec<string>
+}
+struct Holder {
+    name: string
+    o: Circle?
+}
+struct Outer {
+    inner: Holder?
+}
+
+func make() -> Outer {
+    return Outer(inner: Holder(name: "h", o: Circle(r: 1.0, tags: ["a", "b"])))
+}
+
+func count(o: Outer) -> usize {
+    return o.inner?.o?.tags?.len() ?? 0
+}
+
+func hand_back(take o: Outer) -> Vec<string>? {
+    return o.inner?.o?.tags
+}
+
+test "a two-level chain reads the inner field" {
+    let o = make()
+    let t = o.inner?.o?.tags
+    assert t!.len() == 2
+    assert count(o) == 2
+}
+
+test "a two-level chain out of an owned value hands it back" {
+    assert hand_back(make())!.len() == 2
+}
+
+test "a write after the view's last read is fine" {
+    mut p = make()
+    let n = p.inner?.o?.tags?.len() ?? 0
+    p.inner = none
+    assert n == 2
+    assert count(p) == 0
+}
+
+test "an unwrapped and a defaulted field read" {
+    mut h = Holder(name: "h", o: Circle(r: 1.0, tags: ["a"]))
+    let a = h.o!.tags.len()
+    let b = (h.o ?? Circle(r: 0.0, tags: Vec.new())).tags.len()
+    h.o = none
+    assert a == 1
+    assert b == 1
+}
+
+test "an element's optional field" {
+    mut hs: Vec<Holder> = Vec.new()
+    hs.push(Holder(name: "h", o: Circle(r: 1.0, tags: ["a"])))
+    let n = hs[0].o?.tags?.len() ?? 0
+    hs[0].o = none
+    assert n == 1
+}

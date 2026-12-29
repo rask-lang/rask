@@ -1738,6 +1738,9 @@ fn result_branches(ty: &Type) -> Vec<Branch> {
         } else if let Some(inner) = side.as_option() {
             push(inner, out, void);
             out.push(Branch::None);
+        } else if let Type::Union(members) = side {
+            // `T or (A | B)` has three branches: `A` and `B` are each one.
+            members.iter().for_each(|m| push(m, out, void));
         } else {
             out.push(Branch::Value(side.clone()));
         }

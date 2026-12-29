@@ -48,7 +48,7 @@ let v4 = splat<f32, 4>(x)               // broadcast a scalar
 |------|-------------|
 | **A1: Element-wise** | All arithmetic operators (`+`, `-`, `*`, `/`, `%`, unary `-`) work lane by lane, each lane exactly as the scalar operator would (DT1) |
 | **A2: Same type required** | Both operands have the same T and N, or one is a scalar T |
-| **A3: Scalar broadcast** | A scalar operand is broadcast to every lane |
+| **A3: Scalar broadcast** | A scalar operand is broadcast to every lane. So is a scalar passed as `.where()`'s `else:` (K1): `v.where(mask, else: 0)`. Other methods taking a vector take only a vector |
 | **A4: Integer lanes check like scalars** | `+`, `-`, `*` and unary `-` on integer lanes panic if any lane overflows (`type.overflow/OV1`); `/` and `%` panic if any divisor lane is zero, or on `MIN / -1` (OV2, OV3). `.wrapping_add(b)`, `.wrapping_sub(b)`, `.wrapping_mul(b)`, `.saturating_add(b)`, `.saturating_sub(b)` and `.saturating_mul(b)` are the opt-outs, lane by lane. Every lane is computed, selected or not, so a division guarded by `.where()` guards the divisor, not the quotient: `(a / b.where(b != 0, else: 1)).where(b != 0, else: 0)` |
 
 <!-- test: skip -->
@@ -84,7 +84,7 @@ let mask: boolx4 = a > b   // [false, false, true, true]
 
 | Rule | Description |
 |------|-------------|
-| **K1: Conditional select** | `a.where(mask, else: b)` picks lane by lane |
+| **K1: Conditional select** | `a.where(mask, else: b)` picks lane by lane. `b` is a vector of `a`'s type, or a scalar that fills every lane (A3) |
 | **K2: Mask operations** | `&`, `\|`, `!` on masks; `.any()`, `.all()`, `.none()`, `.count()` queries |
 
 <!-- test: skip -->

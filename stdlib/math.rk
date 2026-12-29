@@ -79,3 +79,44 @@ extend Lanes<T, N> {
     @builtin
     public func reduce(self, op: func(take T, take T) -> T) -> T {}
 }
+
+// Selection and mask queries (type.simd/K1, K2), and the shifts that mask
+// their amount (BW2). The compiler lowers them lane by lane.
+
+extend Lanes<T, N> {
+    /// Each lane from `self` where `mask` is true and from `else` where it
+    /// is false: `[1, 2, 3, 4].where([true, false, true, false], else:
+    /// [10, 20, 30, 40])` is `[1, 20, 3, 40]` (K1).
+    @builtin
+    @broadcast("else")
+    public func where(self, mask: Lanes<bool, N>, else: Lanes<T, N>) -> Lanes<T, N> {}
+}
+
+extend Lanes<T, N> where T: Integer {
+    /// Every lane shifted left by `n` modulo the lane's bit width, so no
+    /// amount panics (type.overflow/SH2).
+    @builtin
+    public func wrapping_shl(self, n: T) -> Lanes<T, N> {}
+
+    /// Every lane shifted right by `n` modulo the lane's bit width (SH2).
+    @builtin
+    public func wrapping_shr(self, n: T) -> Lanes<T, N> {}
+}
+
+extend Lanes<bool, N> {
+    /// Whether any lane is true (K2).
+    @builtin
+    public func any(self) -> bool {}
+
+    /// Whether every lane is true (K2).
+    @builtin
+    public func all(self) -> bool {}
+
+    /// Whether no lane is true (K2).
+    @builtin
+    public func none(self) -> bool {}
+
+    /// How many lanes are true (K2).
+    @builtin
+    public func count(self) -> usize {}
+}

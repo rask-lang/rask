@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A struct holding an error union (`T or (A | B)`) derives `clone`, `==` and
+// `hash` through each member (#2616). It derived none, and `.clone()` copied
+// the struct in place: the copy shared the original's Vec, so a push to one
+// showed in both, and the leak gate saw the block never released. The
+// `(T or E)?` fields need a result to fill an optional of a result, which
+// the derived clone's `return` does.
+
+struct DivErr {}
+extend DivErr { func message(self) -> string { return "div" } }
+struct ParseErr { d: string }
+extend ParseErr { func message(self) -> string { return self.d } }
+
+struct Holder {
+    r: i64 or (ParseErr | DivErr)
+    xs: Vec<i64>
+}
+
+struct Maybe {
+    f: (string or (ParseErr | DivErr))?
+    g: (i64 or ParseErr)?
+    xs: Vec<i64>
+}
+
+func mk(n: i64) -> string or (ParseErr | DivErr) {
+    if n == 0 { return DivErr() }
+    if n == 1 { return ParseErr(d: "bad") }
+    return "ok"
+}
+
+func num(n: i64) -> i64 or (ParseErr | DivErr) {
+    if n == 0 { return DivErr() }
+    if n == 1 { return ParseErr(d: "bad") }
+    return n
+}
+
+func pe() -> i64 or ParseErr {
+    return ParseErr(d: "g")
+}
+
+func label(m: Maybe) -> string {
+    if m.f? as f {
+        return match f {
+            string as t => "s:{t}",
+            ParseErr as p => "p:{p.d}",
+            DivErr as _ => "d",
+        }
+    }
+    return "none"
+}
+
+test "a clone of a struct holding an error union has its own Vec" {
+    for n in 0..3 {
+        let h = Holder(r: num(n), xs: Vec.from([1]))
+        mut k = h.clone()
+        k.xs.push(2)
+        k.xs[0] = 99
+        assert h.xs.len() == 1
+        assert h.xs[0] == 1
+        assert k.xs.len() == 2
+        assert h == h
+        assert h != k
+        assert h.hash() == h.clone().hash()
+    }
+}
+
+test "a clone of a struct holding an optional error union" {
+    for n in 0..4 {
+        let f: (string or (ParseErr | DivErr))? = if n == 3 { none } else { mk(n) }
+        let g: (i64 or ParseErr)? = if n == 1 { pe() } else { none }
+        let m = Maybe(f: f, g: g, xs: Vec.from([n]))
+        mut c = m.clone()
+        c.xs.push(7)
+        assert label(c) == label(m)
+        assert m.xs.len() == 1
+        assert c.xs.len() == 2
+        assert m == m
+        assert m != c
+    }
+}
