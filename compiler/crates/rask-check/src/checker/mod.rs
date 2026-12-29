@@ -1766,11 +1766,12 @@ impl TypeChecker {
 /// Spellings that reach a name through its module, rewritten to the bare name
 /// they mean before anything reads the program. Both backends run these
 /// declarations, so this is one rewrite instead of one per backend.
-fn drop_module_qualifiers(resolved: ResolvedProgram, decls: &mut [Decl]) -> ResolvedProgram {
+fn drop_module_qualifiers(resolved: ResolvedProgram, decls: &mut [Decl]) -> (ResolvedProgram, PatternModules) {
     heap_calls_allocate(&resolved, decls);
     let resolved = call_module_functions_bare(resolved, decls);
-    strip_module_from_patterns(&resolved, decls);
-    resolved
+    let modules = PatternModules::new(&resolved);
+    modules.type_tests(decls);
+    (resolved, modules)
 }
 
 /// Each `extend` block learns which of its header's words are type
@@ -1887,77 +1888,78 @@ fn call_module_functions_bare(mut resolved: ResolvedProgram, decls: &mut [Decl])
     resolved
 }
 
-/// `r is json.JsonError` becomes `r is JsonError`: a pattern names a type or
-/// a variant, so a module in front of the name only says where the type
-/// lives (structure.modules/IM1), and the bare name is the same type.
-///
-/// Every reader of a pattern took a dotted name for `Enum.Variant`, so the
-/// qualified spelling looked for a variant `JsonError` of an enum called
-/// `json` — the test came back false on both backends, and `is json.JsonError
-/// as e` never bound (#1352).
-///
-/// A module is whatever the program's imports bound as one, so `import json
-/// as j` makes `j.JsonError` the qualified spelling.
-///
-/// Except a type test. A type pattern keeps its module until checking is
-/// done, because while the program is checked a bare `JsonError` means the
-/// program's own type when it declares one, and the module is what says it
-/// doesn't (#1470). A bare `is json.JsonError` is made the same type pattern,
-/// rather than a name the checker would split into enum and variant.
-/// `TypedProgram::attach_derived` drops the module once the bare name means
-/// the stdlib's type again.
-fn strip_module_from_patterns(resolved: &ResolvedProgram, decls: &mut [Decl]) {
-    use rask_ast::expr::{Pattern, PatternKind};
-    use rask_ast::rewrite::{self, Rewrite};
-    use rask_ast::ty::TypeExpr;
+/// The modules a pattern can be spelled through: whatever the program's
+/// imports bound as one, so `import json as j` makes `j.JsonError` the
+/// qualified spelling.
+struct PatternModules(HashMap<String, &'static str>);
 
-    let modules: HashMap<String, &'static str> = resolved
-        .symbols
-        .iter()
-        .filter_map(|s| match &s.kind {
-            rask_resolve::SymbolKind::BuiltinModule { module } => Some((s.name.clone(), module.name())),
-            _ => None,
-        })
-        .collect();
-    if modules.is_empty() {
-        return;
+impl PatternModules {
+    fn new(resolved: &ResolvedProgram) -> Self {
+        PatternModules(
+            resolved
+                .symbols
+                .iter()
+                .filter_map(|s| match &s.kind {
+                    rask_resolve::SymbolKind::BuiltinModule { module } => Some((s.name.clone(), module.name())),
+                    _ => None,
+                })
+                .collect(),
+        )
     }
 
-    struct Strip<'a> {
-        modules: &'a HashMap<String, &'static str>,
-    }
-    impl Strip<'_> {
-        fn strip(&self, name: &mut String) {
-            if let Some((head, tail)) = name.split_once('.') {
-                if self.modules.contains_key(head) {
-                    *name = tail.to_string();
+    /// A bare `is json.JsonError` is a type test, not a name the checker
+    /// would split into enum `json` and variant `JsonError` (#1352).
+    fn type_tests(&self, decls: &mut [Decl]) {
+        use rask_ast::expr::{Pattern, PatternKind};
+        use rask_ast::ty::TypeExpr;
+
+        struct Tests<'a>(&'a HashMap<String, &'static str>);
+        impl rask_ast::rewrite::Rewrite for Tests<'_> {
+            fn pattern(&mut self, p: &mut Pattern) {
+                let PatternKind::Ident(name) = &p.kind else { return };
+                let Some((head, tail)) = name.split_once('.') else { return };
+                let Some(module) = self.0.get(head) else { return };
+                if rask_stdlib::modules::exports_type(module, tail) {
+                    let ty = TypeExpr::Named { path: vec![head.to_string(), tail.to_string()], args: Vec::new() };
+                    p.kind = PatternKind::TypePat { ty, binding: None };
                 }
             }
         }
-
-        /// `json.JsonError`, as the type the module exports.
-        fn module_type(&self, name: &str) -> Option<TypeExpr> {
-            let (head, tail) = name.split_once('.')?;
-            let module = self.modules.get(head)?;
-            rask_stdlib::modules::exports_type(module, tail).then(|| TypeExpr::Named {
-                path: vec![head.to_string(), tail.to_string()],
-                args: Vec::new(),
-            })
+        if !self.0.is_empty() {
+            rask_ast::rewrite::rewrite_decls(decls, &mut Tests(&self.0));
         }
     }
-    impl Rewrite for Strip<'_> {
-        fn pattern(&mut self, p: &mut Pattern) {
-            match &mut p.kind {
-                PatternKind::Ident(name) => match self.module_type(name) {
-                    Some(ty) => p.kind = PatternKind::TypePat { ty, binding: None },
-                    None => self.strip(name),
-                },
-                PatternKind::Constructor { name, .. } | PatternKind::Struct { name, .. } => self.strip(name),
-                _ => {}
+
+    /// `io.IoError.BrokenPipe` → `IoError.BrokenPipe`, once checking is done.
+    ///
+    /// While the program is checked the module stays: a bare `IoError` means
+    /// the program's own type when it declares one, and the module is what
+    /// says this one is the stdlib's. Stripped first, the pattern named the
+    /// program's enum and `match` took the wrong arm (#2298). After
+    /// `TypedProgram::attach_derived` the bare name means the stdlib's type,
+    /// which is what every later pass reads.
+    fn strip(&self, decls: &mut [Decl]) {
+        use rask_ast::expr::{Pattern, PatternKind};
+
+        struct Strip<'a>(&'a HashMap<String, &'static str>);
+        impl rask_ast::rewrite::Rewrite for Strip<'_> {
+            fn pattern(&mut self, p: &mut Pattern) {
+                let (PatternKind::Ident(name) | PatternKind::Constructor { name, .. } | PatternKind::Struct { name, .. }) =
+                    &mut p.kind
+                else {
+                    return;
+                };
+                if let Some((head, tail)) = name.split_once('.') {
+                    if self.0.contains_key(head) {
+                        *name = tail.to_string();
+                    }
+                }
             }
         }
+        if !self.0.is_empty() {
+            rask_ast::rewrite::rewrite_decls(decls, &mut Strip(&self.0));
+        }
     }
-    rewrite::rewrite_decls(decls, &mut Strip { modules: &modules });
 }
 
 /// Type-check a program. Always returns the (partial) TypedProgram, with
@@ -1977,7 +1979,7 @@ pub fn typecheck(
     operator_calls: &std::collections::HashSet<NodeId>,
     target: rask_ast::Target,
 ) -> (TypedProgram, Vec<TypeError>) {
-    let resolved = drop_module_qualifiers(resolved, decls);
+    let (resolved, pattern_modules) = drop_module_qualifiers(resolved, decls);
     write_header_params(&resolved, decls);
     let decided_branches = crate::const_branches::decide(decls, &resolved);
     let mut checker = TypeChecker::new(resolved, target);
@@ -2032,6 +2034,7 @@ pub fn typecheck(
     errors.extend(crate::pointer_stores::check(decls, &typed));
     errors.extend(crate::c_callbacks::check(decls, &typed));
     typed.attach_derived(decls);
+    pattern_modules.strip(decls);
     // After the rewrite: placed arguments are in parameter order there. The
     // stdlib's bodies get the same rewrite where the backends take their copy
     // (`rewrite_checked_nodes`), so they're read after it here too.

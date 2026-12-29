@@ -2709,7 +2709,11 @@ impl TypeTable {
         if let Some(target) = self.alias_target_name(name) {
             return self.resolve_name(&target);
         }
-        None
+        // `io.IoError`: a module-qualified pattern keeps its module while the
+        // program is checked, because the bare name means the program's own
+        // type when it declares one (#2298).
+        let (module, member) = name.split_once('.')?;
+        self.module_type_id(module, member)
     }
 
     /// Check if a type name refers to a `@resource` struct.
