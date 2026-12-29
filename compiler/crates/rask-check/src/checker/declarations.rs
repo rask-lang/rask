@@ -549,6 +549,9 @@ impl TypeChecker {
     fn record_fn_bounds(&mut self, decl: &Decl) {
         let DeclKind::Fn(f) = &decl.kind else { return };
         let Some(&sym_id) = self.resolved.decl_symbols.get(&decl.id) else { return };
+        if f.attrs.iter().any(|a| a.is("lanewise")) {
+            self.lanewise_fns.insert(sym_id);
+        }
         let params = signature_type_param_names(f);
         let bounds: std::collections::HashMap<String, Vec<TypeExpr>> = f
             .type_params
@@ -1892,10 +1895,7 @@ impl TypeChecker {
         // `struct Wrapper<T>` leaves them out of the block header entirely, and
         // reading only `Wrapper` would make `T` look like the method's own —
         // a second variable per call, shadowing the one the receiver bound.
-        let decl_params = self
-            .types
-            .get(type_id)
-            .map(|d| d.type_params().to_vec())
+        let decl_params = Some(self.types.declared_type_params(type_id))
             .filter(|p| !p.is_empty())
             .unwrap_or_else(|| header_type_params(i, &self.types));
 
@@ -3135,7 +3135,7 @@ impl TypeChecker {
             })
             .collect();
 
-        let param_names = m
+        let param_names: Vec<String> = m
             .params
             .iter()
             .filter(|p| p.name != "self")
@@ -3155,8 +3155,16 @@ impl TypeChecker {
             .map(|t| resolve_type_expr(t, &self.types).unwrap_or(Type::Error))
             .unwrap_or(Type::Unit);
 
+        let broadcast = m
+            .attrs
+            .iter()
+            .filter(|a| a.is("broadcast"))
+            .filter_map(|a| a.positional()?.string())
+            .filter_map(|n| param_names.iter().position(|p| *p == n))
+            .collect();
         MethodSig {
             param_names,
+            broadcast,
             doc: m.doc.clone(),
             origin: rask_types::MethodOrigin::Declared,
             decl: (m.id != rask_ast::NodeId::DUMMY).then_some(m.id),
@@ -3489,6 +3497,7 @@ impl TypeChecker {
             let declared = |name: &str| declared.contains(name);
             let sig = |name: &str, self_param: SelfParam, params: Vec<(Type, ParamMode)>, ret: Type| MethodSig {
                 param_names: Vec::new(),
+                broadcast: Vec::new(),
                 origin: rask_types::MethodOrigin::Structural,
                 decl: None,
                 effect: Default::default(),
@@ -4805,9 +4814,8 @@ pub fn header_type_params(i: &ImplDecl, types: &crate::TypeTable) -> Vec<String>
     let declared: Vec<String> = i
         .target_ty
         .name()
-        .and_then(|n| types.get_type_id(&n))
-        .and_then(|id| types.get(id))
-        .map(|d| d.type_params().to_vec())
+        .and_then(|n| types.get_type_id(&n).or_else(|| types.lanes_block_id(&n)))
+        .map(|id| types.declared_type_params(id))
         .unwrap_or_default();
     let args = i.target_ty.args();
     let mut out: Vec<String> = if args.is_empty() {

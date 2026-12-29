@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: bit operators on float or bool lanes, a vector shift amount,
+// mask queries on a non-mask, `.where()` with a different vector type, and
+// lane-wise `min` on two different vector types (type.simd/BW1, BW2, K1,
+// K2, MM1).
+
+import math.f32x4
+import math.i32x4
+import math.boolx4
+
+func main() {
+    let f: f32x4 = [1.0, 2.0, 3.0, 4.0]
+    let x: i32x4 = [1, 2, 3, 4]
+    let m: boolx4 = x > 2
+    // ERROR: `&` is for integer lanes [E0313]
+    let a = f & f
+    // ERROR: `^` on a mask is not one of K2's operations [E0313]
+    let b = m ^ m
+    // ERROR: the shift amount is one scalar, not a vector [E0308]
+    let c = x << x
+    // ERROR: `.any()` is a mask's query [E0313]
+    let d = f.any()
+    // ERROR: `else:` must be the receiver's own type [E0308]
+    let e = x.where(m, else: f)
+    // ERROR: both sides of a lane-wise `min` are the same vector type [E0308]
+    let g = min(x, f)
+}

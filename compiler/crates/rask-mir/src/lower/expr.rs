@@ -3332,6 +3332,9 @@ impl<'a> MirLowerer<'a> {
     }
 
     fn lower_call(&mut self, expr: &Expr, func: &Expr, args: &[CallArg]) -> Result<TypedOperand, LoweringError> {
+            if self.ctx.typed.is_some_and(|t| t.lanewise_calls.contains(&expr.id)) {
+                return self.lower_lanewise_call(expr, args);
+            }
             // `Id(5)` on a nominal newtype is the value, not a call — there
             // is no `Id` function to dispatch to (#445). A function or closure
             // that returns an `Id` is a call: the checker resolved it to one,
@@ -9871,6 +9874,9 @@ impl<'a> MirLowerer<'a> {
         if let Some(reduced) = self.lower_lane_reduction(method, args, obj_op, elem, lanes)? {
             return Ok(Some(reduced));
         }
+        if let Some(done) = self.lower_lane_mask_method(method, args, obj_op, elem, lanes)? {
+            return Ok(Some(done));
+        }
         let elem_size = rask_layout::size_of(elem, self.ctx.target());
         enum Op {
             Binary(crate::operand::BinOp, MirOperand, bool),
@@ -9878,7 +9884,14 @@ impl<'a> MirLowerer<'a> {
             // `clone` (T6): the lanes copied into a fresh vector.
             Copy,
         }
-        let op = match (operator_method_to_binop(method), operator_method_to_unaryop(method), args) {
+        // type.simd/BW2: the wrapping shifts are lane-wise shifts that mask
+        // the amount, the scalar `.wrapping_shl(n)` once per lane.
+        let bin = operator_method_to_binop(method).or(match method {
+            "wrapping_shl" => Some(crate::operand::BinOp::WrappingShl),
+            "wrapping_shr" => Some(crate::operand::BinOp::WrappingShr),
+            _ => None,
+        });
+        let op = match (bin, operator_method_to_unaryop(method), args) {
             (Some(bin), _, [arg]) => {
                 let (rhs, rhs_ty) = self.lower_expr(&arg.expr)?;
                 Op::Binary(bin, rhs, matches!(rhs_ty, MirType::SimdVector { .. }))
@@ -9930,6 +9943,151 @@ impl<'a> MirLowerer<'a> {
             }));
         }
         Ok(Some((MirOperand::Local(result), vec_ty)))
+    }
+
+    /// Each lane of a vector, read into its own local.
+    fn lanes_of(&mut self, vector: &MirOperand, elem: &MirType, lanes: u32) -> Vec<MirOperand> {
+        let elem_size = rask_layout::size_of(elem, self.ctx.target());
+        (0..lanes)
+            .map(|i| {
+                let lane = self.builder.alloc_temp(elem.clone());
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst: lane,
+                    rvalue: MirRValue::ArrayIndex {
+                        base: vector.clone(),
+                        index: MirOperand::Constant(MirConst::Int(i as i64)),
+                        elem_size,
+                    },
+                }));
+                MirOperand::Local(lane)
+            })
+            .collect()
+    }
+
+    /// type.simd/MM1: `min(a, b)` on two vectors is the scalar function,
+    /// called once per lane. The checker bound the callee's type parameter to
+    /// the lane type, so the call target is the scalar instance (`min<f32>`)
+    /// and its body's total order decides each lane.
+    fn lower_lanewise_call(&mut self, expr: &Expr, args: &[CallArg]) -> Result<TypedOperand, LoweringError> {
+        let vec_ty = self.lookup_expr_type(expr).ok_or_else(|| LoweringError::no_checked_type("lane-wise call"))?;
+        let MirType::SimdVector { elem, lanes } = &vec_ty else {
+            return Err(LoweringError::InvalidConstruct(format!(
+                "internal compiler error: lane-wise call gives a `{vec_ty:?}`, not a vector"
+            )));
+        };
+        let (elem, lanes) = ((**elem).clone(), *lanes);
+        let callee = self.ctx.call_target(expr.id).ok_or_else(|| {
+            LoweringError::InvalidConstruct("internal compiler error: lane-wise call names no function".to_string())
+        })?;
+        // Every argument is evaluated whole, in the order written, before
+        // any lane is computed. The function takes its arguments, so a vector
+        // that moves (`f32x8`, type.simd/T6) moves into the call: it goes on
+        // the way a struct literal's part does, and using it afterwards is a
+        // use after move. The per-lane calls only read scalars out of it, so
+        // nothing else would show the move check that it went.
+        let mut vectors = Vec::with_capacity(args.len());
+        for a in args {
+            let (op, _) = self.lower_literal_part(&a.expr, false)?;
+            vectors.push(op);
+        }
+        let per_arg: Vec<Vec<MirOperand>> = vectors.iter().map(|v| self.lanes_of(v, &elem, lanes)).collect();
+        let size = rask_layout::size_of(&elem, self.ctx.target());
+        let result = self.builder.alloc_temp(vec_ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: result }));
+        for i in 0..lanes as usize {
+            let lane = self.builder.alloc_temp(elem.clone());
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: Some(lane),
+                func: self.ctx.call_ref(callee.clone()),
+                args: per_arg.iter().map(|lanes| lanes[i].clone()).collect(),
+            }));
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
+                addr: result,
+                offset: i as u32 * size,
+                value: MirOperand::Local(lane),
+                store_size: size,
+                field: None,
+            }));
+        }
+        Ok((MirOperand::Local(result), vec_ty))
+    }
+
+    /// type.simd/K1 `a.where(mask, else: b)` and the K2 queries `.any()`,
+    /// `.all()`, `.none()`, `.count()`, or `None` for any other method.
+    fn lower_lane_mask_method(
+        &mut self,
+        method: &str,
+        args: &[CallArg],
+        obj_op: &MirOperand,
+        elem: &MirType,
+        lanes: u32,
+    ) -> Result<Option<TypedOperand>, LoweringError> {
+        use crate::operand::BinOp;
+        match (method, args) {
+            ("where", [mask, other]) => {
+                // Both operands are evaluated whole, in the order written:
+                // every lane is computed whichever the mask picks (A4).
+                let (mask, _) = self.lower_expr(&mask.expr)?;
+                let (other, other_ty) = self.lower_expr(&other.expr)?;
+                let picks = self.lanes_of(&mask, &MirType::Bool, lanes);
+                let mine = self.lanes_of(obj_op, elem, lanes);
+                // A scalar `else:` fills every lane (A3).
+                let theirs = match other_ty {
+                    MirType::SimdVector { .. } => self.lanes_of(&other, elem, lanes),
+                    _ => vec![other; lanes as usize],
+                };
+                let size = rask_layout::size_of(elem, self.ctx.target());
+                let vec_ty = MirType::SimdVector { elem: Box::new(elem.clone()), lanes };
+                let result = self.builder.alloc_temp(vec_ty.clone());
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: result }));
+                for (i, ((pick, a), b)) in picks.into_iter().zip(mine).zip(theirs).enumerate() {
+                    let lane = self.builder.alloc_temp(elem.clone());
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: lane, rvalue: MirRValue::Use(b) }));
+                    self.assign_when(pick, lane, a);
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
+                        addr: result,
+                        offset: i as u32 * size,
+                        value: MirOperand::Local(lane),
+                        store_size: size,
+                        field: None,
+                    }));
+                }
+                Ok(Some((MirOperand::Local(result), vec_ty)))
+            }
+            ("any" | "all" | "none", []) => {
+                let vals = self.lanes_of(obj_op, elem, lanes);
+                let op = if method == "all" { BinOp::BitAnd } else { BinOp::BitOr };
+                let mut vals = vals.into_iter();
+                let first = vals.next().unwrap_or(MirOperand::Constant(MirConst::Bool(method == "all")));
+                let folded = vals.fold(first, |acc, v| self.lane_binop(op, acc, v, &MirType::Bool));
+                let answer = if method == "none" {
+                    let flipped = self.builder.alloc_temp(MirType::Bool);
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                        dst: flipped,
+                        rvalue: MirRValue::UnaryOp { op: crate::operand::UnaryOp::Not, operand: folded },
+                    }));
+                    MirOperand::Local(flipped)
+                } else {
+                    folded
+                };
+                Ok(Some((answer, MirType::Bool)))
+            }
+            ("count", []) => {
+                let vals = self.lanes_of(obj_op, elem, lanes);
+                let mut total = MirOperand::Constant(MirConst::Int(0));
+                for v in vals {
+                    let one = self.builder.alloc_temp(MirType::U64);
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                        dst: one,
+                        rvalue: MirRValue::Cast { value: v, target_ty: MirType::U64 },
+                    }));
+                    // At most N lanes, so it can't overflow.
+                    total = self.lane_binop(BinOp::WrappingAdd, total, MirOperand::Local(one), &MirType::U64);
+                }
+                Ok(Some((total, MirType::U64)))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// `!mask`: a new mask with every lane flipped.
