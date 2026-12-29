@@ -52,3 +52,4 @@ tests/packages/*/app/rask.lock
 # the tutorials) into placeholder source files under a literal `https:` path.
 # Generated on every build, never content.
 docs/book/src/https:/
+tools/fuzz/out/
