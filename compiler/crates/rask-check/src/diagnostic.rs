@@ -2181,7 +2181,7 @@ impl ToDiagnostic for crate::TypeError {
                     .with_code("E0979")
                     .with_primary(*span, because)
                     .with_help("build each element on its own: push them into a `Vec` in a loop")
-                    .with_why("every slot of `[x; n]` gets a copy of the same `x`, so `x` must be plain data: a type that copies, or a tuple, array or optional of one. A value that owns something would end up with n owners [mem.value/VS11, VS5d]")
+                    .with_why("every slot of `[x; n]` gets a copy of the same `x`, so `x` must be plain data: a type that copies, or a tuple, array or optional of one, and a `@copies` type at any size. A value that owns something would end up with n owners [mem.value/VS11, VS5d]")
             }
 
             CopiesTooBig { type_name, size, field, generic, attr_span, span } => {

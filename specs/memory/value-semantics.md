@@ -130,7 +130,7 @@ let t3 = t2.clone()            // OK: explicit clone
 |------|-------------|
 | **VS8: Copy is never implemented** | There is no `extend Copy`. A user type gets it from `@copies` and nowhere else |
 | **VS9: Copy is special** | Compiler-known interface that affects codegen and assignment semantics |
-| **VS11: Array repeat copies** | `[x; n]` puts a copy of `x` in every slot, so `x`'s type must be plain data (VS5d): `[0u8; 64]`, and `[[0i64; 8]; 8]` for a grid. A value that owns something would have n owners; build such elements one at a time (a loop pushing into a `Vec`). The length is part of the array's type, so `n` is a literal or a module `const` (E0984) |
+| **VS11: Array repeat copies** | `[x; n]` puts a copy of `x` in every slot, so `x`'s type must be plain data (VS5d): `[0u8; 64]`, and `[[0i64; 8]; 8]` for a grid. Here a `@copies` type counts as plain data at any size when its fields are plain data: the 16-byte cap (CP3) keeps a hidden copy cheap, and a repeat writes its n copies out, so `[Pair<i128>(a: x, b: x); 4]` repeats as `[(x, x); 4]` does. A value that owns something would have n owners; build such elements one at a time (a loop pushing into a `Vec`). The length is part of the array's type, so `n` is a literal or a module `const` (E0984) |
 | **VS12: A value is at most 64 KiB** | Any value can sit in a stack frame, and a task's stack is 1 MiB. A type over 64 KiB is a compile error (E0980): an array, or a struct, tuple or enum whose parts add up past it. Large parts belong on the heap, in a `Vec` or a `Heap`. Every target and backend has the same limit |
 
 <!-- test: skip -->
