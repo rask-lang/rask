@@ -298,8 +298,8 @@ pub enum Finding {
     /// A `mutate` parameter handed on and not given a new value before a
     /// return, so the caller gets its variable back empty.
     /// `early`: the `try` whose early return leaves it empty, when that's
-    /// the exit at fault.
-    MutateLeftEmpty { name: String, consumed_at: Span, declared_at: Span, maybe: bool, early: Option<Span> },
+    /// the exit at fault. `by_instance` as for `GaveAwayBorrowed`.
+    MutateLeftEmpty { name: String, consumed_at: Span, declared_at: Span, maybe: bool, early: Option<Span>, by_instance: bool },
     /// A value that has to be consumed still held where the function ends,
     /// along every path (`maybe` false) or some. `heap` when it is a
     /// `Heap`, whose fix is `drop` rather than a consuming method.
@@ -360,6 +360,8 @@ pub enum Finding {
         /// The statement writes into the part, not reads it: `o.a.n = 5`.
         write: bool,
         at: Span,
+        /// The part moves only at this generic instance's type.
+        by_instance: bool,
     },
     /// A view into a parameter the caller still owns, returned.
     /// An element a container lends, handed to the caller.
@@ -960,6 +962,7 @@ impl Frame<'_> {
                     declared_at: d.at,
                     maybe: g.maybe_moved(),
                     early,
+                    by_instance: self.by_instance(d.local),
                 });
             }
         }

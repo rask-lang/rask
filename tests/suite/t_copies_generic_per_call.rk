@@ -85,3 +85,39 @@ test "type.generics/G1b — a vector that fits copies in the body" {
     let f: f32 = 1.25
     assert quad(f) == 2.5
 }
+
+func in_closure<T: Copy>(take p: Pair<T>) -> T {
+    let f = || {
+        let x = p
+        let y = p
+        return Pair(a: y.b, b: x.a)
+    }
+    return f().a
+}
+
+func drain<T: Copy>(mutate p: Pair<T>) -> T {
+    let x = p
+    return x.a
+}
+
+struct Holder<T> {
+    p: Pair<T>
+    n: i64
+}
+
+func part_twice<T: Copy>(take h: Holder<T>, mutate out: Vec<Pair<T>>) -> T {
+    out.push(h.p)
+    return h.p.a
+}
+
+test "type.generics/G1b — closures, mutate params and fields that fit copy in the body" {
+    let p: Pair<i32> = Pair(a: 1, b: 2)
+    assert in_closure(p) == 2
+    mut q: Pair<i32> = Pair(a: 5, b: 6)
+    assert drain(mutate q) == 5
+    assert q.b == 6
+    mut out: Vec<Pair<i32>> = Vec.new()
+    let h = Holder(p: p, n: 1)
+    assert part_twice(h, mutate out) == 1
+    assert out.len() == 1
+}

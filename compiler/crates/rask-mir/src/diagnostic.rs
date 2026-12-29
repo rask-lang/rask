@@ -733,10 +733,35 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         None,
                         format!("clone `{name}` in `{func}` before handing it on, or declare it `take`"),
                     ),
-                    BorrowedFieldEscapes { root, .. } => (
-                        format!("returns `{root}`, which it only borrowed"),
+                    BorrowedFieldEscapes { path, root, .. } => (
+                        format!("returns `{path}`, which it only borrowed"),
                         None,
-                        format!("return `{root}.clone()` in `{func}`, or declare it `take`"),
+                        format!("return `{path}.clone()` in `{func}`, or declare `{root}` `take`"),
+                    ),
+                    ConsumeBorrowedCapture { name, .. } => (
+                        format!("hands on `{name}` inside a closure that only borrowed it"),
+                        None,
+                        format!("clone `{name}` in the closure in `{func}` before handing it on"),
+                    ),
+                    BorrowedCaptureEscapes { path, .. } => (
+                        format!("returns `{path}` from a closure that only borrowed it"),
+                        None,
+                        format!("return `{path}.clone()` from the closure in `{func}`"),
+                    ),
+                    ConsumeLentPart { path, .. } | FieldViewStored { path, .. } => (
+                        format!("hands on `{path}`, part of a value it only borrowed"),
+                        None,
+                        format!("hand on `{path}.clone()` in `{func}`"),
+                    ),
+                    PartMissing { path, .. } => (
+                        format!("reads `{path}` after handing it on"),
+                        None,
+                        format!("hand on `{path}.clone()` in `{func}`"),
+                    ),
+                    MutateParamLeftEmpty { name, .. } => (
+                        format!("hands on `{name}` and gives the caller back nothing"),
+                        None,
+                        format!("hand on `{name}.clone()` in `{func}`, or put a new value in `{name}` before returning"),
                     ),
                     LentValueGivenAway { call, holder, .. } => (
                         format!("gives away `{call}`, which `{holder}` still holds"),

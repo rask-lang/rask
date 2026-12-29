@@ -1155,7 +1155,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         at,
                     ),
                 },
-                Finding::MutateLeftEmpty { name, consumed_at, declared_at, maybe, early } => {
+                Finding::MutateLeftEmpty { name, consumed_at, declared_at, maybe, early, .. } => {
                     (K::MutateParamLeftEmpty { name, consumed_at, declared_at, maybe, early }, consumed_at)
                 }
                 Finding::CarriesLinear { name, ty, at } => {
@@ -1293,7 +1293,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (K::EnsureReadsMoved { name, why, ensure_at }, at)
                 }
-                Finding::PartMissing { path, root, whole, moved_at, into, kept, reader, when, named, write, at } => {
+                Finding::PartMissing { path, root, whole, moved_at, into, kept, reader, when, named, write, at, .. } => {
                     // Only a name the program wrote: an instance (`show$Request#190`)
                     // or the method behind `==` says nothing to the reader.
                     let reader = reader
@@ -1531,7 +1531,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
             // element, and saying so again for the `clone` inside it adds
             // nothing.
             let mut copy_reported = false;
-            blame_instance(j, &mut path, &findings, &functions, &calls, &mut |chain, blamed, inst| {
+            blame_instance(j, &mut path, &findings, &functions, &made_inside, &calls, &mut |chain, blamed, inst| {
                 use rask_mir::check::Finding;
                 use rask_mir::check::error::OwnershipErrorKind as K;
                 let kind = match blamed {
@@ -1656,8 +1656,11 @@ fn moved_by_instance(finding: &rask_mir::check::Finding) -> bool {
     use rask_mir::check::Finding;
     match finding {
         Finding::UseAfterMove(u) => matches!(u.cause, rask_check::MoveCause::AtInstance(_)),
-        Finding::GaveAwayBorrowed { by_instance, .. } | Finding::ReturnedBorrowed { by_instance, .. } => *by_instance,
-        Finding::ViewStored { view, .. } => view.by_instance,
+        Finding::GaveAwayBorrowed { by_instance, .. }
+        | Finding::ReturnedBorrowed { by_instance, .. }
+        | Finding::MutateLeftEmpty { by_instance, .. }
+        | Finding::PartMissing { by_instance, .. } => *by_instance,
+        Finding::ViewStored { view, .. } | Finding::ViewReturned { view, .. } => view.by_instance,
         _ => false,
     }
 }
@@ -1671,13 +1674,24 @@ fn blame_instance<'f, I: Iterator<Item = (usize, Span)>>(
     path: &mut Vec<usize>,
     findings: &'f [Vec<rask_mir::check::Finding>],
     functions: &'f [rask_mir::MirFunction],
+    made_inside: &HashMap<usize, Vec<usize>>,
     calls: &impl Fn(usize) -> I,
     report: &mut impl FnMut(Vec<String>, Blamed<'f>, &'f rask_mir::InstanceOf),
 ) {
     let chain = |path: &[usize]| path.iter().filter_map(|&k| functions[k].instance.as_ref().map(|x| x.generic.clone())).collect::<Vec<_>>();
     let Some(inst) = functions[j].instance.as_ref() else { return };
-    for f in findings[j].iter().filter(|f| blamed_on_caller(&functions[j], f)) {
-        report(chain(path), Blamed::Finding(f), inst);
+    // A closure or `spawn` body made in this copy is lowered as a function
+    // of its own, and moves at the caller's types the same way.
+    let mut bodies = vec![j];
+    let mut next = 0;
+    while next < bodies.len() {
+        bodies.extend(made_inside.get(&bodies[next]).into_iter().flatten().copied());
+        next += 1;
+    }
+    for &k in &bodies {
+        for f in findings[k].iter().filter(|f| blamed_on_caller(&functions[k], f)) {
+            report(chain(path), Blamed::Finding(f), inst);
+        }
     }
     for loss in &inst.element_losses {
         report(chain(path), Blamed::Element(loss), inst);
@@ -1696,7 +1710,7 @@ fn blame_instance<'f, I: Iterator<Item = (usize, Span)>>(
             continue;
         }
         path.push(k);
-        blame_instance(k, path, findings, functions, calls, report);
+        blame_instance(k, path, findings, functions, made_inside, calls, report);
         path.pop();
     }
 }
