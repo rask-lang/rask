@@ -120,6 +120,25 @@ pub enum TypeError {
         hint: Option<String>,
         span: Span,
     },
+    /// Inference finished with a value's type argument still open, and
+    /// which body runs depends on it: the method (or the interface's
+    /// methods) comes from blocks written for particular instances
+    /// (`extend Opt<string>`). A named binding gets `UnresolvedType` instead,
+    /// at the binding; this is for a temporary, which nothing else reports
+    /// (#2568).
+    #[error("couldn't work out which `{ty}` this is")]
+    UnsettledInstance {
+        /// The type's name, without the open argument.
+        ty: String,
+        /// What needs the body, as the start of a sentence: "`greet` has a
+        /// body", or "`any Shout`'s methods have a body" for a box.
+        used_as: String,
+        /// The headers of the blocks that could supply it.
+        headers: Vec<String>,
+        /// A header with every argument written out, to show as the fix.
+        example: Option<String>,
+        span: Span,
+    },
     #[error("arity mismatch: expected {expected} arguments, found {found}")]
     ArityMismatch {
         expected: usize,
@@ -2124,6 +2143,22 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// type.generics/OC1, OC2: a use of the `hash` or `compare` that the
+    /// type's written `eq` cancelled.
+    #[error("`{ty}` has no `{method}`: its written `eq` cancelled the derived one")]
+    EqCancelled {
+        ty: Type,
+        /// `hash` or `compare`.
+        method: &'static str,
+        /// What wanted it, for the label: "`hash` is called here", "a Map key is hashed".
+        wanted_by: String,
+        eq_at: Span,
+        /// The package that declares `ty`, when it isn't the one using it:
+        /// only it can add the missing method (XC1).
+        owner: Option<String>,
+        span: Span,
+    },
+
     /// type.generics/HA1, HA4: a Map key, or a Set value, has to be Hashable.
     #[error("`{key}` can't key a {container}")]
     UnhashableKey {
@@ -2537,6 +2572,7 @@ impl TypeError {
                 *to = f(to);
             }
             UnhashableKey { key, .. } => *key = f(key),
+            EqCancelled { ty, .. } => *ty = f(ty),
             NoEquality { ty, part, .. } => {
                 *ty = f(ty);
                 *part = f(part);
@@ -2621,6 +2657,7 @@ impl TypeError {
             | AmbiguousConformance { .. }
             | SerializationOptedOut { .. }
             | UnresolvedType { .. }
+            | UnsettledInstance { .. }
             | ArityMismatch { .. }
             | ArgPlacement { .. }
             | StructPatternByPosition { .. }

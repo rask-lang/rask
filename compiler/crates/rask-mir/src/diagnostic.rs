@@ -1682,6 +1682,10 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                             (H::Vec, false) => format!("take the element out first: `let e = {}.remove(i)` — then its fields are yours", c),
                             (H::Map, false) => format!("take the entry out first: `let e = {}.remove(key)` — then its fields are yours", c),
                             (H::Rack, false) => format!("take the node out first: `let n = {}.take(link)` — then its fields are yours", c),
+                            (H::Array, _) => format!(
+                                "hand on a copy: `{}.clone()` — a fixed array frees each element whole, so no part of one can leave it",
+                                path
+                            ),
                             (H::Other, false) => format!(
                                 "take the element out of `{}` first (`remove`, `pop`, or a `consume` walk) — then its fields are yours",
                                 c
@@ -2249,7 +2253,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 "`init` here would lose the value `{}` holds",
                 pointee
             ))
-            .with_code("E1010")
+            .with_code("E1011")
             .with_primary(self.span, format!("`{}` holds a live value, and `init` drops nothing", pointee))
             .with_fix(format!("`let old = p.replace(v)` puts `v` in `{}` and hands the old value back", pointee))
             .with_why(

@@ -8,7 +8,7 @@ func string_var() {
     mut s = "a".to_uppercase()
     unsafe {
         let p = &s
-        p.init("b".to_uppercase())       // ERROR: init over a live string [E1010]
+        p.init("b".to_uppercase())       // ERROR: init over a live string [E1011]
     }
     println(s)
 }
@@ -18,7 +18,7 @@ func copied_pointer() {
     unsafe {
         let p = &b
         let q = p
-        q.init(Bag(items: Vec.from([1])))   // ERROR: init over a live Bag [E1010]
+        q.init(Bag(items: Vec.from([1])))   // ERROR: init over a live Bag [E1011]
     }
     println(b.items.len())
 }
@@ -27,7 +27,7 @@ func field_pointer() {
     mut b = Bag(items: Vec.new())
     unsafe {
         let f = &b.items
-        f.init(Vec.from([2]))            // ERROR: init over a live field [E1010]
+        f.init(Vec.from([2]))            // ERROR: init over a live field [E1011]
     }
     println(b.items.len())
 }

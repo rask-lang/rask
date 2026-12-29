@@ -431,7 +431,7 @@ pub enum Finding {
     /// A write through a raw pointer into a place a block holds (E0931).
     PointerWriteUnderView { pointee: String, holder_span: Span, in_loop: bool, at: Span },
     /// `p.init(v)` with an owning `T` through a pointer made by `&x`: `x`
-    /// holds a live value, and `init` drops nothing (E1010).
+    /// holds a live value, and `init` drops nothing (E1011).
     InitOverLive { pointee: String, at: Span },
     /// A delete that picks its own victims in a rack the caller handed over
     /// without `deleting` (E0329).
@@ -2235,6 +2235,7 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         let mut below = unwrapped;
         let mut at = Some(0u32);
         let mut block: Option<(LocalId, Option<u32>)> = None;
+        let mut placed: Option<String> = None;
         loop {
             match def_of(cur) {
                 Some(MirStmtKind::Assign { rvalue: MirRValue::Field { base: MirOperand::Local(b), byte_offset, .. }, .. }) => {
@@ -2270,6 +2271,11 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
                 // where it sits.
                 Some(MirStmtKind::BindPlace { addr, .. }) => {
                     below = true;
+                    // Held by the array's own bytes: an element of a fixed
+                    // array, not a copy of one being walked.
+                    if let Some(h) = func.holds.iter().find(|h| h.part.is_some() && h.binding.as_ref().is_some_and(|(b, _)| *b == cur)) {
+                        placed = Some(h.collection.clone());
+                    }
                     at = None;
                     cur = *addr;
                 }
@@ -2289,7 +2295,18 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         if !below {
             return None;
         }
-        let lender = frame.lender(cur, true)?;
+        // `with c[0] as s`, `for mutate s in c` over a fixed array `c` this
+        // frame owns: `s` is the element where it sits. The array frees each
+        // element whole when it goes, so a part handed on out of `s` would
+        // be freed again (#2527). A lent array is the lender's case below.
+        let lender = match frame.lender(cur, true) {
+            Some(lender) => lender,
+            None if placed.is_some() => {
+                let container = placed.unwrap_or_default();
+                return Some((path, Holder::Element { container, kind: crate::check::error::Holds::Array }, cur, None));
+            }
+            None => return None,
+        };
         let (place, at) = block.unwrap_or((cur, at));
         Some((path, Holder::Lent { root: frame.name_of(cur), lender }, place, at))
     };
