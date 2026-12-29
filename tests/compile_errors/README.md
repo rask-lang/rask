@@ -151,6 +151,7 @@ go down.
 | [method_outside_interface.rk](method_outside_interface.rk) | A plain method inside an `implements` block (E0893, CD2) — the block is the contract, so the helper is sent to `extend T { }` |
 | [method_not_for_receiver.rk](method_not_for_receiver.rk) | A method whose `extend` header doesn't fit the receiver (E0981, std.reflect/R5): `flatten` on a `Sequence<Vec<T>>`, `to_map` on a sequence of non-pairs. The lookup fell back to the stdlib's stub list, which ignores headers, so both compiled (#2045) |
 | [map_key_hashable.rk](map_key_hashable.rk) | A Map key that isn't Hashable (E0834, HA1/HA4, #812) — a nominal newtype with no `implements …` clause, a float, a struct with a float field; each gets the way out that fits it |
+| [eq_cancels_hash_and_compare.rk](eq_cancels_hash_and_compare.rk) | A struct that writes its own `eq` loses the derived `hash` and `compare` (OC1), so `.hash()`, `.compare()`, `<`, a Map key and a `Hashable` or `Comparable` bound each say which `eq` cancelled them and how to declare one that agrees (E1010, OC2, #2554) |
 | [generic_arg_identity.rk](generic_arg_identity.rk) | A user type as a generic argument keeps its identity — a wrong Map key or value on `Map<K, V>.new()` (E0392/E0308, #812) |
 | [type_mismatch_arg.rk](type_mismatch_arg.rk) | Wrong argument type |
 | [type_mismatch_return.rk](type_mismatch_return.rk) | Wrong return type |

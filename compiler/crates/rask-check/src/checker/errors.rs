@@ -2136,6 +2136,22 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// type.generics/OC1, OC2: a use of the `hash` or `compare` that the
+    /// type's written `eq` cancelled.
+    #[error("`{ty}` has no `{method}`: its written `eq` cancelled the derived one")]
+    EqCancelled {
+        ty: Type,
+        /// `hash` or `compare`.
+        method: &'static str,
+        /// What wanted it, for the label: "`hash` is called here", "a Map key is hashed".
+        wanted_by: String,
+        eq_at: Span,
+        /// The package that declares `ty`, when it isn't the one using it:
+        /// only it can add the missing method (XC1).
+        owner: Option<String>,
+        span: Span,
+    },
+
     /// type.generics/HA1, HA4: a Map key, or a Set value, has to be Hashable.
     #[error("`{key}` can't key a {container}")]
     UnhashableKey {
@@ -2549,6 +2565,7 @@ impl TypeError {
                 *to = f(to);
             }
             UnhashableKey { key, .. } => *key = f(key),
+            EqCancelled { ty, .. } => *ty = f(ty),
             NoEquality { ty, part, .. } => {
                 *ty = f(ty);
                 *part = f(part);
