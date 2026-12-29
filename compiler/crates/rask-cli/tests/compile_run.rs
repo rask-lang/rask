@@ -12258,3 +12258,14 @@ fn a_field_capture_leaves_sibling_fields_free() {
     let (out, err, code) = run_capture("--native", "field_capture_beside_writes.rk");
     assert_eq!((out.as_str(), code), ("2\n2 3\n", 0), "{err}");
 }
+
+/// A `try` before a borrowing task's join suggests keeping the result, not
+/// `ensure`, which would make the task carry what it borrows (#2295).
+#[test]
+fn a_try_before_a_borrowing_join_suggests_joining_first() {
+    let (failed, out) = compile_error_output("try_before_borrowing_join.rk");
+    assert!(failed, "{out}");
+    assert!(out.contains("error[E0881]"), "{out}");
+    assert!(out.contains("keep this call's result and `try` it after the join"), "{out}");
+    assert!(!out.contains("ensure t.join()"), "{out}");
+}

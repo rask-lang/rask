@@ -490,6 +490,9 @@ pub enum OwnershipErrorKind {
         /// Where the resource was acquired.
         acquired_at: Span,
         consume: Vec<String>,
+        /// A borrowing task's handle: `ensure` would make the task carry
+        /// what it borrows, so the fix is to join before anything can exit.
+        borrows: bool,
     },
 
     /// mem.linear/L7: a statement stands between acquiring a linear value and

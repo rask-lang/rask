@@ -1607,7 +1607,24 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_why("resource types must be explicitly consumed — this prevents resource leaks")
             }
 
-            ResourceLeaksOnTry { name, acquired_at, consume } => {
+            ResourceLeaksOnTry { name, acquired_at, borrows: true, .. } => {
+                Diagnostic::error(format!("`{}` can't be left running if this fails", name))
+                    .with_code("E0881")
+                    .with_primary(
+                        self.span,
+                        format!("the error leaves the function here, while the task `{}` still borrows from it", name),
+                    )
+                    .with_secondary(*acquired_at, format!("`{}` was spawned here", name))
+                    .with_fix(format!(
+                        "keep this call's result and `try` it after the join: `let r = …`, then `{}.join()`, then `try r`",
+                        name
+                    ))
+                    .with_why(
+                        "a task joined where it was spawned borrows from this frame, so it has to be joined before anything leaves; `ensure` would make it carry what it borrows instead",
+                    )
+            }
+
+            ResourceLeaksOnTry { name, acquired_at, consume, .. } => {
                 Diagnostic::error(format!(
                     "`{}` would leak if this fails",
                     name
