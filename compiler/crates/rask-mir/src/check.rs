@@ -2889,6 +2889,12 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
         // into it (`a = b` on an aggregate): a fresh definition, not a read.
         if let MirStmtKind::ZeroAggregate { local } = &stmt.kind {
             if let Some(v) = frame.variable(*local) {
+                // Written in place over an old value still held: `c = Conn(2)`
+                // on a `c` an `ensure` or a closure reaches by address. A
+                // `mutate` parameter's write is checked by `overwrites`.
+                if frame.func.linear_locals.contains_key(&v) && !frame.by_pointer(v) {
+                    frame.overwrite(v, stmt.span, state, report);
+                }
                 state.remove(&v);
                 continue;
             }

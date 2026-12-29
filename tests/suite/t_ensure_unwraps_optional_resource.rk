@@ -5,8 +5,15 @@
 // The checker used to read `if o? as h { h.close() }` inside `ensure` as
 // leaving `o` owed, because it never saw the `none` edge settle `o` and never
 // counted taking the payload out as consuming it.
+//
+// When the body gives `o` away first, the `ensure` stands down: it must not
+// close the `Conn` a second time or free the `Heap` again (#2560's review).
+// `CLOSES` counts closes so a second one fails the test.
 
 import memory.Heap
+import sync.Atomic
+
+const CLOSES: Atomic<i64> = Atomic<i64>.new(0)
 
 @resource
 struct Conn {
@@ -15,12 +22,22 @@ struct Conn {
 
 extend Conn {
     func close(take self) -> i64 {
+        CLOSES.fetch_add(1)
         return self.id
     }
 }
 
 struct Item {
     n: i64
+    v: Vec<i64>
+}
+
+func eat(take o: Heap<Item>?) -> i64 {
+    if o? as h {
+        drop(h)
+        return 1
+    }
+    return 0
 }
 
 func give(take c: Conn?) -> i64 {
@@ -51,7 +68,7 @@ func conn_given_away(n: i64) -> i64 {
 }
 
 func heap_unwrapped(n: i64) -> i64 {
-    mut o: Heap<Item>? = Heap(Item(n: n))
+    mut o: Heap<Item>? = Heap(Item(n: n, v: [n]))
     ensure {
         if o? as h {
             drop(h)
@@ -60,8 +77,34 @@ func heap_unwrapped(n: i64) -> i64 {
     return n * 2
 }
 
+func given_on_one_branch(n: i64, c: bool) -> i64 {
+    mut o: Conn? = Conn(id: n)
+    ensure {
+        if o? as h {
+            h.close()
+        }
+    }
+    if c {
+        return give(o)
+    }
+    return 0
+}
+
+func heap_given_on_one_branch(n: i64, c: bool) -> i64 {
+    mut o: Heap<Item>? = Heap(Item(n: n, v: [n]))
+    ensure {
+        if o? as h {
+            drop(h)
+        }
+    }
+    if c {
+        return eat(o)
+    }
+    return 0
+}
+
 func heap_dropped(n: i64) -> i64 {
-    mut o: Heap<Item>? = Heap(Item(n: n))
+    mut o: Heap<Item>? = Heap(Item(n: n, v: [n]))
     ensure drop(o)
     return n * 3
 }
@@ -71,4 +114,16 @@ test "mem.linear — ensure can unwrap an optional resource and consume it" {
     assert conn_given_away(6) == 6
     assert heap_unwrapped(5) == 10
     assert heap_dropped(5) == 15
+}
+
+test "an ensure whose subject was given away stands down" {
+    CLOSES.store(0)
+    assert conn_given_away(6) == 6
+    assert CLOSES.load() == 1
+    assert given_on_one_branch(7, true) == 7
+    assert CLOSES.load() == 2
+    assert given_on_one_branch(8, false) == 0
+    assert CLOSES.load() == 3
+    assert heap_given_on_one_branch(9, true) == 1
+    assert heap_given_on_one_branch(9, false) == 0
 }

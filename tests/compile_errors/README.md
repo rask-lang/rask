@@ -518,6 +518,7 @@ go down.
 | [try_in_unwrap_message.rk](try_in_unwrap_message.rk) | `lookup(k)! "no {k}: {try reason()}"` (E0853). The message is built on the way to the panic, so a failing `try` there returned early instead of panicking |
 | [closure_access_during_changing_call.rk](closure_access_during_changing_call.rk) | A closure that reads or changes `v` inside `v.remove_where(...)` (E0320, #2746). The read was reported as "cannot mutate" with the labels swapped; the message now says which one the closure does |
 | [mutate_optional_payload_unrefilled.rk](mutate_optional_payload_unrefilled.rk) | A `mutate o: Bag?` whose payload moves out with no refill after it: `eat(o!)` with no `o = …`, a read of `o!` before the refill, a `return` before it (E0899, E0959, #2566) |
+| [ensure_subject_overwritten.rk](ensure_subject_overwritten.rk) | `c = Conn(2)` or `o = none` while an `ensure` still holds the old value, which would be thrown away unclosed (E0948, #2560) |
 
 ## Running Tests
 
