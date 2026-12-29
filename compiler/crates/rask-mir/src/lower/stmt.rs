@@ -2685,7 +2685,7 @@ impl<'a> MirLowerer<'a> {
             .filter(|v| !matches!(v.kind, crate::ViewKind::Box { .. }))
             .cloned();
         if let Some(mut view) = carried {
-            view.path = format!("{}.{}", view.path, seg);
+            view.path = if view.path.starts_with('*') { format!("({}).{}", view.path, seg) } else { format!("{}.{}", view.path, seg) };
             view.ty = ty_text;
             view.at = init.span;
             view.bound = None;

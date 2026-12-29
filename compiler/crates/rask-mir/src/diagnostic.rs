@@ -551,7 +551,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 )
             }
 
-            PointeeTaken { pointer, ty, into, read_at } => {
+            PointeeTaken { pointer, path, ty, into, read_at } => {
                 use crate::check::error::Sink;
                 let owner = match into {
                     Sink::Return => "returning it makes the caller a second owner".to_string(),
@@ -565,16 +565,30 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     Sink::Boxed { interface } => format!("an `any {interface}` box would be a second owner of it"),
                     Sink::WithValue { binding } => format!("the `with` block's result would go on reading it after `{binding}` ends"),
                 };
-                let d = Diagnostic::error(format!("`*{pointer}` can't move out from behind the pointer: {owner}"))
+                let whole = *path == format!("*{pointer}");
+                let headline = if whole {
+                    format!("`*{pointer}` can't move out from behind the pointer: {owner}")
+                } else {
+                    format!("`{path}` is part of `*{pointer}` and can't move out from behind the pointer: {owner}")
+                };
+                let d = Diagnostic::error(headline)
                     .with_code("E1018")
                     .with_primary(self.span, format!("this would own a `{ty}` that still lives where `{pointer}` points"));
                 // The read on an earlier line (`let c = unsafe *p`, then
                 // `return c`) is worth pointing at; inside the use it isn't.
                 let inside = read_at.start >= self.span.start && read_at.end <= self.span.end;
                 let d = if inside { d } else { d.with_secondary(*read_at, "read here, where it lies") };
-                d.with_fix(format!(
+                let fix = if whole {
+                    format!(
                         "take it out and leave another in its place:\n    let old = unsafe {pointer}.replace(v)\nor copy it:\n    let copy = (unsafe *{pointer}).clone()\nor use it where it lies: `unsafe {pointer}.len()`, `unsafe {pointer}.name`"
-                    ))
+                    )
+                } else {
+                    format!(
+                        "copy it:\n    {}{path}.clone()\nor take the whole value out and leave another in its place:\n    let old = unsafe {pointer}.replace(v)",
+                        if path.starts_with('(') { "unsafe " } else { "" }
+                    )
+                };
+                d.with_fix(fix)
                     .with_why(format!(
                         "`*{pointer}` reads the value where it lies, and whatever owns it there frees it later. A `{ty}` owns a block only one owner may free, so a second owner would free it twice. Only a type that copies can come out of a pointer by reading it [mem.unsafe]"
                     ))

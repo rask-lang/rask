@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // Compile Error: moving a value out from behind a raw pointer
 // Rejects: `*p` of a type that moves pushed, returned, bound to `mut`, or
-// stored in a struct field
+// stored in a struct field; and a part of `*p` moved out: a field, an
+// element, a tuple field, a destructured or matched part, an unwrap (#2845)
 //
 // The value stays where `p` points and is still freed there. Taking it as an
 // owned value would give it a second owner, and both would free it (#2805).
@@ -9,6 +10,10 @@
 // fine; tests/suite/t_ptr_pointee_place.rk runs those.
 
 struct Holder { names: Vec<string> }
+
+struct Named { id: i64, tags: Vec<string> }
+
+enum Shape { Circle(f64), Poly(Vec<f64>) }
 
 func pushed(p: *string, ns: *Vec<string>) {
     mut v: Vec<Vec<string>> = Vec.new()
@@ -27,6 +32,25 @@ func bound_mut(p: *Vec<i64>) {
 
 func in_field(p: *Vec<string>) -> Holder {
     return Holder(names: unsafe *p)    // [E1018]
+}
+
+func parts(pn: *Named, pv: *Vec<Vec<i64>>, pt: *(Vec<i64>, i64), ps: *Shape, po: *(Vec<i64>?)) {
+    mut tags: Vec<Vec<string>> = Vec.new()
+    tags.push((unsafe *pn).tags)       // [E1018]
+    let m = unsafe *pn
+    tags.push(m.tags)                  // [E1018]
+    let Named(id, tags as t) = unsafe *pn
+    tags.push(t)                       // [E1018]
+    mut ints: Vec<Vec<i64>> = Vec.new()
+    ints.push((unsafe *pv)[0])         // [E1018]
+    ints.push((unsafe *pt).0)          // [E1018]
+    ints.push((unsafe *po)!)           // [E1018]
+    ints.push((unsafe *po) ?? Vec.new())   // [E1018]
+    mut fs: Vec<Vec<f64>> = Vec.new()
+    match unsafe *ps {
+        Shape.Circle(r) => println("{r}"),
+        Shape.Poly(xs) => fs.push(xs), // [E1018]
+    }
 }
 
 func main() {

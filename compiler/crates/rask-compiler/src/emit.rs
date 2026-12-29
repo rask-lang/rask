@@ -1253,6 +1253,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         ViewKind::Pointee => (
                             K::PointeeTaken {
                                 pointer: view.root,
+                                path: view.path,
                                 ty: view.ty,
                                 into: rask_mir::check::error::Sink::Place { place: binding.clone(), root: binding },
                                 read_at: view.at,
@@ -1322,7 +1323,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     (kind, at)
                 }
                 Finding::LentReturned { view, at } if view.kind == ViewKind::Pointee => (
-                    K::PointeeTaken { pointer: view.root, ty: view.ty, into: rask_mir::check::error::Sink::Return, read_at: view.at },
+                    K::PointeeTaken { pointer: view.root, path: view.path, ty: view.ty, into: rask_mir::check::error::Sink::Return, read_at: view.at },
                     at,
                 ),
                 Finding::LentReturned { view, at } => {
@@ -1378,7 +1379,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     (K::PartOwnerChanged { owner: holder, operation: operation.to_string(), part, from: view.path, part_at }, at)
                 }
                 Finding::ViewStored { view, into, at, .. } if view.kind == ViewKind::Pointee => {
-                    (K::PointeeTaken { pointer: view.root, ty: view.ty, into: sink_of(into), read_at: view.at }, at)
+                    (K::PointeeTaken { pointer: view.root, path: view.path, ty: view.ty, into: sink_of(into), read_at: view.at }, at)
                 }
                 Finding::ViewStored { view, into, at, .. } if matches!(view.kind, ViewKind::Element { .. }) => {
                     use rask_mir::check::views::Owner;

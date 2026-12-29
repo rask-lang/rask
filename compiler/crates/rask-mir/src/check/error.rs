@@ -206,6 +206,9 @@ pub enum OwnershipErrorKind {
     PointeeTaken {
         /// `pn`, as written.
         pointer: String,
+        /// What moves: `*pn` itself, or a part of it (`(*pn).tags`, `m.tags`
+        /// with `m` read from `*pn`).
+        path: String,
         ty: String,
         into: Sink,
         /// The read, which may be lines above the use.

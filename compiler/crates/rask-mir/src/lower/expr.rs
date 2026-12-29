@@ -4260,16 +4260,18 @@ impl<'a> MirLowerer<'a> {
         let ty_text = self.ctx.type_defs.display_type_names(&ty).to_string();
         // A field of an element (`s.boxes[0].names`) is part of what the
         // container lends: an element view of its own.
-        let element = self.viewing_local(base).and_then(|v| self.builder.view(v)).filter(|v| matches!(v.kind, crate::ViewKind::Element { .. })).cloned();
+        let element = self.viewing_local(base).and_then(|v| self.builder.view(v)).filter(|v| matches!(v.kind, crate::ViewKind::Element { .. } | crate::ViewKind::Pointee)).cloned();
         if let Some(mut view) = element {
             {
                 // Through a name bound to the element (`r.body` with `r`
                 // from `v.first()`), the path is the one written.
+                // A field of `*p` reads `(*p).tags`, not `*(p.tags)`.
                 let head = match &base.kind {
-                    ExprKind::Ident(name) => name.as_str(),
-                    _ => view.path.as_str(),
+                    ExprKind::Ident(name) => name.to_string(),
+                    _ if view.path.starts_with('*') => format!("({})", view.path),
+                    _ => view.path.clone(),
                 };
-                view.path = std::iter::once(head).chain(fields).collect::<Vec<_>>().join(".");
+                view.path = std::iter::once(head.as_str()).chain(fields).collect::<Vec<_>>().join(".");
                 view.ty = ty_text;
                 view.at = expr.span;
                 view.bound = None;
@@ -4339,6 +4341,13 @@ impl<'a> MirLowerer<'a> {
         if let Some(t) = self.expr_views.get(&expr.id) {
             return Some(*t);
         }
+        // `(unsafe *p).tags`: the block is its one expression.
+        if let ExprKind::Unsafe { body } = &expr.kind {
+            return match body.as_slice() {
+                [rask_ast::stmt::Stmt { kind: rask_ast::stmt::StmtKind::Expr(e), .. }] => self.viewing_local(e),
+                _ => None,
+            };
+        }
         let ExprKind::Ident(name) = &expr.kind else { return None };
         self.locals.get(name).map(|(l, _)| *l).filter(|l| self.builder.view(*l).is_some())
     }
@@ -4386,6 +4395,22 @@ impl<'a> MirLowerer<'a> {
         let defs = &self.ctx.type_defs;
         let owes_own = defs.is_linear_value(elem) && (call.is_some() || defs.release_loses(elem));
         if self.ctx.is_copy(elem) || owes_own || self.ctx.is_link_type(elem) {
+            return;
+        }
+        // An element of what a pointer points at (`(*p)[0]`) is the
+        // pointee's, as a field of it is.
+        let pointee = self.viewing_local(object).and_then(|v| self.builder.view(v)).filter(|v| v.kind == crate::ViewKind::Pointee).cloned();
+        if let Some(mut view) = pointee {
+            view.path = match call {
+                Some(m) => format!("({}).{m}(…)", view.path),
+                None => format!("({}){}", view.path, index_text(expr)),
+            };
+            view.ty = self.ctx.type_defs.display_type_names(elem).to_string();
+            view.at = expr.span;
+            view.bound = None;
+            view.mutable = false;
+            self.builder.note_view(*t, view);
+            self.expr_views.insert(expr.id, *t);
             return;
         }
         // `rows.skip(1).min_by_key(…)`: adapters that hand on what they were
