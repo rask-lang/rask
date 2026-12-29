@@ -1472,6 +1472,9 @@ pub fn plan(func: &MirFunction, facts: &Facts) -> Plan {
     // that; without it a later statement that touches one of the value's old
     // names would release it a second time. Each round only adds.
     let mut out: Vec<Release> = Vec::new();
+    // Releases at a statement placed with no flag: `(index in out, block,
+    // statement, value)`. See the fix-up after the last solve.
+    let mut unguarded_at: Vec<(usize, usize, usize, Value)> = Vec::new();
     let order: Vec<usize> = {
         let mut o = vec![usize::MAX; func.blocks.len()];
         for (k, &bi) in sh.rpo.iter().enumerate() {
@@ -1497,6 +1500,9 @@ pub fn plan(func: &MirFunction, facts: &Facts) -> Plan {
             found.retain(|(_, _, _, _, v, _)| first_of.insert(*v));
             if !found.is_empty() {
                 for (block, si, at, name, v, g) in found {
+                    if g.is_none() && si != ENTRY {
+                        unguarded_at.push((out.len(), block, si, v));
+                    }
                     out.push(Release::At { block, at, name, made: v.made(), guard: flags.of(g) });
                     if si == ENTRY {
                         kills.entry.insert(v);
@@ -1566,6 +1572,36 @@ pub fn plan(func: &MirFunction, facts: &Facts) -> Plan {
             }
         }
     }
+    // The same for a release at a statement, and one of a value that by the
+    // last solve isn't ours there at all is dropped. A `mutate o` written
+    // over after `let t = o?.tags ?? []`: the first round released `o`
+    // before the write. Once later rounds released `o` early on the `none`
+    // path, the join after `??` took `o` over as `t`'s, and `o` was freed
+    // before the write and again with `t`.
+    let mut stale: HashSet<usize> = HashSet::new();
+    for (k, bi, si, v) in unguarded_at {
+        let Some(entry) = entries[bi].as_ref().filter(|_| si < facts.events[bi].len()) else { continue };
+        let mut st = entry.clone();
+        for at in 0..=si {
+            if is_phi(func, bi, at) {
+                continue;
+            }
+            apply(&mut st, &facts.moved_parts, &facts.events[bi][at], bi, at, &live.at[bi][at + 1], &mut HashSet::new());
+            if at < si {
+                killed_at(&mut st, &kills, bi, at);
+            }
+        }
+        if !st.owned(v) {
+            stale.insert(k);
+        } else if let (Some(g), Release::At { guard: guard @ None, .. }) = (st.guard.get(&v).copied(), &mut out[k]) {
+            *guard = flags.of(Some(g));
+        }
+    }
+    let mut k = 0;
+    out.retain(|_| {
+        k += 1;
+        !stale.contains(&(k - 1))
+    });
     out.sort();
     out.dedup();
     if std::env::var("RASK_OWNERSHIP_TRACE").is_ok_and(|v| v == func.name) {

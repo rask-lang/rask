@@ -51,3 +51,82 @@ test "an owned optional hands its field on" {
     let t = p!.tags
     assert eat(t) == 3
 }
+
+struct Holder {
+    name: string
+    o: Circle?
+}
+
+struct Inner {
+    tags: Vec<string>
+}
+
+struct Outer {
+    name: string
+    inner: Inner?
+}
+
+enum Shape {
+    Dot
+    Line(Vec<i64>)
+}
+
+struct Drawn {
+    name: string
+    shape: Shape
+}
+
+func give_or(take h: Holder) -> Vec<string> {
+    return h.o?.tags ?? Vec.new()
+}
+
+func give_opt(take h: Holder) -> Vec<string>? {
+    return h.o?.tags
+}
+
+func count_then_replace(mutate o: Circle?) -> usize {
+    let t = o?.tags ?? Vec.new()
+    let n = t.len()
+    o = Circle(r: 2.0, tags: ["z"])
+    return n
+}
+
+test "a defaulted field read hands the field on from an owned holder" {
+    assert give_or(Holder(name: "h", o: Circle(r: 1.0, tags: ["a", "b"]))).len() == 2
+    assert give_or(Holder(name: "h", o: none)).len() == 0
+    assert give_opt(Holder(name: "h", o: Circle(r: 1.0, tags: ["a"])))!.len() == 1
+    assert give_opt(Holder(name: "h", o: none)) == none
+}
+
+test "a defaulted field read, then the optional written over" {
+    mut o: Circle? = Circle(r: 1.0, tags: ["a", "b"])
+    assert count_then_replace(mutate o) == 2
+    assert o!.tags.len() == 1
+    mut total = 0
+    for i in 0..3 {
+        let t = o?.tags ?? Vec.new()
+        total += t.len()
+        o = Circle(r: 1.0, tags: ["a", "b", "c"])
+    }
+    assert total == 7
+}
+
+test "a defaulted read through two optionals leaves both in place" {
+    let o: Outer? = Outer(name: "o", inner: Inner(tags: ["a"]))
+    let t = o?.inner?.tags ?? Vec.new()
+    assert t.len() == 1
+    assert o!.inner!.tags.len() == 1
+    let n: Outer? = Outer(name: "n", inner: none)
+    let u = n?.inner?.tags ?? Vec.new()
+    assert u.len() == 0
+}
+
+test "a defaulted enum field read, matched" {
+    let d: Drawn? = Drawn(name: "d", shape: Shape.Line([1, 2, 3]))
+    let s = d?.shape ?? Shape.Dot
+    let n = match s {
+        Shape.Line(v) => v.len(),
+        Shape.Dot => 0,
+    }
+    assert n == 3
+}
