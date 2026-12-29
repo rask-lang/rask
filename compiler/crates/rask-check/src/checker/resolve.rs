@@ -651,7 +651,41 @@ impl TypeChecker {
         self.uncloneable_newtype_part_in(ty, &mut std::collections::HashSet::new())
     }
 
-    fn uncloneable_newtype_part_in(&self, ty: &Type, seen: &mut std::collections::HashSet<Type>) -> Option<Type> {
+    /// What a struct or enum's arguments come to for `uncloneable_newtype_part`:
+    /// the types left once the wrappers it looks through are taken away
+    /// (`Err`), and each generic struct or enum as its declaration (`Ok`)
+    /// plus its arguments' own. Keyed on
+    /// the whole type, `Grow<T> { next: Vec<Grow<(T, T)>> }` met a new one at
+    /// every level, and the walk ran until memory gave out.
+    fn clone_walk_key(&self, ty: &Type, out: &mut Vec<Result<rask_types::TypeId, Type>>) {
+        if let Some(inner) = ty.as_option() {
+            return self.clone_walk_key(inner, out);
+        }
+        match ty {
+            Type::Tuple(parts) => parts.iter().for_each(|t| self.clone_walk_key(t, out)),
+            Type::Array { elem, .. } => self.clone_walk_key(elem, out),
+            Type::Result { ok, err } => {
+                self.clone_walk_key(ok, out);
+                self.clone_walk_key(err, out);
+            }
+            Type::Generic { base, args }
+                if !matches!(self.types.get(*base), Some(TypeDef::NominalAlias { .. })) =>
+            {
+                if !out.contains(&Ok(*base)) {
+                    out.push(Ok(*base));
+                }
+                args.iter().for_each(|rask_types::GenericArg::Type(t)| self.clone_walk_key(t, out));
+            }
+            _ if !out.contains(&Err(ty.clone())) => out.push(Err(ty.clone())),
+            _ => {}
+        }
+    }
+
+    fn uncloneable_newtype_part_in(
+        &self,
+        ty: &Type,
+        seen: &mut std::collections::HashSet<(rask_types::TypeId, Vec<Result<rask_types::TypeId, Type>>)>,
+    ) -> Option<Type> {
         if let Some(inner) = ty.as_option() {
             return self.uncloneable_newtype_part_in(inner, seen);
         }
@@ -696,7 +730,9 @@ impl TypeChecker {
                 // `Box2<Names>` holds a `Names` however `Box2<T>` derived.
                 let written = methods.iter().any(|m| m.name == "clone" && m.origin == rask_types::MethodOrigin::Declared)
                     || self.types.filed_methods.contains_key(&(*id, "clone".to_string()));
-                if written || !seen.insert(ty.clone()) {
+                let mut key = Vec::new();
+                args.iter().for_each(|rask_types::GenericArg::Type(t)| self.clone_walk_key(t, &mut key));
+                if written || !seen.insert((*id, key)) {
                     return None;
                 }
                 let subst = super::TypeTable::generic_field_subst(type_params, args);

@@ -44,6 +44,31 @@ func wrapped_ok<T: Cloneable>(v: Wr<(T, i64)>) -> Wr<(T, i64)> {
     return v.clone()
 }
 
+// With the bound written, the call that picks a type that doesn't clone is
+// refused instead: a copy of the holder would close the connection twice
+// (#2552).
+@resource
+struct Conn {
+    id: i32
+}
+
+extend Conn {
+    public func close(take self) {
+        print("close {self.id}\n")
+    }
+}
+
+func resources() {
+    let h = Wr(t: Conn(id: 3))
+    // ERROR: the copy would close the same connection a second time [E0333]
+    let h2 = wrapped_ok_plain(h)
+    ensure h2.t.close()
+}
+
+func wrapped_ok_plain<T: Cloneable>(v: Wr<T>) -> Wr<T> {
+    return v.clone()
+}
+
 func main() {
     println("{pair_ok((1, 2)).0} {wrapped_ok(Wr(t: (3, 4))).t.1}")
 }

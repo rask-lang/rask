@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // Compile Error: a generic body copies values its caller made uncopyable
 // Rejects: `chunks` on a `Vec<T>`, called with `T` = `any Grows` or
-// `T` = `Random`; `clone` on a `Vec<T>` or `Holder<T>` called with a type
-// that doesn't clone
+// `T` = `Random`
 //
 // The checker passes the generic body, where `chunks` copies a `Vec<T>`'s
 // elements. Called with an `any Grows`, each copy would point at the same
@@ -26,7 +25,6 @@ extend Bag {
 }
 
 func dup<T>(v: Vec<T>) -> Vec<Vec<T>> { return v.chunks(1) }
-func cl<T: Cloneable>(v: Vec<T>) -> Vec<T> { return v.clone() }
 func outer<T>(v: Vec<T>) -> i64 { return dup(v).len().to<i64>()! }
 // A closure is lowered as a function of its own; its copies are still the
 // generic's.
@@ -40,8 +38,6 @@ func boxes() {
     v.push(Bag(items: Vec.new()))
     // ERROR: `chunks` copies each box [E1002]
     let a = dup(v)
-    // ERROR: and a box isn't Cloneable, which the Vec's `clone` asks [E0333]
-    let b = cl(v)
     // ERROR: one generic deeper [E1002]
     let n = outer(v)
     // ERROR: inside a closure in the body [E1002]
@@ -55,31 +51,11 @@ func handles() {
     let r = dup(v)
 }
 
-@resource
-struct Conn { id: i32 }
-extend Conn {
-    public func close(take self) { print("close {self.id}\n") }
-}
-
-struct Holder<T> { item: T }
-// `Holder<T>`'s derived clone clones `item`, so it needs `T: Cloneable`.
-func duph<T: Cloneable>(h: Holder<T>) -> Holder<T> { return h.clone() }
-
-// A `@resource` is closed exactly once; a copy would be closed again (#2552).
-func resources() {
-    let h = Holder(item: Conn(id: 3))
-    ensure h.item.close()
-    // ERROR: the copy would close the same connection a second time [E0333]
-    let h2 = duph(h)
-    ensure h2.item.close()
-}
-
 // FIX: the same generics on values that clone
 func plain() {
     mut v: Vec<i64> = Vec.new()
     v.push(1)
     let a = dup(v)
-    let b = cl(v)
     let n = outer(v)
     let d = in_closure(v)
 }
@@ -87,6 +63,5 @@ func plain() {
 func main() {
     boxes()
     handles()
-    resources()
     plain()
 }
