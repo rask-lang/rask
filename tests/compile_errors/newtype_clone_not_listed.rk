@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A newtype has only the interfaces its `implements` clause lists, so one
+// without `Cloneable` has no `clone`, alone or inside a tuple or optional.
+// These passed the checker and then stopped lowering with "method `clone` on
+// receiver of unresolved type" (#2627).
+
+type Cb = func() -> i64
+type Id = i64
+
+func main() {
+    let n = 4
+    let c = Cb(|| n)
+    // ERROR: Cb doesn't list Cloneable [E0313]
+    let d = c.clone()
+    // ERROR: nor inside a tuple [E0313]
+    let t = (Id(1), 2).clone()
+    let o: Id? = Id(3)
+    // ERROR: nor inside an optional [E0313]
+    let p = o.clone()
+}

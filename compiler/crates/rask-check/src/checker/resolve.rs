@@ -632,6 +632,34 @@ impl TypeChecker {
             .map(|m| m.name.clone())
     }
 
+    /// The newtype a clone of `ty` would reach without one to run: `ty`
+    /// itself, or a part an optional, tuple, array or result clones part by
+    /// part. A newtype has `clone` only from its `extend` blocks or its
+    /// `implements` list (type.aliases/T10).
+    fn uncloneable_newtype_part(&self, ty: &Type) -> Option<Type> {
+        if let Some(inner) = ty.as_option() {
+            return self.uncloneable_newtype_part(inner);
+        }
+        match ty {
+            Type::Tuple(parts) => parts.iter().find_map(|t| self.uncloneable_newtype_part(t)),
+            Type::Array { elem, .. } => self.uncloneable_newtype_part(elem),
+            Type::Result { ok, err } => {
+                self.uncloneable_newtype_part(ok).or_else(|| self.uncloneable_newtype_part(err))
+            }
+            // A newtype that writes its own `clone`, for every instance
+            // (`extend Ws<T>`) or one (`extend Ws<i64>`), answers for itself:
+            // the method lookup picks or refuses it.
+            Type::Named(id) | Type::Generic { base: id, .. }
+                if matches!(self.types.get(*id), Some(TypeDef::NominalAlias { methods, .. })
+                        if !methods.iter().any(|m| m.name == "clone"))
+                    && !self.type_has_method_in(ty, "clone", &self.types.type_params_in_scope()) =>
+            {
+                Some(ty.clone())
+            }
+            _ => None,
+        }
+    }
+
     /// std.fmt/D2–D5: can `{}` render this on its own?
     ///
     /// Primitives can (D2). Structs and enums opt in with `to_string`, or get
@@ -984,6 +1012,14 @@ impl TypeChecker {
                     boxed: matches!(handle, Type::InterfaceObject { .. }),
                     span,
                 });
+                return Ok(progress);
+            }
+            // A newtype clones only when it says so (type.aliases/T10): with
+            // `type Cb = func() -> i64` and no `implements Cloneable`,
+            // `c.clone()` and `(c, 1).clone()` have no clone to run. Let
+            // through, they reached lowering with nothing to dispatch to.
+            if let Some(part) = self.uncloneable_newtype_part(&settled) {
+                self.errors.push(TypeError::NoSuchMethod { ty: part, method, span });
                 return Ok(progress);
             }
             // A clone's result is its receiver's type, so unifying settles both.

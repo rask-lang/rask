@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A tuple, optional or result clones part by part, so one holding a
+// `Cloneable` newtype runs the newtype's clone, which is what it wraps.
+// The checker answered that no newtype has `clone`, so the tuple got no
+// clone of its own: `(cb, 5).clone()` stopped lowering with "method `clone`
+// on receiver of unresolved type", and `cb?.clone()` called an
+// `Option_clone` nothing emits (#2627).
+
+type Cb = func() -> i64 implements Cloneable
+type Names = Vec<string> implements Cloneable
+type Ws<T> = Vec<T> implements Cloneable
+type UserId = u64 implements Equal, Hashable
+
+func make(n: i64) -> Cb {
+    let s = "captured string long enough for the heap"
+    return Cb(|| n + s.len().to<i64>()!)
+}
+
+test "a tuple holding a closure newtype clones it" {
+    let t = (make(1), 5)
+    let u = t.clone()
+    assert (u.0.value)() == 41
+    assert (t.0.value)() == 41
+    assert u.1 == 5
+}
+
+test "an optional closure newtype clones it" {
+    let o: Cb? = make(2)
+    let p = o.clone()
+    assert (p!.value)() == 42
+    let empty: Cb? = none
+    let q = empty.clone() ?? make(0)
+    assert (q.value)() == 40
+}
+
+test "a tuple holding a vector newtype copies the vector" {
+    let t = (Names(Vec.from(["first-long-enough-name", "b"])), 1)
+    mut u = t.clone()
+    u.0.value.push("c")
+    assert t.0.value.len() == 2
+    assert u.0.value.len() == 3
+    assert u.0.value[0] == "first-long-enough-name"
+}
+
+test "a tuple holding a generic newtype clones it" {
+    let t = (Ws(Vec.from(["a long string on the heap for sure", "b"])), 1)
+    let u = t.clone()
+    assert u.0.value[0] == "a long string on the heap for sure"
+}
+
+test "a tuple of an Equal, Hashable newtype is a map key" {
+    mut m: Map<(UserId, i64), i64> = Map.new()
+    m.insert((UserId(3), 1), 10)
+    m.insert((UserId(3), 2), 20)
+    assert (m.get((UserId(3), 2)) ?? 0) == 20
+    assert (UserId(1), 2) == (UserId(1), 2)
+    assert (UserId(1), 2) != (UserId(2), 2)
+}
+
+// A newtype clones as what it wraps. Over a scalar that is the value; over
+// a tuple or optional it is that wrapper's clone, wrapped again. Each of
+// these named a clone nothing emits (`i64_clone`, `Option_clone`, a tuple's
+// derived clone) and stopped codegen.
+type Id = i64 implements Cloneable
+type Ratio = f64 implements Cloneable
+type Pair = (Names, i64) implements Cloneable
+type Maybe = Names? implements Cloneable
+type Wrapper<T: Cloneable> = T implements Cloneable
+
+test "a scalar newtype clones as its value" {
+    let a = Id(4).clone()
+    assert a.value == 4
+    let o: Id? = Id(5)
+    assert (o.clone() ?? Id(0)).value == 5
+    let t = (Id(6), Ratio(0.5)).clone()
+    assert t.0.value == 6
+    assert t.1.value == 0.5
+}
+
+test "a newtype over a tuple or optional clones what it wraps" {
+    let p = Pair((Names(Vec.from(["pair-long-enough-to-be-on-the-heap"])), 2))
+    mut q = p.clone()
+    q.value.0.value.push("x")
+    assert p.value.0.value.len() == 1
+    assert q.value.0.value.len() == 2
+    let c = (p, 1).clone()
+    assert c.0.value.0.value[0] == "pair-long-enough-to-be-on-the-heap"
+    let nm: Names? = Names(Vec.from(["maybe-long-enough-to-be-on-the-heap"]))
+    let d = (Maybe(nm), 1).clone()
+    assert d.0.value!.value[0] == "maybe-long-enough-to-be-on-the-heap"
+}
+
+test "a newtype over a type parameter clones what it wraps" {
+    let t = (Wrapper(Names(Vec.from(["wrapped-long-enough-to-be-on-the-heap"]))), 1)
+    let u = t.clone()
+    assert u.0.value.value[0] == "wrapped-long-enough-to-be-on-the-heap"
+    let o: Wrapper<Names>? = Wrapper(Names(Vec.from(["w"])))
+    assert o.clone()!.value.value[0] == "w"
+}
+
+func twice<T: Cloneable>(x: Ws<T>) -> Ws<T> {
+    return x.clone()
+}
+
+func dup<T: Cloneable>(x: T) -> T {
+    return x.clone()
+}
+
+struct Bag<T> {
+    w: Ws<T>
+    n: i64
+}
+
+test "generic code clones a generic newtype" {
+    let w = Ws(Vec.from(["generic-long-enough-to-be-on-the-heap"]))
+    assert twice(w).value[0] == "generic-long-enough-to-be-on-the-heap"
+    let b = Bag(w: Ws(Vec.from(["bag-long-enough-to-be-on-the-heap"])), n: 1)
+    assert b.clone().w.value[0] == "bag-long-enough-to-be-on-the-heap"
+    assert dup(Id(7)).value == 7
+    assert dup(Pair((Names(Vec.from(["p"])), 3))).value.1 == 3
+}
+
+type Twin<T: Cloneable> = (T, i64) implements Cloneable
+
+test "a generic newtype over a tuple clones inside an optional or tuple" {
+    let o: Twin<string>? = Twin(("twin-long-enough-to-be-on-the-heap", 5))
+    assert o.clone()!.value.0 == "twin-long-enough-to-be-on-the-heap"
+    let t = (Twin((Names(Vec.from(["t"])), 2)), 1)
+    assert t.clone().0.value.0.value[0] == "t"
+}
+
+type Own<T> = Vec<T>
+
+extend Own<T> {
+    public func clone(self) -> Own<T> {
+        return Own(self.value.clone())
+    }
+}
+
+test "a generic newtype's own clone is found" {
+    let w = Own(Vec.from([1, 2]))
+    assert w.clone().value.len() == 2
+    let t = (Own(Vec.from(["own"])), 1)
+    assert t.clone().0.value[0] == "own"
+}

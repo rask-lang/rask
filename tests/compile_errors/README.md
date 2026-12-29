@@ -238,6 +238,7 @@ go down.
 | [json_unencodable_unsettled.rk](json_unencodable_unsettled.rk) | The E0388 message for a type with a still-open part (`(i64, Vec<_>)`). It printed `Self` for the open part (#1957) |
 | [missing_return.rk](missing_return.rk) | Function without return statement |
 | [interface_bound_unsatisfied.rk](interface_bound_unsatisfied.rk) | Type argument doesn't implement the bound's interface (#314) |
+| [newtype_cloneable_over_resource.rk](newtype_cloneable_over_resource.rk) | A newtype that lists `Cloneable` over a type that isn't, passed to a `T: Cloneable` bound (E0333, #2627). It writes no `clone`, so its clone would copy the wrapped `@resource` handle and both copies close it |
 | [closure_missing_return.rk](closure_missing_return.rk) | A `{ }` closure that returns `1` on one path and runs off its end on another (#2242). Native made up `0`, the interpreter `()` |
 | [parse_needs_numeric.rk](parse_needs_numeric.rk) | `"12".parse<i64?>()`: `parse` takes a numeric type (#2240). Unbounded, it compiled and segfaulted on native |
 | [interface_bound_missing_method.rk](interface_bound_missing_method.rk) | Method not provided by the type param's bounds (#314) |
