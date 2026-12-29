@@ -3201,6 +3201,15 @@ fn derived_eq_on_a_growing_type_stops_at_the_limit() {
 }
 
 #[test]
+fn derived_clone_through_a_newtype_stops_at_the_limit() {
+    for backend in ["--native", "--interp"] {
+        let (_stdout, stderr, code) = run_capture(backend, "derived_clone_through_newtype_grows.rk");
+        assert_ne!(code, 0, "{backend}: {stderr}");
+        assert!(stderr.contains("E0927"), "{backend}: {stderr}");
+    }
+}
+
+#[test]
 fn error_rack_delete_while_held() {
     let (failed, out) = compile_error_output("rack_delete_while_held.rk");
     assert!(failed, "a delete of a held node, or through a closure, must be rejected: {}", out);
@@ -5979,6 +5988,15 @@ fn an_enum_payload_mismatch_names_the_declared_type() {
         output.contains("expected `Vec<i32>`, found `string`"),
         "same for a collection payload:\n{output}"
     );
+}
+
+/// #2405: an open integer literal is the slot `v.push("x")` fills, so it is
+/// the expectation.
+#[test]
+fn a_literal_slot_is_the_expectation() {
+    let (failed, output) = compile_error_output("literal_slot_mismatch_direction.rk");
+    assert!(failed, "a string is not an integer:\n{output}");
+    assert!(output.contains("expected `i64`, found `string`"), "the vector's element is the expectation:\n{output}");
 }
 
 /// #950: `catch e =>` bound a value that type-checked against anything, so
