@@ -378,7 +378,7 @@ pub(super) fn carried_loans(frame: &Frame, program: &Program) -> Vec<Finding> {
             let instance_ty = func
                 .declared_params
                 .iter()
-                .find(|d| d.local == src && d.declared == rask_check::CopyVerdict::Unknown && !taken(func, src))
+                .find(|d| d.local == src && d.declared != rask_check::CopyVerdict::Move && !taken(func, src))
                 .and_then(|d| d.moves_here.clone());
             let Some(lender) = loaner(func, src).or(instance_ty.as_ref().map(|_| Loaner::Caller)) else { continue };
             let Some(name) = func.locals.iter().find(|l| l.id == src).and_then(|l| l.name.clone()) else { continue };
@@ -412,6 +412,18 @@ fn loaner(func: &MirFunction, l: LocalId) -> Option<Loaner> {
     }
     if let Some(h) = func.loop_items.iter().find(|h| h.local == l) {
         return Some(Loaner::Loop(h.collection.clone()));
+    }
+    // A capture of what the enclosing frame was lent: a sequence loop's body
+    // and a closure are functions of their own, so a lent parameter or loop
+    // item reaches them as a capture (#2549).
+    if let Some(d) = func.borrowed_captures.iter().find(|c| c.local == l).and_then(|c| c.param.as_ref()) {
+        if d.declared == rask_check::CopyVerdict::Unknown {
+            return None;
+        }
+        return Some(match &d.lent_by {
+            Some((seq, _)) => Loaner::Loop(seq.clone()),
+            None => Loaner::Caller,
+        });
     }
     // `if s.c? as c` with `s` lent: `c` is as lent as `s` is (#2238).
     if func.parts.iter().any(|p| p.local == l) {

@@ -1,32 +1,36 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// Rejects: using a vector twice in a generic body whose lane count or lane
-// type is a parameter.
+// Rejects: a call that makes a vector over 16 bytes in a generic body that
+// uses it twice.
 //
-// A vector of 16 bytes or less copies, and a wider one moves. In a body
-// generic over the count, the size isn't known, so the vector moves there
-// whatever a call fills in: `dupl<2>` was accepted while `dupl<16>` failed.
-// Over the lane type, `Lanes<T, 2>` was sized as if `T` were 8 bytes, so
-// it copied: 16 bytes at most whatever `T` is, but the body can't know that.
+// A vector of 16 bytes or less copies, and a wider one moves. A body generic
+// over the lane count or lane type is checked again for each call
+// (type.generics/G1b), so `dupl<2>` (8 bytes) compiles and `dupl<16>` (64
+// bytes) is an error at that call, pointing at the second use in the body.
+// Before, the vector moved in the body whatever a call filled in, so
+// `dupl<2>` failed too.
 
 import math.splat
 
 func dupl<comptime N: usize>() -> f32 {
     let v = splat<f32, N>(1.0)
     let a = v
-    // ERROR: `v` was moved [E0800]
     let b = v
     return a[0] + b[0]
 }
 
-func twice<T: Numeric>(x: T) -> T {
-    let v = splat<T, 2>(x)
+func quad<T: Numeric>(x: T) -> T {
+    let v = splat<T, 4>(x)
     let a = v
-    // ERROR: `v` was moved [E0800]
     let b = v
     return a[0] + b[1]
 }
 
 func main() {
     let k: i32 = 2
-    println("{dupl<2>()} {twice(k)}")
+    let f: f64 = 2.0
+    println("{dupl<2>()} {quad(k)}")
+    // ERROR: `dupl` uses `v` after handing it on: `Lanes<f32, 16>` moves [E1014]
+    println("{dupl<16>()}")
+    // ERROR: `quad` at `f64` makes a 32-byte vector, which moves [E1014]
+    println("{quad(f)}")
 }

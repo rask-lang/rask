@@ -12186,3 +12186,16 @@ fn an_inherited_clone_says_where_it_comes_from() {
     assert!(out.contains("error[E0332]: `clone` can't be called through `any Tagged`"), "{out}");
     assert!(out.contains("declare it in `Tagged` as `func clone(self) -> any Tagged`"), "{out}");
 }
+
+/// A generic or comptime-sized enum's variant is named as the program writes
+/// it, not by its compiled instance (`Gg$arr8$i64.Two`) (#2557).
+#[test]
+fn a_generic_variant_is_named_as_written() {
+    let (failed, out) = compile_error_output("generic_variant_payload_shared.rk");
+    assert!(failed, "{out}");
+    assert!(out.contains("`Gg.Two` would share its payload"), "{out}");
+    assert!(out.contains("`Shape.Two` would share its payload"), "{out}");
+    assert!(out.contains("`ParseError.Two` would share its payload"), "{out}");
+    assert!(out.contains("the new `Duration<Vec<i64>>` would share"), "{out}");
+    assert!(!out.contains('$') && !out.contains('#'), "{out}");
+}

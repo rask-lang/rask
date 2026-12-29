@@ -151,7 +151,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 report(param.clone(), UnnamedDelete::Freed(named(l, &param)));
             }
         }
-        if f.nodes_gone.is_some() || f.shape.is_some_and(|s| s.empties()) {
+        if f.nodes_gone.is_some() || f.effects().empties {
             if let Some(param) = arg(0).filter(|&r| f.nodes_gone.is_some() || is_rack(r)).and_then(undeclared) {
                 report(param, UnnamedDelete::Clear);
             }
@@ -171,7 +171,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             ty(l).is_some_and(|t| t.as_link().is_some()) && keeps_arg(modes, f, i) && !identified(l)
         });
         let Some((_, link)) = derived else { continue };
-        let how = if f.shape.is_some_and(|s| s.shrinks()) {
+        let how = if f.effects().shrinks {
             UnnamedDelete::Delete
         } else {
             UnnamedDelete::Consumed(frame.name_of(link).unwrap_or_else(|| "the link".to_string()))
@@ -830,11 +830,10 @@ pub(super) fn held_nodes(frame: &Frame, program: &Program, modes: &Modes) -> Vec
             let Some(stmt) = index.get(&b).and_then(|&bi| func.blocks[bi].statements.get(i)) else { continue };
             let MirStmtKind::Call { func: f, args, .. } = &stmt.kind else { continue };
             let arg = |i: usize| args.get(i).and_then(uses::operand_local);
-            let shape = f.shape;
             let clears = f.nodes_gone.is_some()
-                || shape.is_some_and(|s| s.empties())
+                || f.effects().empties
                     && arg(0).is_some_and(|r| matches!(func.local_ty(r), Some(MirType::Container(ContainerKind::Rack(_)))));
-            let deletes = shape.is_some_and(|s| s.shrinks())
+            let deletes = f.effects().shrinks
                 && (0..args.len()).any(|i| arg(i).is_some_and(|l| is_link(l) && keeps_arg(modes, f, i) && links.may_alias(l, node)));
             let forwards = f
                 .func_id()
@@ -885,9 +884,8 @@ fn held_entry_removed(
         let Some(stmt) = index.get(&b).and_then(|&bi| func.blocks[bi].statements.get(i)) else { continue };
         let MirStmtKind::Call { func: f, args, .. } = &stmt.kind else { continue };
         let arg = |i: usize| args.get(i).and_then(uses::operand_local);
-        let shape = f.shape;
-        let clears = f.nodes_gone.is_some() || shape.is_some_and(|s| s.empties()) && arg(0).is_some_and(rack_of_nodes);
-        let deletes = shape.is_some_and(|s| s.shrinks()) && (0..args.len()).any(|i| arg(i).is_some_and(of_nodes));
+        let clears = f.nodes_gone.is_some() || f.effects().empties && arg(0).is_some_and(rack_of_nodes);
+        let deletes = f.effects().shrinks && (0..args.len()).any(|i| arg(i).is_some_and(of_nodes));
         let forwards = f
             .func_id()
             .and_then(|id| program.deleting.get(&id))
@@ -940,8 +938,8 @@ pub(super) fn lent_entries_removed(frame: &Frame, program: &Program, modes: &Mod
                 let removes = match f.shape {
                     Some(shape) => {
                         f.nodes_gone.is_some()
-                            || shape.empties() && arg(0).is_some_and(racks_of_nodes)
-                            || shape.shrinks() && others.clone().any(|j| arg(j).is_some_and(of_nodes))
+                            || shape.effects().empties && arg(0).is_some_and(racks_of_nodes)
+                            || shape.effects().shrinks && others.clone().any(|j| arg(j).is_some_and(of_nodes))
                     }
                     None => {
                         let writes = |j: usize| {

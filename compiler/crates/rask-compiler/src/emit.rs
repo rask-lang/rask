@@ -1007,7 +1007,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                             args: k.args.iter().map(|a| rask_types::GenericArg::Type(Box::new(a.clone()))).collect(),
                         }
                     };
-                    input.typed.types.resolve_type_names(&ty).to_string()
+                    input.typed.types.display_type_names(&ty).to_string()
                 }
                 None => l.name.clone(),
             });
@@ -1031,7 +1031,14 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     Wrapper::Err => "Err".to_string(),
                     Wrapper::Variant { layout, tag } => {
                         let e = input.mono.enum_layouts.get(layout as usize);
-                        let name = e.map(|e| e.name.clone()).unwrap_or_default();
+                        // `Gg.Two` as the program writes a variant, not the
+                        // instance's mangled `Gg$arr8$i64` (#2557).
+                        let name = e
+                            .map(|e| match &e.key {
+                                Some(k) => input.typed.types.display_type_names(&rask_types::Type::Named(k.id)).to_string(),
+                                None => e.name.clone(),
+                            })
+                            .unwrap_or_default();
                         match e.zip(tag).and_then(|(e, t)| e.variants.iter().find(|v| v.tag == t)) {
                             Some(v) => format!("{name}.{}", v.name),
                             None => name,
@@ -1076,7 +1083,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (K::LinearWildcardDiscard { position, type_name: p.ty }, p.at)
                 }
-                Finding::GaveAwayBorrowed { name, at, owner, to, again } => match owner {
+                Finding::GaveAwayBorrowed { name, at, owner, to, again, .. } => match owner {
                     Lender::Param { declared_at, is_mutate, of_closure, cloneable, captured } => {
                         let sink = to;
                         let only_a_copy = again || captured;
@@ -1119,7 +1126,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     let sink = to;
                     (K::ConsumeLentPart { path, place, sink, returned }, at)
                 }
-                Finding::ReturnedBorrowed { name, at, owner } => match owner {
+                Finding::ReturnedBorrowed { name, at, owner, .. } => match owner {
                     Lender::Param { declared_at, is_mutate, of_closure, .. } => (
                         K::BorrowedFieldEscapes {
                             path: name.clone(),
@@ -1155,7 +1162,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         at,
                     ),
                 },
-                Finding::MutateLeftEmpty { name, consumed_at, declared_at, maybe, early } => {
+                Finding::MutateLeftEmpty { name, consumed_at, declared_at, maybe, early, .. } => {
                     (K::MutateParamLeftEmpty { name, consumed_at, declared_at, maybe, early }, consumed_at)
                 }
                 Finding::CarriesLinear { name, ty, at } => {
@@ -1293,7 +1300,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (K::EnsureReadsMoved { name, why, ensure_at }, at)
                 }
-                Finding::PartMissing { path, root, whole, moved_at, into, kept, reader, when, named, write, at } => {
+                Finding::PartMissing { path, root, whole, moved_at, into, kept, reader, when, named, write, at, .. } => {
                     // Only a name the program wrote: an instance (`show$Request#190`)
                     // or the method behind `==` says nothing to the reader.
                     let reader = reader
@@ -1531,7 +1538,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
             // element, and saying so again for the `clone` inside it adds
             // nothing.
             let mut copy_reported = false;
-            blame_instance(j, &mut path, &findings, &functions, &calls, &mut |chain, blamed, inst| {
+            blame_instance(j, &mut path, &findings, &functions, &made_inside, &calls, &mut |chain, blamed, inst| {
                 use rask_mir::check::Finding;
                 use rask_mir::check::error::OwnershipErrorKind as K;
                 let kind = match blamed {
@@ -1577,6 +1584,17 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                             read_at: *at,
                         }
                     }
+                    // A linear instance blames every mistake on the call, a
+                    // move among them; the linear wording says more.
+                    Blamed::Finding(f) if moved_by_instance(f) && !inst.linear => {
+                        let (inner, inner_span) = convert(f.clone());
+                        K::MovesInGenericInstance {
+                            chain,
+                            type_args: inst.type_args.clone(),
+                            inner_span,
+                            inner: Box::new(inner),
+                        }
+                    }
                     Blamed::Finding(f) => {
                         let (inner, inner_span) = convert(f.clone());
                         K::LinearInGenericInstance {
@@ -1604,7 +1622,8 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
         .into_iter()
         .filter_map(|(kind, span, unit)| {
             let inner = match &kind {
-                K::LinearInGenericInstance { inner, inner_span, .. } => {
+                K::LinearInGenericInstance { inner, inner_span, .. }
+                | K::MovesInGenericInstance { inner, inner_span, .. } => {
                     Some((std::mem::discriminant(&**inner), *inner_span))
                 }
                 _ => None,
@@ -1630,10 +1649,27 @@ enum Blamed<'f> {
 }
 
 /// A mistake in a copy of a generic body that the caller's choice of types
-/// made: every one, when a type argument must be consumed.
+/// made: every one, when a type argument must be consumed, and a value used
+/// after it moved where it moves only at this instance's type.
 fn blamed_on_caller(f: &rask_mir::MirFunction, finding: &rask_mir::check::Finding) -> bool {
     f.instance.as_ref().is_some_and(|i| i.linear)
         || matches!(finding, rask_mir::check::Finding::TaskCarriesLoan { instance_ty: Some(_), .. })
+        || moved_by_instance(finding)
+}
+
+/// A move the generic body as written doesn't make: its type copies there,
+/// and this instance's doesn't fit 16 bytes (mem.value/CP5).
+fn moved_by_instance(finding: &rask_mir::check::Finding) -> bool {
+    use rask_mir::check::Finding;
+    match finding {
+        Finding::UseAfterMove(u) => matches!(u.cause, rask_check::MoveCause::AtInstance(_)),
+        Finding::GaveAwayBorrowed { by_instance, .. }
+        | Finding::ReturnedBorrowed { by_instance, .. }
+        | Finding::MutateLeftEmpty { by_instance, .. }
+        | Finding::PartMissing { by_instance, .. } => *by_instance,
+        Finding::ViewStored { view, .. } | Finding::ViewReturned { view, .. } => view.by_instance,
+        _ => false,
+    }
 }
 
 /// Each mistake the caller's types made in generic instance `j` and in the
@@ -1645,13 +1681,24 @@ fn blame_instance<'f, I: Iterator<Item = (usize, Span)>>(
     path: &mut Vec<usize>,
     findings: &'f [Vec<rask_mir::check::Finding>],
     functions: &'f [rask_mir::MirFunction],
+    made_inside: &HashMap<usize, Vec<usize>>,
     calls: &impl Fn(usize) -> I,
     report: &mut impl FnMut(Vec<String>, Blamed<'f>, &'f rask_mir::InstanceOf),
 ) {
     let chain = |path: &[usize]| path.iter().filter_map(|&k| functions[k].instance.as_ref().map(|x| x.generic.clone())).collect::<Vec<_>>();
     let Some(inst) = functions[j].instance.as_ref() else { return };
-    for f in findings[j].iter().filter(|f| blamed_on_caller(&functions[j], f)) {
-        report(chain(path), Blamed::Finding(f), inst);
+    // A closure or `spawn` body made in this copy is lowered as a function
+    // of its own, and moves at the caller's types the same way.
+    let mut bodies = vec![j];
+    let mut next = 0;
+    while next < bodies.len() {
+        bodies.extend(made_inside.get(&bodies[next]).into_iter().flatten().copied());
+        next += 1;
+    }
+    for &k in &bodies {
+        for f in findings[k].iter().filter(|f| blamed_on_caller(&functions[k], f)) {
+            report(chain(path), Blamed::Finding(f), inst);
+        }
     }
     for loss in &inst.element_losses {
         report(chain(path), Blamed::Element(loss), inst);
@@ -1670,7 +1717,7 @@ fn blame_instance<'f, I: Iterator<Item = (usize, Span)>>(
             continue;
         }
         path.push(k);
-        blame_instance(k, path, findings, functions, calls, report);
+        blame_instance(k, path, findings, functions, made_inside, calls, report);
         path.pop();
     }
 }
