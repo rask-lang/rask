@@ -826,6 +826,11 @@ pub struct ImportDecl {
     /// The compiler put it there (a build script's prelude, a desugaring),
     /// so the unused-import warning has nothing to say about it.
     pub implicit: bool,
+    /// Written out from a stdlib `import module.*` (modules/IM6). It binds its
+    /// name only where nothing the package declares or imports by name has
+    /// it, and two globs offering different items under one name make a use
+    /// of the name an error rather than letting either win.
+    pub from_glob: bool,
     /// Where this member is written when the import is one of a group,
     /// `import pkg.{A, B as C}`: the group's lines share the decl's span.
     pub member_span: Option<Span>,

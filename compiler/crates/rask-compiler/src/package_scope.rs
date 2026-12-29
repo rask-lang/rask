@@ -86,7 +86,9 @@ pub struct Imported {
 /// one name in one scope — and that is reported rather than resolved: letting
 /// the import win is the #1129 failure through another door, with the
 /// program's own `Cat` losing and errors about fields it never wrote. Those
-/// names are left alone and named in `shadowed`, for the caller to report.
+/// names are left alone and named in `shadowed`, for the caller to report. A
+/// glob's name the program declares is the program's, with nothing to report
+/// (IM6).
 pub fn unqualified_imports(
     decls: &[Decl],
     scope: &ImportScope,
@@ -126,6 +128,10 @@ pub fn unqualified_imports(
                 _ => name.clone(),
             };
             if let Some(&at) = declared.get(&local) {
+                // A glob offers; the package's own declaration wins (IM6).
+                if import.is_glob {
+                    continue;
+                }
                 clashes.push(ShadowedImport {
                     name: local,
                     original: name,
@@ -147,25 +153,18 @@ pub fn unqualified_imports(
 /// its own. The glob stays in the list for the warning.
 ///
 /// The written-out imports are marked `implicit`: nobody wrote them, so an
-/// unused one is no one's to remove (W0201). A name the program declares itself
-/// is left out, so `import math.*` next to your own `func abs` keeps yours; so
-/// is one the same file already imports by name.
+/// unused one is no one's to remove (W0201). They're also marked `from_glob`,
+/// and the resolver decides per package which of them bind: one the package
+/// declares doesn't, and one another import offers with a different item
+/// binds neither. A name the program declares itself is left out here
+/// already, so `import math.*` next to your own `func abs` keeps yours.
 pub fn expand_stdlib_globs(decls: &mut Vec<Decl>) {
     if !decls.iter().any(|d| matches!(&d.kind, DeclKind::Import(i) if i.is_glob && is_stdlib_glob(&i.path))) {
         return;
     }
     let declared: std::collections::HashSet<String> =
         decls.iter().filter_map(|d| d.name().map(str::to_string)).collect();
-    let mut bound: std::collections::HashSet<(u16, String)> = std::collections::HashSet::new();
-    for d in decls.iter() {
-        if let DeclKind::Import(i) = &d.kind {
-            if !i.is_glob {
-                if let Some(last) = i.path.last() {
-                    bound.insert((d.span.file_id, i.alias.clone().unwrap_or_else(|| last.clone())));
-                }
-            }
-        }
-    }
+    let mut offered: std::collections::HashSet<(u16, String, String)> = std::collections::HashSet::new();
     let mut written = Vec::new();
     for d in decls.iter() {
         let DeclKind::Import(i) = &d.kind else { continue };
@@ -174,7 +173,9 @@ pub fn expand_stdlib_globs(decls: &mut Vec<Decl>) {
         }
         let module = &i.path[0];
         for name in stdlib_members(module) {
-            if declared.contains(&name) || !bound.insert((d.span.file_id, name.clone())) {
+            // Another import's offer of the same name stays, glob or named:
+            // the resolver needs both to see a collision.
+            if declared.contains(&name) || !offered.insert((d.span.file_id, module.clone(), name.clone())) {
                 continue;
             }
             written.push(Decl {
@@ -185,6 +186,7 @@ pub fn expand_stdlib_globs(decls: &mut Vec<Decl>) {
                     is_glob: false,
                     is_lazy: false,
                     implicit: true,
+                    from_glob: true,
                     member_span: None,
                 }),
                 span: d.span,
