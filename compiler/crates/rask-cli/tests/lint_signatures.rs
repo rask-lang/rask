@@ -330,10 +330,11 @@ fn a_module_with_a_test_file_is_reported_once() {
 }
 
 #[test]
-fn a_unit_that_doesnt_check_fails_strict() {
+fn a_unit_that_doesnt_check_is_named_and_fails_strict() {
     let dir = scratch();
     file(&dir, "a.rk", "func main() {\n    let x: i32 = \"no\"\n}\n");
     let r = rask(&dir, &["lint", "a.rk", "--rule", RULE]);
-    assert!(!r.out.contains("No lint issues"), "{}", r.out);
+    assert!(r.out.contains("1 unit(s) didn't check"), "{}", r.out);
+    assert_eq!(r.code, 0, "{}", r.out);
     assert_eq!(rask(&dir, &["lint", "a.rk", "--rule", RULE, "--strict"]).code, 1);
 }

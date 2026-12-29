@@ -108,12 +108,18 @@ pub fn cmd_lint(args: LintArgs) {
         if args.fix {
             eprintln!("{fixed} fixed, {undecided} need{} a decision", if undecided == 1 { "s" } else { "" });
         }
-        if unchecked > 0 {
-            eprintln!("{} {unchecked} unit(s) didn't check, so `{RULE}` didn't run on them", output::status_fail());
-        } else if total_errors == 0 && total_warnings == 0 {
-            println!("{} No lint issues found", output::status_pass());
+        // A unit that doesn't type-check (a book page showing an error, a
+        // file that needs a package from elsewhere) is said on the summary
+        // line, so "no issues" never claims the rule looked at it.
+        let skipped = if unchecked > 0 {
+            format!(" ({unchecked} unit(s) didn't check, so `{RULE}` skipped them)")
         } else {
-            eprintln!("{} {} error(s), {} warning(s)", output::status_fail(), total_errors, total_warnings);
+            String::new()
+        };
+        if total_errors == 0 && total_warnings == 0 {
+            println!("{} No lint issues found{skipped}", output::status_pass());
+        } else {
+            eprintln!("{} {} error(s), {} warning(s){skipped}", output::status_fail(), total_errors, total_warnings);
         }
     }
     // Under --strict a unit the rule couldn't see fails the run: its
