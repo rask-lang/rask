@@ -1,0 +1,1 @@
+`sin` is offered by both `import math.*` and `import libb.*`
