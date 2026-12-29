@@ -188,69 +188,34 @@ fn first_failing_stage(code: &str) -> Option<FailStage> {
     check_front_end(code).err().map(|(stage, _)| stage)
 }
 
-/// Lex, parse, desugar, resolve, typecheck, ownership — with the stdlib, the
-/// way `rask check` runs them.
+/// Check the block the way `rask check` checks a file, and report the first
+/// pass that rejects it, with every error that pass raised.
 ///
-/// The stdlib is the whole point. Without it these blocks died wherever the
-/// missing `Pool`, `Vec` or `File` took them rather than where their own rule
-/// is: `with pool[h] as e { pool.remove(h) }` is an ownership rejection, and
-/// the runner reported "unknown type `Pool`" from the typechecker. Six spec
-/// blocks were marked `skip` for that, which recorded the runner's limit as if
-/// it were the language's.
-///
-/// It stays staged rather than calling `rask_compiler::check_file`: that
-/// accumulates every pass's diagnostics into one list, and `compile-fail`
-/// blocks name the pass that has to do the rejecting.
+/// It goes through the driver, so a block is checked with the stdlib, the
+/// build configuration, effects and compile-time folds, exactly as a program
+/// is. The runner used to stage the passes itself and left those out, so a
+/// block could pass here and fail `rask check`. The driver tags each
+/// diagnostic with the pass that raised it, which is what a `compile-fail`
+/// block names.
 fn check_front_end(code: &str) -> Result<(), (FailStage, String)> {
-    let lex_result = rask_lexer::Lexer::new(code).tokenize();
-    if !lex_result.is_ok() {
-        return Err((FailStage::Lex, format!("{:?}", lex_result.errors)));
-    }
-    let mut parse_result = rask_parser::Parser::new(lex_result.tokens).parse();
-    if !parse_result.is_ok() {
-        return Err((FailStage::Parse, format!("{:?}", parse_result.errors)));
-    }
-    let desugared = rask_desugar::desugar(
-        &mut parse_result.decls,
-        rask_desugar::Desugaring::Program {
-            stdlib: rask_stdlib::StubRegistry::desugar_declarations(),
-            packages: &Default::default(),
-        },
-    );
-
-    let stdlib_bodies = rask_stdlib::StubRegistry::compilable_decls();
-    let resolved = match rask_resolve::resolve(rask_resolve::ResolveInput {
-        decls: &parse_result.decls,
-        stdlib: &stdlib_bodies,
-        package: None,
-        copies: &Default::default(),
-    }) {
-        Ok(r) => r,
-        Err(errors) => return Err((FailStage::Resolve, format!("{:?}", errors))),
-    };
-
-    let cfg = rask_compiler::CfgConfig::from_host("debug", vec![]);
-    let (typed, type_errors) =
-        rask_check::typecheck(
-            resolved,
-            &mut parse_result.decls,
-            &desugared.operator_calls,
-            cfg.target(),
-        );
-    if !type_errors.is_empty() {
-        return Err((FailStage::Typecheck, format!("{:?}", type_errors)));
-    }
-
-    let modules = rask_compiler::builtin_modules(&parse_result.decls);
-    let found: Vec<_> = rask_compiler::ownership_diagnostics(&parse_result.decls, &typed, modules, &[])
-        .into_iter()
-        .filter(|d| matches!(d.severity, rask_diagnostics::Severity::Error))
+    let config = rask_compiler::CompilerConfig::new(rask_compiler::CfgConfig::from_host("debug", vec![]));
+    let out = rask_compiler::check_source("<spec block>", code, &config);
+    let errors: Vec<&rask_diagnostics::Diagnostic> = out
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == rask_diagnostics::Severity::Error)
         .collect();
-    if !found.is_empty() {
-        let messages: Vec<&str> = found.iter().map(|d| d.message.as_str()).collect();
-        return Err((FailStage::Ownership, messages.join("; ")));
-    }
-    Ok(())
+    let Some(first) = errors.iter().filter_map(|d| d.stage).min() else {
+        // An error with no pass named is the driver's own bug; say so rather
+        // than guess which pass it was.
+        if let Some(d) = errors.first() {
+            panic!("the driver raised an error with no stage: {}", d.message);
+        }
+        return Ok(());
+    };
+    let messages: Vec<&str> =
+        errors.iter().filter(|d| d.stage == Some(first)).map(|d| d.message.as_str()).collect();
+    Err((FailStage::At(first), messages.join("; ")))
 }
 
 /// Test that code parses successfully (lex + parse only).
