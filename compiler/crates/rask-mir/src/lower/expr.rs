@@ -2455,7 +2455,7 @@ impl<'a> MirLowerer<'a> {
     /// What `name` reads as when it is a `comptime N` parameter here. The
     /// parameter shadows a module const of its name (whose value every
     /// function binds at entry), and a local shadows the parameter.
-    fn comptime_len_here(&self, name: &str) -> Option<usize> {
+    pub(super) fn comptime_len_here(&self, name: &str) -> Option<usize> {
         let n = self.ctx.comptime_len(name)?;
         let shadowed = self.locals.get(name).is_some_and(|(l, _)| {
             !self.const_facts.contains_key(name) || !self.builder.is_const(*l)

@@ -5,6 +5,8 @@
 // reached `b`, and `p[1]` read past the copy instead of the next element
 // (#2457).
 
+const TABLE: [i64; 3] = [5, 6, 7]
+
 struct Holder {
     nums: [i64; 3]
 }
@@ -41,4 +43,14 @@ test "a pointer to an element of a field or a nested array" {
     }
     assert h.nums[1] == 20
     assert grid[1][1] == 40
+}
+
+test "a pointer into a module const array steps through it" {
+    let p = &TABLE[0]
+    let q = &TABLE[1]
+    unsafe {
+        assert p[1] == 6
+        assert p[2] == 7
+        assert q.offset(1).read() == 7
+    }
 }
