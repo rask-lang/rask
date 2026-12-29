@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: an array element store that leaves two owners
+//
+// A store into an array element hands the value to the array, as a store
+// into a field does. The checker only knew the field store, so
+// `d[0] = c[0]` compiled and both arrays freed the box, and `a[0] = s`
+// left `s` readable after the array took it (#2478).
+
+import memory.Heap
+
+struct Item { tag: string, n: i64 }
+
+func mk(n: i64) -> Heap<Item> { return Heap(Item(tag: "tag-{n}", n: n)) }
+
+func main() {
+    mut c: [Heap<Item>; 2] = [mk(1), mk(2)]
+    mut d: [Heap<Item>; 2] = [mk(3), mk(4)]
+    // ERROR: `c` still frees the box `d` would own [E0879]
+    d[0] = c[0]
+    // ERROR: in the same array too [E0879]
+    c[1] = c[0]
+    mut a: [Item; 2] = [Item(tag: "a", n: 1), Item(tag: "b", n: 2)]
+    let s = Item(tag: "s", n: 3)
+    a[0] = s
+    // ERROR: `a` owns it now [E0800]
+    println(s.tag)
+}

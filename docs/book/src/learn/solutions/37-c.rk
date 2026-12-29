@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// 37. Calling C
+//
+// A C library's functions are declared with `extern "C"`, using C's own
+// types: `c_int` is C's `int`, `c_long` its `long`. Rask can't check what C
+// does with what you hand it, so every call to C goes in `unsafe`. The habit
+// is to keep that word inside one small function whose callers never see it.
+
+extern "C" func abs(x: c_int) -> c_int
+
+func gap(a: i32, b: i32) -> i32 {
+    return unsafe abs(a - b)
+}
+
+// `unsafe` means C's rules are yours to follow. C's `isdigit(int c)` says `c`
+// must fit in an `unsigned char`, so a character past 255 can't go in.
+//
+// Your turn: declare C's `isdigit`, which gives back something other than 0
+// when its argument is the code of a digit, and use it to count the digits in
+// `text`. `ch as i32` is a character's code.
+
+extern "C" func isdigit(c: c_int) -> c_int
+
+func count_digits(text: string) -> i32 {
+    mut count = 0
+    for ch in text.chars() {
+        let code = ch as i32
+        if code < 256 && unsafe isdigit(code) != 0 {
+            count += 1
+        }
+    }
+    return count
+}
+
+test "gap" {
+    assert gap(3, 10) == 7
+    assert gap(10, 3) == 7
+}
+
+test "count digits" {
+    assert count_digits("route 66, exit 9") == 3
+    assert count_digits("") == 0
+    assert count_digits("π ≈ 3.14") == 3
+}

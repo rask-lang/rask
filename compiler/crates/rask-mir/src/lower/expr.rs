@@ -1805,17 +1805,14 @@ impl<'a> MirLowerer<'a> {
         Ok((MirOperand::Local(addr), MirType::Ptr))
     }
 
+    // `lower_expr` → `lower_expr_inner` → the form's own lowering is the
+    // recursion every nested expression goes through, so the first two stay
+    // dispatchers: a debug build gives each local its own slot, and whatever
+    // they hold is held once per level of nesting (#2725). The work around
+    // a lowered value happens in `finish_expr`, after the recursion is back.
     pub(super) fn lower_expr(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
-        // ER16a: this is the chain step an enclosing `try` attached to. Lower it,
-        // then branch right here — the rest of the chain then works on the
-        // payload, which is what `(try read_file(p)).len()` means.
-        if let Some((try_id, step)) = self.pending_try_step {
-            if step == expr.id {
-                self.pending_try_step = None;
-                let (op, ty) = self.lower_expr_inner(expr)?;
-                self.mark_consumed_by(expr);
-                return self.emit_try_branch(try_id, expr, op, ty);
-            }
+        if self.pending_try_step.is_some_and(|(_, step)| step == expr.id) {
+            return self.lower_try_step(expr);
         }
         // Each expression stamps its span on what it emits. Put the caller's
         // back afterwards: left alone, whatever the parent emitted next
@@ -1825,6 +1822,23 @@ impl<'a> MirLowerer<'a> {
         let lowered = self.lower_expr_inner(expr);
         self.builder.set_span(parent_span);
         let (op, ty) = lowered?;
+        self.finish_expr(expr, op, ty)
+    }
+
+    /// ER16a: this is the chain step an enclosing `try` attached to. Lower it,
+    /// then branch right here — the rest of the chain then works on the
+    /// payload, which is what `(try read_file(p)).len()` means.
+    #[inline(never)]
+    fn lower_try_step(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
+        let (try_id, _) = self.pending_try_step.take().expect("a pending try step");
+        let (op, ty) = self.lower_expr_inner(expr)?;
+        self.mark_consumed_by(expr);
+        self.emit_try_branch(try_id, expr, op, ty)
+    }
+
+    /// What every lowered expression goes through on its way out.
+    #[inline(never)]
+    fn finish_expr(&mut self, expr: &Expr, op: MirOperand, ty: MirType) -> Result<TypedOperand, LoweringError> {
         // A variable standing in for its own `.clone()`, which the checker
         // found to be a byte copy: the read is a copy, not `t` handed on.
         // Read as `t` itself, `let u = t.clone()` moved a 24-byte tuple (#2169).
@@ -1920,37 +1934,15 @@ impl<'a> MirLowerer<'a> {
 
     fn lower_expr_inner(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
         self.builder.set_span(expr.span);
-        if self.ctx.c_fn_pointers.contains(&expr.id) {
-            return self.lower_c_fn_pointer(expr);
+        if let Some(done) = self.lower_already_known(expr) {
+            return done;
         }
-        // A `comptime` block or a call to a `comptime func`: the fold already
-        // computed it, and the value is all that's left of it.
-        if let Some(folded) = self.ctx.folded.nodes.get(&expr.id).cloned() {
-            return self.load_folded(&folded, expr.id);
-        }
-        if self.ctx.comptime_inline {
-            if let Some(conv) = self.ctx.typed.and_then(|t| t.literal_conversions.get(&expr.id)) {
-                return self.lower_literal_conversion(conv);
-            }
-        }
-        // Which expression form we're walking, for the type-coverage report.
-        // A `node_types` miss records this, so `RASK_TRACE_TYPE_COVERAGE=1`
-        // says which forms the checker doesn't record rather than only how
-        // many (#725). No-op unless that variable is set.
-        crate::fallback::set_current_kind(rask_ast::expr::expr_kind_name(&expr.kind));
-        crate::fallback::set_current_detail(
-            &self.parent_name,
-            match &expr.kind {
-                ExprKind::Ident(name) => name.as_str(),
-                ExprKind::Field { field, .. } => field.as_str(),
-                ExprKind::MethodCall { method, .. } => method.as_str(),
-                _ => "",
-            },
-        );
         // Cleared when this expression's lowering ends, however it ends, so a
         // lookup from outside any expression is reported as `<outside>` rather
         // than inheriting the last one walked.
-        let _kind_scope = crate::fallback::KindScope;
+        let _kind_scope = self.enter_expr_kind(expr);
+        // One call an arm: an arm's locals sit in this frame at every level of
+        // nesting in a debug build (see `lower_expr`).
         match &expr.kind {
             // Literals
             ExprKind::Int(val, suffix) => self.lower_int(expr, val, suffix),
@@ -1971,9 +1963,7 @@ impl<'a> MirLowerer<'a> {
             ExprKind::None => self.lower_none(expr),
             // Variable reference (or bare enum variant like None)
             ExprKind::Ident(name) | ExprKind::GenericName { name, .. } => self.lower_ident(expr, name),
-            ExprKind::Type(t) => Err(LoweringError::InvalidConstruct(format!(
-                "the type `{t}` is not a value; only a call on it is"
-            ))),
+            ExprKind::Type(t) => Err(type_is_not_a_value(t)),
 
             ExprKind::Binary { op, left, right } => self.lower_binary(*op, left, right),
 
@@ -1988,26 +1978,10 @@ impl<'a> MirLowerer<'a> {
                 cond,
                 then_branch,
                 else_branch,
-            } => {
-                let is_stmt = self.discards_value(expr);
-                let lowered = self.lower_if(cond, then_branch, else_branch.as_deref(), is_stmt)?;
-                self.note_branch_value(expr, is_stmt, &lowered.0);
-                Ok(lowered)
-            }
+            } => self.lower_if_expr(expr, cond, then_branch, else_branch.as_deref()),
 
             // Match expression (spec L2)
-            ExprKind::Match { scrutinee, arms } => {
-                let is_stmt = self.discards_value(expr);
-                let var = scrutinee.name().and_then(|n| {
-                    self.locals.get(n).map(|(id, ty)| (scrutinee.id, n.to_string(), *id, ty.clone()))
-                });
-                let outer = std::mem::replace(&mut self.matched_var, var);
-                let lowered = self.lower_match(scrutinee, arms, is_stmt);
-                self.matched_var = outer;
-                let lowered = lowered?;
-                self.note_branch_value(expr, is_stmt, &lowered.0);
-                Ok(lowered)
-            }
+            ExprKind::Match { scrutinee, arms } => self.lower_match_expr(expr, scrutinee, arms),
 
             // Block expression
             ExprKind::Block(stmts) => self.lower_block(stmts),
@@ -2019,28 +1993,10 @@ impl<'a> MirLowerer<'a> {
                 method,
                 args,
                 ..
-            } => {
-                let made = self.lower_method_call(expr, object, method, args)?;
-                self.note_ptr_block(object, method, &made.0);
-                Ok(made)
-            }
+            } => self.lower_method_call(expr, object, method, args),
 
             // Field access
-            ExprKind::Field { .. } if self.ctx.field_reuses.contains(&expr.id) => {
-                self.lower_field_move_out(expr, true)
-            }
-            ExprKind::Field { .. } | ExprKind::Index { .. } if self.through_pointer(expr) => {
-                let read = self.read_pointer_place(expr)?;
-                self.note_field_view(expr, &read.0);
-                self.note_moving_part(expr, &read.0);
-                Ok(read)
-            }
-            ExprKind::Field { object, field, .. } => {
-                let read = self.lower_field(expr, object, field)?;
-                self.note_field_view(expr, &read.0);
-                self.note_moving_part(expr, &read.0);
-                Ok(read)
-            }
+            ExprKind::Field { .. } => self.lower_field_read(expr),
 
             // Dynamic field access: value.(expr) — CT49 resolves this to a
             // direct field access once `expr` is comptime-known. See
@@ -2050,34 +2006,19 @@ impl<'a> MirLowerer<'a> {
             }
 
             // Index access
-            ExprKind::Index { object, index } => {
-                let read = self.lower_index(expr, object, index)?;
-                self.note_moving_part(expr, &read.0);
-                Ok(read)
-            }
+            ExprKind::Index { .. } => self.lower_index_read(expr),
 
             // Array literal
             ExprKind::Array(elems) => self.lower_array(expr, elems),
 
             // Tuple literal
-            ExprKind::Tuple(elems) if elems.is_empty() => {
-                // `()` is the unit value, and MIR spells unit `Void`. Lowered as
-                // an empty tuple it got a local of its own, which every "does
-                // this operand carry a value?" test downstream answered yes to:
-                // `return ()` out of a `void or E` function with an `ensure`
-                // handed the cleanup path a zero and the caller read a Result
-                // tag out of address 0.
-                let local = self.builder.alloc_temp(MirType::Void);
-                Ok((MirOperand::Local(local), MirType::Void))
-            }
+            ExprKind::Tuple(elems) if elems.is_empty() => self.lower_unit(),
 
             ExprKind::Tuple(elems) => self.lower_tuple(expr, elems),
 
             // Struct literal
             ExprKind::StructLit { comptime_fields, .. } if !comptime_fields.is_empty() => {
-                Err(LoweringError::InvalidConstruct(
-                    "internal: a struct literal's `comptime for` reached lowering without being written out".to_string(),
-                ))
+                Err(comptime_fields_not_written_out())
             }
             ExprKind::StructLit { name, fields, spread, .. } => {
                 self.lower_struct_lit(expr, name, fields, spread.as_deref())
@@ -2085,10 +2026,7 @@ impl<'a> MirLowerer<'a> {
 
             // If-let (if expr is Pattern { then } else { else })
             ExprKind::IfLet { expr: tested, pattern, then_branch, else_branch, else_binding } => {
-                let is_stmt = self.discards_value(expr);
-                let lowered = self.lower_if_let(tested, pattern, then_branch, else_branch.as_deref(), else_binding.as_deref(), is_stmt)?;
-                self.note_branch_value(expr, is_stmt, &lowered.0);
-                Ok(lowered)
+                self.lower_if_let_expr(expr, tested, pattern, then_branch, else_branch.as_deref(), else_binding.as_deref())
             }
 
             // Pattern test (expr is Pattern) — evaluates to bool
@@ -2136,17 +2074,10 @@ impl<'a> MirLowerer<'a> {
             ExprKind::ArrayRepeat { value, count } => self.lower_array_repeat(expr, value, count),
 
             // Optional chaining (a?.b)
-            ExprKind::OptionalField { object, field } => {
-                let read = self.lower_optional_field(object, field)?;
-                self.note_field_view(expr, &read.0);
-                Ok(read)
-            }
+            ExprKind::OptionalField { object, field } => self.lower_optional_field_read(expr, object, field),
 
             // Closure — synthesize a separate MIR function and emit ClosureCreate
-            ExprKind::Closure { params, ret_ty, body } => {
-                let carries = self.closure_carries(Some(expr.id));
-                self.lower_closure(params, ret_ty.as_ref(), body, carries, Some(expr.id))
-            }
+            ExprKind::Closure { params, ret_ty, body } => self.lower_closure_expr(expr, params, ret_ty.as_ref(), body),
 
             // Task block — its body goes to the runtime as a carrying closure.
             ExprKind::Spawn { target, args, body, .. } => self.lower_spawn(expr, *target, args, body),
@@ -2186,6 +2117,136 @@ impl<'a> MirLowerer<'a> {
             // Check (like assert but continues)
             ExprKind::Check { condition, message } => self.lower_check(condition, message.as_deref()),
         }
+    }
+
+    /// An expression an earlier pass already answered: a C function used as
+    /// a pointer, a folded `comptime` value, a literal converted in place.
+    #[inline(never)]
+    fn lower_already_known(&mut self, expr: &Expr) -> Option<Result<TypedOperand, LoweringError>> {
+        if self.ctx.c_fn_pointers.contains(&expr.id) {
+            return Some(self.lower_c_fn_pointer(expr));
+        }
+        // A `comptime` block or a call to a `comptime func`: the fold already
+        // computed it, and the value is all that's left of it.
+        if let Some(folded) = self.ctx.folded.nodes.get(&expr.id).cloned() {
+            return Some(self.load_folded(&folded, expr.id));
+        }
+        if self.ctx.comptime_inline {
+            if let Some(conv) = self.ctx.typed.and_then(|t| t.literal_conversions.get(&expr.id)) {
+                return Some(self.lower_literal_conversion(conv));
+            }
+        }
+        None
+    }
+
+    /// Which expression form we're walking, for the type-coverage report.
+    /// A `node_types` miss records this, so `RASK_TRACE_TYPE_COVERAGE=1`
+    /// says which forms the checker doesn't record rather than only how
+    /// many (#725). No-op unless that variable is set.
+    #[inline(never)]
+    fn enter_expr_kind(&self, expr: &Expr) -> crate::fallback::KindScope {
+        crate::fallback::set_current_kind(rask_ast::expr::expr_kind_name(&expr.kind));
+        crate::fallback::set_current_detail(
+            &self.parent_name,
+            match &expr.kind {
+                ExprKind::Ident(name) => name.as_str(),
+                ExprKind::Field { field, .. } => field.as_str(),
+                ExprKind::MethodCall { method, .. } => method.as_str(),
+                _ => "",
+            },
+        );
+        crate::fallback::KindScope
+    }
+
+    fn lower_if_expr(&mut self, expr: &Expr, cond: &Expr, then_branch: &Expr, else_branch: Option<&Expr>) -> Result<TypedOperand, LoweringError> {
+        let is_stmt = self.discards_value(expr);
+        let lowered = self.lower_if(cond, then_branch, else_branch, is_stmt)?;
+        self.note_branch_value(expr, is_stmt, &lowered.0);
+        Ok(lowered)
+    }
+
+    fn lower_match_expr(&mut self, expr: &Expr, scrutinee: &Expr, arms: &[rask_ast::expr::MatchArm]) -> Result<TypedOperand, LoweringError> {
+        let is_stmt = self.discards_value(expr);
+        let var = scrutinee.name().and_then(|n| {
+            self.locals.get(n).map(|(id, ty)| (scrutinee.id, n.to_string(), *id, ty.clone()))
+        });
+        let outer = std::mem::replace(&mut self.matched_var, var);
+        let lowered = self.lower_match(scrutinee, arms, is_stmt);
+        self.matched_var = outer;
+        let lowered = lowered?;
+        self.note_branch_value(expr, is_stmt, &lowered.0);
+        Ok(lowered)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_if_let_expr(
+        &mut self,
+        expr: &Expr,
+        tested: &Expr,
+        pattern: &Pattern,
+        then_branch: &Expr,
+        else_branch: Option<&Expr>,
+        else_binding: Option<&str>,
+    ) -> Result<TypedOperand, LoweringError> {
+        let is_stmt = self.discards_value(expr);
+        let lowered = self.lower_if_let(tested, pattern, then_branch, else_branch, else_binding, is_stmt)?;
+        self.note_branch_value(expr, is_stmt, &lowered.0);
+        Ok(lowered)
+    }
+
+    fn lower_field_read(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
+        if self.ctx.field_reuses.contains(&expr.id) {
+            return self.lower_field_move_out(expr, true);
+        }
+        let read = if self.through_pointer(expr) {
+            self.read_pointer_place(expr)?
+        } else {
+            let ExprKind::Field { object, field, .. } = &expr.kind else { unreachable!("a field read") };
+            self.lower_field(expr, object, field)?
+        };
+        self.note_field_view(expr, &read.0);
+        self.note_moving_part(expr, &read.0);
+        Ok(read)
+    }
+
+    fn lower_index_read(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
+        if self.through_pointer(expr) {
+            let read = self.read_pointer_place(expr)?;
+            self.note_field_view(expr, &read.0);
+            self.note_moving_part(expr, &read.0);
+            return Ok(read);
+        }
+        let ExprKind::Index { object, index } = &expr.kind else { unreachable!("an index read") };
+        let read = self.lower_index(expr, object, index)?;
+        self.note_moving_part(expr, &read.0);
+        Ok(read)
+    }
+
+    /// `()` is the unit value, and MIR spells unit `Void`. Lowered as an
+    /// empty tuple it got a local of its own, which every "does this operand
+    /// carry a value?" test downstream answered yes to: `return ()` out of a
+    /// `void or E` function with an `ensure` handed the cleanup path a zero
+    /// and the caller read a Result tag out of address 0.
+    fn lower_unit(&mut self) -> Result<TypedOperand, LoweringError> {
+        let local = self.builder.alloc_temp(MirType::Void);
+        Ok((MirOperand::Local(local), MirType::Void))
+    }
+
+    fn lower_optional_field_read(&mut self, expr: &Expr, object: &Expr, field: &str) -> Result<TypedOperand, LoweringError> {
+        let read = self.lower_optional_field(object, field)?;
+        self.note_field_view(expr, &read.0);
+        Ok(read)
+    }
+
+    fn lower_closure_expr(
+        &mut self,
+        expr: &Expr,
+        params: &[rask_ast::expr::ClosureParam],
+        ret_ty: Option<&TypeExpr>,
+        body: &Expr,
+    ) -> Result<TypedOperand, LoweringError> {
+        let carries = self.closure_carries(Some(expr.id));
+        self.lower_closure(params, ret_ty, body, carries, Some(expr.id))
     }
 
     fn lower_int(&mut self, expr: &Expr, val: &i128, suffix: &Option<IntSuffix>) -> Result<TypedOperand, LoweringError> {
@@ -3271,6 +3332,9 @@ impl<'a> MirLowerer<'a> {
     }
 
     fn lower_call(&mut self, expr: &Expr, func: &Expr, args: &[CallArg]) -> Result<TypedOperand, LoweringError> {
+            if self.ctx.typed.is_some_and(|t| t.lanewise_calls.contains(&expr.id)) {
+                return self.lower_lanewise_call(expr, args);
+            }
             // `Id(5)` on a nominal newtype is the value, not a call — there
             // is no `Id` function to dispatch to (#445). A function or closure
             // that returns an `Id` is a call: the checker resolved it to one,
@@ -3949,6 +4013,7 @@ impl<'a> MirLowerer<'a> {
             bound: None,
             mutable: false,
             kind,
+            bound_out_of: None,
             by_instance: self.ctx.moves_by_instance(expr.id),
         };
         self.builder.note_view(dst, view);
@@ -3981,6 +4046,7 @@ impl<'a> MirLowerer<'a> {
             ExprKind::Field { object, field, .. } => format!("{}.{field}", Self::place_text(object)),
             ExprKind::OptionalField { object, field } => format!("{}?.{field}", Self::place_text(object)),
             ExprKind::Unwrap { expr: inner, .. } => format!("{}!", Self::place_text(inner)),
+            ExprKind::NullCoalesce { value, .. } => format!("({} ?? …)", Self::place_text(value)),
             ExprKind::Unary { op: UnaryOp::Deref, operand } => format!("(*{})", Self::place_text(operand)),
             ExprKind::Index { object, index } => {
                 let i = match &index.kind {
@@ -4034,7 +4100,20 @@ impl<'a> MirLowerer<'a> {
                 }
                 // An unwrapped lookup (`rows.get(i)!.name`) is an element
                 // view of its own, handled below.
-                ExprKind::Unwrap { expr: inner, .. } if self.viewing_local(base).is_none() => {
+                ExprKind::Unwrap { expr: inner, .. } if !self.views_an_element(base) => {
+                    forced = true;
+                    base = inner;
+                }
+                // `(o ?? fresh()).tags` reads `o`'s storage on the path
+                // where `o` is present, as `o!.tags` does (#2599). Where the
+                // other side reads storage too (`(o ?? p!).tags`, `(o ?? p)
+                // ?? x`) it reads `o`'s or `p`'s, which one view can't say:
+                // no view.
+                ExprKind::NullCoalesce { value: inner, default }
+                    if !self.views_an_element(base)
+                        && !matches!(inner.kind, ExprKind::NullCoalesce { .. })
+                        && !Self::reads_storage(default) =>
+                {
                     forced = true;
                     base = inner;
                 }
@@ -4070,9 +4149,10 @@ impl<'a> MirLowerer<'a> {
             }
             return;
         }
-        // A linear field of a variable moves out with what it owes. Of an
-        // element it can't: the container still frees it (#2527).
-        if self.ctx.type_defs.is_linear_value(&ty) {
+        // A field owing a consume (`@resource`, `Heap<Conn>`) is tracked by
+        // path in the checker's linear pass, which already rejects a second
+        // move. A plain `Heap` owes nothing and moves like any part (#2562).
+        if self.ctx.type_defs.release_loses(&ty) {
             return;
         }
         // `IoError.Eof` names a variant, not a variable's field.
@@ -4090,10 +4170,34 @@ impl<'a> MirLowerer<'a> {
             bound: None,
             mutable: false,
             kind: crate::ViewKind::Field,
+            bound_out_of: None,
             by_instance,
         };
         self.builder.note_view(*t, view);
         self.expr_views.insert(expr.id, *t);
+    }
+
+    /// `expr` reads a value that already sits somewhere (a name, a field,
+    /// an unwrap or an index of one), rather than making a new one.
+    fn reads_storage(expr: &Expr) -> bool {
+        matches!(
+            expr.kind,
+            ExprKind::Ident(_)
+                | ExprKind::Field { .. }
+                | ExprKind::OptionalField { .. }
+                | ExprKind::Unwrap { .. }
+                | ExprKind::NullCoalesce { .. }
+                | ExprKind::Index { .. }
+        )
+    }
+
+    /// `expr` reads an element a container lends (`rows.get(i)!`), not a
+    /// field: `h.o!` carries `h.o`'s field view, and its fields are `h`'s
+    /// (#2638).
+    fn views_an_element(&self, expr: &Expr) -> bool {
+        self.viewing_local(expr)
+            .and_then(|v| self.builder.view(v))
+            .is_some_and(|v| !matches!(v.kind, crate::ViewKind::Field))
     }
 
     /// `rows[i]`, `rows.get(i)`: a lookup whose call hands back what the
@@ -4163,19 +4267,14 @@ impl<'a> MirLowerer<'a> {
             }
             _ => object,
         };
-        let (base, fields) = Self::peel_field_path(object);
-        let Some(root) = base.name().filter(|n| self.locals.contains_key(*n)) else { return };
-        let holder = std::iter::once(root).chain(fields).collect::<Vec<_>>().join(".");
+        // The holder can itself be an element: in `c[1][0]` the box lives in
+        // `c[1]`, which lives in `c`. Stopping at fields only, a nested index
+        // found no named root, recorded nothing, and `drop(c[1][0])` freed a
+        // box `c` frees again (#2477).
+        let Some((root, holder)) = self.held_place_text(object) else { return };
         let path = match call {
             Some(m) => format!("{holder}.{m}(…)"),
-            None => match &expr.kind {
-                ExprKind::Index { index, .. } => match &index.kind {
-                    ExprKind::Int(n, _) => format!("{holder}[{n}]"),
-                    ExprKind::Ident(n) => format!("{holder}[{n}]"),
-                    _ => format!("{holder}[…]"),
-                },
-                _ => format!("{holder}[…]"),
-            },
+            None => format!("{holder}{}", index_text(expr)),
         };
         let defs = &self.ctx.type_defs;
         let lender = match self.ctx.lookup_raw_type(object.id).as_deref() {
@@ -4191,10 +4290,29 @@ impl<'a> MirLowerer<'a> {
             bound: None,
             mutable: false,
             kind: crate::ViewKind::Element { holder, lender },
+            bound_out_of: None,
             by_instance: self.ctx.moves_by_instance(expr.id),
         };
         self.builder.note_view(*t, view);
         self.expr_views.insert(expr.id, *t);
+    }
+
+    /// A place written as a variable followed by fields and indexes
+    /// (`c`, `s.rows`, `c[1]`, `g.cells[i].items`): the variable, and the
+    /// place as the program wrote it.
+    fn held_place_text<'e>(&self, place: &'e Expr) -> Option<(&'e str, String)> {
+        match &place.kind {
+            ExprKind::Ident(n) if self.locals.contains_key(n.as_str()) => Some((n.as_str(), n.clone())),
+            ExprKind::Field { object, field, .. } => {
+                let (root, text) = self.held_place_text(object)?;
+                Some((root, format!("{text}.{field}")))
+            }
+            ExprKind::Index { object, .. } => {
+                let (root, text) = self.held_place_text(object)?;
+                Some((root, format!("{text}{}", index_text(place))))
+            }
+            _ => None,
+        }
     }
 
     fn lower_field(&mut self, expr: &Expr, object: &Expr, field: &str) -> Result<TypedOperand, LoweringError> {
@@ -5131,6 +5249,7 @@ impl<'a> MirLowerer<'a> {
                                     bound: None,
                                     mutable: false,
                                     kind: crate::ViewKind::Field,
+                                    bound_out_of: None,
                                     by_instance: false,
                                 };
                                 self.builder.note_view(tmp, view);
@@ -6940,6 +7059,13 @@ impl<'a> MirLowerer<'a> {
         cloned.then_some(shown)
     }
 
+    // A method call is on the recursive path of every chain: `a.f().g().h()`
+    // lowers `h`'s receiver inside `h`'s frame. A debug build gives every
+    // local of a function its own slot, so this function stays a dispatcher
+    // and the forms that don't need the receiver lowered first, the
+    // receiver's placement, and the dispatch on it each live in their own
+    // frame. All in one, the frame came to 15 KB and a 30-deep chain ran a
+    // 1 MB thread out of stack (#2725).
     fn lower_method_call(
         &mut self,
         expr: &Expr,
@@ -6947,8 +7073,31 @@ impl<'a> MirLowerer<'a> {
         method: &str,
         args: &[CallArg],
     ) -> Result<TypedOperand, LoweringError> {
-        let method = method.to_string();
-        let method = &method;
+        let method = &method.to_string();
+        let made = match self.lower_method_before_receiver(expr, object, method, args)? {
+            Some(r) => r,
+            None => {
+                let wb_mark = self.elem_writebacks.len();
+                let (obj_op, obj_ty) = match self.lower_placed_receiver(expr, object, method)? {
+                    Some(r) => r,
+                    None => self.lower_expr(object)?,
+                };
+                self.lower_method_on_receiver(expr, object, method, args, obj_op, obj_ty, wb_mark)?
+            }
+        };
+        self.note_ptr_block(object, method, &made.0);
+        Ok(made)
+    }
+
+    /// The method forms decided before the receiver is lowered as a value.
+    #[inline(never)]
+    fn lower_method_before_receiver(
+        &mut self,
+        expr: &Expr,
+        object: &Expr,
+        method: &String,
+        args: &[CallArg],
+    ) -> Result<Option<TypedOperand>, LoweringError> {
         self.note_element_loss(expr, method);
         if let Some(handle) = self.note_handle_copy(expr, object, method, args) {
             // Nothing runs this. In a generic copy the call that chose the
@@ -6968,7 +7117,7 @@ impl<'a> MirLowerer<'a> {
             self.builder.switch_to_block(after);
             let ty = self.ctx.lookup_node_type(expr.id).unwrap_or(MirType::Void);
             let dst = self.builder.alloc_temp(ty.clone());
-            return Ok((MirOperand::Local(dst), ty));
+            return Ok(Some((MirOperand::Local(dst), ty)));
         }
         if let Some(param) = self.ctx.typed.and_then(|t| t.generic_shared_takes.get(&expr.id)) {
             self.note_generic_take(param, expr.span);
@@ -6980,7 +7129,7 @@ impl<'a> MirLowerer<'a> {
         // follow, so `if r != none { r!.close() }` read as leaving `r` owed
         // on the `none` path (#2244).
         if let Some(r) = self.try_lower_option_none_cmp(object, method, args)? {
-            return Ok(r);
+            return Ok(Some(r));
         }
 
         // `io.IoError.NotFound("x")` — a payload-carrying variant reached
@@ -6995,7 +7144,7 @@ impl<'a> MirLowerer<'a> {
         // about the receiver stays reachable.
         if let Some(bare) = self.module_qualified_enum_receiver(object, method) {
             let receiver = Expr { id: object.id, span: object.span, kind: ExprKind::Ident(bare) };
-            return self.lower_method_call(expr, &receiver, method, args);
+            return self.lower_method_call(expr, &receiver, method, args).map(Some);
         }
 
         // `from.make<T>()` in a generator: a `T` built like a claim's input
@@ -7005,36 +7154,36 @@ impl<'a> MirLowerer<'a> {
                 return Err(LoweringError::InvalidConstruct("Choices.make needs to know what to build".to_string()));
             };
             let (value, ty) = self.build_claim_value(&target)?;
-            return Ok((MirOperand::Local(value), ty));
+            return Ok(Some((MirOperand::Local(value), ty)));
         }
         // Iterator terminal methods: .collect(), .fold(), .any(), .all(), etc.
         // Try to recognize an iterator chain on the receiver and fuse it inline.
         if let Some(result) = self.try_lower_iter_terminal(expr, object, method, args)? {
-            return Ok(result);
+            return Ok(Some(result));
         }
 
         if let Some(r) = self.try_lower_reflect_call(expr.id, method, args)? {
-            return Ok(r);
+            return Ok(Some(r));
         }
 
         if let Some(r) = self.try_lower_enum_from_value(expr, object, method, args)? {
-            return Ok(r);
+            return Ok(Some(r));
         }
 
         if let Some(r) = self.try_lower_origin(expr.id, object, method, args)? {
-            return Ok(r);
+            return Ok(Some(r));
         }
 
         if let Some(r) = self.try_lower_discriminant(object, method, args)? {
-            return Ok(r);
+            return Ok(Some(r));
         }
 
         if let Some(r) = self.try_lower_type_name_call(expr, object, method, args)? {
-            return Ok(r);
+            return Ok(Some(r));
         }
 
         if matches!(method.as_str(), "try_read" | "try_write") && args.len() == 1 && self.is_shared_expr(object) {
-            return self.lower_shared_try(expr, object, method == "try_write", &args[0].expr);
+            return self.lower_shared_try(expr, object, method == "try_write", &args[0].expr).map(Some);
         }
 
         // A bare `box.lock()` / `.read()` / `.write()` whose value is used
@@ -7048,7 +7197,7 @@ impl<'a> MirLowerer<'a> {
         // guard itself as the value.
         if let Some((box_obj, acquire, release)) = self.sync_guard(expr) {
             let ret_hint = self.ctx.lookup_raw_type(expr.id).map(|t| self.ctx.type_to_mir(&t));
-            return self.lower_sync_guard_access(box_obj, acquire, release, ret_hint, |g| g);
+            return self.lower_sync_guard_access(box_obj, acquire, release, ret_hint, |g| g).map(Some);
         }
 
         // `box.lock()/.read()/.write().method(args)` — the guard result is a
@@ -7075,10 +7224,21 @@ impl<'a> MirLowerer<'a> {
                     type_args: None,
                     args,
                 },
-            });
+            }).map(Some);
         }
+        Ok(None)
+    }
 
-        let wb_mark = self.elem_writebacks.len();
+    /// A receiver lowered as a place rather than as a value: an element
+    /// copied out and written back, a place's own storage, or a handle moved
+    /// out of its field. `None` when it's lowered as a plain value.
+    #[inline(never)]
+    fn lower_placed_receiver(
+        &mut self,
+        expr: &Expr,
+        object: &Expr,
+        method: &String,
+    ) -> Result<Option<TypedOperand>, LoweringError> {
         // `v[i].bump()` has the same problem as `bump(mutate v[i])`: the receiver
         // is a copy of the element, so the write never reaches the collection.
         // `place_address` below can't help — a Vec element has no base+offset to
@@ -7147,12 +7307,27 @@ impl<'a> MirLowerer<'a> {
         {
             self.lend_placed_element(object);
         }
-        let (obj_op, obj_ty) = match (elem_receiver, placed_receiver) {
-            (Some(r), _) | (None, Some(r)) => r,
-            (None, None) if taken_handle => self.lower_field_move_out(object, false)?,
-            (None, None) => self.lower_expr(object)?,
-        };
+        if let Some(r) = elem_receiver.or(placed_receiver) {
+            return Ok(Some(r));
+        }
+        if taken_handle {
+            return self.lower_field_move_out(object, false).map(Some);
+        }
+        Ok(None)
+    }
 
+    /// Dispatch on a lowered receiver.
+    #[allow(clippy::too_many_arguments)]
+    fn lower_method_on_receiver(
+        &mut self,
+        expr: &Expr,
+        object: &Expr,
+        method: &String,
+        args: &[CallArg],
+        obj_op: MirOperand,
+        obj_ty: MirType,
+        wb_mark: usize,
+    ) -> Result<TypedOperand, LoweringError> {
         if let Some(r) = self.try_lower_raw_ptr_method(object, method, args, &obj_op, &obj_ty)? {
             return Ok(r);
         }
@@ -9716,6 +9891,9 @@ impl<'a> MirLowerer<'a> {
         if let Some(reduced) = self.lower_lane_reduction(method, args, obj_op, elem, lanes)? {
             return Ok(Some(reduced));
         }
+        if let Some(done) = self.lower_lane_mask_method(method, args, obj_op, elem, lanes)? {
+            return Ok(Some(done));
+        }
         let elem_size = rask_layout::size_of(elem, self.ctx.target());
         enum Op {
             Binary(crate::operand::BinOp, MirOperand, bool),
@@ -9723,7 +9901,14 @@ impl<'a> MirLowerer<'a> {
             // `clone` (T6): the lanes copied into a fresh vector.
             Copy,
         }
-        let op = match (operator_method_to_binop(method), operator_method_to_unaryop(method), args) {
+        // type.simd/BW2: the wrapping shifts are lane-wise shifts that mask
+        // the amount, the scalar `.wrapping_shl(n)` once per lane.
+        let bin = operator_method_to_binop(method).or(match method {
+            "wrapping_shl" => Some(crate::operand::BinOp::WrappingShl),
+            "wrapping_shr" => Some(crate::operand::BinOp::WrappingShr),
+            _ => None,
+        });
+        let op = match (bin, operator_method_to_unaryop(method), args) {
             (Some(bin), _, [arg]) => {
                 let (rhs, rhs_ty) = self.lower_expr(&arg.expr)?;
                 Op::Binary(bin, rhs, matches!(rhs_ty, MirType::SimdVector { .. }))
@@ -9742,6 +9927,33 @@ impl<'a> MirLowerer<'a> {
         let vec_ty = MirType::SimdVector { elem: Box::new(out_elem.clone()), lanes };
         let result = self.builder.alloc_temp(vec_ty.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: result }));
+        // An operation whose vector instruction gives each lane the scalar
+        // instruction's bits stays whole, for codegen to emit as vector
+        // instructions (type.simd/DT1). The rest are one scalar operation
+        // per lane, below.
+        let whole = match &op {
+            Op::Binary(bin, rhs, rhs_is_vector) => Some((
+                crate::LaneOp::Binary(*bin),
+                Some(if *rhs_is_vector {
+                    crate::LaneRight::Vector(rhs.clone())
+                } else {
+                    crate::LaneRight::Scalar(rhs.clone())
+                }),
+            )),
+            Op::Unary(un) => Some((crate::LaneOp::Unary(*un), None)),
+            Op::Copy => None,
+        };
+        if let Some((lane_op, right)) = whole.filter(|(o, _)| o.takes_whole_vectors(elem)) {
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::LaneOp {
+                dst: result,
+                op: lane_op,
+                left: obj_op.clone(),
+                right,
+                elem: elem.clone(),
+                lanes,
+            }));
+            return Ok(Some((MirOperand::Local(result), vec_ty)));
+        }
         let lane_of = |this: &mut Self, base: &MirOperand, i: u32| -> MirOperand {
             let lane = this.builder.alloc_temp(elem.clone());
             this.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
@@ -9775,6 +9987,151 @@ impl<'a> MirLowerer<'a> {
             }));
         }
         Ok(Some((MirOperand::Local(result), vec_ty)))
+    }
+
+    /// Each lane of a vector, read into its own local.
+    fn lanes_of(&mut self, vector: &MirOperand, elem: &MirType, lanes: u32) -> Vec<MirOperand> {
+        let elem_size = rask_layout::size_of(elem, self.ctx.target());
+        (0..lanes)
+            .map(|i| {
+                let lane = self.builder.alloc_temp(elem.clone());
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst: lane,
+                    rvalue: MirRValue::ArrayIndex {
+                        base: vector.clone(),
+                        index: MirOperand::Constant(MirConst::Int(i as i64)),
+                        elem_size,
+                    },
+                }));
+                MirOperand::Local(lane)
+            })
+            .collect()
+    }
+
+    /// type.simd/MM1: `min(a, b)` on two vectors is the scalar function,
+    /// called once per lane. The checker bound the callee's type parameter to
+    /// the lane type, so the call target is the scalar instance (`min<f32>`)
+    /// and its body's total order decides each lane.
+    fn lower_lanewise_call(&mut self, expr: &Expr, args: &[CallArg]) -> Result<TypedOperand, LoweringError> {
+        let vec_ty = self.lookup_expr_type(expr).ok_or_else(|| LoweringError::no_checked_type("lane-wise call"))?;
+        let MirType::SimdVector { elem, lanes } = &vec_ty else {
+            return Err(LoweringError::InvalidConstruct(format!(
+                "internal compiler error: lane-wise call gives a `{vec_ty:?}`, not a vector"
+            )));
+        };
+        let (elem, lanes) = ((**elem).clone(), *lanes);
+        let callee = self.ctx.call_target(expr.id).ok_or_else(|| {
+            LoweringError::InvalidConstruct("internal compiler error: lane-wise call names no function".to_string())
+        })?;
+        // Every argument is evaluated whole, in the order written, before
+        // any lane is computed. The function takes its arguments, so a vector
+        // that moves (`f32x8`, type.simd/T6) moves into the call: it goes on
+        // the way a struct literal's part does, and using it afterwards is a
+        // use after move. The per-lane calls only read scalars out of it, so
+        // nothing else would show the move check that it went.
+        let mut vectors = Vec::with_capacity(args.len());
+        for a in args {
+            let (op, _) = self.lower_literal_part(&a.expr, false)?;
+            vectors.push(op);
+        }
+        let per_arg: Vec<Vec<MirOperand>> = vectors.iter().map(|v| self.lanes_of(v, &elem, lanes)).collect();
+        let size = rask_layout::size_of(&elem, self.ctx.target());
+        let result = self.builder.alloc_temp(vec_ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: result }));
+        for i in 0..lanes as usize {
+            let lane = self.builder.alloc_temp(elem.clone());
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: Some(lane),
+                func: self.ctx.call_ref(callee.clone()),
+                args: per_arg.iter().map(|lanes| lanes[i].clone()).collect(),
+            }));
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
+                addr: result,
+                offset: i as u32 * size,
+                value: MirOperand::Local(lane),
+                store_size: size,
+                field: None,
+            }));
+        }
+        Ok((MirOperand::Local(result), vec_ty))
+    }
+
+    /// type.simd/K1 `a.where(mask, else: b)` and the K2 queries `.any()`,
+    /// `.all()`, `.none()`, `.count()`, or `None` for any other method.
+    fn lower_lane_mask_method(
+        &mut self,
+        method: &str,
+        args: &[CallArg],
+        obj_op: &MirOperand,
+        elem: &MirType,
+        lanes: u32,
+    ) -> Result<Option<TypedOperand>, LoweringError> {
+        use crate::operand::BinOp;
+        match (method, args) {
+            ("where", [mask, other]) => {
+                // Both operands are evaluated whole, in the order written:
+                // every lane is computed whichever the mask picks (A4).
+                let (mask, _) = self.lower_expr(&mask.expr)?;
+                let (other, other_ty) = self.lower_expr(&other.expr)?;
+                let picks = self.lanes_of(&mask, &MirType::Bool, lanes);
+                let mine = self.lanes_of(obj_op, elem, lanes);
+                // A scalar `else:` fills every lane (A3).
+                let theirs = match other_ty {
+                    MirType::SimdVector { .. } => self.lanes_of(&other, elem, lanes),
+                    _ => vec![other; lanes as usize],
+                };
+                let size = rask_layout::size_of(elem, self.ctx.target());
+                let vec_ty = MirType::SimdVector { elem: Box::new(elem.clone()), lanes };
+                let result = self.builder.alloc_temp(vec_ty.clone());
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: result }));
+                for (i, ((pick, a), b)) in picks.into_iter().zip(mine).zip(theirs).enumerate() {
+                    let lane = self.builder.alloc_temp(elem.clone());
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: lane, rvalue: MirRValue::Use(b) }));
+                    self.assign_when(pick, lane, a);
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
+                        addr: result,
+                        offset: i as u32 * size,
+                        value: MirOperand::Local(lane),
+                        store_size: size,
+                        field: None,
+                    }));
+                }
+                Ok(Some((MirOperand::Local(result), vec_ty)))
+            }
+            ("any" | "all" | "none", []) => {
+                let vals = self.lanes_of(obj_op, elem, lanes);
+                let op = if method == "all" { BinOp::BitAnd } else { BinOp::BitOr };
+                let mut vals = vals.into_iter();
+                let first = vals.next().unwrap_or(MirOperand::Constant(MirConst::Bool(method == "all")));
+                let folded = vals.fold(first, |acc, v| self.lane_binop(op, acc, v, &MirType::Bool));
+                let answer = if method == "none" {
+                    let flipped = self.builder.alloc_temp(MirType::Bool);
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                        dst: flipped,
+                        rvalue: MirRValue::UnaryOp { op: crate::operand::UnaryOp::Not, operand: folded },
+                    }));
+                    MirOperand::Local(flipped)
+                } else {
+                    folded
+                };
+                Ok(Some((answer, MirType::Bool)))
+            }
+            ("count", []) => {
+                let vals = self.lanes_of(obj_op, elem, lanes);
+                let mut total = MirOperand::Constant(MirConst::Int(0));
+                for v in vals {
+                    let one = self.builder.alloc_temp(MirType::U64);
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                        dst: one,
+                        rvalue: MirRValue::Cast { value: v, target_ty: MirType::U64 },
+                    }));
+                    // At most N lanes, so it can't overflow.
+                    total = self.lane_binop(BinOp::WrappingAdd, total, MirOperand::Local(one), &MirType::U64);
+                }
+                Ok(Some((total, MirType::U64)))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// `!mask`: a new mask with every lane flipped.
@@ -13724,4 +14081,26 @@ pub(crate) fn scalar_render_fn(ty: &MirType) -> &'static str {
         MirType::Char => "rask_char_to_string",
         _ => "rask_i64_to_string",
     }
+}
+
+/// `[0]`, `[i]` or `[…]`: how an index reads in a message.
+fn index_text(expr: &Expr) -> String {
+    match &expr.kind {
+        ExprKind::Index { index, .. } => match &index.kind {
+            ExprKind::Int(n, _) => format!("[{n}]"),
+            ExprKind::Ident(n) => format!("[{n}]"),
+            _ => "[…]".to_string(),
+        },
+        _ => "[…]".to_string(),
+    }
+}
+
+fn type_is_not_a_value(t: &impl std::fmt::Display) -> LoweringError {
+    LoweringError::InvalidConstruct(format!("the type `{t}` is not a value; only a call on it is"))
+}
+
+fn comptime_fields_not_written_out() -> LoweringError {
+    LoweringError::InvalidConstruct(
+        "internal: a struct literal's `comptime for` reached lowering without being written out".to_string(),
+    )
 }

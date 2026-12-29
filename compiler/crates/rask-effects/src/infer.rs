@@ -22,7 +22,16 @@ type FuncName = String;
 
 /// Run effect inference on declarations.
 pub fn infer(decls: &[Decl], targets: &CallTargets) -> EffectMap {
-    infer_with_reach(decls, &[], targets, &Default::default()).0
+    infer_with_reach(decls, &[], targets, &Default::default()).effects
+}
+
+/// What inference works out for a program, beyond the warnings.
+pub struct Inferred {
+    pub effects: EffectMap,
+    /// The functions that can only ever run with a runtime installed.
+    pub runtime_only: HashSet<FuncName>,
+    pub param_needs: ParamNeeds,
+    pub calls: crate::CallGraph,
 }
 
 /// Effects, plus the functions that can only ever run with a runtime installed.
@@ -37,11 +46,11 @@ pub fn infer_with_reach(
     stdlib: &[Decl],
     targets: &CallTargets,
     c_macros: &crate::CMacros,
-) -> (EffectMap, HashSet<FuncName>, ParamNeeds) {
+) -> Inferred {
     let mut pass = InferPass::new(targets, c_macros);
     pass.run(program, stdlib);
     let runtime_only = pass.runtime_only();
-    (pass.effects, runtime_only, pass.param_needs)
+    Inferred { effects: pass.effects, runtime_only, param_needs: pass.param_needs, calls: pass.call_graph }
 }
 
 /// Type parameters a body names as declared.
@@ -270,7 +279,7 @@ impl<'t> InferPass<'t> {
         let borrowing_joins: HashSet<rask_ast::NodeId> = rask_ast::tasks::all_windows(body)
             .iter()
             .filter(|w| matches!(w.spawn.kind, ExprKind::Spawn { target: SpawnTarget::Pool, .. }))
-            .map(|w| w.join_call.id)
+            .flat_map(|w| std::iter::once(w.join_call.id).chain(w.cancels.iter().map(|c| c.id)))
             .collect();
         let cx = Cx { targets: self.targets, imports: &self.imports, borrowing_joins: &borrowing_joins };
         classify_body(body, &mut direct, &mut callees, &cx);
@@ -1097,7 +1106,7 @@ mod tests {
     /// the way the compiler runs it.
     fn infer_std(decls: &[Decl], targets: &CallTargets) -> EffectMap {
         let stdlib = rask_stdlib::StubRegistry::typecheck_decls();
-        infer_with_reach(decls, &stdlib, targets, &Default::default()).0
+        infer_with_reach(decls, &stdlib, targets, &Default::default()).effects
     }
 
     fn target(name: &str) -> rask_ast::decl::MethodTarget {

@@ -134,10 +134,10 @@ Three visibility bands make the claim checkable:
 | Band | What lives there | Where you can read it |
 |------|------------------|----------------------|
 | Source | Parameter modes on signatures **and** `mutate` at call sites (`mem.parameters/PM4`), `take`, `try`, `.clone()`, `spawn`, `ensure`, `using` on public functions | Anywhere text renders |
-| Materialized metadata | moves at take call sites, closure capture mode, effects, pause points, capture lists, consuming match arms, inferred private signatures and `using` clauses | IDE ghosts; `rask annotate` everywhere else |
-| IDE comfort | Inferred local types, borrow scopes, optimizer decisions | IDE; `rask annotate --all` |
+| Materialized metadata | moves at take call sites, closure capture mode, effects, pauses while a lock is held, capture lists, consuming match arms, inferred private signatures, receiver modes and `using` clauses | IDE ghosts; `rask annotate` everywhere else |
+| IDE comfort | Inferred local types, borrow scopes, optimizer decisions, other pause points | IDE; `rask annotate --all` |
 
-The rule that keeps the bands honest: anything that mutates, consumes, suspends, or performs I/O sits in the top two bands — never IDE-only.
+The rule that keeps the bands honest: anything that mutates, consumes, or performs I/O sits in the top two bands — never IDE-only — and so does a pause while a lock is held. Other pauses don't: a task can be preempted at any safe point anyway (`conc.runtime/P1`), so a pause marker on every I/O call tells a reviewer nothing the function's `[blocks]` doesn't.
 
 ### 8. Machine-Readable Code
 
@@ -234,7 +234,7 @@ Each mechanism has its own spec with full details. This section gives the shape 
 
 **Value semantics.** Builtin values (numbers, `string`, links) and payload-free enums copy implicitly. A struct, or an enum with payloads, moves unless its declaration says `@copies`, which is allowed only at 16 bytes or less with fields that are plain data. Tuples and fixed arrays move. An optional copies when its inside does. The cap is fixed (not configurable) for semantic stability across platforms. `@resource` requires exactly-once consumption. See [value-semantics.md](memory/value-semantics.md).
 
-**Borrowing.** References are block-scoped for fixed-layout sources (struct fields, arrays — valid until end of enclosing block). Growable sources (Vec, Map, string) use inline access: expression-scoped for one-liners, `with...as` blocks for multi-statement operations. Cannot be stored in structs, returned, or sent cross-task. See [borrowing.md](memory/borrowing.md).
+**Borrowing.** A `let` of a field or an element is a view that holds its source until its last use. A view of a struct field or array element can be read alongside anything; a view of a `Vec` or `Map` element stops that collection's elements from being written or removed until then, so writes go inline or through `with...as` blocks. Cannot be stored in structs, returned, or sent cross-task. See [borrowing.md](memory/borrowing.md).
 
 **Parameters.** Three modes declared in the signature: borrow (default, read-only), `mutate` (mutable access, caller keeps ownership), and `take` (ownership transfer). Mutation is marked at both ends — `f(mutate x)` at the call site, receivers exempt (`mem.parameters/PM4`). Passing `mutate value.field` borrows only that field — disjoint fields don't conflict. See [parameters.md](memory/parameters.md), [borrowing.md](memory/borrowing.md).
 
@@ -270,7 +270,7 @@ I'm not pretending there aren't costs to these choices. Every design has tradeof
 
 ### Clone Ergonomics
 
-**Decision:** No storable references. References are block-scoped (struct fields, arrays) or inline expression-scoped (anything with a heap buffer). Multi-statement access via `with`.
+**Decision:** No storable references. A view lasts until its last use, inline access for the expression. Multi-statement writes via `with`.
 
 **Cost:** Collections (`Vec`, `Map`) and custom types that need sharing require explicit `.clone()` calls. Strings copy freely — `string` is immutable, refcounted, and Copy (16 bytes). The remaining clones concentrate at API boundaries for collections, not strings.
 

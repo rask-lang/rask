@@ -50,7 +50,7 @@ pub fn is_builtin_module(name: &str) -> bool {
 pub use rask_ast::package::PackageImports;
 
 /// The result of name resolution.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ResolvedProgram {
     /// All symbols declared in the program.
     pub symbols: SymbolTable,

@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure that writes one field leaves the other fields free: storing to a
+// sibling field and reading a sibling nested field both compile.
+struct Pos { x: i64, y: i64 }
+struct World { p: Pos, count: i64 }
+
+func main() {
+    mut w = World(p: Pos(x: 1, y: 2), count: 0)
+    let a = || { w.p.x += 1 }
+    w.count = 3
+    println("{w.p.y}")
+    a()
+    println("{w.p.x} {w.count}")
+}

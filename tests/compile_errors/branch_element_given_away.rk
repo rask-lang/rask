@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: giving away an element an `if` picked out of an array
+//
+// `x` names `c[0]` or `c[1]`, and `c` still frees both, so handing `x` on
+// would free one of them twice (#2480).
+
+import memory.Heap
+
+struct Item { tag: string, n: i64 }
+
+func mk(n: i64) -> Heap<Item> { return Heap(Item(tag: "tag-{n}", n: n)) }
+
+func main() {
+    let c: [Heap<Item>; 2] = [mk(1), mk(2)]
+    mut k = 0
+    k = k + 1
+    let x = if k == 1 { c[0] } else { c[1] }
+    // ERROR: `c` frees this box again at scope end [E0906]
+    drop(x)
+}

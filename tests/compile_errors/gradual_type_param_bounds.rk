@@ -11,6 +11,31 @@ func size_of<T: Numeric>(x: T) -> usize {
     return measure(x)
 }
 
+// An unbounded `T` has no `clone`, so a resource can't be copied through the
+// untyped helper either (#2629).
+@resource
+struct Conn {
+    public id: i32
+}
+
+extend Conn {
+    public func close(take self) {
+        println("closed {self.id}")
+    }
+}
+
+func copy_of(x) {
+    return x.clone()
+}
+
+func dup<T>(p: T) -> T {
+    // ERROR: `copy_of` doesn't check with `x: T`, which has no `clone` [E0301]
+    return copy_of(p)
+}
+
 func main() {
     print(size_of(3))
+    let c = Conn(id: 1)
+    let d = dup(c)
+    d.close()
 }

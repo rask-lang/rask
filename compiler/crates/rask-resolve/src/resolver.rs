@@ -4027,6 +4027,21 @@ impl Resolver {
         }
     }
 
+    /// A variant or type a pattern names. A module at its head needs an
+    /// import like it does in an expression: `io.IoError.NotFound(p)` with no
+    /// `import io` names nothing, and the checker could only say the pattern
+    /// can't match, not why (#2298). A type at its head doesn't:
+    /// `JoinError.Panicked(m)` names a variant of the matched value's type,
+    /// which the checker finds from the value.
+    fn note_pattern_name(&mut self, name: &str, span: Span) {
+        match name.split_once('.') {
+            Some((head, _)) if rask_stdlib::mir_metadata::stdlib_module_names().contains(head) => {
+                self.report_missing_import(head, span);
+            }
+            _ => self.note_use(name, span),
+        }
+    }
+
     fn resolve_pattern_names(&mut self, pattern: &Pattern, mutable: bool) {
         match &pattern.kind {
             PatternKind::Wildcard => {}
@@ -4046,7 +4061,7 @@ impl Resolver {
                 // A dotted name (`ReceiveError.Cancelled`, `j.JsonError`)
                 // names a variant or a type; a binding is one identifier.
                 if name.contains('.') || self.pattern_name_is_not_a_binding(name) {
-                    self.note_use(name, pattern.span);
+                    self.note_pattern_name(name, pattern.span);
                     // A constant read here is a use like any other, also one
                     // reached through its package: `libpkg.LIMIT => …`.
                     let through_package = name.split_once('.').and_then(|(head, member)| {
@@ -4068,13 +4083,13 @@ impl Resolver {
                 self.resolve_expr(expr);
             }
             PatternKind::Constructor { name, fields, .. } => {
-                self.note_use(name, pattern.span);
+                self.note_pattern_name(name, pattern.span);
                 for field_pattern in fields {
                     self.resolve_pattern(field_pattern, mutable);
                 }
             }
             PatternKind::Struct { name, fields, .. } => {
-                self.note_use(name, pattern.span);
+                self.note_pattern_name(name, pattern.span);
                 for (field, field_pattern) in fields {
                     // `Cash(amount: i32)`: after the colon goes a pattern, and a
                     // bare type name there tests the field's type (ER27); it

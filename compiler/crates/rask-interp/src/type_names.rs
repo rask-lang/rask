@@ -16,7 +16,7 @@ use rask_ast::rewrite::{rewrite_decl, rewrite_decls, Rewrite};
 use rask_ast::ty::TypeExpr;
 use rask_ast::NodeId;
 use rask_check::{TypeTable, TypedProgram};
-use rask_types::Type;
+use rask_types::{PatternTarget, Type};
 
 /// Rewrite `decls` (the program's, with what the checker derived) so that
 /// every type is written as the name it goes by in the checker's table:
@@ -30,7 +30,7 @@ use rask_types::Type;
 ///   symbol (#1426).
 pub fn name_types_apart(decls: &mut [Decl], typed: &TypedProgram) {
     let types = &typed.types;
-    rename_types(decls, &types.shadowing_symbols(), &typed.type_test_patterns);
+    rename_types(decls, &types.shadowing_symbols(), typed);
     rewrite_decls(decls, &mut ModuleTypePatterns(types));
     for decl in decls.iter_mut() {
         rewrite_decl(decl, &mut Aliases(types, decl.span));
@@ -46,15 +46,19 @@ pub fn name_types_apart(decls: &mut [Decl], typed: &TypedProgram) {
 /// here: a bare `ParseError` in a pattern is just as often `AppError`'s
 /// variant of that name. Only the ones the checker read as a type test are
 /// the type (`type_test_patterns`); a bare constructor pattern is always a
-/// variant.
-fn rename_types(decls: &mut [Decl], map: &HashMap<String, String>, type_tests: &HashMap<NodeId, String>) {
+/// variant. A dotted one is the program's type only when the checker found
+/// the program's enum there: `io.IoError.BrokenPipe` arrives with its module
+/// dropped, as `IoError.BrokenPipe`, and still names the stdlib's (#2298).
+fn rename_types(decls: &mut [Decl], map: &HashMap<String, String>, typed: &TypedProgram) {
     if map.is_empty() {
         return;
     }
+    let type_tests = &typed.type_test_patterns;
 
     struct Types<'a> {
         map: &'a HashMap<String, String>,
         type_tests: &'a HashMap<NodeId, String>,
+        typed: &'a TypedProgram,
         locals: std::collections::HashSet<String>,
     }
 
@@ -103,6 +107,11 @@ fn rename_types(decls: &mut [Decl], map: &HashMap<String, String>, type_tests: &
                 PatternKind::Struct { name, .. } => name,
                 _ => return,
             };
+            if let Some(PatternTarget::Variant { enum_id, .. }) = self.typed.pattern_targets.get(&p.id) {
+                if self.typed.types.declared_by_stdlib(*enum_id) {
+                    return;
+                }
+            }
             rask_ast::qualify::rename_path_head(name, |n| self.map.get(n).cloned());
         }
     }
@@ -114,7 +123,7 @@ fn rename_types(decls: &mut [Decl], map: &HashMap<String, String>, type_tests: &
         // A bare type test reads as a binding to a syntactic walk; it isn't one.
         let mut locals = rask_ast::qualify::names_bound_in(decl);
         locals.retain(|n| !type_tests.values().any(|t| t == n));
-        rewrite_decl(decl, &mut Types { map, type_tests, locals });
+        rewrite_decl(decl, &mut Types { map, type_tests, typed, locals });
         rask_ast::qualify::rename_declaration(decl, map);
     }
 }

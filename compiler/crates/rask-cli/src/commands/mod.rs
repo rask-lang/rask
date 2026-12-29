@@ -3,6 +3,7 @@
 
 pub mod phase;
 pub mod analysis;
+pub mod annotate;
 pub mod codegen;
 pub mod compile;
 pub mod run;

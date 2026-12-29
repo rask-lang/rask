@@ -1692,7 +1692,9 @@ impl TypeChecker {
             let mut reach = ArmReach::default();
             for arm in arms {
                 self.push_scope();
+                let errors_before = self.errors.len();
                 let bindings = self.check_pattern(&arm.pattern, &scrutinee_ty, expr.span);
+                let pattern_failed = self.errors.len() > errors_before;
                 // One name bound twice by an arm's pattern: `(a, a)`. Asked
                 // here and not in the resolver, because only the checker
                 // knows that `Red` in `(Red, Red)` tests a variant and
@@ -1708,7 +1710,11 @@ impl TypeChecker {
                     }
                     seen.push(name);
                 }
-                self.note_arm_reach(&mut reach, arm, &bindings);
+                // A pattern already reported reads as a binding that takes
+                // everything, and would make each later arm "unreachable".
+                if !pattern_failed {
+                    self.note_arm_reach(&mut reach, arm, &bindings);
+                }
                 self.reject_pattern_hiding_constant(&arm.pattern);
                 for (name, ty) in bindings {
                     self.define_local_bound(name, ty, super::BoundFrom::Payload);
@@ -3812,6 +3818,13 @@ impl TypeChecker {
 
     pub(super) fn check_call(&mut self, call_id: NodeId, func: &Expr, args: &[CallArg], span: Span) -> Type {
         let ty = self.check_call_inner(call_id, func, args, span);
+        // type.simd/MM1: `min(a, b)` on two vectors is `min` on each pair of
+        // lanes. The arguments met a variable of their own, so a vector there
+        // makes the type argument its lane type, which the bounds are checked
+        // against; anything else is the type argument itself.
+        if let Some((param, arg)) = self.lanewise_pending.remove(&call_id) {
+            self.ctx.add_constraint(TypeConstraint::Lanewise { param, arg, call: call_id, span });
+        }
         // A function checked per call: the arguments have settled its
         // instance, so the call can be pointed at its copy.
         self.finish_gradual_call(call_id, func.id, span);
@@ -4169,6 +4182,15 @@ impl TypeChecker {
                         self.note_bound_obligations(&pairs, bounds, span);
                     }
                     self.pending_call_type_args.push((call_id, pairs.clone()));
+                    // A `@lanewise` function's parameters are checked against
+                    // a variable of their own, settled in `check_call`.
+                    if let [(name, param)] = pairs.as_slice() {
+                        if self.lanewise_fns.contains(&sym_id) {
+                            let arg = self.ctx.fresh_var();
+                            self.lanewise_pending.insert(call_id, (param.clone(), arg.clone()));
+                            return vec![(name.clone(), arg)];
+                        }
+                    }
                     pairs
                 })
         } else {
@@ -6818,22 +6840,10 @@ impl TypeChecker {
         if rask_stdlib::modules::is_compiler_module(module) {
             return None;
         }
-        let reg = rask_stdlib::StubRegistry::load();
-        let exports = rask_stdlib::modules::exports(module);
-        let mut available: Vec<String> = exports
-            .types
-            .iter()
-            .cloned()
-            .chain(exports.enums.iter().map(|(n, _)| n.clone()))
-            .chain(exports.functions.iter().cloned())
-            .chain(reg.methods(module).iter().filter(|m| m.is_pub && !m.unimplemented).map(|m| m.name.clone()))
-            .collect();
-        available.sort();
-        available.dedup();
         self.errors.push(TypeError::NoSuchModuleMember {
             module: module.to_string(),
             member: member.to_string(),
-            available,
+            available: module_members(module),
             span,
         });
         Some(Type::Error)
@@ -8176,7 +8186,19 @@ impl TypeChecker {
         let (id, type_args): (_, &[GenericArg]) = match &applied {
             // type.simd/A2: a lane-wise operator's operand is the vector
             // itself, so `v + [1.0, 2.0, 3.0, 4.0]` is a lane literal.
-            Type::SimdVector { .. } if matches!(method, "add" | "sub" | "mul" | "div" | "rem" | "eq" | "ne" | "lt" | "le" | "gt" | "ge") => return Some(vec![applied]),
+            Type::SimdVector { .. } if matches!(method, "add" | "sub" | "mul" | "div" | "rem" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "bit_and" | "bit_or" | "bit_xor") => return Some(vec![applied]),
+            // A method the stdlib declares on `Lanes<T, N>`: its parameters
+            // at this vector, so `else: [0.0, 0.0, 0.0, 0.0]` in `.where()` is
+            // a lane literal too.
+            Type::SimdVector { elem, lanes } => {
+                let (sig, bound) = self.lanes_method(elem, lanes, method)?;
+                let mut subst: std::collections::HashMap<&str, Type> =
+                    bound.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+                for (name, _) in &sig.type_params {
+                    subst.insert(name.as_str(), self.ctx.fresh_var());
+                }
+                return Some(sig.params.iter().map(|(t, _)| Self::substitute_type_params(t, &subst)).collect());
+            }
             Type::Named(id) => (*id, &[]),
             Type::Generic { base, args } => (*base, args.as_slice()),
             _ => return None,
@@ -10271,4 +10293,21 @@ impl TypeChecker {
             Type::Result { .. } | Type::Var(_) | Type::Never | Type::Error
         )
     }
+}
+
+/// What a stdlib module has, sorted: its types and its public functions.
+pub(super) fn module_members(module: &str) -> Vec<String> {
+    let reg = rask_stdlib::StubRegistry::load();
+    let exports = rask_stdlib::modules::exports(module);
+    let mut available: Vec<String> = exports
+        .types
+        .iter()
+        .cloned()
+        .chain(exports.enums.iter().map(|(n, _)| n.clone()))
+        .chain(exports.functions.iter().cloned())
+        .chain(reg.methods(module).iter().filter(|m| m.is_pub && !m.unimplemented).map(|m| m.name.clone()))
+        .collect();
+    available.sort();
+    available.dedup();
+    available
 }

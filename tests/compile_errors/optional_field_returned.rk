@@ -26,6 +26,11 @@ func tags_or(o: Circle?) -> Vec<string> {
     return o?.tags ?? Vec.new()
 }
 
+// ERROR: on the path where `o` is there, this is its field [E0872]
+func tags_defaulted(o: Circle?) -> Vec<string> {
+    return (o ?? Circle(r: 0.0, tags: Vec.new())).tags
+}
+
 func tags_bound(o: Circle?) -> Vec<string> {
     let r: Vec<string>? = o!.tags
     // ERROR: returns the caller's field [E0872]
@@ -39,5 +44,5 @@ func tags_copy(o: Circle?) -> Vec<string>? {
 
 func main() {
     let o: Circle? = Circle(r: 1.0, tags: ["a"])
-    println("{tags_q(o)!.len()} {tags_bang(o).len()} {tags_or(o).len()} {tags_bound(o).len()} {tags_copy(o)!.len()}")
+    println("{tags_q(o)!.len()} {tags_bang(o).len()} {tags_or(o).len()} {tags_defaulted(o).len()} {tags_bound(o).len()} {tags_copy(o)!.len()}")
 }

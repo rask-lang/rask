@@ -429,6 +429,9 @@ pub struct TypeChecker {
     /// was (`const_branches`). One that leaves the function doesn't make
     /// the code after it dead: the source holds the other branch too.
     pub(super) decided_branches: std::collections::HashSet<NodeId>,
+    /// The `comptime if`s emptied for the driver's first check
+    /// (`const_branches::Decided::blanked`).
+    pub(super) blanked_branches: std::collections::HashSet<NodeId>,
     /// A `x?.m(…)` receiver binding → how `x` was written, when it's a path.
     pub(super) chain_receivers: HashMap<String, Option<String>>,
     /// SymbolId → type param names for generic functions.
@@ -444,6 +447,14 @@ pub struct TypeChecker {
     /// SymbolId → (type param name → interface bounds) for generic functions.
     /// Used to check bound satisfaction at call sites (#314).
     pub(super) fn_type_param_bounds: HashMap<SymbolId, HashMap<String, Vec<TypeExpr>>>,
+    /// The stdlib's `@lanewise` functions (type.simd/MM1).
+    pub(super) lanewise_fns: HashSet<SymbolId>,
+    /// A call to one of them being checked: its type parameter's variable,
+    /// and the variable its parameters were checked against, which is a
+    /// vector when the call is lane by lane.
+    pub(super) lanewise_pending: HashMap<NodeId, (Type, Type)>,
+    /// `TypedProgram::lanewise_calls`.
+    pub(super) lanewise_calls: HashSet<NodeId>,
     /// Call-site bound obligations, verified after constraint solving resolves
     /// the type args to concrete types.
     pub(super) pending_bound_checks: Vec<validate::BoundObligation>,
@@ -929,11 +940,15 @@ impl TypeChecker {
             waiting_conformance_calls: HashMap::new(),
             operator_calls: std::collections::HashSet::new(),
             decided_branches: std::collections::HashSet::new(),
+            blanked_branches: std::collections::HashSet::new(),
             chain_receivers: HashMap::new(),
             fn_type_params: HashMap::new(),
             fn_comptime_params: HashMap::new(),
             fn_defaults: HashMap::new(),
             fn_type_param_bounds: HashMap::new(),
+            lanewise_fns: HashSet::new(),
+            lanewise_pending: HashMap::new(),
+            lanewise_calls: HashSet::new(),
             pending_bound_checks: Vec::new(),
             pending_inferred_bounds: Vec::new(),
             pending_box_checks: Vec::new(),
@@ -1582,6 +1597,7 @@ impl TypeChecker {
             call_targets,
             module_function_values: std::mem::take(&mut self.module_function_values),
             operator_targets: std::mem::take(&mut self.operator_targets),
+            lanewise_calls: std::mem::take(&mut self.lanewise_calls),
             literal_conversions: std::mem::take(&mut self.literal_conversions),
             conformance_calls: std::mem::take(&mut self.conformance_calls),
             interface_coercions,
@@ -1596,6 +1612,7 @@ impl TypeChecker {
                 .collect(),
             arm_widenings,
             c_fn_pointers: std::mem::take(&mut self.c_fn_pointers).into_keys().collect(),
+            blanked_comptime_ifs: std::mem::take(&mut self.blanked_branches),
             c_contexts: std::mem::take(&mut self.c_contexts),
             c_macro_calls: std::mem::take(&mut self.c_macro_calls),
             c_macro_bodies: self
@@ -1754,11 +1771,12 @@ impl TypeChecker {
 /// Spellings that reach a name through its module, rewritten to the bare name
 /// they mean before anything reads the program. Both backends run these
 /// declarations, so this is one rewrite instead of one per backend.
-fn drop_module_qualifiers(resolved: ResolvedProgram, decls: &mut [Decl]) -> ResolvedProgram {
+fn drop_module_qualifiers(resolved: ResolvedProgram, decls: &mut [Decl]) -> (ResolvedProgram, PatternModules) {
     heap_calls_allocate(&resolved, decls);
     let resolved = call_module_functions_bare(resolved, decls);
-    strip_module_from_patterns(&resolved, decls);
-    resolved
+    let modules = PatternModules::new(&resolved);
+    modules.type_tests(decls);
+    (resolved, modules)
 }
 
 /// Each `extend` block learns which of its header's words are type
@@ -1875,77 +1893,78 @@ fn call_module_functions_bare(mut resolved: ResolvedProgram, decls: &mut [Decl])
     resolved
 }
 
-/// `r is json.JsonError` becomes `r is JsonError`: a pattern names a type or
-/// a variant, so a module in front of the name only says where the type
-/// lives (structure.modules/IM1), and the bare name is the same type.
-///
-/// Every reader of a pattern took a dotted name for `Enum.Variant`, so the
-/// qualified spelling looked for a variant `JsonError` of an enum called
-/// `json` — the test came back false on both backends, and `is json.JsonError
-/// as e` never bound (#1352).
-///
-/// A module is whatever the program's imports bound as one, so `import json
-/// as j` makes `j.JsonError` the qualified spelling.
-///
-/// Except a type test. A type pattern keeps its module until checking is
-/// done, because while the program is checked a bare `JsonError` means the
-/// program's own type when it declares one, and the module is what says it
-/// doesn't (#1470). A bare `is json.JsonError` is made the same type pattern,
-/// rather than a name the checker would split into enum and variant.
-/// `TypedProgram::attach_derived` drops the module once the bare name means
-/// the stdlib's type again.
-fn strip_module_from_patterns(resolved: &ResolvedProgram, decls: &mut [Decl]) {
-    use rask_ast::expr::{Pattern, PatternKind};
-    use rask_ast::rewrite::{self, Rewrite};
-    use rask_ast::ty::TypeExpr;
+/// The modules a pattern can be spelled through: whatever the program's
+/// imports bound as one, so `import json as j` makes `j.JsonError` the
+/// qualified spelling.
+struct PatternModules(HashMap<String, &'static str>);
 
-    let modules: HashMap<String, &'static str> = resolved
-        .symbols
-        .iter()
-        .filter_map(|s| match &s.kind {
-            rask_resolve::SymbolKind::BuiltinModule { module } => Some((s.name.clone(), module.name())),
-            _ => None,
-        })
-        .collect();
-    if modules.is_empty() {
-        return;
+impl PatternModules {
+    fn new(resolved: &ResolvedProgram) -> Self {
+        PatternModules(
+            resolved
+                .symbols
+                .iter()
+                .filter_map(|s| match &s.kind {
+                    rask_resolve::SymbolKind::BuiltinModule { module } => Some((s.name.clone(), module.name())),
+                    _ => None,
+                })
+                .collect(),
+        )
     }
 
-    struct Strip<'a> {
-        modules: &'a HashMap<String, &'static str>,
-    }
-    impl Strip<'_> {
-        fn strip(&self, name: &mut String) {
-            if let Some((head, tail)) = name.split_once('.') {
-                if self.modules.contains_key(head) {
-                    *name = tail.to_string();
+    /// A bare `is json.JsonError` is a type test, not a name the checker
+    /// would split into enum `json` and variant `JsonError` (#1352).
+    fn type_tests(&self, decls: &mut [Decl]) {
+        use rask_ast::expr::{Pattern, PatternKind};
+        use rask_ast::ty::TypeExpr;
+
+        struct Tests<'a>(&'a HashMap<String, &'static str>);
+        impl rask_ast::rewrite::Rewrite for Tests<'_> {
+            fn pattern(&mut self, p: &mut Pattern) {
+                let PatternKind::Ident(name) = &p.kind else { return };
+                let Some((head, tail)) = name.split_once('.') else { return };
+                let Some(module) = self.0.get(head) else { return };
+                if rask_stdlib::modules::exports_type(module, tail) {
+                    let ty = TypeExpr::Named { path: vec![head.to_string(), tail.to_string()], args: Vec::new() };
+                    p.kind = PatternKind::TypePat { ty, binding: None };
                 }
             }
         }
-
-        /// `json.JsonError`, as the type the module exports.
-        fn module_type(&self, name: &str) -> Option<TypeExpr> {
-            let (head, tail) = name.split_once('.')?;
-            let module = self.modules.get(head)?;
-            rask_stdlib::modules::exports_type(module, tail).then(|| TypeExpr::Named {
-                path: vec![head.to_string(), tail.to_string()],
-                args: Vec::new(),
-            })
+        if !self.0.is_empty() {
+            rask_ast::rewrite::rewrite_decls(decls, &mut Tests(&self.0));
         }
     }
-    impl Rewrite for Strip<'_> {
-        fn pattern(&mut self, p: &mut Pattern) {
-            match &mut p.kind {
-                PatternKind::Ident(name) => match self.module_type(name) {
-                    Some(ty) => p.kind = PatternKind::TypePat { ty, binding: None },
-                    None => self.strip(name),
-                },
-                PatternKind::Constructor { name, .. } | PatternKind::Struct { name, .. } => self.strip(name),
-                _ => {}
+
+    /// `io.IoError.BrokenPipe` → `IoError.BrokenPipe`, once checking is done.
+    ///
+    /// While the program is checked the module stays: a bare `IoError` means
+    /// the program's own type when it declares one, and the module is what
+    /// says this one is the stdlib's. Stripped first, the pattern named the
+    /// program's enum and `match` took the wrong arm (#2298). After
+    /// `TypedProgram::attach_derived` the bare name means the stdlib's type,
+    /// which is what every later pass reads.
+    fn strip(&self, decls: &mut [Decl]) {
+        use rask_ast::expr::{Pattern, PatternKind};
+
+        struct Strip<'a>(&'a HashMap<String, &'static str>);
+        impl rask_ast::rewrite::Rewrite for Strip<'_> {
+            fn pattern(&mut self, p: &mut Pattern) {
+                let (PatternKind::Ident(name) | PatternKind::Constructor { name, .. } | PatternKind::Struct { name, .. }) =
+                    &mut p.kind
+                else {
+                    return;
+                };
+                if let Some((head, tail)) = name.split_once('.') {
+                    if self.0.contains_key(head) {
+                        *name = tail.to_string();
+                    }
+                }
             }
         }
+        if !self.0.is_empty() {
+            rask_ast::rewrite::rewrite_decls(decls, &mut Strip(&self.0));
+        }
     }
-    rewrite::rewrite_decls(decls, &mut Strip { modules: &modules });
 }
 
 /// Type-check a program. Always returns the (partial) TypedProgram, with
@@ -1964,13 +1983,15 @@ pub fn typecheck(
     decls: &mut Vec<Decl>,
     operator_calls: &std::collections::HashSet<NodeId>,
     target: rask_ast::Target,
+    calls: &crate::CallConditions,
 ) -> (TypedProgram, Vec<TypeError>) {
-    let resolved = drop_module_qualifiers(resolved, decls);
+    let (resolved, pattern_modules) = drop_module_qualifiers(resolved, decls);
     write_header_params(&resolved, decls);
-    let decided_branches = crate::const_branches::decide(decls, &resolved);
+    let decided = crate::const_branches::decide(decls, &resolved, calls);
     let mut checker = TypeChecker::new(resolved, target);
     checker.operator_calls = operator_calls.clone();
-    checker.decided_branches = decided_branches;
+    checker.decided_branches = decided.taken;
+    checker.blanked_branches = decided.blanked;
     // Stdlib types register first so a program declaration of the same name
     // shadows rather than overwrites.
     let mut stdlib_decls = rask_stdlib::StubRegistry::checked_decls();
@@ -2004,8 +2025,9 @@ pub fn typecheck(
             rask_ast::decl::DeclKind::Fn(_) | rask_ast::decl::DeclKind::Impl(_) | rask_ast::decl::DeclKind::Extern(_))))
         .collect();
     let (mut typed, mut errors) = checker.check_lenient_with_stdlib(&bodies, decls);
-    // Functions checked per call are compiled as their copies.
-    std::mem::take(&mut typed.gradual).place(decls);
+    // Functions checked per call are compiled as their copies. Which copy
+    // came from which function stays on `typed` for the tools that show it.
+    typed.gradual.place(decls);
     errors.extend(crate::unused_results::unused_results(decls, &typed));
     errors.extend(crate::unused_results::unused_results(&bodies, &typed));
     typed.item_terminals = crate::lent_items::item_terminals(&[stdlib_decls, decls]);
@@ -2018,6 +2040,7 @@ pub fn typecheck(
     errors.extend(crate::pointer_stores::check(decls, &typed));
     errors.extend(crate::c_callbacks::check(decls, &typed));
     typed.attach_derived(decls);
+    pattern_modules.strip(decls);
     // After the rewrite: placed arguments are in parameter order there. The
     // stdlib's bodies get the same rewrite where the backends take their copy
     // (`rewrite_checked_nodes`), so they're read after it here too.
