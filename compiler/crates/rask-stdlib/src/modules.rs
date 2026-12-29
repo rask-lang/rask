@@ -28,9 +28,6 @@ use crate::stubs::StubRegistry;
 const EXTRA_TYPES: &[(&str, &[&str])] = &[
     // Declared in io.rk; `fs` is the module you reach it through.
     ("fs", &["File"]),
-    // The SIMD vectors (type.simd) are compiler-provided: `Lanes` here, and
-    // every `{T}x{N}` shorthand added in `build`.
-    ("math", &["Lanes"]),
     // `Heap` is codegen's one-pointer indirection (mem.heap); memory.rk
     // declares the rest of the box family but not this one.
     ("memory", &["Heap"]),
