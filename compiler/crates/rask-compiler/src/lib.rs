@@ -455,8 +455,9 @@ fn check_sources(paths: &[PathBuf], config: &CompilerConfig) -> PipelineOutput<C
         match std::fs::read_to_string(path) {
             Ok(s) => loaded.push((path.clone(), s)),
             Err(e) => {
-                let d = Diagnostic::error(format!("reading {}: {}", path.display(), e));
-                return PipelineOutput::fail(vec![d]);
+                let mut diags = vec![Diagnostic::error(format!("reading {}: {}", path.display(), e))];
+                mark_stage(&mut diags, Stage::Package);
+                return PipelineOutput::fail(diags);
             }
         }
     }
@@ -871,7 +872,16 @@ fn name_template_instances(diags: &mut [Diagnostic], instances: &[(Span, String)
 
 /// What a failed monomorphization tells the programmer. `typed` names the
 /// program's own types in the message.
+/// A failure building a generic's instances. Tagged `Mono` here, since
+/// comptime or ownership may be what asked for the instances first, and
+/// the error is the same either way.
 pub(crate) fn mono_error_diagnostic(e: &rask_mono::MonomorphizeError, typed: &TypedProgram) -> Diagnostic {
+    let mut d = mono_error_text(e, typed);
+    d.stage = Some(Stage::Mono);
+    d
+}
+
+fn mono_error_text(e: &rask_mono::MonomorphizeError, typed: &TypedProgram) -> Diagnostic {
     let checker_error = |err: rask_check::TypeError| typed.types.resolve_error_types(err).to_diagnostic();
     match e {
         rask_mono::MonomorphizeError::InstantiationTooDeep { .. } => Diagnostic::error(e.to_string())
@@ -1638,7 +1648,6 @@ fn finalize_compile_inner(
         Ok(m) => m,
         Err(e) => {
             diags.push(mono_error_diagnostic(&e, &check.typed));
-            mark_stage(&mut diags, Stage::Mono);
             return PipelineOutput::fail_with_sources(diags, pkg_source_files);
         }
     };

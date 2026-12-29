@@ -1219,4 +1219,10 @@ fn each_error_is_tagged_with_its_pass() {
     assert_eq!(error_stages("func main() { let x: i32 = \"s\" }\n"), Some(Stage::Typecheck));
     let moved = "struct Box2 { v: i64 }\nfunc eat(take b: Box2) {}\nfunc main() {\n    let b = Box2(v: 1)\n    eat(b)\n    eat(b)\n}\n";
     assert_eq!(error_stages(moved), Some(Stage::Ownership));
+
+    // Too large once instantiated: the same pass, whether comptime or
+    // ownership is what asks for the instances first.
+    let big = "struct Trio<T> { a: T, b: T, c: T }\nfunc make<T>(take x: T, take y: T, take z: T) -> Trio<T> { return Trio(a: x, b: y, c: z) }\nfunc main() { let t = make([0u8; 30000], [0u8; 30000], [0u8; 30000]) }\n";
+    assert_eq!(error_stages(big), Some(Stage::Mono));
+    assert_eq!(error_stages(&format!("const K: i64 = comptime {{ 1 + 2 }}\n{big}")), Some(Stage::Mono));
 }

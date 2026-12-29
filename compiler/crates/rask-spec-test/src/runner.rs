@@ -58,10 +58,11 @@ pub fn run_test_with_config(test: SpecTest, config: &RunConfig) -> TestResult {
             message: if spec.starts_with("compile-fail") {
                 format!(
                     "`<!-- test: {spec} -->` needs the pass that does the rejecting: \
-                     `compile-fail: lex|parse|resolve|typecheck|ownership`, or \
+                     `compile-fail: <pass>` (one of {}), or \
                      `compile-fail: unbuilt` when the rule is specified and the check \
                      isn't written yet. Without one, \"fails somewhere\" is satisfied by \
                      a fragment naming symbols that don't exist",
+                    rask_compiler::Stage::ALL.iter().map(|s| s.name()).collect::<Vec<_>>().join(", "),
                 )
             } else {
                 format!(
