@@ -1431,7 +1431,7 @@ fn deletes(
     if f.nodes_gone.is_some() {
         return Some(Deletes::Every(None));
     }
-    if f.shape.is_some_and(|s| s.empties()) {
+    if f.effects().empties {
         if let Some(node) = arg(0).and_then(rack) {
             return Some(Deletes::Every(node));
         }
@@ -1456,7 +1456,7 @@ fn deletes(
     if f.func_id().and_then(|id| deleting.get(&id)).is_some_and(|d| d.iter().enumerate().any(|(i, &del)| del && arg(i).is_some())) {
         return Some(Deletes::Unnamed);
     }
-    if !f.shape.is_some_and(|s| s.shrinks()) {
+    if !f.effects().shrinks {
         return None;
     }
     (0..args.len()).filter_map(|i| arg(i).filter(|&l| is_link(l) && keeps_arg(modes, f, i))).next().map(Deletes::Named)

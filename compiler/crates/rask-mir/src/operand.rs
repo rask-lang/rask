@@ -349,6 +349,12 @@ pub struct FunctionRef {
     /// (`borrowing`, `releasing`, `reading`, `like`). `None` is an ordinary function: it
     /// reads its arguments and the passes ask its body, if there is one.
     pub shape: Option<CallShape>,
+    /// What a stdlib declaration with a Rask body says the call does that
+    /// the body can't show (`@moves_out` on `Vec.remove_unordered`). The
+    /// passes ask such a call's body everything else, so it has no shape; a
+    /// call with a shape carries its effects there. Read both through
+    /// `effects`.
+    pub body_effects: rask_ast::decl::DeclaredEffects,
     /// How the C arguments and result line up with this call's operands and
     /// destination, for a runtime call (`crate::call_abi`).
     pub abi: crate::call_abi::CallAbi,
@@ -367,6 +373,7 @@ impl FunctionRef {
             c_macro: None,
             runtime,
             shape,
+            body_effects: rask_ast::decl::DeclaredEffects::NONE,
             abi: Default::default(),
             written: None,
         }
@@ -387,18 +394,20 @@ impl FunctionRef {
 
     /// A call the checker bound to a function with a body in Rask, compiled
     /// as `id` from the declaration named `symbol` (the name before any type
-    /// arguments, `Vec_remove_unordered` for every copy of it). A stdlib
-    /// function's declaration states
-    /// the shape, so the passes need not look inside. A bodiless stdlib
+    /// arguments, `Vec_remove_unordered` for every copy of it). The passes
+    /// ask the body what the call does with its arguments and result: a
+    /// declared shape can't say that `OrderedMap.remove`'s `mutate self`
+    /// rewrites the map's fields, or that `get_clone` hands back a copy
+    /// rather than the element. What a body can't show, its declaration's
+    /// effects, the call carries for every copy. A bodiless stdlib
     /// declaration under the same symbol is a builtin whose name the program
-    /// reused (`drop`, `skip`): its shape isn't this function's, and the
-    /// passes ask the body.
+    /// reused (`drop`, `skip`), and says nothing about this function.
     pub fn body(id: FuncId, symbol: &str) -> Self {
-        let shape = match rask_stdlib::mir_metadata::lookup(symbol) {
-            Some(m) if m.bodiless => None,
-            _ => rask_stdlib::mir_metadata::declared_shape(symbol),
-        };
-        Self::with_callee(Callee::Func(id), shape, false)
+        let mut f = Self::with_callee(Callee::Func(id), None, false);
+        if let Some(m) = rask_stdlib::mir_metadata::lookup(symbol).filter(|m| !m.bodiless) {
+            f.body_effects = m.effects;
+        }
+        f
     }
 
     /// A native operation by name. A stdlib declaration's takes the shape
@@ -479,7 +488,7 @@ impl FunctionRef {
 
     /// Does this call put a node into a rack and hand back its link?
     pub fn places_node(&self) -> bool {
-        self.shape.is_some_and(|s| s.places_node())
+        self.effects().places_node
     }
 
     /// Does this call only look at its arguments' bytes?
@@ -582,7 +591,13 @@ impl FunctionRef {
 
     /// Does the call hand back an element it took out of its receiver?
     pub fn moves_out(&self) -> bool {
-        self.shape.is_some_and(|s| s.moves_out())
+        self.effects().moves_out
+    }
+
+    /// What the call's declaration says it does, whether the passes trust
+    /// its shape or ask its body.
+    pub fn effects(&self) -> rask_ast::decl::DeclaredEffects {
+        self.shape.map_or(self.body_effects, |s| s.effects())
     }
 
     /// Does the result point into storage an argument keeps owning?

@@ -311,7 +311,7 @@ impl<'f, 'a> Walk<'f, 'a> {
         }
         match &stmt.kind {
             MirStmtKind::Call { func: callee, args, .. } => {
-                if let (Some(MirOperand::Local(recv)), true) = (args.first(), callee.shape.is_some_and(|s| s.empties())) {
+                if let (Some(MirOperand::Local(recv)), true) = (args.first(), callee.effects().empties) {
                     if let Some(r) = self.root(*recv) {
                         self.kill(state, r, PointerLoss::Resized { operation: "empty", via: None }, stmt.span);
                     }

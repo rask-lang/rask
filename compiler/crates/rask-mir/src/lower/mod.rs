@@ -1196,8 +1196,8 @@ impl<'a> MirContext<'a> {
         }
     }
 
-    /// The call of program function `id`, with the ownership shape its
-    /// declaration states. The declaration is looked up by its own symbol,
+    /// The call of program function `id`, with the effects its declaration
+    /// states. The declaration is looked up by its own symbol,
     /// not the copy's: `Vec_remove_unordered$Rack$Conn` is still
     /// `Vec_remove_unordered`, and its `@moves_out` holds for every copy.
     pub fn call_func(&self, id: crate::FuncId) -> FunctionRef {
