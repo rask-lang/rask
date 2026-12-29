@@ -185,10 +185,7 @@ enum EditorCommand {
 }
 
 func parse_command(input: string) -> EditorCommand? {
-    mut parts: Vec<string> = Vec.new()
-    for part in input.trim().split_whitespace() {
-        parts.push(part.to_string())
-    }
+    let parts = input.trim().split_whitespace().to_strings()
     if parts.is_empty() { return none }
 
     match parts[0] {

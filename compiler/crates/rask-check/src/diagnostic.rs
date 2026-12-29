@@ -876,6 +876,8 @@ impl ToDiagnostic for crate::TypeError {
                     Some(n) => diag
                         .with_help(format!("did you mean `{}.{}`?", module, n))
                         .with_fix(format!("{}.{}", module, n)),
+                    // A package's members aren't listed here.
+                    None if available.is_empty() => diag,
                     None => diag.with_fix(format!("pick one `{}` has: {}", module, available.join(", "))),
                 }
             }
