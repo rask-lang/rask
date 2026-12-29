@@ -30,10 +30,10 @@ func loud<S: Shout>(x: S) -> string {
 }
 
 func main() {
-    println(Opt.Nothing.greet())  // ERROR E0361
-    let s: any Shout = Opt.Nothing  // ERROR E0361
+    println(Opt.Nothing.greet())  // ERROR E0432
+    let s: any Shout = Opt.Nothing  // ERROR E0432
     println(s.shout())
-    println(loud(Opt.Nothing))  // ERROR E0361
+    println(loud(Opt.Nothing))  // ERROR E0432
     let n = Opt.Nothing  // ERROR E0361
     println(n.greet())
     let o: Opt<string> = Opt.Nothing

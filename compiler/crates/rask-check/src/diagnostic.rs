@@ -1062,7 +1062,7 @@ impl ToDiagnostic for crate::TypeError {
                     None => format!("say which: give it a type, with `{ty}`'s arguments filled in"),
                 };
                 Diagnostic::error(format!("couldn't work out which `{}` this is", ty))
-                    .with_code("E0361")
+                    .with_code("E0432")
                     .with_primary(*span, primary)
                     .with_fix(fix)
                     .with_why(why)
