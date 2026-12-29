@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A resource built with a struct literal and used as a statement is dropped
+// as soon as it's made, the same as one a call returns. The literal is built
+// in place, field by field, so no statement assigned it whole, and the
+// checker treated it as never made: `Conn(id: 1)` on its own line compiled
+// and the resource was never closed (#2425).
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+}
+
+func plain() {
+    // ERROR: the literal is dropped as soon as it's made [E0840]
+    Conn(id: 1)
+}
+
+func in_if(k: bool) {
+    // ERROR: each arm's literal is dropped [E0840]
+    if k { Conn(id: 1) } else { Conn(id: 2) }
+}
+
+func in_loop() {
+    // ERROR: so is one broken out of a statement loop [E0840]
+    loop { break Conn(id: 3) }
+}
+
+func main() {}
