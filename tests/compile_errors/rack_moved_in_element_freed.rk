@@ -91,6 +91,21 @@ func popped() {
     println("{a.fd}")
 }
 
+// `remove_unordered` has a body in Rask rather than a runtime symbol. Its
+// call went out without the `@moves_out` its declaration states, so the
+// element it took out and dropped was never seen to free the rack (#2519).
+func removed_unordered() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    if v.len() > 0 {
+        v.remove_unordered(0)
+    }
+    // ERROR: `a` may point into a rack that was freed [E0328]
+    println("{a.fd}")
+}
+
 func left_alone() {
     mut r: Rack<Conn> = Rack.new()
     let a = r.insert(Conn(fd: 1))
@@ -116,6 +131,14 @@ func left_alone() {
     w[0] = r3
     w[1] = Rack.new()
     println("{c.fd} {w.len()}")
+
+    // Taken out and kept, the rack lives on in `back`.
+    mut r4: Rack<Conn> = Rack.new()
+    let d = r4.insert(Conn(fd: 4))
+    mut u: Vec<Rack<Conn>> = Vec.new()
+    u.push(r4)
+    let back = u.remove_unordered(0)
+    println("{d.fd} {back.len()}")
 }
 
 func main() {
@@ -125,5 +148,6 @@ func main() {
     stored_at_index()
     swapped()
     popped()
+    removed_unordered()
     left_alone()
 }

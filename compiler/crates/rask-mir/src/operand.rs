@@ -386,7 +386,9 @@ impl FunctionRef {
     }
 
     /// A call the checker bound to a function with a body in Rask, compiled
-    /// as `id` and linked as `symbol`. A stdlib function's declaration states
+    /// as `id` from the declaration named `symbol` (the name before any type
+    /// arguments, `Vec_remove_unordered` for every copy of it). A stdlib
+    /// function's declaration states
     /// the shape, so the passes need not look inside. A bodiless stdlib
     /// declaration under the same symbol is a builtin whose name the program
     /// reused (`drop`, `skip`): its shape isn't this function's, and the

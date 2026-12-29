@@ -707,25 +707,30 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             used.extend(uses::stmt_uses(s));
             let MirStmtKind::Call { dst, func: f, args } = &s.kind else { continue };
             let Some(recv) = args.first().and_then(uses::operand_local) else { continue };
-            if matches!(func.local_ty(frame.place(recv).root), Some(MirType::Container(ContainerKind::Vec))) {
-                vec_calls.push((known.root(recv), (bi, si)));
+            // The container the call works on. A method with a Rask body
+            // takes `mutate self` as `&v`, a native one takes `v` itself;
+            // both are `v` here (#2519).
+            let place = frame.place(recv).root;
+            let container = known.root(place);
+            if matches!(func.local_ty(place), Some(MirType::Container(ContainerKind::Vec))) {
+                vec_calls.push((container, (bi, si)));
             }
-            if f.borrows_receiver() && matches!(func.local_ty(frame.place(recv).root), Some(MirType::Container(_))) {
+            if f.borrows_receiver() && matches!(func.local_ty(place), Some(MirType::Container(_))) {
                 let index = args.get(1).filter(|_| f.moves_out());
                 for (i, a) in args.iter().enumerate().skip(if index.is_some() { 2 } else { 1 }) {
                     if let (true, Some(v)) = (f.gives(i), uses::operand_local(a)) {
-                        put_in.push((known.root(v), known.root(recv), (bi, si), index));
+                        put_in.push((known.root(v), container, (bi, si), index));
                     }
                 }
             }
             let Some(d) = dst else { continue };
             if f.moves_out() {
-                taken_out.insert(*d, (known.root(recv), args.get(1), (bi, si)));
+                taken_out.insert(*d, (container, args.get(1), (bi, si)));
                 continue;
             }
             let Some(at) = args.get(1) else { continue };
             if f.returns_a_view() && f.viewed_argument() == Some(0) {
-                read_at.insert(*d, (known.root(recv), at));
+                read_at.insert(*d, (container, at));
             }
         }
         uses::visit_terminator_operands(&b.terminator, &mut |op| used.extend(uses::operand_local(op)));
