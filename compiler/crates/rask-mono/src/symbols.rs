@@ -29,6 +29,9 @@ pub(crate) struct MethodOwner {
     /// `where` clause, or the type's own parameter list for a method declared
     /// inside it. The checker reads a method body with these in scope.
     pub(crate) bounds: Vec<rask_ast::decl::TypeParam>,
+    /// The owning type declares a `comptime` parameter, so its methods have
+    /// no stand-in: an array's length must be a number to lay it out.
+    pub(crate) has_comptime_param: bool,
 }
 
 /// Every function's symbol, by its declaration.

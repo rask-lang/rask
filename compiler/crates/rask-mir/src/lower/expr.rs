@@ -2321,7 +2321,7 @@ impl<'a> MirLowerer<'a> {
             let synthetic = Expr {
                 id: expr.id,
                 span: expr.span,
-                kind: ExprKind::Field { object: Box::new(object.clone()), field: name, reflected: false },
+                kind: ExprKind::Field { object: Box::new(object.clone()), field: name, reflected: false, type_args: Vec::new() },
             };
             self.lower_expr(&synthetic)
         }
@@ -4131,7 +4131,7 @@ impl<'a> MirLowerer<'a> {
                     kind: ExprKind::Field {
                         object: Box::new(g),
                         field: field.to_string(),
-                        reflected: false,
+                        reflected: false, type_args: Vec::new(),
                     },
                 });
             }
@@ -7729,25 +7729,8 @@ impl<'a> MirLowerer<'a> {
             return Ok(handled);
         }
 
-        // CALL6: what dispatch actually resolved to, when MIR can confirm the
-        // type exists here. The confirmation matters — the record is written
-        // before monomorphization, so a receiver typed as a bare type parameter
-        // (`T`) would otherwise mangle to `T_method`. Anything unconfirmed falls
-        // through to the guessing chain below, so this can only add precision.
-        let recorded_prefix = self.ctx.recorded_prefix(expr.id).filter(|prefix| {
-            // The one thing the record can't be trusted for: it's written
-            // before monomorphization, so a receiver still typed as one of
-            // this function's type parameters would mangle to `T_method`.
-            // Which names those are comes from the declarations, so
-            // `Output_method` is dropped as surely as `T_method` (#1566).
-            //
-            // Nothing else needs confirming. Requiring the type to also
-            // declare the method in a stub sounded safer and wasn't — it
-            // rejected `string.push_str`, which codegen has and no stub
-            // declares, sending a call the checker had already resolved back
-            // to the guessing chain.
-            !self.ctx.is_own_type_param(prefix.trim())
-        })
+        // CALL6: what dispatch actually resolved to.
+        let recorded_prefix = self.ctx.recorded_prefix(expr.id)
         // An integer method is declared once per width (stdlib/int.rk), and
         // the checker records the width it resolved on. The runtime has one
         // entry per family, so the name collapses the way an undeclared one

@@ -14,7 +14,10 @@
 use rask_ast::decl::{Decl, DeclKind};
 use rask_ast::expr::{Expr, ExprKind};
 use rask_ast::stmt::{Stmt, StmtKind};
-use std::collections::BTreeSet;
+use rask_ast::Span;
+use std::collections::BTreeMap;
+
+use crate::{PackageId, PackageRegistry};
 
 /// Known import prefixes and their required capabilities.
 const CAPABILITY_MAP: &[(&str, &str)] = &[
@@ -27,45 +30,99 @@ const CAPABILITY_MAP: &[(&str, &str)] = &[
 
 /// Infer capabilities from a list of declarations (one package's AST).
 pub fn infer_capabilities(decls: &[Decl]) -> Vec<String> {
-    let mut caps = BTreeSet::new();
+    capability_uses(decls).into_keys().collect()
+}
+
+/// What each dependency uses, its sub-packages included, keyed by the
+/// dependency's name as the manifest and the lock know it. `roots` are the
+/// project's own packages, left out.
+pub fn by_dependency(registry: &PackageRegistry, roots: &[PackageId]) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for pkg in registry.packages().iter().filter(|p| !roots.contains(&p.id)) {
+        let Some(dep) = registry.dependency(pkg.id) else { continue };
+        let decls: Vec<Decl> = pkg.all_decls().cloned().collect();
+        let caps = out.entry(dep.to_string()).or_default();
+        caps.extend(infer_capabilities(&decls));
+        caps.sort();
+        caps.dedup();
+    }
+    out
+}
+
+/// Each capability the declarations use, against the first declaration
+/// that uses it.
+pub fn capability_uses(decls: &[Decl]) -> BTreeMap<String, Span> {
+    let mut caps = BTreeMap::new();
 
     for decl in decls {
+        let mut use_cap = |cap: &str| {
+            caps.entry(cap.to_string()).or_insert(decl.span);
+        };
         match &decl.kind {
             DeclKind::Import(import) => {
                 let path = import.path.join(".");
                 for &(prefix, cap) in CAPABILITY_MAP {
                     if path.starts_with(prefix) {
-                        caps.insert(cap.to_string());
+                        use_cap(cap);
                     }
                 }
                 if path.starts_with("io.fs") {
-                    caps.insert("write".to_string());
+                    use_cap("write");
                 }
             }
-            DeclKind::Extern(_) => {
-                caps.insert("ffi".to_string());
-            }
+            DeclKind::Extern(_) => use_cap("ffi"),
             DeclKind::Fn(f) => {
-                if f.is_unsafe {
-                    caps.insert("ffi".to_string());
-                }
-                if has_unsafe_in_stmts(&f.body) {
-                    caps.insert("ffi".to_string());
+                if f.is_unsafe || has_unsafe_in_stmts(&f.body) {
+                    use_cap("ffi");
                 }
             }
             DeclKind::Impl(impl_decl) => {
-                // methods is Vec<FnDecl> directly
-                for method in &impl_decl.methods {
-                    if method.is_unsafe || has_unsafe_in_stmts(&method.body) {
-                        caps.insert("ffi".to_string());
-                    }
+                if impl_decl.methods.iter().any(|m| m.is_unsafe || has_unsafe_in_stmts(&m.body)) {
+                    use_cap("ffi");
                 }
             }
             _ => {}
         }
     }
 
-    caps.into_iter().collect()
+    caps
+}
+
+/// A capability an external dependency uses that the root's entry for it
+/// doesn't allow (PM3).
+pub struct Unallowed {
+    pub package: String,
+    pub capability: String,
+    /// The first declaration in the dependency that uses it.
+    pub span: Span,
+}
+
+/// What the build's external dependencies use without the `allow` of
+/// `project`, the package whose manifest is the project's. It and its
+/// sub-packages are never restricted, even where `--claims` opens it up as a
+/// dependency. A property of the package graph, so every backend refuses the
+/// same build.
+pub fn unallowed(registry: &PackageRegistry, project: PackageId) -> Vec<Unallowed> {
+    let allows: BTreeMap<&str, &[String]> = registry
+        .get(project)
+        .and_then(|p| p.manifest.as_ref())
+        .map(|m| m.deps.iter().map(|d| (d.name.as_str(), d.allow.as_slice())).collect())
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for pkg in registry.packages() {
+        if pkg.id == project || registry.dependency_root(pkg.id) == Some(project) {
+            continue;
+        }
+        let Some(dep) = registry.dependency(pkg.id) else { continue };
+        let allowed = allows.get(dep).copied().unwrap_or_default();
+        let decls: Vec<Decl> = pkg.all_decls().cloned().collect();
+        for (capability, span) in capability_uses(&decls) {
+            if !allowed.contains(&capability) {
+                out.push(Unallowed { package: dep.to_string(), capability, span });
+            }
+        }
+    }
+    out
 }
 
 /// Check if any statement contains an unsafe block.

@@ -749,10 +749,11 @@ impl Hasher {
                 }
                 self.hash_call_args(args);
             }
-            ExprKind::Field { object, field, .. } => {
+            ExprKind::Field { object, field, type_args, .. } => {
                 self.feed_tag(51);
                 self.hash_expr(object);
                 self.feed_str(field);
+                self.feed_types(type_args);
             }
             ExprKind::DynamicField { object, field_expr } => {
                 self.feed_tag(96);

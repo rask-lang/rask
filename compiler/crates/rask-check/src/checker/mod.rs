@@ -1791,13 +1791,19 @@ fn heap_calls_allocate(resolved: &ResolvedProgram, decls: &mut [Decl]) {
     struct Allocations<'a>(&'a ResolvedProgram);
     impl rask_ast::rewrite::Rewrite for Allocations<'_> {
         fn expr(&mut self, e: &mut Expr) {
-            let ExprKind::Call { func, .. } = &e.kind else { return };
-            let is_builtin = self
-                .0
-                .resolutions
-                .get(&func.id)
-                .and_then(|sym| self.0.symbols.get(*sym))
-                .is_some_and(|s| matches!(s.kind, SymbolKind::BuiltinType { builtin: BuiltinTypeKind::Heap }));
+            let symbol = |id| self.0.resolutions.get(&id).and_then(|sym| self.0.symbols.get(*sym)).map(|s| &s.kind);
+            let is_builtin = match &e.kind {
+                ExprKind::Call { func, .. } => {
+                    matches!(symbol(func.id), Some(SymbolKind::BuiltinType { builtin: BuiltinTypeKind::Heap }))
+                }
+                // `memory.Heap(x)`: the module spelling of the same type (#2497).
+                ExprKind::MethodCall { object, method, type_args: None, .. } => matches!(
+                    symbol(object.id),
+                    Some(SymbolKind::BuiltinModule { module })
+                        if rask_resolve::module_builtin_type(module.name(), method) == Some(BuiltinTypeKind::Heap)
+                ),
+                _ => false,
+            };
             if is_builtin {
                 e.make_heap_allocation();
             }
