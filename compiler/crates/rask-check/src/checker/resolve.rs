@@ -639,8 +639,12 @@ impl TypeChecker {
             Type::Result { ok, err } => {
                 self.uncloneable_newtype_part(ok).or_else(|| self.uncloneable_newtype_part(err))
             }
+            // A newtype that writes its own `clone`, for every instance
+            // (`extend Ws<T>`) or one (`extend Ws<i64>`), answers for itself:
+            // the method lookup picks or refuses it.
             Type::Named(id) | Type::Generic { base: id, .. }
-                if matches!(self.types.get(*id), Some(TypeDef::NominalAlias { .. }))
+                if matches!(self.types.get(*id), Some(TypeDef::NominalAlias { methods, .. })
+                        if !methods.iter().any(|m| m.name == "clone"))
                     && !self.type_has_method_in(ty, "clone", &self.types.type_params_in_scope()) =>
             {
                 Some(ty.clone())

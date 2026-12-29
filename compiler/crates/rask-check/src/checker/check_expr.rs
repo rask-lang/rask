@@ -1892,6 +1892,12 @@ impl TypeChecker {
                 if let Type::Named(type_id) = &ty {
                     let (struct_fields, type_params) = match self.types.get(*type_id) {
                         Some(TypeDef::Struct { fields: sf, type_params: tp, .. }) => (sf.clone(), tp.clone()),
+                        // A newtype built as `P2(value: …)` (derived code
+                        // writes this) has the one field. Without it a generic
+                        // newtype typed as `P2` with no arguments (E0308).
+                        Some(TypeDef::NominalAlias { underlying, type_params: tp, .. }) => {
+                            (vec![("value".to_string(), underlying.clone())], tp.clone())
+                        }
                         _ => (vec![], vec![]),
                     };
                     let is_struct = matches!(self.types.get(*type_id), Some(TypeDef::Struct { .. }));

@@ -1080,12 +1080,15 @@ impl TypeChecker {
             return v;
         }
         if Self::is_wrapper(&peeled) {
-            if let Some((name, inner)) = self.newtype_layer(ty) {
+            if let Some((name, args, inner)) = self.newtype_layer(ty) {
                 let x = self.field(v, "value");
                 let value = self.clone_of(x, &inner, params, prelude);
+                // A generic newtype is rebuilt at its own arguments: a bare
+                // `P2(…)` would type as `P2` with none (E0308).
+                let type_args = args.iter().map(|a| self.written(a)).collect();
                 return self.expr(ExprKind::StructLit {
                     name,
-                    type_args: Vec::new(),
+                    type_args,
                     fields: vec![rask_ast::expr::FieldInit { name: "value".to_string(), value }],
                     spread: None,
                     comptime_fields: Vec::new(),
@@ -1151,8 +1154,9 @@ impl TypeChecker {
     }
 
     /// A newtype that writes no `clone`, one layer down: its name and the
-    /// type it wraps at its arguments. `None` for anything else.
-    fn newtype_layer(&self, ty: &Type) -> Option<(String, Type)> {
+    /// arguments, and the type it wraps at those arguments. `None` for
+    /// anything else.
+    fn newtype_layer(&self, ty: &Type) -> Option<(String, Vec<Type>, Type)> {
         let (id, args) = match ty {
             Type::Named(id) => (*id, &[][..]),
             Type::Generic { base, args } => (*base, &args[..]),
@@ -1165,7 +1169,7 @@ impl TypeChecker {
             return None;
         }
         let subst = super::TypeTable::generic_field_subst(type_params, args);
-        Some((name.clone(), super::TypeTable::substitute_generic_field(underlying, &subst)))
+        Some((name.clone(), args.iter().map(|rask_types::GenericArg::Type(t)| (**t).clone()).collect(), super::TypeTable::substitute_generic_field(underlying, &subst)))
     }
 
     /// Whether `ty` mentions one of a generic type's own parameters.

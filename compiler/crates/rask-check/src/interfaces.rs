@@ -518,13 +518,40 @@ impl<'a> InterfaceChecker<'a> {
         //
         // Not listed falls through rather than being rejected here: `Debug`
         // applies to every type and doesn't come from the clause.
-        if let Some(TypeDef::NominalAlias { with_interfaces, .. }) =
+        //
+        // Listing it is not enough on its own: a method the newtype doesn't
+        // write runs the wrapped type's body, so the wrapped type has to have
+        // it too. `type Fh = Handle implements Cloneable` over a `@resource`
+        // passed `T: Cloneable`, and `dup(fh)` duplicated the handle (#2627).
+        if let Some(TypeDef::NominalAlias { with_interfaces, underlying, type_params, methods, .. }) =
             self.named_type_id(ty).and_then(|id| self.types.get(id))
         {
-            if with_interfaces.iter().any(|t| {
+            if let Some(listed) = with_interfaces.iter().find(|t| {
                 self.types.interface_name(t) == base_interface
             }) {
-                return Ok(());
+                let writes_all = self
+                    .interface_methods_written(listed)
+                    .iter()
+                    .all(|m| methods.iter().any(|own| own.name == m.name));
+                let args: &[GenericArg] = match ty {
+                    Type::Generic { args, .. } => args,
+                    _ => &[],
+                };
+                if writes_all || args.len() != type_params.len() {
+                    return Ok(());
+                }
+                let subst = TypeTable::generic_field_subst(type_params, args);
+                let inner = TypeTable::substitute_generic_field(underlying, &subst);
+                // Inside the newtype's own declaration its parameters stand
+                // for whatever the bounds allow; each instance is checked.
+                if inner.contains(&|t| matches!(t, Type::UnresolvedNamed(n) if type_params.contains(n))) {
+                    return Ok(());
+                }
+                return self.check_satisfies(&inner, listed, span).map_err(|_| InterfaceError::NotSatisfied {
+                    ty: self.type_name(ty),
+                    interface_name: interface_name.clone(),
+                    span,
+                });
             }
         }
 
