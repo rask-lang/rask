@@ -471,14 +471,20 @@ impl TypeChecker {
         let mut wrong: Vec<String> = Vec::new();
         for ty in written {
             // Read off the resolved type, which knows which positions are
-            // lengths: `N` in `[T; N]` and in `Lanes<T, N>`. One that doesn't
-            // resolve is reported where it's resolved for real.
+            // lengths: `N` in `[T; N]`, in `Lanes<T, N>` and in `Buf<N>`.
+            // One that doesn't resolve is reported where it's resolved for
+            // real.
             let Ok(ty) = super::parse_type::resolve_type_expr(ty, &self.types) else { continue };
-            super::declarations::for_each_length_name(&ty, &mut |len| {
-                if params.iter().any(|p| p.name == len && !p.is_comptime) {
+            // A comptime length standing as a type, or a type parameter
+            // standing as a length, is the other side's name.
+            super::declarations::for_each_bare_name(&ty, &self.types, &mut |name, is_length| {
+                let Some(p) = params.iter().find(|p| p.name == name) else { return };
+                if is_length && !p.is_comptime {
                     wrong.push(format!(
-                        "`{len}` is a type parameter, so it can't be a length; declare it `comptime {len}: usize`"
+                        "`{name}` is a type parameter, so it can't be a length; declare it `comptime {name}: usize`"
                     ));
+                } else if !is_length && p.is_comptime {
+                    wrong.push(format!("`{name}` is a `comptime` length, not a type"));
                 }
             });
             // type.simd/T2: a lane is a number or a bool. A type parameter
@@ -500,11 +506,6 @@ impl TypeChecker {
                     ));
                 }
             }
-            super::declarations::for_each_unresolved_name(&ty, &mut |name| {
-                if params.iter().any(|p| p.name == name && p.is_comptime) {
-                    wrong.push(format!("`{name}` is a `comptime` length, not a type"));
-                }
-            });
         }
         // A parameter written in several places is one mistake.
         let mut seen = std::collections::HashSet::new();

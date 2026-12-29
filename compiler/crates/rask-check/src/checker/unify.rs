@@ -89,6 +89,7 @@ impl TypeChecker {
                     | TypeConstraint::Projection { .. }
                     | TypeConstraint::Unwrap { .. }
                     | TypeConstraint::Deref { .. }
+                    | TypeConstraint::Not { .. }
                     | TypeConstraint::Index { .. }
                     | TypeConstraint::OptionalChain { .. }
                     | TypeConstraint::TakePlace { .. }
@@ -233,6 +234,7 @@ impl TypeChecker {
                 c @ (TypeConstraint::Index { .. }
                 | TypeConstraint::Unwrap { .. }
                 | TypeConstraint::Deref { .. }
+                | TypeConstraint::Not { .. }
                 | TypeConstraint::ErrorBranch { .. }
                 | TypeConstraint::OptionalChain { .. }
                 | TypeConstraint::TakePlace { .. }
@@ -396,6 +398,7 @@ impl TypeChecker {
             TypeConstraint::Index { object, .. } => Some(object),
             TypeConstraint::Unwrap { value, .. }
             | TypeConstraint::Deref { operand: value, .. }
+            | TypeConstraint::Not { operand: value, .. }
             | TypeConstraint::ErrorBranch { value, .. }
             | TypeConstraint::Coerce { value, .. } => Some(value),
             TypeConstraint::OptionalChain { field, .. } => Some(field),
@@ -852,6 +855,10 @@ impl TypeChecker {
                 self.resolve_deref(operand, result, span, in_unsafe, assign_target)
             }
 
+            TypeConstraint::Not { operand, result, span } => {
+                self.resolve_not(operand, result, span)
+            }
+
             TypeConstraint::ErrorBranch { value, result, span } => {
                 self.resolve_error_branch(value, result, span)
             }
@@ -1243,6 +1250,33 @@ impl TypeChecker {
                 span,
                 convert: Default::default(),
             }),
+        }
+    }
+
+    /// Settle `!operand` once the operand's type is known. A mask negates
+    /// lane by lane (type.simd/K2); anything else is a `bool`. `T?` doesn't
+    /// coerce to `T` (OPT5), so a `bool?` is refused rather than lifted —
+    /// there's no telling "negate the payload" from "test for absence".
+    pub(super) fn resolve_not(&mut self, operand: Type, result: Type, span: Span) -> Result<bool, TypeError> {
+        let resolved = self.ctx.apply(&operand);
+        match &resolved {
+            Type::Var(_) if !self.final_shape_pass => {
+                self.ctx.add_constraint(TypeConstraint::Not { operand, result, span });
+                Ok(false)
+            }
+            Type::SimdVector { elem, .. } if matches!(self.ctx.apply(elem), Type::Bool | Type::Var(_)) => {
+                self.unify(elem, &Type::Bool, span)?;
+                self.unify(&result, &resolved, span)
+            }
+            t if t.is_option() => {
+                self.unify(&result, &Type::Bool, span)?;
+                Err(TypeError::NotOnOptional { found: resolved, span })
+            }
+            // Nothing ever said otherwise: `!` is about bools.
+            _ => {
+                self.unify(&result, &Type::Bool, span)?;
+                self.unify(&Type::Bool, &operand, span)
+            }
         }
     }
 

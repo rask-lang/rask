@@ -732,7 +732,10 @@ impl<'a> MirLowerer<'a> {
                     carried: access == crate::CaptureAccess::Owned && !cap.lent,
                     cloneable: cap.lent
                         || checked.as_ref().is_none_or(|t| self.ctx.cloneable(t)),
-                    param: self.builder.borrowed_param(*outer_id),
+                    // What this frame was lent stays lent in the closure,
+                    // including a parameter that reached this frame as a
+                    // capture itself (#2549).
+                    param: self.builder.lent_param(*outer_id).map(|(d, _)| d),
                 });
             }
             closure_locals.insert(name.clone(), (local_id, ty.clone()));
@@ -1216,10 +1219,13 @@ impl<'a> MirLowerer<'a> {
             } else if Some(*outer_id) == ret_value {
                 inner_value = Some(dst);
             } else {
-                // An enclosing loop's item is still only lent in here:
-                // `for a in xs() { for b in ys() { return a } }` gave `a`
-                // away while `xs()` still released it (#2042).
-                if let Some((d, cause)) = self.builder.lent_loop_item(*outer_id) {
+                // What the enclosing frame was lent is still only lent in
+                // here. An enclosing loop's item: `for a in xs() { for b in
+                // ys() { return a } }` gave `a` away while `xs()` still
+                // released it (#2042). A parameter without `take`: `for c in
+                // s.chars() { out.push(p) }` handed the caller's `p` out once
+                // per pass and freed it each time (#2549).
+                if let Some((d, cause)) = self.builder.lent_param(*outer_id) {
                     if let Some(c) = cause {
                         yb.note_moving(dst, c);
                     }

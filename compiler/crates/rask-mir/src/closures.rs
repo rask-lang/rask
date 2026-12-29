@@ -284,7 +284,7 @@ impl KeptThroughCalls {
 /// returns: one written down as using its callback up, or a runtime call
 /// with no shape stated, which only reads what it's handed (#1555).
 fn uses_up_callback(callee: &crate::FunctionRef) -> bool {
-    callee.shape.map_or(callee.runtime, |s| s.is_eager_callback())
+    callee.shape.map_or(callee.runtime, |s| s.effects().eager_callback)
 }
 
 /// Heap exactly when the closure outlives this frame.

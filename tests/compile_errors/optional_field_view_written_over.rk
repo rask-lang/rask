@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `h.o?.tags` is `h`'s field where it sits, the same as `h.o!.tags` (#2578),
+// so it is a view like any other field read: writing over the optional, or
+// freeing the variable it sits in, takes the storage away while the view is
+// still read. Natively each of these read a freed vector.
+
+struct Circle {
+    r: f64
+    tags: Vec<string>
+}
+
+struct Holder {
+    name: string
+    o: Circle?
+}
+
+func through_field() -> usize {
+    mut h = Holder(name: "h", o: Circle(r: 1.0, tags: ["a"]))
+    let t = h.o?.tags
+    // ERROR: writing over `h.o` frees the tags `t` views [E0958]
+    h.o = none
+    return t!.len()
+}
+
+func defaulted() -> usize {
+    mut h = Holder(name: "h", o: Circle(r: 1.0, tags: ["a"]))
+    let t = h.o?.tags ?? Vec.new()
+    // ERROR: replacing `h` frees the tags `t` may view [E0958]
+    h = Holder(name: "g", o: none)
+    return t.len()
+}
+
+func through_tuple() -> usize {
+    mut pair: (Circle?, i64) = (Circle(r: 1.0, tags: ["a"]), 1)
+    let t = pair.0?.tags
+    // ERROR: writing over `pair.0` frees the tags `t` views [E0958]
+    pair.0 = none
+    return t!.len()
+}
+
+func freed(take o: Circle?) -> usize {
+    let t = o?.tags
+    // ERROR: discarding `o` frees the tags `t` views [E0958]
+    discard o
+    return t!.len()
+}
+
+// Fine: the view's last use comes before the write.
+func view_ended() -> usize {
+    mut h = Holder(name: "h", o: Circle(r: 1.0, tags: ["a"]))
+    let t = h.o?.tags
+    let n = t!.len()
+    h.o = none
+    return n
+}
+
+func main() {
+    println("{view_ended()}")
+}
