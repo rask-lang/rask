@@ -5402,7 +5402,19 @@ impl TypeChecker {
                 let params = self.enum_type_params(type_id);
                 let written = object.written_type_args().to_vec();
                 let (instantiated, result_ty) = if params.is_empty() {
-                    (self.instantiate_type_vars(&field_types), Type::Named(type_id))
+                    // `Shape<i64>.Circle(…)` on an enum with no parameters:
+                    // resolving the written type reports the count (E0885).
+                    let result_ty = match (written.is_empty(), object.name()) {
+                        (false, Some(name)) => {
+                            let written_ty = TypeExpr::generic(name, written.clone());
+                            match self.resolve_written(&written_ty, object.span) {
+                                Some(Type::Named(id)) if id == type_id => Type::Named(type_id),
+                                _ => Type::Error,
+                            }
+                        }
+                        _ => Type::Named(type_id),
+                    };
+                    (self.instantiate_type_vars(&field_types), result_ty)
                 } else {
                     let fresh: Vec<Type> = match (written.is_empty(), object.name()) {
                         (false, Some(name)) => {
