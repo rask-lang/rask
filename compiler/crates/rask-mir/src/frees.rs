@@ -1027,6 +1027,27 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                         }
                     }
                 }
+                // `let c = o.i` whose variable lives in a slot because a
+                // closure points at it: the address-taken rewrite turned the
+                // binding into a zeroing of the slot and a store of the whole
+                // value. The slot is the variable, so it names the value the
+                // way the binding did, and a part stays a view of `o` until it
+                // is handed on (mem.ownership/O12). Given to the slot, the
+                // part left `o` at once, and `o.i` read empty (#2644).
+                MirStmtKind::Store { addr, offset: 0, value: MirOperand::Local(v), .. }
+                    if old[..si]
+                        .iter()
+                        .rev()
+                        .find(|s| !matches!(s.kind, MirStmtKind::UnwindArm { .. }))
+                        .is_some_and(|s| matches!(s.kind, MirStmtKind::ZeroAggregate { local } if local == *addr))
+                        && frame.named(addr)
+                        && frame.kind(addr) == Some(Kind::Moves)
+                        && frame.kind(v) == Some(Kind::Moves)
+                        && frame.ty_of.get(addr) == frame.ty_of.get(v) =>
+                {
+                    ev.push(Event::Alias { dst: *addr, src: *v });
+                    copies.push((*addr, *v));
+                }
                 // A write into an aggregate's slot changes those bytes only:
                 // a copy made by `x = y` is a slot of its own (`lower_assign`),
                 // so after `h2 = h; h2.label = …` it is `h2` that holds the
