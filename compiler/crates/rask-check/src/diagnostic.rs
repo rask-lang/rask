@@ -1512,14 +1512,22 @@ impl ToDiagnostic for crate::TypeError {
                 .with_fix("check the generic parameter count and types")
                 .with_why("generic arguments must match the declaration's type parameter constraints"),
 
-            AliasingViolation { var, borrow_span, access_span } => {
-                Diagnostic::error(format!("cannot mutate `{}` while borrowed", var))
+            AliasingViolation { var, borrow_span, access_span, access_changes: true, method } => {
+                Diagnostic::error(format!("cannot change `{}` while `{}` holds it", var, method))
                     .with_code("E0320")
-                    .with_primary(*access_span, format!("cannot mutate `{}` here", var))
-                    .with_secondary(*borrow_span, format!("`{}` is borrowed here", var))
-                    .with_help("restructure the code to avoid mutating while borrowed, or clone the value")
-                    .with_fix("restructure the code to avoid mutating while borrowed, or clone the value")
-                    .with_why("while a value is borrowed, it cannot be mutated — this prevents data races and iterator invalidation")
+                    .with_primary(*access_span, format!("the closure changes `{}` here", var))
+                    .with_secondary(*borrow_span, format!("`{}` is lent to `{}` here", var, method))
+                    .with_help("finish the change before the call, or work on a copy inside the closure")
+                    .with_why("the closure runs while the call still holds the value, so the change could pull it out from under the call")
+            }
+
+            AliasingViolation { var, borrow_span, access_span, access_changes: false, method } => {
+                Diagnostic::error(format!("cannot read `{}` while `{}` changes it", var, method))
+                    .with_code("E0320")
+                    .with_primary(*access_span, format!("the closure reads `{}` here", var))
+                    .with_secondary(*borrow_span, format!("`{}` is lent to `{}` for changing here", var, method))
+                    .with_help(format!("read what the closure needs into a `let` before calling `{}`", method))
+                    .with_why("the closure runs while the call is changing the value, so it could see it half-changed")
             }
 
             MutateReadOnlyParam { name, span } => {
