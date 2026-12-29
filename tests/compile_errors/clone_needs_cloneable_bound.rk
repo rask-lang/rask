@@ -6,6 +6,8 @@
 // `T`, so `dup(conn)` with a `@resource` copied the handle and the same
 // connection was closed twice (#2552).
 
+import random.Random
+
 @resource
 struct Conn {
     id: i32
@@ -42,10 +44,43 @@ func dup_ok2<T: Hashable + Cloneable>(p: T) -> T {
     return p.clone()
 }
 
+// Legal: a method written inside the struct body sees the struct's bounds,
+// the same as one in `extend` (#2615).
+struct Boxed<T: Cloneable> {
+    item: T
+
+    func copy_item(self) -> T {
+        return self.item.clone()
+    }
+}
+
+func each_ok<T: Cloneable>(items: Vec<T>) -> Vec<T> {
+    mut out: Vec<T> = Vec.new()
+    out.push_all(items)
+    return out
+}
+
+// The bound moves the refusal to the call: a `@resource` or a handle the
+// runtime frees is not Cloneable.
+func calls() {
+    let k = Conn(id: 2)
+    ensure k.close()
+// ERROR: a `@resource` is not Cloneable [E0333]
+    let k2 = dup_ok(k)
+    ensure k2.close()
+// ERROR: nor is a `Random`, a handle the runtime frees [E0333]
+    let r = dup_ok(Random.from_seed(1))
+    mut v: Vec<Random> = Vec.new()
+    v.push(Random.from_seed(2))
+// ERROR: `push_all` copies elements, so it needs Cloneable too [E0333]
+    let w = each_ok(v)
+}
+
 func main() {
     let b = Conn(id: 1)
     ensure b.close()
     let c = dup(b)
     ensure c.close()
-    print("{dup_ok(3)} {dup_ok2(4)}\n")
+    print("{dup_ok(3)} {dup_ok2(4)} {Boxed(item: 5).copy_item()}\n")
+    calls()
 }

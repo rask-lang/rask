@@ -4016,9 +4016,27 @@ impl TypeChecker {
                     }
                 }
                 self.current_self_type = self.types.get_type_id(&s.name).map(Type::Named);
+                // type.generics/GF6: a method written inside the struct body
+                // sees the struct's bounds, the same as one in `extend`. They
+                // were never put in scope, so `struct Holder<T: Named>` with
+                // `func get(self) { self.v.name() }` failed (#2615).
+                self.current_impl_type_param_bounds = self
+                    .current_self_type
+                    .as_ref()
+                    .and_then(|t| if let Type::Named(id) = t { Some(*id) } else { None })
+                    .map(|id| {
+                        self.types
+                            .param_bounds(id)
+                            .iter()
+                            .filter(|(_, b)| !b.is_empty())
+                            .map(|(p, b)| (p.clone(), b.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 for method in &s.methods {
                     self.check_fn(method);
                 }
+                self.current_impl_type_param_bounds = std::collections::HashMap::new();
                 self.current_self_type = None;
             }
             DeclKind::Enum(e) => {

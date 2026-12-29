@@ -7,7 +7,7 @@
 // (#1484). It runs on every written type now, against the type parameters in
 // scope there, so a declared parameter still passes.
 
-struct Holder<Thing> {
+struct Holder<Thing: Cloneable> {
     v: Thing,
 
     func get(self) -> Thing {

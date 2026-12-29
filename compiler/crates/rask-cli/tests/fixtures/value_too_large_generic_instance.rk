@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // `pair<[u8; 40000]>` builds a value of 80000 bytes. The checker can't size
 // `(T, T)` until `T` is known, so only the instance can be refused (#2092).
-func pair<T>(x: T) -> (T, T) {
+func pair<T: Cloneable>(x: T) -> (T, T) {
     return (x.clone(), x.clone())
 }
 
