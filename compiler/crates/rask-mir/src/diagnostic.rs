@@ -1260,7 +1260,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     )
             }
             LinearBoxed { interface, ty } => Diagnostic::error(format!("a `{ty}` can't become an `any {interface}`"))
-                .with_code("E1016")
+                .with_code("E1017")
                 .with_primary(self.span, format!("a `{ty}` has to be consumed, and an `any` drops what it holds"))
                 .with_fix(format!(
                     "take a type parameter instead (`<T: {interface}>`): it keeps the `{ty}` one the \
