@@ -51,18 +51,25 @@ pub(super) struct Gradual {
     /// GC4: for each function whose copies reported errors, the errors its
     /// body makes whatever its untyped parameters are (`written_type_errors`).
     written_errors: HashMap<SymbolId, HashSet<ErrorKey>>,
+    /// Errors found in copies' bodies, by copy, held until every copy is
+    /// checked: whether one is the function's own (GC4) or the call's
+    /// (GC15) depends on all of them (`report_copy_errors`).
+    copy_errors: Vec<(usize, TypeError)>,
     /// A probe copy is being checked: the references it makes don't make
     /// copies.
     probing: bool,
 }
 
-/// What tells two reports of an error apart: code, message, primary span.
-type ErrorKey = (String, String, Option<Span>);
+/// What tells two reports of an error apart: code, message, and every
+/// label with its text. The labels carry what the message leaves out:
+/// "mismatched types" alone doesn't say which types, and two different
+/// mismatches can sit on the same expression.
+type ErrorKey = (String, String, Vec<(Span, Option<String>)>);
 
 fn error_key(e: &TypeError) -> ErrorKey {
     let d = e.to_diagnostic();
-    let at = d.labels.iter().find(|l| l.style == rask_diagnostics::LabelStyle::Primary).map(|l| l.span);
-    (format!("{:?}", d.code), d.message, at)
+    let labels = d.labels.into_iter().map(|l| (l.span, l.message)).collect();
+    (format!("{:?}", d.code), d.message, labels)
 }
 
 struct Waiting {
@@ -405,15 +412,7 @@ impl TypeChecker {
                     let of = self.gradual.copies[i].of;
                     self.written_type_errors(of);
                 }
-                for e in found {
-                    // GC4: a body that contradicts a written type is wrong at
-                    // the function, whatever the call passed. Reported as it
-                    // is, once (`drop_repeated_copy_errors`), not per copy.
-                    let of = self.gradual.copies[i].of;
-                    let written = self.gradual.written_errors.get(&of).is_some_and(|w| w.contains(&error_key(&e)));
-                    let e = if written { e } else { self.in_copy(i, e) };
-                    self.errors.push(e);
-                }
+                self.gradual.copy_errors.extend(found.into_iter().map(|e| (i, e)));
                 continue;
             }
             let called: HashSet<SymbolId> = self.gradual.copies.iter().map(|c| c.of).collect();
@@ -427,6 +426,37 @@ impl TypeChecker {
             self.gradual.kept.insert(sym);
             let decl = self.gradual.fns[&sym].clone();
             self.in_code_at(decl.span, |this| this.check_decl(&decl));
+        }
+        self.report_copy_errors();
+    }
+
+    /// GC4: a body that contradicts a written type is wrong at the function,
+    /// whatever the call passed: reported as it is, once
+    /// (`drop_repeated_copy_errors`), not per copy. An error is that kind
+    /// when the probe reports it and so does every copy of the function. One
+    /// that some call escapes depends on what the calls pass (GC15), and is
+    /// reported at each call that hits it, even when the probe reports it
+    /// too: an error type can still take part, as in `x ?? 5`, which is an
+    /// `i64` whatever `x` is.
+    fn report_copy_errors(&mut self) {
+        let found = std::mem::take(&mut self.gradual.copy_errors);
+        let mut by_copy: HashMap<usize, HashSet<ErrorKey>> = HashMap::new();
+        for (i, e) in &found {
+            by_copy.entry(*i).or_default().insert(error_key(e));
+        }
+        for (i, e) in found {
+            let of = self.gradual.copies[i].of;
+            let key = error_key(&e);
+            let written = self.gradual.written_errors.get(&of).is_some_and(|w| w.contains(&key))
+                && self
+                    .gradual
+                    .copies
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| c.of == of)
+                    .all(|(k, _)| by_copy.get(&k).is_some_and(|keys| keys.contains(&key)));
+            let e = if written { e } else { self.in_copy(i, e) };
+            self.errors.push(e);
         }
     }
 
@@ -518,7 +548,7 @@ impl TypeChecker {
             let Some(at) = d.labels.iter().find(|l| l.style == rask_diagnostics::LabelStyle::Primary).map(|l| l.span) else {
                 return true;
             };
-            !inside(at) || seen.insert((format!("{:?}", d.code), d.message.clone(), at.file_id, at.start, at.end))
+            !inside(at) || seen.insert(error_key(e))
         });
     }
 
