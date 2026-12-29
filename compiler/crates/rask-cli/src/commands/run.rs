@@ -874,8 +874,10 @@ fn display_test_results(
         let duration = std::time::Duration::from_nanos(duration_ns as u64);
         total_duration += duration;
 
-        // Check for skipped tests
-        if let Some(reason) = parse_json_str(line, "skipped") {
+        // A skipped test is skipped, unless it has unwritten calls: those
+        // fail it whether reached or not (T22).
+        let skip_reason = parse_json_str(line, "skipped");
+        if let Some(reason) = skip_reason.filter(|_| not_reached.is_empty()) {
             skipped += 1;
             println!("  {} {} {}",
                 "SKIP".yellow(),
@@ -901,7 +903,9 @@ fn display_test_results(
                 name,
             );
             print_output(&mut pending_output);
-            if let Some(error) = parse_json_str(line, "error") {
+            if let Some(reason) = skip_reason {
+                println!("      {}", format!("skipped ({}), but not every expected text is written", format_test_error(reason)).red());
+            } else if let Some(error) = parse_json_str(line, "error") {
                 println!("      {}", format_test_error(error).red());
             }
             for text in kept {

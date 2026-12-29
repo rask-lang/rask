@@ -174,10 +174,35 @@ void rask_test_expect_text(const RaskStr *actual, const RaskStr *expected,
     memcpy(copy, bytes, (size_t)len);
     copy[len] = '\0';
     texts_seen[texts_len++] = (TextSeen){ site, copy, (size_t)len };
-    if (texts_updating) return;
+    // Fails under --update too: whether the failure stands is known only once
+    // the test is over, since `expect_fail()` may come after this call.
     rask_check_fail(written
         ? "expected text differs (`rask test --update` accepts the new text)"
         : "expected text not written (`rask test --update` writes it)");
+}
+
+// A string literal holds UTF-8 only, so text that isn't can't be written
+// back; the runner says so instead of writing replacement characters.
+static int utf8_valid(const unsigned char *s, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        uint32_t c = s[i];
+        size_t more;
+        uint32_t min;
+        if (c < 0x80) { i++; continue; }
+        if ((c & 0xE0) == 0xC0) { more = 1; min = 0x80; c &= 0x1F; }
+        else if ((c & 0xF0) == 0xE0) { more = 2; min = 0x800; c &= 0x0F; }
+        else if ((c & 0xF8) == 0xF0) { more = 3; min = 0x10000; c &= 0x07; }
+        else return 0;
+        if (n - i <= more) return 0;
+        for (size_t j = 1; j <= more; j++) {
+            if ((s[i + j] & 0xC0) != 0x80) return 0;
+            c = (c << 6) | (s[i + j] & 0x3F);
+        }
+        if (c < min || c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) return 0;
+        i += more + 1;
+    }
+    return 1;
 }
 
 // Every byte of the text survives: control characters, NUL included, go out
@@ -239,7 +264,9 @@ static void texts_report(int expects_fail) {
         printf("%s{\"expect_text\":%lld,\"expects_fail\":%s,\"text\":\"", record_mark(),
                (long long)texts_seen[i].site, expects_fail ? "true" : "false");
         json_print_bytes(texts_seen[i].text, texts_seen[i].len);
-        printf("\"}\n");
+        printf("\"%s}\n",
+               utf8_valid((const unsigned char *)texts_seen[i].text, texts_seen[i].len)
+                   ? "" : ",\"utf8\":false");
     }
     texts_clear();
     fflush(stdout);
@@ -368,7 +395,18 @@ int rask_test_call(test_fn fn, char **error_msg, int *expects_fail) {
     // expect_fail inverts the answer — it was folded in afterwards, so a test
     // whose expected failure was a `check` reported "expected failure but
     // test passed".
-    if (!failed && rask_check_failures > 0) {
+    //
+    // Under --update a text the runner is about to write is accepted, so a
+    // test whose only failed checks are its texts passes. Not one that called
+    // expect_fail(): its texts are left alone, and their failure is the one
+    // it expects.
+    // Nor a text that isn't UTF-8, which no literal can hold.
+    int texts_accepted = texts_updating && !rask_test_expects_fail
+        && (size_t)rask_check_failures == texts_len;
+    for (size_t i = 0; texts_accepted && i < texts_len; i++) {
+        texts_accepted = utf8_valid((const unsigned char *)texts_seen[i].text, texts_seen[i].len);
+    }
+    if (!failed && rask_check_failures > 0 && !texts_accepted) {
         failed = 1;
         msg = strdup(rask_check_last_msg ? rask_check_last_msg : "check failed");
     }

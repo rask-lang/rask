@@ -114,7 +114,7 @@ fn update_quotes_so_the_literal_reads_back_as_the_text() {
     let want = r###"test "quoting" {
     expect_text("\nlead and trail\n", r#"
 lead and trail
-"#)
+"#,)
     expect_text("quote \"# inside", r##"quote "# inside"##)
     expect_text("brace \{x\}", r#"brace {x}"#)
     expect_text("cr\rhere", "cr\rhere")
@@ -209,4 +209,61 @@ test "not literal" {
         assert!(run.out.contains(&format!("t.rk:{line}:")), "no error at line {line}\n{}", run.out);
     }
     assert_eq!(run.out.matches("error[E1016]").count(), 4, "{}", run.out);
+}
+
+#[test]
+fn update_keeps_an_expected_failure_passing_and_its_file_alone() {
+    let dir = scratch();
+    let src = "test \"wants failure\" {\n    expect_fail()\n    expect_text(\"actual\", \"different\")\n}\n";
+    write(&dir, "t.rk", src);
+    let run = rask(&dir, &["test", "t.rk", "--update"]);
+    assert_eq!(run.code, 0, "{}", run.out);
+    assert!(run.out.contains("✓ wants failure"), "{}", run.out);
+    assert!(run.out.contains("left alone t.rk:4"), "{}", run.out);
+    assert_eq!(read(&dir, "t.rk"), src);
+}
+
+#[test]
+fn an_unwritten_literal_goes_after_the_first_argument_not_into_a_comment() {
+    let dir = scratch();
+    write(&dir, "t.rk", "test \"comment\" {\n    expect_text(\"abc\", // the header\n    )\n    expect_text(id(\"q\") // c\n    )\n}\n\nfunc id(s: string) -> string {\n    return s\n}\n");
+    let run = rask(&dir, &["test", "t.rk", "--update"]);
+    assert_eq!(run.code, 0, "{}", run.out);
+    let text = read(&dir, "t.rk");
+    assert!(text.contains("expect_text(\"abc\", \"abc\", // the header\n"), "{text}");
+    assert!(text.contains("expect_text(id(\"q\"), \"q\" // c\n"), "{text}");
+    assert_eq!(rask(&dir, &["test", "t.rk"]).code, 0);
+}
+
+#[test]
+fn a_skipped_test_with_an_unwritten_call_fails_and_says_why() {
+    let dir = scratch();
+    write(&dir, "t.rk", "test \"skipped\" {\n    skip(\"not today\")\n    expect_text(\"x\")\n}\n");
+    let run = rask(&dir, &["test", "t.rk"]);
+    assert_eq!(run.code, 1, "{}", run.out);
+    assert!(run.out.contains("✗ skipped"), "{}", run.out);
+    assert!(run.out.contains("expected text not written at t.rk:4"), "{}", run.out);
+    assert!(run.out.contains("1 failed"), "{}", run.out);
+}
+
+#[test]
+fn sim_fails_an_unwritten_call_no_seed_reached() {
+    let dir = scratch();
+    write(&dir, "t.rk", "test \"unreached\" {\n    if false {\n        expect_text(\"never\")\n    }\n}\n");
+    let run = rask(&dir, &["test", "t.rk", "--sim"]);
+    assert_eq!(run.code, 1, "{}", run.out);
+    assert!(run.out.contains("expected text not written at t.rk:4"), "{}", run.out);
+}
+
+#[test]
+fn text_that_isnt_utf8_fails_and_update_leaves_it() {
+    let dir = scratch();
+    std::fs::write(dir.join("bad.bin"), b"ab\xff\xfecd").unwrap();
+    let src = "import fs\n\ntest \"bytes\" {\n    let s = try fs.read_text(\"bad.bin\")\n    expect_text(s)\n}\n";
+    write(&dir, "t.rk", src);
+    let run = rask(&dir, &["test", "t.rk", "--update"]);
+    assert_eq!(run.code, 1, "{}", run.out);
+    assert!(run.out.contains("isn't valid UTF-8"), "{}", run.out);
+    assert!(run.out.contains("left alone t.rk:6"), "{}", run.out);
+    assert_eq!(read(&dir, "t.rk"), src);
 }
