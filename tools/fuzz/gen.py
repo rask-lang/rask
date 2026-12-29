@@ -340,7 +340,9 @@ class Gen:
         if depth <= 0 or self.r(0.25):
             return self.int_atom(scope)
         d = depth - 1
-        k = self.rng.randint(0, 15)
+        k = self.rng.randint(0, 21)
+        if k >= 16:
+            return self.int_expr_more(k, scope, d)
         if k == 14:
             svs = [v for v in scope if v.alive and v.ty.kind == "struct"]
             if svs:
@@ -390,6 +392,45 @@ class Gen:
         if k == 12:
             return f"{self.int_expr(scope, d)}.abs()"
         return self.int_atom(scope)
+
+    def int_expr_more(self, k, scope, d):
+        """Bits, floats, narrowing, strings, recursion, overflow."""
+        a = f"({self.int_expr(scope, d)})"
+        if k == 16:
+            op = self.pick(["&", "|", "^"])
+            return f"({a} {op} ({self.int_expr(scope, d)}))"
+        if k == 17:
+            if self.r(0.5):
+                return f"({a} >> ((({self.int_atom(scope)}) % 8 + 8) % 8))"
+            return self.bnd(f"({a} << ((({self.int_atom(scope)}) % 8 + 8) % 8))")
+        if k == 18:
+            fop = self.pick(["*", "/", "+", "-"])
+            lit = self.pick(["1.5", "0.25", "3.0", "7.75"])
+            conv = self.pick(["floor", "ceil", "round"])
+            return f"({a}.to<f64>()! {fop} {lit}).{conv}<i64>()!"
+        if k == 19:
+            to = self.pick(["u8", "i8", "u16", "i16", "i32"])
+            return f"({a}.{self.pick(['wrap', 'clamp'])}<{to}>() as i64)"
+        if k == 20:
+            ss = self.vars_of(scope, STR)
+            s = self.pick(ss).name if ss else self.str_expr(scope, d)
+            j = self.rng.randint(0, 4)
+            if j == 0:
+                return f"len_i({s}.trim().len())"
+            if j == 1:
+                return f"len_i({s}.split(\"{self.pick(['a', 'b', 'x'])}\").to_strings().len())"
+            if j == 2:
+                return f"len_i({s}.chars().count())"
+            ivs = self.vars_of(scope, INT)
+            if j == 3 and ivs:
+                return f"(\"{{{self.pick(ivs).name}}}\".parse<i64>() catch _ => 0)"
+            if j == 3:
+                return f"({s}.parse<i64>() catch _ => 0)"
+            return f"len_i({s}.replace(\"{self.pick(['a', 'b'])}\", \"{self.pick(['', 'zz', 'q'])}\").len())"
+        if self.r(0.1):
+            # overflows for |a| above about 10000: both backends must panic alike
+            return f"({a} * 922337203685477)"
+        return f"rec_f({a} % 20)"
 
     def seq_terminal(self, v, scope, depth):
         """A lazy chain over a Vec<i64>, closures capturing what's in scope."""
@@ -1004,6 +1045,11 @@ class Gen:
             "func opt_pos(x: i64) -> i64? {",
             "    if x > 0 { return x }",
             "    return none",
+            "}",
+            "",
+            "func rec_f(n: i64) -> i64 {",
+            "    if n <= 1 { return n }",
+            f"    return (rec_f(n - 1) * 3 + rec_f(n - 2) + n) % {MOD}",
             "}",
             "",
             "func checked(x: i64) -> i64 or FErr {",
