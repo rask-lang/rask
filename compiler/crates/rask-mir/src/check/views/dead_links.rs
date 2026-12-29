@@ -715,10 +715,21 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             if matches!(func.local_ty(place), Some(MirType::Container(ContainerKind::Vec))) {
                 vec_calls.push((container, (bi, si)));
             }
-            if f.borrows_receiver() && matches!(func.local_ty(place), Some(MirType::Container(_))) {
+            // A call with a Rask body (`try_push`) has no shape; its
+            // parameter modes say the same: `mutate self`, `take` value.
+            let mode = |i: usize| modes.of(f).and_then(|m| m.get(i).copied());
+            let fills_receiver = match f.shape {
+                Some(_) => f.borrows_receiver(),
+                None => mode(0) == Some(ParamMode::Mutate),
+            };
+            let gives = |i: usize| match f.shape {
+                Some(_) => f.gives(i),
+                None => mode(i) == Some(ParamMode::Take),
+            };
+            if fills_receiver && matches!(func.local_ty(place), Some(MirType::Container(_))) {
                 let index = args.get(1).filter(|_| f.moves_out());
                 for (i, a) in args.iter().enumerate().skip(if index.is_some() { 2 } else { 1 }) {
-                    if let (true, Some(v)) = (f.gives(i), uses::operand_local(a)) {
+                    if let (true, Some(v)) = (gives(i), uses::operand_local(a)) {
                         put_in.push((known.root(v), container, (bi, si), index));
                     }
                 }
