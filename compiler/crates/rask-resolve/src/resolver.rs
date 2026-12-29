@@ -3780,16 +3780,18 @@ impl Resolver {
         }
     }
 
-    /// A variant or type a pattern names. Its first segment needs an import
-    /// like it does in an expression: `io.IoError.NotFound(p)` with no
+    /// A variant or type a pattern names. A module at its head needs an
+    /// import like it does in an expression: `io.IoError.NotFound(p)` with no
     /// `import io` names nothing, and the checker could only say the pattern
-    /// can't match, not why (#2298).
+    /// can't match, not why (#2298). A type at its head doesn't:
+    /// `JoinError.Panicked(m)` names a variant of the matched value's type,
+    /// which the checker finds from the value.
     fn note_pattern_name(&mut self, name: &str, span: Span) {
         match name.split_once('.') {
-            Some((head, _)) => {
+            Some((head, _)) if rask_stdlib::mir_metadata::stdlib_module_names().contains(head) => {
                 self.report_missing_import(head, span);
             }
-            None => self.note_use(name, span),
+            _ => self.note_use(name, span),
         }
     }
 

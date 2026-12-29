@@ -1312,7 +1312,7 @@ impl TypeChecker {
         self.named_enum(name, None)
     }
 
-    /// `io.Mood.Happy` where `io` exports no `Mood`. Without this the module
+    /// `io.Mood.Happy` where `io` exports no `Mood`, or a package has none. Without this the module
     /// was taken as a spelling the variant lookup could skip, so the pattern
     /// matched the program's own `Mood`, and `json.IoError.BrokenPipe` matched
     /// `io`'s.
@@ -1326,14 +1326,24 @@ impl TypeChecker {
         let (Some(head), Some(ty), Some(_)) = (segments.next(), segments.next(), segments.next()) else {
             return false;
         };
-        let Some(module) = self.types.imported_module(head) else { return false };
-        if rask_stdlib::modules::exports_type(module, ty) {
+        let available = if let Some(module) = self.types.imported_module(head) {
+            if rask_stdlib::modules::exports_type(module, ty) {
+                return false;
+            }
+            super::check_expr::module_members(module)
+        } else if self.types.names_package(head) {
+            // `libpkg.Mood.Sad` the same way, for a package with no `Mood`.
+            if self.types.get_type_id(&format!("{head}.{ty}")).is_some() {
+                return false;
+            }
+            Vec::new()
+        } else {
             return false;
-        }
+        };
         self.errors.push(TypeError::NoSuchModuleMember {
             module: head.to_string(),
             member: ty.to_string(),
-            available: super::check_expr::module_members(module),
+            available,
             span,
         });
         true
@@ -1689,7 +1699,7 @@ impl TypeChecker {
             // to the fresh-variable path, and native couldn't resolve a method
             // call on `m`. A bare `r is MyErr.Worse` binds nothing and is a
             // tag test, whatever the variant carries.
-            Type::Result { .. } if !fields.is_empty() => match self.named_enum(name, enum_id) {
+            Type::Result { .. } => match self.named_enum(name, enum_id) {
                 Some((id, params)) => {
                     let leaves = two_branch_leaves(&mut self.ctx, &self.types, &resolved_scrutinee);
                     let args = leaves.iter().find_map(|leaf| match leaf {
@@ -1714,8 +1724,12 @@ impl TypeChecker {
                         });
                         return vec![];
                     }
-                    let args = args.unwrap_or_else(|| params.iter().map(|_| self.ctx.fresh_var()).collect());
-                    (Some(id), args)
+                    if fields.is_empty() {
+                        (None, Vec::new())
+                    } else {
+                        let args = args.unwrap_or_else(|| params.iter().map(|_| self.ctx.fresh_var()).collect());
+                        (Some(id), args)
+                    }
                 }
                 None => (None, Vec::new()),
             },
