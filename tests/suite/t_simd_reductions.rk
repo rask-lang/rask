@@ -59,6 +59,16 @@ test "type.simd/CMP1 — masks compare with == and !=" {
     assert eq[3]
 }
 
+test "type.simd/A3 — a bool on either side of a mask fills every lane" {
+    let m: boolx4 = [true, false, false, true]
+    let left = true == m
+    let right = m == true
+    let differs = false != m
+    assert left[0] && right[0] && differs[0]
+    assert !left[1] && !right[1] && !differs[1]
+    assert left[3] && right[3] && differs[3]
+}
+
 test "type.simd/R3 — a float sum adds low half to high half" {
     let v: f32x8 = [1, 2, 3, 4, 5, 6, 7, 8]
     assert v.sum() == 36.0

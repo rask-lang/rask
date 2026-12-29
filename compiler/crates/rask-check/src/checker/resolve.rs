@@ -1932,6 +1932,7 @@ impl TypeChecker {
             // (type.operators, support table), Hashable and Displayable.
             Type::Bool => self
                 .resolve_declared_primitive_method("bool", &ty, &method, &args, &ret, call_node, span)
+                .or_else(|| self.resolve_scalar_left_of_vector(&ty, &method, &args, &ret, span))
                 .or_else(|| self.resolve_provided_method(&ty, &method, &args, &ret, span))
                 .unwrap_or_else(|| Err(TypeError::NoSuchMethod { ty, method, span })),
             // Raw pointers. The eager path in check_expr catches these when the
@@ -2400,6 +2401,44 @@ impl TypeChecker {
         Some(self.unify(ret, &want_ret, span))
     }
 
+    /// type.simd/A3: `k * v` fills every lane with the scalar on the left,
+    /// as `v * k` does on the right. The answer is the vector, or for a
+    /// comparison its mask (CMP2). A number takes arithmetic and comparison;
+    /// a `bool` takes `==` and `!=` against a mask, as `m == true` does.
+    /// None when the operand isn't a vector, so the scalar rules apply.
+    fn resolve_scalar_left_of_vector(
+        &mut self,
+        ty: &Type,
+        method: &str,
+        args: &[Type],
+        ret: &Type,
+        span: Span,
+    ) -> Option<Result<bool, TypeError>> {
+        let [operand] = args else { return None };
+        let allowed = match ty {
+            Type::Bool => matches!(method, "eq" | "ne"),
+            _ => matches!(method, "add" | "sub" | "mul" | "div" | "rem" | "eq" | "ne" | "lt" | "le" | "gt" | "ge"),
+        };
+        if !allowed {
+            return None;
+        }
+        let Type::SimdVector { elem, lanes } = self.ctx.apply(operand) else { return None };
+        let elem = self.ctx.apply(&elem);
+        let answer = if Self::is_homogeneous_comparison(method) {
+            Type::SimdVector { elem: Box::new(Type::Bool), lanes }
+        } else {
+            self.ctx.apply(operand)
+        };
+        if let Err(e) = self
+            .reject_int_float_mix(method, ty, &elem, span)
+            .and_then(|()| self.unify_lane_scalar(&elem, ty, span).map(drop))
+        {
+            let _ = self.unify(ret, &answer, span);
+            return Some(Err(e));
+        }
+        Some(self.unify(ret, &answer, span))
+    }
+
     /// A provided method on an integer or a float. The operand isn't held to
     /// the receiver's exact type: comparison crosses widths and signedness
     /// (type.operators/ORD4), so the unify below only pins a literal and its
@@ -2415,26 +2454,8 @@ impl TypeChecker {
         span: Span,
     ) -> Option<Result<bool, TypeError>> {
         let (params, want_ret) = self.provided_signature(ty, method).filter(|(p, _)| p.len() == args.len())?;
-        // type.simd/A3: `k * v` fills every lane with the scalar on the left,
-        // as `v * k` does on the right. The answer is the vector, or for a
-        // comparison its mask (CMP2).
-        if let ([operand], "add" | "sub" | "mul" | "div" | "rem" | "eq" | "ne" | "lt" | "le" | "gt" | "ge") = (args, method) {
-            if let Type::SimdVector { elem, lanes } = self.ctx.apply(operand) {
-                let elem = self.ctx.apply(&elem);
-                let answer = if Self::is_homogeneous_comparison(method) {
-                    Type::SimdVector { elem: Box::new(Type::Bool), lanes }
-                } else {
-                    self.ctx.apply(operand)
-                };
-                if let Err(e) = self
-                    .reject_int_float_mix(method, ty, &elem, span)
-                    .and_then(|()| self.unify_lane_scalar(&elem, ty, span).map(drop))
-                {
-                    let _ = self.unify(ret, &answer, span);
-                    return Some(Err(e));
-                }
-                return Some(self.unify(ret, &answer, span));
-            }
+        if let Some(answer) = self.resolve_scalar_left_of_vector(ty, method, args, ret, span) {
+            return Some(answer);
         }
         if let [operand] = args {
             let arithmetic = rask_stdlib::operators::operator_interface(method).is_some();
