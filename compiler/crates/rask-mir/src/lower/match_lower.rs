@@ -1856,7 +1856,11 @@ impl<'a> MirLowerer<'a> {
                 self.locals.insert(name.to_string(), (bound, ty));
             }
         }
-        self.lower_expr(&arm.body)
+        let lowered = self.lower_expr(&arm.body);
+        if let Some(outer) = self.arm_names.clone() {
+            self.restore_names(outer);
+        }
+        lowered
     }
 
     /// Bind `name` to the whole scrutinee, for an arm whose pattern is that

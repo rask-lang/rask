@@ -2009,7 +2009,12 @@ impl<'a> MirLowerer<'a> {
                     self.locals.get(n).map(|(id, ty)| (scrutinee.id, n.to_string(), *id, ty.clone()))
                 });
                 let outer = std::mem::replace(&mut self.matched_var, var);
+                let names = self.save_names(arms.iter().flat_map(|a| a.pattern.bound_names()).collect());
+                let outer_names = std::mem::replace(&mut self.arm_names, Some(names));
                 let lowered = self.lower_match(scrutinee, arms, is_stmt);
+                if let Some(names) = std::mem::replace(&mut self.arm_names, outer_names) {
+                    self.restore_names(names);
+                }
                 self.matched_var = outer;
                 let lowered = lowered?;
                 self.note_branch_value(expr, is_stmt, &lowered.0);
@@ -5325,7 +5330,11 @@ impl<'a> MirLowerer<'a> {
                     rask_ast::expr::MatchArm { pattern: pattern.clone(), guard: None, body: Box::new(then_branch.clone()) },
                     rask_ast::expr::MatchArm { pattern: Pattern::new(rask_ast::NodeId::DUMMY, PatternKind::Wildcard, rask_ast::Span::new(0, 0)), guard: None, body: Box::new(otherwise) },
                 ];
-                return self.lower_struct_match(expr, val, val_ty, &arms, is_stmt);
+                // The `is` lowering puts its own names back.
+                let outer_names = self.arm_names.take();
+                let lowered = self.lower_struct_match(expr, val, val_ty, &arms, is_stmt);
+                self.arm_names = outer_names;
+                return lowered;
             }
             let niche = self.option_niche(expr, &val_ty);
             let is_niche = niche.is_some();
