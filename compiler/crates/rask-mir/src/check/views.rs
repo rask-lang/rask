@@ -2385,15 +2385,25 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
             e.1 |= matches!(s.kind, MirStmtKind::Drop { .. });
         }
     }
-    let mut seen = BTreeSet::new();
+    let mut seen: BTreeMap<(LocalId, usize, usize), usize> = BTreeMap::new();
     for (bi, e) in entry.iter().enumerate() {
         let Some(e) = e else { continue };
         let mut state = e.clone();
-        run_block(&frame, replaces, modes, bi, &mut state, &mut |v, write, _read, reader| {
+        run_block(&frame, replaces, modes, bi, &mut state, &mut |v, write, read, reader| {
             if matches!(func.views[&v].kind, ViewKind::Box { .. }) {
                 return;
             }
-            if seen.insert((v, write.start, write.end)) {
+            // The earliest read after the write is the one to name.
+            if let Some(&i) = seen.get(&(v, write.start, write.end)) {
+                if let Finding::ViewReplaced { read: r, .. } = &mut found[i] {
+                    if read.start < r.start {
+                        *r = read;
+                    }
+                }
+                return;
+            }
+            {
+                seen.insert((v, write.start, write.end), found.len());
                 // A path of a join (`let x = if c { a.items } else { b.items }`)
                 // is unnamed: the name that reads it is the one to report.
                 let mut view = view(v);
@@ -2404,7 +2414,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
                     let g = g.iter().find(|g| frame.roots(v).contains(g))?;
                     Some(Gone { what: frame.name_of(*g)?, freed: *freed })
                 });
-                found.push(Finding::ViewReplaced { view, at: write, given });
+                found.push(Finding::ViewReplaced { view, at: write, read, given });
             }
         });
     }

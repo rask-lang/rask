@@ -283,12 +283,15 @@ pub enum OwnershipErrorKind {
         early: Option<Span>,
     },
 
-    /// S5: `p.f` written over while `name`, a view of it, is still in scope.
+    /// S1, S5: `p.f` written over while `name`, a view of it, is read again
+    /// afterwards.
     ViewOutlivedReplace {
         name: String,
         path: String,
         /// Where the view was bound.
         viewed_at: Span,
+        /// The read of the view after the write: what makes the write wrong.
+        read_at: Span,
         /// The view is of an element (`rows[i]`, `rows.get(i)!`, a pick),
         /// and the write reaches some element of the same collection.
         element: bool,

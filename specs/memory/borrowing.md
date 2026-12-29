@@ -1,6 +1,6 @@
 <!-- id: mem.borrowing -->
 <!-- status: decided -->
-<!-- summary: Block-scoped views of fields and elements; a growable source can't free a viewed element; `with` for writes -->
+<!-- summary: Views of fields and elements last until their last use; a growable source can't free a viewed element; `with` for writes -->
 <!-- depends: memory/ownership.md, memory/value-semantics.md -->
 <!-- implemented-by: compiler/crates/rask-mir/, compiler/crates/rask-interp/ -->
 
@@ -8,9 +8,9 @@
 
 A view into `point.x` can't go stale — struct fields sit at fixed offsets. But `vec[i]` points into a heap buffer that any `push` could reallocate, invalidating every reference into it. That difference determines how long you can hold a view.
 
-**Fixed-layout sources** (struct fields, arrays) can't resize. Views persist until the block ends.
+**Fixed-layout sources** (struct fields, arrays) can't resize. A view lasts until its last use.
 
-**Growable sources** (Vec, Map) own heap buffers that can reallocate. A `let` of an element is still a view until the block ends, because it holds the element itself and not its address: a `push` that moves the buffer leaves it reading the same element. What a view can't survive is the element being freed or changed under it. The compiler doesn't tell one index from another, so while the view lives the collection's elements aren't written at all: no `remove`, `clear`, `replace`, assignment into an element, `for mutate` or `with` write. A `Map` can't `insert` either, because inserting a key that's already there frees its old value. Writes go through inline access or `with`, after the view's block ends.
+**Growable sources** (Vec, Map) own heap buffers that can reallocate. A `let` of an element is still a view until its last use, because it holds the element itself and not its address: a `push` that moves the buffer leaves it reading the same element. What a view can't survive is the element being freed or changed under it. The compiler doesn't tell one index from another, so while the view lives the collection's elements aren't written at all: no `remove`, `clear`, `replace`, assignment into an element, `for mutate` or `with` write. A `Map` can't `insert` either, because inserting a key that's already there frees its old value. Writes go through inline access or `with`, after the view's last use.
 
 **A rack is neither.** `Rack<T>` never moves a node, so a `Link<T>` is a reference you keep and follow — it is not an access mode at all, and nothing below applies to it. That's what the type is for: see [racks.md](racks.md).
 
@@ -18,8 +18,8 @@ A view into `point.x` can't go stale — struct fields sit at fixed offsets. But
 
 | Rule | Source | Access model | Why |
 |------|--------|-------------|-----|
-| **B1: Fixed = block-scoped** | Struct fields, arrays | View valid until block ends | Layout can't change |
-| **B2: Growable = views + `with`** | Vec, Map | `let` views an element until the block ends (S1); writes go inline or through `with` | Heap buffer can reallocate, so a view holds the element, not its address |
+| **B1: Fixed = held until last use** | Struct fields, arrays | View valid until its last use (S1) | Layout can't change |
+| **B2: Growable = views + `with`** | Vec, Map | `let` views an element until its last use (S1); writes go inline or through `with` | Heap buffer can reallocate, so a view holds the element, not its address |
 | **B5: String slices = inline only** | string | `s[i..j]` temporary for expression | Slice has no refcount; source could be freed |
 
 **The test:** can the source resize? Vec and Map own heap buffers that can reallocate, so a view of an element holds the element and a `Vec` may grow under it, but nothing may change or free its elements. A view of a run of elements (`let row = v[a..b]`, a `[T]`) holds their address instead, so the `Vec` can't grow while it lives (`type.arrays/AR5`). Struct fields and arrays have fixed in-place layout. Strings are immutable but slices are temporary views (S2).
@@ -48,13 +48,13 @@ func process(items: Vec<Item>) {
 }
 ```
 
-## Block-Scoped Views
+## Views Last Until Their Last Use
 
-Views into fixed sources (struct fields, arrays) persist until the block ends.
+A view holds its source from its `let` until the last line that reads it, the way a closure holds what it captured (`mem.closures/MC1`).
 
 | Rule | Description |
 |------|-------------|
-| **S1: Block duration** | View valid from creation until end of enclosing block. A view is a `let` of a non-Copy field (`let old = s.f`), including one reached through an element (`let v = s.boxes[0].names`), and what a `match` arm or `if x is V(p)` binds out of a place (`match self.state { Running(job) => … }`: `job` is a view of `self.state` for the arm). Writing over the viewed place while the view is in scope is an error (E0958); so is removing the element it sits in |
+| **S1: Held until last use** | A view holds its source from where it's bound to its last use. A use inside a loop counts as a use on every pass, so a view read anywhere in a loop body is held across the whole loop. A view is a `let` of a non-Copy field (`let old = s.f`), including one reached through an element (`let v = s.boxes[0].names`), and what a `match` arm or `if x is V(p)` binds out of a place (`match self.state { Running(job) => … }`: `job` is a view of `self.state` for the arm). Writing over the viewed place, or removing the element it sits in, is an error (E0958) only if the view is read afterwards. So adding a read can make an earlier write an error; E0958 names both the write and that read |
 | **S2: Source outlives borrow** | Source must be valid for borrow's entire duration |
 | **S3: No escape** | A view of something you only borrow cannot be stored in a struct, returned, sent cross-task, or handed to a `take` parameter — `m.get(k)!.as_array()` gives `as_array(take self)` a value `m` still holds. A view of a part of a value you own can: handing it on moves the part out (`mem.ownership/O12`) |
 | **S4: Duration extension** | Borrowing a temporary extends its duration to match borrow |
@@ -63,10 +63,68 @@ Views into fixed sources (struct fields, arrays) persist until the block ends.
 <!-- test: skip -->
 ```rask
 let point = get_point()
-let x = point.x               // View, valid until block ends
+let x = point.x               // View, held until its last use
 let y = point.y               // Another view
 validate(x)                    // OK: x still valid
 process(x, y)                  // OK: both valid
+```
+
+**Held until last use (S1).** A write after the view's last read is fine:
+
+<!-- test: compile -->
+```rask
+struct Cell { value: i64, name: string }
+
+func bump(mutate cells: Map<string, Cell>, name: string) {
+    let c = cells.get(name) ?? return
+    cells[name] = Cell(value: c.value + 1, name: c.name)    // `c` isn't read again
+}
+
+func main() {
+    mut cells: Map<string, Cell> = Map.new()
+    cells.insert("a", Cell(value: 1, name: "a"))
+    bump(mutate cells, "a")
+    println("{cells["a"].value}")
+}
+```
+
+Read `c` again after the write and the write becomes the error. E0958 points at both lines:
+
+<!-- test: compile-fail: ownership -->
+```rask
+struct Cell { value: i64, name: string }
+
+func bump(mutate cells: Map<string, Cell>, name: string) {
+    let c = cells.get(name) ?? return
+    cells[name] = Cell(value: c.value + 1, name: c.name)    // ERROR: `c` is still read below
+    println("{c.value}")
+}
+
+func main() {
+    mut cells: Map<string, Cell> = Map.new()
+    bump(mutate cells, "a")
+}
+```
+
+A loop reads its body again on the next pass, so a read above the write still counts:
+
+<!-- test: compile-fail: ownership -->
+```rask
+struct Inner { xs: Vec<i64> }
+struct Outer { a: Inner }
+
+func spin(mutate o: Outer) {
+    let v = o.a
+    for i in 0..3 {
+        println("{v.xs.len()}")
+        o.a = Inner(xs: Vec.new())    // ERROR: the next pass reads `v`
+    }
+}
+
+func main() {
+    mut o = Outer(a: Inner(xs: Vec.new()))
+    spin(mutate o)
+}
 ```
 
 **Duration extension (S4):**
@@ -131,7 +189,7 @@ Single-expression access to collection elements works inline. The compiler creat
 | **E1: Expression duration** | Inline access valid only within the expression |
 | **E2: Chain calls OK** | `v[i].field.method()` is one expression |
 | **E3: Lvalue in-place** | `collection[key].field = value` is in-place mutation, not copy-modify-discard |
-| **E4: Rvalue copies or views** | `let x = collection[key]` copies if Copy and is a view of the element if not (B2, S1): it lasts until the block ends, can't be stored or returned (S3), and the collection's elements can't be written, removed or replaced while it lives (E0958, see B2). Holding the element costs a copy of its bytes, `size_of(T)`, and nothing on the heap; for a large inline element (`[u8; 4096]`), read the field you need instead. `rows.get(i)!` and a pick (`type.sequence/SEQ50`) give the same view. `mut x = collection[key]` of a non-Copy element is a compile error (E0871): a second writable name for the element. Change it inline or with `with` |
+| **E4: Rvalue copies or views** | `let x = collection[key]` copies if Copy and is a view of the element if not (B2, S1): it lasts until its last use (S1), can't be stored or returned (S3), and the collection's elements can't be written, removed or replaced before then (E0958, see B2). Holding the element costs a copy of its bytes, `size_of(T)`, and nothing on the heap; for a large inline element (`[u8; 4096]`), read the field you need instead. `rows.get(i)!` and a pick (`type.sequence/SEQ50`) give the same view. `mut x = collection[key]` of a non-Copy element is a compile error (E0871): a second writable name for the element. Change it inline or with `with` |
 | **E5: Sync inline access** | `shared.read().chain`, `shared.write().chain`, and `mutex.lock().chain` follow E1-E4 rules. Lock held for expression duration, released at expression end. Standalone `.read()`/`.write()`/`.lock()` without chaining is a compile error |
 
 <!-- test: skip -->
@@ -453,7 +511,7 @@ FIX: Move the structural mutation outside the with block:
 | Borrow of clone | — | Borrows the new copy, not original |
 | Inline access in method chain | E2 | Access spans entire chain |
 | `collection[key].field = value` | E3 | In-place lvalue mutation |
-| `let x = collection[key]` (non-Copy) | E4 | View until the block ends |
+| `let x = collection[key]` (non-Copy) | E4 | View until its last use |
 | `mut x = collection[key]` (non-Copy) | E4 | Compile error (E0871) |
 | `collection.push(…)` while a view of an element lives | B2 | Allowed: the view holds the element, not its address |
 | `collection.remove(i)`, `clear()`, `pop()` or a write over the element while a view lives | S5 | Compile error (E0958) |
@@ -478,7 +536,7 @@ FIX: Move the structural mutation outside the with block:
 | Aspect | Fixed Sources | Growable Sources |
 |--------|---------------|------------------|
 | Types | Struct fields, arrays | Vec, Map, string |
-| View duration | Until block ends (block-scoped) | Expression only (inline access) |
+| View duration | Until its last use | Expression only (inline access) |
 | **Parameter borrows** | Block-scoped (call duration) | Block-scoped (call duration) |
 | Can store in `let`? | Yes | Copy types only |
 | Multi-statement use? | Direct | `with...as` or copy out |
@@ -621,7 +679,7 @@ The IDE makes access patterns visible through ghost annotations.
 
 | Context | Annotation |
 |---------|------------|
-| Block-scoped view | `[view: until line N]` |
+| View | `[view: until line N]`, N its last use |
 | Inline access | `[inline access]` |
 | `with` block | `[bound: lines N-M]` |
 | Conflict site | `[conflict: viewed on line N]` |
@@ -637,12 +695,11 @@ if health <= 0 {              // health is a Copy value
 
 <!-- test: skip -->
 ```rask
-// Block-scoped view (struct field)
-let pos = entity.position    // [view: until line 8]
-let vel = entity.velocity    // [view: until line 8]
+// View of a field (struct field)
+let pos = entity.position    // [view: until line 6]
+let vel = entity.velocity    // [view: until line 6]
 normalize(pos)               // [uses view from line 3]
-apply(pos, vel)              // [uses views from lines 3-4]
-}                            // line 8: views released
+apply(pos, vel)              // [uses views from lines 3-4]; views released here
 ```
 
 Hover information shows the access type, duration, and suggested patterns for that source type.

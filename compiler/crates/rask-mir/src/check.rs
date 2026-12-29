@@ -329,7 +329,7 @@ pub enum Finding {
     Overwritten { name: String, at: Span, consume: Vec<String>, through: Option<crate::Through> },
     /// A field written over, or emptied, at `at` while a view of it is
     /// still read afterwards.
-    ViewReplaced { view: crate::View, at: Span, given: Option<views::Gone> },
+    ViewReplaced { view: crate::View, at: Span, read: Span, given: Option<views::Gone> },
     /// A field view handed to something that keeps it.
     ViewStored { view: crate::View, into: views::Owner, at: Span, kept: Option<error::KeptWhole> },
     /// What holds a box view's box given away or written over

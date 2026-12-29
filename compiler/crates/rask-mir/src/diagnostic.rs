@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 //! How the ownership checker's errors read to the user.
 
+use rask_ast::Span;
 use rask_diagnostics::{Diagnostic, ToDiagnostic};
 
 /// Using a `Link<T>` after its node was, or may have been, deleted.
@@ -965,19 +966,20 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     ))
             }
 
-            ViewOutlivedReplace { name, path, viewed_at, element: true, given: None } => {
+            ViewOutlivedReplace { name, path, viewed_at, read_at, element: true, given: None } => {
                 Diagnostic::error(format!("`{}` written while `{}` views one of its elements", path, name))
                     .with_code("E0958")
                     .with_primary(self.span, format!("this writes an element of `{}`, which may be the one `{}` reads", path, name))
-                    .with_secondary(*viewed_at, format!("`{}` views this element until its block ends", name))
+                    .with_secondary(*viewed_at, format!("`{}` views this element", name))
+                    .with_secondary(*read_at, read_again(name, *read_at, self.span))
                     .with_fix(format!(
-                        "read the Copy fields you need straight from the element (`let n = {p}[i].field`) instead of binding all of it, end `{n}`'s block before this write, or bind a separate value with `.clone()`",
+                        "finish with `{n}` before this write, read the Copy fields you need straight from the element (`let n = {p}[i].field`) instead of binding all of it, or bind a separate value with `.clone()`",
                         p = path, n = name
                     ))
-                    .with_why("a binding of an element that isn't Copy is a view: it reads the element where the collection keeps it. The checker doesn't tell one index from another, so a write to any element of the collection while the view lives could be a write under it [mem.borrowing/E4, S5]".to_string())
+                    .with_why("a binding of an element that isn't Copy is a view: it reads the element where the collection keeps it, up to its last use. The checker doesn't tell one index from another, so a write to any element of the collection before that could be a write under it [mem.borrowing/E4, S1]".to_string())
             }
 
-            ViewOutlivedReplace { name, path, viewed_at, element, given: Some(gone) } => {
+            ViewOutlivedReplace { name, path, viewed_at, read_at, element, given: Some(gone) } => {
                 let owner = &gone.what;
                 let (verb, does) = if gone.freed { ("freed", "frees") } else { ("given away", "gives away") };
                 let (viewed, what_goes, reads) = if *element {
@@ -988,28 +990,30 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 Diagnostic::error(format!("`{}` {} while `{}` views {}", owner, verb, name, viewed))
                     .with_code("E0958")
                     .with_primary(self.span, format!("this {} `{}`, and {} with it, while `{}` still reads {}", does, owner, what_goes, name, reads))
-                    .with_secondary(*viewed_at, format!("`{}` views {} until its block ends", name, viewed))
+                    .with_secondary(*viewed_at, format!("`{}` views {}", name, viewed))
+                    .with_secondary(*read_at, read_again(name, *read_at, self.span))
                     .with_fix(format!(
                         "finish with `{n}` before this line, or make `{n}` its own value with `.clone()` where it's bound",
                         n = name
                     ))
                     .with_why(if *element {
-                        "binding an element that isn't Copy makes a view: it reads the element where the collection keeps it, until its block ends. Freeing the collection, or handing it to a new owner that can free it, takes that storage away while the view still reads it [mem.borrowing/S1]".to_string()
+                        "binding an element that isn't Copy makes a view: it reads the element where the collection keeps it, up to its last use. Freeing the collection, or handing it to a new owner that can free it, takes that storage away while the view still reads it [mem.borrowing/S1]".to_string()
                     } else {
-                        "a field read is a view of storage the struct still holds, valid until its block ends. Freeing the struct, or handing it to a new owner that can free it, takes that storage away while the view still reads it [mem.borrowing/S1]".to_string()
+                        "a field read is a view of storage the struct still holds, up to the view's last use. Freeing the struct, or handing it to a new owner that can free it, takes that storage away while the view still reads it [mem.borrowing/S1]".to_string()
                     })
             }
 
-            ViewOutlivedReplace { name, path, viewed_at, element: false, given: None } => {
+            ViewOutlivedReplace { name, path, viewed_at, read_at, element: false, given: None } => {
                 Diagnostic::error(format!("`{}` written over while `{}` views it", path, name))
                     .with_code("E0958")
                     .with_primary(self.span, format!("this replaces `{}`, freeing what `{}` reads", path, name))
-                    .with_secondary(*viewed_at, format!("`{}` views `{}` until its block ends", name, path))
+                    .with_secondary(*viewed_at, format!("`{}` views `{}`", name, path))
+                    .with_secondary(*read_at, read_again(name, *read_at, self.span))
                     .with_fix(format!(
                         "use `{p}.clone()` to keep a copy, or bind the part on its own line, `let {n} = {p}`, and refill `{p}` straight after it with no `return`, `break`, `continue` or `try` in between, which makes the read a move",
                         p = path, n = name
                     ))
-                    .with_why("a field read is a view of storage the struct still holds, valid until its block ends, and the source can't be replaced while it's held: that frees what the view reads. `let old = p.f` followed by `p.f = …` is a move only when the refill always runs [mem.borrowing/S1, S5]".to_string())
+                    .with_why("a field read is a view of storage the struct still holds, up to the view's last use, and the source can't be replaced before then: that frees what the view reads. `let old = p.f` followed by `p.f = …` is a move only when the refill always runs [mem.borrowing/S1, S5]".to_string())
             }
 
             MutateParamLeftEmpty { name, consumed_at, declared_at, maybe, early } => {
@@ -2519,5 +2523,15 @@ fn local_label(ty: &str, marked: &str) -> String {
         (false, Some(iface)) => format!("a `{ty}` holds an `{marked}`, and `{iface}` is declared `@local`"),
         (true, None) => format!("`{marked}` is declared `@local`"),
         (false, None) => format!("a `{ty}` holds a `{marked}`, which is declared `@local`"),
+    }
+}
+
+/// The label on the read that makes a write under a view wrong. A read that
+/// sits above the write is reached again by the loop around both.
+fn read_again(name: &str, read: Span, write: Span) -> String {
+    if read.start < write.start {
+        format!("`{name}` is read here again on the loop's next pass, after the write")
+    } else {
+        format!("`{name}` is still read here, after the write")
     }
 }
