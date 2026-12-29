@@ -95,11 +95,13 @@ All require unsafe except `==` and `!=`, which compare addresses.
 
 | Operation | Signature | Description |
 |-----------|-----------|-------------|
-| `*ptr` | Read/write | Dereference (undefined if invalid) |
+| `*ptr` | Read/write | Dereference (undefined if invalid). A plain store through it (`*ptr = v`, `ptr.f = v`, `ptr[i] = v`) is only for a type that holds nothing (PT9) |
 | `ptr.field` | Read/write | The field of what `ptr` points at: `(*ptr).field`, C's `ptr->field` |
 | `ptr[i]` | Read/write | The element `i` steps on: `*ptr.add(i)`, C's `ptr[i]`. Nothing checks `i` against the block's end, except the debug check where the source is known (PT7) |
 | `ptr.read()` | `*T -> T` | Copy value from pointer |
-| `ptr.write(v)` | `*T, T -> void` | Write value to pointer |
+| `ptr.init(v)` | `*T, T -> void` | Put `v` where nothing lives yet; nothing is dropped |
+| `ptr.replace(v)` | `*T, T -> T` | Put `v` over the live value there and hand the old one back |
+| `take ptr.field` | `T?` field | Hand back the optional there and leave `none`: `let f = &ptr.field` then `f.replace(none)`, in one word |
 | `ptr.add(n)` | `*T, usize -> *T` | Offset by n elements |
 | `ptr.sub(n)` | `*T, usize -> *T` | Offset back by n elements |
 | `ptr.offset(n)` | `*T, isize -> *T` | Signed offset |
@@ -107,6 +109,24 @@ All require unsafe except `==` and `!=`, which compare addresses.
 | `ptr.align_offset(n)` | `*T, usize -> usize` | Bytes to next aligned address |
 | `ptr.is_aligned()` | `*T -> bool` | Check natural alignment |
 | `ptr.is_aligned_to(n)` | `*T, usize -> bool` | Check alignment to n bytes |
+
+`init` and `replace` are the ways to store a whole value through a pointer, and the name says which memory you think you have. `init` is for memory that holds nothing yet, a C buffer or `malloc`: there's no old value, so nothing is dropped, and calling it on a live value leaks whatever that value owned. `replace` is for a live value: the old one comes back as an ordinary owned value, so it's dropped where the result goes unused, like any other (a linear one must still be consumed), and the caller can keep it instead. One `write` that never dropped leaked the old value's heap on every replacement; one that always dropped freed garbage on every C buffer. Neither guess is safe, so the call site says. For a `T` that holds nothing the two are the same store, and either is right. A plain `*p = v` is that same store without saying which memory it thinks it has, so it's only for such a `T` (PT9).
+
+A type **holds nothing** when its bytes are the whole value, with nothing behind them to free or consume: numbers, `bool`, `char`, raw pointers, `Link`, unions, and structs, enums, tuples, arrays and optionals made only of those, at any size. Everything else holds something: a `string`, a container, a `Heap`, a resource, an `any I`, and anything with one of those inside. A type parameter `T` counts as holding something, because the body is written for every `T` and one of them is a `Vec`.
+
+<!-- test: parse -->
+```rask
+struct Bag { a: i64, items: Vec<i64> }
+
+func refill(p: *Bag) -> i64 {
+    let old = unsafe p.replace(Bag(a: 3, items: [1, 2, 3]))
+    return old.a                // old is dropped here, its Vec with it
+}
+
+func fill(buf: *Bag) {
+    unsafe buf.init(Bag(a: 0, items: Vec.new()))   // buf came from malloc: nothing to drop
+}
+```
 
 `ptr.field` and `ptr[i]` are C's shorthands, and I kept them for the reason C has them: `(*surface).w` and `*keys.add(i)` are noise in code that talks to C all day. The `unsafe` around them is what marks the unchecked read, so the longer spelling bought nothing. Code that isn't a binding shouldn't be doing either: a wrapper takes the `unsafe` once and hands out methods (`keys.down(Scancode.A)`).
 
@@ -148,7 +168,9 @@ A pointer is made by a call, and the call says where it points. The compiler kee
 | **PT3: It dies with its source** | After what a pointer points into changes size (its buffer may move), moves, is replaced, or reaches the end of its block, using the pointer, or a value holding it as a whole, is a compile error (E0929). Reading a part of that value with no pointer in it is fine (`h.n` beside a dead `h.p`), and a value that must be consumed still must be. Taking the pointer again afterwards is fine |
 | **PT4: No writes under a view** | While a `with` binding or a `for mutate` loop holds a place in a collection, writing through a pointer into that collection is a compile error (E0931). The binding is the one name that may change that place until the block ends |
 | **PT5: The source stays alive while the pointer is used** | What a pointer points into isn't released before the pointer's last use, however long after its own last use by name that is. PT3 rules out the paths where it's freed on purpose; this one keeps the compiler from freeing it early |
-| **PT7: Debug builds check bounds where the source is known** | A pointer from `as_ptr()` on a local `Vec`, `string` or array, and any pointer made from it by `add`, `sub`, `offset` or `cast`, is checked at each access (`*p`, `*p = v`, `read`, `write`) against that local's storage as it is at the access. Outside it, a debug build panics with the location. That holds while the binding with the pointer is assigned nothing but steps from itself (`p = p.add(1)`). A string's terminator can be read, not written. PT3 is what makes the storage at the access the right block to check against |
+| **PT7: Debug builds check bounds where the source is known** | A pointer from `as_ptr()` on a local `Vec`, `string` or array, and any pointer made from it by `add`, `sub`, `offset` or `cast`, is checked at each access (`*p`, `*p = v`, `read`, `init`, `replace`) against that local's storage as it is at the access. Outside it, a debug build panics with the location. That holds while the binding with the pointer is assigned nothing but steps from itself (`p = p.add(1)`). A string's terminator can be read, not written. PT3 is what makes the storage at the access the right block to check against |
+| **PT8: `init` needs memory that holds nothing** | `init` of a `T` that holds something through a pointer made by `&x` or `&x.field`, or a copy of one, is a compile error (E1010) when `x` itself holds something: a variable always holds a value, and `init` would lose what it owns. Use `replace`. A pointer the compiler can't trace to a variable that way (a parameter, one from C or `malloc`, one stepped by `add`) is the block's to vouch for |
+| **PT9: A plain store is for types that hold nothing** | `*p = v`, `p.f = v` and `p[i] = v` write the bytes and drop nothing, as `init` does, but don't say which memory they think they have. When the stored type holds something, they're a compile error (E1009) that names `init` and `replace`. A store of a type that holds nothing stays legal, as does a store into a container reached through the pointer (`p.names[0] = s`), which is the container's own set and drops the old element |
 
 <!-- test: skip -->
 ```rask
@@ -372,6 +394,7 @@ Inside an `unsafe` block the language is the same language. Overflow panics the 
 | Lifetime | Checked: PT2, PT3, PT5 | The block's to vouch for |
 | Aliasing with a `with` or `for mutate` | Checked: PT4 | The block's to vouch for |
 | Bounds of an access through `ptr.add(n)` | Debug-mode check (PT7) | The block's to vouch for |
+| Whether `init`'s target holds nothing yet | Checked where the pointer is `&x` (PT8) | The block's to vouch for |
 | Initialization, valid bit patterns | The block's to vouch for | The block's to vouch for |
 | Data races | Undefined; use atomics | Undefined; use atomics |
 

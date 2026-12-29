@@ -384,6 +384,94 @@ impl TypeTable {
     }
 }
 
+impl TypeTable {
+    /// Is a value of `ty` bytes with nothing behind them to release or
+    /// consume? Then a store over one loses nothing, and a raw byte copy of
+    /// one is a whole value (mem.unsafe/PT9). Not the Copy rule: a `string`
+    /// copies by taking a count, and a store over one drops none.
+    ///
+    /// `None` when the type isn't settled enough to say. A type parameter
+    /// counts as holding something: the body is written for every `T`, and
+    /// one of them is a `Vec`.
+    pub fn holds_nothing(&self, ty: &Type, is_param: rask_layout::IsParam) -> Option<bool> {
+        self.holds_nothing_at(ty, is_param, 0)
+    }
+
+    fn holds_nothing_at(&self, ty: &Type, is_param: rask_layout::IsParam, depth: u32) -> Option<bool> {
+        // Deeper than any real nesting; a recursive type goes through a `Heap`.
+        if depth > 32 {
+            return Some(false);
+        }
+        if self.is_linear_value(ty) {
+            return Some(false);
+        }
+        let all = |parts: &mut dyn Iterator<Item = Type>| -> Option<bool> {
+            let mut out = Some(true);
+            for t in parts {
+                match self.holds_nothing_at(&t, is_param, depth + 1) {
+                    Some(false) => return Some(false),
+                    None => out = None,
+                    Some(true) => {}
+                }
+            }
+            out
+        };
+        match ty {
+            Type::Unit | Type::None | Type::Never | Type::Bool | Type::Char | Type::Len(_) => Some(true),
+            Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128 | Type::Isize => Some(true),
+            Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::U128 | Type::Usize => Some(true),
+            Type::F32 | Type::F64 | Type::RawPtr(_) | Type::SimdVector { .. } => Some(true),
+            Type::Var(_) | Type::Error => None,
+            Type::UnresolvedNamed(name) if is_param(name) => Some(false),
+            Type::Tuple(parts) => all(&mut parts.iter().cloned()),
+            Type::Array { elem, .. } => self.holds_nothing_at(elem, is_param, depth + 1),
+            t if t.is_option() => self.holds_nothing_at(t.as_option().unwrap(), is_param, depth + 1),
+            Type::Named(id) => match self.get(*id) {
+                _ if self.is_handle(*id) => Some(false),
+                Some(rask_types::TypeDef::Struct { fields, .. }) => all(&mut fields.iter().map(|(_, t)| t.clone())),
+                Some(rask_types::TypeDef::Enum { variants, .. }) => {
+                    all(&mut variants.iter().flat_map(|(_, data)| data.iter().cloned()))
+                }
+                Some(rask_types::TypeDef::Union { .. }) | Some(rask_types::TypeDef::Primitive { .. }) => Some(true),
+                Some(rask_types::TypeDef::NominalAlias { underlying, .. }) => {
+                    self.holds_nothing_at(underlying, is_param, depth + 1)
+                }
+                Some(rask_types::TypeDef::Interface { .. }) => Some(false),
+                None => None,
+            },
+            Type::Generic { base, args } => {
+                if self.is_handle(*base) {
+                    // A link names a node and owns nothing; every other
+                    // handle owns its storage.
+                    return Some(self.type_name(*base) == "Link");
+                }
+                match self.get(*base) {
+                    Some(rask_types::TypeDef::Struct { type_params, fields, .. }) => {
+                        let subst = Self::generic_field_subst(type_params, args);
+                        all(&mut fields.iter().map(|(_, t)| Self::substitute_generic_field(t, &subst)))
+                    }
+                    Some(rask_types::TypeDef::Enum { type_params, variants, .. }) => {
+                        let subst = Self::generic_field_subst(type_params, args);
+                        all(&mut variants
+                            .iter()
+                            .flat_map(|(_, data)| data.iter().map(|t| Self::substitute_generic_field(t, &subst))))
+                    }
+                    Some(rask_types::TypeDef::NominalAlias { type_params, underlying, .. }) => {
+                        let subst = Self::generic_field_subst(type_params, args);
+                        self.holds_nothing_at(&Self::substitute_generic_field(underlying, &subst), is_param, depth + 1)
+                    }
+                    Some(rask_types::TypeDef::Primitive { .. }) => Some(true),
+                    Some(_) => Some(false),
+                    None => None,
+                }
+            }
+            // A string's buffer, a closure's environment, a result's error,
+            // an `any` box: all something to release.
+            _ => Some(false),
+        }
+    }
+}
+
 /// Why a type moves rather than copies, for the message that says so.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum MoveCause {

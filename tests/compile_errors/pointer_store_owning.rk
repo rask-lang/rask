@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A plain store through a pointer drops nothing, so it's only for a type that
+// holds nothing (mem.unsafe/PT9). For anything that owns heap, the call says
+// which memory it is: `init` for empty memory, `replace` for a live value.
+
+struct Bag { a: i64, items: Vec<i64> }
+
+@copies
+struct Point { x: i64, y: i64 }
+
+func deref_store(p: *string) {
+    unsafe {
+        *p = "x".to_uppercase()          // ERROR: plain store of a string [E1009]
+    }
+}
+
+func field_store(p: *Bag) {
+    unsafe {
+        p.items = Vec.new()              // ERROR: plain store of a Vec field [E1009]
+    }
+}
+
+func index_store(p: *Bag) {
+    unsafe {
+        p[0] = Bag(a: 1, items: Vec.new())   // ERROR: plain store of a struct with a Vec [E1009]
+    }
+}
+
+struct Names { names: Vec<string> }
+
+// `n.names[0] = s` is the Vec's own set, which drops the old element.
+func still_fine(p: *Bag, q: *Point, r: *u8, n: *Names) {
+    unsafe {
+        n.names[0] = "z".to_uppercase()
+        p.a = 4
+        *q = Point(x: 1, y: 2)
+        r[3] = 7
+    }
+}
+
+func main() {
+}

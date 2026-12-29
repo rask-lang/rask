@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `init` drops nothing, so through a pointer to a variable it would lose what
+// the variable owns (mem.unsafe/PT8). `replace` hands the old value back.
+
+struct Bag { items: Vec<i64> }
+
+func string_var() {
+    mut s = "a".to_uppercase()
+    unsafe {
+        let p = &s
+        p.init("b".to_uppercase())       // ERROR: init over a live string [E1010]
+    }
+    println(s)
+}
+
+func copied_pointer() {
+    mut b = Bag(items: Vec.new())
+    unsafe {
+        let p = &b
+        let q = p
+        q.init(Bag(items: Vec.from([1])))   // ERROR: init over a live Bag [E1010]
+    }
+    println(b.items.len())
+}
+
+func field_pointer() {
+    mut b = Bag(items: Vec.new())
+    unsafe {
+        let f = &b.items
+        f.init(Vec.from([2]))            // ERROR: init over a live field [E1010]
+    }
+    println(b.items.len())
+}
+
+// Memory from malloc holds nothing yet: init is the right call.
+func malloc_is_fine() {
+    unsafe {
+        let p = malloc(8).cast<string>()
+        p.init("c".to_uppercase())
+        let s = p.replace("d")
+        println(s)
+        free(p.cast<u8>())
+    }
+}
+
+// A byte buffer owns nothing, whatever the pointer is cast to.
+func byte_buffer_is_fine() {
+    mut buf: [i64; 4] = [0, 0, 0, 0]
+    unsafe {
+        let q = (&buf).cast<string>()
+        q.init("e".to_uppercase())
+        let s = q.replace("f")
+        println(s)
+    }
+}
+
+func numbers_are_fine() {
+    mut n = 3
+    unsafe {
+        let p = &n
+        p.init(4)
+    }
+    println(n)
+}
+
+func main() {
+}
+
+extern "C" func malloc(n: i64) -> *u8
+extern "C" func free(p: *u8)

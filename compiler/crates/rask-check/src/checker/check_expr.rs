@@ -2544,7 +2544,24 @@ impl TypeChecker {
         let ty = {
             let place_ty = self.infer_expr(place);
             let resolved = self.ctx.apply(&place_ty);
-            if let Some(name) = Self::place_root_name(place) {
+            // Through a raw pointer, `take p.f` empties the pointee, not `p`:
+            // the binding holding the address isn't written.
+            let through_pointer = {
+                let mut at = &**place;
+                loop {
+                    match &at.kind {
+                        ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => {
+                            let ty = self.node_types.get(&object.id).map(|t| self.ctx.apply(t));
+                            if matches!(ty, Some(Type::RawPtr(_))) {
+                                break true;
+                            }
+                            at = object;
+                        }
+                        _ => break false,
+                    }
+                }
+            };
+            if let Some(name) = Self::place_root_name(place).filter(|_| !through_pointer) {
                 if let Some(kind) = self.lookup_binding_kind(&name) {
                     if kind.is_read_only() {
                         self.errors.push(TypeError::TakeOnImmutablePlace {
@@ -5832,6 +5849,20 @@ impl TypeChecker {
             return ret;
         }
         if let Type::RawPtr(ref inner) = resolved_obj {
+            // `init` and `replace` store a pointee, so their argument goes
+            // where a pointee does, with the conversions any argument gets.
+            // Untied, `p.replace(Vec.new())` left the element type unsolved,
+            // and `p.replace(Dog(..))` into a `*any Named` or `p.init([4, 5])`
+            // into a `*Vec<i64>` stored bytes that weren't the pointee's.
+            if matches!(method, "init" | "replace") {
+                if let (Some(arg), Some(arg_ty)) = (args.first(), arg_types.first()) {
+                    self.coerce_into(CoercionSite::Argument, arg_ty.clone(), (**inner).clone(), Some(arg.expr.id), arg.expr.span);
+                    // A concrete value stored into an `any I` slot is boxed
+                    // at the value, as for any other argument (TR5).
+                    let pointee = (**inner).clone();
+                    self.note_interface_coercion(&arg.expr, &pointee, arg_ty);
+                }
+            }
             if let Some(ret) = self.check_raw_ptr_method(inner, method, &arg_types, span) {
                 // Recorded like any method call, so reachability knows it's a
                 // pointer operation and doesn't reach every `is_null` there is.
@@ -6019,12 +6050,13 @@ impl TypeChecker {
         // variable nothing ever bound (#1026). `null` is deliberately typed
         // `*_`; the comparison is what says what it's being compared against.
         if let Some(arg) = args.first() {
-            if matches!(entry.sig, rask_stdlib::PtrSig::Comparison) {
-                self.ctx.add_constraint(TypeConstraint::Equal(
+            match entry.sig {
+                rask_stdlib::PtrSig::Comparison => self.ctx.add_constraint(TypeConstraint::Equal(
                     arg.clone(),
                     Type::RawPtr(Box::new(inner.clone())),
                     span,
-                ));
+                )),
+                _ => {}
             }
         }
 
@@ -6054,8 +6086,8 @@ impl TypeChecker {
     ) -> Type {
         use rask_stdlib::PtrSig;
         match entry.sig {
-            PtrSig::Read => inner.clone(),
-            PtrSig::Write => Type::Unit,
+            PtrSig::Read | PtrSig::Replace => inner.clone(),
+            PtrSig::Init => Type::Unit,
             PtrSig::Arith => Type::RawPtr(Box::new(inner.clone())),
             PtrSig::Predicate | PtrSig::PredicateInt | PtrSig::Comparison => Type::Bool,
             PtrSig::ToInt => Type::I64,

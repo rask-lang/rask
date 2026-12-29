@@ -283,6 +283,10 @@ fn retain(local: LocalId, span: crate::Span) -> MirStmt {
     MirStmt::new(MirStmtKind::RcIncContents { local, for_hand_off: false }, span)
 }
 
+fn is_address(ty: Option<&MirType>) -> bool {
+    matches!(ty, Some(MirType::Ptr | MirType::RawPtr))
+}
+
 fn insert_for_function(func: &mut MirFunction, program: &Program) {
     let name = func.id;
     let ty_of: HashMap<LocalId, MirType> =
@@ -415,6 +419,14 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             let MirStmtKind::Assign { dst, rvalue } = &stmt.kind else { continue };
             let root = match rvalue {
                 MirRValue::Ref(src) if frame.named(src) => *src,
+                // `let pb = &bo` binds a copy of the address: writes through
+                // `pb` land in `bo`'s slot all the same. Only into an
+                // address: an aggregate assigned from an address is a copy
+                // of the bytes there (`aggregate_at`).
+                MirRValue::Use(MirOperand::Local(a)) if is_address(frame.ty_of.get(dst)) => match ref_of.get(a) {
+                    Some(r) => *r,
+                    None => continue,
+                },
                 MirRValue::BinaryOp { op: crate::BinOp::Add, left: MirOperand::Local(base), .. } => {
                     match ref_of.get(base) {
                         Some(r) => *r,
@@ -442,6 +454,20 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             _ => None,
         })
         .collect();
+    // A copy of `&s` is `&s` too.
+    loop {
+        let before = whole_ref.len();
+        for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
+            if let MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(a)) } = &stmt.kind {
+                if let Some(r) = whole_ref.get(a).copied().filter(|_| is_address(frame.ty_of.get(dst))) {
+                    whole_ref.entry(*dst).or_insert(r);
+                }
+            }
+        }
+        if whole_ref.len() == before {
+            break;
+        }
+    }
     // A lent `any I` is the whole value it points at, as `&s` is.
     for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
         if let MirStmtKind::InterfaceLend { dst, addr: MirOperand::Local(a), .. } = &stmt.kind {

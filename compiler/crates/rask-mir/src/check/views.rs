@@ -189,7 +189,7 @@ impl Program {
         let replaces = replaces_of(fns, target);
         let (pointer_stores, pointer_returns) = {
             let none = (pointers::PointerStores::new(), pointers::PointerReturns::new());
-            let known = pointers::Known { replaces: &replaces, stores: &none.0, bodies: &bodies, returns: &none.1, modes };
+            let known = pointers::Known { replaces: &replaces, stores: &none.0, bodies: &bodies, returns: &none.1, modes, fields: edges.fields() };
             let stores = pointers::stores_of(&frames, &known);
             let returns = pointers::returns_of(&frames, &pointers::Known { stores: &stores, ..known });
             (stores, returns)
@@ -2138,6 +2138,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
         bodies: &program.bodies,
         returns: &program.pointer_returns,
         modes,
+        fields: program.edges.fields(),
     };
     found.extend(pointers::check(&frame, &known, &program.capture_uses));
     found.extend(deleting::check(&frame, program, modes));

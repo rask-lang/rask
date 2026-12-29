@@ -808,6 +808,13 @@ pub enum TypeError {
         field: Option<String>,
         span: Span,
     },
+    /// `*p = v` of a type that holds something to release (mem.unsafe/PT9):
+    /// the store would lose the value it writes over.
+    #[error("a plain store through a pointer can't write a `{ty}`")]
+    OwningStoreThroughPointer {
+        ty: String,
+        span: Span,
+    },
     /// `[x; n]` of a value that isn't plain data (mem.value/VS11).
     #[error("`[x; n]` repeats a `{ty}`, which isn't plain data")]
     RepeatNotCopy {
@@ -2673,6 +2680,7 @@ impl TypeError {
             | KeepsLentItems { .. }
             | ZipOfLentItems { .. }
             | RepeatNotCopy { .. }
+            | OwningStoreThroughPointer { .. }
             | CCallbackCaptures { .. }
             | ClosureCrossesToC { .. }
             | WithNeedsElementOrBox { .. }

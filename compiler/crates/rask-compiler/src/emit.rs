@@ -1414,6 +1414,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 Finding::PointerWriteUnderView { pointee, holder_span, in_loop, at } => {
                     (K::PointerWriteUnderView { pointee, holder_span, in_loop }, at)
                 }
+                Finding::InitOverLive { pointee, at } => (K::InitOverLive { pointee }, at),
                 Finding::ArgsAtOnce { what, at } => (K::ParallelArgsConflict { what, other_span: at }, at),
                 Finding::TaskWriteLost { name, at, spawn_at } => (K::TaskWriteLost { name, spawn_span: spawn_at }, at),
                 Finding::TaskCarriesLoan { name, at, lender, .. } => (K::TaskCapturesBorrow { name, lender }, at),

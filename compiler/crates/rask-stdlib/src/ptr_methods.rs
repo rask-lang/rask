@@ -14,8 +14,12 @@
 pub enum PtrSig {
     /// `self -> T` — read.
     Read,
-    /// `(self, T) -> ()` — write.
-    Write,
+    /// `(self, T) -> ()` — init. The target holds nothing yet, so nothing
+    /// is dropped.
+    Init,
+    /// `(self, T) -> T` — replace. The target holds a live value, which comes
+    /// back to the caller as an owned value.
+    Replace,
     /// `(self, i64) -> Self` — add, sub, offset.
     Arith,
     /// `self -> bool` — is_aligned.
@@ -34,8 +38,8 @@ pub enum PtrSig {
 /// its call shape.
 pub struct PtrMethod {
     pub name: &'static str,
-    /// C symbol codegen calls. `None` means there's nothing to run — `cast`
-    /// only changes the type.
+    /// C symbol codegen calls. `None` means MIR lowering handles the method
+    /// itself: `cast` only changes the type.
     pub c_symbol: Option<&'static str>,
     pub sig: PtrSig,
     /// Whether the call has to sit in an `unsafe` block. Reading and writing
@@ -61,7 +65,8 @@ const fn m(
 pub const PTR_METHODS: &[PtrMethod] = &[
     // Dereference.
     m("read", Some("rask_ptr_read"), PtrSig::Read, true, true),
-    m("write", Some("rask_ptr_write"), PtrSig::Write, true, true),
+    m("init", Some("rask_ptr_init"), PtrSig::Init, true, true),
+    m("replace", Some("rask_ptr_replace"), PtrSig::Replace, true, true),
     // Arithmetic — steps by whole elements, not bytes.
     m("add", Some("rask_ptr_add"), PtrSig::Arith, true, true),
     m("sub", Some("rask_ptr_sub"), PtrSig::Arith, true, true),

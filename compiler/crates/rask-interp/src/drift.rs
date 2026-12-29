@@ -228,8 +228,8 @@ fn all_pointer_methods_implemented() {
         // Enough arguments for the widest shape; the extras are ignored.
         let args = vec![Value::int(1), Value::RawPtr(p.clone())];
         let args = match m.sig {
-            // `write` takes the value to store, not a count.
-            rask_stdlib::PtrSig::Write => vec![Value::int(65)],
+            // `init` and `replace` take the value to store, not a count.
+            rask_stdlib::PtrSig::Init | rask_stdlib::PtrSig::Replace => vec![Value::int(65)],
             // `eq`/`ne` compare against another pointer.
             rask_stdlib::PtrSig::Comparison => vec![Value::RawPtr(p.clone())],
             _ => args,

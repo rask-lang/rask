@@ -23,8 +23,19 @@ int64_t rask_ptr_read(int64_t ptr, int64_t elem_size) {
     return val;
 }
 
-void rask_ptr_write(int64_t ptr, int64_t val, int64_t elem_size) {
-    memcpy((void *)(uintptr_t)ptr, &val, (size_t)elem_size);
+// `p.init(v)`: `v`'s bytes, by address, so any pointee fits. Nothing that
+// was there is dropped: the target holds nothing yet.
+void rask_ptr_init(int64_t ptr, int64_t val_ptr, int64_t elem_size) {
+    memcpy((void *)(uintptr_t)ptr, (const void *)(uintptr_t)val_ptr, (size_t)elem_size);
+}
+
+// `p.replace(v)`: the old value goes to the caller's destination, then `v`
+// takes its place. Both by address, so any pointee fits. A call rather than a
+// load and a store so the old value is the caller's own: a value read through
+// a pointer is someone else's, and the caller never freed it.
+void rask_ptr_replace(int64_t ptr, int64_t val_ptr, int64_t elem_size, int64_t out) {
+    memcpy((void *)(uintptr_t)out, (void *)(uintptr_t)ptr, (size_t)elem_size);
+    memcpy((void *)(uintptr_t)ptr, (const void *)(uintptr_t)val_ptr, (size_t)elem_size);
 }
 
 // Address comparison. `p == q` lands here — nothing is read
