@@ -953,7 +953,7 @@ impl ToDiagnostic for crate::TypeError {
                 }
                 diag
             }
-            UnboundedTypeParamMethod { param, method, bounds, span } => {
+            UnboundedTypeParamMethod { param, method, bounds, suggest, span } => {
                 let bound_list = if bounds.is_empty() {
                     format!("`{}` has no bounds", param)
                 } else {
@@ -965,11 +965,17 @@ impl ToDiagnostic for crate::TypeError {
                 ))
                 .with_code("E0301")
                 .with_primary(*span, "method not found")
-                .with_help(format!(
-                    "add an interface bound that declares `{}`, e.g. `where {}: SomeInterface`",
-                    method, param
-                ))
-                .with_fix(format!("where {}: /* interface declaring `{}` */", param, method))
+                .with_help(match suggest {
+                    Some(iface) => format!("`{}` comes from `{}`: bound `{}` by it", method, iface, param),
+                    None => format!(
+                        "add an interface bound that declares `{}`, e.g. `where {}: SomeInterface`",
+                        method, param
+                    ),
+                })
+                .with_fix(match suggest {
+                    Some(iface) => format!("`<{}: {}>`, or add `+ {}` to its bounds", param, iface, iface),
+                    None => format!("where {}: /* interface declaring `{}` */", param, method),
+                })
                 .with_why(format!(
                     "a type parameter only has the methods its bounds bring into scope ({})",
                     bound_list

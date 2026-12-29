@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A program enum with a comptime length, named like the stdlib's `Wide<T>`
+// (#2540). Its derived `clone`/`eq` got a stand-in instance for ownership
+// checking because the owner was matched by name, and lowering it with `N`
+// unbound panicked.
+
+enum Wide<comptime N: usize> {
+    Empty
+    Full([f32; N])
+}
+
+test "enum with a comptime length named like a stdlib type" {
+    let s: Wide<4> = Wide.Full([1.0, 2.0, 3.0, 4.0])
+    match s {
+        Wide.Full(v) => assert v[1] == 2.0
+        Wide.Empty => assert false
+    }
+    let t = s.clone()
+    assert t == s
+}

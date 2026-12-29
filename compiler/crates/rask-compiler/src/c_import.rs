@@ -29,6 +29,8 @@ pub struct Expanded {
     /// Per import, as a diagnostic spells it (`c`, or `pa.c` for a
     /// sub-package's): each C name and the name the compiler uses for it.
     pub exports: HashMap<String, HashMap<String, String>>,
+    /// The file id of each header's translation.
+    pub headers: Vec<u16>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -170,6 +172,7 @@ pub fn expand(
                 skipped.entry(import.alias.clone()).or_default().extend(text.skipped);
 
                 let file_id = source_files.len() as u16;
+                out.headers.push(file_id);
                 source_files.push((PathBuf::from(format!("{} (as Rask)", found.display())), text.source.clone()));
                 let mut lexer = rask_lexer::Lexer::new_with_file_id(&text.source, file_id);
                 let lexed = lexer.tokenize();

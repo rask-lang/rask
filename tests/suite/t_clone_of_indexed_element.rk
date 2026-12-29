@@ -14,7 +14,7 @@ func copy_vecs(mutate dst: Vec<Vec<i64>>, items: Vec<Vec<i64>>) {
     }
 }
 
-func copy_all<T>(mutate dst: Vec<T>, items: Vec<T>) {
+func copy_all<T: Cloneable>(mutate dst: Vec<T>, items: Vec<T>) {
     mut i = 0
     while i < items.len() {
         dst.push(items[i].clone())

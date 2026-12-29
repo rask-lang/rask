@@ -235,10 +235,11 @@ pub fn decide(cond: &Expr, fact: &mut impl FnMut(&Expr) -> Option<Fact>) -> Opti
 }
 
 /// The value of each module const whose initializer folds from literals and
-/// earlier consts — `const W = 16`, `const TWICE = W * 2`, `const F = "f64"`
-/// — in declaration order. A `comptime if` in a `comptime for` can compare
-/// against these; both backends build the table here so they fold the same
-/// names.
+/// other consts — `const W = 16`, `const TWICE = W * 2`, `const F = "f64"`.
+/// A const may name one declared after it, or one from a package that comes
+/// later in the list, so the fold repeats until a round adds nothing. A
+/// `comptime if` can compare against these; every backend builds the table
+/// here so they fold the same names.
 ///
 /// `declared` is the type the const was written with, if any: an integer
 /// type holds the value and arithmetic on it to its range, and a float type
@@ -246,35 +247,58 @@ pub fn decide(cond: &Expr, fact: &mut impl FnMut(&Expr) -> Option<Fact>) -> Opti
 pub fn const_facts<'a>(
     consts: impl IntoIterator<Item = (&'a str, &'a Expr, Option<&'a str>)>,
 ) -> std::collections::HashMap<String, Fact> {
-    const_facts_keyed(consts, &|_| None)
+    const_facts_keyed(consts, &|_| None, &|_| None)
 }
 
 /// `const_facts` with each const under a key of the caller's choosing. A
 /// name in an initializer finds its const by `key_at`, falling back to the
 /// name as written: MIR keys a dependency's consts by link symbol, and a
-/// package's `LIMIT` is not the program's.
+/// package's `LIMIT` is not the program's. `leaf` answers any other part the
+/// caller knows, such as an enum variant (`const MODE = Mode.Fast`).
 pub fn const_facts_keyed<'a, 'k>(
     consts: impl IntoIterator<Item = (&'a str, &'a Expr, Option<&'a str>)>,
     key_at: &dyn Fn(crate::NodeId) -> Option<&'k str>,
+    leaf: &dyn Fn(&Expr) -> Option<Fact>,
 ) -> std::collections::HashMap<String, Fact> {
+    let consts: Vec<_> = consts.into_iter().collect();
+    let mut folded: Vec<Option<Fact>> = vec![None; consts.len()];
     let mut table = std::collections::HashMap::new();
-    for (name, init, declared) in consts {
-        let folded = value(init, &mut |e| match &e.kind {
-            ExprKind::Ident(n) => table.get(key_at(e.id).unwrap_or(n.as_str())).cloned(),
-            _ => None,
-        });
-        let folded = match (folded, declared) {
-            (Some(Fact::Int(n, _)), Some("f32" | "f64")) => Some(Fact::Float(n as f64)),
-            (Some(Fact::Int(n, _)), Some(ty)) => match int_range(ty) {
-                Some((lo, hi)) if n < lo || n > hi => None,
-                Some(r) => Some(Fact::Int(n, Some(r))),
-                // A type the fold doesn't know (`i128`, a nominal type):
-                // nothing to hold the value to, so it isn't folded.
-                None => None,
-            },
-            (other, _) => other,
-        };
-        if let Some(fact) = folded {
+    loop {
+        let mut grew = false;
+        for (i, (name, init, declared)) in consts.iter().enumerate() {
+            if folded[i].is_some() {
+                continue;
+            }
+            let fact = value(init, &mut |e| match &e.kind {
+                ExprKind::Ident(n) => table.get(key_at(e.id).unwrap_or(n.as_str())).cloned(),
+                _ => leaf(e),
+            });
+            let fact = match (fact, *declared) {
+                (Some(Fact::Int(n, _)), Some("f32" | "f64")) => Some(Fact::Float(n as f64)),
+                (Some(Fact::Int(n, _)), Some(ty)) => match int_range(ty) {
+                    Some((lo, hi)) if n < lo || n > hi => None,
+                    Some(r) => Some(Fact::Int(n, Some(r))),
+                    // A type the fold doesn't know (`i128`, a nominal type):
+                    // nothing to hold the value to, so it isn't folded.
+                    None => None,
+                },
+                (other, _) => other,
+            };
+            if let Some(fact) = fact {
+                table.insert(name.to_string(), fact.clone());
+                folded[i] = Some(fact);
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    // Two consts under one key (callers that key by name alone): the one
+    // declared last wins, whichever round folded it.
+    let mut table = std::collections::HashMap::new();
+    for ((name, ..), fact) in consts.iter().zip(folded) {
+        if let Some(fact) = fact {
             table.insert(name.to_string(), fact);
         }
     }

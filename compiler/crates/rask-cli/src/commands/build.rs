@@ -394,55 +394,10 @@ pub fn prepare_build(path: &str, opts: BuildOptions) -> PreparedBuild {
 
     let has_external_deps = registry.packages().iter().any(|p| p.id != root_id && p.is_external);
     if has_external_deps {
-        use std::collections::BTreeMap;
 
-        // Infer capabilities for each external dependency (PM1)
-        let root_allows: BTreeMap<String, Vec<String>> = registry.get(root_id)
-            .and_then(|pkg| pkg.manifest.as_ref())
-            .map(|manifest| {
-                manifest.deps.iter()
-                    .map(|dep| (dep.name.clone(), dep.allow.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let mut all_caps: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let mut cap_errors = 0;
-
-        for pkg in registry.packages() {
-            if pkg.id == root_id { continue; }
-            if !pkg.is_external { continue; }
-
-            let decls: Vec<_> = pkg.all_decls().cloned().collect();
-            let inferred = rask_resolve::capabilities::infer_capabilities(&decls);
-            all_caps.insert(pkg.name.clone(), inferred.clone());
-
-            if inferred.is_empty() { continue; }
-
-            // Check against allow list (PM3)
-            let allowed = root_allows.get(&pkg.name)
-                .cloned()
-                .unwrap_or_default();
-
-            let violations = rask_resolve::capabilities::check_capabilities(&inferred, &allowed);
-            if !violations.is_empty() {
-                for cap in &violations {
-                    eprintln!(
-                        "{}: dependency '{}' uses {} but is not allowed\n  add `allow = [\"{}\"]` to its entry in rask.toml",
-                        output::error_label(),
-                        pkg.name,
-                        rask_resolve::capabilities::capability_description(cap),
-                        cap,
-                    );
-                }
-                cap_errors += violations.len();
-            }
-        }
-
-        if cap_errors > 0 {
-            eprintln!("\n{}", output::banner_fail("Capability check", cap_errors));
-            process::exit(1);
-        }
+        // PM3 is checked by the compiler, on every backend; what's left here
+        // is recording what each package uses.
+        let all_caps = rask_resolve::capabilities::by_dependency(&registry, &[root_id]);
 
         // PM6: the lock records what each package was seen to use. Updated
         // in place: regenerating from this build's view would drop the
@@ -846,6 +801,7 @@ pub fn cmd_build(path: &str, opts: BuildOptions) {
         let mut pkg_ctx = rask_compiler::PackageContext {
             registry,
             root_id,
+            project: root_id,
             all_decls,
         };
         let output = rask_compiler::compile_package(&mut pkg_ctx, &config);

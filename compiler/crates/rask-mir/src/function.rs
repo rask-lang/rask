@@ -19,6 +19,10 @@ pub struct FieldMove {
     /// way; a refill pairing (`let old = p.f`, then `p.f = …`) leaves this
     /// `None`.
     pub bound: Option<crate::View>,
+    /// `rest = *next`, `h.t = *n`: a box this frame doesn't own outright
+    /// gives its payload up only to the assignment that writes over the
+    /// box, which the ownership check confirms.
+    pub walk: bool,
 }
 
 /// A linear part a pattern matched without naming it.
@@ -96,9 +100,21 @@ pub struct HandleCopy {
     pub ty: String,
     /// The handle inside it, or the value itself.
     pub handle: String,
-    /// The handle is an `any I` box.
-    pub boxed: bool,
+    pub kind: CopiedKind,
     pub at: rask_ast::Span,
+}
+
+/// Why the value a `HandleCopy` names can't be copied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopiedKind {
+    /// An `any I` box: a copy would share the boxed value.
+    Boxed,
+    /// A handle the runtime frees: both copies would free it.
+    Freed,
+    /// A value consumed exactly once, a `@resource` or something holding
+    /// one: both copies would be consumed, so it would be closed twice
+    /// (#2552).
+    Linear,
 }
 
 #[derive(Debug, Clone)]

@@ -300,8 +300,12 @@ pub struct TypeTable {
     /// Module-level `const` names whose value folds to an integer (`const W
     /// = 4`, `const TWICE = W * 2`, `const NEG = -1`), mapped to that value.
     /// Array lengths read it before any declared type is parsed (#906);
-    /// vector lane indexes read it to catch an out-of-range one.
-    pub(super) const_ints: HashMap<String, i128>,
+    /// vector lane indexes read it to catch an out-of-range one. By the
+    /// package that declares it (`None` for the stdlib's), since two
+    /// packages' `LIMIT` are two consts; and by declaration, for code that
+    /// knows which one it reads.
+    pub(super) const_ints: HashMap<(Option<PackageId>, String), i128>,
+    pub(super) const_ints_by_decl: HashMap<NodeId, i128>,
     /// TypeId for the builtin Option<T> enum.
     pub(super) option_type_id: Option<TypeId>,
     /// TypeId for the builtin Result<T, E> enum.
@@ -462,6 +466,7 @@ impl TypeTable {
             stdlib_aliases: HashMap::new(),
             type_param_scope: Vec::new(),
             const_ints: HashMap::new(),
+            const_ints_by_decl: HashMap::new(),
             option_type_id: None,
             result_type_id: None,
             lang: HashMap::new(),
@@ -2126,12 +2131,26 @@ impl TypeTable {
     /// `Nums.clone()` with `type Nums = Vec<i64>` is `Vec<i64>.clone()`.
     /// Generic code asks the same question per instance, with `T` bound to
     /// the newtype (#2019).
+    ///
+    /// A generic newtype peels too, at its arguments: with `type Wrapper<T> =
+    /// T`, `Wrapper<Names>.clone()` is `Names.clone()`. Left as `Wrapper<Names>`,
+    /// lowering called a `Wrapper_clone` nothing emits.
     pub fn dispatch_receiver(&self, ty: &Type, method: &str) -> Type {
         let mut ty = ty.clone();
-        while let Type::Named(id) = &ty {
-            match self.get(*id) {
-                Some(TypeDef::NominalAlias { methods, underlying, .. }) if !methods.iter().any(|m| m.name == method) => {
-                    ty = underlying.clone();
+        // The checker refused newtype cycles; the bound keeps a missed one
+        // from spinning.
+        for _ in 0..8 {
+            let (id, args) = match &ty {
+                Type::Named(id) => (*id, &[][..]),
+                Type::Generic { base, args } => (*base, &args[..]),
+                _ => break,
+            };
+            match self.get(id) {
+                Some(TypeDef::NominalAlias { methods, underlying, type_params, .. })
+                    if !methods.iter().any(|m| m.name == method) =>
+                {
+                    let subst = Self::generic_field_subst(type_params, args);
+                    ty = Self::substitute_generic_field(underlying, &subst);
                 }
                 _ => break,
             }
@@ -4856,19 +4875,26 @@ impl TypeTable {
         out
     }
 
-    /// Record a module-level const's integer value.
-    pub fn register_const_int(&mut self, name: String, value: i128) {
-        self.const_ints.insert(name, value);
+    /// Record the integer value of the const `decl`, named `name` in
+    /// `package`.
+    pub fn register_const_int(&mut self, package: Option<PackageId>, decl: NodeId, name: String, value: i128) {
+        self.const_ints.insert((package, name), value);
+        self.const_ints_by_decl.insert(decl, value);
     }
 
-    /// A module-level const's integer value, negative ones included.
-    pub fn const_int(&self, name: &str) -> Option<i128> {
-        self.const_ints.get(name).copied()
+    /// The integer value of the const `decl`, negative ones included.
+    pub fn const_int_of(&self, decl: NodeId) -> Option<i128> {
+        self.const_ints_by_decl.get(&decl).copied()
     }
 
-    /// The value of a const usable as an array length, if there is one.
+    /// The value of a const usable as an array length, by its name as the
+    /// code being checked reads it: its own package's, else the stdlib's.
     pub fn const_length(&self, name: &str) -> Option<usize> {
-        self.const_int(name).and_then(|n| usize::try_from(n).ok())
+        let package = if self.stdlib_mode { None } else { self.package };
+        self.const_ints
+            .get(&(package, name.to_string()))
+            .or_else(|| self.const_ints.get(&(None, name.to_string())))
+            .and_then(|&n| usize::try_from(n).ok())
     }
 }
 

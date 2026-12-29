@@ -25,7 +25,7 @@ impl Expr {
     /// The type arguments written on a name expression; empty for anything else.
     pub fn written_type_args(&self) -> &[crate::ty::TypeExpr] {
         match &self.kind {
-            ExprKind::GenericName { type_args, .. } => type_args,
+            ExprKind::GenericName { type_args, .. } | ExprKind::Field { type_args, .. } => type_args,
             _ => &[],
         }
     }
@@ -98,6 +98,9 @@ pub enum ExprKind {
         /// Written out from comptime field access (`v.(f.name)`), which reads
         /// any non-private field, even another package's (encoding.md).
         reflected: bool,
+        /// Type arguments written on a type reached through its module:
+        /// the `<f64>` of `collections.Vec<f64>.new()`. Empty otherwise.
+        type_args: Vec<crate::ty::TypeExpr>,
     },
     /// Dynamic field access: value.(expr) — comptime field name
     DynamicField {
@@ -943,14 +946,14 @@ impl Expr {
         }
     }
 
-    /// `Heap(x)` as written, a call of one argument to a callee spelled
-    /// `Heap`, made the allocation `memory.Heap` stands for (mem.heap/HP3).
-    /// Whether the `Heap` is that one is the caller's to know: a program can
+    /// `Heap(x)` or `memory.Heap(x)`, a one-argument call the caller knows
+    /// names `memory.Heap`, made the allocation it stands for (mem.heap/HP3).
+    /// Whether the callee is that type is the caller's to know: a program can
     /// name its own function or struct `Heap` (#2274). False, and unchanged,
-    /// for anything else.
+    /// for a call of any other arity.
     pub fn make_heap_allocation(&mut self) -> bool {
-        let ExprKind::Call { func, args } = &mut self.kind else { return false };
-        if !matches!(&func.kind, ExprKind::Ident(n) if n == "Heap") || args.len() != 1 {
+        let (ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. }) = &mut self.kind else { return false };
+        if args.len() != 1 {
             return false;
         }
         let operand = args.pop().expect("one argument").expr;

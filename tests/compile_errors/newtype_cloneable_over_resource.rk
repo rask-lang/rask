@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a newtype that lists Cloneable over a type that isn't, passed to a
+// `T: Cloneable` bound. It writes no clone, so the clone would copy the
+// wrapped handle and close it twice (#2627).
+// Expected: typecheck error E0333 — `Fh` does not implement `Cloneable`
+
+@resource
+struct Handle { fd: i64 }
+
+extend Handle {
+    public func close(take self) {
+        println("close {self.fd}")
+    }
+}
+
+type Fh = Handle implements Cloneable
+
+func dup<T: Cloneable>(x: T) -> T {
+    return x.clone()
+}
+
+func main() {
+    let h = Fh(Handle(fd: 3))
+    // ERROR: the wrapped Handle isn't Cloneable [E0333]
+    let c = dup(h)
+    c.value.close()
+    h.value.close()
+}
