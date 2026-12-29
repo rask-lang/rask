@@ -130,3 +130,59 @@ test "a defaulted enum field read, matched" {
     }
     assert n == 3
 }
+
+func doubled(x: i64) -> i64 {
+    if x > 10 {
+        return x
+    }
+    return x * 2
+}
+
+test "a T? bound to a field after an inlined call" {
+    // The inlined call's early return moves the code after it into a new
+    // last block, which the free pass reached before the option was known
+    // as `c.tags`: `r!` emptied the option, not `c`, and the vector was
+    // freed twice.
+    let k = doubled(3)
+    let c = Circle(r: 1.0, tags: ["x"])
+    let r: Vec<string>? = c.tags
+    assert k == 6
+    assert eat(r!) == 1
+}
+
+test "a defaulted read of a bound optional field" {
+    // `x` is `none` on one path, which held nothing of `o`'s; that made
+    // `x ?? Vec.new()` take `o` over, and nothing released it.
+    let o: Circle? = Circle(r: 1.0, tags: ["a"])
+    let x = o?.tags
+    let m = o!.tags.len()
+    let n = (x ?? Vec.new()).len()
+    assert m + n == 2
+}
+
+func field_or_none(k: i64, take h: Circle) -> usize {
+    let x: Vec<string>? = if k == 0 { h.tags } else { none }
+    return h.tags.len() + (x ?? Vec.new()).len()
+}
+
+func field_or_none_last(k: i64, take h: Circle) -> usize {
+    let x: Vec<string>? = if k == 0 { h.tags } else { none }
+    return (x ?? Vec.new()).len()
+}
+
+func optional_field_or_none(k: i64, take o: Circle?) -> usize {
+    let x = if k == 0 { o?.tags } else { none }
+    return o!.tags.len() + (x ?? Vec.new()).len()
+}
+
+test "a field joined with none" {
+    // Read again after the join, the field stays in `h` and the join's
+    // payload is it; not read again, the join takes it. Taken at the join
+    // and again at the payload read, it was freed twice.
+    assert field_or_none(0, Circle(r: 1.0, tags: ["a"])) == 2
+    assert field_or_none(1, Circle(r: 1.0, tags: ["a"])) == 1
+    assert field_or_none_last(0, Circle(r: 1.0, tags: ["a"])) == 1
+    assert field_or_none_last(1, Circle(r: 1.0, tags: ["a"])) == 0
+    assert optional_field_or_none(0, Circle(r: 1.0, tags: ["a"])) == 2
+    assert optional_field_or_none(1, Circle(r: 1.0, tags: ["a"])) == 1
+}
