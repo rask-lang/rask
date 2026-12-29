@@ -3981,6 +3981,7 @@ impl<'a> MirLowerer<'a> {
             ExprKind::Field { object, field, .. } => format!("{}.{field}", Self::place_text(object)),
             ExprKind::OptionalField { object, field } => format!("{}?.{field}", Self::place_text(object)),
             ExprKind::Unwrap { expr: inner, .. } => format!("{}!", Self::place_text(inner)),
+            ExprKind::NullCoalesce { value, .. } => format!("({} ?? …)", Self::place_text(value)),
             ExprKind::Unary { op: UnaryOp::Deref, operand } => format!("(*{})", Self::place_text(operand)),
             ExprKind::Index { object, index } => {
                 let i = match &index.kind {
@@ -4034,7 +4035,20 @@ impl<'a> MirLowerer<'a> {
                 }
                 // An unwrapped lookup (`rows.get(i)!.name`) is an element
                 // view of its own, handled below.
-                ExprKind::Unwrap { expr: inner, .. } if self.viewing_local(base).is_none() => {
+                ExprKind::Unwrap { expr: inner, .. } if !self.views_an_element(base) => {
+                    forced = true;
+                    base = inner;
+                }
+                // `(o ?? fresh()).tags` reads `o`'s storage on the path
+                // where `o` is present, as `o!.tags` does (#2599). Where the
+                // other side reads storage too (`(o ?? p!).tags`, `(o ?? p)
+                // ?? x`) it reads `o`'s or `p`'s, which one view can't say:
+                // no view.
+                ExprKind::NullCoalesce { value: inner, default }
+                    if !self.views_an_element(base)
+                        && !matches!(inner.kind, ExprKind::NullCoalesce { .. })
+                        && !Self::reads_storage(default) =>
+                {
                     forced = true;
                     base = inner;
                 }
@@ -4070,9 +4084,10 @@ impl<'a> MirLowerer<'a> {
             }
             return;
         }
-        // A linear field of a variable moves out with what it owes. Of an
-        // element it can't: the container still frees it (#2527).
-        if self.ctx.type_defs.is_linear_value(&ty) {
+        // A field owing a consume (`@resource`, `Heap<Conn>`) is tracked by
+        // path in the checker's linear pass, which already rejects a second
+        // move. A plain `Heap` owes nothing and moves like any part (#2562).
+        if self.ctx.type_defs.release_loses(&ty) {
             return;
         }
         // `IoError.Eof` names a variant, not a variable's field.
@@ -4094,6 +4109,29 @@ impl<'a> MirLowerer<'a> {
         };
         self.builder.note_view(*t, view);
         self.expr_views.insert(expr.id, *t);
+    }
+
+    /// `expr` reads a value that already sits somewhere (a name, a field,
+    /// an unwrap or an index of one), rather than making a new one.
+    fn reads_storage(expr: &Expr) -> bool {
+        matches!(
+            expr.kind,
+            ExprKind::Ident(_)
+                | ExprKind::Field { .. }
+                | ExprKind::OptionalField { .. }
+                | ExprKind::Unwrap { .. }
+                | ExprKind::NullCoalesce { .. }
+                | ExprKind::Index { .. }
+        )
+    }
+
+    /// `expr` reads an element a container lends (`rows.get(i)!`), not a
+    /// field: `h.o!` carries `h.o`'s field view, and its fields are `h`'s
+    /// (#2638).
+    fn views_an_element(&self, expr: &Expr) -> bool {
+        self.viewing_local(expr)
+            .and_then(|v| self.builder.view(v))
+            .is_some_and(|v| !matches!(v.kind, crate::ViewKind::Field))
     }
 
     /// `rows[i]`, `rows.get(i)`: a lookup whose call hands back what the

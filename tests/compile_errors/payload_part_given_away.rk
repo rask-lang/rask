@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: handing on part of a payload read further than `o!` (#2561)
+//
+// `o!!`, `o!.bag`, `(o ?? x).bag` and a pattern taking `o!` apart all read
+// out of `o`, as `o!` does. A borrowed parameter's payload is the caller's,
+// and a closure's capture is there for the next call: each function below
+// handed on the same value twice, and native freed it twice.
+
+struct Bag { items: Vec<i64> }
+struct Outer { bag: Bag, n: i64 }
+struct Pair { a: Bag, b: Bag }
+
+func eat(take b: Bag) {
+    println("ate {b.items.len()}")
+}
+
+func borrowed_twice_forced(o: Bag??) {
+    // ERROR: the caller still owns the payload's payload [E0899]
+    eat(o!!)
+}
+
+func borrowed_taken_apart(o: Pair?) {
+    let Pair(a, b) = o!
+    // ERROR: `a` is the caller's [E0899]
+    eat(a)
+}
+
+func borrowed_field_of_payload(o: Outer?) {
+    // ERROR: the caller still owns `bag` [E0909]
+    eat(o!.bag)
+}
+
+func borrowed_field_of_default(o: Outer?) {
+    // ERROR: when `o` is present the caller still owns `bag` [E0909]
+    eat((o ?? Outer(bag: Bag(items: []), n: 0)).bag)
+}
+
+func closure_twice_forced() {
+    let o: Bag?? = Bag(items: [1])
+    // ERROR: each call would hand on the same `Bag` [E0891]
+    let f = || eat(o!!)
+    f()
+    f()
+}
+
+func closure_taken_apart() {
+    let o: Pair? = Pair(a: Bag(items: [1]), b: Bag(items: [2]))
+    let f = || {
+        let Pair(a, b) = o!
+        // ERROR: `a` is the capture's [E0891]
+        eat(a)
+    }
+    f()
+    f()
+}
+
+func main() {
+    borrowed_twice_forced(Bag(items: [1]))
+    borrowed_taken_apart(Pair(a: Bag(items: [1]), b: Bag(items: [2])))
+    borrowed_field_of_payload(Outer(bag: Bag(items: [1]), n: 1))
+    borrowed_field_of_default(none)
+    closure_twice_forced()
+    closure_taken_apart()
+}
