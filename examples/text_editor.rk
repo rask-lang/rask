@@ -72,7 +72,7 @@ extend Document {
     }
 
     // Insert a new line after the given index (-1 for beginning)
-    func insert_line(self, after: i32, text: string) -> void or EditError {
+    func insert_line(mutate self, after: i32, text: string) -> void or EditError {
         let raw_pos = (after + 1) as i64
         let cap = self.lines.len().wrap<i64>()
         let insert_pos = if raw_pos > cap { cap } else { raw_pos }
@@ -85,7 +85,7 @@ extend Document {
     }
 
     // Delete a line at the given index
-    func delete_line(self, at: i32) -> void or EditError {
+    func delete_line(mutate self, at: i32) -> void or EditError {
         if at < 0 || at >= self.line_count() { return EditError.IndexOutOfBounds }
 
         let deleted = self.lines.remove(at as i64)
@@ -97,7 +97,7 @@ extend Document {
     }
 
     // Modify text at the given line
-    func modify_line(self, at: i32, new_text: string) -> void or EditError {
+    func modify_line(mutate self, at: i32, new_text: string) -> void or EditError {
         if at < 0 || at >= self.line_count() { return EditError.IndexOutOfBounds }
 
         let old_text = self.lines[at].text
@@ -110,7 +110,7 @@ extend Document {
     }
 
     // Undo the last edit
-    func undo(self) -> bool or EditError {
+    func undo(mutate self) -> bool or EditError {
         let cmd = self.undo_stack.pop() ?? {
             return false
         }
@@ -122,7 +122,7 @@ extend Document {
     }
 
     // Redo the last undone edit
-    func redo(self) -> bool or EditError {
+    func redo(mutate self) -> bool or EditError {
         let cmd = self.redo_stack.pop() ?? {
             return false
         }
@@ -134,7 +134,7 @@ extend Document {
     }
 
     // Apply a command without recording it
-    func apply_command_silent(self, cmd: EditCommand) -> void or EditError {
+    func apply_command_silent(mutate self, cmd: EditCommand) -> void or EditError {
         match cmd {
             InsertLine(after, text) => {
                 self.lines.insert((after + 1) as i64, Line(text))
@@ -150,7 +150,7 @@ extend Document {
     }
 
     // Save document to file
-    func save(self, path: string) -> void or fs.IoError {
+    func save(mutate self, path: string) -> void or fs.IoError {
         mut file = try fs.create_file(path)
         ensure file.close()
 

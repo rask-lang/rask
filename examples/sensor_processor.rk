@@ -34,7 +34,7 @@ struct TimingStats {
 }
 
 extend TimingStats {
-    func record(self, cycle_ns: i64, deadline_ns: i64) {
+    func record(mutate self, cycle_ns: i64, deadline_ns: i64) {
         self.samples[self.sample_idx] = cycle_ns
         self.sample_idx = (self.sample_idx + 1) % 256
 
@@ -128,7 +128,7 @@ struct ProcessorState {
 }
 
 extend ProcessorState {
-    func process_reading(self, sensor_id: i64, value: f64) {
+    func process_reading(mutate self, sensor_id: i64, value: f64) {
         match sensor_id {
             0 => self.temp_history[self.history_idx] = value
             1 => self.pressure_history[self.history_idx] = value
@@ -146,7 +146,7 @@ extend ProcessorState {
         self.samples_processed += 1
     }
 
-    func compute_averages(self) {
+    func compute_averages(mutate self) {
         if self.history_count == 0 {
             return
         }
