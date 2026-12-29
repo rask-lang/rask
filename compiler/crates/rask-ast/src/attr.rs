@@ -188,6 +188,9 @@ pub const COMPILER_ATTRS: &[(&str, ArgForm, Writer, &[Site])] = &[
     // before is in it afterwards
     ("empties", ArgForm::Exprs, Writer::Stdlib, FUNCS),
     ("copies_elements", ArgForm::Exprs, Writer::Stdlib, FUNCS),
+    // Hands back a new container with nothing in it (`Vec.new()`,
+    // `Vec.with_capacity(n)`): what is pushed next goes in at index 0
+    ("starts_empty", ArgForm::Exprs, Writer::Stdlib, FUNCS),
     // Hands out a buffer that holds elements for later and owes none of them
     // (`Rack.staged`)
     ("stages_elements", ArgForm::Exprs, Writer::Stdlib, FUNCS),
