@@ -3203,7 +3203,7 @@ impl TypeTable {
     /// `func clone(self) -> Self` on `owner` (type.generics/CL2): the only
     /// `clone` that `x.clone()`, a derived clone and a container's clone can
     /// call, and the one that fills an interface's `func clone(self) -> any I`.
-    /// Another shape is refused where it is written (E1011).
+    /// Another shape is refused where it is written (E1013).
     pub fn clone_shaped(&self, m: &rask_types::MethodSig, owner: TypeId) -> bool {
         m.self_param == rask_types::SelfParam::Value && m.params.is_empty() && self.names_type(&m.ret, owner)
     }

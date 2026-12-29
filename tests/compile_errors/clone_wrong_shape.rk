@@ -7,25 +7,25 @@
 
 struct AnswersInt { v: Vec<i64> }
 extend AnswersInt {
-    // ERROR: answers i64, not AnswersInt [E1011]
+    // ERROR: answers i64, not AnswersInt [E1013]
     func clone(self) -> i64 { return 5 }
 }
 
 struct TakesArg { v: Vec<i64> }
 extend TakesArg {
-    // ERROR: an extra parameter [E1011]
+    // ERROR: an extra parameter [E1013]
     func clone(self, extra: string) -> TakesArg { return TakesArg(v: Vec.new()) }
 }
 
 struct NoSelf { v: Vec<i64> }
 extend NoSelf {
-    // ERROR: no `self` to copy [E1011]
+    // ERROR: no `self` to copy [E1013]
     func clone() -> NoSelf { return NoSelf(v: Vec.new()) }
 }
 
 struct Mutates { v: Vec<i64> }
 extend Mutates {
-    // ERROR: a copy only borrows the value [E1011]
+    // ERROR: a copy only borrows the value [E1013]
     func clone(mutate self) -> Mutates { return Mutates(v: Vec.new()) }
 }
 
@@ -33,7 +33,7 @@ enum Consumes {
     One
     Two
 
-    // ERROR: a copy leaves the value where it was [E1011]
+    // ERROR: a copy leaves the value where it was [E1013]
     func clone(take self) -> Consumes { return self }
 }
 
@@ -49,7 +49,7 @@ interface Copies {
 }
 struct Boxed { v: Vec<i64> }
 Boxed implements Copies {
-    // ERROR: answers the box, not Boxed [E1011]
+    // ERROR: answers the box, not Boxed [E1013]
     func clone(self) -> any Copies { return Boxed(v: Vec.new()) }
 }
 
@@ -66,7 +66,7 @@ Bag implements Grows {
 // optional's generated clone (#2532).
 struct Wrap { public b: any Grows }
 extend Wrap {
-    // ERROR: a copy leaves the value where it was [E1011]
+    // ERROR: a copy leaves the value where it was [E1013]
     public func clone(take self) -> Wrap { return self }
 }
 
