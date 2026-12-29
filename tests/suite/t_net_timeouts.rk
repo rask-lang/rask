@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Socket time limits (net/N11, std.http/C5): a read on a silent peer fails
+// with `IoError.TimedOut` once its limit passes, a dup shares the limit, and
+// `HttpClient.with_timeout` turns a server that never answers into
+// `HttpError.Timeout`.
+
+import net
+import http.{HttpClient, HttpError}
+import io.IoError
+import time
+import time.{Duration, Instant}
+
+test "a read with a limit on a silent peer times out" {
+    mut l = net.tcp_listen("127.0.0.1:0")!
+    ensure l.close()
+    mut c = net.tcp_connect(l.local_addr(), within: Duration.seconds(5))!
+    ensure c.close()
+    mut server = l.accept()!
+    ensure server.close()
+
+    c.set_timeout(Duration.millis(30))!
+    let start = Instant.now()
+    assert c.read_bytes() is IoError.TimedOut
+    assert start.elapsed().as_millis() >= 30
+
+    // The limit is the socket's, so a dup has it too.
+    mut d = c.dup()!
+    ensure d.close()
+    assert d.read_bytes() is IoError.TimedOut
+
+    // Data that's there is read whatever the limit.
+    server.write_text("hi")!
+    server.shutdown_write()!
+    assert c.read_bytes()!.len() == 2
+}
+
+test "none takes the limit off" {
+    mut l = net.tcp_listen("127.0.0.1:0")!
+    ensure l.close()
+    mut c = net.tcp_connect(l.local_addr())!
+    ensure c.close()
+    c.set_timeout(Duration.millis(10))!
+    c.set_timeout(none)!
+    let server = l.accept()!
+    // The peer finishes after a pause longer than the old limit: without a
+    // limit the read waits for it and sees the end of the stream.
+    using Multitasking {
+        spawn {
+            mut s = server
+            ensure s.close()
+            time.sleep(Duration.millis(40))!
+            s.shutdown_write()!
+        }.detach()
+        assert c.read_bytes()!.len() == 0
+    }
+}
+
+test "tcp_connect within a limit connects to a listener in time" {
+    mut l = net.tcp_listen("127.0.0.1:0")!
+    ensure l.close()
+    let c = net.tcp_connect(l.local_addr(), within: Duration.millis(500))!
+    ensure c.close()
+    let s = l.accept()!
+    ensure s.close()
+}
+
+test "HttpClient.with_timeout gives up on a server that never answers" {
+    // Nobody accepts: the connection waits in the listener's backlog, so the
+    // request goes out and no answer ever comes.
+    mut l = net.tcp_listen("127.0.0.1:0")!
+    ensure l.close()
+    let start = Instant.now()
+    let r = HttpClient.new().with_timeout(Duration.millis(50)).get("http://{l.local_addr()}/")
+    assert r is HttpError.Timeout
+    assert start.elapsed().as_millis() >= 50
+}
+
+test "a task waiting on a socket with a limit times out and its worker moves on" {
+    mut l = net.tcp_listen("127.0.0.1:0")!
+    ensure l.close()
+    let addr = l.local_addr()
+    using Multitasking {
+        let h = spawn {
+            return HttpClient.new().with_timeout(Duration.millis(40)).get("http://{addr}/") is HttpError.Timeout
+        }
+        // Another task keeps running while that one waits.
+        let other = spawn { return 7 }
+        assert other.join()! == 7
+        assert h.join()!
+    }
+}
+
+test "a write's limit covers the whole call, not each wait" {
+    // The peer drains steadily but slowly: each wait for room is short, so a
+    // limit restarted per wait would never fire and the write would take
+    // seconds. One limit for the call fails it after about 100ms.
+    mut l = net.tcp_listen("127.0.0.1:0")!
+    ensure l.close()
+    mut c = net.tcp_connect(l.local_addr())!
+    ensure c.close()
+    let server = l.accept()!
+    using Multitasking {
+        spawn {
+            mut s = server
+            ensure s.close()
+            mut buf: Vec<u8> = Vec.with_capacity(4096)
+            for _ in 0..4096 {
+                buf.push(0)
+            }
+            loop {
+                let n = s.read(mutate buf) catch _ => return
+                if n == 0 {
+                    return
+                }
+                time.sleep(Duration.millis(2))!
+            }
+        }.detach()
+        c.set_timeout(Duration.millis(100))!
+        mut big: Vec<u8> = Vec.with_capacity(8 * 1024 * 1024)
+        for _ in 0..8 * 1024 * 1024 {
+            big.push(7)
+        }
+        let start = Instant.now()
+        assert c.write_bytes(big) is IoError.TimedOut
+        assert start.elapsed().as_millis() < 2000
+        c.shutdown_write()!
+    }
+}

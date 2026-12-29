@@ -20,13 +20,13 @@ TCP and UDP networking with DNS resolution. String addresses, linear resource ha
 | Rule | Description |
 |------|-------------|
 | **N4: Listen** | `net.tcp_listen(addr)` binds and listens on a TCP address |
-| **N5: Connect** | `net.tcp_connect(addr)` connects to a remote TCP address |
+| **N5: Connect** | `net.tcp_connect(addr)` connects to a remote TCP address. `net.tcp_connect(addr, within: limit)` gives up with `IoError.TimedOut` once `limit` has passed. The name lookup isn't covered: the OS resolver takes no timeout |
 
 <!-- surface -->
 ```rask
 extend net {
     func tcp_listen(addr: string) -> TcpListener or IoError
-    func tcp_connect(addr: string) -> TcpConnection or IoError
+    func tcp_connect(addr: string, within: Duration? = none) -> TcpConnection or IoError
 }
 ```
 
@@ -67,6 +67,7 @@ loop {
 |------|-------------|
 | **N6: Reader/Writer** | `TcpConnection` implements `Reader` and `Writer` (see `std.io`) — TCP is a byte transport. `read_text`/`write_text` (from the interfaces) cover text protocols |
 | **N10: Half close** | `shutdown_write()` stops sending: the peer reads end of stream once what was already written arrives, and this end can still read. It acts on the socket, not the handle, so every dup (N9) stops sending too. A later write returns `IoError.BrokenPipe`. Calling it again, or after the connection is over, succeeds. It doesn't flush a writer wrapped around another dup. The handle still has to be closed (N7) |
+| **N11: Time limit** | `set_timeout(limit)` bounds each read or write call: past `limit` it fails with `IoError.TimedOut`. A timed-out read consumed nothing and the connection stays usable. A timed-out write may have sent part of its data, so the stream is in an unknown state: close it. `none` waits as long as it takes, which is where a new connection starts. Like N10 it acts on the socket, so every dup shares the limit. Data already there is read whatever the limit |
 
 <!-- surface -->
 ```rask
@@ -91,6 +92,7 @@ extend TcpConnection {
     func remote_addr(self) -> string
     func dup(self) -> TcpConnection or IoError
     func shutdown_write(mutate self) -> void or IoError
+    func set_timeout(mutate self, limit: Duration?) -> void or IoError
     func close(take self) -> void or IoError
 }
 ```
@@ -227,6 +229,10 @@ WHY: Another process is already listening on this address.
 | `shutdown_write()` twice, or after the peer closed | Succeeds | N10 |
 | `shutdown_write()` on one dup, write on another | `IoError.BrokenPipe`: the socket stopped sending | N9, N10 |
 | `shutdown_write()` while a `BufferedWriter` on another dup holds data | The buffered bytes never arrive; flush the wrapper first | N10, io/B6 |
+| Read with a limit, peer silent | `IoError.TimedOut` after the limit; nothing consumed | N11 |
+| Write with a limit, peer drains slowly | `IoError.TimedOut` once the whole call passes the limit; part may have been sent | N11 |
+| `tcp_connect(addr, within: t)`, host never answers | `IoError.TimedOut` after the limit | N5 |
+| `tcp_connect(addr, within: t)`, `t` zero | `IoError.TimedOut` without trying | N5 |
 | Accept on closed listener | `IoError.Other("listener closed")` | N1 |
 | UDP datagram over 65507 bytes | `IoError` from `send_to`, nothing sent | U3 |
 | UDP datagram to a port nobody bound | Sent; it's gone, and the sender isn't told | U4 |
@@ -252,6 +258,8 @@ WHY: Another process is already listening on this address.
 **D1 (string results):** DNS results are IP address strings, consistent with N3's string address philosophy. Parsing into structured types can be added later.
 
 **N10 (half close):** A server that reads to end of stream before it answers, like the one under N9, can't be talked to without it: a client's only way to end the stream was `close`, and then it can't read the answer. Splitting reads and writes across dups (N9) doesn't help either, since `close` on one copy doesn't end the stream while the reader's copy lives. `shutdown(SHUT_WR)` is that signal. It acts on the socket because that's what the OS does, and a per-handle version would fail the case above: the reader's copy never writes, yet it would hold the stream open. The cost, as with `close` under N9: code handed one copy can end sending for every copy. A connection that's already over counts as shut down, because its write side is gone either way and Linux's ENOTCONN would otherwise make a repeated call fail natively and pass under sim. Only the write side is offered: shutting down reads has no effect the peer can see.
+
+**N11 (time limit):** I went with one limit on the socket rather than a deadline argument on every read. A protocol loop sets it once, and http.rk, which needs a shrinking deadline, passes its own limit to the raw read underneath. It's per call, as Python's `settimeout` is: one `write_text` gets one limit however many times it waits, and a read returns at the first byte. A peer that trickles a byte a second still never trips a ten-second limit on a read loop, so a whole-exchange deadline is the caller's to keep, as `HttpClient.with_timeout` does (std.http/C5). I didn't take Go's absolute `SetDeadline`: the limit lives in the socket so dups share it, and a per-call limit is what a protocol loop sets once and forgets. Acting on the socket matches N10 and is what SO_RCVTIMEO does: a dup handed to a reader task can't keep a limit of its own. `none` rather than a zero `Duration`, because a zero limit reads as "don't wait at all".
 
 ### Deferred
 

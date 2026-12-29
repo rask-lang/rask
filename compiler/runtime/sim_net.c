@@ -69,6 +69,7 @@ typedef struct SimSock {
     int             reset;      // cut by an injected Disconnect
     int             peer_reset; // the other end was cut: reads fail, not EOF
     char            label[64];  // how the fault log names this end
+    int64_t         timeout_ns; // longest a read or write waits, 0: no limit (net/N11)
     // UDP
     SimDatagram    *inbox;      // waiting, in no order; the earliest due is taken
     size_t          inbox_len, inbox_cap;
@@ -230,13 +231,19 @@ int64_t rask_sim_net_listen(const char *host, const char *port_str) {
     return add_fd(s);
 }
 
-int64_t rask_sim_net_connect(const char *host, const char *port_str) {
+int64_t rask_sim_net_connect(const char *host, const char *port_str, int64_t deadline_ns) {
     if (!is_loopback(host)) {
         rask_sim_unsimulated("`net.tcp_connect(\"%s:%s\")` — sim's network is "
                              "loopback only", host, port_str);
     }
     RASK_SIM_POINT();
     latency();
+    // A sim connect never waits on the listener (its backlog has no limit), so
+    // the only way to run out of time is the latency above.
+    if (deadline_ns != 0 && rask_sim_time_ns() >= deadline_ns) {
+        errno = ETIMEDOUT;
+        return -1;
+    }
     int port = parse_port(port_str);
     if (port <= 0) {
         errno = port < 0 ? EINVAL : ECONNREFUSED;
@@ -293,16 +300,29 @@ static void wake_parked(RaskCancelWake *w) {
     rask_sim_notify(w->a);
 }
 
-// Park on `key`, or answer 1 when the task was cancelled.
-static int sim_wait(SimWait *sw, const void *key, const char *what) {
+#define SIM_WAIT_CANCELLED 1
+#define SIM_WAIT_TIMED_OUT 2
+
+// When a wait on `s` that starts now must end, 0 for never. A `limit_ns`
+// above 0 is the call's own and overrides the socket's.
+static int64_t sock_deadline(const SimSock *s, int64_t limit_ns) {
+    int64_t limit = limit_ns > 0 ? limit_ns : s->timeout_ns;
+    return limit > 0 ? rask_sim_time_ns() + limit : 0;
+}
+
+// Park on `key` until a notify or `deadline_ns` (0: none). 0 to look again,
+// SIM_WAIT_CANCELLED when the task was cancelled, SIM_WAIT_TIMED_OUT once
+// the deadline has passed.
+static int sim_wait(SimWait *sw, const void *key, const char *what, int64_t deadline_ns) {
     if (!sw->registered) {
         sw->wake = (RaskCancelWake){ .wake = wake_parked, .a = (void *)key };
         sw->registered = 1;
-        if (rask_cancel_wait_begin(&sw->wake)) return 1;
+        if (rask_cancel_wait_begin(&sw->wake)) return SIM_WAIT_CANCELLED;
     }
-    if (rask_cancel_requested()) return 1;
+    if (rask_cancel_requested()) return SIM_WAIT_CANCELLED;
+    if (deadline_ns != 0 && rask_sim_time_ns() >= deadline_ns) return SIM_WAIT_TIMED_OUT;
     int released = rask_task_slot_release();
-    rask_sim_park(key, what);
+    rask_sim_park_until(key, what, deadline_ns);
     rask_task_slot_retake(released);
     return 0;
 }
@@ -312,8 +332,9 @@ static int64_t sim_wait_done(SimWait *sw, int64_t result) {
     return result;
 }
 
-static int64_t cancelled(SimWait *sw) {
-    errno = ECANCELED;
+// A wait that ended without what it waited for, failed as the OS would.
+static int64_t wait_failed(SimWait *sw, int why) {
+    errno = why == SIM_WAIT_TIMED_OUT ? ETIMEDOUT : ECANCELED;
     return sim_wait_done(sw, -1);
 }
 
@@ -330,7 +351,8 @@ int64_t rask_sim_net_accept(int64_t fd) {
     }
     SimWait sw = {0};
     while (l->q_len == 0 && !l->closed) {
-        if (sim_wait(&sw, l, "accept")) return cancelled(&sw);
+        int why = sim_wait(&sw, l, "accept", 0);
+        if (why) return wait_failed(&sw, why);
     }
     sim_wait_done(&sw, 0);
     if (l->closed) {
@@ -343,7 +365,7 @@ int64_t rask_sim_net_accept(int64_t fd) {
     return add_fd(conn);
 }
 
-int64_t rask_sim_net_read(int64_t fd, void *buf, size_t n) {
+int64_t rask_sim_net_read(int64_t fd, void *buf, size_t n, int64_t limit_ns) {
     SimSock *s = sock_at((int)fd);
     RASK_SIM_POINT();
     if (!s || s->kind != SOCK_CONN || s->closed) {
@@ -356,8 +378,10 @@ int64_t rask_sim_net_read(int64_t fd, void *buf, size_t n) {
     // this one reports an end of stream that never happened.
     latency();
     SimWait sw = {0};
+    int64_t deadline = sock_deadline(s, limit_ns);
     while (s->in_len == 0 && !s->peer_closed && !s->peer_reset && !s->closed && !s->reset) {
-        if (sim_wait(&sw, s, "socket read")) return cancelled(&sw);
+        int why = sim_wait(&sw, s, "socket read", deadline);
+        if (why) return wait_failed(&sw, why);
     }
     sim_wait_done(&sw, 0);
     if (s->closed) {
@@ -378,7 +402,7 @@ int64_t rask_sim_net_read(int64_t fd, void *buf, size_t n) {
     return (int64_t)k;
 }
 
-int64_t rask_sim_net_write(int64_t fd, const void *buf, size_t n) {
+int64_t rask_sim_net_write(int64_t fd, const void *buf, size_t n, int64_t *deadline) {
     SimSock *s = sock_at((int)fd);
     RASK_SIM_POINT();
     if (!s || s->kind != SOCK_CONN || s->closed) {
@@ -392,7 +416,9 @@ int64_t rask_sim_net_write(int64_t fd, const void *buf, size_t n) {
     // below, as a blocked send() does on Linux.
     SimWait sw = {0};
     while (p && !p->closed && !p->reset && !s->closed && !s->reset && !s->wr_shut && p->in_len >= p->window) {
-        if (sim_wait(&sw, p, "room in the peer's receive window")) return cancelled(&sw);
+        if (*deadline < 0) *deadline = sock_deadline(s, 0);
+        int why = sim_wait(&sw, p, "room in the peer's receive window", *deadline);
+        if (why) return wait_failed(&sw, why);
     }
     sim_wait_done(&sw, 0);
     if (s->closed) {
@@ -485,6 +511,17 @@ int rask_sim_net_shutdown_write(int64_t fd) {
         s->peer->peer_closed = 1;
         rask_sim_notify(s->peer);
     }
+    return 0;
+}
+
+// Shared by every dup, as SO_RCVTIMEO is on a real socket.
+int64_t rask_sim_net_set_timeout(int64_t fd, int64_t limit_ns) {
+    SimSock *s = sock_at((int)fd);
+    if (!s || s->kind != SOCK_CONN) {
+        errno = EBADF;
+        return -1;
+    }
+    s->timeout_ns = limit_ns;
     return 0;
 }
 
@@ -720,7 +757,7 @@ int64_t rask_sim_net_receive_from(int64_t fd, void *buf, size_t cap, char *from,
         if (!wait) return -2;
         if (pick < 0) {
             SimWait sw = {0};
-            int stop = sim_wait(&sw, s, "datagram");
+            int stop = sim_wait(&sw, s, "datagram", 0);
             sim_wait_done(&sw, 0);
             if (stop) {
                 errno = ECANCELED;

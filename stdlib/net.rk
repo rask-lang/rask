@@ -17,15 +17,34 @@ extend net {
     }
 
     /// Connect to a remote TCP address. Returns a connection or error.
-    public func tcp_connect(addr: string) -> TcpConnection or IoError {
+    /// With `within`, give up with `IoError.TimedOut` once it has passed
+    /// (N5). The name lookup isn't covered: the OS resolver takes no timeout.
+    public func tcp_connect(addr: string, within: Duration? = none) -> TcpConnection or IoError {
         try net.check_addr(addr)
         if !net.resolves(addr) {
             return IoError.Other("could not resolve {addr}")
         }
-        if net.connect_handle(addr) is TcpConnection as c {
+        if within? as limit {
+            if net.connect_within_handle(addr, net.limit_nanos(limit)) is TcpConnection as c {
+                return c
+            }
+        } else if net.connect_handle(addr) is TcpConnection as c {
             return c
         }
         return IoError.last_os_error()
+    }
+
+    /// A limit as the runtime takes it: nanoseconds, at least 1 so a zero
+    /// limit means "no time at all" rather than "no limit".
+    func limit_nanos(limit: Duration) -> i64 {
+        let n = limit.as_nanos()
+        if n == 0 {
+            return 1
+        }
+        if n > 9223372036854775807 {
+            return 9223372036854775807
+        }
+        return n.wrap<i64>()
     }
 
     /// An address is a host *and* a port.
@@ -90,6 +109,12 @@ extend net {
     @native("rask_net_tcp_connect")
     @blocks
     func connect_handle(addr: string) -> TcpConnection? {}
+
+    /// The raw `connect` with a limit in nanoseconds: `none` with errno set
+    /// when it fails, ETIMEDOUT when the limit ran out.
+    @native("rask_net_tcp_connect_within")
+    @blocks
+    func connect_within_handle(addr: string, limit_ns: i64) -> TcpConnection? {}
 }
 
 /// A listening TCP socket.
@@ -153,7 +178,7 @@ TcpConnection implements Reader {
         if want == 0 {
             return 0
         }
-        if self.read_some_raw(want.wrap<i64>()) is Vec<u8> as got {
+        if self.read_some_raw(want.wrap<i64>(), 0) is Vec<u8> as got {
             let n = got.len()
             for i in 0..n {
                 buf[i] = got[i]
@@ -252,9 +277,11 @@ extend TcpConnection {
     /// `IoError.last_os_error()`. What a caller needs to build a framing of its
     /// own on (http.rk's messages), which `read_bytes` can't be: it waits for
     /// the peer to close.
+    /// A `limit_ns` above 0 bounds this one read's wait in place of the
+    /// socket's timeout; 0 keeps the socket's.
     @native("rask_net_read_some")
     @blocks
-    func read_some_raw(self, max: i64) -> Vec<u8>? {}
+    func read_some_raw(self, max: i64, limit_ns: i64) -> Vec<u8>? {}
 
     /// Close the connection.
     @native("rask_net_close", returns: nothing)
@@ -286,6 +313,21 @@ extend TcpConnection {
     /// The raw `shutdown(fd, SHUT_WR)`: -1 with errno set when it fails.
     @native("rask_net_shutdown_write")
     func shutdown_write_raw(self) -> i64 {}
+
+    /// How long each read or write may wait (N11): past `limit` it fails
+    /// with `IoError.TimedOut`, and `none` waits as long as it takes. Like
+    /// `shutdown_write` it acts on the socket, so every dup shares it.
+    public func set_timeout(mutate self, limit: Duration?) -> void or IoError {
+        let ns = if limit? as d { net.limit_nanos(d) } else { 0 }
+        if self.set_timeout_raw(ns) < 0 {
+            return IoError.last_os_error()
+        }
+        return
+    }
+
+    /// The raw setting, 0 for no limit: -1 with errno set when it fails.
+    @native("rask_net_set_timeout")
+    func set_timeout_raw(self, limit_ns: i64) -> i64 {}
 }
 
 // ─── UDP ────────────────────────────────────────────────────

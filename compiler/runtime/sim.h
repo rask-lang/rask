@@ -48,6 +48,9 @@ void rask_fiber_rwlock_wrlock(pthread_rwlock_t *l, const char *what);
 // Park the running task on `key` until a notify on it; the caller loops on its
 // own condition. Only called on a green task.
 void rask_fiber_park(const void *key, const char *what);
+// `rask_fiber_park` that also returns once `deadline_ns` (on
+// `rask_io_clock_ns`) has passed. 0: no deadline.
+void rask_fiber_park_until(const void *key, const char *what, int64_t deadline_ns);
 int  rask_fiber_sleep_ns(int64_t ns);
 void rask_thread_wait_begin(const char *what);
 void rask_thread_wait_end(void);
@@ -78,6 +81,9 @@ void rask_sim_trace_write(const char *name, int passed, const char *error);
 #define RASK_SIM_TRACE_TASK(task, op, other, text) \
     do { if (rask_sim_tracing()) rask_sim_trace_task((task), (op), (other), (text)); } while (0)
 void rask_sim_park(const void *key, const char *what);
+// `rask_sim_park` that also returns once sim's clock reaches `deadline_ns`;
+// 0: no deadline.
+void rask_sim_park_until(const void *key, const char *what, int64_t deadline_ns);
 void rask_sim_notify(const void *key);
 void rask_sim_notify_one(const void *key);
 void rask_sim_sleep(int64_t ns);
@@ -151,10 +157,14 @@ char **rask_sim_fs_list(const char *path, size_t *count);
 // hands out; `owns` says whether an fd is one.
 int     rask_sim_net_owns(int64_t fd);
 int64_t rask_sim_net_listen(const char *host, const char *port);
-int64_t rask_sim_net_connect(const char *host, const char *port);
+// Gives up with ETIMEDOUT at `deadline_ns` on sim's clock; 0: never.
+int64_t rask_sim_net_connect(const char *host, const char *port, int64_t deadline_ns);
+int64_t rask_sim_net_set_timeout(int64_t fd, int64_t limit_ns);
 int64_t rask_sim_net_accept(int64_t fd);
-int64_t rask_sim_net_read(int64_t fd, void *buf, size_t n);
-int64_t rask_sim_net_write(int64_t fd, const void *buf, size_t n);
+// `limit_ns` above 0 bounds this read's wait; 0 uses the socket's timeout.
+int64_t rask_sim_net_read(int64_t fd, void *buf, size_t n, int64_t limit_ns);
+// `*deadline`: see sock_write in runtime.c.
+int64_t rask_sim_net_write(int64_t fd, const void *buf, size_t n, int64_t *deadline);
 int     rask_sim_net_close(int64_t fd);
 int64_t rask_sim_net_dup(int64_t fd);
 int     rask_sim_net_shutdown_write(int64_t fd);
