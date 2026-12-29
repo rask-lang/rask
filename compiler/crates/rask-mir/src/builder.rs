@@ -48,6 +48,7 @@ impl BlockBuilder {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -293,6 +294,29 @@ impl BlockBuilder {
             let owed = self.function.linear_locals.remove(&from).expect("checked above");
             self.function.linear_locals.insert(to, owed);
         }
+    }
+
+    /// `from` was a pattern's name only for its guard: `to` takes over the
+    /// name and what it owes, and `from` becomes the unnamed read it is.
+    pub fn hand_binding_on(&mut self, from: LocalId, to: LocalId) {
+        if let Some(owed) = self.function.linear_locals.remove(&from) {
+            self.function.linear_locals.insert(to, owed);
+        }
+        for d in self.function.field_debts.iter_mut().filter(|d| d.owner == from) {
+            d.owner = to;
+        }
+        if let Some(l) = self.function.locals.iter_mut().find(|l| l.id == from) {
+            l.name = None;
+        }
+        self.function.local_scopes.remove(&from);
+    }
+
+    pub fn note_part_variants(&mut self, part: LocalId, variants: Vec<(u64, bool)>) {
+        self.function.part_variants.insert(part, variants);
+    }
+
+    pub fn has_part_variants(&self, local: LocalId) -> bool {
+        self.function.part_variants.contains_key(&local)
     }
 
     pub fn is_linear(&self, local: LocalId) -> bool {

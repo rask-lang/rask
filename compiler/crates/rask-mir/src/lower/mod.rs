@@ -7109,6 +7109,9 @@ impl<'a> MirLowerer<'a> {
                         },
                     }));
                     let field_checked = self.ctx.variant_payload_type(checked, name, j);
+                    if field_types.len() == 1 {
+                        self.note_sole_part(value, inner, field_checked.as_ref());
+                    }
                     self.emit_subpattern_test(
                         &MirOperand::Local(inner), &field_ty, field_checked.as_ref(), field_pat, fail,
                     )?;

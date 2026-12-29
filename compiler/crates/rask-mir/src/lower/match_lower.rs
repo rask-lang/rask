@@ -842,6 +842,9 @@ impl<'a> MirLowerer<'a> {
                         self.builder.push_stmt(assign);
                         let field_checked =
                             self.ctx.variant_payload_type(scrutinee_raw.as_ref(), variant_name, j);
+                        if fields.len() == 1 {
+                            self.note_sole_part(&scrutinee_op, payload_local, field_checked.as_ref());
+                        }
                         field_tests.push((MirOperand::Local(payload_local), field_ty, field_checked, field_pat.clone()));
                         continue;
                     };
@@ -1817,12 +1820,40 @@ impl<'a> MirLowerer<'a> {
     ///
     /// A guarded arm whose pattern names the whole value binds it here,
     /// once the guard has passed (`bind_whole` gave the guard a view).
+    ///
+    /// So does a guarded arm's name for a resource inside the value. The
+    /// guard read it under an unnamed local, which takes nothing: bound for
+    /// real before the guard, `Three.One(c) if c.id > 5` had taken `c` out
+    /// of the value when the guard failed, and the next arm's `Three.One(c)`
+    /// took it again, leaving the first `c` owed (#2711).
     fn lower_arm_body(&mut self, arm: &rask_ast::expr::MatchArm) -> Result<TypedOperand, LoweringError> {
         self.mark_consumed_at(arm.pattern.id);
         if let (Some(_), rask_ast::expr::PatternKind::Ident(name)) = (&arm.guard, &arm.pattern.kind) {
             if let Some((view, ty)) = self.guard_views.remove(&arm.pattern.id) {
                 let scrutinee_op = MirOperand::Local(view);
                 self.bind_whole(&arm.pattern, false, name, &scrutinee_op, &ty);
+            }
+        }
+        if arm.guard.is_some() {
+            let mut seen = std::collections::HashSet::new();
+            for name in arm.pattern.bound_names() {
+                if !seen.insert(name) {
+                    continue;
+                }
+                let Some((read, ty)) = self.locals.get(name).cloned() else { continue };
+                if !self.builder.is_linear(read) {
+                    continue;
+                }
+                let bound = self.builder.alloc_local(name.to_string(), ty.clone());
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst: bound,
+                    rvalue: MirRValue::Use(MirOperand::Local(read)),
+                }));
+                self.builder.hand_binding_on(read, bound);
+                if let Some(shown) = self.linear_bindings.remove(&read) {
+                    self.linear_bindings.insert(bound, shown);
+                }
+                self.locals.insert(name.to_string(), (bound, ty));
             }
         }
         self.lower_expr(&arm.body)
@@ -2042,6 +2073,22 @@ impl<'a> MirLowerer<'a> {
 
     /// Each variant's tag and whether its payload holds something owed;
     /// empty for a type with no variants.
+    /// `part` was read out of `whole` as the only payload of the variant
+    /// `whole` was tested to hold. When `whole` is a variable that must be
+    /// consumed, or such a part itself, record what `part`'s own variants
+    /// owe, so a test of `part`'s tag can prove the variable empty.
+    pub(super) fn note_sole_part(&mut self, whole: &MirOperand, part: crate::LocalId, checked: Option<&Type>) {
+        let MirOperand::Local(w) = whole else { return };
+        let Some(checked) = checked else { return };
+        if !self.builder.is_linear(*w) && !self.builder.has_part_variants(*w) {
+            return;
+        }
+        let variants = self.variant_debts(checked);
+        if !variants.is_empty() {
+            self.builder.note_part_variants(part, variants);
+        }
+    }
+
     pub(super) fn variant_debts(&self, ty: &Type) -> Vec<(u64, bool)> {
         use rask_stdlib::wrappers::{ABSENT_TAG, PRESENT_TAG};
         let linear = |t: &Type| self.ctx.type_defs.is_linear_value(t);

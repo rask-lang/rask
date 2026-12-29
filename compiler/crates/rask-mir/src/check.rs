@@ -1434,16 +1434,32 @@ impl Frame<'_> {
     /// leaves `o` owed (#2244).
     fn proves_empty(&self, bi: usize, to: BlockId) -> Option<LocalId> {
         let block = &self.func.blocks[bi];
-        let tag_of = |t: LocalId| {
-            block.statements.iter().rev().find_map(|s| match &s.kind {
+        // The tag read and the variants it chooses between: the variable's
+        // own, or those of the variable's only payload (`part_variants`).
+        // Usually read in this block; a guarded arm whose guard failed
+        // switches again on the tag read before the guard (#2711), so a tag
+        // read anywhere counts when the function reads it only once.
+        let tag_of = |t: LocalId| -> Option<(LocalId, &Vec<(u64, bool)>)> {
+            let read = |s: &crate::MirStmt| match &s.kind {
                 MirStmtKind::Assign { dst, rvalue: MirRValue::EnumTag { value: MirOperand::Local(l) } } if *dst == t => {
-                    self.linear(*l).or_else(|| self.part_of.get(l).copied())
+                    Some(*l)
                 }
                 _ => None,
-            })
+            };
+            let l = block.statements.iter().rev().find_map(read).or_else(|| {
+                let mut reads = self.func.blocks.iter().flat_map(|b| b.statements.iter()).filter(|s| {
+                    matches!(&s.kind, MirStmtKind::Assign { dst, .. } if *dst == t)
+                });
+                let only = reads.next()?;
+                reads.next().is_none().then_some(only).and_then(read)
+            })?;
+            match self.linear(l) {
+                Some(v) => Some((v, &self.func.linear_locals.get(&v)?.variants)),
+                None => Some((*self.part_of.get(&l)?, self.func.part_variants.get(&l)?)),
+            }
         };
         // The tags the edge allows, as (tested variable, allowed?).
-        let (v, allowed): (LocalId, Box<dyn Fn(u64) -> bool>) = match &block.terminator.kind {
+        let (v, allowed): ((LocalId, &Vec<(u64, bool)>), Box<dyn Fn(u64) -> bool>) = match &block.terminator.kind {
             MirTerminatorKind::Switch { value: MirOperand::Local(t), cases, default } => {
                 let v = tag_of(*t)?;
                 let listed: Vec<u64> = cases.iter().map(|(k, _)| *k).collect();
@@ -1487,7 +1503,7 @@ impl Frame<'_> {
             }
             _ => return None,
         };
-        let variants = &self.func.linear_locals.get(&v)?.variants;
+        let (v, variants) = v;
         if variants.is_empty() {
             return self.proves_part_empty(bi, to);
         }

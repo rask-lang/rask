@@ -522,6 +522,12 @@ pub struct MirFunction {
     pub linear_locals: std::collections::BTreeMap<LocalId, Owed>,
     /// Temporaries holding `none`: a linear variable given one owes nothing.
     pub empty_values: std::collections::BTreeSet<LocalId>,
+    /// A temporary holding the only payload of the variant its variable was
+    /// tested to hold, `Holder` in `Outer.In(Holder)`, with that payload's
+    /// own variant debts. Testing it for a variant that owes nothing
+    /// (`Outer.In(Holder.Empty)`) proves the variable empty, the way testing
+    /// the variable's own tag does.
+    pub part_variants: std::collections::BTreeMap<LocalId, Vec<(u64, bool)>>,
     /// Locals holding a field read that isn't Copy: a view of storage the
     /// struct still holds (mem.borrowing/S1). The temporary the read lands
     /// in, and a `let` bound straight to one.
