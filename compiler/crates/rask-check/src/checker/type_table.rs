@@ -1859,18 +1859,22 @@ impl TypeTable {
             ) => methods,
             _ => return fallback(),
         };
-        let own = self.own_arg_map(recv, id);
+        let args: &[GenericArg] = match recv {
+            Type::Generic { args, .. } => args,
+            _ => &[],
+        };
         let filed = self.filed_methods.get(&(id, method.to_string()));
         methods
             .iter()
             .filter(|m| m.decl.is_some())
             .filter(|m| m.name == method || filed.is_some_and(|f| f.contains(&m.name)))
             .find(|m| {
+                let names = self.header_names(&m.owner_patterns, &m.header_params, id, args);
                 m.params.len() == required.len()
                     && m.params
                         .iter()
                         .zip(&required)
-                        .all(|((t, _), r)| crate::interfaces::substitute_type(t, &own) == *r)
+                        .all(|((t, _), r)| crate::interfaces::substitute_type(t, &names) == *r)
             })
             .and_then(|m| m.decl)
             .or_else(fallback)
@@ -2214,11 +2218,40 @@ impl TypeTable {
         iface: &InterfaceIdent,
         asked: &[Type],
     ) -> bool {
-        let map = self.own_arg_map(ty, type_id);
         let Some(set) = self.conformances.get(&type_id) else { return false };
         set.iter()
             .filter(|k| k.iface == *iface && self.header_admits(ty, type_id, k))
-            .any(|k| self.conformance_args(k, &map).is_some_and(|declared| declared == asked))
+            .any(|k| {
+                let map = self.conformance_arg_map(ty, type_id, k);
+                self.conformance_args(k, &map).is_some_and(|declared| declared == asked)
+            })
+    }
+
+    /// What the names in the conformance filed as `key` stand for in `ty`.
+    /// The header's names, not the type's own parameters: under `Holder<Vec<T>>
+    /// implements Render<T>`, a `Holder<Vec<i64>>` has `T` = `i64`. Mapping the
+    /// type's own `T` to its whole argument asked for `Render<Vec<i64>>` and
+    /// refused a valid conformance (#2575).
+    fn conformance_arg_map(&self, ty: &Type, type_id: TypeId, key: &ConformanceKey) -> HashMap<String, Type> {
+        let (Some(headers), Type::Generic { args, .. }) = (self.conformance_headers.get(&(type_id, key.clone())), ty) else {
+            return self.own_arg_map(ty, type_id);
+        };
+        headers
+            .iter()
+            .find(|(patterns, header_params)| self.patterns_fit(patterns, header_params, type_id, args) != Fit::No)
+            .map(|(patterns, header_params)| self.header_names(patterns, header_params, type_id, args))
+            .unwrap_or_else(|| self.own_arg_map(ty, type_id))
+    }
+
+    /// `conformance_arg_map` for whichever declaration of `interface` holds
+    /// for `ty`: what a `where` clause on it is checked against.
+    pub fn conformance_names_at(&self, ty: &Type, type_id: TypeId, interface: &TypeExpr) -> HashMap<String, Type> {
+        let iface = self.written_interface_ident(interface);
+        self.conformances
+            .get(&type_id)
+            .and_then(|set| set.iter().find(|k| k.iface == iface && self.header_admits(ty, type_id, k)))
+            .map(|k| self.conformance_arg_map(ty, type_id, k))
+            .unwrap_or_else(|| self.own_arg_map(ty, type_id))
     }
 
     /// A conformance key's arguments as types, with `map` put in for the
@@ -2692,11 +2725,39 @@ impl TypeTable {
 
     /// `header_fit` for a header given by its patterns and parameter names.
     pub fn patterns_fit(&self, patterns: &[TypeExpr], header_params: &[String], base: TypeId, args: &[GenericArg]) -> Fit {
+        self.patterns_fit_binding(patterns, header_params, base, args).0
+    }
+
+    /// What the names in a block's header stand for in one instance:
+    /// `Holder<Vec<T>>` read against `Holder<Vec<i64>>` has `T` = `i64`. A
+    /// header of bare parameters (no patterns kept) names the type's own
+    /// parameters in order. Mapping the type's own `T` to its whole argument
+    /// instead made a block on `Holder<Vec<T>>` see `T` as `Vec<i64>` (#2575).
+    pub fn header_names(&self, patterns: &[TypeExpr], header_params: &[String], base: TypeId, args: &[GenericArg]) -> HashMap<String, Type> {
         if patterns.is_empty() {
-            return Fit::Yes;
+            let params = self.get(base).map(|d| d.type_params()).unwrap_or(&[]);
+            if params.len() != args.len() {
+                return HashMap::new();
+            }
+            return params.iter().zip(args).map(|(p, GenericArg::Type(t))| (p.clone(), (**t).clone())).collect();
+        }
+        self.patterns_fit_binding(patterns, header_params, base, args).1
+    }
+
+    /// `patterns_fit`, and what each of the header's names met:
+    /// `Holder<Vec<T>>` against `Holder<Vec<i64>>` binds `T` to `i64`.
+    fn patterns_fit_binding(
+        &self,
+        patterns: &[TypeExpr],
+        header_params: &[String],
+        base: TypeId,
+        args: &[GenericArg],
+    ) -> (Fit, HashMap<String, Type>) {
+        if patterns.is_empty() {
+            return (Fit::Yes, HashMap::new());
         }
         if patterns.len() != args.len() {
-            return Fit::No;
+            return (Fit::No, HashMap::new());
         }
         let params = self.get(base).map(|d| d.type_params().to_vec()).unwrap_or_default();
         let is_param = |n: &str| header_params.iter().any(|p| p == n) || params.iter().any(|p| p == n);
@@ -2705,11 +2766,12 @@ impl TypeTable {
             .iter()
             .zip(args)
             .all(|(pattern, GenericArg::Type(actual))| self.pattern_fits(pattern, actual, &is_param, &mut state));
-        match (fits, state.open) {
+        let fit = match (fits, state.open) {
             (false, _) => Fit::No,
             (true, false) => Fit::Yes,
             (true, true) => Fit::Open,
-        }
+        };
+        (fit, state.binds)
     }
 
     /// One header argument against the receiver's. Compared as written
