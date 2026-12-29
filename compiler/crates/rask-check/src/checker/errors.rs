@@ -1142,6 +1142,9 @@ pub enum TypeError {
         ty: String,
         method: String,
         first: Span,
+        /// For two `extend` blocks with different headers: the instance
+        /// both fit (`Opt<string>` for `Opt<T>` and `Opt<string>`).
+        meets_at: Option<String>,
         span: Span,
     },
 

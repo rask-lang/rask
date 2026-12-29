@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Two `extend` blocks with different headers may each define a method only
+// while no instance fits both (MN2). `Opt<T>` and `Opt<string>` both fit
+// `Opt<string>`, and a call took whichever came first, so the other body
+// never ran (#2590). A `where` clause narrows a block: `Opt<T> where T: Show`
+// doesn't fit `Opt<string>`. Headers that never meet (`Opt<i64>` and
+// `Opt<string>`, `Two<A, A>` and `Two<i64, string>`, `Holder<Vec<T>>` and
+// `Holder<T?>`) stay legal.
+interface Show {
+    func show(self) -> string
+}
+struct Item {
+    n: i64
+}
+Item implements Show {
+    public func show(self) -> string { return "i" }
+}
+enum Opt<T> {
+    Some(T)
+    Nothing
+}
+extend Opt<string> {
+    public func a(self) -> string { return "str" }
+}
+extend Opt<T> {
+    public func a(self) -> string { return "generic" }  // ERROR E0898
+}
+extend Opt<i64> {
+    public func b(self) -> string { return "i64" }
+}
+extend Opt<string> {
+    public func b(self) -> string { return "str" }
+}
+extend Opt<T> where T: Show {
+    public func c(self) -> string { return "show" }
+}
+extend Opt<string> {
+    public func c(self) -> string { return "str" }
+}
+extend Opt<T> where T: Show {
+    public func d(self) -> string { return "show" }
+}
+extend Opt<Item> {
+    public func d(self) -> string { return "item" }  // ERROR E0898
+}
+struct Two<A, B> {
+    a: A
+    b: B
+}
+extend Two<A, A> {
+    public func e(self) -> string { return "same" }
+}
+extend Two<i64, string> {
+    public func e(self) -> string { return "mixed" }
+}
+extend Two<A, B> {
+    public func f(self) -> string { return "any" }
+}
+extend Two<i64, i64> {
+    public func f(self) -> string { return "ii" }  // ERROR E0898
+}
+struct Holder<T> {
+    h: T
+}
+extend Holder<Vec<T>> {
+    public func g(self) -> string { return "vec" }
+}
+extend Holder<Vec<i64>> {
+    public func g(self) -> string { return "vec i64" }  // ERROR E0898
+}
+extend Holder<Vec<T>> {
+    public func k(self) -> string { return "vec" }
+}
+extend Holder<T?> {
+    public func k(self) -> string { return "opt" }
+}
+func main() {
+    let o: Opt<i64> = Opt.Some(1)
+    println(o.b())
+}

@@ -4424,7 +4424,7 @@ fn all_fit(verdicts: impl Iterator<Item = Option<bool>>) -> Option<bool> {
 }
 
 /// Does `ty` name the type parameter `name` anywhere inside it?
-fn mentions_param(ty: &Type, name: &str) -> bool {
+pub(super) fn mentions_param(ty: &Type, name: &str) -> bool {
     match ty {
         Type::UnresolvedNamed(n) => n == name,
         Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => args.iter().any(|a| match a {
