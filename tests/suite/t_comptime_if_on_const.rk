@@ -7,6 +7,13 @@ const DEBUG = false
 const LEVEL: u8 = 3
 const MODE = "fast"
 
+// A const may name one declared after it.
+const VERBOSE = LIMIT > 7
+const LIMIT: i64 = 4
+
+enum Speed { Fast, Slow }
+const SPEED = Speed.Fast
+
 func debug_only() -> i64 {
     comptime if DEBUG {
         let wrong: string = 5
@@ -41,6 +48,22 @@ func as_value() -> i64 {
     return v + 1
 }
 
+func verbose_only() -> i64 {
+    comptime if VERBOSE {
+        let wrong: string = 5
+        return wrong
+    }
+    return 2
+}
+
+func by_speed() -> i64 {
+    comptime if SPEED == Speed.Slow {
+        let wrong: string = 5
+        return wrong
+    }
+    return 3
+}
+
 // The taken branch keeps its own scope: `inner` here is not the one after.
 func scoped() -> i64 {
     let inner = 1
@@ -56,6 +79,8 @@ test "the dropped branch is not type-checked" {
     assert leveled() == 7
     assert chain() == "fast"
     assert as_value() == 43
+    assert verbose_only() == 2
+    assert by_speed() == 3
 }
 
 test "the taken branch is a block of its own" {

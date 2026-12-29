@@ -6064,6 +6064,7 @@ impl<'a> MirLowerer<'a> {
         lowerer.const_facts = rask_ast::comptime_if::const_facts_keyed(
             module_consts.iter().map(|(key, c, _)| (key.as_str(), &c.init, c.ty.as_ref().and_then(|t| t.bare_name()))),
             &|node| ctx.const_key_at(node),
+            &|_| None,
         )
         .into_iter()
         .collect();

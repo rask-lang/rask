@@ -21,7 +21,7 @@ use rask_ast::comptime_if::{self, Fact};
 use rask_ast::decl::{Decl, DeclKind};
 use rask_ast::expr::{Expr, ExprKind};
 use rask_ast::stmt::{Stmt, StmtKind};
-use rask_ast::NodeId;
+use rask_ast::{NodeId, Span};
 use rask_resolve::{ResolvedProgram, SymbolKind};
 
 /// Replace each decided `comptime if` in `decls` by the branch it takes.
@@ -44,6 +44,30 @@ pub(crate) fn decide(decls: &mut [Decl], resolved: &ResolvedProgram) -> HashSet<
         }
     };
     let key_at = |node: NodeId| const_of(node).and_then(|d| keys.get(&d)).map(String::as_str);
+    // Each enum's payload-less variants, under its declaration's span (what
+    // resolution gives the enum's symbol) and keyed by its declaration id,
+    // so two packages' `Mode` stay apart.
+    let enums: Vec<(Span, String, HashSet<String>)> = decls
+        .iter()
+        .filter_map(|d| match &d.kind {
+            DeclKind::Enum(e) => Some((
+                d.span,
+                d.id.0.to_string(),
+                e.variants.iter().filter(|v| v.fields.is_empty()).map(|v| v.name.clone()).collect(),
+            )),
+            _ => None,
+        })
+        .collect();
+    // `Mode.Fast`, `libpkg.Mode.Fast`: the path's head resolves to the enum.
+    let variant = |e: &Expr| -> Option<Fact> {
+        let ExprKind::Field { object, field, .. } = &e.kind else { return None };
+        let sym = resolved.symbols.get(*resolved.resolutions.get(&object.id)?)?;
+        if !matches!(sym.kind, SymbolKind::Enum { .. }) {
+            return None;
+        }
+        let (_, ty, plain) = enums.iter().find(|(span, ..)| *span == sym.span)?;
+        plain.contains(field).then(|| Fact::Variant { ty: ty.clone(), variant: field.clone() })
+    };
     let facts = comptime_if::const_facts_keyed(
         decls.iter().filter_map(|d| match &d.kind {
             DeclKind::Const(c) => Some((
@@ -54,6 +78,7 @@ pub(crate) fn decide(decls: &mut [Decl], resolved: &ResolvedProgram) -> HashSet<
             _ => None,
         }),
         &key_at,
+        &variant,
     );
     if facts.is_empty() {
         return HashSet::new();
@@ -61,7 +86,7 @@ pub(crate) fn decide(decls: &mut [Decl], resolved: &ResolvedProgram) -> HashSet<
     let mut fold = Fold {
         fact: &mut |e: &Expr| match &e.kind {
             ExprKind::Ident(_) => facts.get(key_at(e.id)?).cloned(),
-            _ => None,
+            _ => variant(e),
         },
         decided: HashSet::new(),
     };
