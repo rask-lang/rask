@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // Compile Error: a pointer made by `&x` outliving `x`
-// Rejects: returning `&x`, and using it after `x` moves or its block ends
+// Rejects: returning `&x` or `&param`, using `&x` after `x` moves or its
+// block ends, a pointer made through `&v` or by `&v[i]` after `v` grows, and
+// replacing `v` through `&v` under a `for mutate` loop
 //
 // `&x` points at the variable itself. Assigning to `x` keeps the slot, but
 // a move takes the value somewhere else and the end of the block frees the
-// slot, so the pointer has nothing left to read (#2607).
+// slot, so the pointer has nothing left to read (#2607). A borrowed
+// parameter's slot may be a copy, so it is this frame's. What's reached
+// through `&v`, like the buffer, is `v`'s and moves when `v` grows.
 
 struct Box2 { v: Vec<i64> }
 
@@ -31,9 +35,49 @@ func after_block() {
     println("{unsafe *p}")             // [E0929]
 }
 
+func param_slot(n: i64) -> *i64 {
+    return &n                          // [E0930]
+}
+
+func through_slot() {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    let p = &v
+    let d = unsafe (*p).as_ptr()
+    for i in 0..1000 {
+        v.push(i)
+    }
+    println("{unsafe *d}")             // [E0929]
+}
+
+func element() {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    let e = &v[0]
+    for i in 0..1000 {
+        v.push(i)
+    }
+    println("{unsafe *e}")             // [E0929]
+}
+
+func under_loop() {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    let p = &v
+    for mutate item in v {
+        let old = unsafe p.replace(Vec.new())   // [E0931]
+        item = item + 1
+    }
+}
+
 func main() {
     let p = leak()
     println("{unsafe *p}")
     after_move()
     after_block()
+    let q = param_slot(1)
+    println("{unsafe *q}")
+    through_slot()
+    element()
+    under_loop()
 }

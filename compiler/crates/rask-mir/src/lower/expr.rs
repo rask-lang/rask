@@ -4769,15 +4769,18 @@ impl<'a> MirLowerer<'a> {
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Unreachable));
         self.builder.switch_to_block(ok);
 
-        let data = self.builder.alloc_temp(MirType::Ptr);
+        let data = self.builder.alloc_temp(MirType::RawPtr);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(data),
             func: FunctionRef::native("Vec_as_mut_ptr".to_string()),
             args: vec![vec],
         }));
+        // The element's address points into the vector, so it dies when
+        // the vector's buffer moves (mem.unsafe/PT3).
+        self.builder.mark_points_into_args(data);
         let offset = bin(self, Op::Mul, idx, MirOperand::Constant(MirConst::Int(elem_size)), MirType::I64);
-        let addr = bin(self, Op::Add, MirOperand::Local(data), offset, MirType::Ptr);
-        Ok((addr, MirType::Ptr))
+        let addr = bin(self, Op::Add, MirOperand::Local(data), offset, MirType::RawPtr);
+        Ok((addr, MirType::RawPtr))
     }
 
     /// A bitfield's value out of its loaded storage unit: shifted down and
