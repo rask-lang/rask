@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `try` between a borrowing task's spawn and its join would leave with
+// the task still pointing at `left` (conc.async/B1). E0881 points at the shape
+// that works, not at `ensure t.join()`, which makes the task carry `left`.
+struct Big { n: i64 }
+extend Big {
+    func message(self) -> string { return "big" }
+}
+
+func work(mutate v: Vec<i64>) { v.push(1) }
+func other(mutate v: Vec<i64>) -> void or Big {
+    v.push(2)
+    if v.len() > 5 { return Big(n: 1) }
+}
+
+func run(mutate left: Vec<i64>, mutate right: Vec<i64>) -> void or Big {
+    using Multitasking {
+        let t = spawn { work(mutate left) }
+        // ERROR: a `try` before the borrowing join [E0881]
+        try other(mutate right)
+        t.join() catch _ => return Big(n: 2)
+    }
+}
+
+func main() {
+    mut a: Vec<i64> = Vec.new()
+    mut b: Vec<i64> = Vec.new()
+    run(mutate a, mutate b) catch _ => {}
+    println("{a.len()} {b.len()}")
+}

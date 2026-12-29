@@ -158,6 +158,18 @@ impl std::ops::BitOrAssign for Runtimes {
 /// Per-function effect results keyed by qualified function name.
 pub type EffectMap = HashMap<String, Effects>;
 
+/// The functions each function calls directly, by the same names as
+/// `EffectMap`. What says which callee an effect came through.
+pub type CallGraph = HashMap<String, std::collections::HashSet<String>>;
+
+/// Effect inference's answer for a program.
+#[derive(Debug, Clone, Default)]
+pub struct EffectReport {
+    pub effects: EffectMap,
+    pub warnings: Vec<EffectWarning>,
+    pub calls: CallGraph,
+}
+
 /// CC2 through a type parameter (comp.effects/INF1). Per generic function, the
 /// methods it calls on a type parameter, each with the runtimes no block
 /// installs around that call. Whether the body spawns depends on the type a
@@ -194,7 +206,7 @@ pub type CMacros = HashMap<String, rask_ast::decl::CMacroBody>;
 ///
 /// The stdlib's bodies are inferred too, so a call into it carries what the
 /// body does; warnings (CW1/CW2) are only about the program's own code.
-/// Returns the per-function effect map and those warnings. Call after type
+/// Returns the per-function effect map, the call graph and those warnings. Call after type
 /// checking, with what it resolved — no AST modifications. `warn` is the opt-in
 /// warnings the command line turned on.
 pub fn infer_effects(
@@ -203,11 +215,18 @@ pub fn infer_effects(
     targets: &CallTargets,
     c_macros: &CMacros,
     warn: &[String],
-) -> (EffectMap, Vec<EffectWarning>) {
-    let (effects, runtime_only, param_needs) = infer::infer_with_reach(program, stdlib, targets, c_macros);
+) -> EffectReport {
+    let inferred = infer::infer_with_reach(program, stdlib, targets, c_macros);
     let warn_prints = warn.iter().any(|w| w == "blocking_print");
-    let warnings = warnings::detect(program, &effects, &runtime_only, &param_needs, targets, warn_prints);
-    (effects, warnings)
+    let warnings = warnings::detect(
+        program,
+        &inferred.effects,
+        &inferred.runtime_only,
+        &inferred.param_needs,
+        targets,
+        warn_prints,
+    );
+    EffectReport { effects: inferred.effects, warnings, calls: inferred.calls }
 }
 
 /// The effect-map key of every function the declarations hold, the way
@@ -243,7 +262,7 @@ pub(crate) fn borrowing_joins(decls: &[Decl]) -> std::collections::HashSet<rask_
             rask_ast::tasks::all_windows(body)
                 .iter()
                 .filter(|w| matches!(w.spawn.kind, rask_ast::expr::ExprKind::Spawn { target: rask_ast::expr::SpawnTarget::Pool, .. }))
-                .map(|w| w.join_call.id),
+                .flat_map(|w| std::iter::once(w.join_call.id).chain(w.cancels.iter().map(|c| c.id))),
         );
     };
     for decl in decls {

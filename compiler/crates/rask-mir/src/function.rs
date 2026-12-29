@@ -262,6 +262,9 @@ pub struct View {
     /// Bound with `mut`.
     pub mutable: bool,
     pub kind: ViewKind,
+    /// A payload a pattern bound (`Running(job)`): the place it was bound
+    /// out of, `m.state`, which is what a write has to name to free it.
+    pub bound_out_of: Option<String>,
     /// The generic body as written copies this value; only this copy of it,
     /// at the caller's type, lends it (type.generics/G1b).
     pub by_instance: bool,
@@ -487,6 +490,23 @@ pub struct Owed {
     pub variants: Vec<(u64, bool)>,
 }
 
+/// How a sequence loop's body leaves each pass. The sequence calls the body
+/// again after `next`, so whatever of the enclosing frame's the body gave
+/// away on the way there is gone on the next pass, as round a loop's back
+/// edge. `returns` leaves the enclosing function (`return`), `outer` a loop
+/// further out (`break outer`); the enclosing frame tells them apart by the
+/// flag the body raised. A `break` or the sequence running out lands it
+/// after the loop like `next` does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeqBody {
+    pub next: BlockId,
+    pub returns: BlockId,
+    pub outer: BlockId,
+    /// The body's view of the flag it raises to say how it left: 1 for
+    /// `return`, `OUTER_EXIT_BASE + i` for the `i`th labelled exit.
+    pub flag: Option<LocalId>,
+}
+
 /// MIR function
 #[derive(Debug, Clone)]
 pub struct MirFunction {
@@ -678,6 +698,9 @@ pub struct MirFunction {
     /// keeps the item is settled from the body once the program is lowered
     /// (`callee_keeps::settle_loop_item_modes`).
     pub item_mode_from_body: bool,
+    /// A `for` loop's body lowered as a sequence's callback: the blocks it
+    /// leaves by.
+    pub seq_body: Option<SeqBody>,
     /// The declaration this was lowered from, where a stack overflow in it
     /// is reported. `Span::new(0, 0)` for one lowering made up.
     pub span: rask_ast::Span,

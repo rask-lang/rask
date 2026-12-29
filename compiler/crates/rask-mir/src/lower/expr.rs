@@ -4021,6 +4021,7 @@ impl<'a> MirLowerer<'a> {
             bound: None,
             mutable: false,
             kind,
+            bound_out_of: None,
             by_instance: self.ctx.moves_by_instance(expr.id),
         };
         self.builder.note_view(dst, view);
@@ -4177,6 +4178,7 @@ impl<'a> MirLowerer<'a> {
             bound: None,
             mutable: false,
             kind: crate::ViewKind::Field,
+            bound_out_of: None,
             by_instance,
         };
         self.builder.note_view(*t, view);
@@ -4273,19 +4275,14 @@ impl<'a> MirLowerer<'a> {
             }
             _ => object,
         };
-        let (base, fields) = Self::peel_field_path(object);
-        let Some(root) = base.name().filter(|n| self.locals.contains_key(*n)) else { return };
-        let holder = std::iter::once(root).chain(fields).collect::<Vec<_>>().join(".");
+        // The holder can itself be an element: in `c[1][0]` the box lives in
+        // `c[1]`, which lives in `c`. Stopping at fields only, a nested index
+        // found no named root, recorded nothing, and `drop(c[1][0])` freed a
+        // box `c` frees again (#2477).
+        let Some((root, holder)) = self.held_place_text(object) else { return };
         let path = match call {
             Some(m) => format!("{holder}.{m}(…)"),
-            None => match &expr.kind {
-                ExprKind::Index { index, .. } => match &index.kind {
-                    ExprKind::Int(n, _) => format!("{holder}[{n}]"),
-                    ExprKind::Ident(n) => format!("{holder}[{n}]"),
-                    _ => format!("{holder}[…]"),
-                },
-                _ => format!("{holder}[…]"),
-            },
+            None => format!("{holder}{}", index_text(expr)),
         };
         let defs = &self.ctx.type_defs;
         let lender = match self.ctx.lookup_raw_type(object.id).as_deref() {
@@ -4301,10 +4298,29 @@ impl<'a> MirLowerer<'a> {
             bound: None,
             mutable: false,
             kind: crate::ViewKind::Element { holder, lender },
+            bound_out_of: None,
             by_instance: self.ctx.moves_by_instance(expr.id),
         };
         self.builder.note_view(*t, view);
         self.expr_views.insert(expr.id, *t);
+    }
+
+    /// A place written as a variable followed by fields and indexes
+    /// (`c`, `s.rows`, `c[1]`, `g.cells[i].items`): the variable, and the
+    /// place as the program wrote it.
+    fn held_place_text<'e>(&self, place: &'e Expr) -> Option<(&'e str, String)> {
+        match &place.kind {
+            ExprKind::Ident(n) if self.locals.contains_key(n.as_str()) => Some((n.as_str(), n.clone())),
+            ExprKind::Field { object, field, .. } => {
+                let (root, text) = self.held_place_text(object)?;
+                Some((root, format!("{text}.{field}")))
+            }
+            ExprKind::Index { object, .. } => {
+                let (root, text) = self.held_place_text(object)?;
+                Some((root, format!("{text}{}", index_text(place))))
+            }
+            _ => None,
+        }
     }
 
     fn lower_field(&mut self, expr: &Expr, object: &Expr, field: &str) -> Result<TypedOperand, LoweringError> {
@@ -5241,6 +5257,7 @@ impl<'a> MirLowerer<'a> {
                                     bound: None,
                                     mutable: false,
                                     kind: crate::ViewKind::Field,
+                                    bound_out_of: None,
                                     by_instance: false,
                                 };
                                 self.builder.note_view(tmp, view);
@@ -9918,6 +9935,33 @@ impl<'a> MirLowerer<'a> {
         let vec_ty = MirType::SimdVector { elem: Box::new(out_elem.clone()), lanes };
         let result = self.builder.alloc_temp(vec_ty.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: result }));
+        // An operation whose vector instruction gives each lane the scalar
+        // instruction's bits stays whole, for codegen to emit as vector
+        // instructions (type.simd/DT1). The rest are one scalar operation
+        // per lane, below.
+        let whole = match &op {
+            Op::Binary(bin, rhs, rhs_is_vector) => Some((
+                crate::LaneOp::Binary(*bin),
+                Some(if *rhs_is_vector {
+                    crate::LaneRight::Vector(rhs.clone())
+                } else {
+                    crate::LaneRight::Scalar(rhs.clone())
+                }),
+            )),
+            Op::Unary(un) => Some((crate::LaneOp::Unary(*un), None)),
+            Op::Copy => None,
+        };
+        if let Some((lane_op, right)) = whole.filter(|(o, _)| o.takes_whole_vectors(elem)) {
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::LaneOp {
+                dst: result,
+                op: lane_op,
+                left: obj_op.clone(),
+                right,
+                elem: elem.clone(),
+                lanes,
+            }));
+            return Ok(Some((MirOperand::Local(result), vec_ty)));
+        }
         let lane_of = |this: &mut Self, base: &MirOperand, i: u32| -> MirOperand {
             let lane = this.builder.alloc_temp(elem.clone());
             this.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
@@ -14044,6 +14088,18 @@ pub(crate) fn scalar_render_fn(ty: &MirType) -> &'static str {
         MirType::Bool => "rask_bool_to_string",
         MirType::Char => "rask_char_to_string",
         _ => "rask_i64_to_string",
+    }
+}
+
+/// `[0]`, `[i]` or `[…]`: how an index reads in a message.
+fn index_text(expr: &Expr) -> String {
+    match &expr.kind {
+        ExprKind::Index { index, .. } => match &index.kind {
+            ExprKind::Int(n, _) => format!("[{n}]"),
+            ExprKind::Ident(n) => format!("[{n}]"),
+            _ => "[…]".to_string(),
+        },
+        _ => "[…]".to_string(),
     }
 }
 

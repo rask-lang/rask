@@ -42,7 +42,6 @@ Rask uses words where other languages use symbols:
 | Error propagation | `try expr` | `expr?` |
 | Handle it here | `x ?? v` (absent) / `r catch e => f(e)` (failed) | one operator for both shapes |
 | Leave the function | `try x`, `x ?? return E` | an unmarked `return` mid-expression |
-| Ownership transfer | `own value` | implicit move |
 | Pattern check | `if x? as v { … }` | `let Some(v) = x` |
 | Result type | `T or E` | `Result<T, E>` |
 

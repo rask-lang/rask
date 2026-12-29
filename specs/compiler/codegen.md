@@ -191,7 +191,7 @@ only way to append.
 |-----------|-----|
 | **Thread** | `rask_spawn_raw(func, env) -> Handle` |
 | **Thread pool** | `rask_thread_pool_new(n)`, `rask_thread_pool_submit(pool, func, env)` |
-| **Channels** | `rask_channel_buffered(n)`, `rask_channel_unbuffered()` — MPSC, send transfers ownership |
+| **Channels** | `rask_channel_buffered(n)`, `rask_channel_unbuffered()` — multi-producer, multi-consumer (a value goes to one receiver, `conc.async/CH5`), send transfers ownership |
 | **Join** | `rask_thread_join(handle) -> Result` |
 
 ## C ABI

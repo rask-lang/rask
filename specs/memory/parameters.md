@@ -408,7 +408,7 @@ Builder.new()
 <!-- test: skip -->
 ```rask
 apply_damage(mutate player, 10) // in source — nothing to ghost
-consume(user)                   // IDE shows: consume(user)  [nothing if own written]
+consume(user)                   // IDE shows: consume(user)  « moves user
 process(data)                   // IDE shows nothing (borrow is default, no annotation)
 ```
 

@@ -172,13 +172,19 @@ pub struct GradualCopies {
     pub methods: Vec<(NodeId, FnDecl)>,
     /// The functions and methods that only exist as copies.
     pub replaced: HashSet<NodeId>,
+    /// Each copy's `FnDecl` id against the function or method it was made
+    /// from, in the order the copies were made. What a reader is shown for an untyped
+    /// function is its copies' signatures (type.gradual/IS3).
+    pub copy_of: Vec<(NodeId, NodeId)>,
 }
 
 impl GradualCopies {
     /// The program as compiled: the originals that only exist as copies
     /// taken out, the copies put in.
-    pub fn place(self, decls: &mut Vec<Decl>) {
-        place_copies(decls, &self.replaced, self.copies, &self.methods);
+    /// `copy_of` stays, for the tools that show which copy came from where.
+    pub fn place(&mut self, decls: &mut Vec<Decl>) {
+        let methods = std::mem::take(&mut self.methods);
+        place_copies(decls, &std::mem::take(&mut self.replaced), std::mem::take(&mut self.copies), &methods);
     }
 }
 
@@ -1072,8 +1078,15 @@ impl TypeChecker {
                 self.resolved.link_symbols.insert(id, format!("{base}${k}"));
             }
         }
-        let (copies, methods) = self.copies_by_home(self.gradual.copies.iter().filter(|c| c.merged_into.is_none()));
-        GradualCopies { copies, methods, replaced: self.replaced_originals() }
+        let kept = || self.gradual.copies.iter().filter(|c| c.merged_into.is_none());
+        let copy_of = kept()
+            .filter_map(|c| match (&c.decl.kind, &self.gradual.fns[&c.of].kind) {
+                (DeclKind::Fn(copy), DeclKind::Fn(original)) => Some((copy.id, original.id)),
+                _ => None,
+            })
+            .collect();
+        let (copies, methods) = self.copies_by_home(kept());
+        GradualCopies { copies, methods, replaced: self.replaced_originals(), copy_of }
     }
 
     /// A method's copy, once its types are settled: the signature calls

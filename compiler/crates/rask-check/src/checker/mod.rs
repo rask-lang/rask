@@ -433,6 +433,9 @@ pub struct TypeChecker {
     /// was (`const_branches`). One that leaves the function doesn't make
     /// the code after it dead: the source holds the other branch too.
     pub(super) decided_branches: std::collections::HashSet<NodeId>,
+    /// The `comptime if`s emptied for the driver's first check
+    /// (`const_branches::Decided::blanked`).
+    pub(super) blanked_branches: std::collections::HashSet<NodeId>,
     /// A `x?.m(…)` receiver binding → how `x` was written, when it's a path.
     pub(super) chain_receivers: HashMap<String, Option<String>>,
     /// SymbolId → type param names for generic functions.
@@ -942,6 +945,7 @@ impl TypeChecker {
             waiting_conformance_calls: HashMap::new(),
             operator_calls: std::collections::HashSet::new(),
             decided_branches: std::collections::HashSet::new(),
+            blanked_branches: std::collections::HashSet::new(),
             chain_receivers: HashMap::new(),
             fn_type_params: HashMap::new(),
             fn_comptime_params: HashMap::new(),
@@ -1620,6 +1624,7 @@ impl TypeChecker {
                 .collect(),
             arm_widenings,
             c_fn_pointers: std::mem::take(&mut self.c_fn_pointers).into_keys().collect(),
+            blanked_comptime_ifs: std::mem::take(&mut self.blanked_branches),
             c_contexts: std::mem::take(&mut self.c_contexts),
             c_macro_calls: std::mem::take(&mut self.c_macro_calls),
             c_macro_bodies: self
@@ -1988,13 +1993,15 @@ pub fn typecheck(
     decls: &mut Vec<Decl>,
     operator_calls: &std::collections::HashSet<NodeId>,
     target: rask_ast::Target,
+    calls: &crate::CallConditions,
 ) -> (TypedProgram, Vec<TypeError>) {
     let resolved = drop_module_qualifiers(resolved, decls);
     write_header_params(&resolved, decls);
-    let decided_branches = crate::const_branches::decide(decls, &resolved);
+    let decided = crate::const_branches::decide(decls, &resolved, calls);
     let mut checker = TypeChecker::new(resolved, target);
     checker.operator_calls = operator_calls.clone();
-    checker.decided_branches = decided_branches;
+    checker.decided_branches = decided.taken;
+    checker.blanked_branches = decided.blanked;
     // Stdlib types register first so a program declaration of the same name
     // shadows rather than overwrites.
     let mut stdlib_decls = rask_stdlib::StubRegistry::checked_decls();
@@ -2028,8 +2035,9 @@ pub fn typecheck(
             rask_ast::decl::DeclKind::Fn(_) | rask_ast::decl::DeclKind::Impl(_) | rask_ast::decl::DeclKind::Extern(_))))
         .collect();
     let (mut typed, mut errors) = checker.check_lenient_with_stdlib(&bodies, decls);
-    // Functions checked per call are compiled as their copies.
-    std::mem::take(&mut typed.gradual).place(decls);
+    // Functions checked per call are compiled as their copies. Which copy
+    // came from which function stays on `typed` for the tools that show it.
+    typed.gradual.place(decls);
     errors.extend(crate::unused_results::unused_results(decls, &typed));
     errors.extend(crate::unused_results::unused_results(&bodies, &typed));
     typed.item_terminals = crate::lent_items::item_terminals(&[stdlib_decls, decls]);
