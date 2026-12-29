@@ -723,7 +723,10 @@ impl<'a> MirLowerer<'a> {
                     carried: access == crate::CaptureAccess::Owned && !cap.lent,
                     cloneable: cap.lent
                         || checked.as_ref().is_none_or(|t| self.ctx.cloneable(t)),
-                    param: self.builder.borrowed_param(*outer_id),
+                    // What this frame was lent stays lent in the closure,
+                    // including a parameter that reached this frame as a
+                    // capture itself (#2549).
+                    param: self.builder.lent_param(*outer_id).map(|(d, _)| d),
                 });
             }
             closure_locals.insert(name.clone(), (local_id, ty.clone()));

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // Compile Error: giving away a borrowed parameter inside a `for` over a sequence
-// Rejects: a parameter without `take` handed out from the body of a loop over `s.chars()`, `m.keys()` or a `Sequence<T>`
+// Rejects: a parameter without `take` handed out from the body of a loop over `s.chars()`, `m.keys()` or a `Sequence<T>`,
+// directly, through a closure or to a spawned task
 //
 // The body is lowered as the callback the sequence calls, so the parameter
 // reaches it as a capture, and that capture wasn't marked as lent. The
@@ -69,6 +70,37 @@ func nested(p: Pet, s: string) -> Vec<Pet> {
         }
     }
     return out
+}
+
+// A closure between the function and the loop: the parameter reaches the
+// loop body as a capture of a capture.
+func through_closure(p: Pet, s: string) -> usize {
+    mut out: Vec<Pet> = Vec.new()
+    let g = || {
+        for d in s.chars() {
+// ERROR: still the caller's [E0835]
+            out.push(p)
+        }
+    }
+    g()
+    return out.len()
+}
+
+func eat(take p: Pet) -> usize {
+    return p.tags.len()
+}
+
+// A task spawned in the body can't carry the parameter off either.
+func spawned(p: Pet, s: string) -> usize {
+    mut t: usize = 0
+    using Multitasking {
+        for c in s.chars() {
+// ERROR: the task would outlive the loan [E0982]
+            let h = spawn { eat(p) }
+            t += h.join()!
+        }
+    }
+    return t
 }
 
 // Legal: reading the parameter, a Copy parameter, a copy of it.
