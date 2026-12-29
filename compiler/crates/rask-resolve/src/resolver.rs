@@ -2468,8 +2468,10 @@ impl Resolver {
         // Every function and method passes through here wherever it's
         // written, so no signature can miss the check.
         self.push_type_params(Self::declared_type_params(&fn_decl.type_params));
-        for ty in fn_decl.params.iter().filter_map(|p| p.ty.as_ref()) {
-            self.check_type_annotation(ty, fn_decl.span);
+        for p in &fn_decl.params {
+            if let Some(ty) = &p.ty {
+                self.check_type_annotation(ty, p.name_span);
+            }
         }
         if let Some(ret) = &fn_decl.ret_ty {
             self.check_type_annotation(ret, fn_decl.span);
@@ -3304,16 +3306,23 @@ impl Resolver {
 
     /// IM1 for a type annotation: every stdlib type it names needs its import.
     /// A dotted path is rooted at its first segment: `time.Duration` needs
-    /// `time` in scope and says nothing about a bare `Duration`.
+    /// `time` in scope and says nothing about a bare `Duration`. A path
+    /// through a package (`libpkg.Dog`, `c.Rect`) must name one of its
+    /// members.
     fn check_type_annotation(&mut self, ty: &TypeExpr, span: Span) {
         if self.stdlib_mode {
             return;
         }
-        let mut names: Vec<String> = Vec::new();
-        ty.walk_paths(&mut |path| names.push(path[0].clone()));
-        names.retain(|n| !self.is_type_param(n));
-        for name in names {
-            self.report_missing_import(&name, span);
+        let mut paths: Vec<Vec<String>> = Vec::new();
+        ty.walk_paths(&mut |path| paths.push(path.to_vec()));
+        paths.retain(|p| !self.is_type_param(&p[0]));
+        for path in paths {
+            self.report_missing_import(&path[0], span);
+            let [pkg, member] = path.as_slice() else { continue };
+            let Some(sym) = self.scopes.lookup(pkg).and_then(|id| self.symbols.get(id)) else { continue };
+            if let SymbolKind::ExternalPackage { package_id } = sym.kind {
+                self.package_member(package_id, pkg, member, span);
+            }
         }
     }
 

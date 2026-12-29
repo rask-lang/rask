@@ -188,10 +188,6 @@ pub struct TypeChecker {
     pub(super) ctx: InferenceContext,
     /// Types assigned to nodes.
     pub(super) node_types: HashMap<NodeId, Type>,
-    /// The `import c` aliases (`c`, or `mylib` under `as mylib`). Every name
-    /// the header has was rewritten to its declaration before resolve, so a
-    /// dotted type still under one names nothing.
-    pub(super) c_namespaces: std::collections::HashSet<String>,
     /// Bindings of the `comptime for` loops enclosing the code being checked.
     /// `has<A>()`, `get<A>()` and `is<T>()` on a reflect item are answered
     /// while the loop unrolls, so only these may ask them.
@@ -870,7 +866,6 @@ impl TypeChecker {
             ctx: InferenceContext::new(),
             node_types: HashMap::new(),
             node_origins: HashMap::new(),
-            c_namespaces: std::collections::HashSet::new(),
             comptime_for_bindings: Vec::new(),
             pending_reflect_items: Vec::new(),
             stdlib_typed_nodes: None,
@@ -1094,13 +1089,6 @@ impl TypeChecker {
         decls: &[Decl],
     ) -> (TypedProgram, Vec<TypeError>) {
         self.collect_import_aliases();
-        self.c_namespaces = decls
-            .iter()
-            .filter_map(|d| match &d.kind {
-                rask_ast::decl::DeclKind::CImport(c) => Some(c.alias.clone()),
-                _ => None,
-            })
-            .collect();
         self.collect_type_declarations(decls);
         self.file_primitive_assoc_defaults();
         self.file_conformance_methods();

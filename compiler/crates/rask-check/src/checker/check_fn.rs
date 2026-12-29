@@ -539,7 +539,6 @@ impl TypeChecker {
         let mut unknown: Vec<String> = Vec::new();
         {
             let types = &self.types;
-            let c_namespaces = &self.c_namespaces;
             for_each_unresolved_name(ty, &mut |name: &str| {
                 if types.is_type_param_in_scope(name) {
                     return;
@@ -567,8 +566,8 @@ impl TypeChecker {
                 {
                     return;
                 }
-                // Plain identifiers only — a module path (`time.Instant`)
-                // resolves elsewhere.
+                // Plain identifiers only — a path (`time.Instant`,
+                // `libpkg.Dog`) is the resolver's to check.
                 //
                 // Case is deliberately not part of the test (PC2, #966). It
                 // used to require a leading capital, which reads sensible
@@ -581,12 +580,6 @@ impl TypeChecker {
                 // resolve. The real primitives are lowercase and land in the
                 // `builtins` check below.
                 if !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                    // `c.Rect` would have been rewritten to the header's
-                    // declaration; one still spelled that way isn't in it.
-                    let from_c_header = name.split_once('.').is_some_and(|(ns, _)| c_namespaces.contains(ns));
-                    if from_c_header && !unknown.iter().any(|u| u == name) {
-                        unknown.push(name.to_string());
-                    }
                     return;
                 }
                 if types.get_type_id(name).is_some()

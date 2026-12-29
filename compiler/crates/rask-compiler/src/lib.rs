@@ -157,10 +157,6 @@ pub struct CheckResult {
     /// file imports, and a project's other packages, whose members are
     /// reached through references already rewritten to qualified names.
     pub package_names: Vec<String>,
-    /// Each dependency's declarations, original name against the qualified one
-    /// the rest of the pipeline uses. Kept so a diagnostic raised after the
-    /// check can still say `libpkg.Cat` rather than `Cat_libpkg`.
-    pub qualified_names: HashMap<String, HashMap<String, String>>,
     pub source_files: Vec<(PathBuf, String)>,
     pub effects: EffectMap,
     pub effect_warnings: Vec<EffectWarning>,
@@ -515,10 +511,7 @@ fn check_unit(files: &[(PathBuf, String)], config: &CompilerConfig, unit: Unit) 
     }
     let all_decls: Vec<Decl> = registry.get(root_id).map(|p| p.all_decls().cloned().collect()).unwrap_or_default();
     let mut ctx = PackageContext { registry, root_id, project: root_id, all_decls };
-    let mut exports: HashMap<String, HashMap<String, String>> = HashMap::new();
-    let mut out = check_package_scoped(&mut ctx, config, &mut exports, unit);
-    package_scope::unqualify_diagnostics(&mut out.diagnostics, &exports);
-    out
+    check_package_scoped(&mut ctx, config, unit)
 }
 
 /// Put `imports` at the top of each of a package's files, marked as written
@@ -900,19 +893,12 @@ pub fn check_package(
     pkg_ctx: &mut PackageContext,
     config: &CompilerConfig,
 ) -> PipelineOutput<CheckResult> {
-    let mut exports: HashMap<String, HashMap<String, String>> = HashMap::new();
-    let mut out = check_package_scoped(pkg_ctx, config, &mut exports, Unit::Program);
-    // Every diagnostic, including the ones raised before the check got far
-    // enough to produce a result — those are the ones most likely to name a
-    // dependency's type.
-    package_scope::unqualify_diagnostics(&mut out.diagnostics, &exports);
-    out
+    check_package_scoped(pkg_ctx, config, Unit::Program)
 }
 
 fn check_package_scoped(
     pkg_ctx: &mut PackageContext,
     config: &CompilerConfig,
-    exports: &mut HashMap<String, HashMap<String, String>>,
     unit: Unit,
 ) -> PipelineOutput<CheckResult> {
     let mut diags: Vec<Diagnostic> = Vec::new();
@@ -996,6 +982,7 @@ fn check_package_scoped(
     // to itself, which `import pa.*` leaves out, and the types it declares.
     let mut private: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
     let mut dependency_types: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
+    let mut names: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
     let mut merged: Vec<(rask_resolve::PackageId, Vec<Decl>)> = Vec::new();
     for pkg in pkg_ctx.registry.packages() {
         if pkg.id == pkg_ctx.root_id {
@@ -1017,8 +1004,7 @@ fn check_package_scoped(
                 name: name.to_string(),
             });
         }
-        let names = decls.iter().filter_map(|d| d.name()).map(|n| (n.to_string(), n.to_string())).collect();
-        exports.insert(import_name.clone(), names);
+        names.insert(import_name.clone(), decls.iter().filter_map(|d| d.name()).map(str::to_string).collect());
         private.insert(import_name.clone(), hidden);
         dependency_types.insert(import_name, types);
         merged.push((pkg.id, decls));
@@ -1026,7 +1012,7 @@ fn check_package_scoped(
 
     // What each package's unqualified imports bring in: the types among them
     // are in its scope for PC4, and one it also declares is IM8.
-    if !exports.is_empty() {
+    if !names.is_empty() {
         let imported_types = |imported: &[package_scope::Imported]| -> std::collections::HashSet<String> {
             imported
                 .iter()
@@ -1037,7 +1023,7 @@ fn check_package_scoped(
         let mut scoped: Vec<(Option<rask_resolve::PackageId>, &[Decl])> = vec![(None, pkg_ctx.all_decls.as_slice())];
         scoped.extend(merged.iter().map(|(id, decls)| (Some(*id), decls.as_slice())));
         for (importer, decls) in scoped {
-            let scope = package_scope::ImportScope { exports, index: &index, importer, private: &private };
+            let scope = package_scope::ImportScope { names: &names, index: &index, importer, private: &private };
             let (imported, shadowed) = package_scope::unqualified_imports(decls, &scope);
             diags.extend(package_scope::type_params_named_like_types(decls, &imported_types(&imported)));
             diags.extend(shadowed.iter().map(shadowed_import_diagnostic));
@@ -1226,18 +1212,13 @@ fn check_package_scoped(
         pkg_ctx.all_decls.extend(rounds.library_copies().iter().cloned());
 
         // --- Typecheck (lenient — always returns TypedProgram + errors) ---
-        let (mut typed, type_errors) =
+        let (typed, type_errors) =
             rask_check::typecheck(
                 resolved,
                 &mut pkg_ctx.all_decls,
                 &rounds.operator_calls,
                 config.cfg.target(),
             );
-        // The names a dependency's types were declared with, before a
-        // template copy spells one for reflection (`Cat`, not `Cat_libpkg`).
-        typed.types.record_declared_names(
-            exports.values().flat_map(|m| m.iter().map(|(declared, merged)| (merged.clone(), declared.clone()))),
-        );
         diags.extend(written.type_diagnostics(&type_errors));
         mark_stage(&mut diags, Stage::Typecheck);
         if diags[round_start..].iter().any(|d| matches!(d.severity, Severity::Error)) {
@@ -1304,7 +1285,6 @@ fn check_package_scoped(
             typed,
             decls: std::mem::take(&mut pkg_ctx.all_decls),
             package_names,
-            qualified_names: exports.clone(),
             source_files: source_files.clone(),
             effects,
             effect_warnings,
@@ -1431,13 +1411,7 @@ fn finalize_compile(
         Some(c) => c,
         None => return PipelineOutput::fail_with_sources(diags, pkg_source_files),
     };
-    // Where the check's diagnostics were rewritten already; from here on the
-    // back half of the pipeline adds its own, and mono in particular names
-    // types.
-    let qualified = check.qualified_names.clone();
-    let mut out = finalize_compile_inner(check, package_modules, transform, roots, diags, pkg_source_files);
-    package_scope::unqualify_diagnostics(&mut out.diagnostics, &qualified);
-    return out;
+    return finalize_compile_inner(check, package_modules, transform, roots, diags, pkg_source_files);
 }
 
 fn finalize_compile_inner(
