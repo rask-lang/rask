@@ -39,7 +39,7 @@ pub fn infer_capabilities(decls: &[Decl]) -> Vec<String> {
 pub fn by_dependency(registry: &PackageRegistry, roots: &[PackageId]) -> BTreeMap<String, Vec<String>> {
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for pkg in registry.packages().iter().filter(|p| !roots.contains(&p.id)) {
-        let Some(dep) = pkg.dependency() else { continue };
+        let Some(dep) = registry.dependency(pkg.id) else { continue };
         let decls: Vec<Decl> = pkg.all_decls().cloned().collect();
         let caps = out.entry(dep.to_string()).or_default();
         caps.extend(infer_capabilities(&decls));
@@ -107,7 +107,7 @@ pub fn unallowed(registry: &PackageRegistry, root: PackageId) -> Vec<Unallowed> 
         .unwrap_or_default();
     let mut out = Vec::new();
     for pkg in registry.packages().iter().filter(|p| p.id != root) {
-        let Some(dep) = pkg.dependency() else { continue };
+        let Some(dep) = registry.dependency(pkg.id) else { continue };
         let allowed = allows.get(dep).copied().unwrap_or_default();
         let decls: Vec<Decl> = pkg.all_decls().cloned().collect();
         for (capability, span) in capability_uses(&decls) {

@@ -734,6 +734,21 @@ impl PackageRegistry {
         self.packages.get_mut(id.0 as usize)
     }
 
+    /// The dependency package `id` is part of, by the name its manifest
+    /// gives it: its own for a dependency, the enclosing one's for a
+    /// dependency's sub-package. `None` for the project's own packages. What
+    /// imports, the manifest's `allow` and the lock know it by. The name, not
+    /// the directory: a root that `--claims` opens up as a dependency keeps
+    /// the path of the directory it sits in.
+    pub fn dependency(&self, id: PackageId) -> Option<&str> {
+        let pkg = self.get(id)?;
+        if !pkg.is_external {
+            return None;
+        }
+        let top = pkg.path.first().and_then(|first| self.lookup_path(std::slice::from_ref(first)));
+        Some(top.and_then(|t| self.get(t)).map_or(pkg.name.as_str(), |t| t.name.as_str()))
+    }
+
     /// Look up package by full path (e.g., ["http", "client"]).
     pub fn lookup_path(&self, path: &[String]) -> Option<PackageId> {
         self.path_to_id.get(path).copied()
@@ -904,14 +919,6 @@ impl PackageRegistry {
 }
 
 impl Package {
-    /// The dependency this package is part of: its own name for a
-    /// dependency, the enclosing one's for a dependency's sub-package. `None`
-    /// for the project's own packages. What the manifest's `allow` and the
-    /// lock are keyed by.
-    pub fn dependency(&self) -> Option<&str> {
-        self.is_external.then(|| self.path.first().map_or(self.name.as_str(), String::as_str))
-    }
-
     /// Get all declarations in this package (from all files).
     pub fn all_decls(&self) -> impl Iterator<Item = &Decl> {
         self.files.iter().flat_map(|f| &f.decls)
@@ -1046,11 +1053,11 @@ impl ImportIndex {
             if pkg.id == root {
                 continue;
             }
-            // A dependency's path starts with its name: `liba`, `liba.inner`.
+            // A dependency by its name, a sub-package under it: `liba`, `liba.inner`.
             let key = if !pkg.is_external && pkg.path.len() > root_path.len() && pkg.path.starts_with(&root_path) {
                 pkg.path[root_path.len()..].join(".")
-            } else if pkg.is_external {
-                pkg.path.join(".")
+            } else if let Some(dep) = registry.dependency(pkg.id) {
+                std::iter::once(dep).chain(pkg.path.iter().skip(1).map(String::as_str)).collect::<Vec<_>>().join(".")
             } else {
                 pkg.name.clone()
             };
