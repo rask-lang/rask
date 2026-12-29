@@ -197,6 +197,60 @@ test "known issue #123" {
 }
 ```
 
+## Expected Text
+
+A parse tree, a formatted message or a diagnostic is easy to check and hard to type out before the code runs. `expect_text` lets the runner write the expected text.
+
+| Rule | Description |
+|------|-------------|
+| **T21: Expect text** | `expect_text(text, "…")` fails the test when `text` isn't exactly the literal. The test carries on after a mismatch, the way it does after a failed `check` (A2), and the report shows the expected and actual text as removed and added lines. The first argument is a `string`; for any other value, convert at the call site, usually `format("{:debug}", v)` (`std.fmt/G4`) |
+| **T22: Unwritten** | Leaving out the literal, `expect_text(text)`, marks the expectation unwritten. `rask test` reports every unwritten call in the tests it compiled as a failure, whether or not the run reached it. `expect_text(text, "")` is a written expectation of empty text |
+| **T23: Written by the runner** | `rask test --update` writes each mismatched or unwritten call's actual text into the call as its literal and counts it as passing. It prints each rewrite as a diff. Nothing else in the file changes. Text on one line with no `"`, `{`, `}` or `\` becomes `"…"`; anything else becomes a raw `r#"…"#` with enough `#` that the text can't close it, so it reads back as exactly that text. An unwritten call the run never reached, or one in a test that called `expect_fail()`, is reported and left alone |
+| **T24: A literal** | The second argument is a string literal with no `{…}` holes (`"…"`, `"""…"""`, `r"…"` or `r#"…"#`), so the runner can rewrite it. Anything else is a compile error, and so is using `expect_text` as a function value |
+| **T25: Directly in a test** | A call sits in a `test` block's own body: not inside a loop or a closure, not in a helper function, a `comptime test` or a doc test. Anything else is a compile error. So a call runs at most once per run, and its literal has one text to hold. For table-driven cases (T5), join the texts with `"\n"` and check them with one call |
+
+<!-- surface -->
+```rask
+func expect_text(text: string, expected: string)    // expected: a literal, may be left out (T22, T24)
+```
+
+<!-- test: skip -->
+```rask
+test "parse a call" {
+    expect_text(format("{:debug}", parse("f(1, 2)")))
+}
+```
+
+After `rask test --update`:
+
+<!-- test: skip -->
+```rask
+test "parse a call" {
+    expect_text(format("{:debug}", parse("f(1, 2)")), "Call(f, [Int(1), Int(2)])")
+}
+```
+
+A failed check without `--update`:
+
+```
+✗ parse a call
+    expected text differs (`rask test --update` accepts the new text)
+    - Call(f, [Int(1), Int(2)])
+    + Call(f, [Int(1), Int(2), Int(3)])
+```
+
+Checking an answer is easier than producing one, and that's the point of the feature, for a person and for an agent reviewing a change that moves 40 outputs at once.
+
+I named it `expect_text`. It sits beside `expect_fail()` and reads as the check it is. `snapshot` was the first draft, but `Rack.snapshot()` already means a deep copy of the world in a game loop, and `check` is a keyword.
+
+The argument is text, not any value with a debug form. When the call picked the rendering from the value's type, `render(d)` gave a readable block and `try_render(d)`, forgotten `try` and all, gave one quoted line full of `\n`, with nothing in the line saying why. Writing `format("{:debug}", …)` costs a few characters and every call follows one rule you can see.
+
+Two positional arguments that mean different things is what got `assert_eq` deleted (see Assertions). The second argument here is the runner's to write, and it has to be a literal (T24), so a swapped pair is a compile error rather than a confusing failure.
+
+Unwritten is decided from the source, not from an empty string, because the commonest good change to a lint or diagnostic test is the output becoming empty. That has to be writable, and an unwritten call the run skipped mustn't pass.
+
+Expectations live inline only. A long one sits in a raw literal; a separate file is a later choice if they turn out unwieldy.
+
 ## Doc Tests
 
 | Rule | Description |
@@ -254,6 +308,7 @@ rask test math         # module filter
 rask test -f "parser"  # pattern filter
 rask test --interp     # run on the interpreter instead of compiling
 rask test --json       # machine-readable output
+rask test --update     # write expect_text calls' actual text into the source (T23)
 rask benchmark         # all benchmarks
 rask benchmark -f "vec"    # filter benchmarks
 rask benchmark --json      # machine-readable output
