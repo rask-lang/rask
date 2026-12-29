@@ -2209,6 +2209,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
                         owner,
                         to: Some(modes.written(f)),
                         again: super::runs_again(func, block),
+                        by_instance: false,
                     });
                     gave_away = Some(v);
                 }

@@ -1076,7 +1076,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (K::LinearWildcardDiscard { position, type_name: p.ty }, p.at)
                 }
-                Finding::GaveAwayBorrowed { name, at, owner, to, again } => match owner {
+                Finding::GaveAwayBorrowed { name, at, owner, to, again, .. } => match owner {
                     Lender::Param { declared_at, is_mutate, of_closure, cloneable, captured } => {
                         let sink = to;
                         let only_a_copy = again || captured;
@@ -1119,7 +1119,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     let sink = to;
                     (K::ConsumeLentPart { path, place, sink, returned }, at)
                 }
-                Finding::ReturnedBorrowed { name, at, owner } => match owner {
+                Finding::ReturnedBorrowed { name, at, owner, .. } => match owner {
                     Lender::Param { declared_at, is_mutate, of_closure, .. } => (
                         K::BorrowedFieldEscapes {
                             path: name.clone(),
@@ -1577,6 +1577,17 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                             read_at: *at,
                         }
                     }
+                    // A linear instance blames every mistake on the call, a
+                    // move among them; the linear wording says more.
+                    Blamed::Finding(f) if moved_by_instance(f) && !inst.linear => {
+                        let (inner, inner_span) = convert(f.clone());
+                        K::MovesInGenericInstance {
+                            chain,
+                            type_args: inst.type_args.clone(),
+                            inner_span,
+                            inner: Box::new(inner),
+                        }
+                    }
                     Blamed::Finding(f) => {
                         let (inner, inner_span) = convert(f.clone());
                         K::LinearInGenericInstance {
@@ -1604,7 +1615,8 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
         .into_iter()
         .filter_map(|(kind, span, unit)| {
             let inner = match &kind {
-                K::LinearInGenericInstance { inner, inner_span, .. } => {
+                K::LinearInGenericInstance { inner, inner_span, .. }
+                | K::MovesInGenericInstance { inner, inner_span, .. } => {
                     Some((std::mem::discriminant(&**inner), *inner_span))
                 }
                 _ => None,
@@ -1630,10 +1642,23 @@ enum Blamed<'f> {
 }
 
 /// A mistake in a copy of a generic body that the caller's choice of types
-/// made: every one, when a type argument must be consumed.
+/// made: every one, when a type argument must be consumed, and a value used
+/// after it moved where it moves only at this instance's type.
 fn blamed_on_caller(f: &rask_mir::MirFunction, finding: &rask_mir::check::Finding) -> bool {
     f.instance.as_ref().is_some_and(|i| i.linear)
         || matches!(finding, rask_mir::check::Finding::TaskCarriesLoan { instance_ty: Some(_), .. })
+        || moved_by_instance(finding)
+}
+
+/// A move the generic body as written doesn't make: its type copies there,
+/// and this instance's doesn't fit 16 bytes (mem.value/CP5).
+fn moved_by_instance(finding: &rask_mir::check::Finding) -> bool {
+    use rask_mir::check::Finding;
+    match finding {
+        Finding::UseAfterMove(u) => matches!(u.cause, rask_check::MoveCause::AtInstance(_)),
+        Finding::GaveAwayBorrowed { by_instance, .. } | Finding::ReturnedBorrowed { by_instance, .. } => *by_instance,
+        _ => false,
+    }
 }
 
 /// Each mistake the caller's types made in generic instance `j` and in the

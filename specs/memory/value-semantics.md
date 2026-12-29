@@ -260,6 +260,7 @@ FIX: remove @copies, or take the field out.
 | `@copies` struct with all copying fields but >16 bytes | CP3 | Error at the declaration |
 | `@copies` struct with a field of an unannotated struct type | CP2 | Error at the declaration, naming the field's type |
 | `@copies` on a generic type, one instantiation over 16 bytes | CP5 | That instantiation moves. The move error names its size |
+| `Pair<T>` (`@copies`) used twice in a body generic over `T` | CP5, `type.generics/G1b` | The body copies it. A call at `T = i128` makes it 32 bytes, so it moves there: the error is at that call, names `Pair<i128>`, and points at the second use in the body |
 | `@copies @resource` | CP6 | Error |
 | Payload-free enum, no annotation | VS5a | Copies |
 | Payload-free enum gains its first payload | VS5 | It now moves. Uses that stored a second copy get a move error whose note says the enum carries data and has no `@copies` |
@@ -309,7 +310,7 @@ So the cost is real and small: Go needs no line where Rask now needs one, on a t
 
 **`min`, `max` and `clamp` take their arguments (`std.math/G1`).** They used to borrow two values and return one of them, which only works for a type that copies. Under this rule that would have failed for every struct without `@copies`, with the error inside the standard library. Taking the arguments is what "give me the larger of these" means for a value that moves.
 
-**CP5 (generic types copy where they qualify).** I first wrote `@copies` on a generic type as a promise about every instantiation, with an error for one that didn't fit. That put an error about a library's annotation in the code of whoever wrote `Vec2<i128>`, and it meant a generic math type could never be `@copies` at all, since no bound says "fits in 16 bytes". An instantiation that moves is the smaller cost, and its type arguments are written at the use.
+**CP5 (generic types copy where they qualify).** I first wrote `@copies` on a generic type as a promise about every instantiation, with an error for one that didn't fit. That put an error about a library's annotation in the code of whoever wrote `Vec2<i128>`, and it meant a generic math type could never be `@copies` at all, since no bound says "fits in 16 bytes". An instantiation that moves is the smaller cost, and its type arguments are written at the use. The same goes for a generic body that uses one twice: the body is checked per call (`type.generics/G1b`), so `dup(Pair<i32>)` compiles and `dup(Pair<i128>)` is an error at that call. Treating `Pair<T>` as moving in every generic body would have made the common small case pay for the rare big one.
 
 **Nominal types follow what they wrap.** `type UserId = u64` copies and `struct UserId { id: u64 }` moves. The two spellings now differ on purpose. A nominal type says "a `u64` under another name", with the `u64` on the same line. A struct is a new thing, and new things move. A token that must not be duplicated is a struct.
 

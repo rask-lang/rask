@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A generic body uses a `@copies` value or a vector twice, and every call
+// here makes it 16 bytes or less, so it copies (type.generics/G1b). Before,
+// the vector moved in the body whatever the call, and `dupl<2>` didn't
+// compile.
+
+import math.splat
+
+@copies
+struct Pair<T> {
+    a: T
+    b: T
+}
+
+func dup<T: Copy>(p: Pair<T>) -> Pair<T> {
+    let x = p
+    let y = p
+    return Pair(a: y.b, b: x.a)
+}
+
+func back<T: Copy>(p: Pair<T>) -> Pair<T> {
+    return p
+}
+
+func dupl<comptime N: usize>() -> f32 {
+    let v = splat<f32, N>(1.5)
+    let a = v
+    let b = v
+    return a[0] + b[N - 1]
+}
+
+func quad<T: Numeric>(x: T) -> T {
+    let v = splat<T, 4>(x)
+    let a = v
+    let b = v
+    return a[0] + b[3]
+}
+
+test "type.generics/G1b — a Pair<T> that fits copies in the body" {
+    let p = Pair(a: 3, b: 4)
+    assert dup(p).a == 4
+    assert back(p).b == 4
+    assert p.a == 3
+    let q = Pair(a: 1 as i64, b: 9 as i64)
+    assert dup(q).b == 1
+}
+
+test "type.generics/G1b — a vector that fits copies in the body" {
+    assert dupl<2>() == 3.0
+    assert dupl<4>() == 3.0
+    let k: i32 = 5
+    assert quad(k) == 10
+    let f: f32 = 1.25
+    assert quad(f) == 2.5
+}

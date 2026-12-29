@@ -720,6 +720,50 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_why("a generic body is checked again for each type it's called with, and a linear value must be consumed exactly once. Fine for an ordinary `T`, this body isn't for that one [mem.linear/L1, L2, type.generics/G6]")
             }
 
+            MovesInGenericInstance { chain, type_args, inner, inner_span } => {
+                let func = chain.last().map(String::as_str).unwrap_or("?");
+                let (what, reason, fix) = match inner.as_ref() {
+                    UseAfterMove { name, reason, .. } | UseAfterMaybeMove { name, reason, .. } => (
+                        format!("uses `{name}` after handing it on"),
+                        Some(reason),
+                        format!("clone `{name}` in `{func}` where it's handed on"),
+                    ),
+                    ConsumeBorrowedParam { name, .. } => (
+                        format!("hands on `{name}`, which it only borrowed"),
+                        None,
+                        format!("clone `{name}` in `{func}` before handing it on, or declare it `take`"),
+                    ),
+                    BorrowedFieldEscapes { root, .. } => (
+                        format!("returns `{root}`, which it only borrowed"),
+                        None,
+                        format!("return `{root}.clone()` in `{func}`, or declare it `take`"),
+                    ),
+                    _ => (
+                        "moves a value it copies for a smaller type".to_string(),
+                        None,
+                        format!("clone the value in `{func}`"),
+                    ),
+                };
+                let inner_message =
+                    crate::check::error::OwnershipError { kind: (**inner).clone(), span: *inner_span }.to_diagnostic().message;
+                let via = if chain.len() > 1 {
+                    format!(" (reached through {})", chain.iter().map(|c| format!("`{}`", c)).collect::<Vec<_>>().join(" → "))
+                } else {
+                    String::new()
+                };
+                let mut d = Diagnostic::error(format!("`{func}` {what} — with {type_args} that value moves"))
+                    .with_code("E1013")
+                    .with_primary(self.span, format!("this call makes it {type_args}{via}"))
+                    .with_secondary(*inner_span, format!("here, in `{func}`: {inner_message}"));
+                if let Some(crate::check::error::MoveReason::Type(cause)) = reason {
+                    if let Some((note, _)) = cause.note_and_help("x") {
+                        d = d.with_note(note);
+                    }
+                }
+                d.with_fix(format!("{fix}, or call it with a type of 16 bytes or less"))
+                .with_why("a `@copies` type, and a `Lanes` vector, copies only at 16 bytes or less, and a generic body is checked again for each type it's called with. Fine for a small type, this body isn't for that one [mem.value/CP5, type.generics/G1b]")
+            }
+
             PartMissing { path, root, moved_at, into, when, named, write: true, .. } => {
                 use crate::check::error::{MovedWhen, Sink};
                 let handed = named.as_deref().unwrap_or(path);

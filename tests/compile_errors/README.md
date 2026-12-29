@@ -412,7 +412,8 @@ go down.
 | [simd_lane_count.rk](simd_lane_count.rk) | A generic call that makes `Lanes<f32, 3>` (E1005, #1059). A lane count is a power of two from 2 to 64; only the instance knows `N` |
 | [simd_literal_lanes.rk](simd_literal_lanes.rk) | A vector literal or repeat with the wrong number of values for its lanes (E0989) |
 | [simd_struct_lane_count.rk](simd_struct_lane_count.rk) | A generic struct instance, `Buf<3>`, whose field becomes `f32x3` (E1005). Only function bodies were checked, so it ran |
-| [simd_generic_move.rk](simd_generic_move.rk) | A vector used twice in a body generic over its lane count or lane type (E0800). The vector moves there whatever count a call fills in, so `dupl<2>` fails like `dupl<16>` |
+| [simd_generic_move.rk](simd_generic_move.rk) | A vector used twice in a body generic over its lane count or lane type. The body is checked at each call's size: `dupl<2>` and `quad(i32)` compile, `dupl<16>` and `quad(f64)` fail at the call (E1013) |
+| [copies_generic_instance_move.rk](copies_generic_instance_move.rk) | A `@copies Pair<T>` body that copies `p` is called at `T = i128` (32 bytes). Using it twice, handing on or returning a borrowed `p` fails at the call that picked `i128`, pointing into the body (E1013) |
 | [simd_lane_type_numeric.rk](simd_lane_type_numeric.rk) | A generic call that makes a vector of a program's own `Numeric` type (E1007). `T: Numeric` admits more than a lane holds; it typechecked and segfaulted |
 | [variant_payload_length.rk](variant_payload_length.rk) | A variant payload whose length disagrees with the enum's `comptime N` (E0308). The message said "expected `4`, found `3`" and named no type |
 | [comptime_length_argument.rk](comptime_length_argument.rk) | A `Buf<3>` passed where a `Buf<4>` goes (E0308). The message suggested giving the argument more values |

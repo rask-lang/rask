@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a call that makes a `@copies` generic type over 16 bytes in a
+// generic body that copies it (type.generics/G1b, mem.value/CP5).
+//
+// `Pair<T>` copies at `Pair<i32>` (8 bytes) and moves at `Pair<i128>` (32
+// bytes). The body is checked for each type it is called with, and the error
+// goes to the call that chose the big type, naming it and pointing into the
+// body. Each body below is fine for `i32`, which `main` calls first.
+
+@copies
+struct Pair<T> {
+    a: T
+    b: T
+}
+
+// Uses `p` after handing it on.
+func dup<T: Copy>(p: Pair<T>) -> Pair<T> {
+    let x = p
+    let y = p
+    return Pair(a: y.b, b: x.a)
+}
+
+// Uses its own `p` after handing it on.
+func twice<T: Copy>(take p: Pair<T>) -> Pair<T> {
+    let x = p
+    let y = p
+    return Pair(a: y.b, b: x.a)
+}
+
+// Hands on `p`, which it only borrowed.
+func keep<T: Copy>(p: Pair<T>, mutate out: Vec<Pair<T>>) {
+    out.push(p)
+}
+
+// Returns `p`, which it only borrowed.
+func back<T: Copy>(p: Pair<T>) -> Pair<T> {
+    return p
+}
+
+// Reaches `dup` through another generic body.
+func outer<T: Copy>(p: Pair<T>) -> Pair<T> {
+    return dup(p)
+}
+
+func main() {
+    let small = Pair(a: 1, b: 2)
+    mut smalls: Vec<Pair<i32>> = Vec.new()
+    keep(small, mutate smalls)
+    println("{dup(small).a} {twice(small).a} {back(small).a} {outer(small).b} {smalls.len()}")
+
+    let big = Pair(a: 1 as i128, b: 2 as i128)
+    mut bigs: Vec<Pair<i128>> = Vec.new()
+    // ERROR: `dup` uses `p` after handing it on, at `T = i128` [E1013]
+    println("{dup(big).a}")
+    // ERROR: `twice` uses `p` after handing it on, at `T = i128` [E1013]
+    println("{twice(Pair(a: 3 as i128, b: 4 as i128)).a}")
+    // ERROR: `keep` hands on `p` at `T = i128` [E1013]
+    keep(big, mutate bigs)
+    // ERROR: `back` returns `p` at `T = i128` [E1013]
+    println("{back(big).a}")
+    // ERROR: through `outer` [E1013]
+    println("{outer(big).a}")
+}
