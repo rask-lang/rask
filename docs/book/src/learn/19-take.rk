@@ -11,8 +11,8 @@
 // becomes the function's to keep, and the name you passed in is gone: using
 // it afterwards is a compile error. The compiler calls this a **move**: the
 // value moved into the function, and the error says "use of moved value".
-// Small values (numbers, bools, strings, small structs) are copied instead,
-// so this only ever happens to things like a Vec.
+// Numbers, bools and strings are copied instead. A Vec moves, and so does a
+// struct of your own, however small: copying one is something you'd ask for.
 //
 // This file doesn't compile. Run `rask test 19-take.rk`, read the error, and
 // fix `summary` so it doesn't use `items` after giving it away. The compiler

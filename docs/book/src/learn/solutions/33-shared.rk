@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 //
-// 30. Shared state
+// 33. Shared state
 //
 // A channel hands a value from one task to another. Sometimes several tasks
 // need the same value at once instead: a counter they all add to, a table
@@ -46,7 +46,30 @@ func count_both(times: i32) -> i32 {
 // into one shared Map.
 
 func tally(first: Vec<string>, second: Vec<string>) -> Map<string, i32> {
-    todo()
+    let counts = Shared.new(Map.new())
+    using Multitasking {
+        let mine = counts.clone()
+        let theirs = counts.clone()
+        let a = spawn {
+            for w in first {
+                with mine.write() as m {
+                    m[w] = (m.get(w) ?? 0) + 1
+                }
+            }
+        }
+        let b = spawn {
+            for w in second {
+                with theirs.write() as m {
+                    m[w] = (m.get(w) ?? 0) + 1
+                }
+            }
+        }
+        a.join()!
+        b.join()!
+    }
+    with counts.read() as m {
+        return m.clone()
+    }
 }
 
 test "count both" {
@@ -61,6 +84,3 @@ test "tally" {
     assert counts.len() == 3
     assert tally(Vec.new(), Vec.from(["x"]))["x"] == 1
 }
-
-// new: shared
-// test-specs: skip: an exercise; tests/tour_gate.sh checks it fails as shipped

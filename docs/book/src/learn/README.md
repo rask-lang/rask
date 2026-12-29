@@ -50,8 +50,11 @@ If you're stuck, `solutions/` has an answer for every step.
 25. Generic functions
 26. Interfaces
 27. Cleanup that always runs
-28. Racks and links
-29. Tasks and channels
-30. Shared state
-31. Work done while compiling
-32. Splitting a program into files
+28. Things that must be finished
+29. Racks and links
+30. Values that hold themselves
+31. Tasks and channels
+32. Waiting on more than one channel
+33. Shared state
+34. Work done while compiling
+35. Splitting a program into files

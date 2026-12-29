@@ -37,11 +37,14 @@
   - [Generic functions](learn/25-generics.md)
   - [Interfaces](learn/26-interfaces.md)
   - [Cleanup that always runs](learn/27-ensure.md)
-  - [Racks and links](learn/28-racks.md)
-  - [Tasks and channels](learn/29-tasks.md)
-  - [Shared state](learn/30-shared.md)
-  - [Work done while compiling](learn/31-comptime.md)
-  - [Splitting a program into files](learn/32-packages.md)
+  - [Things that must be finished](learn/28-resources.md)
+  - [Racks and links](learn/29-racks.md)
+  - [Values that hold themselves](learn/30-heap.md)
+  - [Tasks and channels](learn/31-tasks.md)
+  - [Waiting on more than one channel](learn/32-select.md)
+  - [Shared state](learn/33-shared.md)
+  - [Work done while compiling](learn/34-comptime.md)
+  - [Splitting a program into files](learn/35-packages.md)
 
 # Look things up
 

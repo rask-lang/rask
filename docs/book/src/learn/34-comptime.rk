@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 //
-// 31. Work done while compiling
+// 34. Work done while compiling
 //
 // Some values never change between runs: a table of squares, the primes
 // under 100. Working them out every time the program starts is wasted
