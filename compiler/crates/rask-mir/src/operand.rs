@@ -35,6 +35,11 @@ pub enum MirConst {
     /// (`MirType::Container`). Codegen turns it into the offsets of what each
     /// element owns; it never becomes a runtime value itself.
     Elem(MirType),
+    /// What a closure environment owns in one capture slot of this type:
+    /// the slot's share of the environment's own entry list, which lists a
+    /// captured `Link?` where an element's list doesn't. Expanded like
+    /// `Elem`.
+    CaptureSlot(MirType),
 }
 
 impl MirConst {

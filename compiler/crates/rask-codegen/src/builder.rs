@@ -8155,7 +8155,8 @@ impl<'a> FunctionBuilder<'a> {
         mir_args: &[MirOperand],
         ctx: &CodegenCtx,
     ) {
-        let is_desc = |a: &MirOperand| matches!(a, MirOperand::Constant(MirConst::Elem(_)));
+        let is_desc =
+            |a: &MirOperand| matches!(a, MirOperand::Constant(MirConst::Elem(_) | MirConst::CaptureSlot(_)));
         let Some(first) = mir_args.iter().position(is_desc) else { return };
         assert!(
             mir_args[first..].iter().all(is_desc),
@@ -8164,8 +8165,14 @@ impl<'a> FunctionBuilder<'a> {
         assert_eq!(args.len(), mir_args.len(), "`{func_name}`: one value per MIR argument");
         args.truncate(first);
         for a in &mir_args[first..] {
-            let MirOperand::Constant(MirConst::Elem(ty)) = a else { unreachable!() };
-            let map = crate::elem_offsets::container_elem_offsets(ty, ctx.shapes())
+            let (ty, offsets) = match a {
+                MirOperand::Constant(MirConst::Elem(ty)) => (ty, crate::elem_offsets::container_elem_offsets(ty, ctx.shapes())),
+                MirOperand::Constant(MirConst::CaptureSlot(ty)) => {
+                    (ty, crate::elem_offsets::capture_slot_offsets(ty, ctx.shapes()))
+                }
+                _ => unreachable!(),
+            };
+            let map = offsets
                 .filter(|offs| !offs.is_empty())
                 .and_then(|offs| {
                     let at = Self::element_offsets_global(builder, &offs, ctx)?;
@@ -8879,7 +8886,7 @@ impl<'a> FunctionBuilder<'a> {
                     // Only ever a stdlib call's argument, which the call
                     // adapter replaces with an offsets pointer, count and
                     // alignment (`expand_elem_descs`). The placeholder is dead.
-                    MirConst::Elem(_) => Ok(builder.ins().iconst(types::I64, 0)),
+                    MirConst::Elem(_) | MirConst::CaptureSlot(_) => Ok(builder.ins().iconst(types::I64, 0)),
                     MirConst::String(_) | MirConst::Bytes(_) => {
                         let s = const_val.static_buffer().expect("a string or bytes literal");
                         // Build the 16-byte `RaskStr` in a stack slot directly.

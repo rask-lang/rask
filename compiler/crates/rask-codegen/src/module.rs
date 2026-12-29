@@ -2837,10 +2837,16 @@ fn collect_element_offsets(
             }
             let rask_mir::MirStmtKind::Call { args, .. } = &stmt.kind else { continue };
             for arg in args {
-                let rask_mir::MirOperand::Constant(rask_mir::MirConst::Elem(ty)) = arg else {
-                    continue;
+                let offsets = match arg {
+                    rask_mir::MirOperand::Constant(rask_mir::MirConst::Elem(ty)) => {
+                        crate::elem_offsets::container_elem_offsets(ty, shapes)
+                    }
+                    rask_mir::MirOperand::Constant(rask_mir::MirConst::CaptureSlot(ty)) => {
+                        crate::elem_offsets::capture_slot_offsets(ty, shapes)
+                    }
+                    _ => continue,
                 };
-                if let Some(offs) = crate::elem_offsets::container_elem_offsets(ty, shapes) {
+                if let Some(offs) = offsets {
                     lists.push(offs);
                 }
             }

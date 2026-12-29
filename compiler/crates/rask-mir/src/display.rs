@@ -81,6 +81,7 @@ impl fmt::Display for MirConst {
             MirConst::String(s) => write!(f, "\"{}\"", s),
             MirConst::Bytes(b) => write!(f, "{}", rask_ast::token::bytes_literal(b)),
             MirConst::Elem(t) => write!(f, "elem<{}>", t),
+            MirConst::CaptureSlot(t) => write!(f, "slot<{}>", t),
         }
     }
 }

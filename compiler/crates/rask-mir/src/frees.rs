@@ -63,9 +63,11 @@ pub fn insert_frees(
     // A heap environment owns the closures it points at: the ones it would
     // only borrow are carried in or cloned first, so the plan sees an owned
     // capture rather than one that outlives its frame.
+    let mut now_owned = Vec::new();
     for func in fns.iter_mut() {
-        crate::closures::carry_closures_heap_environments_point_at(func);
+        now_owned.extend(crate::closures::carry_closures_heap_environments_point_at(func));
     }
+    crate::closures::retain_slots_owned_after_lowering(fns, now_owned);
     let modes = fns.iter().map(|f| (f.id, f.param_modes.clone())).collect();
     let targets = crate::closure_targets::ClosureTargets::build(fns);
     let reach = crate::closure_reach::ClosureReach::build(fns, vtables);

@@ -6,6 +6,8 @@
 // other. Other carried values (a string, a Vec) are still copied as before.
 
 import sync.Shared
+import memory.Rack
+import memory.Link
 
 struct Bag {
     public items: Vec<i64>
@@ -113,4 +115,106 @@ test "a carried Shared is shared by the copy, the Wrap beside it is not" {
     let g = f.clone()
     assert g() == 20
     assert f() == 22
+}
+
+func mk(n: i64) -> Wrap {
+    mut w = Wrap(b: Bag(items: Vec.new()))
+    w.b.grow(n)
+    return w
+}
+
+func long_string(n: i64) -> func() -> string {
+    let w = mk(n)
+    mut s = "x"
+    for i in 0..n { s = "{s}-{i}-padding-to-make-it-heap-allocated" }
+    return || "{w.b.size()}:{s.len()}"
+}
+
+test "a heap string beside the Wrap stays alive in every copy" {
+    let f = long_string(3)
+    for k in 0..3 {
+        let g = f.clone()
+        assert g() == "0:109"
+    }
+    assert f() == "3:109"
+}
+
+func gen(take t: Wrap, read: func(Wrap) -> i64) -> func() -> i64 {
+    return || read(t)
+}
+
+func sz(w: Wrap) -> i64 {
+    return w.b.size()
+}
+
+test "a closure the environment was lent, then given, is shared by the copy" {
+    let f = gen(mk(3), sz)
+    let g = f.clone()
+    assert g() == 0
+    assert f() == 3
+}
+
+func opt_w() -> func() -> i64 {
+    let o: Wrap? = mk(3)
+    return || {
+        if o? as w { return w.b.size() }
+        return -1
+    }
+}
+
+func tup_w() -> func() -> i64 {
+    let t = (mk(3), 7)
+    return || t.0.b.size() + t.1 * 10
+}
+
+test "a Wrap inside an optional or a tuple clones through its own clone" {
+    let f = opt_w()
+    let g = f.clone()
+    assert g() == 0
+    assert f() == 3
+    let t = tup_w()
+    let t2 = t.clone()
+    assert t2() == 70
+    assert t() == 73
+}
+
+func shadow() -> func() -> i64 {
+    let x = mk(3)
+    return || {
+        mut n = 0
+        for x in 0..2 { n += x }
+        return x.b.size() * 100 + n
+    }
+}
+
+test "a capture whose name the body later shadows still clones" {
+    let f = shadow()
+    let g = f.clone()
+    assert g() == 1
+    assert f() == 301
+}
+
+struct Node {
+    public v: i64
+}
+
+func linked(l: Link<Node>?) -> func() -> i64 {
+    let w = mk(2)
+    let lk = l
+    return || {
+        if lk? as x { return x.v + w.b.size() }
+        return -1
+    }
+}
+
+test "a captured Link? beside the Wrap stays a link in the copy" {
+    mut r = Rack<Node>.new()
+    let a = r.insert(Node(v: 10))
+    let f = linked(a)
+    let g = f.clone()
+    assert f() == 12
+    assert g() == 10
+    r.delete(a)
+    assert f() == -1
+    assert g() == -1
 }

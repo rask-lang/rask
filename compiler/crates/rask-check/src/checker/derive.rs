@@ -806,7 +806,14 @@ impl TypeChecker {
         let own: std::collections::HashSet<NodeId> = ids.iter().copied().collect();
         for id in ids {
             if let Some(ty) = self.node_types.get(&id) {
-                collect_wrapper_args(&self.ctx.apply(ty), &mut args);
+                let ty = self.ctx.apply(ty);
+                collect_wrapper_args(&ty, &mut args);
+                // A wrapper whose clone runs program code: a carrying closure
+                // that holds one clones it with this `clone` when the closure
+                // is cloned (mem.closures/CV2), and no call node asks for it.
+                if Self::is_wrapper(&ty) && !args.contains(&ty) && self.types.clone_runs_program_code(&ty) {
+                    args.push(ty);
+                }
             }
         }
         // A generic call's type arguments: `code((1, 2))` with `K: Hashable`

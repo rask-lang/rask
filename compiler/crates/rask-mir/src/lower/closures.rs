@@ -1639,13 +1639,19 @@ impl<'a> MirLowerer<'a> {
         if uncloneable {
             return Ok(None);
         }
+        // Every slot the environment owns, a copied string or a lent closure
+        // it holds a clone of as much as a value moved in: with a clone
+        // function the runtime walks none of them itself, so each gets its
+        // type's clone here or the reference the runtime's walk would take.
         let carried: Vec<(&crate::ClosureCapture, MirType, Option<rask_types::Type>)> = captures
             .iter()
             .zip(capture_types)
-            .filter(|(c, _)| !c.by_ref && !c.copy && !c.lent)
+            .filter(|(c, _)| !c.by_ref)
             .filter_map(|(c, t)| {
                 let owns = c.owns.clone()?;
-                let by_code = t.clone().filter(|t| self.ctx.type_defs.clone_runs_program_code(t));
+                let by_code = t
+                    .clone()
+                    .filter(|t| !c.copy && !c.lent && self.ctx.type_defs.clone_runs_program_code(t));
                 Some((c, owns, by_code))
             })
             .collect();
@@ -1682,7 +1688,7 @@ impl<'a> MirLowerer<'a> {
                     args: vec![
                         MirOperand::Local(copy),
                         MirOperand::Constant(crate::MirConst::Int(i64::from(cap.offset))),
-                        crate::elem_strs::elem(ty.clone()),
+                        crate::elem_strs::capture_slot(ty.clone()),
                     ],
                 }));
                 continue;

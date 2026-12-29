@@ -42,8 +42,9 @@ pub struct Closures {
     /// so never freed through the closure (CM3).
     pub lent: HashMap<NodeId, Vec<String>>,
     /// The captures a carrying closure takes out of its frame: the ones that
-    /// don't copy and aren't lent. The frame no longer owns them.
-    pub moved: HashMap<NodeId, Vec<String>>,
+    /// don't copy and aren't lent. The frame no longer owns them. Each with
+    /// its first read in the closure's body, which has its type.
+    pub moved: HashMap<NodeId, Vec<(String, NodeId)>>,
     /// `moved`, by symbol: an ensure stands down for the capture it cleans
     /// up, not for another binding spelled the same.
     pub moved_symbols: HashMap<NodeId, Vec<SymbolId>>,
@@ -155,8 +156,8 @@ impl<'a, 'b> Frame<'a, 'b> {
         }
         out.escaping.extend(escapes.escaping);
         for (id, caps) in moved {
-            out.moved.insert(id, caps.iter().map(|(n, _)| n.clone()).collect());
-            out.moved_symbols.insert(id, caps.into_iter().map(|(_, s)| s).collect());
+            out.moved.insert(id, caps.iter().map(|(n, _, first)| (n.clone(), *first)).collect());
+            out.moved_symbols.insert(id, caps.into_iter().map(|(_, s, _)| s).collect());
         }
     }
 
@@ -221,17 +222,17 @@ impl<'a, 'b> Frame<'a, 'b> {
         &self,
         captures: &HashMap<NodeId, Vec<Capture<'a>>>,
         escaping: &HashSet<NodeId>,
-    ) -> HashMap<NodeId, Vec<(String, SymbolId)>> {
+    ) -> HashMap<NodeId, Vec<(String, SymbolId, NodeId)>> {
         let mut out = HashMap::new();
         for (id, caps) in captures {
             if !escaping.contains(id) {
                 continue;
             }
-            let moved: Vec<(String, SymbolId)> = caps
+            let moved: Vec<(String, SymbolId, NodeId)> = caps
                 .iter()
                 .filter(|k| !self.lent(k.symbol))
                 .filter(|k| !self.typed.node_types.get(&k.first.id).is_some_and(|t| self.copies(t)))
-                .map(|k| (k.name.clone(), k.symbol))
+                .map(|k| (k.name.clone(), k.symbol, k.first.id))
                 .collect();
             if !moved.is_empty() {
                 out.insert(*id, moved);
@@ -267,7 +268,7 @@ impl<'a, 'b> Frame<'a, 'b> {
         &self,
         task: &'a Expr,
         caps: &[Capture<'a>],
-        moved: &HashMap<NodeId, Vec<(String, SymbolId)>>,
+        moved: &HashMap<NodeId, Vec<(String, SymbolId, NodeId)>>,
     ) -> bool {
         let symbols: HashSet<SymbolId> = caps.iter().map(|c| c.symbol).collect();
         let ExprKind::Closure { body, .. } = &task.kind else { return false };
@@ -276,7 +277,7 @@ impl<'a, 'b> Frame<'a, 'b> {
         struct Gives<'c> {
             subjects: &'c HashMap<NodeId, SymbolId>,
             statements: &'c HashMap<NodeId, SymbolId>,
-            moved: &'c HashMap<NodeId, Vec<(String, SymbolId)>>,
+            moved: &'c HashMap<NodeId, Vec<(String, SymbolId, NodeId)>>,
             task: NodeId,
             symbols: &'c HashSet<SymbolId>,
             found: bool,
@@ -284,7 +285,7 @@ impl<'a, 'b> Frame<'a, 'b> {
         impl<'a> Visit<'a> for Gives<'_> {
             fn expr(&mut self, e: &'a Expr) -> bool {
                 if e.id != self.task && matches!(e.kind, ExprKind::Closure { .. }) {
-                    if self.moved.get(&e.id).is_some_and(|m| m.iter().any(|(_, s)| self.symbols.contains(s))) {
+                    if self.moved.get(&e.id).is_some_and(|m| m.iter().any(|(_, s, _)| self.symbols.contains(s))) {
                         self.found = true;
                     }
                 }

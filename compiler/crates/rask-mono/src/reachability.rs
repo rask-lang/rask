@@ -1585,6 +1585,16 @@ impl<'a> Monomorphizer<'a> {
         if self.elem_clones.contains_key(&key) {
             return;
         }
+        // A tuple or optional declares no `clone`: it runs the one the
+        // checker wrote for it.
+        if let Some(rask_check::WrapperMethod::Runs(sym)) = typed.wrapper_method(ty, "clone") {
+            if let Some(call) = self.symbols.free_call(&Callee::Free(sym), Vec::new(), typed) {
+                if let Some(f) = self.enqueue(call.qualified, call.type_args) {
+                    self.elem_clones.insert(key, f);
+                }
+            }
+            return;
+        }
         let callee = Callee::Method {
             recv: ty.clone(),
             method: "clone".to_string(),
@@ -2231,20 +2241,14 @@ impl<'a> Monomorphizer<'a> {
                 // A carrying closure's clone clones what it carries, each
                 // value through its own `clone` where that runs program code
                 // (mem.closures/CV4). No call node names those bodies.
-                if let Some(names) = self.typed.and_then(|t| t.moved_captures.get(&expr.id)) {
-                    let mut types = Vec::new();
-                    let mut seen = HashSet::new();
-                    rask_ast::visit::walk_expr(body, &mut |e| {
-                        if let ExprKind::Ident(name) = &e.kind {
-                            if names.contains(name) && seen.insert(name.clone()) {
-                                types.push(e.id);
-                            }
-                        }
-                    });
-                    for id in types {
-                        if let Some(ty) = self.node_type(id) {
-                            self.note_elem_clone(&ty);
-                        }
+                let firsts: Vec<NodeId> = self
+                    .typed
+                    .and_then(|t| t.moved_captures.get(&expr.id))
+                    .map(|caps| caps.iter().map(|(_, first)| *first).collect())
+                    .unwrap_or_default();
+                for id in firsts {
+                    if let Some(ty) = self.node_type(id) {
+                        self.note_elem_clone(&ty);
                     }
                 }
                 self.visit_expr(body);

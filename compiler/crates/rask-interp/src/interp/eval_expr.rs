@@ -2710,7 +2710,7 @@ impl Interpreter {
                 // What the closure carries off, its frame no longer holds: a
                 // task that took a `Sender` closes the channel when it ends,
                 // not when the frame that built it does (#2037).
-                for name in self.moved_captures.get(&expr.id).into_iter().flatten() {
+                for (name, _) in self.moved_captures.get(&expr.id).into_iter().flatten() {
                     self.env.assign(name, Value::Unit);
                 }
                 Ok(Value::Closure {

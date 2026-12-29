@@ -661,8 +661,13 @@ fn frame_routes(
 /// loop that builds the environment more than once) is cloned for it. The
 /// clone points where the original points, so it keeps the same limit (CV2).
 ///
-/// Returns the clones, which this frame owns until the environment takes them.
-pub(crate) fn carry_closures_heap_environments_point_at(func: &mut MirFunction) -> HashSet<LocalId> {
+/// An environment with its own clone function (#2531) had that function
+/// written at lowering, when these slots were only lent and needed nothing.
+/// Owned now, a copy of the environment must take its own reference to each,
+/// and with a clone function the runtime walks no slot itself. So this
+/// returns each slot it made owned on such a closure, `(clone function,
+/// offset, type)`, for the caller to add the reference to that function.
+pub(crate) fn carry_closures_heap_environments_point_at(func: &mut MirFunction) -> Vec<(crate::FuncId, u32, crate::MirType)> {
     let is_closure = |func: &MirFunction, l: LocalId| matches!(func.local_ty(l), Some(crate::MirType::FuncPtr(_)));
     let mut sites: Vec<(usize, usize, usize)> = Vec::new();
     for (bi, block) in func.blocks.iter().enumerate() {
@@ -676,9 +681,9 @@ pub(crate) fn carry_closures_heap_environments_point_at(func: &mut MirFunction) 
             }
         }
     }
-    let mut cloned = HashSet::new();
+    let mut now_owned = Vec::new();
     if sites.is_empty() {
-        return cloned;
+        return now_owned;
     }
 
     // Closures this frame made on the heap, and every name each goes by.
@@ -763,18 +768,52 @@ pub(crate) fn carry_closures_heap_environments_point_at(func: &mut MirFunction) 
                     args: vec![MirOperand::Local(of)],
                 }),
             );
-            cloned.insert(copy);
             copy
         };
         let at = if carried { si } else { si + 1 };
-        if let MirStmtKind::ClosureCreate { captures, .. } = &mut func.blocks[bi].statements[at].kind {
+        if let MirStmtKind::ClosureCreate { captures, clone, .. } = &mut func.blocks[bi].statements[at].kind {
             let cap = &mut captures[ci];
             cap.local_id = keep;
             cap.lent = false;
-            cap.owns = Some(ty);
+            cap.owns = Some(ty.clone());
+            if let Some(f) = clone {
+                now_owned.push((*f, cap.offset, ty));
+            }
         }
     }
-    cloned
+    now_owned
+}
+
+/// Gives each closure clone function the reference its environment's copy
+/// needs to a slot that became owned after lowering (see
+/// `carry_closures_heap_environments_point_at`). An inlined literal brings
+/// the same clone function to several frames, so each slot is added once.
+pub(crate) fn retain_slots_owned_after_lowering(
+    fns: &mut [MirFunction],
+    slots: Vec<(crate::FuncId, u32, crate::MirType)>,
+) {
+    let mut seen = HashSet::new();
+    for (f, offset, ty) in slots {
+        if !seen.insert((f, offset)) {
+            continue;
+        }
+        let Some(func) = fns.iter_mut().find(|g| g.id == f) else { continue };
+        let Some(copy) = func.params.first().map(|p| p.id) else { continue };
+        let retain = MirStmt::dummy(MirStmtKind::Call {
+            dst: None,
+            func: crate::runtime_ops::closure_retain_slot(),
+            args: vec![
+                MirOperand::Local(copy),
+                MirOperand::Constant(crate::MirConst::Int(i64::from(offset))),
+                crate::elem_strs::capture_slot(ty),
+            ],
+        });
+        for block in &mut func.blocks {
+            if matches!(block.terminator.kind, crate::MirTerminatorKind::Return { .. }) {
+                block.statements.push(retain.clone());
+            }
+        }
+    }
 }
 
 /// The `ClosureCreate` destinations in a function.
