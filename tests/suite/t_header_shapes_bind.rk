@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+// Every header shape binds its names the same way in the checker,
+// monomorphization and the interpreter: `T?` and `[T; 2]` take the wrapper
+// apart, `Two<B, A>` names by position, `Two<T, T>` binds one `T`, and a
+// user struct binds as itself. Monomorphization had a matcher of its own
+// that read `T?` as one word, so a method in `extend Box2<T?>` was copied
+// with `T` = `i64?` and `self.a == none` failed in codegen (#2576), and a
+// conformance on `Holder<T?>` printed garbage once the checker accepted it.
+
+interface Render<T> {
+    func render(self, x: T) -> string
+}
+
+interface Conv<T> {
+    func conv(self, x: T) -> string
+}
+
+struct Item {
+    n: i64
+}
+
+extend Item {
+    public func to_string(self) -> string {
+        return "item {self.n}"
+    }
+}
+
+struct Holder<T> {
+    h: T
+}
+
+Holder<T?> implements Render<T> {
+    public func render(self, x: T) -> string {
+        if self.h == none {
+            return "none x={x}"
+        }
+        return "some x={x}"
+    }
+}
+
+struct Arr<T> {
+    a: T
+}
+
+Arr<[T; 2]> implements Render<T> {
+    public func render(self, x: T) -> string {
+        return "a0={self.a[0]} x={x}"
+    }
+}
+
+struct Bag<T> {
+    items: T
+}
+
+Bag<Vec<T>> implements Render<T> {
+    public func render(self, x: T) -> string {
+        return "n={self.items.len()} x={x}"
+    }
+}
+
+struct Two<A, B> {
+    a: A
+    b: B
+}
+
+Two<B, A> implements Conv<A> {
+    public func conv(self, x: A) -> string {
+        return "b={self.b} x={x}"
+    }
+}
+
+struct Box2<T> {
+    a: T
+}
+
+extend Box2<T?> {
+    public func shout(self) -> string {
+        if self.a == none {
+            return "none"
+        }
+        return "some"
+    }
+}
+
+struct Same<A, B> {
+    a: A
+    b: B
+}
+
+extend Same<T, T> {
+    public func both(self) -> string {
+        return "{self.a}/{self.b}"
+    }
+}
+
+func r<P: Render<i64>>(p: P) -> string {
+    return p.render(3)
+}
+
+func ri<P: Render<Item>>(p: P) -> string {
+    return p.render(Item(n: 5))
+}
+
+func c<P: Conv<string>>(p: P) -> string {
+    return p.conv("d")
+}
+
+func main() {}
+
+test "header T? takes the optional apart" {
+    let o: i64? = 7
+    let h: Holder<i64?> = Holder(h: o)
+    assert r(h) == "some x=3"
+    let e: i64? = none
+    let he: Holder<i64?> = Holder(h: e)
+    assert he.render(4) == "none x=4"
+}
+
+test "header [T; 2] takes the array apart" {
+    let ar: Arr<[i64; 2]> = Arr(a: [10, 20])
+    assert r(ar) == "a0=10 x=3"
+}
+
+test "header binds a user struct element, direct and boxed" {
+    mut items: Vec<Item> = Vec.new()
+    items.push(Item(n: 1))
+    let bag: Bag<Vec<Item>> = Bag(items: items)
+    assert ri(bag) == "n=1 x=item 5"
+    let boxed = bag as any Render<Item>
+    assert boxed.render(Item(n: 6)) == "n=1 x=item 6"
+}
+
+test "header Two<B, A> binds by position" {
+    let t: Two<i64, string> = Two(a: 1, b: "bee")
+    assert c(t) == "b=bee x=d"
+}
+
+test "extend Box2<T?> binds T inside the optional" {
+    let o: i64? = 7
+    let b: Box2<i64?> = Box2(a: o)
+    assert b.shout() == "some"
+}
+
+test "extend Same<T, T> binds one T" {
+    let s: Same<i64, i64> = Same(a: 2, b: 3)
+    assert s.both() == "2/3"
+}

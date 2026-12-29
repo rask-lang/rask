@@ -543,7 +543,7 @@ impl<'a> InterfaceChecker<'a> {
                 // CC1: a conditional conformance holds only for instantiations
                 // that satisfy the `where` clause, checked here per instantiation.
                 if let Some(cond) = self.types.conformance_condition(type_id, interface).cloned() {
-                    if let Some(err) = self.check_conformance_condition(ty, type_id, &cond, span) {
+                    if let Some(err) = self.check_conformance_condition(ty, type_id, interface, &cond, span) {
                         return Err(err);
                     }
                 }
@@ -1106,41 +1106,35 @@ impl<'a> InterfaceChecker<'a> {
     }
 
     /// CC1: verify a conditional conformance's `where` clause against the
-    /// concrete generic arguments. Maps the type's params to the instantiation's
-    /// args and checks each bound. Returns the first failure, or None if the
-    /// condition holds (or the args aren't concrete yet — deferred).
+    /// concrete generic arguments. The clause names the header's parameters,
+    /// so `Pair<Vec<T>> implements Marker where T: Show` checks the `T` inside
+    /// the `Vec`, not the whole argument (#2575). Returns the first failure, or
+    /// None if the condition holds (or the args aren't concrete yet — deferred).
     fn check_conformance_condition(
         &mut self,
         ty: &Type,
         type_id: rask_types::TypeId,
+        interface: &TypeExpr,
         cond: &[(String, Vec<TypeExpr>)],
         span: Span,
     ) -> Option<InterfaceError> {
         use rask_types::GenericArg;
-        let type_params = match self.types.get(type_id) {
-            Some(def @ (TypeDef::Struct { .. } | TypeDef::Enum { .. } | TypeDef::NominalAlias { .. })) => {
-                def.type_params().to_vec()
-            }
-            _ => return None,
-        };
-        let args: Vec<Type> = match ty {
-            Type::Generic { args, .. } => args.iter().filter_map(|a| match a {
-                GenericArg::Type(t) => Some((**t).clone()),
-            }).collect(),
-            // Not instantiated with concrete type args — defer (checked at the
-            // outermost concrete use).
-            _ => return None,
-        };
-        // Bail if any argument is still abstract (a type var or bare param) —
-        // the condition is verified once the args become concrete.
-        if args.iter().any(is_abstract_arg) {
+        if !matches!(
+            self.types.get(type_id),
+            Some(TypeDef::Struct { .. } | TypeDef::Enum { .. } | TypeDef::NominalAlias { .. })
+        ) {
             return None;
         }
-        let subst: std::collections::HashMap<&str, &Type> =
-            type_params.iter().map(|s| s.as_str()).zip(args.iter().map(|t| t)).collect();
+        // Not instantiated with concrete type args: defer (checked at the
+        // outermost concrete use). Same when any argument is still abstract (a
+        // type var or bare param): the condition is verified once it's concrete.
+        let Type::Generic { args, .. } = ty else { return None };
+        if args.iter().any(|GenericArg::Type(t)| is_abstract_arg(t)) {
+            return None;
+        }
+        let names = self.types.conformance_names_at(ty, type_id, interface);
         for (param, bounds) in cond {
-            if let Some(arg_ty) = subst.get(param.as_str()) {
-                let arg_ty = (*arg_ty).clone();
+            if let Some(arg_ty) = names.get(param.as_str()).cloned() {
                 for bound in bounds {
                     if let Err(e) = self.check_satisfies(&arg_ty, bound, span) {
                         return Some(e);
@@ -1345,20 +1339,15 @@ impl<'a> InterfaceChecker<'a> {
     /// The clause is in the block's names for the parameters (`extend
     /// Boxy<U> where U: Equal`), or the declaration's for a derived method,
     /// which has no block. Not yet known while an argument is still abstract.
-    fn meets_owner_bounds(&self, m: &MethodSig, decl_params: &[String], args: &[rask_types::GenericArg]) -> bool {
+    fn meets_owner_bounds(&self, m: &MethodSig, base: rask_types::TypeId, args: &[rask_types::GenericArg]) -> bool {
         if m.owner_bounds.is_empty() {
             return true;
         }
-        let names: Vec<&str> = if m.owner_patterns.is_empty() {
-            decl_params.iter().map(|p| p.as_str()).collect()
-        } else {
-            m.owner_patterns.iter().map(|p| p.bare_name().unwrap_or("")).collect()
-        };
+        let names = self.types.header_names(&m.owner_patterns, &m.header_params, base, args);
         m.owner_bounds.iter().all(|(param, bounds)| {
-            let Some(arg) = names.iter().position(|n| n == param).and_then(|i| args.get(i)) else {
+            let Some(t) = names.get(param) else {
                 return true;
             };
-            let rask_types::GenericArg::Type(t) = arg;
             is_abstract_arg(t)
                 || bounds.iter().all(|b| {
                     InterfaceChecker::new(self.types).check_satisfies(t, b, Span::new(0, 0)).is_ok()
@@ -1400,26 +1389,17 @@ impl<'a> InterfaceChecker<'a> {
         let on_instance = |methods: &Vec<MethodSig>| -> Vec<MethodSig> {
             let Type::Generic { base, args } = ty else { return methods.clone() };
             let settled = args_settled(args);
-            let decl_params = self.types.get(*base).map(|d| d.type_params().to_vec()).unwrap_or_default();
             methods
                 .iter()
                 .filter(|m| !settled || self.types.header_fit(m, *base, args) == crate::checker::Fit::Yes)
-                .filter(|m| self.meets_owner_bounds(m, &decl_params, args))
+                .filter(|m| self.meets_owner_bounds(m, *base, args))
                 .map(|m| {
                     // The second of two blocks declaring `to_string` files it
                     // under a name of its own; the interface asks for the
                     // written one.
                     let mut m = m.clone();
                     m.name = self.types.written_method_name(*base, &m.name).to_string();
-                    let map: HashMap<String, Type> = m
-                        .owner_patterns
-                        .iter()
-                        .zip(args)
-                        .filter_map(|(p, a)| match (p.bare_name(), a) {
-                            (Some(n), rask_types::GenericArg::Type(t)) => Some((n.to_string(), (**t).clone())),
-                            _ => None,
-                        })
-                        .collect();
+                    let map = self.types.header_names(&m.owner_patterns, &m.header_params, *base, args);
                     substitute_signature(&m, &map)
                 })
                 .collect()

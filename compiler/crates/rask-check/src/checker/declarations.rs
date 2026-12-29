@@ -1721,17 +1721,16 @@ impl TypeChecker {
         if let Some(interface_name) = &interface_name {
             self.types.record_conformance(type_id, interface_name);
             // `Pair<string> implements Marker` holds for that instance only,
-            // and so does `Two<A, A>` for the instances whose two match.
+            // and so does `Two<A, A>` for the instances whose two match. The
+            // header is kept as written even when it is distinct bare
+            // parameters: `Two<B, A> implements Conv<A>` names the second
+            // argument `A`, and reading it by the declaration's order instead
+            // gave `A` the first. A header that leaves the arguments out
+            // (`extend Wrapper`) keeps the declaration's names.
             let decl_params = self.types.get(type_id).map(|d| d.type_params().to_vec()).unwrap_or_default();
             let header_args = i.target_ty.args();
             let header_params = header_type_params(i, &self.types);
-            let bare: Vec<&str> = header_args
-                .iter()
-                .filter_map(|a| a.bare_name().filter(|n| header_params.iter().any(|h| h == n)))
-                .collect();
-            let distinct = bare.iter().collect::<std::collections::HashSet<_>>().len() == bare.len();
-            let concrete = header_args.len() == decl_params.len() && (bare.len() < header_args.len() || !distinct);
-            let patterns = if concrete { header_args.to_vec() } else { Vec::new() };
+            let patterns = if header_args.len() == decl_params.len() { header_args.to_vec() } else { Vec::new() };
             self.types.record_conformance_header(type_id, interface_name, patterns, header_params);
             // XC1: six interfaces belong to the package that declares the type.
             // Checked before the duplicate rule below, because a foreign block
