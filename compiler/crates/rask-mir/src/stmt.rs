@@ -119,6 +119,11 @@ pub enum MirStmtKind {
         /// It captured a link or a `Local` box, so it may not reach another
         /// task. Stored on a heap closure, where `spawn` checks it (#1356).
         task_bound: bool,
+        /// The closure's own clone function, `(copy_env, src_env) -> ()`,
+        /// when it carries a value whose clone runs Rask code (#2531): a
+        /// byte copy with retains would skip that code. Its address goes in
+        /// the header, where `rask_closure_clone` finds it.
+        clone: Option<crate::FuncId>,
     },
     /// Call through a closure value (indirect call with env_ptr prepended).
     ClosureCall {

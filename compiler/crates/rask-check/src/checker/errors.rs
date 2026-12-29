@@ -1094,6 +1094,17 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// CL2: a type's own `clone` is `func clone(self) -> Self`. `x.clone()`
+    /// is typed as a copy of `x`, and a holder's derived clone and a
+    /// container's clone call it that way; any other shape crashed the
+    /// program or the compiler (#2530).
+    #[error("`{ty}.clone` isn't `func clone(self) -> {ty}`")]
+    CloneSignatureMismatch {
+        ty: String,
+        found: String,
+        span: Span,
+    },
+
     /// MN3/GT3: two conformances of one generic interface to one type, asking for
     /// the same method with different signatures. The conformances are each
     /// well-formed; what has no answer is which `mul` a `m.mul(x)` means.
@@ -2768,6 +2779,7 @@ impl TypeError {
             | NoSuchInterface { .. }
             | ConformanceSignatureMismatch { .. }
             | DebugSignatureMismatch { .. }
+            | CloneSignatureMismatch { .. }
             | OverlappingInterfaceConformance { .. }
             | MethodOutsideInterface { .. }
             | StaticCallOnInterface { .. }

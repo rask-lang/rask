@@ -240,7 +240,7 @@ pub struct Interpreter {
     /// The slot is emptied there, so the old name stops holding what moved:
     /// a channel end closes when its last owner is done with it (#2037).
     pub(crate) moving_reads: Arc<std::collections::HashSet<rask_ast::NodeId>>,
-    pub(crate) moved_captures: Arc<HashMap<rask_ast::NodeId, Vec<String>>>,
+    pub(crate) moved_captures: Arc<HashMap<rask_ast::NodeId, Vec<(String, rask_ast::NodeId)>>>,
     /// Slots read by a moving read whose hand-over hasn't happened yet. A
     /// call empties the ones its arguments queued once they all evaluated; a
     /// statement empties the rest when it completes and drops them when it

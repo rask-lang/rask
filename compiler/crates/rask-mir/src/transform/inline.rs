@@ -947,8 +947,10 @@ fn remap_stmt(
             captures,
             heap,
             task_bound,
+            clone,
         } => MirStmtKind::ClosureCreate {
             task_bound: *task_bound,
+            clone: *clone,
             dst: local_map.get(dst).copied().unwrap_or(*dst),
             func: *func,
             captures: captures

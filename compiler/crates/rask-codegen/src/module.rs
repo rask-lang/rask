@@ -960,9 +960,11 @@ impl CodeGenerator {
         }
 
         // rask_closure_alloc(block_size: i64, entries: i64, count: i64,
-        // flags: i64, env_align: i64) -> i64 (pointer past the header words)
+        // flags: i64, env_align: i64, clone: i64) -> i64 (pointer past the
+        // header words)
         {
             let mut sig = self.module.make_signature();
+            sig.params.push(AbiParam::new(types::I64));
             sig.params.push(AbiParam::new(types::I64));
             sig.params.push(AbiParam::new(types::I64));
             sig.params.push(AbiParam::new(types::I64));
@@ -1035,6 +1037,18 @@ impl CodeGenerator {
                 .declare_function("rask_closure_clone", Linkage::Import, &sig)
                 .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
             self.func_ids.insert("rask_closure_clone".to_string(), id);
+        }
+
+        // rask_closure_copy(ptr: i64) -> i64: the compiler's own copy, which
+        // runs no clone the program wrote.
+        {
+            let mut sig = self.module.make_signature();
+            sig.params.push(AbiParam::new(types::I64));
+            sig.returns.push(AbiParam::new(types::I64));
+            let id = self.module
+                .declare_function("rask_closure_copy", Linkage::Import, &sig)
+                .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
+            self.func_ids.insert("rask_closure_copy".to_string(), id);
         }
 
         // rask_box_alloc(vtable: i64) -> ptr — an interface object's block,
@@ -2835,10 +2849,16 @@ fn collect_element_offsets(
             }
             let rask_mir::MirStmtKind::Call { args, .. } = &stmt.kind else { continue };
             for arg in args {
-                let rask_mir::MirOperand::Constant(rask_mir::MirConst::Elem(ty)) = arg else {
-                    continue;
+                let offsets = match arg {
+                    rask_mir::MirOperand::Constant(rask_mir::MirConst::Elem(ty)) => {
+                        crate::elem_offsets::container_elem_offsets(ty, shapes)
+                    }
+                    rask_mir::MirOperand::Constant(rask_mir::MirConst::CaptureSlot(ty)) => {
+                        crate::elem_offsets::capture_slot_offsets(ty, shapes)
+                    }
+                    _ => continue,
                 };
-                if let Some(offs) = crate::elem_offsets::container_elem_offsets(ty, shapes) {
+                if let Some(offs) = offsets {
                     lists.push(offs);
                 }
             }
