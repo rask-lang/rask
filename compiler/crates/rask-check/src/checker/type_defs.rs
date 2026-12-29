@@ -620,7 +620,8 @@ pub struct CContext {
 /// An extern that stands for a C function-like macro (PP4).
 #[derive(Debug, Clone)]
 pub struct CMacroDef {
-    /// The extern's name, unique in the program.
+    /// The extern's name, unique in the program: a header package's macro
+    /// carries its link symbol (`c.F`).
     pub name: String,
     /// The macro's name in C: `@c_name` when an import renamed it.
     pub c_name: String,
@@ -701,9 +702,9 @@ pub struct TypedProgram {
     /// that call. Lowering folds a constant one and routes the rest to a C
     /// function for those types.
     pub c_macro_calls: HashMap<NodeId, rask_c_parse::cexpr::MacroCall>,
-    /// What each C macro's body does, by the macro's name, for effect
+    /// What each C macro's body does, by the extern's `Decl` id, for effect
     /// inference. One whose body doesn't parse can't be called and isn't here.
-    pub c_macro_bodies: HashMap<String, rask_ast::decl::CMacroBody>,
+    pub c_macro_bodies: HashMap<NodeId, rask_ast::decl::CMacroBody>,
     /// The symbol a function or const links under, by `Decl` id, where it
     /// isn't its name: a dependency's (`ResolvedProgram::link_symbols`), and
     /// a program function whose name a method or C function already links

@@ -31,7 +31,7 @@ pub use scope::{Scope, ScopeId, ScopeKind};
 pub use symbol::{Symbol, SymbolId, SymbolKind, SymbolTable, BuiltinFunctionKind, BuiltinTypeKind};
 pub use symbol::{is_builtin_type, is_reserved_builtin_fn, is_always_in_scope, module_builtin_type};
 pub use resolver::Resolver;
-pub use package::{ImportIndex, Package, PackageId, PackageRegistry, PackageError, SourceFile};
+pub use package::{CHeaderKey, ImportIndex, Package, PackageId, PackageRegistry, PackageError, SourceFile};
 #[cfg(not(target_arch = "wasm32"))]
 pub use lockfile::LockFile;
 
@@ -100,7 +100,7 @@ pub struct ResolvedProgram {
     /// using its own `Labeled` for `Doc` even when the program linking it also
     /// pulls in `libb`'s. Empty outside a package build.
     pub package_deps: HashMap<String, HashSet<String>>,
-    /// The symbol each dependency function and const links under, by its
+    /// The symbol each dependency function, const and C macro links under, by its
     /// `Decl` id: `libpkg.helper` (see the resolver's `dependency_symbol`).
     /// Each package keeps its own spellings, so the name alone doesn't say
     /// which declaration it is.

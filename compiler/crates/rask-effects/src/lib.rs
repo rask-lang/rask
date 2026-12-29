@@ -187,8 +187,8 @@ pub struct EffectWarning {
 
 pub use rask_ast::decl::CallTargets;
 
-/// The checker's reading of each C macro's body, by the macro's name.
-pub type CMacros = HashMap<String, rask_ast::decl::CMacroBody>;
+/// The checker's reading of each C macro's body, by the extern's `Decl` id.
+pub type CMacros = HashMap<rask_ast::NodeId, rask_ast::decl::CMacroBody>;
 
 /// Run effect inference on a program and the stdlib it was checked with.
 ///

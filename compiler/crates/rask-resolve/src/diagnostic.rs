@@ -471,6 +471,18 @@ impl ToDiagnostic for crate::ResolveError {
                     )),
                 }
             }
+            NotInCHeader { alias, member, skipped } => {
+                let d = Diagnostic::error(format!("`{}.{}` isn't in the imported header", alias, member))
+                    .with_code("E0231")
+                    .with_primary(self.span, "not translated");
+                match skipped {
+                    Some(why) => d.with_note(format!("`{}` was skipped: {}", member, why)),
+                    None => d.with_note(format!(
+                        "no declaration named `{}`; `rask bindc` shows what the header translates to",
+                        member
+                    )),
+                }
+            }
         }
     }
 }

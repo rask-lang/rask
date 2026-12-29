@@ -2742,11 +2742,15 @@ impl TypeChecker {
                     continue;
                 }
             };
-            let cb_ty = e.params[spec.callback].ty.as_ref().map(|t| resolve_type_expr(t, &self.types).unwrap_or(Type::Error));
-            let fn_ty = match cb_ty.map(|t| self.resolve_named(&t)) {
-                Some(Type::RawPtr(inner)) => self.resolve_named(&inner),
-                _ => Type::Error,
-            };
+            // In the extern's own package: a header's callback type is a
+            // typedef of that header.
+            let fn_ty = self.in_code_at(decl.span, |this| {
+                let cb_ty = e.params[spec.callback].ty.as_ref().map(|t| resolve_type_expr(t, &this.types).unwrap_or(Type::Error));
+                match cb_ty.map(|t| this.resolve_named(&t)) {
+                    Some(Type::RawPtr(inner)) => this.resolve_named(&inner),
+                    _ => Type::Error,
+                }
+            });
             let Type::Fn { params, ret } = fn_ty else {
                 self.errors.push(TypeError::BadAnnotation {
                     name: "context".to_string(),
@@ -2775,8 +2779,7 @@ impl TypeChecker {
     }
 
     /// PP4: every extern that stands for a C function-like macro, with its
-    /// body parsed once. By name, as `@context` externs are: an imported
-    /// header's declarations have no entry in `decl_symbols`.
+    /// body parsed once, by its declaration: two headers may each have an `F`.
     pub(super) fn collect_c_macros(&mut self, decls: &[rask_ast::decl::Decl]) {
         for decl in decls {
             match &decl.kind {
@@ -2808,9 +2811,9 @@ impl TypeChecker {
                         rask_c_parse::cexpr::parse_body(&text, &params).map(|expr| (text, expr))
                     });
                     self.c_macros.insert(
-                        e.name.clone(),
+                        decl.id,
                         super::type_defs::CMacroDef {
-                            name: e.name.clone(),
+                            name: self.resolved.link_symbols.get(&decl.id).cloned().unwrap_or_else(|| e.name.clone()),
                             c_name: match rask_ast::attr::c_name(&e.attrs) {
                                 Some(rask_ast::attr::CName::Spelled(c)) => c,
                                 _ => e.name.clone(),

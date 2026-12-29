@@ -4034,8 +4034,10 @@ impl TypeChecker {
                 .resolutions
                 .get(&func.id)
                 .and_then(|&sym| self.resolved.symbols.get(sym))
-                .filter(|sym| matches!(sym.kind, SymbolKind::ExternFunction { .. }))
-                .and_then(|sym| self.c_macros.get(&sym.name))
+                .and_then(|sym| match sym.kind {
+                    SymbolKind::ExternFunction { decl, .. } => self.c_macros.get(&decl),
+                    _ => None,
+                })
                 .cloned();
             if let Some(def) = def {
                 return self.check_c_macro_call(call_id, &def, args, span);

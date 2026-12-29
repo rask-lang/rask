@@ -9921,7 +9921,7 @@ fn a_macro_call_c_would_reject_is_refused_first() {
     let (text, ok) = check_in_fixtures("c_macro_refused.rk");
     assert!(!ok, "{text}");
     assert!(text.contains("`Mine` is declared in Rask, so C has no name for it"), "{text}");
-    assert!(text.contains("a call to `twice` handing its argument 1 a `c.Surf *` where it takes a `int`"), "{text}");
+    assert!(text.contains("a call to `twice` handing its argument 1 a `Surf *` where it takes a `int`"), "{text}");
 }
 
 /// A macro that reads memory is refused outside `unsafe`.

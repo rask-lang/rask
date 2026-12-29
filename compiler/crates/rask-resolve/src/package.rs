@@ -87,11 +87,23 @@ pub struct PackageRegistry {
     /// Root deps this build skipped, and the scope that would have linked
     /// them. An import of one gets to say *why* the package isn't here.
     unlinked_scopes: HashMap<String, String>,
-    /// Files holding a translated C header (`import c`). They belong to no
-    /// package: their names are qualified apart already, and any package
-    /// that imports the header reaches them.
-    translated_headers: HashSet<u16>,
+    /// Translated C headers (`import c`, struct.c-interop/CI1), each a
+    /// package of its own, by what was translated: the headers and what's
+    /// hidden. Two imports of the same headers share one package, so its
+    /// types are one set of types.
+    c_headers: HashMap<CHeaderKey, PackageId>,
+    /// What each package's `import c` alias names.
+    c_imports: HashMap<(PackageId, String), PackageId>,
+    /// Per header package, the C functions it leaves to another declaration
+    /// of the same C symbol (CI4): the name the header gave it, and the symbol.
+    c_overrides: HashMap<PackageId, HashMap<String, String>>,
+    /// Per header package, what the translator skipped, and why.
+    c_skipped: HashMap<PackageId, HashMap<String, String>>,
 }
+
+/// What one translated C header package holds: the headers, canonical, and
+/// the names `hiding` leaves out.
+pub type CHeaderKey = (Vec<PathBuf>, Vec<String>);
 
 /// Error that can occur during package discovery.
 #[derive(Debug)]
@@ -486,14 +498,78 @@ impl PackageRegistry {
         }
     }
 
-    /// File `file_id` holds a translated C header.
-    pub fn record_translated_header(&mut self, file_id: u16) {
-        self.translated_headers.insert(file_id);
+    /// The package a translation of `key` already made.
+    pub fn c_header(&self, key: &CHeaderKey) -> Option<PackageId> {
+        self.c_headers.get(key).copied()
     }
 
-    /// The files holding translated C headers.
-    pub fn translated_headers(&self) -> &HashSet<u16> {
-        &self.translated_headers
+    /// Register a translated C header as a package named `name`, each
+    /// header's Rask text one file of it.
+    pub fn add_c_header(&mut self, key: CHeaderKey, name: &str, files: Vec<SourceFile>) -> PackageId {
+        let root_dir = key.0.first().and_then(|p| p.parent()).map(Path::to_path_buf).unwrap_or_default();
+        let id = PackageId(self.packages.len() as u32);
+        self.packages.push(Package {
+            id,
+            name: name.to_string(),
+            path: Vec::new(),
+            root_dir,
+            files,
+            imports: Vec::new(),
+            manifest: None,
+            build_decls: Vec::new(),
+            is_external: false,
+            registry_source: None,
+        });
+        self.c_headers.insert(key, id);
+        id
+    }
+
+    /// Whether package `id` is a translated C header.
+    pub fn is_c_header(&self, id: PackageId) -> bool {
+        self.c_headers.values().any(|h| *h == id)
+    }
+
+    /// `importer`'s `import c … as alias` names header package `header`.
+    pub fn bind_c_import(&mut self, importer: PackageId, alias: String, header: PackageId) {
+        self.c_imports.insert((importer, alias), header);
+        if let Some(pkg) = self.get_mut(importer) {
+            if !pkg.imports.contains(&header) {
+                pkg.imports.push(header);
+            }
+        }
+    }
+
+    /// The header package `importer`'s alias names.
+    pub fn c_import(&self, importer: PackageId, alias: &str) -> Option<PackageId> {
+        self.c_imports.get(&(importer, alias.to_string())).copied()
+    }
+
+    /// Header package `header` leaves its `name` to another declaration of
+    /// C symbol `symbol` (CI4).
+    pub fn override_c_function(&mut self, header: PackageId, name: String, symbol: String) {
+        self.c_overrides.entry(header).or_default().insert(name, symbol);
+    }
+
+    /// Every header package's C functions declared elsewhere (CI4).
+    pub fn c_overrides(&self) -> &HashMap<PackageId, HashMap<String, String>> {
+        &self.c_overrides
+    }
+
+    /// What the translator skipped in header package `header`, and why.
+    pub fn record_c_skipped(&mut self, header: PackageId, skipped: HashMap<String, String>) {
+        self.c_skipped.entry(header).or_default().extend(skipped);
+    }
+
+    /// Per header package, what its translation skipped, and why.
+    pub fn c_skipped(&self) -> &HashMap<PackageId, HashMap<String, String>> {
+        &self.c_skipped
+    }
+
+    /// Claim the next file id, for a file no discovery read.
+    pub fn take_file_id(&mut self) -> u16 {
+        let id = self.next_file_id;
+        self.next_file_id += 1;
+        id
     }
 
     /// Root deps this build didn't link, and the scope that would have.
@@ -1105,6 +1181,12 @@ impl ImportIndex {
             if pkg.id == root {
                 continue;
             }
+            // A header package is reached through its `import c` alias only,
+            // never by a path; its key names it in messages and link symbols.
+            if registry.is_c_header(pkg.id) {
+                index.key_of.insert(pkg.id, pkg.name.clone());
+                continue;
+            }
             // A dependency by its name, a sub-package under it: `liba`, `liba.inner`.
             let key = if !pkg.is_external && pkg.path.len() > root_path.len() && pkg.path.starts_with(&root_path) {
                 pkg.path[root_path.len()..].join(".")
@@ -1247,6 +1329,12 @@ impl PackageRegistry {
             // both means the same either way.
             let mut globbed: Vec<(String, (PackageId, String))> = Vec::new();
             for decl in p.all_decls() {
+                if let DeclKind::CImport(c) = &decl.kind {
+                    if let Some(header) = self.c_import(p.id, &c.alias) {
+                        imports.entry(p.id).or_default().packages.insert(c.alias.clone(), header);
+                    }
+                    continue;
+                }
                 let DeclKind::Import(import) = &decl.kind else { continue };
                 let path = &import.path;
                 let Some((pkg, len)) = index.package(path, Some(p.id)) else { continue };

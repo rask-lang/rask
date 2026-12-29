@@ -917,6 +917,22 @@ fn check_package_scoped(
 ) -> PipelineOutput<CheckResult> {
     let mut diags: Vec<Diagnostic> = Vec::new();
 
+    // --- C headers, translated into packages (struct.c-interop/CI1) ---
+    // First, so a header package is a package like any other to everything
+    // below: in the import index, the merge, and the source files.
+    {
+        let source_dirs: HashMap<u16, PathBuf> = pkg_ctx
+            .registry
+            .packages()
+            .iter()
+            .flat_map(|p| p.files.iter())
+            .filter_map(|f| Some((f.file_id, f.path.parent()?.to_path_buf())))
+            .collect();
+        let cx = c_import::Context { source_dirs: &source_dirs, arch: &config.cfg.arch, os: &config.cfg.os };
+        diags.extend(c_import::translate_imports(&mut pkg_ctx.registry, &cx));
+        mark_stage(&mut diags, Stage::CHeaders);
+    }
+
     // Every package's files, placed at the slot its spans name. The list used
     // to hold only the root's, so a diagnostic about a dependency's
     // declaration was rendered against whichever of the consumer's files sat
@@ -1040,8 +1056,7 @@ fn check_package_scoped(
     }
     mark_stage(&mut diags, Stage::Package);
 
-    // --- C headers, translated and merged as packages (struct.c-interop/CI1) ---
-    // Before the merge: an alias means the header its own package imported.
+    // --- Embedded files and written C macro headers, found beside their files ---
     {
         let source_dirs: HashMap<u16, PathBuf> = pkg_ctx
             .registry
@@ -1060,21 +1075,11 @@ fn check_package_scoped(
         for (_, decls) in merged.iter_mut() {
             embed::fill(decls, &roots);
         }
-        let names: HashMap<rask_resolve::PackageId, String> =
-            pkg_ctx.registry.packages().iter().map(|p| (p.id, p.name.clone())).collect();
-        let mut units = vec![c_import::Unit { decls: &mut pkg_ctx.all_decls, package: None }];
-        units.extend(merged.iter_mut().map(|(id, decls)| c_import::Unit { decls, package: Some(names[id].as_str()) }));
-        let c = c_import::expand(
-            &mut units,
-            &mut source_files,
-            pkg_ctx.registry.next_node_id_mut(),
-            &c_import::Context { source_dirs: &source_dirs, arch: &config.cfg.arch, os: &config.cfg.os },
-        );
-        for file_id in c.headers {
-            pkg_ctx.registry.record_translated_header(file_id);
+        let cx = c_import::Context { source_dirs: &source_dirs, arch: &config.cfg.arch, os: &config.cfg.os };
+        diags.extend(c_import::resolve_macro_headers(&mut pkg_ctx.all_decls, &cx));
+        for (_, decls) in merged.iter_mut() {
+            diags.extend(c_import::resolve_macro_headers(decls, &cx));
         }
-        exports.extend(c.exports);
-        diags.extend(c.diagnostics);
         mark_stage(&mut diags, Stage::CHeaders);
     }
     // Per package: what one package declares or imports says nothing about

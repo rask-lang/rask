@@ -167,6 +167,10 @@ impl ResolveError {
         }
     }
 
+    pub fn not_in_c_header(alias: String, member: String, skipped: Option<String>, span: Span) -> Self {
+        Self { kind: ResolveErrorKind::NotInCHeader { alias, member, skipped }, span }
+    }
+
     pub fn shadows_module(name: String, module: String, imported_at: Span, span: Span) -> Self {
         Self {
             kind: ResolveErrorKind::ShadowsModule { name, module, imported_at },
@@ -314,5 +318,14 @@ pub enum ResolveErrorKind {
         package: String,
         member: String,
         suggestion: Option<String>,
+    },
+
+    /// `c.member` where the imported C header's translation has no such name,
+    /// and why it was skipped, when it was.
+    #[error("`{alias}.{member}` isn't in the imported header")]
+    NotInCHeader {
+        alias: String,
+        member: String,
+        skipped: Option<String>,
     },
 }
