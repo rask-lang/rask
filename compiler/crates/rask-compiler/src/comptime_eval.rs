@@ -148,15 +148,16 @@ pub(crate) fn targets<'a>(
             }
         }
     }
+    use rask_ast::comptime_if::is_instance_checked as instance_checked;
     let mut c = Collect { comptime_fns, typed, found: Vec::new() };
     for decl in decls {
         let bodies: Vec<&[rask_ast::stmt::Stmt]> = match &decl.kind {
             // A generic body that asks about codecs is answered per instance,
             // when its types are known (`rask-template`).
-            DeclKind::Fn(f) if !f.is_comptime && !rask_ast::comptime_if::is_instance_checked(f) => vec![&f.body],
-            DeclKind::Struct(s) => s.methods.iter().filter(|m| !m.is_comptime).map(|m| m.body.as_slice()).collect(),
-            DeclKind::Enum(e) => e.methods.iter().filter(|m| !m.is_comptime).map(|m| m.body.as_slice()).collect(),
-            DeclKind::Impl(i) => i.methods.iter().filter(|m| !m.is_comptime).map(|m| m.body.as_slice()).collect(),
+            DeclKind::Fn(f) if !f.is_comptime && !instance_checked(f) => vec![&f.body],
+            DeclKind::Struct(s) => s.methods.iter().filter(|m| !m.is_comptime && !instance_checked(m)).map(|m| m.body.as_slice()).collect(),
+            DeclKind::Enum(e) => e.methods.iter().filter(|m| !m.is_comptime && !instance_checked(m)).map(|m| m.body.as_slice()).collect(),
+            DeclKind::Impl(i) => i.methods.iter().filter(|m| !m.is_comptime && !instance_checked(m)).map(|m| m.body.as_slice()).collect(),
             DeclKind::Test(t) if !t.is_comptime => vec![&t.body],
             DeclKind::Benchmark(b) => vec![&b.body],
             _ => Vec::new(),
