@@ -1,29 +1,20 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // Game Loop with Entities
-// Demonstrates: Rack + Link for entities, interfaces, threading, time/delta, game systems
+// Demonstrates: Rack + Link for entities, fixed-timestep updates, game systems
 
 import memory.Rack
 import memory.Link
 import random.Random
 
-// Interface for updatable components
-interface Updatable {
-    func update(self, dt: f32)
-}
-
-// Position implements Updatable (applies velocity)
-Position implements Updatable {
-    func update(self, dt: f32) {
-        // Position updated by movement system
-    }
-}
-
-// Component types
+// Component types. Positions and velocities are plain data, small enough to
+// copy like numbers.
+@copies
 struct Position {
     x: f32
     y: f32
 }
 
+@copies
 struct Velocity {
     dx: f32
     dy: f32
@@ -91,10 +82,13 @@ extend GameState {
         return state
     }
 
-    func spawn_enemy(mutate self, x: f32, y: f32) -> Link<Entity> {
+    // An enemy walks straight at where the player stood when it appeared.
+    func spawn_enemy(mutate self, x: f32, y: f32, toward: Position) -> Link<Entity> {
+        let speed = 100.0f32
+        let d = distance(Position(x, y), toward)
         return self.entities.insert(Entity(
             position: Position(x, y)
-            velocity: Velocity(dx: -50.0f32, dy: 0.0f32)
+            velocity: Velocity(dx: (toward.x - x) / d * speed, dy: (toward.y - y) / d * speed)
             health: Health(current: 20, max: 20)
             collider: Collider(radius: 12.0f32)
             active: true
@@ -122,6 +116,12 @@ func movement_system(mutate entities: Rack<Entity>, dt: f32) {
 
         e.position.x += e.velocity.dx * dt
         e.position.y += e.velocity.dy * dt
+
+        // A shot that missed is gone once it leaves the screen.
+        let p = e.position
+        if e.entity_type == EntityType.Projectile && (p.x < 0.0f32 || p.x > 800.0f32 || p.y < 0.0f32 || p.y > 600.0f32) {
+            e.active = false
+        }
     }
 }
 
@@ -136,9 +136,8 @@ func collision_system(mutate state: GameState) {
 
             if !e1.active || !e2.active { continue }
 
-            // Take the components the check needs, not the whole entity —
-            // `Position` is 8 bytes and copies, an `Entity` doesn't
-            // (mem.borrowing/E4).
+            // Take the components the check needs, not the whole entity:
+            // `Position` is `@copies`, an `Entity` isn't.
             let p1 = e1.position
             let p2 = e2.position
 
@@ -204,71 +203,68 @@ func cleanup_system(deleting state: GameState) {
     }
 }
 
+// The player shoots at the nearest enemy, if there is one, aiming where the
+// enemy will be when the shot gets there. The shot's flight time depends on
+// where it aims, so the aim is refined twice; enemies are slow, and that is
+// close enough to hit.
+func fire_at_nearest(mutate state: GameState) {
+    let player = state.player ?? return
+    let from = player.position
+    mut target: Link<Entity>? = none
+    mut best = 0.0f32
+    for e in state.entities.nodes() {
+        if !e.active || e.entity_type != EntityType.Enemy { continue }
+        let dist = distance(from, e.position)
+        if target == none || dist < best {
+            target = e
+            best = dist
+        }
+    }
+    let enemy = target ?? return
+    let speed = 300.0f32
+    mut aim = enemy.position
+    for _ in 0..2 {
+        let t = distance(from, aim) / speed
+        aim = Position(
+            x: enemy.position.x + enemy.velocity.dx * t
+            y: enemy.position.y + enemy.velocity.dy * t
+        )
+    }
+    let d = distance(from, aim)
+    let dx = (aim.x - from.x) / d * speed
+    let dy = (aim.y - from.y) / d * speed
+    let _ = state.spawn_projectile(from.x, from.y, dx, dy)
+}
+
+func distance(a: Position, b: Position) -> f32 {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    return (dx * dx + dy * dy).sqrt()
+}
+
 // System: Spawn enemies periodically
 func spawn_system(mutate state: GameState, time_since_last_spawn: f32) -> f32 {
-    let spawn_interval = 2.0f32
+    let spawn_interval = 1.0f32
 
     if time_since_last_spawn >= spawn_interval {
         // Spawn enemy at right edge with random y. range() returns i64, which
         // widens to f32 losslessly here — f32()/f64() both return f64 (stdlib
         // convention), and there's no `as` conversion that narrows f64 to f32.
         let y = state.rng.range(50, 550).round<f32>()
-        let _ = state.spawn_enemy(850.0f32, y)
+        let player = state.player ?? return 0.0f32
+        let _ = state.spawn_enemy(850.0f32, y, player.position)
         return 0.0f32  // Reset timer
     } else {
         return time_since_last_spawn
     }
 }
 
-// Movement update across all entities.
-//
-// The aspirational form (specs/concurrency/runtime.md:1807) splits the work
-// across green tasks:
-//
-//     func parallel_movement_system(mutate entities: Rack<Entity>, dt: f32, num_threads: usize)
-//         using Multitasking
-//     {
-//         let nodes = entities.nodes()
-//         let chunk_size = (nodes.len() + num_threads - 1) / num_threads
-//         mut tasks = Vec.new()
-//         for chunk in nodes.chunks(chunk_size) {
-//             let work = chunk.to_vec()
-//             tasks.push(spawn {
-//                 for e in work {
-//                     if !e.active: continue
-//                     e.position.x += e.velocity.dx * dt
-//                     e.position.y += e.velocity.dy * dt
-//                 }
-//             })
-//         }
-//         for t in tasks { let _ = t.join() }
-//     }
-//
-// This doesn't typecheck yet — two compiler gaps block it:
-//   #267 `spawn` builtin not registered in the type checker
-//   #268 `with mutex as v { ... }` doesn't unwrap to inner T
-//
-// A link is an address, so it also means nothing in another task's address
-// space (mem.racks): sending the graph across needs `snapshot()`, which copies
-// the nodes and re-points the internal edges. That is the real design question
-// the gaps are hiding, and it's why this stays single-threaded rather than
-// being one `spawn` away.
-func parallel_movement_system(mutate entities: Rack<Entity>, dt: f32, num_threads: usize) {
-    let _ = num_threads
-    for e in entities.nodes() {
-        if !e.active { continue }
-        e.position.x += e.velocity.dx * dt
-        e.position.y += e.velocity.dy * dt
-    }
-}
-
-// Main game loop with fixed timestep and threading
+// Main game loop with a fixed timestep
 func main() -> void or Error {
     mut state = GameState.new()
 
     let target_fps = 60.0f32
     let dt = 1.0f32 / target_fps
-    let NUM_PHYSICS_THREADS: usize = 4
 
     mut last_time = 0.0f32  // Simplified: track elapsed time
     mut accumulator = 0.0f32
@@ -277,58 +273,45 @@ func main() -> void or Error {
 
     println("Game started! Score: 0")
 
-    // Thread pool for CPU-bound physics work
-    using ThreadPool(workers: 4) {
-        // Simulate game for a few seconds
-        while !state.game_over && frame_count < 300 {
-            // Simulate frame time (16ms = ~60fps)
-            let frame_time = 0.016f32
-            last_time += frame_time
+    // Simulate game for a few seconds
+    while !state.game_over && frame_count < 900 {
+        // Simulate frame time (16ms = ~60fps)
+        let frame_time = 0.016f32
+        last_time += frame_time
 
-            accumulator += frame_time
+        accumulator += frame_time
 
-            // Fixed timestep updates
-            while accumulator >= dt {
-                // Handle input (simulated - would be real input in actual game)
-                if frame_count % 30 == 0 {
-                    // Fire projectile
-                    if state.player? as player {
-                        let px = player.position.x
-                        let py = player.position.y
-                        let _ = state.spawn_projectile(px + 20.0f32, py, 300.0f32, 0.0f32)
-                    }
-                }
-
-                // Parallel physics: split entity updates across thread pool
-                // Each thread processes a batch of entities
-                // Borrow checker tracks that only state.entities is borrowed
-                parallel_movement_system(mutate state.entities, dt, NUM_PHYSICS_THREADS)
-
-                // Collision runs single-threaded (needs to see all entities)
-                collision_system(mutate state)
-
-                // Game logic on main thread
-                spawn_timer = spawn_system(mutate state, spawn_timer + dt)
-                cleanup_system(deleting state)
-
-                accumulator -= dt
+        // Fixed timestep updates
+        while accumulator >= dt {
+            // Handle input (simulated - would be real input in actual game)
+            if frame_count % 120 == 0 {
+                fire_at_nearest(mutate state)
             }
 
-            // Render (simulated - just print status occasionally)
-            if frame_count % 60 == 0 {
-                let entity_count = state.entities.len()
-                mut player_health = 0
-                if state.player? as player {
-                    player_health = player.health.current
-                }
-                println("Frame {frame_count}: Entities={entity_count}, Health={player_health}, Score={state.score}")
-            }
+            movement_system(mutate state.entities, dt)
+            collision_system(mutate state)
 
-            frame_count += 1
+            // Game logic on main thread
+            spawn_timer = spawn_system(mutate state, spawn_timer + dt)
+            cleanup_system(deleting state)
 
-            // In a real game, we'd sleep here to maintain frame rate
-            // time.sleep(time.Duration.millis(16))
+            accumulator -= dt
         }
+
+        // Render (simulated - just print status occasionally)
+        if frame_count % 90 == 0 {
+            let entity_count = state.entities.len()
+            mut player_health = 0
+            if state.player? as player {
+                player_health = player.health.current
+            }
+            println("Frame {frame_count}: Entities={entity_count}, Health={player_health}, Score={state.score}")
+        }
+
+        frame_count += 1
+
+        // In a real game, we'd sleep here to maintain frame rate
+        // time.sleep(time.Duration.millis(16))
     }
 
     if state.game_over {
