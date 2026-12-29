@@ -707,11 +707,7 @@ impl<'a> MirLowerer<'a> {
         for (i, FreeVar { name, outer: outer_id, ty, .. }) in free_vars.iter().enumerate() {
             let cap = &captures[i];
             let access = if points_at_caller[i] { crate::CaptureAccess::Borrowed } else { capture_access };
-            let local_ty = if access == crate::CaptureAccess::Borrowed {
-                self.borrowed_capture_type(*outer_id, ty)
-            } else {
-                ty.clone()
-            };
+            let local_ty = self.capture_local_type(*outer_id, ty, access);
             let local_id = closure_builder.alloc_local(name.clone(), local_ty);
             if self.meta(name).and_then(|m| m.checked_type.as_ref()).is_some_and(|t| self.ctx.type_defs.holds_local_box(t)) {
                 closure_builder.note_local_box(local_id);
@@ -1200,7 +1196,7 @@ impl<'a> MirLowerer<'a> {
         let mut body_ensure_flags = std::collections::HashMap::new();
         for (i, FreeVar { name, outer: outer_id, ty, .. }) in free_vars.iter().enumerate() {
             let out = Some(*outer_id) == ret_value;
-            let local_ty = if out { ty.clone() } else { self.borrowed_capture_type(*outer_id, ty) };
+            let local_ty = if out { ty.clone() } else { self.capture_local_type(*outer_id, ty, crate::CaptureAccess::Borrowed) };
             let dst = yb.alloc_local(name.clone(), local_ty);
             yb.push_stmt(MirStmt::dummy(MirStmtKind::LoadCapture {
                 dst,

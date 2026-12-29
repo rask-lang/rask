@@ -11,7 +11,9 @@
 // a one-word stack cell. The closure's copy of the capture was typed as a
 // bare pointer instead of that cell, and one pass later each read and write
 // went through it twice: the program read the number as an address and
-// crashed. The ensure's own copy already got this right.
+// crashed. The ensure's own copy already got this right. A closure that
+// copies the number in (returned, kept in a `Vec`, handed to a task) had the
+// same bare pointer type and crashed the same way.
 
 @resource
 struct Conn {
@@ -78,4 +80,52 @@ test "a sequence loop body writes a variable its ensure reads" {
     assert log.len() == 2
     assert log[0] == 701
     assert log[1] == 702
+}
+
+func returned_reader(mutate log: Vec<i64>) -> func() -> i64 {
+    mut n = 3
+    ensure log.push(n)
+    n = 4
+    return || n + 100
+}
+
+func kept_readers(mutate log: Vec<i64>) -> i64 {
+    mut n = 5
+    ensure log.push(n)
+    mut fs: Vec<func() -> i64> = Vec.new()
+    fs.push(|| n * 10)
+    n = 6
+    return fs[0]()
+}
+
+func task_reader(mutate log: Vec<i64>) -> i64 {
+    mut n = 5
+    ensure log.push(n)
+    n = 6
+    using Multitasking {
+        let (tx, rx) = Channel<i64>.buffered(1)
+        spawn {
+            tx.send(n * 2)!
+            return 0
+        }.detach()
+        if rx.receive() is i64 as v {
+            n = n + v
+        }
+    }
+    return n
+}
+
+test "a closure that copies the variable in reads its value" {
+    mut log: Vec<i64> = Vec.new()
+    let f = returned_reader(mutate log)
+    assert f() == 104
+    assert log[0] == 4
+    assert kept_readers(mutate log) == 50
+    assert log[1] == 6
+}
+
+test "a task that copies the variable in reads its value" {
+    mut log: Vec<i64> = Vec.new()
+    assert task_reader(mutate log) == 18
+    assert log[0] == 18
 }

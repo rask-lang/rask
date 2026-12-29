@@ -5248,8 +5248,8 @@ impl<'a> MirLowerer<'a> {
             )
     }
 
-    /// The type of a closure's local for a capture it borrows: the same thing
-    /// the outer local is, so the same type.
+    /// The type of a closure's local for a capture: the type of the outer
+    /// local it stands for.
     ///
     /// A `mut` scalar an `ensure` reads lives in a stack cell, registered as
     /// `Ptr` by name (that is how the capture decision reads it as an
@@ -5258,11 +5258,21 @@ impl<'a> MirLowerer<'a> {
     /// an aggregate, so `addr_taken` turned each read into a load through it,
     /// one dereference too many: the value was read as if it were a pointer.
     /// That was #1011 for the ensure thunk, and a segfault for any closure,
-    /// or `for` body over a sequence, that wrote such a variable.
-    pub(crate) fn borrowed_capture_type(&self, outer: LocalId, registered: &MirType) -> MirType {
+    /// or `for` body over a sequence, that wrote such a variable, and for a
+    /// closure that copies it in (returned, stored, spawned).
+    ///
+    /// A borrowed capture points at the outer local, so it is whatever the
+    /// outer local is, pointers included. A copied-in capture holds the bytes
+    /// of the outer value: only an outer aggregate (the cell among them)
+    /// says more than the registered type does.
+    pub(crate) fn capture_local_type(&self, outer: LocalId, registered: &MirType, access: crate::CaptureAccess) -> MirType {
+        let borrowed = access == crate::CaptureAccess::Borrowed;
         self.builder
             .local_type(outer)
-            .filter(|t| t.passed_by_address() || matches!(t, MirType::Ptr | MirType::RawPtr | MirType::Container(_)))
+            .filter(|t| {
+                t.passed_by_address()
+                    || (borrowed && matches!(t, MirType::Ptr | MirType::RawPtr | MirType::Container(_)))
+            })
             .unwrap_or_else(|| registered.clone())
     }
 
@@ -5364,7 +5374,7 @@ impl<'a> MirLowerer<'a> {
         let mut thunk_res_local: Option<LocalId> = None;
         let mut thunk_addressed: std::collections::HashSet<LocalId> = std::collections::HashSet::new();
         for (i, cap) in caps.iter().enumerate() {
-            let cap_ty = if cap.by_ref { self.borrowed_capture_type(cap.outer, &cap.ty) } else { cap.ty.clone() };
+            let cap_ty = if cap.by_ref { self.capture_local_type(cap.outer, &cap.ty, crate::CaptureAccess::Borrowed) } else { cap.ty.clone() };
             let dst = thunk_builder.alloc_local(cap.name.clone(), cap_ty.clone());
             thunk_builder.push_stmt(MirStmt::dummy(MirStmtKind::LoadCapture {
                 dst,
