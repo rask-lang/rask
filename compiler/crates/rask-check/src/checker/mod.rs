@@ -451,6 +451,7 @@ pub struct TypeChecker {
     /// Call-site bound obligations, verified after constraint solving resolves
     /// the type args to concrete types.
     pub(super) pending_bound_checks: Vec<validate::BoundObligation>,
+    pub(super) pending_inferred_bounds: Vec<validate::InferredBinding>,
     /// A value boxed into `any I` while its type arguments were still open
     /// (`Wrap(v: 7)`): (value, interface, decl, interface args, span). Checked
     /// again once literals take their defaults.
@@ -939,6 +940,7 @@ impl TypeChecker {
             fn_defaults: HashMap::new(),
             fn_type_param_bounds: HashMap::new(),
             pending_bound_checks: Vec::new(),
+            pending_inferred_bounds: Vec::new(),
             pending_box_checks: Vec::new(),
             unsettled_instance_vars: Vec::new(),
             pending_disjointness: Vec::new(),

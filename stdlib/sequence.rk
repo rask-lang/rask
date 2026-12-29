@@ -460,7 +460,7 @@ extend Sequence<Sequence<U>> {
     }
 }
 
-extend Sequence<(K, V)> {
+extend Sequence<(K, V)> where K: Hashable {
     /// Collect a sequence of pairs into a Map. Later keys overwrite earlier
     /// ones, exactly like repeated `insert`.
     @keeps_items

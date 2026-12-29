@@ -2706,6 +2706,7 @@ impl ToDiagnostic for crate::TypeError {
                     .with_primary(*span, match (context, missing) {
                         (Ctx::CopyBound, _) => format!("this needs a value that copies, and `{}` moves", ty),
                         (Ctx::NumericBound, _) => format!("`{}` is not one of the types `{}` covers", ty, interface_name),
+                        (Ctx::ParamLacksBound { .. }, _) => format!("`{}` is declared without a `{}` bound", ty, interface_name),
                         // Name it. An interface can require more than the one method
                         // its name suggests — `Hashable` needs `eq` too — and
                         // "missing methods" sent the author back through a block
@@ -2736,6 +2737,16 @@ impl ToDiagnostic for crate::TypeError {
                             format!("use a type that implements `{}`", interface_name)
                         })
                         .with_why("a type's bound on its parameter holds for every value of the type: each method in its `extend` blocks may rely on it, so no instance may break it [type.generics/GF6]"),
+                    Ctx::ParamLacksBound { where_ok } => d
+                        .with_fix(if *where_ok {
+                            format!(
+                                "add the bound where `{1}` is declared:\n    <{1}: {0}>    or    where {1}: {0}",
+                                interface_name, ty
+                            )
+                        } else {
+                            format!("add the bound where `{1}` is declared:\n    <{1}: {0}>", interface_name, ty)
+                        })
+                        .with_why("a type parameter is one unknown type, and the body is checked once for every type it may stand for: it has only the conformances its bounds give it [type.generics/G1]"),
                     Ctx::GenericBound => d
                         .with_fix(format!(
                             "pass a type that implements `{0}`, or declare the conformance:\n    {1} implements {0} {{ … }}",
@@ -4483,7 +4494,7 @@ impl ToDiagnostic for crate::TypeError {
             }
             UnhashableKey { key, container, fix, span } => {
                 use crate::KeyFix;
-                let what = if *container == "Set" { "Set value" } else { "Map key" };
+                let what = if container == "Set" { "Set value".to_string() } else { match container.as_str() { "Map" => "Map key".to_string(), c => format!("key of `{}`", c) } };
                 let d = Diagnostic::error(format!("`{}` can't be a {}", key, what))
                     .with_code("E0834")
                     .with_primary(*span, format!("`{}` is not Hashable", key));

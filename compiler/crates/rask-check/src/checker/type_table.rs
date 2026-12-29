@@ -4081,6 +4081,10 @@ impl TypeTable {
     /// A key whose type isn't settled yet is left alone: an inference variable or
     /// an unresolved name (an open type parameter) says nothing either way, and
     /// reporting one would flag every generic container.
+    pub(super) fn key_unhashable(&self, key: &Type) -> Option<(Type, KeyFix)> {
+        self.unhashable_key(key)
+    }
+
     fn unhashable_key(&self, key: &Type) -> Option<(Type, KeyFix)> {
         match key {
             Type::Var(_)
@@ -4202,49 +4206,6 @@ impl TypeTable {
             Some(TypeDef::NominalAlias { .. }) => KeyFix::NominalClause,
             _ => KeyFix::ExtendBlock,
         }
-    }
-
-    /// The first Map key or Set value inside `ty` that isn't Hashable, with
-    /// which container it's in. A `Set<T>` keeps its values as the keys of a
-    /// map, so it needs the same of `T`; that map lives in a generic body this
-    /// checker never sees instantiated, so it's checked here, where the Set
-    /// type is written.
-    pub fn find_unhashable_key(&self, ty: &Type) -> Option<(&'static str, Type, KeyFix)> {
-        let (name, args) = match ty {
-            Type::Generic { base, args } => (Some(self.type_name(*base)), Some(args)),
-            Type::UnresolvedGeneric { name, args } => (Some(name.clone()), Some(args)),
-            _ => (None, None),
-        };
-        let container = match name.as_deref() {
-            Some("Map") => Some("Map"),
-            Some("Set") => Some("Set"),
-            _ => None,
-        };
-        if let (Some(container), Some(GenericArg::Type(k))) = (container, args.and_then(|a| a.first())) {
-            if let Some((key, fix)) = self.unhashable_key(k) {
-                return Some((container, key, fix));
-            }
-        }
-        // Nested: a Vec of Maps, a Map whose value is a Map, a tuple of them.
-        let mut nested: Vec<&Type> = Vec::new();
-        if let Some(args) = args {
-            for a in args {
-                if let GenericArg::Type(t) = a {
-                    nested.push(t);
-                }
-            }
-        }
-        match ty {
-            Type::Tuple(elems) | Type::Union(elems) => nested.extend(elems.iter()),
-            Type::RawPtr(inner) => nested.push(inner),
-            Type::Array { elem, .. } => nested.push(elem),
-            Type::Result { ok, err } => {
-                nested.push(ok);
-                nested.push(err);
-            }
-            _ => {}
-        }
-        nested.into_iter().find_map(|t| self.find_unhashable_key(t))
     }
 
     /// type.interfaces/TR2: an `any I` inside `ty` whose interface declares

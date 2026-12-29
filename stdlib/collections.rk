@@ -726,7 +726,7 @@ func reorder_parallel<T>(mutate items: Vec<T>, mutate labels: Vec<i64>, target: 
 
 /// A hash map from keys to values.
 @handle(release: "rask_map_free")
-public struct Map<K, V> { }
+public struct Map<K: Hashable, V> { }
 
 extend Map<K, V> {
     /// Create a new empty map.
@@ -1050,7 +1050,7 @@ extend Wide<T> where T: Comparable {
 ///
 /// The membership test is `contains`, the same word `Vec`, `string` and `Map`
 /// use.
-public struct Set<T> {
+public struct Set<T: Hashable> {
     entries: Map<T, bool>
 }
 
@@ -1154,7 +1154,7 @@ extend Set<T> where T: Equal {
 /// Written in Rask over `Vec` and `Map`, like `Set`, so both backends run one
 /// source. The key is stored twice — once in its slot, once in the index —
 /// which is why insert clones it.
-public struct OrderedMap<K, V> {
+public struct OrderedMap<K: Hashable, V> {
     slots: Vec<(K, V)?>
     index: Map<K, usize>
     holes: usize
