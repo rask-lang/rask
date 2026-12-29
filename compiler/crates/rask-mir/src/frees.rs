@@ -827,6 +827,15 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                     },
                     MirRValue::Field { base: MirOperand::Local(base), byte_offset, access, .. } => match frame.kind(dst) {
                         Some(Kind::Counted) => copied(*dst, &mut ev, &mut after),
+                        // What a box holds is the box's, never one of the
+                        // frame's parts (mem.heap/HP3, mem.ownership/O14):
+                        // `let c = *hb`, `let v = (*hb).v` read it in place.
+                        // As a part, a copy of it put in a slot of its own
+                        // (`c` captured by a closure) was released there and
+                        // again with the box.
+                        Some(Kind::Moves) if frame.tracked(base) && matches!(frame.ty_of.get(base), Some(MirType::Heap(_))) => {
+                            ev.push(Event::View { dst: *dst, base: *base });
+                        }
                         Some(Kind::Moves) if frame.tracked(base) => {
                             ev.push(Event::Part { dst: *dst, base: *base });
                             if let Some(at) = byte_offset {
