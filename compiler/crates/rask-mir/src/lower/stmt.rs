@@ -1454,6 +1454,7 @@ impl<'a> MirLowerer<'a> {
                         // pointer) is stored into at its address. Reading
                         // the object would give a copy to store into.
                         if let Some((addr, oty)) = self.place_addr(object)? {
+                            let (addr, oty) = self.follow_boxes(addr, oty);
                             if let (MirOperand::Local(base), Some((offset, fty, fsize))) =
                                 (&addr, self.field_offset_ty_size(&oty, field))
                             {
@@ -1642,7 +1643,8 @@ impl<'a> MirLowerer<'a> {
                     // whose slot the take zeroed), and the box keeps the
                     // block. Read as `b = v` it overwrote the box (#2637).
                     ExprKind::Unary { op: UnaryOp::Deref, .. } if self.heap_deref_operand(target).is_some() => {
-                        let Some((MirOperand::Local(base), payload)) = self.place_addr(target)? else {
+                        let boxed = self.heap_deref_operand(target).expect("just checked");
+                        let Some((MirOperand::Local(base), payload)) = self.place_addr(boxed)? else {
                             return Err(LoweringError::InvalidConstruct("`*b = v` on a box with no block to write".into()));
                         };
                         let size = rask_layout::size_of(&payload, self.ctx.target());
@@ -2309,16 +2311,36 @@ impl<'a> MirLowerer<'a> {
     ///
     /// `None` for a place with no storage of its own to write into (a call's
     /// result, a temporary).
+    /// A place holding a box, as the box's payload: the block's address is
+    /// read out of the place. Any other place is itself.
+    fn follow_box(&mut self, addr: MirOperand, ty: MirType) -> (MirOperand, MirType) {
+        let MirType::Heap(inner) = ty else { return (addr, ty) };
+        let block = self.builder.alloc_temp(MirType::Heap(inner.clone()));
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: block, rvalue: MirRValue::Deref(addr) }));
+        (MirOperand::Local(block), *inner)
+    }
+
+    /// A place holding boxes in boxes, as the innermost payload: what a
+    /// field is read from, `hh.n` on a `Heap<Heap<Item>>` (mem.heap/HP5).
+    fn follow_boxes(&mut self, mut addr: MirOperand, mut ty: MirType) -> (MirOperand, MirType) {
+        while matches!(ty, MirType::Heap(_)) {
+            (addr, ty) = self.follow_box(addr, ty);
+        }
+        (addr, ty)
+    }
+
     pub(crate) fn place_addr(&mut self, expr: &Expr) -> Result<Option<(MirOperand, MirType)>, LoweringError> {
         if self.through_pointer(expr) {
             let (addr, ty) = self.pointer_place_address(expr)?;
             self.emit_pointer_check(&addr, true, rask_layout::size_of(&ty, self.ctx.target()) as i64);
             return Ok(Some((addr, ty)));
         }
-        // A `Heap` local already names its payload as a place (below), so
-        // `*b` is the same place as `b` here.
+        // A box names its payload as a place (below): `b`'s place is where
+        // `*b` lives. So `*b` is the same place, unless what it holds is a
+        // box again, whose own payload is one block further on: `**hh`.
         if let Some(boxed) = self.heap_deref_operand(expr) {
-            return self.place_addr(boxed);
+            let Some((addr, ty)) = self.place_addr(boxed)? else { return Ok(None) };
+            return Ok(Some(self.follow_box(addr, ty)));
         }
         match &expr.kind {
             ExprKind::Ident(name) => {
@@ -2350,6 +2372,9 @@ impl<'a> MirLowerer<'a> {
             }
             ExprKind::Field { object, field, .. } => {
                 let Some((base, base_ty)) = self.place_addr(object)? else { return Ok(None) };
+                // `hh.n` on a `Heap<Heap<Item>>` reaches through every box
+                // (mem.heap/HP5).
+                let (base, base_ty) = self.follow_boxes(base, base_ty);
                 let Some((foff, fty, fsize)) = self.field_offset_ty_size(&base_ty, field) else { return Ok(None) };
                 let at = self.offset_address(base, MirOperand::Constant(MirConst::Int(foff as i64)));
                 self.builder.note_field_addr(at, fsize);

@@ -4298,7 +4298,19 @@ impl<'a> MirLowerer<'a> {
                 });
             }
 
-            let (obj_op, obj_ty) = self.lower_expr(object)?;
+            let (mut obj_op, mut obj_ty) = self.lower_expr(object)?;
+            // `hh.tag` on a `Heap<Heap<Item>>` reads through every box: each
+            // outer block holds the address of the next one. Read as one box,
+            // the field's layout wasn't found and lowering failed (#2680).
+            while let MirType::Heap(inner) = &obj_ty {
+                if !matches!(**inner, MirType::Heap(_)) {
+                    break;
+                }
+                let inner = (**inner).clone();
+                let next = self.builder.alloc_temp(inner.clone());
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: next, rvalue: MirRValue::Deref(obj_op) }));
+                (obj_op, obj_ty) = (MirOperand::Local(next), inner);
+            }
             // `make().id`: a resource a call handed back and nobody named is
             // dropped right after the read, so it owes a consume like a
             // discarded statement's value does.
@@ -4366,10 +4378,10 @@ impl<'a> MirLowerer<'a> {
                     // holds. Not seen through, the lookup fell to the search
                     // by field name below, which took the first struct with a
                     // `name` field anywhere and read the wrong slot.
-                    let obj_mir = match self.ctx.type_to_mir(&raw_ty) {
-                        MirType::Heap(inner) => *inner,
-                        other => other,
-                    };
+                    let mut obj_mir = self.ctx.type_to_mir(&raw_ty);
+                    while let MirType::Heap(inner) = obj_mir {
+                        obj_mir = *inner;
+                    }
                     if let MirType::Struct(StructLayoutId { id: sid, .. }) = &obj_mir {
                         if let Some(layout) = self.ctx.struct_layouts.get(*sid as usize) {
                             if let Some((idx, fl)) = layout.fields.iter().enumerate()
