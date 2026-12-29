@@ -16,6 +16,7 @@ func other(mutate v: Vec<i64>) -> void or Big {
 func run(mutate left: Vec<i64>, mutate right: Vec<i64>) -> void or Big {
     using Multitasking {
         let t = spawn { work(mutate left) }
+        // ERROR: a `try` before the borrowing join [E0881]
         try other(mutate right)
         t.join() catch _ => return Big(n: 2)
     }

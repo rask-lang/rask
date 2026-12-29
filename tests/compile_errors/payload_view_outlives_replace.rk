@@ -9,6 +9,7 @@ struct Machine { state: State }
 func step(mutate m: Machine) {
     match m.state {
         Running(job) => {
+            // ERROR: the place is written over while `job` still reads it [E0958]
             m.state = State.Idle
             println("{job.id}")
         }
