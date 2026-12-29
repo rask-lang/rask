@@ -53,7 +53,7 @@ cached(|| CacheError.Miss)     // T = CacheError: error at this line
 
 The error lands on the call, not inside `cached`. That's the point — a use-site failure with the type argument in hand, not a mystery error in someone else's generic body.
 
-No new syntax. The signature already says which types can't collide; writing a separate `T: !CacheError` bound would just repeat it. When a caller genuinely wants both branches to carry a `CacheError`, newtype one side — the same escape hatch as the non-generic case.
+No new syntax. The signature already says which types can't collide; writing a separate `T: !CacheError` bound would just repeat it. When a caller genuinely wants both branches to carry a `CacheError`, newtype one side, the same as the non-generic case.
 
 ### The `Error` Interface
 
@@ -846,7 +846,7 @@ So both wrappers have **no methods**. That's the load-bearing version of this ar
 
 **ER1 (builtin sum).** The old spec said `Result<T, E>` was a normal enum with `T or E` as sugar. In practice Result had dedicated sugar, auto-Ok wrapping, `try` propagation, `any Error` boxing, origin tracking, and union widening — more bespoke surface than any user enum. Making `T or E` a builtin lets the spec stop pretending.
 
-**ER3 (disjointness).** Type-based branch disambiguation at construction (no `Ok`/`Err` wrappers) only works if T ≠ E. Rask's existing nominal-vs-alias split gives this for free: nominal types are distinct, aliases are transparent. The escape hatch is newtype, not a wrapper keyword.
+**ER3 (disjointness).** Type-based branch disambiguation at construction (no `Ok`/`Err` wrappers) only works if T ≠ E. Rask's existing nominal-vs-alias split gives this for free: nominal types are distinct, aliases are transparent. The price is owned: a function that fails with the type it returns newtypes one side. I accept that. It's rare, the newtype names which side is which, and the alternative is an `Ok`/`Err` wrapper on every result in every program.
 
 **ER3a (checked at the call site, not the definition).** Three ways to handle a generic whose `T or E` can collapse:
 
