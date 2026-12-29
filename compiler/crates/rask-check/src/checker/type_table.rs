@@ -514,6 +514,7 @@ impl TypeTable {
         let option_id = self.register_type(TypeDef::Enum {
             name: "Option".to_string(),
             type_params: vec!["T".to_string()],
+            comptime_params: Vec::new(),
             variants: vec![
                 ("Some".to_string(), vec![Type::Var(TypeVarId(0))]),
                 ("None".to_string(), vec![]),
@@ -532,6 +533,7 @@ impl TypeTable {
         let result_id = self.register_type(TypeDef::Enum {
             name: "Result".to_string(),
             type_params: vec!["T".to_string(), "E".to_string()],
+            comptime_params: Vec::new(),
             variants: vec![
                 ("Ok".to_string(), vec![Type::Var(TypeVarId(0))]),
                 ("Err".to_string(), vec![Type::Var(TypeVarId(1))]),
@@ -554,6 +556,7 @@ impl TypeTable {
         let ordering = self.register_type(TypeDef::Enum {
             name: "Ordering".to_string(),
             type_params: vec![],
+            comptime_params: Vec::new(),
             variants: rask_stdlib::ORDERING_VARIANTS
                 .iter()
                 .map(|v| (v.to_string(), vec![]))
@@ -3027,14 +3030,10 @@ impl TypeTable {
     /// An `any I` box counts too (TR11). A copy of whatever holds it would
     /// share the box, so a change through one copy shows in the other, and if
     /// one goes to another task both write it (#2318). Only a bare box whose
-    /// interface declares `clone` clones, by calling that.
+    /// interface declares a `clone` a box can call clones, by calling that.
     pub fn uncloneable_handle(&self, ty: &Type) -> Option<Type> {
-        if let Type::InterfaceObject { decl: Some(id), .. } = ty {
-            if let Some(TypeDef::Interface { methods, .. }) = self.get(*id) {
-                if methods.iter().any(|m| m.name == "clone") {
-                    return None;
-                }
-            }
+        if self.boxed_clone(ty).is_some_and(|m| !m.mentions_self()) {
+            return None;
         }
         self.uncloneable_handle_in(ty, false, &mut Vec::new(), 0)
     }
@@ -3048,14 +3047,19 @@ impl TypeTable {
     /// element by calling its clone (type.generics/CL1), so a `Vec<Wrap>`
     /// clones too. An `extend Wrap<i64>` clone is `Wrap<i64>`'s alone.
     pub fn clone_call_handle(&self, ty: &Type) -> Option<Type> {
-        if let Type::InterfaceObject { decl: Some(id), .. } = ty {
-            if let Some(TypeDef::Interface { methods, .. }) = self.get(*id) {
-                if methods.iter().any(|m| m.name == "clone") {
-                    return None;
-                }
-            }
+        if self.boxed_clone(ty).is_some_and(|m| !m.mentions_self()) {
+            return None;
         }
         self.uncloneable_handle_in(ty, true, &mut Vec::new(), 0)
+    }
+
+    /// The `clone` an `any I` box's interface declares. One that returns
+    /// `Self` can't be called through the box: the box has erased the type
+    /// `Self` names (TR2).
+    pub fn boxed_clone(&self, ty: &Type) -> Option<&rask_types::MethodSig> {
+        let Type::InterfaceObject { decl: Some(id), .. } = ty else { return None };
+        let Some(TypeDef::Interface { methods, .. }) = self.get(*id) else { return None };
+        methods.iter().find(|m| m.name == "clone" && m.params.is_empty())
     }
 
     /// A `clone` the type wrote itself, shaped the way a holder's clone calls
