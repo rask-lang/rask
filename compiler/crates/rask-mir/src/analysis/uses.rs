@@ -109,6 +109,14 @@ fn visit_stmt_named<'a>(stmt: &'a MirStmt, f: &mut impl FnMut(Named<'a>)) {
             f(Named::Operand(index));
             f(Named::Operand(value));
         }
+        // `dst` is written through its address, as `Store`'s `addr` is.
+        MirStmtKind::LaneOp { dst, left, right, .. } => {
+            f(Named::Local(*dst));
+            f(Named::Operand(left));
+            if let Some(crate::LaneRight::Vector(r) | crate::LaneRight::Scalar(r)) = right {
+                f(Named::Operand(r));
+            }
+        }
         MirStmtKind::InterfaceBox { value, .. } | MirStmtKind::InterfaceLend { addr: value, .. } => {
             f(Named::Operand(value))
         }
@@ -199,6 +207,7 @@ fn visit_stmt_mentions(stmt: &MirStmt, f: &mut impl FnMut(LocalId)) {
         | MirStmtKind::EnsureHookPop { .. }
         | MirStmtKind::UnwindDisarm { .. }
         | MirStmtKind::ArrayStore { .. }
+        | MirStmtKind::LaneOp { .. }
         | MirStmtKind::InterfaceDrop { .. }
         | MirStmtKind::RcInc { .. }
         | MirStmtKind::RcDec { .. }
@@ -318,6 +327,13 @@ pub fn visit_stmt_use_locals_mut(
             f(base, UseKind::Value);
             visit_operand_local_mut(index, f);
             visit_operand_local_mut(value, f);
+        }
+        MirStmtKind::LaneOp { dst, left, right, .. } => {
+            f(dst, UseKind::Value);
+            visit_operand_local_mut(left, f);
+            if let Some(crate::LaneRight::Vector(r) | crate::LaneRight::Scalar(r)) = right {
+                visit_operand_local_mut(r, f);
+            }
         }
         MirStmtKind::InterfaceBox { value, .. } | MirStmtKind::InterfaceLend { addr: value, .. } => {
             visit_operand_local_mut(value, f)
