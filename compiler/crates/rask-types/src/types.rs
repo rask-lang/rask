@@ -630,7 +630,12 @@ impl fmt::Display for Type {
             }
             Type::Array { elem, len } => write!(f, "[{}; {}]", elem, len),
             Type::Len(n) => write!(f, "{n}"),
-            Type::Result { ok, err } if **err == Type::None => write!(f, "{}?", ok),
+            // `(T or E)?`: unbracketed it reads as `T or (E?)`.
+            Type::Result { ok, err } if **err == Type::None => match &**ok {
+                Type::Result { err: e, .. } if !matches!(**e, Type::None | Type::Never) => write!(f, "({})?", ok),
+                Type::Union(_) => write!(f, "({})?", ok),
+                _ => write!(f, "{}?", ok),
+            },
             // An error side that can't happen: the call can't fail, and is a `T`.
             Type::Result { ok, err } if **err == Type::Never => write!(f, "{}", ok),
             // `|` binds looser than `or` would read: `T or (A | B)`.
