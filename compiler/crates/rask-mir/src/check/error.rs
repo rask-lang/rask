@@ -728,9 +728,12 @@ pub enum OwnershipErrorKind {
 
     /// MC1 / S5: `changed` written, resized or lent `mutate` while `holder`,
     /// a closure or sequence that reads it where it lives, is still used.
+    /// `in_body`: the change is in a `for` loop's body, which the sequence
+    /// runs once per item.
     PointedAtChanged {
         changed: String,
         holder: Option<String>,
+        in_body: bool,
     },
 
     /// MC1 / MC3: `given` handed to a new owner, or freed (`freed`), while

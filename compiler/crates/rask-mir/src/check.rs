@@ -380,7 +380,8 @@ pub enum Finding {
     /// `given` handed to a new owner (or freed, `freed`) while `holder`, a
     /// closure or sequence that points at it, is still used later.
     PointedAtGiven { given: String, freed: bool, holder: Option<String>, at: Span },
-    PointedAtChanged { changed: String, holder: Option<String>, at: Span },
+    /// `in_body`: the change is in a `for` body run by the sequence.
+    PointedAtChanged { changed: String, holder: Option<String>, in_body: bool, at: Span },
     /// A task that borrows its frame and the code before its join touch
     /// one variable, and the side at `at` writes it; `other_writes`: the
     /// side at `other_at` writes it too.
