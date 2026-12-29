@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 //
-// `*p`, `p.read()` and `p.write(v)` on a float pointer used to move the value
+// `*p`, `p.read()` and `p.init(v)` on a float pointer used to move the value
 // through the `int64_t` C helpers (#1091). The bits survived, the type didn't:
 // 2.5 printed as 4612811918334231000, and a write landed as a denormal — `w[0]`
 // read back as 0.000…044.
@@ -19,7 +19,7 @@ test "writing a float through a pointer" {
     mut w: Vec<f64> = Vec.new()
     w.push(2.5)
     let q = unsafe w.as_mut_ptr()
-    unsafe q.write(9.75)
+    assert unsafe q.replace(9.75) == 2.5
     assert w[0] == 9.75
 }
 
@@ -31,7 +31,7 @@ test "an f32 is four bytes each way" {
     assert unsafe *t == 1.5
     let next = unsafe t.add(1)
     assert unsafe next.read() == -3.5
-    unsafe t.write(0.25)
+    unsafe t.init(0.25)
     assert s[0] == 0.25
     assert s[1] == -3.5
 }

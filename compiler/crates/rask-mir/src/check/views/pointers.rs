@@ -17,7 +17,9 @@
 //! - PT3: a pointer used after what it points into changed size, moved, was
 //!   replaced or went out of scope;
 //! - PT4: a write through a pointer into a place a `with` block or a
-//!   `for mutate` loop holds.
+//!   `for mutate` loop holds;
+//! - PT8: `init` of a value that owns something through a pointer made by
+//!   `&x`, whose target always holds a live value.
 
 use crate::FuncId;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -46,6 +48,7 @@ pub(super) struct Known<'a> {
     pub bodies: &'a HashSet<FuncId>,
     pub returns: &'a PointerReturns,
     pub modes: &'a Modes,
+    pub fields: &'a crate::FieldTypes,
 }
 
 /// Can a value of this type hold a raw pointer somewhere inside it.
@@ -77,18 +80,29 @@ struct State {
     into: BTreeMap<LocalId, BTreeSet<LocalId>>,
     /// The locals whose pointers point at something that has gone.
     dead: BTreeMap<LocalId, (LocalId, PointerLoss, Span)>,
+    /// The variables whose own storage each local's pointer points at:
+    /// made by `&x` and copied, never stepped. Unlike `into`, which also
+    /// holds a vector a pointer reaches the buffer of (spare capacity holds
+    /// nothing), the storage here always holds a value.
+    at: BTreeMap<LocalId, BTreeSet<LocalId>>,
 }
 
 impl State {
     fn join(&mut self, other: &State) -> bool {
-        let before = (self.into.values().map(BTreeSet::len).sum::<usize>(), self.dead.len());
+        let size = |s: &State| {
+            (s.into.values().map(BTreeSet::len).sum::<usize>(), s.dead.len(), s.at.values().map(BTreeSet::len).sum::<usize>())
+        };
+        let before = size(self);
         for (k, v) in &other.into {
             self.into.entry(*k).or_default().extend(v.iter().copied());
         }
         for (k, v) in &other.dead {
             self.dead.entry(*k).or_insert_with(|| v.clone());
         }
-        before != (self.into.values().map(BTreeSet::len).sum::<usize>(), self.dead.len())
+        for (k, v) in &other.at {
+            self.at.entry(*k).or_default().extend(v.iter().copied());
+        }
+        before != size(self)
     }
 }
 
@@ -96,6 +110,7 @@ impl State {
 enum Event {
     Used { ptr: LocalId, at: Span },
     Write { into: BTreeSet<LocalId>, at: (BlockId, usize), span: Span },
+    InitOverLive { pointee: LocalId, at: Span },
     Stored { param: LocalId, into: BTreeSet<LocalId>, at: Span },
     Returned { into: BTreeSet<LocalId>, at: Span },
 }
@@ -321,6 +336,35 @@ impl<'f, 'a> Walk<'f, 'a> {
         };
         match &stmt.kind {
             MirStmtKind::Assign { dst, rvalue } => {
+                let at = match rvalue {
+                    MirRValue::Ref(x) => self.root(*x).into_iter().collect(),
+                    MirRValue::Use(MirOperand::Local(s)) => state.at.get(s).cloned().unwrap_or_default(),
+                    // `&o.field` lowers to the address `o` holds plus the
+                    // field's offset: it points into `o`.
+                    MirRValue::BinaryOp {
+                        op: crate::BinOp::Add,
+                        left: MirOperand::Local(base),
+                        right: MirOperand::Constant(_),
+                    } if matches!(self.ty(*base), Some(MirType::Struct(_) | MirType::Tuple(_))) => {
+                        self.root(*base).into_iter().collect()
+                    }
+                    // `&p.field` with `p` a pointer: the pointer's address
+                    // plus the offset, into what `p` points at. (`p.add(n)`
+                    // is a runtime call, not this.)
+                    MirRValue::BinaryOp {
+                        op: crate::BinOp::Add,
+                        left: MirOperand::Local(base),
+                        right: MirOperand::Constant(_),
+                    } if matches!(self.ty(*base), Some(MirType::Ptr | MirType::RawPtr)) => {
+                        state.at.get(base).cloned().unwrap_or_default()
+                    }
+                    _ => BTreeSet::new(),
+                };
+                if at.is_empty() {
+                    state.at.remove(dst);
+                } else {
+                    state.at.insert(*dst, at);
+                }
                 let from = match rvalue {
                     MirRValue::Use(op) => self.op_of(state, op),
                     MirRValue::Field { base, .. } => self.op_of(state, base),
@@ -354,6 +398,14 @@ impl<'f, 'a> Walk<'f, 'a> {
                 if callee.writes_pointee() {
                     if let Some(p) = args.first().and_then(uses::operand_local) {
                         report(Event::Write { into: self.of(state, p), at: pos, span: stmt.span });
+                        if callee.fills_pointee() {
+                            // A variable that owns nothing (a byte buffer cast
+                            // to `*string`) has nothing to leak.
+                            let owning = |x: &&LocalId| self.ty(**x).is_none_or(|t| crate::frees::owns(t, self.known.fields));
+                            if let Some(x) = state.at.get(&p).and_then(|s| s.iter().find(owning)) {
+                                report(Event::InitOverLive { pointee: *x, at: stmt.span });
+                            }
+                        }
                     }
                 }
                 if let Some(d) = dst {
@@ -545,6 +597,7 @@ pub(super) fn check(frame: &Frame, known: &Known, capture_uses: &HashMap<FuncId,
                 }
             }
         }
+        Event::InitOverLive { pointee, at } => found.push(Finding::InitOverLive { pointee: name(pointee), at }),
         Event::Stored { param, into, at } => {
             let i = func.params.iter().position(|p| p.id == param);
             let taken = i.is_some_and(|i| func.param_modes.get(i) == Some(&ParamMode::Take));

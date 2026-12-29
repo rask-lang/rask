@@ -3710,7 +3710,7 @@ impl TypeChecker {
 
         let wants_arg = matches!(
             entry.sig,
-            PtrSig::Write | PtrSig::Arith | PtrSig::PredicateInt | PtrSig::Comparison | PtrSig::ToInt
+            PtrSig::Init | PtrSig::Replace | PtrSig::Arith | PtrSig::PredicateInt | PtrSig::Comparison | PtrSig::ToInt
         );
         if wants_arg != (args.len() == 1) {
             return Err(no_such());
@@ -3728,9 +3728,13 @@ impl TypeChecker {
 
         match entry.sig {
             PtrSig::Read => self.unify(ret, inner, span),
-            PtrSig::Write => {
+            PtrSig::Init => {
                 let _ = self.unify(&args[0], inner, span);
                 self.unify(ret, &Type::Unit, span)
+            }
+            PtrSig::Replace => {
+                let _ = self.unify(&args[0], inner, span);
+                self.unify(ret, inner, span)
             }
             // The step count is left open — a `usize` index and an `i32` loop
             // variable are both fine here.

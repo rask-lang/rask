@@ -692,6 +692,12 @@ pub enum OwnershipErrorKind {
         in_loop: bool,
     },
 
+    /// mem.unsafe/PT8: `init` of a value that owns something, through a
+    /// pointer to a variable that holds a live one.
+    InitOverLive {
+        pointee: String,
+    },
+
     /// LP14: structural mutation during `for mutate`
     ForMutateStructuralMutation {
         collection: String,

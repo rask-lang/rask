@@ -55,19 +55,20 @@ test "take through a pointer hands back what was there" {
     assert st.label == "a"
 }
 
-test "read and write through a pointer to an optional" {
+test "read, init and replace through a pointer to an optional" {
     mut o: i64? = 33
     let po = &o
     unsafe {
         let r = po.read()
         assert (r ?? -1) == 33
-        po.write(5)
+        po.init(5)
     }
     assert (o ?? -1) == 5
     mut s: string? = "a".to_uppercase()
     let ps = &s
     unsafe {
-        ps.write("b".to_uppercase())
+        let old = ps.replace("b".to_uppercase())
+        assert (old ?? "-") == "A"
         assert (ps.read() ?? "-") == "B"
     }
 }

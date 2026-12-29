@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `ptr.replace(v)` stores over a live value and hands the old one back as an
+// owned value (#2525). Before it, `ptr.write(v)` was the only store and never
+// dropped, so replacing a struct that owned a Vec leaked the old Vec. The leak
+// gate runs this file, so a lost or doubly freed Vec fails it.
+
+struct Bag { a: i64, items: Vec<i64> }
+
+test "replace hands back the old value and leaves the new one in place" {
+    mut bo = Bag(a: 2, items: Vec.from([1, 2]))
+    let pb = &bo
+    let old = unsafe pb.replace(Bag(a: 3, items: Vec.from([1, 2, 3])))
+    assert old.a == 2
+    assert old.items.len() == 2
+    assert bo.a == 3
+    assert bo.items.len() == 3
+}
+
+test "a replace whose result goes unused drops the old value" {
+    mut bo = Bag(a: 2, items: Vec.from([1, 2]))
+    let pb = &bo
+    unsafe { pb.replace(Bag(a: 3, items: Vec.from([1, 2, 3]))) }
+    assert bo.items.len() == 3
+}
+
+test "the new value is moved in, not copied" {
+    mut bo = Bag(a: 2, items: Vec.from([1, 2]))
+    let pb = &bo
+    let fresh = Bag(a: 5, items: Vec.from([9]))
+    let old = unsafe pb.replace(fresh)
+    assert old.items[1] == 2
+    assert bo.items[0] == 9
+}
+
+test "replace on a Vec element keeps the Vec's own count" {
+    mut xs: Vec<string> = Vec.new()
+    xs.push("a".to_uppercase())
+    xs.push("b".to_uppercase())
+    let p = unsafe xs.as_mut_ptr()
+    let was = unsafe p.add(1).replace("c".to_uppercase())
+    assert was == "B"
+    assert xs[1] == "C"
+    assert xs.len() == 2
+}
+
+test "replace on a narrow integer gives back the old value at its own width" {
+    mut v: Vec<i16> = Vec.from([-2, 7])
+    let p = unsafe v.as_mut_ptr()
+    assert unsafe p.replace(-9) == -2
+    assert v[0] == -9
+    assert v[1] == 7
+}
+
+// `&p.items` used to copy the field out instead of pointing at it, so the
+// replace landed on a temporary and `bo` kept its old Vec.
+test "replace through a pointer to a field stores into the field" {
+    mut bo = Bag(a: 1, items: Vec.from([1, 2, 3]))
+    let pb = &bo
+    let f = unsafe &pb.items
+    let old = unsafe f.replace(Vec.new())
+    assert old.len() == 3
+    assert bo.items.len() == 0
+    let fa = unsafe &pb.a
+    unsafe { *fa = 5 }
+    assert bo.a == 5
+}
+
+struct Note { n: i64, text: string? }
+
+func grab(p: *Note) -> string? {
+    return unsafe take p.text
+}
+
+test "take through a borrowed pointer hands the optional back" {
+    mut nb = Note(n: 1, text: "hi".to_uppercase())
+    assert (grab(&nb) ?? "none") == "HI"
+    assert nb.text == none
+}
+
+interface Named { func name(self) -> string }
+struct Dog { n: string }
+Dog implements Named { func name(self) -> string { return self.n } }
+
+// The new value has to be boxed into an `any Named` before it is stored;
+// storing the bare Dog crashed on the next method call.
+test "replace into an any slot boxes the new value" {
+    mut d: any Named = Dog(n: "rex".to_uppercase())
+    let pd = &d
+    let old = unsafe pd.replace(Dog(n: "fido".to_uppercase()))
+    assert old.name() == "REX"
+    assert d.name() == "FIDO"
+}
+
+// A literal with no type of its own takes the pointee's type.
+test "replace with an empty constructor takes the pointee's type" {
+    mut v = Vec.from([1, 2])
+    let pv = &v
+    let old = unsafe pv.replace(Vec.new())
+    assert old.len() == 2
+    assert v.len() == 0
+}
+
+struct Holder { p: *Bag }
+
+// The pointer leaves for a field, an optional or a closure, where the
+// compiler can't follow it. The variable's own slot is then where the value
+// is: the old value comes back from `replace` and the new one drops with `b`.
+// Before, the drop settled on a stale copy of `b` and freed the old Vec twice.
+test "replace through a pointer kept in a struct field" {
+    mut b = Bag(a: 1, items: Vec.from([1, 2]))
+    let h = Holder(p: &b)
+    let old = unsafe h.p.replace(Bag(a: 2, items: Vec.from([3])))
+    assert old.items.len() == 2
+    assert b.a == 2
+    assert b.items.len() == 1
+}
+
+test "replace through a pointer kept in an optional" {
+    mut b = Bag(a: 1, items: Vec.from([1, 2]))
+    let pb: (*Bag)? = &b
+    if pb? as q {
+        let _ = unsafe q.replace(Bag(a: 2, items: Vec.from([3])))
+    }
+    assert b.items.len() == 1
+}
+
+test "replace through a pointer a closure captured" {
+    mut b = Bag(a: 1, items: Vec.from([1, 2]))
+    let pb = &b
+    let f = || {
+        let _ = unsafe pb.replace(Bag(a: 2, items: Vec.from([3])))
+    }
+    f()
+    assert b.a == 2
+    assert b.items.len() == 1
+}
