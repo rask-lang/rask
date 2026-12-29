@@ -43,6 +43,80 @@ pub struct Diagnostic {
     /// One-sentence rule explanation (e.g., "`take` transfers ownership").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// The pass that raised it. Set by the driver, which is what knows which
+    /// pass it just ran; `None` for a diagnostic raised outside it.
+    #[serde(skip)]
+    pub stage: Option<Stage>,
+}
+
+/// A pass of the front end, in the order the driver runs them.
+///
+/// A spec block that must be rejected names the pass that rejects it
+/// (`compile-fail: ownership`), and a tool that shows only some passes' findings
+/// filters on it, so both read it off the diagnostic instead of guessing from
+/// the code or the message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Stage {
+    /// Manifests, capabilities, and where in a package a declaration may live.
+    Package,
+    Lex,
+    Parse,
+    /// `import c "x.h"`: the header translated into declarations.
+    CHeaders,
+    Desugar,
+    Resolve,
+    Typecheck,
+    Effects,
+    /// Compile-time folds and `comptime` tests.
+    Comptime,
+    Ownership,
+    Mono,
+}
+
+impl Stage {
+    pub const ALL: [Stage; 11] = [
+        Stage::Package,
+        Stage::Lex,
+        Stage::Parse,
+        Stage::CHeaders,
+        Stage::Desugar,
+        Stage::Resolve,
+        Stage::Typecheck,
+        Stage::Effects,
+        Stage::Comptime,
+        Stage::Ownership,
+        Stage::Mono,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Stage::Package => "package",
+            Stage::Lex => "lex",
+            Stage::Parse => "parse",
+            Stage::CHeaders => "c-headers",
+            Stage::Desugar => "desugar",
+            Stage::Resolve => "resolve",
+            Stage::Typecheck => "typecheck",
+            Stage::Effects => "effects",
+            Stage::Comptime => "comptime",
+            Stage::Ownership => "ownership",
+            Stage::Mono => "mono",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Stage> {
+        Stage::ALL.into_iter().find(|s| s.name() == name)
+    }
+}
+
+/// Mark every diagnostic not yet marked as raised by `stage`.
+///
+/// The driver calls it after each pass, so a diagnostic belongs to the pass
+/// that ran last before it was pushed.
+pub fn mark_stage(diags: &mut [Diagnostic], stage: Stage) {
+    for d in diags.iter_mut().filter(|d| d.stage.is_none()) {
+        d.stage = Some(stage);
+    }
 }
 
 /// A labeled source span within a diagnostic.
@@ -161,6 +235,7 @@ impl Diagnostic {
             help: None,
             fix: None,
             why: None,
+            stage: None,
         }
     }
 
@@ -176,6 +251,7 @@ impl Diagnostic {
             help: None,
             fix: None,
             why: None,
+            stage: None,
         }
     }
 

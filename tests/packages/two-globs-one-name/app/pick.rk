@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+import libb
+import libb.who
+
+func chosen() -> string {
+    return libb.who()
+}

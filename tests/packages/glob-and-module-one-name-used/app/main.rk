@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+// `import math` binds the stdlib module; liba.* offers its own `math`.
+import liba.*
+import libb.*
+import math
+
+func main() {
+    println("{math.sqrt(4.0)}")
+}
