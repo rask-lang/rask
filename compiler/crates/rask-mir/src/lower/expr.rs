@@ -9351,6 +9351,10 @@ impl<'a> MirLowerer<'a> {
     /// read the box's address as the enum and found no payload type.
     pub(crate) fn lower_scrutinee(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
         let (op, ty) = self.lower_expr(expr)?;
+        // `if make_holder(1) is Holder.Empty`: a resource nobody named owes
+        // a consume, which the test only pays on a path that binds and
+        // consumes its payload (#2709).
+        self.note_unnamed_linear(expr, &op);
         Ok(self.peel_heap_value(op, ty))
     }
 
