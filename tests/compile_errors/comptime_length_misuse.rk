@@ -20,13 +20,31 @@ func as_type<comptime N: usize>(x: N) -> usize { // ERROR: `N` is a `comptime` l
 }
 
 // A type's own `comptime` parameter is a length too, so a type parameter
-// can't stand there.
+// can't stand there, whether the type is declared above or below, and in a
+// struct's field or an enum's payload.
+// ERROR: `T` is a type parameter [E0319]
+struct Early<T> {
+    b: Buf<T>
+}
+
 struct Buf<comptime N: usize> {
     v: [i64; N]
 }
 
 func by_type_arg<T>(b: Buf<T>) -> usize { // ERROR: `T` is a type parameter [E0319]
     return 0
+}
+
+// ERROR: `T` is a type parameter [E0319]
+enum Payload<T> {
+    A(Buf<T>)
+    B
+}
+
+// ERROR: `T` is a type parameter [E0319]
+enum Sized<T> {
+    A([i64; T])
+    B
 }
 
 func main() {

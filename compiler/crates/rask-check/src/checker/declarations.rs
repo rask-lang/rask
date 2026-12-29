@@ -292,7 +292,22 @@ impl TypeChecker {
         for decl in decls {
             self.in_code_at(decl.span, |this| {
                 let params = owner_type_params(&decl.kind, &this.types);
-                this.with_type_params(params, |this| this.resolve_forward_field_types(decl));
+                this.with_type_params(params, |this| {
+                    this.resolve_forward_field_types(decl);
+                    // Only now does every type have an entry: a `Buf<N>`
+                    // field above `struct Buf<comptime N: usize>`, or in
+                    // another file, or a `Tree<N>` inside `Tree`, reads its
+                    // `N` as a length.
+                    match &decl.kind {
+                        DeclKind::Struct(s) => this.check_param_kinds(&s.type_params, s.fields.iter().map(|f| &f.ty), decl.span),
+                        DeclKind::Enum(e) => this.check_param_kinds(
+                            &e.type_params,
+                            e.variants.iter().flat_map(|v| &v.fields).map(|f| &f.ty),
+                            decl.span,
+                        ),
+                        _ => {}
+                    }
+                });
                 this.record_fn_bounds(decl);
             });
         }
@@ -535,7 +550,6 @@ impl TypeChecker {
         match &decl.kind {
             DeclKind::Struct(s) => {
                 self.check_declared_type_name(&s.name, "struct", decl.span, s.fields.is_empty());
-                self.check_param_kinds(&s.type_params, s.fields.iter().map(|f| &f.ty), decl.span);
                 let id = self.register_struct(s);
                 if s.type_params.is_empty() {
                     self.pending_value_sizes.push((Type::Named(id), decl.span, self.types.type_params_in_scope()));

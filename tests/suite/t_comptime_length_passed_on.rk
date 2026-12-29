@@ -4,6 +4,11 @@
 // `comptime` length, not a type", and a struct holding a `Buf<N>` field
 // warned that it had no layout.
 
+// Declared above the type it holds: `N` is still read as `Buf`'s length.
+struct Early<comptime N: usize> {
+    b: Buf<N>
+}
+
 struct Buf<comptime N: usize> {
     v: [i64; N]
 }
@@ -16,6 +21,12 @@ enum Shape<comptime N: usize> {
 struct Holder<comptime N: usize> {
     s: Shape<N>
     b: Buf<N>
+}
+
+// A type that holds itself at its own length.
+struct Tree<comptime N: usize> {
+    keys: [i64; N]
+    kids: Vec<Tree<N>>
 }
 
 func total<comptime N: usize>(b: Buf<N>) -> i64 {
@@ -50,4 +61,15 @@ test "a function passes its comptime length on to an enum" {
 test "a struct holds another length-generic type at its own length" {
     let h = Holder<2>(s: Shape<2>.Pts([7, 8]), b: Buf<2>(v: [4, 5]))
     assert held(h) == 16
+}
+
+test "a struct holds a length-generic type declared below it" {
+    let e = Early<3>(b: Buf<3>(v: [1, 2, 3]))
+    assert total(e.b) == 6
+}
+
+test "a struct holds itself at its own length" {
+    mut t = Tree<2>(keys: [1, 2], kids: Vec.new())
+    t.kids.push(Tree<2>(keys: [3, 4], kids: Vec.new()))
+    assert t.kids[0].keys[1] == 4
 }
