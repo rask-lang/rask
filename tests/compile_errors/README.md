@@ -409,7 +409,7 @@ go down.
 | [read_lock_mutate.rk](read_lock_mutate.rk) | Mutating through a `shared.read()` with-binding (E0360, conc.sync/R1) |
 | [undefined_variable.rk](undefined_variable.rk) | Using undefined variable |
 | [comptime_loop.rk](comptime_loop.rk) | Comptime iteration limits |
-| [comptime_length_misuse.rk](comptime_length_misuse.rk) | An array length that is no length: a type name, a plain type parameter, a `comptime N` used as a type, an undeclared name (#1623). Any other name used to pass as a parameter nobody declared |
+| [comptime_length_misuse.rk](comptime_length_misuse.rk) | An array length that is no length: a type name, a plain type parameter, a `comptime N` used as a type, an undeclared name (#1623). A type parameter in a length-generic struct field or enum payload, whichever order the types are declared in. Any other name used to pass as a parameter nobody declared |
 | [comptime_length_too_large.rk](comptime_length_too_large.rk) | A value over 64 KiB that only an instance makes, `zeros<70000>()` (E0980, #1623). The checker can't size `[u8; N]` until a call fills `N` in, so mono reports it |
 | [simd_lane_count.rk](simd_lane_count.rk) | A generic call that makes `Lanes<f32, 3>` (E1005, #1059). A lane count is a power of two from 2 to 64; only the instance knows `N` |
 | [simd_literal_lanes.rk](simd_literal_lanes.rk) | A vector literal or repeat with the wrong number of values for its lanes (E0989) |

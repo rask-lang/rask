@@ -3039,6 +3039,10 @@ impl<'a> MirLowerer<'a> {
                 }
             }
             let (operand_op, operand_ty) = self.lower_expr(operand)?;
+            // `!mask` flips every lane (type.simd/K2).
+            if let (UnaryOp::Not, MirType::SimdVector { elem, lanes }) = (op, &operand_ty) {
+                return Ok(self.lane_not(&operand_op, elem, *lanes));
+            }
             let (result_ty, rvalue) = match op {
                 UnaryOp::Ref => {
                     let rv = match operand_op {
@@ -9514,7 +9518,9 @@ impl<'a> MirLowerer<'a> {
         elem: &MirType,
         lanes: u32,
     ) -> Result<Option<TypedOperand>, LoweringError> {
-        let vec_ty = MirType::SimdVector { elem: Box::new(elem.clone()), lanes };
+        if let Some(reduced) = self.lower_lane_reduction(method, args, obj_op, elem, lanes)? {
+            return Ok(Some(reduced));
+        }
         let elem_size = rask_layout::size_of(elem, self.ctx.target());
         enum Op {
             Binary(crate::operand::BinOp, MirOperand, bool),
@@ -9532,6 +9538,13 @@ impl<'a> MirLowerer<'a> {
             // `{v:debug}` renders it as an array's lanes, further on.
             _ => return Ok(None),
         };
+        // A comparison fills a mask: one `bool` per lane (type.simd/CMP1).
+        let out_elem = match &op {
+            Op::Binary(bin, ..) if is_comparison(bin) => MirType::Bool,
+            _ => elem.clone(),
+        };
+        let out_size = rask_layout::size_of(&out_elem, self.ctx.target());
+        let vec_ty = MirType::SimdVector { elem: Box::new(out_elem.clone()), lanes };
         let result = self.builder.alloc_temp(vec_ty.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: result }));
         let lane_of = |this: &mut Self, base: &MirOperand, i: u32| -> MirOperand {
@@ -9556,17 +9569,262 @@ impl<'a> MirLowerer<'a> {
                 Op::Unary(un) => MirRValue::UnaryOp { op: *un, operand: left },
                 Op::Copy => MirRValue::Use(left),
             };
-            let out = self.builder.alloc_temp(elem.clone());
+            let out = self.builder.alloc_temp(out_elem.clone());
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: out, rvalue }));
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
                 addr: result,
-                offset: i * elem_size,
+                offset: i * out_size,
                 value: MirOperand::Local(out),
-                store_size: elem_size,
+                store_size: out_size,
                 field: None,
             }));
         }
         Ok(Some((MirOperand::Local(result), vec_ty)))
+    }
+
+    /// `!mask`: a new mask with every lane flipped.
+    fn lane_not(&mut self, mask: &MirOperand, elem: &MirType, lanes: u32) -> TypedOperand {
+        let vec_ty = MirType::SimdVector { elem: Box::new(elem.clone()), lanes };
+        let size = rask_layout::size_of(elem, self.ctx.target());
+        let result = self.builder.alloc_temp(vec_ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: result }));
+        for i in 0..lanes {
+            let lane = self.builder.alloc_temp(elem.clone());
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: lane,
+                rvalue: MirRValue::ArrayIndex {
+                    base: mask.clone(),
+                    index: MirOperand::Constant(MirConst::Int(i as i64)),
+                    elem_size: size,
+                },
+            }));
+            let out = self.builder.alloc_temp(elem.clone());
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: out,
+                rvalue: MirRValue::UnaryOp { op: crate::operand::UnaryOp::Not, operand: MirOperand::Local(lane) },
+            }));
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
+                addr: result,
+                offset: i * size,
+                value: MirOperand::Local(out),
+                store_size: size,
+                field: None,
+            }));
+        }
+        (MirOperand::Local(result), vec_ty)
+    }
+
+    /// type.simd/R1: `.sum()`, `.product()`, `.min()`, `.max()` and
+    /// `.reduce(f)` collapse the lanes to one value of the lane type, or
+    /// `None` for any other method.
+    fn lower_lane_reduction(
+        &mut self,
+        method: &str,
+        args: &[CallArg],
+        obj_op: &MirOperand,
+        elem: &MirType,
+        lanes: u32,
+    ) -> Result<Option<TypedOperand>, LoweringError> {
+        use crate::operand::BinOp;
+        if !matches!((method, args), ("sum" | "product" | "min" | "max", []) | ("reduce", [_])) {
+            return Ok(None);
+        }
+        // The operation first: `f` is an argument, evaluated after the
+        // receiver, which is already in `obj_op`.
+        let f = match args {
+            [f] => {
+                let (op, _) = self.lower_expr(&f.expr)?;
+                let local = match op {
+                    MirOperand::Local(id) => id,
+                    other => {
+                        let tmp = self.builder.alloc_temp(MirType::Ptr);
+                        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: tmp, rvalue: MirRValue::Use(other) }));
+                        tmp
+                    }
+                };
+                Some((local, self.param_modes_of(&f.expr)))
+            }
+            _ => None,
+        };
+        let elem_size = rask_layout::size_of(elem, self.ctx.target());
+        let vals: Vec<MirOperand> = (0..lanes)
+            .map(|i| {
+                let lane = self.builder.alloc_temp(elem.clone());
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst: lane,
+                    rvalue: MirRValue::ArrayIndex {
+                        base: obj_op.clone(),
+                        index: MirOperand::Constant(MirConst::Int(i as i64)),
+                        elem_size,
+                    },
+                }));
+                MirOperand::Local(lane)
+            })
+            .collect();
+        let value = match (method, f) {
+            ("sum" | "product", None) if elem.is_int_like() => {
+                self.checked_int_lane_reduction(method, vals, elem)?
+            }
+            ("sum" | "product", None) => {
+                let op = if method == "sum" { BinOp::Add } else { BinOp::Mul };
+                self.lane_tree(vals, |this, a, b| Ok(this.lane_binop(op, a, b, elem)))?
+            }
+            ("min" | "max", None) => self.lane_extreme(vals, elem, method == "max"),
+            (_, Some((closure, modes))) => self.lane_tree(vals, |this, a, b| {
+                let dst = this.builder.alloc_temp(elem.clone());
+                this.builder.push_stmt(MirStmt::dummy(MirStmtKind::ClosureCall {
+                    dst: Some(dst),
+                    closure,
+                    args: vec![a, b],
+                    modes: modes.clone(),
+                }));
+                Ok(MirOperand::Local(dst))
+            })?,
+            _ => return Ok(None),
+        };
+        Ok(Some((value, elem.clone())))
+    }
+
+    /// type.simd/R3: combine the low half with the high half, lane by lane,
+    /// with the low lane on the left, until one value is left. `[a, b, c, d]`
+    /// is `(a + c) + (b + d)` on every target. The lane count is a power of
+    /// two (T3).
+    fn lane_tree(
+        &mut self,
+        mut vals: Vec<MirOperand>,
+        mut op: impl FnMut(&mut Self, MirOperand, MirOperand) -> Result<MirOperand, LoweringError>,
+    ) -> Result<MirOperand, LoweringError> {
+        while vals.len() > 1 {
+            let half = vals.len() / 2;
+            let high = vals.split_off(half);
+            vals = vals.into_iter().zip(high).map(|(a, b)| op(self, a, b)).collect::<Result<_, _>>()?;
+        }
+        vals.pop().ok_or_else(|| LoweringError::InvalidConstruct("a vector with no lanes".to_string()))
+    }
+
+    fn lane_binop(&mut self, op: crate::operand::BinOp, left: MirOperand, right: MirOperand, ty: &MirType) -> MirOperand {
+        let dst = self.builder.alloc_temp(ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst, rvalue: MirRValue::BinaryOp { op, left, right } }));
+        MirOperand::Local(dst)
+    }
+
+    /// `dst = value` only when `cond` holds.
+    fn assign_when(&mut self, cond: MirOperand, dst: LocalId, value: MirOperand) {
+        let then_block = self.builder.create_block();
+        let join = self.builder.create_block();
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch { cond, then_block, else_block: join }));
+        self.builder.switch_to_block(then_block);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst, rvalue: MirRValue::Use(value) }));
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: join }));
+        self.builder.switch_to_block(join);
+    }
+
+    /// type.simd/R4: an integer `.sum()` or `.product()` panics only when the
+    /// exact answer doesn't fit the lane type. The lanes add and multiply in
+    /// 128 bits: 64 lanes of 64 bits sum to under 2^71. A product is held
+    /// to just past the 64-bit range after each step, keeping its sign, so
+    /// it never overflows 128 bits and a value out of range stays out of
+    /// range until a zero lane brings it back. `[i64.MIN, -1, -1]` is
+    /// `i64.MIN`, though `MIN * -1` alone doesn't fit.
+    fn checked_int_lane_reduction(
+        &mut self,
+        method: &str,
+        vals: Vec<MirOperand>,
+        elem: &MirType,
+    ) -> Result<MirOperand, LoweringError> {
+        use crate::operand::BinOp;
+        let unsigned = elem.is_unsigned();
+        let wide = if unsigned { MirType::U128 } else { MirType::I128 };
+        let bits = rask_layout::size_of(elem, self.ctx.target()) * 8;
+        if bits > 64 {
+            return Err(LoweringError::InvalidConstruct(format!("`{elem}` isn't a lane type (type.simd/T2)")));
+        }
+        let (lo, hi): (i128, i128) = if unsigned { (0, (1i128 << bits) - 1) } else { (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1) };
+        let product = method == "product";
+        let mut vals = vals.into_iter().map(|v| {
+            let w = self.builder.alloc_temp(wide.clone());
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: w, rvalue: MirRValue::Cast { value: v, target_ty: wide.clone() } }));
+            MirOperand::Local(w)
+        }).collect::<Vec<_>>().into_iter();
+        let acc = self.builder.alloc_temp(wide.clone());
+        let first = vals.next().ok_or_else(|| LoweringError::InvalidConstruct("a vector with no lanes".to_string()))?;
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: acc, rvalue: MirRValue::Use(first) }));
+        let cap = if unsigned { 1i128 << 64 } else { (1i128 << 63) + 1 };
+        for v in vals {
+            let op = if product { BinOp::Mul } else { BinOp::Add };
+            let next = self.lane_binop(op, MirOperand::Local(acc), v, &wide);
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: acc, rvalue: MirRValue::Use(next) }));
+            if product {
+                let above = self.lane_binop(BinOp::Gt, MirOperand::Local(acc), MirOperand::Constant(MirConst::Int128(cap)), &MirType::Bool);
+                self.assign_when(above, acc, MirOperand::Constant(MirConst::Int128(cap)));
+                if !unsigned {
+                    let below = self.lane_binop(BinOp::Lt, MirOperand::Local(acc), MirOperand::Constant(MirConst::Int128(-cap)), &MirType::Bool);
+                    self.assign_when(below, acc, MirOperand::Constant(MirConst::Int128(-cap)));
+                }
+            }
+        }
+        let ge = self.lane_binop(BinOp::Ge, MirOperand::Local(acc), MirOperand::Constant(MirConst::Int128(lo)), &MirType::Bool);
+        let le = self.lane_binop(BinOp::Le, MirOperand::Local(acc), MirOperand::Constant(MirConst::Int128(hi)), &MirType::Bool);
+        let fits = self.lane_binop(BinOp::And, ge, le, &MirType::Bool);
+        let fail = self.builder.create_block();
+        let ok = self.builder.create_block();
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch { cond: fits, then_block: ok, else_block: fail }));
+        self.builder.switch_to_block(fail);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: None,
+            func: FunctionRef::native("panic".to_string()),
+            args: vec![MirOperand::Constant(MirConst::String(format!(
+                "integer overflow: the lanes' `.{method}()` exceeds {elem} range [{lo}, {hi}]"
+            )))],
+        }));
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Unreachable));
+        self.builder.switch_to_block(ok);
+        let narrow = self.builder.alloc_temp(elem.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: narrow,
+            rvalue: MirRValue::Cast { value: MirOperand::Local(acc), target_ty: elem.clone() },
+        }));
+        Ok(MirOperand::Local(narrow))
+    }
+
+    /// type.simd/R5: `.min()` and `.max()` by the total order, which gives
+    /// one answer in any order. A float lane compares by `compare()`
+    /// (MM1): `-0.0` below `0.0`, NaN above everything, so `min` keeps the
+    /// number and `max` the NaN.
+    fn lane_extreme(&mut self, vals: Vec<MirOperand>, elem: &MirType, want_max: bool) -> MirOperand {
+        use crate::operand::BinOp;
+        let mut vals = vals.into_iter();
+        let acc = self.builder.alloc_temp(elem.clone());
+        if let Some(first) = vals.next() {
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: acc, rvalue: MirRValue::Use(first) }));
+        }
+        for v in vals {
+            let beats = if elem.is_float() {
+                let as_f64 = |this: &mut Self, x: MirOperand| -> MirOperand {
+                    if *elem == MirType::F64 {
+                        return x;
+                    }
+                    let w = this.builder.alloc_temp(MirType::F64);
+                    this.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: w, rvalue: MirRValue::Cast { value: x, target_ty: MirType::F64 } }));
+                    MirOperand::Local(w)
+                };
+                let (a, b) = (as_f64(self, v.clone()), as_f64(self, MirOperand::Local(acc)));
+                let tag = self.builder.alloc_temp(MirType::I64);
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                    dst: Some(tag),
+                    func: FunctionRef::borrowing("rask_f64_compare_total"),
+                    args: vec![a, b],
+                }));
+                // Less is 0, Greater is 2.
+                let want = MirOperand::Constant(MirConst::Int(if want_max { 2 } else { 0 }));
+                self.lane_binop(BinOp::Eq, MirOperand::Local(tag), want, &MirType::Bool)
+            } else {
+                let op = if want_max { BinOp::Gt } else { BinOp::Lt };
+                self.lane_binop(op, v.clone(), MirOperand::Local(acc), &MirType::Bool)
+            };
+            self.assign_when(beats, acc, v);
+        }
+        MirOperand::Local(acc)
     }
 
     /// `k * v`: a scalar on the left of a lane-wise operator fills every lane
@@ -9585,6 +9843,10 @@ impl<'a> MirLowerer<'a> {
             ));
         };
         let elem_size = rask_layout::size_of(&**elem, self.ctx.target());
+        // A comparison fills a mask (type.simd/CMP2).
+        let out_elem = if is_comparison(&bin) { MirType::Bool } else { (**elem).clone() };
+        let out_size = rask_layout::size_of(&out_elem, self.ctx.target());
+        let vec_ty = MirType::SimdVector { elem: Box::new(out_elem.clone()), lanes };
         let result = self.builder.alloc_temp(vec_ty.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: result }));
         for i in 0..lanes {
@@ -9597,16 +9859,16 @@ impl<'a> MirLowerer<'a> {
                     elem_size,
                 },
             }));
-            let out = self.builder.alloc_temp((**elem).clone());
+            let out = self.builder.alloc_temp(out_elem.clone());
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                 dst: out,
                 rvalue: MirRValue::BinaryOp { op: bin, left: scalar.clone(), right: MirOperand::Local(lane) },
             }));
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
                 addr: result,
-                offset: i * elem_size,
+                offset: i * out_size,
                 value: MirOperand::Local(out),
-                store_size: elem_size,
+                store_size: out_size,
                 field: None,
             }));
         }

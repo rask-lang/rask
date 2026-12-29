@@ -402,6 +402,11 @@ pub struct TypeTable {
     /// Deliberately not `type_names`: a name that resolves there becomes
     /// `Type::Named(id)` in a signature, and `f64` has to stay `Type::F64`.
     pub(super) primitive_ids: HashMap<String, TypeId>,
+    /// type.simd/R1: the stand-in the stdlib's `extend Lanes<T, N>` blocks
+    /// file their methods under. A vector's type is `Type::SimdVector`, never
+    /// a `Named`, so this is reached only through `lanes_methods`. Kept out of
+    /// `primitive_ids` so a program's own `extend Lanes` isn't taken by it.
+    lanes_id: Option<TypeId>,
     /// OC1: the types whose written `eq` cancelled a derived `hash` or
     /// `compare`, so a use of the missing one can say why (OC2).
     pub(super) eq_cancels: HashMap<TypeId, EqCancels>,
@@ -469,6 +474,7 @@ impl TypeTable {
             stdlib_block_methods: HashMap::new(),
             impl_method_packages: HashMap::new(),
             primitive_ids: HashMap::new(),
+            lanes_id: None,
             filed_methods: HashMap::new(),
             interface_defaults: HashMap::new(),
             shared_methods: Vec::new(),
@@ -534,6 +540,9 @@ impl TypeTable {
             });
             self.primitive_ids.insert((*name).to_string(), id);
         }
+        let id = TypeId(self.types.len() as u32);
+        self.types.push(TypeDef::Primitive { name: LANES.to_string(), methods: Vec::new() });
+        self.lanes_id = Some(id);
 
         let option_id = self.register_type(TypeDef::Enum {
             name: "Option".to_string(),
@@ -1248,6 +1257,19 @@ impl TypeTable {
 
     pub fn get(&self, id: TypeId) -> Option<&TypeDef> {
         self.types.get(id.0 as usize)
+    }
+
+    /// Is the `i`th generic argument of `base` a length rather than a type?
+    /// It is where `base` declares that parameter `comptime N: usize`, so
+    /// the `N` in `Buf<N>` is a length when `Buf` is `Buf<comptime N: usize>`.
+    pub fn arg_is_length(&self, base: TypeId, i: usize) -> bool {
+        match self.get(base) {
+            Some(TypeDef::Struct { type_params, comptime_params, .. })
+            | Some(TypeDef::Enum { type_params, comptime_params, .. }) => {
+                type_params.get(i).is_some_and(|p| comptime_params.contains(p))
+            }
+            _ => false,
+        }
     }
 
     /// Get a mutable type definition by ID.
@@ -4439,6 +4461,21 @@ impl TypeTable {
         self.primitive_ids.get(name).copied()
     }
 
+    /// type.simd/R1: the `Lanes` stand-in, for an `extend` block whose
+    /// header names it. Only the stdlib's blocks get it: a program can't add
+    /// methods to a compiler-provided type.
+    pub fn lanes_block_id(&self, name: &str) -> Option<TypeId> {
+        (self.stdlib_mode && name == LANES).then_some(self.lanes_id).flatten()
+    }
+
+    /// The methods the stdlib declares for every `Lanes<T, N>`.
+    pub fn lanes_methods(&self) -> &[MethodSig] {
+        match self.lanes_id.and_then(|id| self.get(id)) {
+            Some(TypeDef::Primitive { methods, .. }) => methods,
+            _ => &[],
+        }
+    }
+
     /// The `TypeId` a conformance written against this type is filed under.
     ///
     /// A struct or enum answers with its own; a primitive with its stand-in.
@@ -4761,6 +4798,9 @@ impl TypeTable {
 /// (`Path`'s `/` is one), not for `+` — `type.strings` keeps concatenation a
 /// method (E0397). `void`, `none` and the C aliases have no operators to
 /// answer for.
+/// The source name of a vector type, `Lanes<T, N>` (type.simd/T1).
+pub const LANES: &str = "Lanes";
+
 pub const PRIMITIVE_CONFORMANCE_TARGETS: &[&str] = &[
     "i8", "i16", "i32", "i64", "i128",
     "u8", "u16", "u32", "u64", "u128",
