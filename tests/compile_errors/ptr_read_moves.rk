@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: `read()` through a pointer of a value that moves
+// Rejects: copying a `Vec`, a `Heap` or a struct holding a string out of a
+// pointer while the value stays there
+//
+// `read()` copies the bytes and leaves the value where it is, so the copy
+// and the original both owned one buffer, and both freed it. A string
+// alone copies and is fine; a struct holding one moves.
+
+import memory.Heap
+
+struct Named { id: i64, name: string }
+
+func count(p: *Vec<i64>) -> usize {
+    let v = unsafe p.read()    // [E1018]
+    return v.len()
+}
+
+func peek<T>(p: *T) -> T {
+    return unsafe p.read()     // [E1018]
+}
+
+func main() {
+    mut n = Named(id: 7, name: "a name".to_uppercase())
+    let pn = &n
+    mut ns: Vec<Named> = Vec.new()
+    ns.push(unsafe pn.read())  // [E1018]
+    mut h = Heap(5)
+    let ph = &h
+    let h2 = unsafe ph.read()  // [E1018]
+    mut v: Vec<i64> = Vec.new()
+    println("{count(&v)} {ns.len()} {*h2}")
+    mut s = "fine".to_uppercase()
+    let ps = &s
+    println(unsafe ps.read())
+}

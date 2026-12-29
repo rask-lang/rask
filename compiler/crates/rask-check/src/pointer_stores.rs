@@ -4,6 +4,10 @@
 //! that holds nothing to release. A `Vec` stored that way leaked the one it
 //! wrote over, and a `@resource` lost its old value unconsumed. `init` and
 //! `replace` say which of the two the store means.
+//!
+//! `p.read()` is the same mistake from the other side: it copies the bytes
+//! and leaves the value there, so a pointee that moves ends up with two
+//! owners. A `*Vec` read and pushed freed the buffer twice.
 
 use rask_ast::expr::{Expr, ExprKind, UnaryOp};
 use rask_ast::stmt::{Stmt, StmtKind};
@@ -15,7 +19,12 @@ use crate::{Type, TypeError, TypedProgram};
 pub fn check(decls: &[Decl], typed: &TypedProgram) -> Vec<TypeError> {
     let mut found = Vec::new();
     for body in crate::bodies::bodies(decls, typed) {
-        let mut walk = Stores { typed, is_param: &|n: &str| body.is_param(n), found: &mut found };
+        let mut walk = Stores {
+            typed,
+            is_param: &|n: &str| body.is_param(n),
+            is_copy_param: &|n: &str| body.is_copy_param(n),
+            found: &mut found,
+        };
         visit::visit_body(body.stmts, &mut walk);
     }
     found
@@ -24,6 +33,7 @@ pub fn check(decls: &[Decl], typed: &TypedProgram) -> Vec<TypeError> {
 struct Stores<'b> {
     typed: &'b TypedProgram,
     is_param: rask_layout::IsParam<'b>,
+    is_copy_param: &'b dyn Fn(&str) -> bool,
     found: &'b mut Vec<TypeError>,
 }
 
@@ -61,7 +71,21 @@ impl Stores<'_> {
 }
 
 impl<'a> Visit<'a> for Stores<'_> {
-    fn expr(&mut self, _: &'a Expr) -> bool {
+    fn expr(&mut self, expr: &'a Expr) -> bool {
+        let ExprKind::MethodCall { object, method, args, .. } = &expr.kind else { return true };
+        if method != "read" || !args.is_empty() {
+            return true;
+        }
+        let Some(Type::RawPtr(inner)) = self.typed.node_types.get(&object.id) else { return true };
+        // A type parameter without a `Copy` bound moves: the body is written
+        // for every `T`, and one of them is a `Vec`.
+        let verdict = self.typed.types.copy_verdict_params_move(inner, self.is_param, self.is_copy_param);
+        if verdict == crate::CopyVerdict::Move {
+            self.found.push(TypeError::PointeeReadMoves {
+                ty: self.typed.types.display_type(inner),
+                span: expr.span,
+            });
+        }
         true
     }
 

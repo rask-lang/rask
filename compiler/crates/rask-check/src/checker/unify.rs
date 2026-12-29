@@ -3050,10 +3050,14 @@ impl TypeChecker {
                 return Ok(());
             }
             // A pointer reads and writes its pointee, so the two pointees are
-            // one type: unified, not compared. Compared, a pointee still open
-            // inside (`Vec<?T>` from `Vec.from([1])`) never matched the
-            // `Vec<i64>` it was about to become (#2611).
-            if self.unify(&from_inner, &to_inner, span).is_err() {
+            // one type. Unify first so a pointee still open inside (`Vec<?T>`
+            // from `Vec.from([1])`) settles to the `Vec<i64>` it is about to
+            // become (#2611); then compare, because `unify` lets integers
+            // widen and `*i64` is not a `*i32` (#947).
+            let settled = self.unify(&from_inner, &to_inner, span).is_ok()
+                && self.resolve_named(&self.ctx.apply(&from_inner))
+                    == self.resolve_named(&self.ctx.apply(&to_inner));
+            if !settled {
                 return Err(TypeError::PointeeMismatch {
                     from: self.ctx.apply(&source),
                     to: self.ctx.apply(&target),

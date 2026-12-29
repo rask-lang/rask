@@ -6,9 +6,13 @@
 // type (#2611). `p.read()` through a `*string` came back typed as the
 // pointer: `println` printed the address (#2617), and `push` kept the string
 // without counting the new reference, so it was read after being freed
-// (#2610). The leak gate runs this file.
+// (#2610). A copying struct or optional read out takes references of its
+// own to the strings in it. The leak gate runs this file.
 //
 // Spec: specs/memory/unsafe.md, Raw Pointers.
+
+@copies
+struct Tag { name: string }
 
 func refill(p: *Vec<i64>) -> usize {
     let old = unsafe p.replace(Vec.from([4, 5, 6]))
@@ -39,4 +43,19 @@ test "a string read through a pointer is a reference of its own" {
     check xs[0] == s
     check xs[1] == s
     check old == s
+}
+
+test "a copying struct or optional read through a pointer owns its strings" {
+    mut t = Tag(name: "a tag name long past the inline size".to_uppercase())
+    let pt = &t
+    mut ts: Vec<Tag> = Vec.new()
+    ts.push(unsafe pt.read())
+    let u = unsafe pt.read()
+    mut o: string? = "an optional string long past the inline size".to_uppercase()
+    let po = &o
+    mut os: Vec<string?> = Vec.new()
+    os.push(unsafe po.read())
+    check ts[0].name == t.name
+    check u.name == t.name
+    check os[0] == o
 }
