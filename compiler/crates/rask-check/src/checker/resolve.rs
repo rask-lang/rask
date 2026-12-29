@@ -910,6 +910,19 @@ impl TypeChecker {
         // is refused there (TR2).
         let boxed_clone = method == "clone" && args.is_empty() && self.types.boxed_clone(&self.ctx.apply(&ty)).is_some();
         if method == "clone" && args.is_empty() && !boxed_clone {
+            // type.generics: a body has only what its bounds give it. An
+            // unbounded `T` answered `clone` like every other type, so
+            // `dup(conn)` copied a `@resource` and closed it twice (#2552).
+            // A derived `clone` on `Holder<T>` is exempt: it exists only for
+            // the instances whose argument clones (`derive_bounds`).
+            if let Type::UnresolvedNamed(param) = &self.ctx.apply(&ty) {
+                if !self.in_derived_body
+                    && self.types.is_type_param_in_scope(param)
+                    && !self.type_param_bound_declares(param, &method)
+                {
+                    return Err(self.unbounded_type_param_method(param.clone(), method, span));
+                }
+            }
             let progress = self.unify(&ty, &ret, span)?;
             let settled = self.ctx.apply(&ty);
             let handle = self.types.clone_call_handle(&settled);
@@ -2039,6 +2052,30 @@ impl TypeChecker {
         }
     }
 
+    /// Does one of `param`'s bounds, or a parent of one, declare `method`?
+    fn type_param_bound_declares(&self, param: &str, method: &str) -> bool {
+        let checker = crate::interfaces::InterfaceChecker::new(&self.types);
+        self.current_type_param_bounds.get(param).is_some_and(|bounds| {
+            bounds.iter().any(|b| checker.interface_methods_written(b).iter().any(|m| m.name == method))
+        })
+    }
+
+    /// E0301 for `param.method()`, naming the core interface that declares
+    /// `method` when one does, so the fix reads `T: Cloneable`.
+    fn unbounded_type_param_method(&self, param: String, method: String, span: Span) -> TypeError {
+        let checker = crate::interfaces::InterfaceChecker::new(&self.types);
+        let suggest = ["Cloneable", "Equal", "Hashable", "Comparable"]
+            .into_iter()
+            .find(|i| checker.stdlib_interface_methods(i).iter().any(|m| m.name == method))
+            .map(str::to_string);
+        let bounds = self
+            .current_type_param_bounds
+            .get(&param)
+            .map(|bs| bs.iter().map(TypeExpr::to_string).collect())
+            .unwrap_or_default();
+        TypeError::UnboundedTypeParamMethod { param, method, bounds, suggest, span }
+    }
+
     /// Resolve a method call on a type parameter through its interface bounds (#314).
     /// The bound brings the interface's methods into scope on the parameter; the
     /// `Self` position in each signature is the parameter itself.
@@ -2178,12 +2215,7 @@ impl TypeChecker {
 
         let Some(sig) = sig else {
             // Bounded, but no bound provides this method.
-            return Err(TypeError::UnboundedTypeParamMethod {
-                param,
-                method,
-                bounds: bounds.iter().map(TypeExpr::to_string).collect(),
-                span,
-            });
+            return Err(self.unbounded_type_param_method(param, method, span));
         };
 
         // GF7: through the type, `T.zero()`, only a function without `self`;

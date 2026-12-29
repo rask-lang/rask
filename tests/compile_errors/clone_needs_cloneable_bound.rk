@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: `.clone()` on a type parameter its bounds don't make Cloneable
+// Rejects: `p.clone()` on an unbounded `T`, in a function and in a method of a generic type
+//
+// A body has only what its bounds give it. `clone` used to answer on every
+// `T`, so `dup(conn)` with a `@resource` copied the handle and the same
+// connection was closed twice (#2552).
+
+@resource
+struct Conn {
+    id: i32
+}
+
+extend Conn {
+    public func close(take self) {
+        print("close {self.id}\n")
+    }
+}
+
+func dup<T>(p: T) -> T {
+// ERROR: `T` has no bounds, so nothing gives it `clone` [E0301]
+    return p.clone()
+}
+
+struct Holder<T> {
+    item: T
+}
+
+extend Holder<T> {
+    func copy_item(self) -> T {
+// ERROR: the same through a generic type's parameter [E0301]
+        return self.item.clone()
+    }
+}
+
+// Legal: a bound that is, or extends, Cloneable gives `clone`.
+func dup_ok<T: Cloneable>(p: T) -> T {
+    return p.clone()
+}
+
+func dup_ok2<T: Hashable + Cloneable>(p: T) -> T {
+    return p.clone()
+}
+
+func main() {
+    let b = Conn(id: 1)
+    ensure b.close()
+    let c = dup(b)
+    ensure c.close()
+    print("{dup_ok(3)} {dup_ok2(4)}\n")
+}

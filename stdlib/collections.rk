@@ -78,41 +78,6 @@ extend Vec<T> {
         self.push(value)
     }
 
-    /// Push every element of `items`. Hands back the first one that didn't
-    /// fit. `push_all`, not `extend` — that word is the declaration keyword.
-    ///
-    /// Takes any `Sequence<T>`: `a.try_push_all(b)` with `b` a `Vec` or a
-    /// `Set` (a collection fills the slot itself, SEQ48), or a chain like
-    /// `a.try_push_all(b.filter(p))`.
-    ///
-    /// Written in Rask so both backends share the rule, like `try_push` next
-    /// to it. Stopping at the first refusal is what the doc says.
-    ///
-    /// A sequence lends its items, so what goes in — and what comes back
-    /// refused — is a copy. Pushing the item itself gave `self` an element
-    /// the source still owned (E0906, #1429).
-    @grows
-    @copies_elements
-    public func try_push_all(mutate self, items: Sequence<T>) -> void or GrowError<T> {
-        for item in items {
-            if self.is_full() {
-                return GrowError.Full(item.clone())
-            }
-            self.push(item.clone())
-        }
-    }
-
-    /// Push every element of `items`. Panics if bounded and full, or on OOM.
-    ///
-    /// What goes in is a copy, for the reason `try_push_all` gives.
-    @grows
-    @copies_elements
-    public func push_all(mutate self, items: Sequence<T>) -> void {
-        for item in items {
-            self.push(item.clone())
-        }
-    }
-
     /// Remove and return the last element.
     @native("rask_vec_pop")
     @shrinks
@@ -492,6 +457,41 @@ extend Vec<T> {
 //
 // Its own block because a `where` clause covers the whole one (type.generics/CC3).
 extend Vec<T> where T: Cloneable {
+    /// Push every element of `items`. Hands back the first one that didn't
+    /// fit. `push_all`, not `extend` — that word is the declaration keyword.
+    ///
+    /// Takes any `Sequence<T>`: `a.try_push_all(b)` with `b` a `Vec` or a
+    /// `Set` (a collection fills the slot itself, SEQ48), or a chain like
+    /// `a.try_push_all(b.filter(p))`.
+    ///
+    /// Written in Rask so both backends share the rule, like `try_push` next
+    /// to it. Stopping at the first refusal is what the doc says.
+    ///
+    /// A sequence lends its items, so what goes in — and what comes back
+    /// refused — is a copy. Pushing the item itself gave `self` an element
+    /// the source still owned (E0906, #1429).
+    @grows
+    @copies_elements
+    public func try_push_all(mutate self, items: Sequence<T>) -> void or GrowError<T> {
+        for item in items {
+            if self.is_full() {
+                return GrowError.Full(item.clone())
+            }
+            self.push(item.clone())
+        }
+    }
+
+    /// Push every element of `items`. Panics if bounded and full, or on OOM.
+    ///
+    /// What goes in is a copy, for the reason `try_push_all` gives.
+    @grows
+    @copies_elements
+    public func push_all(mutate self, items: Sequence<T>) -> void {
+        for item in items {
+            self.push(item.clone())
+        }
+    }
+
     /// Clone the vector. Each element is copied as its bytes, so an element
     /// type that can't be cloned (a handle that frees itself) can't be either:
     /// the copy and the original would both free it (CL1).
