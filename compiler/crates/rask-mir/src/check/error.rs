@@ -495,13 +495,15 @@ pub enum OwnershipErrorKind {
         borrows: bool,
     },
 
-    /// mem.linear/L1 on the error path for a value nothing names yet: a
+    /// mem.linear/L1 on an early exit for a value nothing names yet: a
     /// resource argument made before a later argument's `try`, or a literal
-    /// holding a resource with a `try` in a field after it.
-    UnnamedLeaksOnTry {
+    /// holding a resource with a `try`, `return` or `break` in a field after it.
+    UnnamedLeaksEarly {
         type_name: String,
         /// Where the value was made.
         made_at: Span,
+        /// Left by a failing `try`; otherwise by `return`/`break`/`continue`.
+        on_try: bool,
     },
 
     /// mem.linear/L7: a statement stands between acquiring a linear value and

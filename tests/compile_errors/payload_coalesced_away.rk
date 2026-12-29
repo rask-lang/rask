@@ -26,6 +26,18 @@ func borrowed_field(o: Bag?, take p: Bag?) {
     eat_items((o ?? p!).items)
 }
 
+struct Hold { b: Bag }
+
+func borrowed_fallback(take o: Bag?, h: Hold) {
+    // ERROR: the field is the caller's when `o` is absent [E0909]
+    eat_items((o ?? h.b).items)
+}
+
+func borrowed_unwrapped_fallback(take o: Bag?, p: Bag?) {
+    // ERROR: the field is the caller's when `o` is absent [E0909]
+    eat_items((o ?? p!).items)
+}
+
 func in_closure() {
     let o: Bag? = Bag(items: [1])
     // ERROR: each call would hand on the same `Bag` [E0891]

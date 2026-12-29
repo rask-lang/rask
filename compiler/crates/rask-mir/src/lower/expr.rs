@@ -4158,7 +4158,10 @@ impl<'a> MirLowerer<'a> {
                 }
                 // `(o ?? p!).tags` reads `o`'s storage on the path where `o`
                 // is present, and the fallback's on the other. One view
-                // can't say which; blaming `o` errs safe. With no view,
+                // can't say which, so the view is rooted at `o` and the
+                // checker reads both sides from the join's MIR places
+                // (`collect_handed_parts`): a move out of it is refused
+                // when either side can't lose the field. With no view,
                 // `eat((o ?? p!).items)` on a borrowed `o` freed the
                 // caller's vector (#2691).
                 ExprKind::NullCoalesce { value: inner, .. } if !self.views_an_element(base) => {

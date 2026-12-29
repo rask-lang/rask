@@ -314,7 +314,10 @@ pub enum Finding {
     /// A fresh linear value nothing names yet — an argument waiting for its
     /// call, a literal half built — still open where a failed `try` leaves
     /// the function: made at `made`, the `try` at `at`.
-    UnnamedLeaksOnTry { ty: String, made: Span, at: Span },
+    /// An unnamed resource left behind by an early exit: a `try`, or a
+    /// `return`/`break`/`continue` inside a later field or argument.
+    /// `at` is the `try` when `on_try`, otherwise where it was made.
+    UnnamedLeaksEarly { ty: String, made: Span, at: Span, on_try: bool },
     /// A statement that runs while `name` owes a consumption with no
     /// cleanup committed for it, and commits nothing itself: a panic in it
     /// would leak the value (mem.linear/L7). `ensure` when the statement is
@@ -1139,7 +1142,11 @@ impl Frame<'_> {
             if let Some(ty) = self.func.linear_locals.get(&l).and_then(|o| o.discarded.clone()) {
                 if let Some(made) = self.acquired_at(l) {
                     report(if on_try {
-                        Finding::UnnamedLeaksOnTry { ty, made, at }
+                        Finding::UnnamedLeaksEarly { ty, made, at, on_try: true }
+                    } else if self.consumed_somewhere(l) {
+                        // Taken on the normal path, so this exit left early:
+                        // `Holds(c: Conn(id: 1), n: match k { 0 => return -5 … })`.
+                        Finding::UnnamedLeaksEarly { ty, made, at: made, on_try: false }
                     } else {
                         Finding::Discarded { ty, at: made }
                     });
@@ -1152,6 +1159,29 @@ impl Frame<'_> {
             let borrows = borrowing.contains(&l);
             report(Finding::NotConsumed { name: self.name_of(l), at, maybe, heap, on_try, borrows, consume: self.consume_of(l), opaque });
         }
+    }
+
+    /// Whether `l` is handed on whole somewhere (an operand, not a field
+    /// read): the path that reaches that point gives the temp to its owner.
+    fn consumed_somewhere(&self, l: LocalId) -> bool {
+        let mut hit = false;
+        let mut see = |op: &MirOperand| hit |= uses::operand_reads(op, l);
+        for b in &self.func.blocks {
+            for s in &b.statements {
+                // Reading a field, tag or element leaves the value where it is:
+                // `Holds(c: Conn(id: 1), n: 2).n` is still dropped unread.
+                if let MirStmtKind::Assign {
+                    rvalue: MirRValue::Field { .. } | MirRValue::EnumTag { .. } | MirRValue::ArrayIndex { .. } | MirRValue::Deref(_),
+                    ..
+                } = &s.kind
+                {
+                    continue;
+                }
+                uses::visit_stmt_operands(s, &mut see);
+            }
+            uses::visit_terminator_operands(&b.terminator, &mut see);
+        }
+        hit
     }
 
     /// Where linear variable `l` first gets its value: a statement that
@@ -2829,7 +2859,7 @@ fn check_moves(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> V
         | Finding::CommitDeferred { at, .. }
         | Finding::NotConsumed { at, .. }
         | Finding::Discarded { at, .. }
-        | Finding::UnnamedLeaksOnTry { at, .. }
+        | Finding::UnnamedLeaksEarly { at, .. }
         | Finding::Overwritten { at, .. }
         | Finding::CarriesLinear { at, .. }
         | Finding::CarriesUncloneable { at, .. }

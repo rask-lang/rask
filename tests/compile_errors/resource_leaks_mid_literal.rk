@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // Rejects: a resource already handed to a struct literal or a call that is
-// still being built when a later field or argument's `try` fails.
+// still being built when a later field or argument's `try` fails, or leaves
+// with `return`, `break` or `continue`.
 //
 // Spec: mem.linear (L1)
 //
@@ -70,6 +71,35 @@ func named_argument(n: i64) -> i64 or BadError {
     let c = Conn(id: 4)
     // ERROR: `c` would leak if this fails [E0881]
     return eat2(c, try get(n))
+}
+
+// A `return`, `break` or `continue` inside a later field leaves the same way.
+func return_in_field(k: i64) -> i64 {
+    // ERROR: this `Holds` leaks when the code leaves before it's finished [E1017]
+    let h = Holds(c: Conn(id: 6), n: match k {
+        0 => return -5
+        _ => k
+    })
+    return h.c.close() + h.n
+}
+
+func break_in_field() -> i64 {
+    mut total = 0
+    for i in 0..3 {
+        // ERROR: this `Holds` leaks when the code leaves before it's finished [E1017]
+        let h = Holds(c: Conn(id: i), n: if i == 1 { break } else { i })
+        total = total + h.c.close() + h.n
+    }
+    return total
+}
+
+func continue_in_argument() -> i64 {
+    mut total = 0
+    for i in 0..3 {
+        // ERROR: this `Conn` leaks when the code leaves before it's finished [E1017]
+        total = total + eat2(Conn(id: i), if i == 1 { continue } else { i })
+    }
+    return total
 }
 
 // Fine: the `try` runs before any resource exists.

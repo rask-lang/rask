@@ -1645,7 +1645,20 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 )
             }
 
-            UnnamedLeaksOnTry { type_name, made_at } => {
+            UnnamedLeaksEarly { type_name, on_try: false, .. } => {
+                Diagnostic::error(format!("this `{}` leaks when the code leaves before it's finished", type_name))
+                    .with_code("E1017")
+                    .with_primary(
+                        self.span,
+                        format!("a `return`, `break` or `continue` inside this leaves before anything takes the `{}`", type_name),
+                    )
+                    .with_fix("work that value out first with `let`, before the resource is made, then build the value or make the call")
+                    .with_why(
+                        "a resource has to be consumed on every way out of the scope, and leaving from the middle of building it is one of them",
+                    )
+            }
+
+            UnnamedLeaksEarly { type_name, made_at, on_try: true } => {
                 Diagnostic::error(format!("this `{}` would leak if this fails", type_name))
                     .with_code("E1017")
                     .with_primary(
@@ -1653,7 +1666,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         format!("the error leaves the function here, before anything takes the `{}`", type_name),
                     )
                     .with_secondary(*made_at, format!("the `{}` is made here", type_name))
-                    .with_fix("run the `try` first: bind its result with `let`, then build the value or make the call")
+                    .with_fix("run the `try` first: bind its result with `let` before the resource is made, then build the value or make the call")
                     .with_why(
                         "a resource has to be consumed on every way out of the scope, and `try` is one of them",
                     )

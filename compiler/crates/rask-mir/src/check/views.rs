@@ -1811,9 +1811,12 @@ fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<Lo
                 let before = out.len();
                 collect_handed_parts(frame, *s, seen, out);
                 // A `Heap<T>?` keeps `none` in the pointer, so its payload is
-                // the whole optional.
+                // the whole optional. A side that reads other storage
+                // (`o ?? h.b`) is a side too: without it, the field of
+                // `h.b` read as `o`'s alone, and handing it on freed what
+                // a borrowed `h` still held.
                 if out.len() == before {
-                    if let Some(part) = part.filter(|p| frame.place(*s).root == p.root) {
+                    if let Some(part) = part.filter(|p| frame.region(*s).is_some() || frame.place(*s).root == p.root) {
                         let p = frame.place(*s);
                         out.push((part, region_of(p), p.through));
                     }
@@ -2520,7 +2523,15 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
             }
             if !refilled_by_its_statement(&frame, replaces, v) {
                 let kept = frame.region(v).filter(|_| matches!(func.views[&v].kind, ViewKind::Field)).and_then(|r| kept_whole(&frame, r.root));
-                found.push(Finding::ViewStored { view: view(v), into, at: stmt.span, kept });
+                // A field of a join (`(o ?? h.b).items`) is named after its
+                // first side; blame the side that can't lose it.
+                let mut view = view(v);
+                if let Some(r) = handed_parts(&frame, v).iter().map(|(_, r, _)| r).find(|r| !owns_parts(&frame, r.root)) {
+                    if let Some(name) = frame.name_of(r.root).filter(|n| *n != view.root) {
+                        view.root = name;
+                    }
+                }
+                found.push(Finding::ViewStored { view, into, at: stmt.span, kept });
             }
         }
     }
