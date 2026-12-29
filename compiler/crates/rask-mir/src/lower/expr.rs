@@ -2455,7 +2455,7 @@ impl<'a> MirLowerer<'a> {
     /// What `name` reads as when it is a `comptime N` parameter here. The
     /// parameter shadows a module const of its name (whose value every
     /// function binds at entry), and a local shadows the parameter.
-    fn comptime_len_here(&self, name: &str) -> Option<usize> {
+    pub(super) fn comptime_len_here(&self, name: &str) -> Option<usize> {
         let n = self.ctx.comptime_len(name)?;
         let shadowed = self.locals.get(name).is_some_and(|(l, _)| {
             !self.const_facts.contains_key(name) || !self.builder.is_const(*l)
@@ -3053,6 +3053,16 @@ impl<'a> MirLowerer<'a> {
         dst
     }
 
+    /// Whether the field-and-index chain `place` names indexes a fixed
+    /// array somewhere along it (`b[i]`, `s.grid[i].x`).
+    fn reaches_fixed_element(&self, place: &Expr) -> bool {
+        match &place.kind {
+            ExprKind::Index { object, .. } => self.is_fixed_array(object) || self.reaches_fixed_element(object),
+            ExprKind::Field { object, .. } => self.reaches_fixed_element(object),
+            _ => false,
+        }
+    }
+
     fn lower_unary(&mut self, op: UnaryOp, operand: &Expr) -> Result<TypedOperand, LoweringError> {
             // `&a.b` / `&v[i]`: the field's or element's own address, not a
             // copy's. A variable's is `Ref` below, which also keeps a scalar
@@ -3067,6 +3077,15 @@ impl<'a> MirLowerer<'a> {
                 if let ExprKind::Index { object, index } = &operand.kind {
                     if self.is_vec(object) {
                         return self.vec_element_address(operand, object, index);
+                    }
+                }
+                // A fixed array's element, or a field inside one, lives in
+                // the array's own storage. Lowered as a value it was a copy:
+                // `&b[0]` pointed at a temp, so `pb[0] = 9` left `b` alone
+                // and `pb[1]` read whatever sat next to the temp (#2457).
+                if self.reaches_fixed_element(operand) {
+                    if let Some((at, _)) = self.place_slot(operand)? {
+                        return Ok((MirOperand::Local(at), MirType::Ptr));
                     }
                 }
             }
@@ -13582,7 +13601,12 @@ impl<'a> MirLowerer<'a> {
             return;
         }
         let shown = self.ctx.type_defs.display_type_names(&ty).to_string();
-        self.builder.note_linear(*l, crate::Owed { discarded: Some(shown), ..Default::default() });
+        // Which variants owe, as a named one records: a `match` on the temp
+        // then settles it on an arm whose variant holds nothing. Without
+        // them `match { Holder.One(Conn(id: 3)) } { … Holder.Empty => {} }`
+        // read the empty arm as dropping the value (#2425's review).
+        let variants = self.variant_debts(&ty);
+        self.builder.note_linear(*l, crate::Owed { discarded: Some(shown), variants, ..Default::default() });
     }
 
     pub(super) fn lower_block(&mut self, stmts: &[Stmt]) -> Result<TypedOperand, LoweringError> {

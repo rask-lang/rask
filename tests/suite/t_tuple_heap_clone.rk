@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `.clone()` on a tuple that holds a `Heap` clones each element, the box
+// into a block of its own. It was an internal compiler error: the tuple
+// got no clone function because a `Heap<T>` inside it read as a type
+// still being inferred (#2468).
+
+import memory.Heap
+
+test "a tuple holding a Heap clones" {
+    let bt: (Heap<i64>, i64) = (Heap(3), 4)
+    let bu = bt.clone()
+    assert *bu.0 == 3
+    assert bu.1 == 4
+}
+
+test "a nested tuple holding a Heap clones into a block of its own" {
+    let t: ((Heap<string>, i64), bool) = ((Heap("a string long enough to allocate"), 1), true)
+    let u = t.clone()
+    assert *u.0.0 == "a string long enough to allocate"
+    assert u.0.1 == 1
+    assert u.1
+}

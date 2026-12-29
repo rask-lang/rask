@@ -57,9 +57,9 @@ Package-visible default for items and fields, `private` keyword for extend-only 
 | **IM3: Alias** | `import pkg as p` → access as `p.Name` |
 | **IM4: Unqualified** | `import pkg.Name` → `Name` directly |
 | **IM5: Grouped** | `import pkg.{Name, Other}` for multiple unqualified |
-| **IM6: Glob** | `import pkg.*` — allowed but emits compiler warning (W0202). Works for a stdlib module too: `import math.*` is `import math.sin`, `import math.cos`, … for every public name; a name the program declares itself stays its own |
+| **IM6: Glob** | `import pkg.*` — allowed but emits compiler warning (W0202). Two imports may offer different items under one name, whether each is a glob, names an item, or binds a module (IM1–IM3), and whether each module is the stdlib's or a dependency's; only a use of that name is an error (a use as `tool.warnings/W1` counts one: an expression, a type, a type argument, a pattern, an `implements` block, a bound; a method call `x.who()` resolves on its receiver and is none), naming every import that offers it and suggesting `import liba` with the qualified `liba.who()`. Imports of one item through two routes are one offer. A name the package declares at top level wins over any glob without error. Works for a stdlib module too: `import math.*` is `import math.sin`, `import math.cos`, … for every public name; a name the program declares itself stays its own |
 | **IM7: Unused** | Unused imports warn (`tool.warnings/W1`, `unused_import`) — promote to error via `@deny` or `--deny-warnings` for CI/publish |
-| **IM8: No shadowing** | Shadowing imported name with local definition is compile error |
+| **IM8: No shadowing** | A local definition with the name of an explicitly imported one (IM4/IM5) is a compile error. Two imports of different items under one name follow IM6: an error at a use |
 
 <!-- test: skip -->
 ```rask
@@ -175,6 +175,21 @@ error[E0208]: `Duration` is already in scope from `time`
 ```
 
 ```
+error[E0232]: `who` is offered by both `import liba.*` and `import libb.who`
+  --> main.rk:6:13
+    |
+  1 | import liba.*
+    | ------------- `liba` has a `who`
+  2 | import libb.who
+    | --------------- `libb` has a `who`
+   ...
+  6 |     println(who())
+    |             ^^^ which `who`?
+    = fix: name the module at the use: `import liba` and write `liba.who`; or drop one of the imports
+    = why: two imports may offer one name, but a use has to mean one item, and nothing in the source says which [struct.modules/IM6]
+```
+
+```
 error[E0209]: `Vec` is a built-in type
   --> app.rk:1:1
     |
@@ -217,6 +232,12 @@ ERROR [struct.modules/PS3]: mutable global
 | Multiple `init()` in same file | IN2 | Compile error |
 | Nested brace imports | IM5 | Compile error: `import a.{b.{C}}` not allowed |
 | Glob import | IM6 | Warning emitted |
+| Two explicit imports of one name, different items, and it is used | IM6, IM8 | Compile error at the use, naming both imports |
+| Explicit import and a local definition of one name | IM8 | Compile error |
+| Two globs offer different items under one name, and it is used | IM6 | Compile error at the use, naming both globs |
+| A glob and an explicit import offer different items under one name, and it is used | IM6 | Compile error at the use, naming both imports |
+| A glob offers an item named like a module `import` binds, and it is used | IM6 | Compile error at the use, naming both imports |
+| A glob and a local definition share a name | IM6 | The local definition wins |
 
 ---
 
