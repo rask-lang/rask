@@ -65,6 +65,7 @@ pub struct Resolver {
     symbols: SymbolTable,
     decl_symbols: HashMap<NodeId, SymbolId>,
     body_locals: HashMap<NodeId, std::ops::Range<u32>>,
+    pattern_bindings: HashMap<NodeId, std::ops::Range<u32>>,
     statement_symbols: HashMap<NodeId, SymbolId>,
     scopes: ScopeTree,
     resolutions: HashMap<NodeId, SymbolId>,
@@ -213,6 +214,7 @@ impl Resolver {
             symbols: SymbolTable::new(),
             decl_symbols: HashMap::new(),
             body_locals: HashMap::new(),
+            pattern_bindings: HashMap::new(),
             statement_symbols: HashMap::new(),
             patterns_hiding_constants: HashSet::new(),
             scopes: ScopeTree::new(),
@@ -749,6 +751,7 @@ impl Resolver {
                 resolutions: resolver.resolutions,
                 decl_symbols: resolver.decl_symbols,
                 body_locals: resolver.body_locals,
+                pattern_bindings: resolver.pattern_bindings,
                 statement_symbols: resolver.statement_symbols,
                 file_packages: resolver.file_package_ids,
                 package_names,
@@ -3695,7 +3698,9 @@ impl Resolver {
             ExprKind::IsPresent { expr, binding, .. } => {
                 self.resolve_expr(expr);
                 if let Some(name) = binding {
+                    let first = self.symbols.len() as u32;
                     self.define_pattern_binding(name, false);
+                    self.pattern_bindings.insert(cond.id, first..first + 1);
                 }
             }
             _ => self.resolve_expr(cond),
@@ -3749,6 +3754,15 @@ impl Resolver {
     /// Resolve the names a pattern tests for and declare the ones it binds;
     /// `mutable` is set by `mut Circle(r) = s else { … }`.
     fn resolve_pattern(&mut self, pattern: &Pattern, mutable: bool) {
+        let first = self.symbols.len() as u32;
+        self.resolve_pattern_names(pattern, mutable);
+        let end = self.symbols.len() as u32;
+        if end > first {
+            self.pattern_bindings.insert(pattern.id, first..end);
+        }
+    }
+
+    fn resolve_pattern_names(&mut self, pattern: &Pattern, mutable: bool) {
         match &pattern.kind {
             PatternKind::Wildcard => {}
             PatternKind::Ident(name) => {

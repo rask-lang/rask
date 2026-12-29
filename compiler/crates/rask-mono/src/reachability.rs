@@ -152,6 +152,9 @@ pub struct Monomorphizer<'a> {
     /// Type -> its own `debug`, for each type a derived debug renders as a
     /// part (`note_debug_parts`).
     pub own_debugs: HashMap<Type, crate::FuncId>,
+    /// Element type -> its `clone`, for a fixed array whose clone calls each
+    /// element's (`note_elem_clone`).
+    pub elem_clones: HashMap<Type, crate::FuncId>,
     /// Node ids handed out to instantiated copies. Starts above every id the
     /// original program used, so a copy's nodes can never be mistaken for the
     /// nodes they were cloned from.
@@ -456,6 +459,7 @@ impl<'a> Monomorphizer<'a> {
             decoded_instances: Vec::new(),
             custom_encodes: HashMap::new(),
             own_debugs: HashMap::new(),
+            elem_clones: HashMap::new(),
             in_test_body: false,
             records: crate::InstanceCalls::default(),
             instance_args: Vec::new(),
@@ -1547,6 +1551,36 @@ impl<'a> Monomorphizer<'a> {
         self.note_debug_parts(ty, &mut HashSet::new());
     }
 
+    /// Queue `ty`'s own `clone` for an array or `Vec.from` that clones each
+    /// element through it, and record it by type for lowering
+    /// (`MonoProgram::elem_clones`). An array element is walked into: its
+    /// elements are cloned one by one too.
+    fn note_elem_clone(&mut self, ty: &Type) {
+        let Some(typed) = self.typed else { return };
+        if let Type::Array { elem, .. } = ty {
+            let elem = (**elem).clone();
+            return self.note_elem_clone(&elem);
+        }
+        if !typed.types.clone_runs_program_code(ty) {
+            return;
+        }
+        let key = typed.types.resolve_type_names(ty);
+        if self.elem_clones.contains_key(&key) {
+            return;
+        }
+        let callee = Callee::Method {
+            recv: ty.clone(),
+            method: "clone".to_string(),
+            package: None,
+            body: typed.types.method_body(ty, "clone", None),
+        };
+        if let Some(call) = self.symbols.method_call(&callee, Vec::new(), &typed.types) {
+            if let Some(f) = self.enqueue(call.qualified, call.type_args) {
+                self.elem_clones.insert(key, f);
+            }
+        }
+    }
+
     /// A derived debug renders a value part by part at compile time, and a
     /// part whose type writes its own `debug` renders through that body
     /// (std.fmt/G3, G6): `Wrap(p: custom)` for a `Wrap { p: Pt }` whose `Pt`
@@ -1575,16 +1609,11 @@ impl<'a> Monomorphizer<'a> {
                     package: None,
                     body: typed.types.method_body(ty, "debug", None),
                 };
-                // Only the spec's form, `func debug(self) -> string`, and only
-                // one this instance has: a derived debug lends it the part, so
-                // a `take self` or `mutate self` body would empty or change a
-                // value it only borrowed, and `extend Bx<i64>`'s body isn't a
-                // `Bx<string>`'s. Anything else renders by its fields.
-                let usable = rask_check::reflect::instance_method(&typed.types, ty, "debug").is_some_and(|sig| {
-                    sig.self_param == rask_types::SelfParam::Value
-                        && sig.params.is_empty()
-                        && sig.ret == Type::String
-                });
+                // Only a `debug` this instance has: `extend Bx<i64>`'s body
+                // isn't a `Bx<string>`'s, which renders by its fields. The
+                // checker already refused any `debug` that isn't
+                // `func debug(self) -> string` (#2463).
+                let usable = rask_check::reflect::instance_method(&typed.types, ty, "debug").is_some();
                 let call = if usable { self.symbols.method_call(&callee, Vec::new(), &typed.types) } else { None };
                 if let Some(call) = call {
                     if let Some(f) = self.enqueue(call.qualified, call.type_args) {
@@ -1953,6 +1982,27 @@ impl<'a> Monomorphizer<'a> {
                         self.enqueue(cmp, type_args);
                     }
                 }
+                // A fixed array's clone calls each element's own clone where
+                // that runs program code, and so does a `Vec` made from a held
+                // array, through `Vec.clone` (type.generics/CL1). No call node
+                // names either body.
+                if method == "clone" && args.is_empty() {
+                    if let Some(Type::Array { elem, .. }) = self.node_type(object.id) {
+                        self.note_elem_clone(&elem);
+                    }
+                }
+                if method == "from" && object.name() == Some("Vec") {
+                    if let [arg] = args.as_slice() {
+                        let held = !matches!(arg.expr.kind, ExprKind::Array(_));
+                        if let (true, Some(Type::Array { elem, .. }), Some(made)) =
+                            (held, self.node_type(arg.expr.id), self.node_type(expr.id))
+                        {
+                            if self.typed.is_some_and(|t| t.types.clone_runs_program_code(&elem)) {
+                                self.note_elem_clone(&made);
+                            }
+                        }
+                    }
+                }
                 // `x.debug()` and `{x:debug}` (`x.__fmt(…)`, which the checker
                 // records as `debug`) with no body of the type's own: the
                 // derived rendering, whose parts may have one.
@@ -1973,6 +2023,15 @@ impl<'a> Monomorphizer<'a> {
                             self.enqueue(call.qualified, call.type_args);
                         }
                     }
+                    // `Vec.clone` and `Map.clone` where no element clone runs
+                    // program code: MIR calls the runtime's copy instead
+                    // (`TypeTable::clones_by_runtime_copy`), so the body isn't
+                    // compiled.
+                    Some(Callee::Method { body: Some(_), .. })
+                        if method == "clone"
+                            && self.typed.is_some_and(|t| {
+                                self.node_type(object.id).is_some_and(|ty| t.types.clones_by_runtime_copy(&ty))
+                            }) => {}
                     Some(callee @ Callee::Method { body: Some(_), .. }) => {
                         // A native has a declaration and no body to compile.
                         // MIR asks `Symbols::method_call` the same question.

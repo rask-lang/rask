@@ -728,9 +728,12 @@ pub enum OwnershipErrorKind {
 
     /// MC1 / S5: `changed` written, resized or lent `mutate` while `holder`,
     /// a closure or sequence that reads it where it lives, is still used.
+    /// `in_body`: the change is in a `for` loop's body, which the sequence
+    /// runs once per item.
     PointedAtChanged {
         changed: String,
         holder: Option<String>,
+        in_body: bool,
     },
 
     /// MC1 / MC3: `given` handed to a new owner, or freed (`freed`), while
@@ -880,6 +883,8 @@ pub enum Holds {
     Map,
     Rack,
     Shared,
+    /// A fixed array, which frees each element whole and can't give one up.
+    Array,
     /// Not known from the container's type.
     Other,
 }
@@ -894,6 +899,7 @@ impl Holds {
             Some(crate::MirType::Container(K::Handle(r))) if rask_stdlib::handles::SHARED_RELEASES.contains(r) => {
                 Holds::Shared
             }
+            Some(crate::MirType::Array { .. }) => Holds::Array,
             _ => Holds::Other,
         }
     }

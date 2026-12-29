@@ -1030,6 +1030,30 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("every value needs a known type before it can be compiled — guessing one would silently pick the wrong size for a float, a string, or a struct")
             }
 
+            UnsettledInstance { ty, used_as, headers, example, span } => {
+                let written = headers.iter().map(|h| format!("`{h}`")).collect::<Vec<_>>().join(" and ");
+                let (primary, why) = if headers.len() == 1 {
+                    (
+                        format!("{used_as} only for {written}, and this value's type argument is still open"),
+                        "that block is written for one instance; with the argument open, nothing says this value is it",
+                    )
+                } else {
+                    (
+                        format!("{used_as} for {written}, and this value's type argument is still open"),
+                        "each of those blocks has its own body; with the argument open, nothing says which one runs",
+                    )
+                };
+                let fix = match example {
+                    Some(example) => format!("say which: give it a type, `let v: {example} = …`"),
+                    None => format!("say which: give it a type, with `{ty}`'s arguments filled in"),
+                };
+                Diagnostic::error(format!("couldn't work out which `{}` this is", ty))
+                    .with_code("E0432")
+                    .with_primary(*span, primary)
+                    .with_fix(fix)
+                    .with_why(why)
+            }
+
             SingleLetterTypeName { name, kind, span } => {
                 Diagnostic::error(format!(
                     "single-letter type name `{}` is reserved for type parameters",
@@ -2395,7 +2419,13 @@ impl ToDiagnostic for crate::TypeError {
                     format!("`{}` can't be called through `any {}`", method, interface_name)
                 })
                 .with_code("E0332");
-                if *returns {
+                if *returns && method == "clone" {
+                    // TR11: a box clones through an interface clone that
+                    // returns the box itself.
+                    d.with_primary(*span, "returns `Self`, which `any` has erased")
+                        .with_why("the box has forgotten its concrete type, so there is no type to give the copy")
+                        .with_fix(format!("declare it in `{}` as `func clone(self) -> any {}`, so the copy comes back boxed", interface_name, interface_name))
+                } else if *returns {
                     d.with_primary(*span, "returns `Self`, which `any` has erased")
                         .with_why("the box has forgotten its concrete type, so there is no type to give the result")
                         .with_fix(format!("call `{}` on the concrete value before boxing it, or take a generic `T: {}` instead of `any {}`", method, interface_name, interface_name))
@@ -2730,6 +2760,14 @@ impl ToDiagnostic for crate::TypeError {
                     .with_primary(*span, format!("this is `{}`", found))
                     .with_fix(format!("the interface asks for `{}`", expected))
                     .with_why("the header is the claim and the block is the evidence — a signature that differs answers a different question than the one the interface asked [type.generics/G1]")
+            }
+
+            DebugSignatureMismatch { ty, found, span } => {
+                Diagnostic::error(format!("`{}.debug` doesn't match what `Debug` requires", ty))
+                    .with_code("E1009")
+                    .with_primary(*span, format!("this is `{}`", found))
+                    .with_fix("write it as `func debug(self) -> string`, or give the method another name")
+                    .with_why("every type has `Debug`, and a type's own `debug` replaces the derived one, so `{x:debug}` calls it as `func debug(self) -> string` [stdlib.fmt/G1]")
             }
 
             OverlappingInterfaceConformance { ty, first, second, method, span } => {
@@ -3420,6 +3458,42 @@ impl ToDiagnostic for crate::TypeError {
                     .with_help(format!("provide a value for {list}, or give the field a default with `= <value>`"))
                     .with_fix("give every field a value — construction never zero-initializes")
                     .with_why("a field with no default must be provided; the compiler names it rather than silently zeroing (FD4)")
+            }
+
+            InCopy { function, with, inner, span } => {
+                let inner_diag = inner.to_diagnostic();
+                let typed: Vec<String> = with.iter().map(|(p, t)| format!("`{p}: {t}`")).collect();
+                let typed = typed.join(", ");
+                let mut labels = vec![rask_diagnostics::Label {
+                    span: *span,
+                    style: rask_diagnostics::LabelStyle::Primary,
+                    message: Some(format!("this call checks `{function}` with {typed}")),
+                }];
+                labels.extend(inner_diag.labels.into_iter().map(|mut l| {
+                    l.style = rask_diagnostics::LabelStyle::Secondary;
+                    l
+                }));
+                let first = with.first().map(|(p, t)| format!("`{p}: {t}`")).unwrap_or_default();
+                Diagnostic {
+                    message: format!("`{function}` doesn't check with {typed}: {}", inner_diag.message),
+                    labels,
+                    help: None,
+                    fix: inner_diag.fix,
+                    why: Some(format!(
+                        "a parameter without a written type takes the type each call passes, and the body is checked at that type; the error is reported at the call because the body is fine at other types{} [type.gradual/GC15]",
+                        inner_diag.why.map(|w| format!(". Inside: {w}")).unwrap_or_default()
+                    )),
+                    ..inner_diag
+                }
+                .with_help(format!("pass a value the body works with, or write the parameter's type ({first} here) so the call is checked against it"))
+            }
+
+            GrowingRecursion { function, param, from, to, span } => {
+                Diagnostic::error(format!("`{function}` calls itself at a growing type"))
+                    .with_code("E1008")
+                    .with_primary(*span, format!("`{param}` is `{from}` in the caller and `{to}` here"))
+                    .with_help(format!("write the type of `{param}`"))
+                    .with_why("a parameter without a written type gets a copy of the function per type it's called with; a call to itself with a type that contains the one it got would need copies without end [type.gradual/GC16]")
             }
 
             PublicMissingAnnotation { function_name, params, missing_return, span } => {
@@ -4335,6 +4409,41 @@ impl ToDiagnostic for crate::TypeError {
                          x.wrap<{ty}>()   // wraps\n  x.clamp<{ty}>()   // clamps",
                         ty = ty,
                     ))
+            }
+            EqCancelled { ty, method, wanted_by, eq_at, owner, span } => {
+                let fix = if let Some(owner) = owner {
+                    format!(
+                        "only `{owner}`, which declares `{ty}`, can give it a `{method}` that agrees with its `eq`; \
+                         until it does, {}",
+                        if *method == "hash" { format!("key on something `{ty}` holds that is Hashable") } else { "pass an order where one is needed: `sort_by(|a, b| …)`".to_string() }
+                    )
+                } else if *method == "hash" {
+                    format!(
+                        "declare a `hash` that agrees with this `eq`: values it calls equal must hash the same\n\n  \
+                         {ty} implements Hashable {{\n      \
+                         func hash(self) -> u64 {{ … }}\n  \
+                         }}"
+                    )
+                } else {
+                    format!(
+                        "declare the order, agreeing with this `eq`: `compare` answers `Equal` exactly when `eq` says true\n\n  \
+                         {ty} implements Comparable {{\n      \
+                         func compare(self, other: {ty}) -> Ordering {{ … }}\n  \
+                         }}\n\n\
+                         For an order needed only here, pass one instead: `sort_by(|a, b| …)`"
+                    )
+                };
+                let mut d = Diagnostic::error(format!("`{}` has no `{}`: its written `eq` cancelled the derived one", ty, method))
+                    .with_code("E1010")
+                    .with_primary(*span, wanted_by.clone());
+                if eq_at.end > eq_at.start {
+                    d = d.with_secondary(*eq_at, format!("this `eq` replaces the field-by-field one, so `{}` no longer gets one", ty));
+                }
+                d.with_fix(fix).with_why(format!(
+                    "a derived `{}` reads every field, and this `eq` may not, so two values it calls equal could {} [type.generics/OC1, OC2]",
+                    method,
+                    if *method == "hash" { "hash differently and a Map would keep both as different keys" } else { "still sort as different" },
+                ))
             }
             UnhashableKey { key, container, fix, span } => {
                 use crate::KeyFix;

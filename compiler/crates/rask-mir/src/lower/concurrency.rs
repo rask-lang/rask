@@ -463,7 +463,7 @@ impl<'a> MirLowerer<'a> {
                 func: syms.data.call(),
                 args: vec![box_op.clone()],
             }));
-            if super::mutate_param_passing(mode, "_", &payload_ty).0.is_some() {
+            if super::mutate_param_passing(mode, false, &payload_ty).0.is_some() {
                 slot
             } else {
                 self.bind_place(payload, slot);

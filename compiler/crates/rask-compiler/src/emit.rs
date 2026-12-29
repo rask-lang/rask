@@ -968,6 +968,22 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 !matches!(x, Finding::GaveAwayBorrowed { owner: rask_mir::check::Lender::Part { .. }, at, .. }
                     if viewed.iter().any(|v| v.start < at.end && at.start < v.end))
             });
+            // `v.push(rows[0].h)` with `h` linear is one mistake too: the move
+            // check reports the part given away out of the container, and
+            // the views pass the element it reads (#2527). The move check's
+            // message holds, as it did before the views pass saw such reads.
+            let parts: Vec<(rask_ast::Span, String)> = found
+                .iter()
+                .filter_map(|x| match x {
+                    Finding::GaveAwayPart { at, path, .. } => Some((*at, path.clone())),
+                    _ => None,
+                })
+                .collect();
+            found.retain(|x| {
+                !matches!(x, Finding::ViewStored { view, at, .. }
+                    if matches!(view.kind, rask_mir::ViewKind::Element { .. })
+                        && parts.iter().any(|(a, p)| a == at && *p == view.path))
+            });
             found
         })
         .collect();
@@ -1200,7 +1216,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     (kind, at)
                 }
                 Finding::PointedAtGiven { given, freed, holder, at } => (K::PointedAtGiven { given, freed, holder }, at),
-                Finding::PointedAtChanged { changed, holder, at } => (K::PointedAtChanged { changed, holder }, at),
+                Finding::PointedAtChanged { changed, holder, in_body, at } => (K::PointedAtChanged { changed, holder, in_body }, at),
                 Finding::OutlivesLimit { value, limit, into, caller, link, carried, at } => {
                     let kind = if link {
                         K::LinkOutlivesRack {

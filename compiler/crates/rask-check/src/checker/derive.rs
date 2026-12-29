@@ -124,7 +124,7 @@ impl TypeChecker {
                         }
                         if !fields.is_empty() && derived(methods, "compare") {
                             let body = self.struct_compare(fields);
-                            written.push(self.method("compare", true, "Ordering", body));
+                            written.extend(self.compare_family(methods, body));
                         }
                         if derived(methods, "clone") {
                             let body = self.struct_clone(name, fields, params);
@@ -147,7 +147,7 @@ impl TypeChecker {
                         }
                         if variants.iter().any(|(_, tys)| !tys.is_empty()) && derived(methods, "compare") {
                             let body = self.enum_compare(id, name, variants);
-                            written.push(self.method("compare", true, "Ordering", body));
+                            written.extend(self.compare_family(methods, body));
                         }
                         if derived(methods, "clone") {
                             let body = self.enum_clone(id, name, variants, params);
@@ -167,7 +167,7 @@ impl TypeChecker {
                     }
                     if !fields.is_empty() && derived(methods, "compare") {
                         let body = self.struct_compare(fields);
-                        written.push(self.method("compare", true, "Ordering", body));
+                        written.extend(self.compare_family(methods, body));
                     }
                     if has_body && derived(methods, "clone") {
                         let body = self.struct_clone(name, fields, &[]);
@@ -191,7 +191,7 @@ impl TypeChecker {
                     // writes it (#1774).
                     if variants.iter().any(|(_, tys)| !tys.is_empty()) && derived(methods, "compare") {
                         let body = self.enum_compare(id, name, variants);
-                        written.push(self.method("compare", true, "Ordering", body));
+                        written.extend(self.compare_family(methods, body));
                     }
                     if derived(methods, "clone") {
                         let body = self.enum_clone(id, name, variants, &[]);
@@ -203,10 +203,13 @@ impl TypeChecker {
             if written.is_empty() {
                 continue;
             }
-            // `eq`, `hash` and `clone` have a body now, and a call to one is a
+            // Every method written here has a body now, and a call to one is a
             // call: `Structural` is what lowering reads as "no body, do it in
-            // place". `compare` stays structural; `<` on a struct still lowers
-            // through it.
+            // place". That includes `compare` and its four operators, so `<`
+            // on a struct runs the derived `compare`, which asks each field
+            // its own order. Done in place, `<` walked the fields with the
+            // primitive comparison and ignored a field's hand-written
+            // `compare` (#2492).
             let names: Vec<String> = written.iter().map(|f| f.name.clone()).collect();
             if let Some(TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. }) =
                 self.types.get_mut(id)
@@ -214,9 +217,7 @@ impl TypeChecker {
                 for m in methods.iter_mut() {
                     if let Some(f) = written.iter().find(|f| f.name == m.name) {
                         m.decl = Some(f.id);
-                        if m.name != "compare" {
-                            m.origin = rask_types::MethodOrigin::Derived;
-                        }
+                        m.origin = rask_types::MethodOrigin::Derived;
                     }
                 }
             }
@@ -250,6 +251,38 @@ impl TypeChecker {
             self.pending_derived.push((decl, Some(id)));
         }
         self.derive_span = SP;
+    }
+
+    /// The derived `compare` with the body given, and the `lt`, `le`, `gt`
+    /// and `ge` the type derives with it, each asking `compare`:
+    /// `return self.compare(other) == Ordering.Less`. A type that writes any
+    /// of the four keeps its own; `auto_derive_interfaces` gave it no sig.
+    fn compare_family(&mut self, methods: &[rask_types::MethodSig], body: Vec<Stmt>) -> Vec<FnDecl> {
+        let mut family = vec![self.method("compare", true, "Ordering", body)];
+        // `le` is "not Greater": `op` writes `!=` as a bare `eq` call, so the
+        // negation is spelled out here.
+        for (name, negate, answer) in [
+            ("lt", false, "Less"),
+            ("le", true, "Greater"),
+            ("gt", false, "Greater"),
+            ("ge", true, "Less"),
+        ] {
+            if !methods.iter().any(|m| m.name == name && m.origin == rask_types::MethodOrigin::Structural) {
+                continue;
+            }
+            let (a, b) = (self.ident("self"), self.ident("other"));
+            let order = self.method_call(a, "compare", vec![b]);
+            let answer = self.ordering(answer);
+            let same = self.op(order, BinOp::Eq, answer);
+            let test = if negate {
+                self.expr(ExprKind::Unary { op: rask_ast::expr::UnaryOp::Not, operand: Box::new(same) })
+            } else {
+                same
+            };
+            let ret = self.ret(test);
+            family.push(self.method(name, true, "bool", vec![ret]));
+        }
+        family
     }
 
     /// `return self.a == other.a && self.b == other.b`
@@ -611,7 +644,6 @@ impl TypeChecker {
                         // the stdlib does: `Color.Red` in `terminal.Color`'s
                         // `eq` is the stdlib's `Color`, whatever the program
                         // calls `Color`.
-                        let outer = self.current_self_type.replace(Type::Named(id));
                         let outer_mode = self.types.stdlib_mode;
                         let outer_pkg = self.types.package;
                         self.types.stdlib_mode = matches!(self.types.declared_by(id), TypeOwner::Stdlib);
@@ -639,7 +671,9 @@ impl TypeChecker {
                         // method too: `BufferedReader<R: Reader>`'s derived
                         // `eq` still knows `R: Reader`.
                         let declared = self.declared_bounds_for_header(&imp);
-                        self.with_type_params(params, |this| {
+                        let outer = self.with_type_params(params, |this| {
+                            let me = this.own_self_type(id);
+                            let outer = this.current_self_type.replace(me);
                             for (m, mut bounds) in imp.methods.iter().zip(conditions) {
                                 for (p, b) in &declared {
                                     bounds.entry(p.clone()).or_default().extend(b.iter().cloned());
@@ -648,6 +682,7 @@ impl TypeChecker {
                                 this.check_fn(m);
                             }
                             this.current_impl_type_param_bounds = std::collections::HashMap::new();
+                            outer
                         });
                         self.types.stdlib_mode = outer_mode;
                         self.types.package = outer_pkg;

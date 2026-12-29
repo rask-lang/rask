@@ -4654,6 +4654,7 @@ mod tests {
             custom_decodes: std::collections::HashMap::new(),
             custom_encodes: std::collections::HashMap::new(),
             own_debugs: std::collections::HashMap::new(),
+            elem_clones: std::collections::HashMap::new(),
         }
     }
 
@@ -4719,6 +4720,7 @@ mod tests {
             custom_decodes: std::collections::HashMap::new(),
             custom_encodes: std::collections::HashMap::new(),
             own_debugs: std::collections::HashMap::new(),
+            elem_clones: std::collections::HashMap::new(),
         }
     }
 
@@ -4804,6 +4806,7 @@ mod tests {
             custom_decodes: std::collections::HashMap::new(),
             custom_encodes: std::collections::HashMap::new(),
             own_debugs: std::collections::HashMap::new(),
+            elem_clones: std::collections::HashMap::new(),
         }
     }
 }

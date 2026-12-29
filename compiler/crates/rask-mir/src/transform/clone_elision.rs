@@ -450,7 +450,7 @@ mod tests {
     fn vec_clone_detected() {
         let mut f = single_block_fn(vec![MirStmt::dummy(MirStmtKind::Call {
             dst: Some(local(1)),
-            func: clone_fn("Vec_clone"),
+            func: clone_fn("Vec_copy_clone"),
             args: vec![MirOperand::Local(local(0))],
         })]);
         elide_clones_in_function(&mut f);

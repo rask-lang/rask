@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a variant payload whose length disagrees with the enum's
+// `comptime N` (E0308).
+//
+// `Shape<4>` makes the payload `[f32; 4]`, so three values don't fit. The
+// message names both types, `Shape<4>` and `Shape<3>`; it used to read
+// "expected `4`, found `3`", naming no type at all.
+
+enum Shape<comptime N: usize> {
+    Empty
+    Full([f32; N])
+}
+
+func main() {
+    // ERROR: expected `Shape<4>`, found `Shape<3>` [E0308]
+    let s: Shape<4> = Shape.Full([1.0, 2.0, 3.0])
+    match s {
+        Shape.Full(v) => println("{v[0]}")
+        Shape.Empty => println("empty")
+    }
+}
