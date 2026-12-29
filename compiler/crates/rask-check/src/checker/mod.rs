@@ -448,6 +448,14 @@ pub struct TypeChecker {
     /// SymbolId → (type param name → interface bounds) for generic functions.
     /// Used to check bound satisfaction at call sites (#314).
     pub(super) fn_type_param_bounds: HashMap<SymbolId, HashMap<String, Vec<TypeExpr>>>,
+    /// The stdlib's `@lanewise` functions (type.simd/MM1).
+    pub(super) lanewise_fns: HashSet<SymbolId>,
+    /// A call to one of them being checked: its type parameter's variable,
+    /// and the variable its parameters were checked against, which is a
+    /// vector when the call is lane by lane.
+    pub(super) lanewise_pending: HashMap<NodeId, (Type, Type)>,
+    /// `TypedProgram::lanewise_calls`.
+    pub(super) lanewise_calls: HashSet<NodeId>,
     /// Call-site bound obligations, verified after constraint solving resolves
     /// the type args to concrete types.
     pub(super) pending_bound_checks: Vec<validate::BoundObligation>,
@@ -939,6 +947,9 @@ impl TypeChecker {
             fn_comptime_params: HashMap::new(),
             fn_defaults: HashMap::new(),
             fn_type_param_bounds: HashMap::new(),
+            lanewise_fns: HashSet::new(),
+            lanewise_pending: HashMap::new(),
+            lanewise_calls: HashSet::new(),
             pending_bound_checks: Vec::new(),
             pending_inferred_bounds: Vec::new(),
             pending_box_checks: Vec::new(),
@@ -1594,6 +1605,7 @@ impl TypeChecker {
             call_targets,
             module_function_values: std::mem::take(&mut self.module_function_values),
             operator_targets: std::mem::take(&mut self.operator_targets),
+            lanewise_calls: std::mem::take(&mut self.lanewise_calls),
             literal_conversions: std::mem::take(&mut self.literal_conversions),
             conformance_calls: std::mem::take(&mut self.conformance_calls),
             interface_coercions,

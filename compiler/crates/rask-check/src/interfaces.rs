@@ -2040,6 +2040,7 @@ mod tests {
         let mut types = TypeTable::new(rask_ast::Target::LP64);
         let show = || MethodSig {
             param_names: Vec::new(),
+            broadcast: Vec::new(),
             origin: rask_types::MethodOrigin::Declared,
             decl: None,
             effect: Default::default(),
@@ -2155,6 +2156,7 @@ pub fn substitute_signature(m: &MethodSig, map: &HashMap<String, Type>) -> Metho
         return m.clone();
     }
     MethodSig {
+        broadcast: m.broadcast.clone(),
         param_names: m.param_names.clone(),
         origin: m.origin,
         decl: m.decl,

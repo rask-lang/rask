@@ -431,6 +431,9 @@ go down.
 | [collection_operand.rk](collection_operand.rk) | A number plus a `Vec<f32>` (E0382). `k + v` typechecked and printed a different garbage number on each backend |
 | [simd_lane_index.rk](simd_lane_index.rk) | A lane index known at compile time past the last lane: a literal, a const, a sum, read, written or `+=` (E1006). It compiled and panicked at run time |
 | [simd_operands.rk](simd_operands.rk) | A scalar on either side of a vector operator that isn't the lane type, a wider integer included (E0401, E0308), a scalar compared with a vector (E0382), and `"{v}"` without `:debug` (E0826) |
+| [simd_masks_and_bits.rk](simd_masks_and_bits.rk) | Bit operators on float or bool lanes (E0313), a vector as a shift amount, `.any()` on a non-mask (E0313), `.where()` with another vector type for `else:`, and lane-wise `min` on two different vector types (E0308) |
+| [simd_where_scalar_mask.rk](simd_where_scalar_mask.rk) | A scalar `bool` as `.where()`'s mask (E0308). Only `else:` fills every lane from a scalar; the mask stays a vector |
+| [simd_lanewise_moves.rk](simd_lanewise_moves.rk) | An `f32x8` used after lane-wise `min` took it (E0800). The per-lane calls read only scalars out of it, so the move went unseen |
 | [simd_lane_type_unbounded.rk](simd_lane_type_unbounded.rk) | `Lanes<T, N>` with `T` unbounded: a lane type has to be a number (E0319) |
 | [comptime_imported_io_name.rk](comptime_imported_io_name.rk) | A `comptime func` calling `exists` after `import fs.exists`, or `files.exists` after `import fs as files` (E0875). Effect inference names a callee by the imports, so a program's own `exists` is not I/O and these still are |
 | [resource_array.rk](resource_array.rk) | A fixed array of resources, written, built by a literal, made by a generic's return, or inside another type: `Pair<Conn>`, `[Heap<Conn>; 2]`, `[Vec<Conn>; 1]` (E0860, mem.resource-types/RC6). Nothing moves one element out, so the array could only be dropped whole |

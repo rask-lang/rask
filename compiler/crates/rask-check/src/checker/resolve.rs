@@ -10,6 +10,7 @@ use super::type_defs::Callee;
 
 use rask_types::{MethodSig, SelfParam, TypeDef};
 use super::type_table::{Fit, TypeOwner};
+use super::generics::bind_header_patterns;
 use super::errors::TypeError;
 use super::inference::TypeConstraint;
 use super::TypeChecker;
@@ -2541,7 +2542,8 @@ impl TypeChecker {
         let [operand] = args else { return None };
         let allowed = match ty {
             Type::Bool => matches!(method, "eq" | "ne"),
-            _ => matches!(method, "add" | "sub" | "mul" | "div" | "rem" | "eq" | "ne" | "lt" | "le" | "gt" | "ge"),
+            _ => matches!(method, "add" | "sub" | "mul" | "div" | "rem" | "eq" | "ne" | "lt" | "le" | "gt" | "ge")
+                || Self::integer_is_signed(ty).is_some() && matches!(method, "bit_and" | "bit_or" | "bit_xor"),
         };
         if !allowed {
             return None;
@@ -3794,15 +3796,39 @@ impl TypeChecker {
             }
             _ => false,
         };
-        let concrete = matches!(**elem, Type::F32 | Type::F64) || Self::integer_is_signed(elem).is_some();
-        let mask_eq = matches!(**elem, Type::Bool) && matches!(method, "eq" | "ne");
-        if !concrete && !mask_eq && !elem_param_has(method) {
+        let integer = Self::integer_is_signed(elem).is_some();
+        let concrete = matches!(**elem, Type::F32 | Type::F64) || integer;
+        // type.simd/K2: a mask takes `==`, `!=`, `&` and `|` (and `!`, which
+        // isn't a method).
+        let mask = matches!(**elem, Type::Bool);
+        let mask_op = mask && matches!(method, "eq" | "ne" | "bit_and" | "bit_or");
+        // type.simd/BW1, BW2: the bit operators are for integer lanes only.
+        let bit_op = matches!(method, "bit_and" | "bit_or" | "bit_xor" | "bit_not" | "shl" | "shr");
+        if !mask_op && (bit_op && !integer || !concrete && !elem_param_has(method)) {
             return Err(no_such());
         }
         match (method, args) {
             ("neg", []) if !matches!(Self::integer_is_signed(elem), Some(false)) => self.unify(ret, ty, span),
-            ("add" | "sub" | "mul" | "div" | "rem", [arg]) => {
+            ("bit_not", []) => self.unify(ret, ty, span),
+            // Two masks meet lane by lane; a lone `bool` isn't broadcast, as
+            // `m & true` is `m`.
+            ("bit_and" | "bit_or", [arg]) if mask => {
+                let progress = self.unify(ty, arg, span)?;
+                Ok(self.unify(ret, ty, span)? || progress)
+            }
+            ("add" | "sub" | "mul" | "div" | "rem" | "bit_and" | "bit_or" | "bit_xor", [arg]) => {
                 let progress = self.unify_lane_operand(ty, elem, arg, span)?;
+                Ok(self.unify(ret, ty, span)? || progress)
+            }
+            // BW2: every lane shifts by the same amount, a scalar of the lane
+            // type, as `.wrapping_shl(n)` takes.
+            ("shl" | "shr", [arg]) => {
+                let arg = self.resolve_named(&self.ctx.apply(arg));
+                if let Type::SimdVector { .. } = arg {
+                    let _ = self.unify(ret, ty, span);
+                    return Err(TypeError::Mismatch { expected: (**elem).clone(), found: arg, span, convert: Default::default() });
+                }
+                let progress = self.unify_lane_scalar(elem, &arg, span)?;
                 Ok(self.unify(ret, ty, span)? || progress)
             }
             // type.simd/CMP1, CMP2: lane by lane, into a mask.
@@ -3813,6 +3839,21 @@ impl TypeChecker {
             }
             _ => Err(no_such()),
         }
+    }
+
+    /// The stdlib's declaration of `method` for a `Lanes<elem, lanes>`, with
+    /// what its block's header binds. A header can name the lane type:
+    /// `.any()` is declared in `extend Lanes<bool, N>`, so an `f32x4`
+    /// doesn't have it (type.simd/K2).
+    pub(super) fn lanes_method(&self, elem: &Type, lanes: &ArrayLen, method: &str) -> Option<(MethodSig, HashMap<String, Type>)> {
+        let count = match lanes {
+            ArrayLen::Known(n) => Type::Len(*n),
+            ArrayLen::Of(t) => (**t).clone(),
+        };
+        let receiver = [GenericArg::Type(Box::new(self.ctx.apply(elem))), GenericArg::Type(Box::new(count))];
+        self.types.lanes_methods().iter().filter(|m| m.name == method).find_map(|m| {
+            bind_header_patterns(&self.types, &m.owner_patterns, &m.header_params, &receiver).map(|b| (m.clone(), b))
+        })
     }
 
     /// A method the stdlib declares in an `extend Lanes<T, N>` block, with
@@ -3830,17 +3871,28 @@ impl TypeChecker {
         call_node: Option<NodeId>,
         span: Span,
     ) -> Option<Result<bool, TypeError>> {
-        let sig = self.types.lanes_methods().iter().find(|m| m.name == method)?.clone();
-        let count = match lanes {
-            ArrayLen::Known(n) => Type::Len(*n),
-            ArrayLen::Of(t) => (**t).clone(),
-        };
-        let receiver = [GenericArg::Type(Box::new(elem.clone())), GenericArg::Type(Box::new(count))];
-        let bound = self.build_owner_pattern_subst(&sig.owner_patterns, &sig.header_params, &receiver);
+        let (sig, bound) = self.lanes_method(elem, lanes, method)?;
         let pairs: Vec<(String, Type)> = bound.into_iter().collect();
         self.note_bound_obligations(&pairs, sig.owner_bounds.iter().map(|(n, b)| (n, b)), span);
-        let subst = pairs.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-        Some(self.apply_method_sig(ty, method, &sig, subst, args.to_vec(), ret, call_node, span))
+        let subst: HashMap<&str, Type> = pairs.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        // type.simd/A3: a parameter the stdlib marks `@broadcast` (`where`'s
+        // `else:`) takes a scalar as well as the vector, and the scalar fills
+        // every lane: `.where(b != 0, else: 0)`. An argument not settled yet
+        // is the scalar, as an operator's operand is.
+        let mut args = args.to_vec();
+        for &i in &sig.broadcast {
+            let Some(arg) = args.get(i).cloned() else { continue };
+            match self.resolve_named(&self.ctx.apply(&arg)) {
+                Type::SimdVector { .. } | Type::Error => {}
+                _ => {
+                    if let Err(e) = self.unify_lane_scalar(elem, &arg, span) {
+                        return Some(Err(e));
+                    }
+                    args[i] = ty.clone();
+                }
+            }
+        }
+        Some(self.apply_method_sig(ty, method, &sig, subst, args, ret, call_node, span))
     }
 
     /// The right operand of a lane-wise operator: another vector of the same
