@@ -1273,7 +1273,7 @@ impl TypeChecker {
                         let arg_ty = self.ctx.apply(arg);
                         // `2.0 * v`: the literal is a lane's value (type.simd/A3).
                         if let Type::SimdVector { elem, .. } = &arg_ty {
-                            if Self::is_homogeneous_arithmetic(&method) {
+                            if Self::is_homogeneous_operator(&method) {
                                 let elem = self.ctx.apply(elem);
                                 self.unify(&ty, &elem, span)?;
                                 return self.resolve_method(elem, method, args, ret, span, call_node);
@@ -2416,18 +2416,24 @@ impl TypeChecker {
     ) -> Option<Result<bool, TypeError>> {
         let (params, want_ret) = self.provided_signature(ty, method).filter(|(p, _)| p.len() == args.len())?;
         // type.simd/A3: `k * v` fills every lane with the scalar on the left,
-        // as `v * k` does on the right. The answer is the vector.
-        if let ([operand], "add" | "sub" | "mul" | "div" | "rem") = (args, method) {
-            if let Type::SimdVector { elem, .. } = self.ctx.apply(operand) {
+        // as `v * k` does on the right. The answer is the vector, or for a
+        // comparison its mask (CMP2).
+        if let ([operand], "add" | "sub" | "mul" | "div" | "rem" | "eq" | "ne" | "lt" | "le" | "gt" | "ge") = (args, method) {
+            if let Type::SimdVector { elem, lanes } = self.ctx.apply(operand) {
                 let elem = self.ctx.apply(&elem);
+                let answer = if Self::is_homogeneous_comparison(method) {
+                    Type::SimdVector { elem: Box::new(Type::Bool), lanes }
+                } else {
+                    self.ctx.apply(operand)
+                };
                 if let Err(e) = self
                     .reject_int_float_mix(method, ty, &elem, span)
                     .and_then(|()| self.unify_lane_scalar(&elem, ty, span).map(drop))
                 {
-                    let _ = self.unify(ret, operand, span);
+                    let _ = self.unify(ret, &answer, span);
                     return Some(Err(e));
                 }
-                return Some(self.unify(ret, operand, span));
+                return Some(self.unify(ret, &answer, span));
             }
         }
         if let [operand] = args {
@@ -3644,20 +3650,55 @@ impl TypeChecker {
             _ => false,
         };
         let concrete = matches!(**elem, Type::F32 | Type::F64) || Self::integer_is_signed(elem).is_some();
-        if !concrete && !elem_param_has(method) {
-            return Err(no_such());
+        // What a lane must answer to for each method: the operator itself, the
+        // one a reduction folds with, the order `min`/`max` reduce by.
+        // `reduce(f)` brings its own operation, and a mask's lanes have only
+        // `==` and `!=`.
+        let needs = match method {
+            "sum" => Some("add"),
+            "product" => Some("mul"),
+            "min" | "max" => Some("compare"),
+            "reduce" => None,
+            m => Some(m),
+        };
+        let mask_eq = matches!(**elem, Type::Bool) && matches!(method, "eq" | "ne");
+        if let Some(needs) = needs {
+            if !concrete && !mask_eq && !elem_param_has(needs) {
+                return Err(no_such());
+            }
         }
         match (method, args) {
             ("neg", []) if !matches!(Self::integer_is_signed(elem), Some(false)) => self.unify(ret, ty, span),
             ("add" | "sub" | "mul" | "div" | "rem", [arg]) => {
-                let arg = self.resolve_named(&self.ctx.apply(arg));
-                let progress = match arg {
-                    Type::SimdVector { .. } => self.unify(ty, &arg, span)?,
-                    _ => self.unify_lane_scalar(elem, &arg, span)?,
-                };
+                let progress = self.unify_lane_operand(ty, elem, arg, span)?;
                 Ok(self.unify(ret, ty, span)? || progress)
             }
+            // type.simd/CMP1, CMP2: lane by lane, into a mask.
+            ("eq" | "ne" | "lt" | "le" | "gt" | "ge", [arg]) => {
+                let progress = self.unify_lane_operand(ty, elem, arg, span)?;
+                let Type::SimdVector { lanes, .. } = ty else { unreachable!() };
+                let mask = Type::SimdVector { elem: Box::new(Type::Bool), lanes: lanes.clone() };
+                Ok(self.unify(ret, &mask, span)? || progress)
+            }
+            // type.simd/R1: collapse the lanes to one value of the lane type.
+            ("sum" | "product" | "min" | "max", []) => self.unify(ret, elem, span),
+            ("reduce", [f]) => {
+                let take = |ty: &Type| rask_types::FnParam { mode: rask_ast::ty::ParamMode::Take, ty: ty.clone() };
+                let op = Type::Fn { params: vec![take(elem), take(elem)], ret: elem.clone() };
+                let progress = self.unify(f, &op, span)?;
+                Ok(self.unify(ret, elem, span)? || progress)
+            }
             _ => Err(no_such()),
+        }
+    }
+
+    /// The right operand of a lane-wise operator: another vector of the same
+    /// type, or a scalar every lane meets (type.simd/A2).
+    fn unify_lane_operand(&mut self, ty: &Type, elem: &Type, arg: &Type, span: Span) -> Result<bool, TypeError> {
+        let arg = self.resolve_named(&self.ctx.apply(arg));
+        match arg {
+            Type::SimdVector { .. } => self.unify(ty, &arg, span),
+            _ => self.unify_lane_scalar(elem, &arg, span),
         }
     }
 
