@@ -1014,7 +1014,7 @@ impl ToDiagnostic for crate::TypeError {
                 }
             }
 
-            UnresolvedType { name, hint, span } => {
+            UnresolvedType { name: Some(name), hint, span, .. } => {
                 let shown = hint.as_deref().unwrap_or("SomeType");
                 Diagnostic::error(format!("couldn't work out the type of `{}`", name))
                     .with_code("E0361")
@@ -1027,6 +1027,20 @@ impl ToDiagnostic for crate::TypeError {
                          worth reporting.",
                         name, shown
                     ))
+                    .with_why("every value needs a known type before it can be compiled — guessing one would silently pick the wrong size for a float, a string, or a struct")
+            }
+
+            UnresolvedType { name: None, ty, hint, span } => {
+                let shown = hint.as_deref().unwrap_or("SomeType");
+                Diagnostic::error("couldn't work out the type of this value")
+                    .with_code("E0361")
+                    .with_primary(*span, format!("this is a `{ty}`, and the `_` is still open"))
+                    .with_fix(format!("name it with a type first: `let v: {shown} = …`, then use `v`"))
+                    .with_help(
+                        "nothing around this value pins its type down, and it has no name to \
+                         annotate. Binding it with a type settles it. If you think it should \
+                         have been inferable, that's a compiler bug worth reporting.",
+                    )
                     .with_why("every value needs a known type before it can be compiled — guessing one would silently pick the wrong size for a float, a string, or a struct")
             }
 

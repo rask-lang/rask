@@ -626,7 +626,24 @@ impl TypeChecker {
         }
     }
 
+    /// The names a pattern binds and their types. A pattern that fails to
+    /// check still binds its names, as errors: left unbound, each use of one
+    /// gets a type nothing settles, and is reported a second time as an open
+    /// type (`if maybe is some(f) { f(1) }`).
     pub(super) fn check_pattern(&mut self, pattern: &Pattern, scrutinee_ty: &Type, span: Span) -> Vec<(String, Type)> {
+        let errors_before = self.errors.len();
+        let mut bindings = self.check_pattern_shape(pattern, scrutinee_ty, span);
+        if self.errors.len() > errors_before {
+            for name in rask_ast::stmt::pattern_binding_names(pattern) {
+                if !bindings.iter().any(|(n, _)| *n == name) && !name.starts_with(|c: char| c.is_ascii_uppercase()) {
+                    bindings.push((name, Type::Error));
+                }
+            }
+        }
+        bindings
+    }
+
+    fn check_pattern_shape(&mut self, pattern: &Pattern, scrutinee_ty: &Type, span: Span) -> Vec<(String, Type)> {
         // A pattern that may name a variant is read against the scrutinee's
         // enum, and the scrutinee may only be open because a call's result
         // hasn't been settled yet: `m.get(k)? as v` gives `v` the payload of a

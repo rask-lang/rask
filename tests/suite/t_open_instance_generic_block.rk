@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// A temporary whose type argument nothing settles is fine where that
-// argument doesn't pick the body: a block written for every instance, or
-// blocks told apart by an argument that is settled (#2568).
+// A method call on a value whose type argument isn't settled yet is fine
+// where that argument doesn't pick the body: a block written for every
+// instance, or blocks told apart by an argument that is settled. The
+// argument is settled further down, as every value's must be (#2568, #2569).
 
 interface Shout {
     func shout(self) -> string
@@ -20,9 +21,14 @@ extend Opt<T> {
 
 Opt<T> implements Shout {}
 
-test "an open temporary takes the block every instance shares" {
-    assert Opt.Nothing.shout() == "any"
-    let s: any Shout = Opt.Nothing
+func pin_opt(take o: Opt<i64>) -> Opt<i64> {
+    return o
+}
+
+test "a value still open takes the block every instance shares" {
+    let o = Opt.Nothing
+    assert o.shout() == "any"
+    let s: any Shout = pin_opt(o)
     assert s.shout() == "any"
 }
 
@@ -43,9 +49,21 @@ extend Two<i64, B> {
     }
 }
 
+func pin_left_string(take t: Two<string, i64>) -> Two<string, i64> {
+    return t
+}
+
+func pin_left_int(take t: Two<i64, string>) -> Two<i64, string> {
+    return t
+}
+
 test "blocks told apart by the settled argument" {
-    assert Two.L("x").side() == "string"
-    assert Two.L(5).side() == "int"
+    let a = Two.L("x")
+    assert a.side() == "string"
+    assert pin_left_string(a).side() == "string"
+    let b = Two.L(5)
+    assert b.side() == "int"
+    assert pin_left_int(b).side() == "int"
 }
 
 test "a header with a shape fits what is known of the receiver" {
