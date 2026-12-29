@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `remove_where`, `take_where` and `remove_adjacent_duplicates` drop
+// elements, and the declaration says so. On a `Vec<Rack<T>>` the caller
+// owns, that frees racks the caller owns, which is allowed: the body of
+// the stdlib method doesn't answer for it. Before #2667 each call was
+// refused with E0329 pointing at a line inside stdlib/collections.rk.
+// (`deleting` is needed only when the vector came through a parameter.)
+import memory.Rack
+
+struct Node {
+    id: i32
+}
+
+func racks() -> Vec<Rack<Node>> {
+    mut v: Vec<Rack<Node>> = Vec.new()
+    v.push(Rack.new())
+    v.push(Rack.new())
+    v.push(Rack.new())
+    let kept = v[1].insert(Node(id: 1))
+    discard kept
+    return v
+}
+
+func prune(deleting v: Vec<Rack<Node>>) -> usize {
+    return v.remove_where(|r| r.len() == 0)
+}
+
+test "remove_where drops the empty racks" {
+    mut v = racks()
+    let gone = v.remove_where(|r| r.len() == 0)
+    assert gone == 2
+    assert v.len() == 1
+}
+
+test "take_where hands the empty racks back" {
+    mut v = racks()
+    let empty = v.take_where(|r| r.len() == 0)
+    assert empty.len() == 2
+    assert v.len() == 1
+}
+
+test "a deleting parameter may drop racks the caller handed over" {
+    mut v = racks()
+    let gone = prune(deleting v)
+    assert gone == 2
+    assert v.len() == 1
+}

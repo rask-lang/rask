@@ -27,6 +27,9 @@ use crate::{CaptureAccess, ContainerKind, LocalId, MirOperand, MirRValue, MirStm
 
 pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
     let func = frame.func;
+    if program.declared_drops.contains(&func.id) {
+        return Vec::new();
+    }
     let deleting = program.deleting.get(&func.id);
     // A `mutate` rack parameter is passed by pointer: its type is what the
     // program wrote, not the `Ptr` its local holds.
@@ -153,7 +156,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         }
         if f.nodes_gone.is_some() || f.effects().empties {
             if let Some(param) = arg(0).filter(|&r| f.nodes_gone.is_some() || is_rack(r)).and_then(undeclared) {
-                report(param, UnnamedDelete::Clear);
+                report(param, UnnamedDelete::Dropped(modes.written(f)));
             }
             continue;
         }

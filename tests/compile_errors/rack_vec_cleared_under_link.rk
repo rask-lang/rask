@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // Clearing a `Vec<Rack<T>>` frees every rack in it, and the nodes with
 // them. A link into one of them is dead afterwards, and a method that
-// clears racks it was handed has to say `deleting` (#2160).
+// clears racks it was handed has to say `deleting` (#2160). The same goes
+// for stdlib methods with a Rask body that drop elements (`remove_where`,
+// `take_where`): the error is at the call, not inside the stdlib (#2667).
 import memory.Rack
 
 struct Node { id: i32, name: string }
@@ -10,6 +12,17 @@ struct Hoard { spares: Vec<Rack<Node>> }
 extend Hoard {
     // ERROR: clearing the racks deletes nodes the caller never named [E0329]
     func wipe(mutate self) { self.spares.clear() }
+
+    func prune(mutate self) {
+        // ERROR: `remove_where` deletes nodes the caller never named [E0329]
+        self.spares.remove_where(|r| r.len() == 0)
+    }
+
+    func sift(mutate self) -> usize {
+        // ERROR: `take_where` hands the racks out to be freed [E0329]
+        let gone = self.spares.take_where(|r| r.len() == 0)
+        return gone.len()
+    }
 }
 
 func main() {
@@ -19,6 +32,15 @@ func main() {
     spares.clear()
     // ERROR: `a` lived in a rack the clear freed [E0328]
     println("{a.id} {a.name}")
+    mut more: Vec<Rack<Node>> = Vec.new()
+    more.push(Rack.new())
+    let b = more[0].insert(Node(id: 42, name: "b"))
+    more.remove_where(|r| r.len() > 0)
+    // ERROR: `b` lived in a rack `remove_where` dropped [E0328]
+    println("{b.id}")
     mut h = Hoard(spares: Vec.new())
     h.wipe()
+    h.prune()
+    let n = h.sift()
+    println("{n}")
 }
