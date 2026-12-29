@@ -1491,11 +1491,14 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             // when the join is handed on. A `for` body's `let x = if c { h.v }
             // else { [] }` only looked at `h.v`, yet emptied it for the next
             // turn and for the frame.
-            // Not the filled side of `if c { h.tags } else { none }`: reads
-            // of the join's payload are reads of `h.tags` where it sits, so
-            // taking the field into the option here as well moved it twice
-            // and freed it twice.
-            for p in into.into_iter().filter(|p| parts.contains_key(p) && !joins_as_field.contains(p)) {
+            // Not the filled side of `if c { h.tags } else { none }`, joined
+            // by a phi or by a name written on both paths (an inlined `take
+            // self` method's `if self is A(a) { return a } return none`):
+            // reads of the join's payload are reads of `h.tags` where it
+            // sits, so taking the field into the option here as well moved
+            // it twice and freed it twice.
+            let wraps_field = |p: &LocalId| joins_as_field.contains(p) || wrapped.keys().any(|(w, _)| w == p);
+            for p in into.into_iter().filter(|p| parts.contains_key(p) && !wraps_field(p)) {
                 let part = parts[&p];
                 let (root, offset) = slot_of(&read_from, part.root, part.offset);
                 let read_after = if callers.contains(&root) {
