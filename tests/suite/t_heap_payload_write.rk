@@ -57,3 +57,18 @@ test "a resource goes back into its box after the first one is consumed" {
     mut t2 = *ht
     check t2.done() == 4
 }
+
+// The payload of a box inside a box moves out of the inner box. Copied, the
+// new owner and the inner box both freed it.
+test "a payload moves out of a box inside a box" {
+    mut h1: Heap<Big> = Heap(big(1))
+    ensure drop(h1)
+    let hh: Heap<Heap<Big>> = Heap(Heap(big(2)))
+    ensure drop(hh)
+    *h1 = **hh
+    check (*h1).v.len() == 2
+    let hh2: Heap<Heap<Big>> = Heap(Heap(big(3)))
+    ensure drop(hh2)
+    mut c = **hh2
+    check c.v.len() == 3
+}

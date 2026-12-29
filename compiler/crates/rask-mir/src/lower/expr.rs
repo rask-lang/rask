@@ -3847,13 +3847,19 @@ impl<'a> MirLowerer<'a> {
         // expression's alone: the payload leaves it and the empty block is
         // freed with the temporary.
         let fresh = matches!(operand.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. });
-        let local = operand.name().and_then(|n| self.locals.get(n)).map(|&(id, _)| id);
+        // `**hh` takes from the box inside `hh`'s block: owned outright when
+        // `hh` is, and `hh` keeps the emptied inner box.
+        let mut owner = &**operand;
+        while let Some(inner) = self.heap_deref_operand(owner) {
+            owner = inner;
+        }
+        let local = owner.name().and_then(|n| self.locals.get(n)).map(|&(id, _)| id);
         let outright = fresh || local.is_some_and(|id| !self.builder.reads_elsewhere(id));
         // The box named in place, `rest.next!` or `h.t.a!`, is inside
         // whatever the path starts at.
         let place_root = match local {
             Some(id) => self.builder.view(id).map(|v| v.root.clone()),
-            None => Self::box_place_root(operand).filter(|n| self.locals.contains_key(*n)).map(str::to_string),
+            None => self.box_place_root(operand).filter(|n| self.locals.contains_key(*n)).map(str::to_string),
         };
         let walk = !outright && into.is_some_and(|into| place_root.as_deref() == Some(into));
         if !outright && !walk {
@@ -3876,7 +3882,7 @@ impl<'a> MirLowerer<'a> {
         }));
         // The box is empty until a new payload goes in: reading `*hb` again
         // is reading a moved-out part, as `p.f` is after `mut x = p.f`.
-        if Self::box_place_root(operand).is_some_and(|n| self.locals.contains_key(n)) {
+        if self.box_place_root(operand).is_some_and(|n| self.locals.contains_key(n)) {
             let path = format!("*{}", Self::place_text(operand));
             self.builder.note_field_move(dst, crate::FieldMove { path, at: expr.span, refilled: false, bound: None, walk });
         }
@@ -3914,12 +3920,25 @@ impl<'a> MirLowerer<'a> {
     }
 
     /// The variable a box named in place starts at: `hb`, `s.h`, `rest.next!`.
-    fn box_place_root(operand: &Expr) -> Option<&str> {
-        let peeled = match &operand.kind {
-            ExprKind::Unwrap { expr: inner, .. } => inner.as_ref(),
-            _ => operand,
-        };
-        Self::peel_field_path(peeled).0.name()
+    fn box_place_root<'e>(&self, operand: &'e Expr) -> Option<&'e str> {
+        self.box_place_base(operand).name()
+    }
+
+    /// Where the place a box sits in starts: `h` for `h.t.a!`, and for
+    /// `*hh`, the box inside `hh`'s block. Stopping at the inner `*`, a
+    /// `**hh` had no root: the payload was neither moved out nor tracked as
+    /// a view, so `*h1 = **hh` copied it into a second owner.
+    fn box_place_base<'e>(&self, mut e: &'e Expr) -> &'e Expr {
+        loop {
+            e = match &e.kind {
+                ExprKind::Unwrap { expr: inner, .. } => inner,
+                ExprKind::Field { object, .. } => object,
+                _ => match self.heap_deref_operand(e) {
+                    Some(inner) => inner,
+                    None => return e,
+                },
+            };
+        }
     }
 
     /// `let c = *hb` on a `Heap` of something that owns parts borrows the
@@ -3938,10 +3957,7 @@ impl<'a> MirLowerer<'a> {
             return self.lower_moved_value(expr, None);
         }
         let Some(ty) = self.ctx.lookup_raw_type(expr.id) else { return self.lower_expr(expr) };
-        let base = match &operand.kind {
-            ExprKind::Unwrap { expr: inner, .. } => Self::peel_field_path(inner).0,
-            _ => Self::peel_field_path(operand).0,
-        };
+        let base = self.box_place_base(operand);
         let named = base.name().filter(|n| self.locals.contains_key(*n)).map(str::to_string);
         // A box an element holds (`*v[0]`, `*m["a"]`) is lent with the
         // element: the payload is on the element's loan.
