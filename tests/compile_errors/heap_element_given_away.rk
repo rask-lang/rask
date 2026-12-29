@@ -6,8 +6,10 @@
 // holding it can't be let go unclosed; making `Heap<T>?` slots owe nothing
 // briefly let that through too (#2431). So did the unwrapped `c[0]!` and
 // `c[0] ?? …` of a `[Heap<T>?; N]`, and handing the element to a function
-// that frees its `take` parameter. Writing the array while a name views an
-// element frees the block that name reads.
+// that frees its `take` parameter, and the element wrapped in an optional
+// (`let o: Heap<Item>? = c[0]` then `v.push(o!)`, or a copy of `o`, or a
+// closure capturing it, #2489). Writing the array
+// while a name views an element frees the block that name reads.
 import memory.Heap
 
 struct Item { tag: string, n: i64 }
@@ -55,6 +57,58 @@ func take_coalesced() {
     let c: [Heap<Item>?; 2] = [Heap(Item(tag: "one", n: 1)), none]
     // ERROR: `eat` takes `c[0]`, which `c` still holds [E0906]
     eat(c[0] ?? Heap(Item(tag: "two", n: 2)))
+}
+
+func push_wrapped() {
+    let c: [Heap<Item>; 2] = [Heap(Item(tag: "one", n: 1)), Heap(Item(tag: "two", n: 2))]
+    mut v: Vec<Heap<Item>> = Vec.new()
+    ensure v.consume(|take h| drop(h))
+    let o: Heap<Item>? = c[0]
+    // ERROR: `push` takes `c[0]`, which `c` still holds [E0906]
+    v.push(o!)
+}
+
+func push_wrapped_bound() {
+    let c: [Heap<Item>; 2] = [Heap(Item(tag: "one", n: 1)), Heap(Item(tag: "two", n: 2))]
+    mut v: Vec<Heap<Item>> = Vec.new()
+    ensure v.consume(|take h| drop(h))
+    let o: Heap<Item>? = c[0]
+    if o? as h {
+        // ERROR: `push` takes `c[0]`, which `c` still holds [E0906]
+        v.push(h)
+    }
+}
+
+func push_wrapped_copy() {
+    let c: [Heap<Item>; 2] = [Heap(Item(tag: "one", n: 1)), Heap(Item(tag: "two", n: 2))]
+    mut v: Vec<Heap<Item>> = Vec.new()
+    ensure v.consume(|take h| drop(h))
+    let o: Heap<Item>? = c[0]
+    let o2 = o
+    // ERROR: `push` takes `c[0]`, which `c` still holds [E0906]
+    v.push(o2!)
+}
+
+func push_wrapped_bound_copy() {
+    let c: [Heap<Item>; 2] = [Heap(Item(tag: "one", n: 1)), Heap(Item(tag: "two", n: 2))]
+    mut v: Vec<Heap<Item>> = Vec.new()
+    ensure v.consume(|take h| drop(h))
+    let o: Heap<Item>? = c[0]
+    if o? as h {
+        let h2 = h
+        // ERROR: `push` takes `c[0]`, which `c` still holds [E0906]
+        v.push(h2)
+    }
+}
+
+func push_wrapped_in_closure() {
+    let c: [Heap<Item>; 2] = [Heap(Item(tag: "one", n: 1)), Heap(Item(tag: "two", n: 2))]
+    mut v: Vec<Heap<Item>> = Vec.new()
+    ensure v.consume(|take h| drop(h))
+    let o: Heap<Item>? = c[0]
+    // ERROR: cannot consume `o!` — a closure can't give away what it captured [E0891]
+    let f = |mutate w: Vec<Heap<Item>>| w.push(o!)
+    f(mutate v)
 }
 
 func write_while_viewing() {

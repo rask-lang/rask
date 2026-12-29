@@ -25,6 +25,7 @@ mod check_stmt;
 mod check_expr;
 mod unify;
 mod generics;
+mod gradual;
 mod resolve;
 pub mod operators;
 mod validate;
@@ -450,6 +451,10 @@ pub struct TypeChecker {
     /// Call-site bound obligations, verified after constraint solving resolves
     /// the type args to concrete types.
     pub(super) pending_bound_checks: Vec<validate::BoundObligation>,
+    /// A value boxed into `any I` while its type arguments were still open
+    /// (`Wrap(v: 7)`): (value, interface, decl, interface args, span). Checked
+    /// again once literals take their defaults.
+    pub(super) pending_box_checks: Vec<(Type, String, Option<rask_types::TypeId>, Vec<Type>, rask_ast::Span)>,
     /// ER3a: call-site disjointness obligations read off the callee's signature.
     /// Verified after constraint solving resolves the type-arg vars.
     pub(super) pending_disjointness: Vec<validate::DisjointObligation>,
@@ -484,6 +489,8 @@ pub struct TypeChecker {
     /// GC1/GC2: Pre-created type vars for functions with inferred params/return.
     /// Key is function name, value is (param_type_vars, return_type_var).
     pub(super) inferred_fn_types: HashMap<NodeId, (Vec<(String, Type)>, Type)>,
+    /// GC1/GC18: functions checked as one copy per set of argument types.
+    pub(super) gradual: gradual::Gradual,
     /// TR5: implicit interface coercion sites. NodeId of expression → the
     /// interface's symbol (`TypeTable::interface_symbol`).
     /// MIR lowering uses this to emit InterfaceBox instructions at coercion sites.
@@ -915,12 +922,14 @@ impl TypeChecker {
             fn_type_param_bounds: HashMap::new(),
             annotation_types: std::collections::HashSet::new(),
             pending_bound_checks: Vec::new(),
+            pending_box_checks: Vec::new(),
             pending_disjointness: Vec::new(),
             in_unsafe: false,
             unsafe_ops: Vec::new(),
             ptr_method_sites: HashMap::new(),
             ptr_cast_targets: HashMap::new(),
             inferred_fn_types: HashMap::new(),
+            gradual: gradual::Gradual::default(),
             in_assign_target: false,
             in_stmt_expr: false,
             slot_type: None,
@@ -1093,6 +1102,7 @@ impl TypeChecker {
         self.check_allow_names(decls);
         self.per_decl(decls, Self::check_bound_names);
         self.check_type_names_as_values(decls);
+        self.collect_gradual_fns(decls);
 
         // Global scope for module-level bindings (imports, etc.)
         self.push_scope();
@@ -1126,12 +1136,18 @@ impl TypeChecker {
             }
         }
         for decl in decls {
-            if Self::is_body_decl(decl) {
+            if Self::is_body_decl(decl) && !self.is_gradual_original(decl) {
                 self.in_code_at(decl.span, |this| this.check_decl(decl));
             }
         }
+        self.check_gradual_copies();
         self.check_pending_derived();
         self.pop_scope();
+
+        // From here on the program is the one that gets compiled: functions
+        // checked per call are their copies.
+        let with_copies = self.program_with_copies(decls);
+        let decls: &[Decl] = with_copies.as_deref().unwrap_or(decls);
 
         self.solve_constraints();
         self.check_unreachable_code(decls);
@@ -1186,6 +1202,7 @@ impl TypeChecker {
         // literal defaults, so `Holder { item: 5 }` is checked as the `i64` it
         // became rather than skipped as an open variable (#1462).
         self.validate_pending_bound_checks();
+        self.validate_pending_box_checks();
 
         // Every callee is known now, so every label has something to name.
         self.validate_arg_labels();
@@ -1261,6 +1278,8 @@ impl TypeChecker {
 
         // Wrapper `==` and wrapper map keys, which need the settled types.
         self.settle_derived_wrappers(decls);
+        let gradual_copies = self.settle_gradual_copies();
+        self.drop_repeated_copy_errors();
 
         // Every recorded type, with inference's answers substituted in.
         //
@@ -1533,6 +1552,7 @@ impl TypeChecker {
             symbols: self.resolved.symbols,
             resolutions: self.resolved.resolutions,
             body_locals: self.resolved.body_locals,
+            pattern_bindings: self.resolved.pattern_bindings,
             statement_symbols: self.resolved.statement_symbols,
             types: self.types,
             node_types,
@@ -1568,6 +1588,8 @@ impl TypeChecker {
                 })
                 .collect(),
             link_symbols: self.resolved.link_symbols.clone(),
+            gradual: gradual_copies,
+            comptime_params: self.resolved.comptime_params.clone(),
             entry: self.resolved.entry,
             conformance_disambiguation: self.conformance_disambiguation,
             conformance_interfaces: self.conformance_interfaces,
@@ -1948,6 +1970,10 @@ pub fn typecheck(
             rask_ast::decl::DeclKind::Fn(_) | rask_ast::decl::DeclKind::Impl(_) | rask_ast::decl::DeclKind::Extern(_))))
         .collect();
     let (mut typed, mut errors) = checker.check_lenient_with_stdlib(&bodies, decls);
+    // Functions checked per call are compiled as their copies.
+    let gradual = std::mem::take(&mut typed.gradual);
+    decls.retain(|d| !gradual.replaced.contains(&d.id));
+    decls.extend(gradual.copies);
     errors.extend(crate::unused_results::unused_results(decls, &typed));
     errors.extend(crate::unused_results::unused_results(&bodies, &typed));
     typed.item_terminals = crate::lent_items::item_terminals(&[stdlib_decls, decls]);
@@ -1965,10 +1991,10 @@ pub fn typecheck(
     let mut bodies = bodies;
     typed.rewrite_checked_nodes(&mut bodies);
     let all: [&[Decl]; 2] = [&decls[..], &bodies[..]];
-    let (moving_reads, consumed) = crate::moving_reads::find(&typed, &all);
+    let (moving_reads, consumed, payloads) = crate::moving_reads::find(&typed, &all);
     typed.moving_reads = moving_reads;
     let ensures = crate::ensure_cancels::find(&typed, &consumed, &all);
-    let closures = crate::closures::find(&typed, &typed.moving_reads, &consumed, &ensures.subject_symbols, &all);
+    let closures = crate::closures::find(&typed, &typed.moving_reads, &consumed, &payloads, &ensures.subject_symbols, &all);
     typed.ensure_cancels = ensures.cancels;
     typed.ensure_subjects = ensures.subjects;
     typed.escaping_closures = closures.escaping;

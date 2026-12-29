@@ -91,7 +91,7 @@ impl TypeChecker {
             return PairOutcome::NotAnOperator;
         };
         let iface = self.operator_iface(self_id, interface_base);
-        let declared = self.types.applied_conformances(self_id, &iface);
+        let declared = self.types.applied_conformances_at(recv, self_id, &iface);
         if declared.is_empty() {
             // OR1: an operator answers to a conformance. A primitive receiver
             // is the exception — `i64 + i64` is the language's own pair, and
@@ -181,7 +181,7 @@ impl TypeChecker {
             TypeExpr::generic(interface_base, vec![TypeExpr::named(spelling)])
         };
 
-        if !self.types.declares_conformance_to(self_id, iface.clone(), &applied) {
+        if !self.types.declares_conformance_to_at(recv, self_id, iface.clone(), &applied) {
             // Two primitives are the language's own pair, answered below — a
             // conformance someone wrote on `f64` doesn't take `f64 * f64` away
             // from it.
@@ -339,14 +339,14 @@ impl TypeChecker {
     }
 
     /// Is this operand an unsuffixed literal still waiting for a type?
-    fn is_literal_var(&self, ty: &Type) -> bool {
+    pub(super) fn is_literal_var(&self, ty: &Type) -> bool {
         matches!(self.ctx.apply(ty), Type::Var(id) if self.ctx.literal_vars.contains_key(&id))
     }
 
     /// Could an unsuffixed literal be this type? An integer literal is any
     /// integer primitive, a float literal any float one, and neither is ever a
     /// struct.
-    fn literal_could_be(&self, literal: &Type, candidate: &Type) -> bool {
+    pub(super) fn literal_could_be(&self, literal: &Type, candidate: &Type) -> bool {
         let Type::Var(id) = self.ctx.apply(literal) else { return false };
         match self.ctx.literal_vars.get(&id) {
             Some(super::inference::LiteralKind::Integer) => matches!(
@@ -363,7 +363,7 @@ impl TypeChecker {
 
     /// Could an unsuffixed literal be this type through its conformance to
     /// `FromLiteral` (type.primitives/L9)?
-    fn literal_builds(&self, literal: &Type, candidate: &Type) -> bool {
+    pub(super) fn literal_builds(&self, literal: &Type, candidate: &Type) -> bool {
         let Type::Var(id) = self.ctx.apply(literal) else { return false };
         let Some(kind) = self.ctx.literal_vars.get(&id).copied() else { return false };
         self.literal_builder(kind, &self.resolve_named(candidate)).is_some()

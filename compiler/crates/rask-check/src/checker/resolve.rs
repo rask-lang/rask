@@ -905,7 +905,11 @@ impl TypeChecker {
             }
         }
 
-        if method == "clone" && args.is_empty() {
+        // A box whose interface declares `clone` runs that one, through the
+        // vtable, so the interface's signature decides; one returning `Self`
+        // is refused there (TR2).
+        let boxed_clone = method == "clone" && args.is_empty() && self.types.boxed_clone(&self.ctx.apply(&ty)).is_some();
+        if method == "clone" && args.is_empty() && !boxed_clone {
             let progress = self.unify(&ty, &ret, span)?;
             let settled = self.ctx.apply(&ty);
             let handle = self.types.clone_call_handle(&settled);
@@ -973,7 +977,21 @@ impl TypeChecker {
             // this check had already waved it through: `println("{n.compare(m)}")`
             // compiled and printed the raw enum tag natively, `0` for Less
             // (#729). Come back for it once defaults have landed.
-            if matches!(ty, Type::Var(_)) {
+            //
+            // The same holds for `{Pair(a: 3)}` when only `extend Pair<string>`
+            // writes `to_string`: the instance is `Pair<_>` until the literal
+            // defaults, an open argument fits every header, and the string
+            // block's body was recorded and ran on an integer. `{x:debug}`
+            // looks up `debug` the same way.
+            let open_instance = match &ty {
+                Type::Generic { base, args } => {
+                    args.iter().any(|GenericArg::Type(t)| t.has_unsolved_var())
+                        && (self.types.declares_method_per_instance(*base, "to_string")
+                            || self.types.declares_method_per_instance(*base, "debug"))
+                }
+                _ => false,
+            };
+            if matches!(ty, Type::Var(_)) || open_instance {
                 self.deferred_methods.push(TypeConstraint::HasMethod {
                     ty, method, args, ret, span, call_node,
                 });

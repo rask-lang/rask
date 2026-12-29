@@ -95,8 +95,8 @@ harness treats as non-fatal:
 - **`tests/known_divergences.txt`** — bugs/regressions: a feature that *should*
   work but is broken on a backend. Red here is bad news.
 - **`tests/pending_features.txt`** — the **TDD backlog**: tests that assert
-  spec-correct behavior for features that aren't built yet (SIMD, `@binary`,
-  gradual generalization). These are *supposed* to
+  spec-correct behavior for features that aren't built yet (SIMD,
+  `@binary`). These are *supposed* to
   be red — the test encodes the spec and drives the implementation. When the
   feature lands, the test flips green and the harness prints **UNEXPECTED PASS**
   telling you to promote it out of the backlog.
@@ -165,9 +165,9 @@ overloading/select/scoped-access/comptime-native/interp-struct-copy-aliasing) �
 tracker and `known_divergences.txt` for the live list.
 
 Pending-feature backlog (RED tests that assert spec behavior, in `pending_features.txt`):
-`p09_simd`, `p10_binary` (`@binary`, interp-done/native-gap), and
-`p11_gradual_generalization`. Each flips green when its feature is built. `p01`
-through `p07` have all shipped and are green; `p08_sequence` moved to
+`p09_simd` and `p10_binary` (`@binary`, interp-done/native-gap). Each flips
+green when its feature is built. `p01` through `p07` and
+`p11_gradual_generalization` have shipped and are green; `p08_sequence` moved to
 `known_divergences.txt` (#1046), where the interpreter is the one that fails.
 
 Still without a witness (next): typed JSON, net/http (native-thin); panics/ensure have

@@ -2395,7 +2395,13 @@ impl ToDiagnostic for crate::TypeError {
                     format!("`{}` can't be called through `any {}`", method, interface_name)
                 })
                 .with_code("E0332");
-                if *returns {
+                if *returns && method == "clone" {
+                    // TR11: a box clones through an interface clone that
+                    // returns the box itself.
+                    d.with_primary(*span, "returns `Self`, which `any` has erased")
+                        .with_why("the box has forgotten its concrete type, so there is no type to give the copy")
+                        .with_fix(format!("declare it in `{}` as `func clone(self) -> any {}`, so the copy comes back boxed", interface_name, interface_name))
+                } else if *returns {
                     d.with_primary(*span, "returns `Self`, which `any` has erased")
                         .with_why("the box has forgotten its concrete type, so there is no type to give the result")
                         .with_fix(format!("call `{}` on the concrete value before boxing it, or take a generic `T: {}` instead of `any {}`", method, interface_name, interface_name))
@@ -3421,6 +3427,42 @@ impl ToDiagnostic for crate::TypeError {
                     .with_help(format!("provide a value for {list}, or give the field a default with `= <value>`"))
                     .with_fix("give every field a value — construction never zero-initializes")
                     .with_why("a field with no default must be provided; the compiler names it rather than silently zeroing (FD4)")
+            }
+
+            InCopy { function, with, inner, span } => {
+                let inner_diag = inner.to_diagnostic();
+                let typed: Vec<String> = with.iter().map(|(p, t)| format!("`{p}: {t}`")).collect();
+                let typed = typed.join(", ");
+                let mut labels = vec![rask_diagnostics::Label {
+                    span: *span,
+                    style: rask_diagnostics::LabelStyle::Primary,
+                    message: Some(format!("this call checks `{function}` with {typed}")),
+                }];
+                labels.extend(inner_diag.labels.into_iter().map(|mut l| {
+                    l.style = rask_diagnostics::LabelStyle::Secondary;
+                    l
+                }));
+                let first = with.first().map(|(p, t)| format!("`{p}: {t}`")).unwrap_or_default();
+                Diagnostic {
+                    message: format!("`{function}` doesn't check with {typed}: {}", inner_diag.message),
+                    labels,
+                    help: None,
+                    fix: inner_diag.fix,
+                    why: Some(format!(
+                        "a parameter without a written type takes the type each call passes, and the body is checked at that type; the error is reported at the call because the body is fine at other types{} [type.gradual/GC15]",
+                        inner_diag.why.map(|w| format!(". Inside: {w}")).unwrap_or_default()
+                    )),
+                    ..inner_diag
+                }
+                .with_help(format!("pass a value the body works with, or write the parameter's type ({first} here) so the call is checked against it"))
+            }
+
+            GrowingRecursion { function, param, from, to, span } => {
+                Diagnostic::error(format!("`{function}` calls itself at a growing type"))
+                    .with_code("E1008")
+                    .with_primary(*span, format!("`{param}` is `{from}` in the caller and `{to}` here"))
+                    .with_help(format!("write the type of `{param}`"))
+                    .with_why("a parameter without a written type gets a copy of the function per type it's called with; a call to itself with a type that contains the one it got would need copies without end [type.gradual/GC16]")
             }
 
             PublicMissingAnnotation { function_name, params, missing_return, span } => {

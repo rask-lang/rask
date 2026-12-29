@@ -19,6 +19,8 @@ use rask_ast::Span;
 struct DeriveShape {
     parts: Vec<Type>,
     type_params: Vec<String>,
+    /// The ones of `type_params` declared `comptime`: lengths, not types.
+    comptime_params: Vec<String>,
     methods: Vec<MethodSig>,
 }
 
@@ -209,7 +211,7 @@ impl TypeChecker {
             let Some(id) = self.types.get_type_id(owner) else { continue };
             for m in methods.iter().filter(|m| !m.is_comptime) {
                 let builds = self.types.literal_conversion_method() == Some(m.name.as_str())
-                    && [false, true].into_iter().any(|float| self.types.builds_from_literal(id, float));
+                    && [false, true].into_iter().any(|float| self.types.builds_from_literal(&Type::Named(id), id, float));
                 if builds {
                     self.errors.push(TypeError::LiteralConversionNotComptime {
                         ty: owner.to_string(),
@@ -1731,6 +1733,19 @@ impl TypeChecker {
             .collect();
         if let Some(interface_name) = &interface_name {
             self.types.record_conformance(type_id, interface_name);
+            // `Pair<string> implements Marker` holds for that instance only,
+            // and so does `Two<A, A>` for the instances whose two match.
+            let decl_params = self.types.get(type_id).map(|d| d.type_params().to_vec()).unwrap_or_default();
+            let header_args = i.target_ty.args();
+            let header_params = header_type_params(i, &self.types);
+            let bare: Vec<&str> = header_args
+                .iter()
+                .filter_map(|a| a.bare_name().filter(|n| header_params.iter().any(|h| h == n)))
+                .collect();
+            let distinct = bare.iter().collect::<std::collections::HashSet<_>>().len() == bare.len();
+            let concrete = header_args.len() == decl_params.len() && (bare.len() < header_args.len() || !distinct);
+            let patterns = if concrete { header_args.to_vec() } else { Vec::new() };
+            self.types.record_conformance_header(type_id, interface_name, patterns, header_params);
             // XC1: six interfaces belong to the package that declares the type.
             // Checked before the duplicate rule below, because a foreign block
             // claiming one of them is wrong whether or not the owner wrote one.
@@ -2315,6 +2330,7 @@ impl TypeChecker {
         let type_id = self.types.register_type(TypeDef::Struct {
             name: s.name.clone(),
             type_params,
+            comptime_params: s.type_params.iter().filter(|p| p.is_comptime).map(|p| p.name.clone()).collect(),
             fields,
             methods,
             is_resource,
@@ -2476,6 +2492,7 @@ impl TypeChecker {
         let enum_id = self.types.register_type(TypeDef::Enum {
             name: e.name.clone(),
             type_params,
+            comptime_params: e.type_params.iter().filter(|p| p.is_comptime).map(|p| p.name.clone()).collect(),
             variants,
             methods,
             // ER42/L1: refined by `propagate_resource_linearity` once all
@@ -3278,16 +3295,21 @@ impl TypeChecker {
     /// types, its type parameters and the methods it already has. `None` for
     /// anything that derives nothing, a `@resource` struct among them.
     fn derive_shape(&self, id: rask_types::TypeId) -> Option<DeriveShape> {
-        let (parts, methods, type_params) = match self.types.get(id)? {
-            TypeDef::Struct { fields, methods, is_resource: false, type_params, .. } => {
-                (fields.iter().map(|(_, ty)| ty.clone()).collect(), methods, type_params)
+        let (parts, methods, type_params, comptime_params) = match self.types.get(id)? {
+            TypeDef::Struct { fields, methods, is_resource: false, type_params, comptime_params, .. } => {
+                (fields.iter().map(|(_, ty)| ty.clone()).collect(), methods, type_params, comptime_params)
             }
-            TypeDef::Enum { variants, methods, type_params, .. } => {
-                (variants.iter().flat_map(|(_, f)| f.iter().cloned()).collect(), methods, type_params)
+            TypeDef::Enum { variants, methods, type_params, comptime_params, .. } => {
+                (variants.iter().flat_map(|(_, f)| f.iter().cloned()).collect(), methods, type_params, comptime_params)
             }
             _ => return None,
         };
-        Some(DeriveShape { parts, type_params: type_params.clone(), methods: methods.clone() })
+        Some(DeriveShape {
+            parts,
+            type_params: type_params.clone(),
+            comptime_params: comptime_params.clone(),
+            methods: methods.clone(),
+        })
     }
 
     /// Whether a type of this shape derives `method`: each field has it, and
@@ -3396,11 +3418,14 @@ impl TypeChecker {
 
     /// The `where` clause a derived method carries: each type parameter a
     /// field or payload mentions has to meet `iface`. A parameter no field
-    /// mentions (`Id<T> { n: i64 }`) asks nothing.
+    /// mentions (`Id<T> { n: i64 }`) asks nothing, and neither does a
+    /// `comptime N`: it is a number, the length in `[i64; N]`, and `Buf<2>`
+    /// binds it to 2, which has no `eq` to ask for (#2571).
     fn derive_bounds(shape: &DeriveShape, iface: &str) -> Vec<(String, Vec<TypeExpr>)> {
         shape
             .type_params
             .iter()
+            .filter(|p| !shape.comptime_params.contains(p))
             .filter(|p| shape.parts.iter().any(|ty| ty.mentions_type_param(&|n| n == p.as_str())))
             .map(|p| (p.clone(), vec![TypeExpr::named(iface)]))
             .collect()
@@ -3576,14 +3601,21 @@ impl TypeChecker {
         method: &str,
         params: &[String],
     ) -> bool {
-        let Some(def @ (TypeDef::Struct { methods, type_params, .. } | TypeDef::Enum { methods, type_params, .. })) =
-            self.types.get(base)
+        let Some(
+            def @ (TypeDef::Struct { methods, type_params, comptime_params, .. }
+            | TypeDef::Enum { methods, type_params, comptime_params, .. }),
+        ) = self.types.get(base)
         else {
             return false;
         };
+        // A `comptime N` argument is a length (`Buf<3>` binds `N` to 3), which
+        // has no methods to ask for, the same as in `derive_bounds` (#2571).
         let args_have = || {
-            args.iter().all(|a| match a {
-                rask_types::GenericArg::Type(t) => self.type_has_method_in(t, method, params),
+            args.iter().zip(type_params).all(|(a, p)| {
+                comptime_params.contains(p)
+                    || match a {
+                        rask_types::GenericArg::Type(t) => self.type_has_method_in(t, method, params),
+                    }
             })
         };
         let family = if Self::is_ordering_method(method) { "compare" } else { method };

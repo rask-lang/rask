@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // type.gradual GC1: an untyped parameter takes whatever its caller passes, and
-// the function is checked once per set of argument types (#1540).
-//
-// Until that's built, the first call site fixes the parameter's type for the
-// whole program, so `count(strs)` after `count(ints)` is "expected i32, found
-// string". This file flips green when copies land.
+// the function is checked once per set of argument types (#1540). Before
+// copies, the first call fixed the parameter's type for the whole program, so
+// `count(strs)` after `count(ints)` was "expected i32, found string".
 
 func count(items) {
     return items.len()
@@ -28,6 +26,82 @@ func count_digits(s) {
     if s.len() == 0 { return 0 }
     return 1 + count_digits(s[1..])
 }
+
+// Swapping two untyped parameters in the recursive call is still the same
+// pair of types, so it closes instead of growing (skeptic on #2581).
+func swap_count(x, y, n: i64) -> i64 {
+    if n == 0 { return 0 }
+    return 1 + swap_count(y, x, n - 1)
+}
+
+// Longer than the copy depth limit (64): only a function calling itself
+// counts against it.
+func h1(x) { return h2(x) }
+func h2(x) { return h3(x) }
+func h3(x) { return h4(x) }
+func h4(x) { return h5(x) }
+func h5(x) { return h6(x) }
+func h6(x) { return h7(x) }
+func h7(x) { return h8(x) }
+func h8(x) { return h9(x) }
+func h9(x) { return h10(x) }
+func h10(x) { return h11(x) }
+func h11(x) { return h12(x) }
+func h12(x) { return h13(x) }
+func h13(x) { return h14(x) }
+func h14(x) { return h15(x) }
+func h15(x) { return h16(x) }
+func h16(x) { return h17(x) }
+func h17(x) { return h18(x) }
+func h18(x) { return h19(x) }
+func h19(x) { return h20(x) }
+func h20(x) { return h21(x) }
+func h21(x) { return h22(x) }
+func h22(x) { return h23(x) }
+func h23(x) { return h24(x) }
+func h24(x) { return h25(x) }
+func h25(x) { return h26(x) }
+func h26(x) { return h27(x) }
+func h27(x) { return h28(x) }
+func h28(x) { return h29(x) }
+func h29(x) { return h30(x) }
+func h30(x) { return h31(x) }
+func h31(x) { return h32(x) }
+func h32(x) { return h33(x) }
+func h33(x) { return h34(x) }
+func h34(x) { return h35(x) }
+func h35(x) { return h36(x) }
+func h36(x) { return h37(x) }
+func h37(x) { return h38(x) }
+func h38(x) { return h39(x) }
+func h39(x) { return h40(x) }
+func h40(x) { return h41(x) }
+func h41(x) { return h42(x) }
+func h42(x) { return h43(x) }
+func h43(x) { return h44(x) }
+func h44(x) { return h45(x) }
+func h45(x) { return h46(x) }
+func h46(x) { return h47(x) }
+func h47(x) { return h48(x) }
+func h48(x) { return h49(x) }
+func h49(x) { return h50(x) }
+func h50(x) { return h51(x) }
+func h51(x) { return h52(x) }
+func h52(x) { return h53(x) }
+func h53(x) { return h54(x) }
+func h54(x) { return h55(x) }
+func h55(x) { return h56(x) }
+func h56(x) { return h57(x) }
+func h57(x) { return h58(x) }
+func h58(x) { return h59(x) }
+func h59(x) { return h60(x) }
+func h60(x) { return h61(x) }
+func h61(x) { return h62(x) }
+func h62(x) { return h63(x) }
+func h63(x) { return h64(x) }
+func h64(x) { return h65(x) }
+func h65(x) { return h66(x) }
+func h66(x) { return x + 1 }
 
 test "type.gradual/GC1 — one function, a copy per argument type" {
     let ints: Vec<i32> = [1, 2, 3]
@@ -55,6 +129,15 @@ test "type.gradual/GC22 — open arguments settle with the copy" {
 
 test "type.gradual/GC16 — recursion may change type and close" {
     assert count_digits("123") == 3
+}
+
+test "type.gradual/GC16 — swapped arguments close" {
+    assert swap_count(1, "a", 3) == 3
+}
+
+test "type.gradual/GC1 — a long chain of untyped calls is not recursion" {
+    assert h1(1) == 2
+    assert h1(1.5) == 2.5
 }
 
 func main() {}
