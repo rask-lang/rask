@@ -425,9 +425,12 @@ impl<'a> MirLowerer<'a> {
         // 8-byte pointer instead, so `s.text = "lit"` left
         // the address of the constant in a 16-byte string
         // field and the field read back as garbage.
-        if slot.is_some() {
-            self.builder.note_stored_place(Self::place_text(target));
-        }
+        // `*hv = …` writes the payload: named `*hv`, not the box.
+        let shown = match self.heap_deref_operand(target) {
+            Some(boxed) => format!("*{}", Self::place_text(boxed)),
+            None => Self::place_text(target),
+        };
+        self.builder.note_stored_place(shown);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
             addr: base,
             offset,

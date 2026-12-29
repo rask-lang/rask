@@ -293,4 +293,13 @@ func nested_place_written() {
     }
 }
 
+// Writing a box's payload names the payload, `*hv`: naming the box suggested
+// `hv = src.v.clone()`, which overwrites the box.
+func payload_written(src: Twig) {
+    mut hv: Heap<Vec<i64>> = Heap(Vec.new())
+    ensure drop(hv)
+    // ERROR: `*hv` and `src.v` would be the same `Vec<i64>` [E0909]
+    *hv = src.v
+}
+
 func main() {}

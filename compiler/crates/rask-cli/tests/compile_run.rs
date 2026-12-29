@@ -8577,6 +8577,8 @@ fn error_field_view_stored_says_why_it_stays() {
         // #2658: the whole written place, not the first field on its path.
         "`h.u.v` and `n.v` would be the same `Vec<i64>`",
         "`h.u.v = n.v.clone()`",
+        "`*hv` and `src.v` would be the same `Vec<i64>`",
+        "`*hv = src.v.clone()`",
     ] {
         assert!(out.contains(said), "should say {said:?}: {out}");
     }

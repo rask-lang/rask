@@ -1196,8 +1196,11 @@ impl<'a> Frame<'a> {
                             field: f.field,
                             place: self.func.stored_places.get(&stmt.span).cloned(),
                         },
+                        // The written place as lowering recorded it: `*hv`
+                        // writes the payload, and naming the box suggested
+                        // `hv = ….clone()`, which overwrites the box.
                         None => match variable {
-                            Some(name) => Owner::Variable(name),
+                            Some(name) => Owner::Variable(self.func.stored_places.get(&stmt.span).cloned().unwrap_or(name)),
                             None => self.payload_of(root).map_or(Owner::Element, Owner::Payload),
                         },
                     },
