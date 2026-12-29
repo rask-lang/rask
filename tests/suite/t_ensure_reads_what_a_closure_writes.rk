@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// An `ensure` that reads a `mut` number, while a closure (or the body of a
+// `for` over a sequence, which is lowered as one) writes that number.
+//
+//     mut n = 0
+//     ensure log.push(n)
+//     let bump = || { n = n + 1 }
+//
+// The ensure needs the live value if the function panics, so `n` lives in
+// a one-word stack cell. The closure's copy of the capture was typed as a
+// bare pointer instead of that cell, and one pass later each read and write
+// went through it twice: the program read the number as an address and
+// crashed. The ensure's own copy already got this right.
+
+@resource
+struct Conn {
+    id: i64,
+}
+
+extend Conn {
+    func close(take self, n: i64, mutate log: Vec<i64>) {
+        log.push(self.id * 100 + n)
+    }
+}
+
+func closure_writes(mutate log: Vec<i64>) -> i64 {
+    mut n = 0
+    ensure log.push(n)
+    let bump = || {
+        n = n + 1
+    }
+    bump()
+    bump()
+    return n
+}
+
+func nested_closures(mutate log: Vec<i64>) -> i64 {
+    mut n = 10
+    ensure log.push(n)
+    let outer = || {
+        let inner = || {
+            n = n + 1
+        }
+        inner()
+        n = n + 100
+    }
+    outer()
+    return n
+}
+
+func loop_body_writes(s: string, mutate log: Vec<i64>) -> i64 {
+    mut n = 0
+    for ch in s.chars() {
+        let c = Conn(id: 7)
+        ensure c.close(n, mutate log)
+        n = n + 1
+    }
+    return n
+}
+
+test "a closure's writes reach the variable the ensure reads" {
+    mut log: Vec<i64> = Vec.new()
+    assert closure_writes(mutate log) == 2
+    assert log.len() == 1
+    assert log[0] == 2
+}
+
+test "a closure inside a closure writes through the same cell" {
+    mut log: Vec<i64> = Vec.new()
+    assert nested_closures(mutate log) == 111
+    assert log[0] == 111
+}
+
+test "a sequence loop body writes a variable its ensure reads" {
+    mut log: Vec<i64> = Vec.new()
+    assert loop_body_writes("ab", mutate log) == 2
+    assert log.len() == 2
+    assert log[0] == 701
+    assert log[1] == 702
+}

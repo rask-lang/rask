@@ -5248,6 +5248,24 @@ impl<'a> MirLowerer<'a> {
             )
     }
 
+    /// The type of a closure's local for a capture it borrows: the same thing
+    /// the outer local is, so the same type.
+    ///
+    /// A `mut` scalar an `ensure` reads lives in a stack cell, registered as
+    /// `Ptr` by name (that is how the capture decision reads it as an
+    /// address), but the local itself is a one-word array. Typing the
+    /// closure's copy `Ptr` made it look like a scalar's address instead of
+    /// an aggregate, so `addr_taken` turned each read into a load through it,
+    /// one dereference too many: the value was read as if it were a pointer.
+    /// That was #1011 for the ensure thunk, and a segfault for any closure,
+    /// or `for` body over a sequence, that wrote such a variable.
+    pub(crate) fn borrowed_capture_type(&self, outer: LocalId, registered: &MirType) -> MirType {
+        self.builder
+            .local_type(outer)
+            .filter(|t| t.passed_by_address() || matches!(t, MirType::Ptr | MirType::RawPtr | MirType::Container(_)))
+            .unwrap_or_else(|| registered.clone())
+    }
+
     /// Reify an ensure body as a runtime hook thunk so the cleanup runs if the
     /// scope unwinds on a native panic (ctrl.panic/U1). Returns
     /// `(thunk, captures)` on success; `None` keeps inline-only behavior.
@@ -5346,19 +5364,7 @@ impl<'a> MirLowerer<'a> {
         let mut thunk_res_local: Option<LocalId> = None;
         let mut thunk_addressed: std::collections::HashSet<LocalId> = std::collections::HashSet::new();
         for (i, cap) in caps.iter().enumerate() {
-            // A by-ref capture's local in the thunk is the same thing the outer
-            // local is, so it gets the same type. A `mut` scalar's stack cell is
-            // registered as `Ptr` by name — that is how the capture decision
-            // reads it as an address — but the local itself is a one-word array,
-            // and typing the thunk's copy `Ptr` made it look like a scalar's
-            // address instead of an aggregate. `addr_taken` then turned each
-            // read into a load through it, one dereference too many, and the
-            // hook read the value as if it were a pointer (#1011).
-            let cap_ty = self
-                .builder
-                .local_type(cap.outer)
-                .filter(|t| cap.by_ref && (t.passed_by_address() || matches!(t, MirType::Ptr | MirType::RawPtr | MirType::Container(_))))
-                .unwrap_or_else(|| cap.ty.clone());
+            let cap_ty = if cap.by_ref { self.borrowed_capture_type(cap.outer, &cap.ty) } else { cap.ty.clone() };
             let dst = thunk_builder.alloc_local(cap.name.clone(), cap_ty.clone());
             thunk_builder.push_stmt(MirStmt::dummy(MirStmtKind::LoadCapture {
                 dst,
