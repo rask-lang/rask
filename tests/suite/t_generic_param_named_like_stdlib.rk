@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A type parameter spelled like a stdlib type doesn't hide that type when
+// the body names it through its module or an alias (#2504).
+import sync
+import time
+import collections
+import sync.Atomic as At
+
+func atomic_through_module<Atomic>(take x: Atomic) -> i64 {
+    let a = sync.Atomic.new(5)
+    return a.load()
+}
+
+func atomic_through_alias<Atomic>(take x: Atomic) -> i64 {
+    let a = At.new(6)
+    return a.load()
+}
+
+func duration_through_module<Duration>(take x: Duration) -> u64 {
+    let d = time.Duration.millis(7)
+    return d.as_millis()
+}
+
+
+func vec_through_module<Vec>(take x: Vec) -> i64 {
+    mut v: collections.Vec<i64> = collections.Vec.new()
+    v.push(8)
+    return v[0]
+}
+
+test "a stdlib type named through its module beats a same-named parameter" {
+    assert atomic_through_module(1.5) == 5
+    assert atomic_through_alias(true) == 6
+    assert duration_through_module("x") == 7
+    assert vec_through_module(2) == 8
+}

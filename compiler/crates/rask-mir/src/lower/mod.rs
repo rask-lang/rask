@@ -2400,6 +2400,11 @@ impl<'a> MirContext<'a> {
             || self.type_params.iter().chain(self.owner_bounds).any(|p| p.name == name)
     }
 
+    /// Whether `ty` is one of this function's own type parameters.
+    fn is_own_type_param_type(&self, ty: &Type) -> bool {
+        matches!(ty, Type::UnresolvedNamed(name) | Type::UnresolvedGeneric { name, .. } if self.is_own_type_param(name))
+    }
+
     /// Whether `ty` still mentions one of this function's own type
     /// parameters. A concrete instance must not: mono substitutes every record
     /// it copies, so one that survives means a substitution went missing, and
@@ -2727,6 +2732,12 @@ impl<'a> MirContext<'a> {
             return Self::conformance_prefix(&target.recv, self.type_names);
         }
         match &*self.call_targets.get(&node)? {
+            // The record is written before monomorphization, so a receiver
+            // still typed as one of this function's type parameters would
+            // mangle to `T_method`. Asked of the type, not its spelling: a
+            // parameter named `Duration` must not hide `time.Duration`, which
+            // the record holds by id (#2504).
+            rask_check::Callee::Method { recv, .. } if self.is_own_type_param_type(recv) => None,
             rask_check::Callee::Method { recv, method, .. } => Self::type_prefix(recv, self.type_names)
                 .or_else(|| Self::declared_width_prefix(recv, method))
                 .or_else(|| builtin_method_prefix(recv).map(str::to_string)),
