@@ -40,11 +40,11 @@ let response = try conn.read_text()
 let raw = try net.tcp_connect("proxy.internal:8080")
 try negotiate_tunnel(raw)                       // CONNECT, STARTTLS, whatever
 
-let conn = try tls.wrap(raw, host: "example.com")
+let conn = try tls.wrap(raw, host: "example.com", config: tls.Config.new(), within: none)
 ensure conn.close()
 ```
 
-`wrap` takes the TCP connection (a `take`, so the raw one is gone) and the hostname to
+`wrap` takes the TCP connection (a `take`, so the raw one is gone), the config, and the hostname to
 verify against — which is the origin server's name, not the proxy's. Every protocol
 that upgrades mid-stream needs this, and so does every test that wants a socket
 pair without a listener.
@@ -91,10 +91,11 @@ enum Verification {
 
 ## Connection
 
-`TlsConnection` implements `net.Connection` (std.net/N12), as `TcpConnection`
-does, so code written against `any Connection` takes either. `Config` implements
-`net.Upgrade` (std.net/N13) by calling `wrap`, which is how `HttpClient.with_tls`
-gets its TLS:
+`TlsConnection` implements `net.Connection` (std.net/N12), and with it all of
+`Reader` and `Writer`, as `TcpConnection` does, so code written against
+`any Connection` takes either. `Config` implements `net.Wrap` (std.net/N13) as
+`tls.wrap` with itself as the config, the result boxed. That is how
+`HttpClient.with_tls` gets its TLS:
 
 <!-- test: skip -->
 ```rask
@@ -124,8 +125,9 @@ TlsConnection implements net.Connection {
     func close(take self) -> void or IoError
 }
 
-Config implements net.Upgrade {
-    func upgrade(self, take raw: TcpConnection, host: string) -> any net.Connection or any Error
+Config implements net.Wrap {
+    func wrap(self, take raw: TcpConnection, host: string, within: Duration?) -> any net.Connection or any Error
+    func clone(self) -> any net.Wrap
 }
 
 extend TlsConnection {
@@ -152,7 +154,7 @@ struct Certificate { }
 ```rask
 extend tls {
     func connect(addr: string) -> TlsConnection or TlsError
-    func wrap(take conn: TcpConnection, host: string) -> TlsConnection or TlsError
+    func wrap(take conn: TcpConnection, host: string, config: Config, within: Duration?) -> TlsConnection or TlsError
     func listen(addr: string, config: Config) -> TlsListener or TlsError
 }
 
@@ -177,7 +179,7 @@ enum TlsError {
     NoCertificate
     BadKeyPair(string)
     Protocol(string)
-    Io(net.NetError)
+    Io(IoError)
 }
 ```
 

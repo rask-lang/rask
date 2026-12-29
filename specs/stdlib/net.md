@@ -101,8 +101,8 @@ extend TcpConnection {
 
 | Rule | Description |
 |------|-------------|
-| **N12: One interface for any byte stream** | `net.Connection` is what a TCP connection and a TLS one (the `tls` package) have in common: read, write, a time limit, close. It's a `@resource interface` (type.interfaces/TR20), so an `any Connection` may hold a `TcpConnection` and has to be closed like one. Code that shouldn't care whether the bytes are encrypted takes or stores an `any Connection` |
-| **N13: Upgrade** | `net.Upgrade` turns a `TcpConnection` into some other `any Connection`, given the host name the far end should prove it is. A TLS package implements it; `HttpClient.with_tls` (std.http/C6) takes one. It takes the raw connection, so on failure the upgrade closes it |
+| **N12: One interface for any byte stream** | `net.Connection` is what a TCP connection and a TLS one (the `tls` package) have in common: read, write, a time limit, close. It's a `@resource interface` (type.interfaces/TR20), so an `any Connection` may hold a `TcpConnection` and has to be closed like one. Code that shouldn't care whether the bytes are encrypted takes or stores an `any Connection`. An implementation keeps N11's contract: past the limit a call fails with `IoError.TimedOut`, a timed-out `read` consumed nothing, and a `read` of 0 bytes is the end of the stream |
+| **N13: Wrap** | `net.Wrap` turns a `TcpConnection` into some other `any Connection`, given the host name the far end has to prove it is and how long the handshake may take (`none`: as long as it takes). It takes the raw connection, so on failure it closes it. A TLS package's config implements it; `HttpClient.with_tls` (std.http/C6) takes one. `clone` is there so a client holding one can be cloned |
 
 <!-- surface -->
 ```rask
@@ -112,8 +112,9 @@ public interface Connection: Reader, Writer {
     func close(take self) -> void or IoError
 }
 
-public interface Upgrade {
-    func upgrade(self, take raw: TcpConnection, host: string) -> any Connection or any Error
+public interface Wrap {
+    func wrap(self, take raw: TcpConnection, host: string, within: Duration?) -> any Connection or any Error
+    func clone(self) -> any Wrap
 }
 
 TcpConnection implements Connection { }
