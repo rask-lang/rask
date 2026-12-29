@@ -8265,7 +8265,7 @@ impl<'a> MirLowerer<'a> {
         // Dropping a rack element frees its nodes; MIR can't see that the
         // elements are racks, so the call says so (#2160). `pop` and `remove`
         // hand the rack out instead, and its nodes live on in it.
-        let frees = func.shape.is_some_and(|s| s.drops_elements() && !s.moves_out())
+        let frees = func.shape.is_some() && func.effects().loses_any() && !func.moves_out()
             && self.ctx.lookup_raw_type(object.id).is_some_and(|ty| {
                 !self.ctx.type_defs.is_rack(&ty) && self.carries_nodes(&ty)
             });
@@ -8274,7 +8274,7 @@ impl<'a> MirLowerer<'a> {
         // side (mem.racks/RK24). The channel cuts it as it takes it, so a
         // send it turns away hands back a value nobody touched; what the call
         // says here is that the caller's local links into it die either way.
-        if func.shape.is_some_and(|s| s.crosses_task()) {
+        if func.effects().crosses_task {
             // Argument 0 is the receiver, argument i the call's (i - 1)th.
             let leaving = (0..final_args.len())
                 .filter(|&i| func.gives(i))

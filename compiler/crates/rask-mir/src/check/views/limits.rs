@@ -380,7 +380,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 // `v.clear()` lets go of everything `v` held.
                 // `remove_where` keeps some, so it changes nothing here.
                 if let (Some(MirOperand::Local(recv)), true) =
-                    (args.first(), callee.shape.is_some_and(|s| s.empties()))
+                    (args.first(), callee.effects().empties)
                 {
                     limits.remove(&root(*recv).unwrap_or(*recv));
                 }

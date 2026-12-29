@@ -989,7 +989,7 @@ impl<'a> Frame<'a> {
         let region = |p: Place| Region { root: p.root, off: p.off, len: if p.dynamic { u32::MAX } else { p.len } };
         match &stmt.kind {
             MirStmtKind::Call { func, args, .. } => {
-                if func.shape.is_some_and(|s| s.takes_elements()) {
+                if func.effects().takes_elements() {
                     if let Some(MirOperand::Local(c)) = args.first() {
                         out.push(region(self.place(*c)));
                     }
@@ -1038,7 +1038,7 @@ impl<'a> Frame<'a> {
         };
         match &stmt.kind {
             MirStmtKind::Call { func, args, .. } => {
-                if let Some(word) = func.shape.and_then(|s| s.resizes()) {
+                if let Some(word) = func.effects().resizes() {
                     if let Some(MirOperand::Local(c)) = args.first() {
                         out.push((region(self.place(*c)), word, None));
                     }
