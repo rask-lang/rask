@@ -223,7 +223,7 @@ Fences enforce ordering without an atomic variable. Both are free functions in `
 | `fence(MemoryOrder.SeqCst)` | Full memory barrier |
 | `compiler_fence(order)` | Prevents compiler reordering only (no CPU barrier) |
 
-`compiler_fence` is for signal handlers, memory-mapped I/O, or when hardware provides ordering guarantees.
+`compiler_fence` is for signal handlers, or when hardware provides ordering guarantees. Memory-mapped I/O needs volatile access, which Rask doesn't have yet (`mem.model/OP2`).
 
 <!-- test: skip -->
 ```rask
