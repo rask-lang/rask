@@ -1990,7 +1990,15 @@ impl TypeChecker {
             let here = self.package_of(span).map(str::to_string);
             for sig in &mut new_methods {
                 let mut clashes = false;
-                for other in existing.iter().filter(|m| m.name == sig.name && m.owner_patterns != sig.owner_patterns) {
+                // Every earlier block with the method, the one that kept the
+                // plain name and those filed under names of their own: with
+                // `Pair<i64, i64>` and `Pair<string, U>` in, the second is
+                // `m__string_U`, and `Pair<T, string>` meets it.
+                let filed = self.types.filed_methods.get(&(type_id, sig.name.clone())).cloned().unwrap_or_default();
+                for other in existing
+                    .iter()
+                    .filter(|m| (m.name == sig.name || filed.contains(&m.name)) && m.owner_patterns != sig.owner_patterns)
+                {
                     clashes = true;
                     if self.types.stdlib_mode {
                         continue;
@@ -4001,7 +4009,7 @@ impl TypeChecker {
     /// counts whether `Pt` is declared before the struct or after, and a
     /// `Tree` holding `Map<string, Tree>` counts too. The conformance table
     /// only has what is already recorded.
-    fn meets_bound(&self, ty: &Type, iface: &TypeExpr, params: &[String]) -> bool {
+    pub(super) fn meets_bound(&self, ty: &Type, iface: &TypeExpr, params: &[String]) -> bool {
         let needs: &[&str] = match iface.bare_name() {
             Some("Equal") => &["eq"],
             Some("Hashable") => &["eq", "hash"],

@@ -74,6 +74,35 @@ extend Holder<Vec<T>> {
 extend Holder<T?> {
     public func k(self) -> string { return "opt" }
 }
+// A third block meets a block that was filed under a name of its own, not
+// only the one that kept the plain name.
+struct Pair<A, B> {
+    a: A
+    b: B
+}
+extend Pair<i64, i64> {
+    public func m(self) -> string { return "ii" }
+}
+extend Pair<string, U> {
+    public func m(self) -> string { return "sU" }
+}
+extend Pair<T, string> {
+    public func m(self) -> string { return "Ts" }  // ERROR E0898
+}
+// Function types meet like any other: `func(T) -> i64` fits `func(i64) -> i64`.
+extend Holder<func(T) -> i64> {
+    public func p(self) -> string { return "fn" }
+}
+extend Holder<func(i64) -> i64> {
+    public func p(self) -> string { return "fn i64" }  // ERROR E0898
+}
+// No finite type fits both: `T` = `Vec<U>` and `U` = `Vec<T>`.
+extend Pair<T, Vec<T>> {
+    public func q(self) -> string { return "1" }
+}
+extend Pair<Vec<U>, U> {
+    public func q(self) -> string { return "2" }
+}
 func main() {
     let o: Opt<i64> = Opt.Some(1)
     println(o.b())
