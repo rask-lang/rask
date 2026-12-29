@@ -243,7 +243,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
             }
 
             HeapDropLoses { ty } => Diagnostic::error(format!("dropping this `Heap` would lose the `{ty}` in it"))
-                .with_code("E0823")
+                .with_code("E1017")
                 .with_primary(self.span, format!("the box still holds a `{ty}` here, on at least one path"))
                 .with_fix("move it out first and consume it: `mut c = *h`, then `drop(h)` frees the empty box")
                 .with_why(format!(

@@ -35,7 +35,7 @@ func resource_written_over() {
 
 func refilled_then_dropped() {
     mut ht: Heap<Tok> = Heap(Tok(id: 3))
-    ensure drop(ht)                     // ERROR: the box holds the refill [E0823]
+    ensure drop(ht)                     // ERROR: the box holds the refill [E1017]
     mut t = *ht
     println("{t.done()}")
     *ht = Tok(id: 4)
