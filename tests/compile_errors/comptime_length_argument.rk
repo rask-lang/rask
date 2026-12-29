@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a `Buf<3>` passed where a `Buf<4>` goes (E0308).
+//
+// The message names both types. It used to say "lengths don't match" and
+// suggest "give it 4 values", which is no fix for an argument that is
+// already a whole `Buf<3>` (#2498).
+
+struct Buf<comptime N: usize> {
+    v: [i64; N]
+}
+
+func eat(b: Buf<4>) -> i64 {
+    return b.v[0]
+}
+
+func main() {
+    let b: Buf<3> = Buf(v: [1, 2, 3])
+    // ERROR: expected `Buf<4>`, found `Buf<3>` [E0308]
+    println("{eat(b)}")
+}

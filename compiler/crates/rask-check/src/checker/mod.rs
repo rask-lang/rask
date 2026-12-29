@@ -42,7 +42,7 @@ pub use derive::WrapperFns;
 pub(crate) mod resolved_types;
 
 pub use type_defs::{CContext, Callee, CallModes, ConformanceCall, LiteralConversion, LiteralValue, TypedProgram, WrapperMethod, PlacedArg, receiver_name, ErasedError, BoxedAs};
-pub use type_table::{primitive_spelling, CustomDecode, CustomEncode, TaskBound, TypeTable, WireHook};
+pub use type_table::{primitive_spelling, Fit, CustomDecode, CustomEncode, TaskBound, TypeTable, WireHook};
 pub use operators::{operator_interface, OperatorTarget};
 pub use inference::{TypeConstraint, InferenceContext};
 pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSite, KeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, TwoBranch, FreeConversion};
@@ -455,6 +455,10 @@ pub struct TypeChecker {
     /// (`Wrap(v: 7)`): (value, interface, decl, interface args, span). Checked
     /// again once literals take their defaults.
     pub(super) pending_box_checks: Vec<(Type, String, Option<rask_types::TypeId>, Vec<Type>, rask_ast::Span)>,
+    /// The open variables behind each `UnsettledInstance` reported, by its
+    /// span. A `let` binding left open is reported at the binding instead,
+    /// so the uses it reaches drop theirs (`report_unsettled_instance`).
+    pub(super) unsettled_instance_vars: Vec<(rask_ast::Span, Vec<rask_types::TypeVarId>)>,
     /// ER3a: call-site disjointness obligations read off the callee's signature.
     /// Verified after constraint solving resolves the type-arg vars.
     pub(super) pending_disjointness: Vec<validate::DisjointObligation>,
@@ -596,6 +600,9 @@ pub struct TypeChecker {
     /// Each checked function's signature, by `FnDecl::id`, with inference
     /// variables still in it until the program is finished.
     pub(super) fn_sigs: HashMap<NodeId, rask_types::FnSignature>,
+    /// Each method's declaration span, by `FnDecl::id`, so a message can
+    /// point at a method found through its `MethodSig::decl`.
+    pub(super) method_spans: HashMap<NodeId, rask_ast::Span>,
     /// Each module const's type and each extern's signature, by `Decl` id,
     /// with inference variables still in them until the program is finished.
     pub(super) const_types: HashMap<NodeId, Type>,
@@ -923,6 +930,7 @@ impl TypeChecker {
             annotation_types: std::collections::HashSet::new(),
             pending_bound_checks: Vec::new(),
             pending_box_checks: Vec::new(),
+            unsettled_instance_vars: Vec::new(),
             pending_disjointness: Vec::new(),
             in_unsafe: false,
             unsafe_ops: Vec::new(),
@@ -969,6 +977,7 @@ impl TypeChecker {
             span_types: HashMap::new(),
             mutate_self_fns: std::collections::HashSet::new(),
             fn_sigs: HashMap::new(),
+            method_spans: HashMap::new(),
             const_types: HashMap::new(),
             extern_sigs: HashMap::new(),
             accumulate_errors: false,
@@ -1535,9 +1544,20 @@ impl TypeChecker {
         let errors: Vec<_> = {
             let ctx = &self.ctx;
             let types = &self.types;
+            let resolved = &self.resolved;
+            let package_of = |s: rask_ast::Span| resolved.file_packages.get(&s.file_id).and_then(|p| resolved.package_names.get(p));
             self.errors.into_iter()
                 .map(|e| Self::apply_error_substitutions_with_ctx(e, ctx))
                 .map(|e| types.with_conversions(e))
+                .map(|e| types.explain_cancelled(e))
+                .map(|mut e| {
+                    if let TypeError::EqCancelled { eq_at, span, owner, .. } = &mut e {
+                        if eq_at.end > eq_at.start && package_of(*eq_at) != package_of(*span) {
+                            *owner = package_of(*eq_at).cloned();
+                        }
+                    }
+                    e
+                })
                 .map(|e| types.resolve_error_types(e))
                 // Filter out cascading errors where either side resolved to <error>.
                 // These are always consequences of an earlier failure, not root causes.
