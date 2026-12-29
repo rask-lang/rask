@@ -1647,7 +1647,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
 
             UnnamedLeaksOnTry { type_name, made_at } => {
                 Diagnostic::error(format!("this `{}` would leak if this fails", type_name))
-                    .with_code("E0881")
+                    .with_code("E1017")
                     .with_primary(
                         self.span,
                         format!("the error leaves the function here, before anything takes the `{}`", type_name),

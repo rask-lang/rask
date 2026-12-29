@@ -50,19 +50,19 @@ func eat2(take c: Conn, n: i64) -> i64 {
 
 func moved_into_literal(n: i64) -> i64 or BadError {
     let c = Conn(id: 1)
-    // ERROR: this `Holds` would leak if this fails [E0881]
+    // ERROR: this `Holds` would leak if this fails [E1017]
     let h = Holds(c: c, n: try get(n))
     return h.c.close()
 }
 
 func made_in_literal(n: i64) -> i64 or BadError {
-    // ERROR: this `Holds` would leak if this fails [E0881]
+    // ERROR: this `Holds` would leak if this fails [E1017]
     let h = Holds(c: Conn(id: 2), n: try get(n))
     return h.c.close()
 }
 
 func made_as_argument(n: i64) -> i64 or BadError {
-    // ERROR: this `Conn` would leak if this fails [E0881]
+    // ERROR: this `Conn` would leak if this fails [E1017]
     return eat2(Conn(id: 3), try get(n))
 }
 
