@@ -584,6 +584,8 @@ fn size_align_in(ty: &Type, cache: &LayoutCache, on_unknown: &mut dyn Unknown) -
             None => return on_unknown.unknown(format_args!("array length `{len}` is not known yet"), w),
         },
         Type::Fn { .. } => (w, w), // Function pointer
+        // type.arrays/AR3: the first element's address and the count.
+        Type::ArrayView(_) => (2 * w, w),
         Type::Named(id) => match cache.get(&LayoutKey::of(*id)) {
             Some(found) => found,
             None => return on_unknown.unknown(format_args!("no layout for type #{}", id.0), w),
@@ -779,6 +781,7 @@ pub fn substitute_inside(ty: &Type, subst: &std::collections::HashMap<&str, &Typ
         // `Two<*T, string>` inside `Wrap<T>` is `Two<*i64, string>` in
         // `Wrap<i64>`; left as `*T` it named no instance (#2444).
         Type::RawPtr(inner) => Type::RawPtr(Box::new(go(inner))),
+        Type::ArrayView(elem) => Type::ArrayView(Box::new(go(elem))),
         Type::Fn { params, ret } => Type::Fn {
             params: params.iter().map(|p| rask_types::FnParam { mode: p.mode, ty: go(&p.ty) }).collect(),
             ret: Box::new(go(ret)),
@@ -1330,6 +1333,7 @@ fn type_arg_key(
         // length is part of the key.
         Type::Array { elem, len } => format!("arr{}${}", len, type_arg_key(elem, type_names)?),
         Type::SimdVector { elem, lanes } => format!("simd{}${}", lanes, type_arg_key(elem, type_names)?),
+        Type::ArrayView(elem) => format!("view${}", type_arg_key(elem, type_names)?),
         // A `comptime N` argument: `Buf<4>` and `Buf<2>` are different instances.
         Type::Len(n) => format!("len{n}"),
         // A closure argument. The arity goes in the key because the parameters
@@ -1465,6 +1469,7 @@ mod tests {
                 ret: Box::new(field_type(ret)),
             },
             TypeExpr::RawPtr(inner) => Type::RawPtr(Box::new(field_type(inner))),
+            TypeExpr::ArrayView(elem) => Type::ArrayView(Box::new(field_type(elem))),
             // A fat pointer. Left as the name "any Shape" it sized right only by a
             // spelling check, and `any Shape?` became an option of a one-word
             // name: eight bytes short of the fat pointer stored in it (#1308).

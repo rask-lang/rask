@@ -45,7 +45,7 @@ pub use type_defs::{CContext, Callee, CallModes, ConformanceCall, LiteralConvers
 pub use type_table::{primitive_spelling, Fit, CustomDecode, CustomEncode, TaskBound, TypeTable, WireHook};
 pub use operators::{operator_interface, OperatorTarget};
 pub use inference::{TypeConstraint, InferenceContext};
-pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSite, KeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, TwoBranch, FreeConversion};
+pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSite, KeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, TwoBranch, FreeConversion, ArrayViewWriteKind};
 pub use parse_type::resolve_type_expr;
 
 pub use generics::{bind_header_patterns, header_pattern_names};
@@ -1720,6 +1720,7 @@ impl TypeChecker {
         match ty {
             Type::Var(_) => true,
             Type::RawPtr(inner)
+            | Type::ArrayView(inner)
             | Type::Array { elem: inner, .. } => Self::contains_type_var(inner),
             Type::Result { ok, err } => {
                 Self::contains_type_var(ok) || Self::contains_type_var(err)

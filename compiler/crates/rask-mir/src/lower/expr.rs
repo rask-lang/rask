@@ -1562,6 +1562,16 @@ impl<'a> MirLowerer<'a> {
             .and_then(|s| s.param_tys.get(param))
             .and_then(|o| o.as_ref())
             .map(|t| self.ctx.type_to_mir(t));
+        // AR2: a `Vec` or fixed array where a `[T]` is wanted passes as all
+        // of itself.
+        let wants_view = sig
+            .and_then(|s| s.param_tys.get(param))
+            .and_then(|o| o.as_ref())
+            .is_some_and(|t| matches!(t, Type::ArrayView(_)));
+        let (op, mir_ty) = match (wants_view, self.checked_type_of(arg)) {
+            (true, Some(src)) => self.whole_view(op, mir_ty, &src),
+            _ => (op, mir_ty),
+        };
         Ok(match declared {
             Some(dst_ty) => self.coerce_arg(op, mir_ty, &dst_ty, borrowed),
             None => (op, mir_ty),
@@ -1878,6 +1888,11 @@ impl<'a> MirLowerer<'a> {
         if let (ExprKind::Call { .. } | ExprKind::MethodCall { .. }, MirOperand::Local(id)) = (&expr.kind, &op) {
             if matches!(self.ctx.lookup_raw_type(expr.id).as_deref(), Some(rask_types::Type::RawPtr(_))) {
                 self.builder.mark_points_into_args(*id);
+            }
+        }
+        if let MirOperand::Local(id) = &op {
+            if matches!(self.ctx.lookup_raw_type(expr.id).as_deref(), Some(rask_types::Type::ArrayView(_))) {
+                self.builder.note_array_view(*id);
             }
         }
         // Lowering works each expression's type out as it goes, and lands on
@@ -4757,6 +4772,9 @@ impl<'a> MirLowerer<'a> {
     }
 
     fn lower_index(&mut self, expr: &Expr, object: &Expr, index: &Expr) -> Result<TypedOperand, LoweringError> {
+            if let Some(elem) = self.view_elem_of(object) {
+                return self.lower_view_index(object, index, &elem);
+            }
             let (obj_op, obj_ty) = self.lower_expr(object)?;
             let idx_op = self.lower_index_of(object, index)?;
 
@@ -4773,6 +4791,7 @@ impl<'a> MirLowerer<'a> {
                         base: obj_op,
                         index: idx_op,
                         elem_size,
+                        inline: elem.stored_inline_in_array(),
                     },
                 }));
                 // The array still holds the element: handing it on, or a
@@ -7129,6 +7148,15 @@ impl<'a> MirLowerer<'a> {
         // follow, so `if r != none { r!.close() }` read as leaving `r` owed
         // on the `none` path (#2244).
         if let Some(r) = self.try_lower_option_none_cmp(object, method, args)? {
+            return Ok(Some(r));
+        }
+
+        if method == rask_ast::operators::SLICE_METHOD {
+            if let Some(r) = self.lower_view_cut(expr, object, args)? {
+                return Ok(Some(r));
+            }
+        }
+        if let Some(r) = self.lower_view_method(object, method, args)? {
             return Ok(Some(r));
         }
 
@@ -9962,6 +9990,7 @@ impl<'a> MirLowerer<'a> {
                     base: base.clone(),
                     index: MirOperand::Constant(MirConst::Int(i as i64)),
                     elem_size,
+                    inline: false,
                 },
             }));
             MirOperand::Local(lane)
@@ -10001,6 +10030,7 @@ impl<'a> MirLowerer<'a> {
                         base: vector.clone(),
                         index: MirOperand::Constant(MirConst::Int(i as i64)),
                         elem_size,
+                        inline: false,
                     },
                 }));
                 MirOperand::Local(lane)
@@ -10148,6 +10178,7 @@ impl<'a> MirLowerer<'a> {
                     base: mask.clone(),
                     index: MirOperand::Constant(MirConst::Int(i as i64)),
                     elem_size: size,
+                    inline: false,
                 },
             }));
             let out = self.builder.alloc_temp(elem.clone());
@@ -10208,6 +10239,7 @@ impl<'a> MirLowerer<'a> {
                         base: obj_op.clone(),
                         index: MirOperand::Constant(MirConst::Int(i as i64)),
                         elem_size,
+                        inline: false,
                     },
                 }));
                 MirOperand::Local(lane)
@@ -10409,6 +10441,7 @@ impl<'a> MirLowerer<'a> {
                     base: vec_op.clone(),
                     index: MirOperand::Constant(MirConst::Int(i as i64)),
                     elem_size,
+                    inline: false,
                 },
             }));
             let out = self.builder.alloc_temp(out_elem.clone());
@@ -13362,6 +13395,7 @@ impl<'a> MirLowerer<'a> {
                     base: obj_op.clone(),
                     index: MirOperand::Constant(MirConst::Int(i as i64)),
                     elem_size,
+                    inline: elem_ty.stored_inline_in_array(),
                 },
             }));
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {

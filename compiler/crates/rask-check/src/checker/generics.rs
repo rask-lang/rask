@@ -224,6 +224,9 @@ impl TypeChecker {
             Type::RawPtr(inner) => {
                 Type::RawPtr(Box::new(Self::substitute_type_params(inner, subst)))
             }
+            Type::ArrayView(inner) => {
+                Type::ArrayView(Box::new(Self::substitute_type_params(inner, subst)))
+            }
             t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| Self::substitute_type_params(a, subst)),
             Type::Tuple(elems) => {
                 Type::Tuple(elems.iter().map(|e| Self::substitute_type_params(e, subst)).collect())
@@ -287,6 +290,7 @@ impl TypeChecker {
                 err: Box::new(Self::map_projections(err, f)),
             },
             Type::RawPtr(inner) => Type::RawPtr(Box::new(Self::map_projections(inner, f))),
+            Type::ArrayView(inner) => Type::ArrayView(Box::new(Self::map_projections(inner, f))),
             t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| Self::map_projections(a, f)),
             Type::Array { elem, len } => Type::Array { elem: Box::new(Self::map_projections(elem, f)), len: len.map(|t| Self::map_projections(t, f)), },
             Type::SimdVector { elem, lanes } => Type::SimdVector { elem: Box::new(Self::map_projections(elem, f)), lanes: lanes.map(|t| Self::map_projections(t, f)) },
@@ -610,6 +614,7 @@ impl TypeChecker {
                 lanes: len.map(|t| self.freshen_free_type_params(t, seen)),
             },
             Type::RawPtr(inner) => Type::RawPtr(Box::new(self.freshen_free_type_params(inner, seen))),
+            Type::ArrayView(inner) => Type::ArrayView(Box::new(self.freshen_free_type_params(inner, seen))),
             t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| self.freshen_free_type_params(a, seen)),
             Type::UnresolvedGeneric { name, args } => Type::UnresolvedGeneric {
                 name: name.clone(),

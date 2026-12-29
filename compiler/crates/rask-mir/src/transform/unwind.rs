@@ -288,6 +288,7 @@ fn unwind_glue(func: &MirFunction, ctx: &mut crate::transform::pass::PassContext
                         base: MirOperand::Local(record),
                         index: MirOperand::Constant(MirConst::Int((slot_offset(i, target) / target.word()) as i64)),
                         elem_size: target.word(),
+                        inline: false,
                     },
                 }),
                 MirStmt::dummy(MirStmtKind::Assign {
@@ -383,6 +384,7 @@ fn unwind_glue(func: &MirFunction, ctx: &mut crate::transform::pass::PassContext
         loop_items: Default::default(),
         part_addrs: Default::default(),
         field_addrs: Default::default(),
+        array_views: Default::default(),
         parts: Default::default(),
         frees: Default::default(),
         hand_drops: Default::default(),

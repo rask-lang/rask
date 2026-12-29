@@ -4713,6 +4713,7 @@ impl TypeTable {
                 name: name.clone(),
             },
             Type::RawPtr(inner) => Type::RawPtr(Box::new(self.named(inner, spelling))),
+            Type::ArrayView(inner) => Type::ArrayView(Box::new(self.named(inner, spelling))),
             Type::InterfaceObject { interface_name, decl, args } => Type::InterfaceObject {
                 // A message names the interface as declared, never by the
                 // `Name#id` symbol a same-named one from another package gets.

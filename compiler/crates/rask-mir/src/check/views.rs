@@ -736,7 +736,7 @@ impl<'a> Frame<'a> {
             // `c[i]` of a fixed array: the element's bytes, at a known offset
             // when `i` is a constant. Without this a write to `c` never
             // reached a view of its element.
-            MirRValue::ArrayIndex { base: MirOperand::Local(b), index, elem_size } => {
+            MirRValue::ArrayIndex { base: MirOperand::Local(b), index, elem_size, .. } => {
                 let p = Place { through: self.derefs(*b), ..self.place(*b) };
                 let loaded = *elem_size <= 8;
                 Some(match index {

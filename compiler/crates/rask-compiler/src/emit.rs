@@ -1401,7 +1401,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 }
                 Finding::SharedGraphWrite { what, at } => (K::SharedGraphWrite { what }, at),
                 Finding::StagedFnHoldsLink { at } => (K::StagedFnHoldsLink, at),
-                Finding::PointerDangles { name, pointee, loss, lost_at, at } => {
+                Finding::PointerDangles { name, pointee, loss, lost_at, view, at } => {
                     use rask_mir::check::PointerLoss as L;
                     let loss = match loss {
                         L::Resized { operation, via } => {
@@ -1410,17 +1410,18 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         L::Moved => rask_mir::check::error::PointerLoss::Moved,
                         L::Replaced => rask_mir::check::error::PointerLoss::Replaced,
                         L::OutOfScope => rask_mir::check::error::PointerLoss::OutOfScope,
+                        L::Written => rask_mir::check::error::PointerLoss::Written,
                     };
-                    (K::PointerDangles { name, pointee, loss, lost_at }, at)
+                    (K::PointerDangles { name, pointee, loss, lost_at, view }, at)
                 }
-                Finding::PointerEscapes { pointee, into, at } => {
+                Finding::PointerEscapes { pointee, into, view, at } => {
                     use rask_mir::check::PointerSink as S;
                     let into = match into {
                         S::Return => rask_mir::check::error::PointerSink::Return,
                         S::Place(p) => rask_mir::check::error::PointerSink::Place(p),
                         S::Task(t) => rask_mir::check::error::PointerSink::Task(t),
                     };
-                    (K::PointerEscapes { pointee, into }, at)
+                    (K::PointerEscapes { pointee, into, view }, at)
                 }
                 Finding::LinkDeleted { name, used, deleted_at, maybe, how, reader } => {
                     use rask_mir::check::{error::MoveReason, LinkLoss};

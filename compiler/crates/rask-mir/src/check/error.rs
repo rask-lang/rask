@@ -692,6 +692,8 @@ pub enum OwnershipErrorKind {
         pointee: String,
         loss: PointerLoss,
         lost_at: Span,
+        /// A `[T]`'s pointer, not one the program took (type.arrays/AR5).
+        view: bool,
     },
 
     /// mem.unsafe/PT2: a pointer into this frame going somewhere that
@@ -699,6 +701,8 @@ pub enum OwnershipErrorKind {
     PointerEscapes {
         pointee: String,
         into: PointerSink,
+        /// A `[T]`'s pointer, not one the program took (type.arrays/AR4).
+        view: bool,
     },
 
     /// mem.unsafe/PT4: a write through a pointer into something a `with` or
@@ -1004,6 +1008,8 @@ pub enum PointerLoss {
     Replaced,
     /// Its block ended.
     OutOfScope,
+    /// Its elements were written under a `[T]` (type.arrays/AR5).
+    Written,
 }
 
 /// Where a pointer into this frame was going (mem.unsafe/PT2).

@@ -2,6 +2,7 @@
 
 //! MIR lowering - transform AST to MIR CFG.
 
+mod arrays;
 mod closures;
 mod collections;
 mod concurrency;
@@ -2280,6 +2281,10 @@ impl<'a> MirContext<'a> {
             }
             Type::UnresolvedGeneric { name, args } => self.resolve_unresolved_generic(name, args),
             Type::RawPtr(_) => MirType::RawPtr,
+            // type.arrays/AR3: the first element's address and the count. The
+            // elements belong to someone else, so neither part releases
+            // anything.
+            Type::ArrayView(_) => MirType::array_view(self.target()),
             // A closure is a pointer to its block, and saying so in the type is
             // what lets a carrier holding one give it back. `MirType::Ptr` is
             // every other pointer as well, so a tuple element or an optional's
@@ -3656,6 +3661,7 @@ impl<'a> MirLowerer<'a> {
                     base: MirOperand::Local(array),
                     index: MirOperand::Local(at),
                     elem_size,
+                    inline: elem.stored_inline_in_array(),
                 },
             }));
             return;

@@ -1044,6 +1044,12 @@ void rask_panic_index(int64_t index, int64_t len) {
                    (long long)index, (long long)len);
 }
 
+// `xs[start..end]` cut past the end, or backwards (type.arrays/AR1).
+void rask_panic_range(int64_t start, int64_t end, int64_t len) {
+    rask_panic_fmt("range out of bounds: %lld..%lld of length %lld",
+                   (long long)start, (long long)end, (long long)len);
+}
+
 // Lend out a pointer straight into the buffer, so a callee writing through a
 // `mutate` parameter writes the real element instead of a copy. Paired with
 // rask_vec_release_elem; in between, anything that would move the buffer panics.

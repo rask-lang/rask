@@ -446,10 +446,12 @@ pub enum Finding {
         at: Span,
     },
     /// A raw pointer used after what it points into changed (E0929).
-    PointerDangles { name: String, pointee: String, loss: PointerLoss, lost_at: Span, at: Span },
+    /// `view`: the pointer is a `[T]`'s (type.arrays/AR5).
+    PointerDangles { name: String, pointee: String, loss: PointerLoss, lost_at: Span, view: bool, at: Span },
     /// A raw pointer into this frame leaving for somewhere that outlives
     /// it (E0930).
-    PointerEscapes { pointee: String, into: PointerSink, at: Span },
+    /// `view`: the pointer is a `[T]`'s (type.arrays/AR4).
+    PointerEscapes { pointee: String, into: PointerSink, view: bool, at: Span },
     /// A write through a raw pointer into a place a block holds (E0931).
     PointerWriteUnderView { pointee: String, holder_span: Span, in_loop: bool, at: Span },
     /// `p.init(v)` with an owning `T` through a pointer made by `&x`: `x`
@@ -509,6 +511,8 @@ pub enum PointerLoss {
     /// An assignment replaced it, freeing what it held.
     Replaced,
     OutOfScope,
+    /// Its elements were written under a `[T]` (type.arrays/AR5).
+    Written,
 }
 
 /// Where a raw pointer into this frame was going (mem.unsafe/PT2).

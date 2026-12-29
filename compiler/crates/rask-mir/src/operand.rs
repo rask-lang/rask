@@ -171,11 +171,16 @@ pub enum MirRValue {
     EnumTag {
         value: MirOperand,
     },
-    /// Load element from a fixed-size array: base_ptr + index * elem_size
+    /// An element of a run laid out back to back (a fixed array, a `[T]`'s
+    /// buffer, lane vector): base_ptr + index * elem_size.
     ArrayIndex {
         base: MirOperand,
         index: MirOperand,
         elem_size: u32,
+        /// The element lives in its slot (`MirType::stored_inline_in_array`),
+        /// so the answer is its address, not a load. Said here because the
+        /// base of a `[T]` read is a bare pointer that names no element type.
+        inline: bool,
     },
     /// The address of a function, as a bare C function pointer — for the
     /// runtime, which calls it with the C ABI. A closure is `ClosureCreate`.

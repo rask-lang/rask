@@ -2304,7 +2304,38 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 ))
             }
 
-            PointerDangles { name, pointee, loss, lost_at } => {
+            PointerDangles { name, pointee, loss, lost_at, view: true } => {
+                use crate::check::error::PointerLoss;
+                let (what, at) = match loss {
+                    // `resizes` also covers in-place reorders like `sort`,
+                    // so the headline says "changed", and the label names the call.
+                    PointerLoss::Resized { operation, via } => (
+                        "changed".to_string(),
+                        match via {
+                            Some(callee) => format!("`{}` can change `{}` here", callee, pointee),
+                            None => format!("this can {} `{}`", operation, pointee),
+                        },
+                    ),
+                    PointerLoss::Moved => ("was moved".to_string(), format!("`{}` moves here", pointee)),
+                    PointerLoss::Replaced => ("was replaced".to_string(), format!("`{}` is replaced here", pointee)),
+                    PointerLoss::OutOfScope => ("went out of scope".to_string(), format!("`{}` is freed at the end of this block", pointee)),
+                    PointerLoss::Written => ("was written".to_string(), format!("this writes the elements of `{}`", pointee)),
+                };
+                Diagnostic::error(format!("`{}` views part of `{}`, which {} before `{}` was done", name, pointee, what, name))
+                    .with_code("E1017")
+                    .with_primary(self.span, format!("`{}` is used here", name))
+                    .with_secondary(*lost_at, at)
+                    .with_fix(format!(
+                        "finish with `{}` before `{}` changes, or cut `{}` again afterwards",
+                        name, pointee, name
+                    ))
+                    .with_why(
+                        "a `[T]` is a window onto another array's elements and doesn't own them. The array \
+                         stays unchanged until the window's last use [type.arrays/AR5]",
+                    )
+            }
+
+            PointerDangles { name, pointee, loss, lost_at, view: false } => {
                 use crate::check::error::PointerLoss;
                 let (what, at, fix) = match loss {
                     PointerLoss::Resized { operation, via } => (
@@ -2325,6 +2356,8 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         format!("`{}` is replaced here", pointee),
                         format!("take the pointer again after the assignment: `{} = unsafe {}.as_ptr()`", name, pointee),
                     ),
+                    // Only a `[T]` dies of a write; a raw pointer sees it.
+                    PointerLoss::Written => unreachable!("only a `[T]` is killed by a write"),
                     PointerLoss::OutOfScope => (
                         "went out of scope".to_string(),
                         format!("`{}` is freed at the end of this block", pointee),
@@ -2343,7 +2376,34 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     )
             }
 
-            PointerEscapes { pointee, into } => {
+            PointerEscapes { pointee, into, view: true } => {
+                use crate::check::error::PointerSink;
+                let (headline, fix) = match into {
+                    PointerSink::Return => (
+                        format!("this returns a `[T]` cut from `{}`, which is freed when the function returns", pointee),
+                        format!("return `{}` itself, or cut the `[T]` from a parameter", pointee),
+                    ),
+                    PointerSink::Place(place) => (
+                        format!("`{}` outlives `{}`, so it can't hold a `[T]` cut from it", place, pointee),
+                        format!("store `{}` itself", pointee),
+                    ),
+                    PointerSink::Task(capture) => (
+                        format!("`{}` views part of `{}` and can't cross into a task", capture, pointee),
+                        format!("move `{}` into the task and cut the `[T]` there", pointee),
+                    ),
+                };
+                Diagnostic::error(headline)
+                    .with_code("E1018")
+                    .with_primary(self.span, format!("views part of `{}`", pointee))
+                    .with_fix(fix)
+                    .with_why(
+                        "a `[T]` doesn't own its elements, so it can't outlive the array it was cut from. \
+                         One cut from a parameter can be returned; the caller still has the array \
+                         [type.arrays/AR4]",
+                    )
+            }
+
+            PointerEscapes { pointee, into, view: false } => {
                 use crate::check::error::PointerSink;
                 let (headline, primary, fix) = match into {
                     PointerSink::Return => (

@@ -55,6 +55,7 @@ impl BlockBuilder {
             loop_items: Default::default(),
             part_addrs: Default::default(),
             field_addrs: Default::default(),
+            array_views: Default::default(),
             parts: Default::default(),
             frees: Default::default(),
             hand_drops: Default::default(),
@@ -375,6 +376,11 @@ impl BlockBuilder {
     /// `local` holds a field read that isn't Copy.
     pub fn note_view(&mut self, local: LocalId, view: crate::View) {
         self.function.views.insert(local, view);
+    }
+
+    /// `local` holds a `[T]`.
+    pub fn note_array_view(&mut self, local: LocalId) {
+        self.function.array_views.insert(local);
     }
 
     /// The function's declaration says its result points into parameter `i`.

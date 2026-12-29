@@ -468,6 +468,21 @@ impl TypeChecker {
         call_node: Option<NodeId>,
     ) -> Option<Result<bool, super::TypeError>> {
         let written_as_operator = call_node.is_some_and(|n| self.operator_calls.contains(&n));
+        // AR1: a range index on a run of elements is built in, not a `Slice`
+        // conformance: the `[T]` points into the receiver's buffer.
+        if written_as_operator && method == rask_ast::operators::SLICE_METHOD {
+            if let Some(elem) = self.array_run_elem(&self.ctx.apply(recv)) {
+                let bounds = (|| {
+                    if let [start, end, through] = args {
+                        self.coerce_arg(&Type::Usize, start, None, span)?;
+                        self.coerce_arg(&Type::option(Type::Usize), end, None, span)?;
+                        self.unify(through, &Type::Bool, span)?;
+                    }
+                    self.unify(ret, &Type::ArrayView(Box::new(elem)), span)
+                })();
+                return Some(bounds);
+            }
+        }
         let outcome = self.operator_conformance(recv, method, args, written_as_operator);
         // A range index on something with no `Slice`: a container's own reason
         // beats "no conformance" (type.operators/IX4), and a primitive, which

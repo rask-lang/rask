@@ -3312,6 +3312,41 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("method calls resolve against the type's extend blocks, and a field isn't in one. A single swappable behaviour is usually an interface — `any Handler` — which gives the call the spelling it wants [type.structs/M6]")
             }
 
+            ArrayViewWrite { how, span } => {
+                use crate::checker::ArrayViewWriteKind as W;
+                match how {
+                    W::Assign | W::ForMutate => Diagnostic::error(if *how == W::Assign {
+                        "this writes through a `[T]`, which is read-only"
+                    } else {
+                        "`for mutate` over a `[T]`, which is read-only"
+                    })
+                    .with_code("E1019")
+                    .with_primary(*span, "a read-only view of another array's elements")
+                    .with_fix("write through the array it was cut from: `v[i] = x`, or `for mutate x in v`")
+                    .with_why(
+                        "a `[T]` bound with `let`, passed plainly or held in a value only reads. \
+                         Many of them can view one array at once, so a write through one would \
+                         change what the others see [type.arrays/AR4, AR6]",
+                    ),
+                    W::MutateParam => Diagnostic::error("a `mutate` parameter can't be a `[T]` yet")
+                        .with_code("E1020")
+                        .with_primary(*span, "writable `[T]` parameters aren't implemented yet")
+                        .with_fix("take the whole array for now: `mutate v: Vec<T>`")
+                        .with_why(
+                            "writable arrays are specified but not built: read-only `[T]` came \
+                             first (#2294) [type.arrays/AR6]",
+                        ),
+                    W::TakeParam => Diagnostic::error("a `take` parameter can't be a `[T]`")
+                        .with_code("E1020")
+                        .with_primary(*span, "a `[T]` owns none of its elements, so there's nothing to give")
+                        .with_fix("drop the keyword to read the elements, or take the `Vec<T>` itself to own them")
+                        .with_why(
+                            "a `[T]` lives only as long as the array it was cut from, and a `take` \
+                             parameter may keep what it's given past the call [type.arrays/AR4]",
+                        ),
+                }
+            }
+
             TakeOnCopyType { param, ty, span } => {
                 Diagnostic::error(format!(
                     "`take` on `{}` takes nothing — a Copy value is copied, not given", ty
@@ -4737,13 +4772,12 @@ impl ToDiagnostic for crate::TypeError {
                             .to_string(),
                         Some("read or write through the link: `h.field = value`".to_string()),
                     ),
-                    K::NoSliceType => (
-                        format!("cannot slice `{}` with a range", container),
-                        "there is no slice type, so this has nothing to be. A run of \
-                         elements is a `Vec<T>` and part of one is a sequence over it; \
-                         only a string slices to another string [type.operators/IX4]"
+                    K::NotCuttable => (
+                        format!("cannot cut `{}` with a range", container),
+                        "a range index gives part of a run of elements, and only a `Vec<T>`, a \
+                         fixed array, a `[T]` or a string is one [type.arrays/AR1, type.operators/IX4]"
                             .to_string(),
-                        Some("take the part you want: `v.skip(a).take(b - a)` — add `.to_vec()` for a copy".to_string()),
+                        None,
                     ),
                     K::NotPositioned => (
                         format!("`{}` has no positions to index", container),

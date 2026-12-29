@@ -3760,7 +3760,10 @@ impl TypeChecker {
 
     pub(super) fn index_result_type(&self, obj_ty: &Type) -> Option<Type> {
         match obj_ty {
-            Type::Array { elem, .. } | Type::SimdVector { elem, .. } | Type::RawPtr(elem) => Some(*elem.clone()),
+            Type::Array { elem, .. }
+            | Type::SimdVector { elem, .. }
+            | Type::RawPtr(elem)
+            | Type::ArrayView(elem) => Some(*elem.clone()),
             // `s[i]` reads one byte (std.strings/U1b). It used to yield a
             // `char` at a *character* index, so the same bracket counted two
             // different units and `s[i]` in a loop scanned from byte zero.
@@ -9080,13 +9083,30 @@ impl TypeChecker {
         }
     }
 
+    /// The element type of something a range index cuts a `[T]` from
+    /// (type.arrays/AR1): a `Vec<T>`, a `[T; N]` or a `[T]`.
+    pub(super) fn array_run_elem(&self, ty: &Type) -> Option<Type> {
+        match ty {
+            Type::Array { elem, .. } | Type::ArrayView(elem) => Some((**elem).clone()),
+            Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. }
+                if self.generic_base_name(ty) == Some("Vec") =>
+            {
+                match args.first() {
+                    Some(GenericArg::Type(t)) => Some((**t).clone()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// Why a container with no `Slice` conformance has no range index, when
     /// there's more to say than the operator's own error (type.operators/IX4):
-    /// a run of elements has no slice type to be, a map has no positions, and a
-    /// sequence holds no elements. `None` for anything else.
+    /// a SIMD vector or raw pointer isn't a run to cut, a map has no positions,
+    /// and a sequence holds no elements. `None` for anything else.
     pub(super) fn range_index_rejection(&self, container: &Type) -> Option<IndexErrorKind> {
         match self.classify_index_container(&self.ctx.apply(container)) {
-            Some(IndexContainer::Sequence) => Some(IndexErrorKind::NoSliceType),
+            Some(IndexContainer::Sequence) => Some(IndexErrorKind::NotCuttable),
             Some(IndexContainer::Map(_)) => Some(IndexErrorKind::NotSliceable),
             Some(IndexContainer::Rack) => Some(IndexErrorKind::NotIndexed),
             None if self.is_sequence_type(container) => Some(IndexErrorKind::NotPositioned),
@@ -9098,7 +9118,12 @@ impl TypeChecker {
     /// whose index type we don't police (user generics, type vars, `Handle`).
     fn classify_index_container(&self, ty: &Type) -> Option<IndexContainer> {
         match ty {
-            Type::Array { .. } | Type::SimdVector { .. } | Type::String | Type::Bytes | Type::RawPtr(_) => {
+            Type::Array { .. }
+            | Type::ArrayView(_)
+            | Type::SimdVector { .. }
+            | Type::String
+            | Type::Bytes
+            | Type::RawPtr(_) => {
                 Some(IndexContainer::Sequence)
             }
             Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => {
@@ -9136,7 +9161,7 @@ impl TypeChecker {
             }
         };
         match ty {
-            Type::Array { elem, .. } => {
+            Type::Array { elem, .. } | Type::ArrayView(elem) => {
                 ContainerElem::Known((**elem).clone())
             }
             // Still open, a generic parameter, or already errored — the body
@@ -9299,6 +9324,18 @@ impl TypeChecker {
         self.validate_pending_self_mutations();
         let pending = std::mem::take(&mut self.pending_mutations);
         for pm in pending {
+            // type.arrays/AR6: a `[T]` on the way reads only, whatever the
+            // root binding allows.
+            let through_view = pm.call.is_none()
+                && pm.steps.iter().any(|id| {
+                    self.node_types
+                        .get(id)
+                        .is_some_and(|t| matches!(self.resolve_named(&self.ctx.apply(t)), Type::ArrayView(_)))
+                });
+            if through_view {
+                self.errors.push(TypeError::ArrayViewWrite { how: super::errors::ArrayViewWriteKind::Assign, span: pm.span });
+                continue;
+            }
             if matches!(pm.kind, super::BindingKind::Mut | super::BindingKind::MutateParam) {
                 continue;
             }
@@ -9804,7 +9841,7 @@ fn contains_assoc(ty: &Type) -> bool {
     match ty {
         Type::Assoc { .. } => true,
         Type::Result { ok, err } => contains_assoc(ok) || contains_assoc(err),
-        Type::Array { elem, .. } | Type::RawPtr(elem) => contains_assoc(elem),
+        Type::Array { elem, .. } | Type::RawPtr(elem) | Type::ArrayView(elem) => contains_assoc(elem),
         Type::Tuple(elems) | Type::Union(elems) => elems.iter().any(contains_assoc),
         Type::Fn { params, ret } => params.iter().any(|p| contains_assoc(&p.ty)) || contains_assoc(ret),
         Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => {

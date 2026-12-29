@@ -5664,6 +5664,8 @@ const PANIC_MESSAGES: &[(&str, &str)] = &[
     ("index_past_end.rk", "index out of bounds: index is 5 but length is 1"),
     ("wide_index_vec.rk", "index out of bounds: index is 18446744073709551617, past any length"),
     ("wide_index_array.rk", "index out of bounds: index is 9223372036854775808, past any length"),
+    ("view_index_past_end.rk", "index out of bounds: index is 5 but length is 2"),
+    ("view_cut_past_end.rk", "range out of bounds: 1..7 of length 3"),
     ("map_key_missing.rk", "key not found in map"),
     ("map_key_missing_mutate.rk", "key not found in map"),
     ("force_absent.rk", "! on a value that was absent"),

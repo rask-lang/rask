@@ -1545,6 +1545,7 @@ impl<'a> InterfaceChecker<'a> {
             },
             Type::Tuple(elems) => Type::Tuple(elems.iter().map(|e| self.normalize(e)).collect()),
             Type::RawPtr(inner) => Type::RawPtr(Box::new(self.normalize(inner))),
+            Type::ArrayView(inner) => Type::ArrayView(Box::new(self.normalize(inner))),
             t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| self.normalize(a)),
             Type::Array { elem, len } => Type::Array {
                 elem: Box::new(self.normalize(elem)),
@@ -1650,6 +1651,7 @@ impl<'a> InterfaceChecker<'a> {
             }
             Type::Array { elem, len } => format!("[{}; {}]", self.type_name_with(elem, var), len),
             Type::RawPtr(inner) => format!("*{}", self.type_name_with(inner, var)),
+            Type::ArrayView(elem) => format!("[{}]", self.type_name_with(elem, var)),
             _ => format!("{}", ty),
         }
     }
@@ -2240,6 +2242,7 @@ pub fn substitute_type(ty: &Type, map: &HashMap<String, Type>) -> Type {
             ret: Box::new(substitute_type(ret, map)),
         },
         Type::RawPtr(inner) => Type::RawPtr(Box::new(substitute_type(inner, map))),
+        Type::ArrayView(inner) => Type::ArrayView(Box::new(substitute_type(inner, map))),
         t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| substitute_type(a, map)),
         _ => ty.clone(),
     }

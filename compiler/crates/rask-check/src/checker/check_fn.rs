@@ -299,6 +299,11 @@ impl TypeChecker {
                     });
                 }
             }
+            if (param.is_mutate || param.is_take) && matches!(self.resolve_named(&ty), Type::ArrayView(_)) {
+                use super::errors::ArrayViewWriteKind as W;
+                let how = if param.is_take { W::TakeParam } else { W::MutateParam };
+                self.errors.push(TypeError::ArrayViewWrite { how, span: param.name_span });
+            }
             if param.is_mutate && !param.is_take {
                 self.define_mutate_param(param.name.clone(), ty.clone());
             } else if param.is_take {

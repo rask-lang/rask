@@ -3583,6 +3583,11 @@ impl<'a> MirLowerer<'a> {
             }
         }
 
+        // A `[T]` walks its own two words: no chain to fuse, no sequence.
+        if let Some(elem) = self.view_elem_of(iter_expr) {
+            return self.lower_for_view(label, binding, iter_expr, &elem, body);
+        }
+
         // Iterator chain: for x in vec.iter().filter(...).map(...) { ... }
         // Fuse into index loop with inlined adapter closures.
         //
@@ -3853,6 +3858,95 @@ impl<'a> MirLowerer<'a> {
                 left: MirOperand::Local(idx),
                 right: MirOperand::Constant(MirConst::Int(1)),
             },
+        }));
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: idx,
+            rvalue: MirRValue::Use(MirOperand::Local(incremented)),
+        }));
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: check_block }));
+
+        self.loop_stack.pop();
+        self.ensure_stack.truncate(ensure_depth);
+        self.builder.switch_to_block(exit_block);
+        Ok(())
+    }
+
+    /// `for x in xs` over a `[T]` (type.arrays/AR11): an index walk from the
+    /// view's address up to its length. The bindings are lent from the
+    /// source, as a vector's are.
+    fn lower_for_view(
+        &mut self,
+        label: Option<&str>,
+        binding: &ForBinding,
+        iter_expr: &Expr,
+        elem: &rask_types::Type,
+        body: &[Stmt],
+    ) -> Result<(), LoweringError> {
+        let single_name = match binding {
+            ForBinding::Single(name) => name.as_str(),
+            ForBinding::Tuple(names) => names.first().map_or("_", |n| n.as_str()),
+        };
+        let (op, op_ty) = self.lower_expr(iter_expr)?;
+        let view = self.builder.alloc_temp(op_ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: view, rvalue: MirRValue::Use(op) }));
+        let src = rask_types::Type::ArrayView(Box::new(elem.clone()));
+        let (ptr, len) = self
+            .run_parts(MirOperand::Local(view), &op_ty, &src)
+            .expect("a `[T]` has parts");
+        let len_local = self.builder.alloc_temp(MirType::I64);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: len_local,
+            rvalue: MirRValue::Cast { value: MirOperand::Local(len), target_ty: MirType::I64 },
+        }));
+        let idx = self.builder.alloc_temp(MirType::I64);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: idx,
+            rvalue: MirRValue::Use(MirOperand::Constant(MirConst::Int(0))),
+        }));
+
+        let check_block = self.builder.create_block();
+        let body_block = self.builder.create_block();
+        let inc_block = self.builder.create_block();
+        let exit_block = self.builder.create_block();
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: check_block }));
+
+        self.builder.switch_to_block(check_block);
+        let cond = self.builder.alloc_temp(MirType::Bool);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: cond,
+            rvalue: MirRValue::BinaryOp { op: BinOp::Lt, left: MirOperand::Local(idx), right: MirOperand::Local(len_local) },
+        }));
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
+            cond: MirOperand::Local(cond),
+            then_block: body_block,
+            else_block: exit_block,
+        }));
+
+        self.builder.switch_to_block(body_block);
+        let elem_ty = self.ctx.type_to_mir(elem);
+        let (pair_tys, _, binding_local, elem_slot) = self.alloc_destructure_slots(&elem_ty, binding, single_name);
+        self.read_array_element(elem_slot, ptr, idx, &elem_ty);
+        if let ForBinding::Tuple(names) = binding {
+            self.split_destructured_element(names, &pair_tys, elem_slot, binding_local, None);
+        }
+
+        let ensure_depth = self.ensure_stack.len();
+        self.loop_stack.push(LoopContext {
+            label: label.map(|s| s.to_string()),
+            continue_block: inc_block,
+            exit_block,
+            result_local: None,
+            ensure_depth,
+        });
+        self.note_loop_items(binding, elem_slot, view, iter_expr);
+        self.lower_held_body(None, iter_expr, false, None, None, body)?;
+        self.close_loop_body(ensure_depth, inc_block);
+
+        self.builder.switch_to_block(inc_block);
+        let incremented = self.builder.alloc_temp(MirType::I64);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: incremented,
+            rvalue: MirRValue::BinaryOp { op: BinOp::Add, left: MirOperand::Local(idx), right: MirOperand::Constant(MirConst::Int(1)) },
         }));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
             dst: idx,

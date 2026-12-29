@@ -354,6 +354,7 @@ pub fn normalize(ty: &TypeExpr) -> TypeExpr {
             ret: boxed(ret),
         },
         TypeExpr::RawPtr(inner) => TypeExpr::RawPtr(boxed(inner)),
+        TypeExpr::ArrayView(elem) => TypeExpr::ArrayView(boxed(elem)),
         TypeExpr::Any(inner) => TypeExpr::Any(boxed(inner)),
         // Only a compiler pass writes one; a spec block never parses to it.
         TypeExpr::Declared { name, args, .. } => {
@@ -386,6 +387,7 @@ pub fn rask_syntax(ty: &TypeExpr) -> String {
             format!("func({}) -> {}", ps.join(", "), rask_syntax(ret))
         }
         TypeExpr::RawPtr(inner) => format!("*{}", rask_syntax(inner)),
+        TypeExpr::ArrayView(elem) => format!("[{}]", rask_syntax(elem)),
         TypeExpr::Any(inner) => format!("any {}", rask_syntax(inner)),
         TypeExpr::Declared { name, args, .. } => {
             rask_syntax(&TypeExpr::Named { path: vec![name.clone()], args: args.clone() })

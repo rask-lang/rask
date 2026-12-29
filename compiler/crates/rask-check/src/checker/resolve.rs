@@ -1710,6 +1710,13 @@ impl TypeChecker {
             Type::Array { .. } => {
                 self.resolve_array_method(&ty, &method, &args, &ret, span, call_node)
             }
+            // AR11: a `[T]` knows its length. Everything else it answers is
+            // declared on `[T]` in Rask (AR12).
+            Type::ArrayView(_) => match (method.as_str(), args.len()) {
+                ("len", 0) => self.unify(&Type::Usize, &ret, span),
+                ("is_empty", 0) => self.unify(&Type::Bool, &ret, span),
+                _ => Err(TypeError::NoSuchMethod { ty, method, span }),
+            },
             Type::UnresolvedNamed(name) if name == "File" => {
                 self.resolve_file_method(&method, &args, &ret, call_node, span)
             }
@@ -2415,6 +2422,7 @@ impl TypeChecker {
                 lanes: len.map(|t| Self::substitute_self_placeholder(t, receiver)),
             },
             Type::RawPtr(elem) => Type::RawPtr(Box::new(Self::substitute_self_placeholder(elem, receiver))),
+            Type::ArrayView(elem) => Type::ArrayView(Box::new(Self::substitute_self_placeholder(elem, receiver))),
             t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| Self::substitute_self_placeholder(a, receiver)),
             Type::Tuple(elems) => Type::Tuple(
                 elems.iter().map(|e| Self::substitute_self_placeholder(e, receiver)).collect(),

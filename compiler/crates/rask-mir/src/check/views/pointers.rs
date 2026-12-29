@@ -111,8 +111,8 @@ enum Event {
     Used { ptr: LocalId, at: Span },
     Write { into: BTreeSet<LocalId>, at: (BlockId, usize), span: Span },
     InitOverLive { pointee: LocalId, at: Span },
-    Stored { param: LocalId, into: BTreeSet<LocalId>, at: Span },
-    Returned { into: BTreeSet<LocalId>, at: Span },
+    Stored { param: LocalId, into: BTreeSet<LocalId>, value: Option<LocalId>, at: Span },
+    Returned { into: BTreeSet<LocalId>, value: Option<LocalId>, at: Span },
 }
 
 struct Walk<'f, 'a> {
@@ -125,6 +125,9 @@ struct Walk<'f, 'a> {
     scope_ends: HashMap<(BlockId, usize), Vec<LocalId>>,
     /// Which statements hand a variable on, as the move check sees them.
     moves: crate::check::Frame<'f>,
+    /// The locals holding a `[T]`, whose pointer also dies when the
+    /// elements under it are written (type.arrays/AR5).
+    arrays: HashSet<LocalId>,
 }
 
 impl<'f, 'a> Walk<'f, 'a> {
@@ -161,7 +164,7 @@ impl<'f, 'a> Walk<'f, 'a> {
                 scope_ends.entry(end).or_default().extend(ending);
             }
         }
-        Walk { frame, known, lenders, scope_ends, moves: crate::check::move_frame(func, known.modes) }
+        Walk { frame, known, lenders, scope_ends, moves: crate::check::move_frame(func, known.modes), arrays: array_locals(func) }
     }
 
     fn ty(&self, l: LocalId) -> Option<&MirType> {
@@ -253,6 +256,14 @@ impl<'f, 'a> Walk<'f, 'a> {
             .collect()
     }
 
+    fn kill_arrays(&self, state: &mut State, pointee: LocalId, at: Span) {
+        let victims: Vec<LocalId> =
+            state.into.iter().filter(|(l, s)| self.arrays.contains(l) && s.contains(&pointee)).map(|(l, _)| *l).collect();
+        for l in victims {
+            state.dead.entry(l).or_insert((pointee, PointerLoss::Written, at));
+        }
+    }
+
     fn kill(&self, state: &mut State, pointee: LocalId, loss: PointerLoss, at: Span) {
         let victims: Vec<LocalId> = state.into.iter().filter(|(_, s)| s.contains(&pointee)).map(|(l, _)| *l).collect();
         for l in victims {
@@ -304,6 +315,24 @@ impl<'f, 'a> Walk<'f, 'a> {
                 self.kill(state, r, PointerLoss::Resized { operation: "reallocate", via }, stmt.span);
             }
         }
+        // A `[T]` reads the elements where they sit, so a write to them
+        // while it's in use would change what it reads (type.arrays/AR5).
+        // A raw pointer is allowed to see writes.
+        if !self.arrays.is_empty() {
+            for r in frame.element_writes(stmt, self.known.replaces).into_iter().chain(frame.element_stores(stmt)) {
+                self.kill_arrays(state, r.root, stmt.span);
+            }
+            // A fixed array's elements are its own bytes. A store into some
+            // other field of a struct leaves an array field alone.
+            let into_array = match &stmt.kind {
+                MirStmtKind::ArrayStore { base, .. } => self.root(*base),
+                MirStmtKind::Store { addr, .. } => self.root(*addr).filter(|r| matches!(self.ty(*r), Some(MirType::Array { .. }))),
+                _ => None,
+            };
+            if let Some(r) = into_array {
+                self.kill_arrays(state, r, stmt.span);
+            }
+        }
         for v in self.moves.moves(&stmt.kind) {
             if has_storage(self.ty(v)) && self.named(v) {
                 self.kill(state, v, PointerLoss::Moved, stmt.span);
@@ -345,7 +374,7 @@ impl<'f, 'a> Walk<'f, 'a> {
                         op: crate::BinOp::Add,
                         left: MirOperand::Local(base),
                         right: MirOperand::Constant(_),
-                    } if matches!(self.ty(*base), Some(MirType::Struct(_) | MirType::Tuple(_))) => {
+                    } if matches!(self.ty(*base), Some(MirType::Struct(_) | MirType::Tuple(_) | MirType::Array { .. })) => {
                         self.root(*base).into_iter().collect()
                     }
                     // `&p.field` with `p` a pointer: the pointer's address
@@ -368,6 +397,20 @@ impl<'f, 'a> Walk<'f, 'a> {
                 let from = match rvalue {
                     MirRValue::Use(op) => self.op_of(state, op),
                     MirRValue::Field { base, .. } => self.op_of(state, base),
+                    // An address moved along by an offset (`xs[a..]`'s first
+                    // element) still points into what the address did.
+                    MirRValue::BinaryOp { op: crate::BinOp::Add, left: base @ MirOperand::Local(b), .. }
+                        if matches!(self.ty(*b), Some(MirType::Ptr | MirType::RawPtr)) =>
+                    {
+                        self.op_of(state, base)
+                    }
+                    // A fixed array's own address (`a[1..]` cut from a
+                    // local `[T; N]`): it points into the array.
+                    MirRValue::BinaryOp { op: crate::BinOp::Add, left: MirOperand::Local(b), right: MirOperand::Constant(_) }
+                        if matches!(self.ty(*dst), Some(MirType::RawPtr)) && matches!(self.ty(*b), Some(MirType::Array { .. })) =>
+                    {
+                        self.root(*b).into_iter().collect()
+                    }
                     _ => BTreeSet::new(),
                 };
                 set(state, *dst, from);
@@ -376,6 +419,9 @@ impl<'f, 'a> Walk<'f, 'a> {
                 let from = self.of(state, *addr);
                 set(state, *dst, from);
             }
+            // Zeroing overwrites every pointer the local held: a `[T]` built
+            // afresh each turn of a loop doesn't inherit the last turn's.
+            MirStmtKind::ZeroAggregate { local } => set(state, *local, BTreeSet::new()),
             MirStmtKind::Store { addr, value, .. } => {
                 let root = frame.place(*addr).root;
                 if matches!(self.ty(root), Some(MirType::RawPtr)) {
@@ -383,7 +429,7 @@ impl<'f, 'a> Walk<'f, 'a> {
                 } else {
                     let from = self.op_of(state, value);
                     if func.params.iter().any(|p| p.id == root) {
-                        report(Event::Stored { param: root, into: from.clone(), at: stmt.span });
+                        report(Event::Stored { param: root, into: from.clone(), value: uses::operand_local(value), at: stmt.span });
                     }
                     if !from.is_empty() {
                         state.into.entry(root).or_default().extend(from);
@@ -472,7 +518,7 @@ impl<'f, 'a> Walk<'f, 'a> {
             let Some(mut state) = entry[bi].clone() else { continue };
             through(bi, &mut state, report);
             if let MirTerminatorKind::Return { value: Some(op) } = &block.terminator.kind {
-                report(Event::Returned { into: self.op_of(&state, op), at: block.terminator.span });
+                report(Event::Returned { into: self.op_of(&state, op), value: uses::operand_local(op), at: block.terminator.span });
             }
         }
     }
@@ -542,6 +588,25 @@ pub(super) fn returns_of(frames: &[Frame], known: &Known) -> PointerReturns {
     }
 }
 
+/// The locals holding a `[T]`: those lowering marked, and the variables
+/// they are copied into (`let s = v[..2]`).
+fn array_locals(func: &crate::MirFunction) -> HashSet<LocalId> {
+    let mut out: HashSet<LocalId> = func.array_views.iter().copied().collect();
+    loop {
+        let before = out.len();
+        for s in func.blocks.iter().flat_map(|b| &b.statements) {
+            if let MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(src)) } = &s.kind {
+                if out.contains(src) {
+                    out.insert(*dst);
+                }
+            }
+        }
+        if out.len() == before {
+            return out;
+        }
+    }
+}
+
 pub(super) fn check(frame: &Frame, known: &Known, capture_uses: &HashMap<FuncId, HashMap<u32, Span>>) -> Vec<Finding> {
     let func = frame.func;
     let walk = Walk::new(frame, known);
@@ -576,6 +641,7 @@ pub(super) fn check(frame: &Frame, known: &Known, capture_uses: &HashMap<FuncId,
         .map(|h| (h, frame.place(h.source).root, h.body.iter().copied().collect()))
         .collect();
 
+    let arrays = &walk.arrays;
     let mut found = Vec::new();
     let mut seen: HashSet<(Option<String>, LocalId)> = HashSet::new();
     let mut states: HashMap<LocalId, (LocalId, PointerLoss, Span)> = HashMap::new();
@@ -598,16 +664,18 @@ pub(super) fn check(frame: &Frame, known: &Known, capture_uses: &HashMap<FuncId,
             }
         }
         Event::InitOverLive { pointee, at } => found.push(Finding::InitOverLive { pointee: name(pointee), at }),
-        Event::Stored { param, into, at } => {
+        Event::Stored { param, into, value, at } => {
             let i = func.params.iter().position(|p| p.id == param);
             let taken = i.is_some_and(|i| func.param_modes.get(i) == Some(&ParamMode::Take));
             if let (false, Some(p)) = (taken, into.into_iter().find(|p| dies(*p))) {
-                found.push(Finding::PointerEscapes { pointee: name(p), into: PointerSink::Place(name(param)), at });
+                let view = value.is_some_and(|v| arrays.contains(&v));
+                found.push(Finding::PointerEscapes { pointee: name(p), into: PointerSink::Place(name(param)), view, at });
             }
         }
-        Event::Returned { into, at } => {
+        Event::Returned { into, value, at } => {
             if let Some(p) = into.into_iter().find(|p| dies(*p)) {
-                found.push(Finding::PointerEscapes { pointee: name(p), into: PointerSink::Return, at });
+                let view = value.is_some_and(|v| arrays.contains(&v));
+                found.push(Finding::PointerEscapes { pointee: name(p), into: PointerSink::Return, view, at });
             }
         }
     });
@@ -638,11 +706,13 @@ pub(super) fn check(frame: &Frame, known: &Known, capture_uses: &HashMap<FuncId,
             if !seen.insert((shown.clone(), pointee)) {
                 continue;
             }
+            let view = arrays.contains(&ptr);
             found.push(Finding::PointerDangles {
-                name: shown.unwrap_or_else(|| "the pointer".to_string()),
+                name: shown.unwrap_or_else(|| if view { "the array" } else { "the pointer" }.to_string()),
                 pointee: name(pointee),
                 loss,
                 lost_at,
+                view,
                 at,
             });
         }
@@ -658,6 +728,7 @@ pub(super) fn check(frame: &Frame, known: &Known, capture_uses: &HashMap<FuncId,
             found.push(Finding::PointerEscapes {
                 pointee: name(p),
                 into: PointerSink::Task(shown(c.local_id).unwrap_or_else(|| "a capture".to_string())),
+                view: arrays.contains(&c.local_id),
                 at,
             });
             break;

@@ -117,6 +117,10 @@ impl TypeChecker {
     pub(super) fn validate_for_mutate_sources(&mut self) {
         for (node, ty, span) in std::mem::take(&mut self.pending_for_mutate) {
             let resolved = self.resolve_named(&self.ctx.apply(&ty));
+            if matches!(resolved, Type::ArrayView(_)) {
+                self.errors.push(TypeError::ArrayViewWrite { how: super::errors::ArrayViewWriteKind::ForMutate, span });
+                continue;
+            }
             // A rack's loop hands out links, and a link already writes the
             // node it names. `mutate` would only let the body point the
             // binding at another node, which changes nothing in the rack.

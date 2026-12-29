@@ -235,6 +235,9 @@ impl TypeTable {
             // VS5c: a tuple or a fixed array has no declaration to say it
             // copies, so it moves, whatever it holds.
             Type::Array { .. } | Type::Tuple(_) => Move,
+            // type.arrays/AR3: two words pointing at elements someone else
+            // owns. Copying one copies no element and frees nothing.
+            Type::ArrayView(_) => Copy,
             // VS5b: `T?` is `T` or nothing, so it copies exactly when `T`
             // does, with no size test: `string?` copies at 24 bytes.
             ty if ty.is_option() => verdict(ty.as_option().unwrap()),

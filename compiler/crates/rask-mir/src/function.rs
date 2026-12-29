@@ -557,6 +557,10 @@ pub struct MirFunction {
     /// Addresses of a field, `a = g + 8`, with the field's size in bytes. A
     /// call handed `mutate g.xs` writes those bytes and no others.
     pub field_addrs: std::collections::BTreeMap<LocalId, u32>,
+    /// Locals holding a `[T]` (type.arrays/AR3): a raw pointer and a length.
+    /// The pointer check follows its pointer like any other and words what
+    /// it finds about the array, not a pointer the program never wrote.
+    pub array_views: std::collections::BTreeSet<LocalId>,
     /// Names a pattern bound out of another variable's storage.
     pub parts: Vec<Part>,
     /// Where `discard x` or `drop(x)` released a value: the span of the
