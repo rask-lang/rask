@@ -1042,11 +1042,11 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
         };
         match into {
             Owner::Variable(place) => Sink::Place { place: place.clone(), root: place },
-            Owner::Field { variable: Some(v), layout, field } => {
-                let (_, f) = field_name(layout, field);
-                Sink::Place { place: format!("{v}.{f}"), root: v }
+            Owner::Field { variable: Some(v), layout, field, place } => {
+                let place = place.unwrap_or_else(|| format!("{v}.{}", field_name(layout, field).1));
+                Sink::Place { place, root: v }
             }
-            Owner::Field { variable: None, layout, field } => {
+            Owner::Field { variable: None, layout, field, .. } => {
                 let (ty, field) = field_name(layout, field);
                 Sink::StructField { ty, field }
             }

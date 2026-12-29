@@ -425,6 +425,9 @@ impl<'a> MirLowerer<'a> {
         // 8-byte pointer instead, so `s.text = "lit"` left
         // the address of the constant in a 16-byte string
         // field and the field read back as garbage.
+        if slot.is_some() {
+            self.builder.note_stored_place(Self::place_text(target));
+        }
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
             addr: base,
             offset,

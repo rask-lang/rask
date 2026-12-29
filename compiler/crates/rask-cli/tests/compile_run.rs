@@ -8574,6 +8574,9 @@ fn error_field_view_stored_says_why_it_stays() {
         "`push` takes `bags[0].items`, which `bags` still holds",
         "`push` takes `items`, which `h` still holds",
         "hand on a copy: `items.clone()`",
+        // #2658: the whole written place, not the first field on its path.
+        "`h.u.v` and `n.v` would be the same `Vec<i64>`",
+        "`h.u.v = n.v.clone()`",
     ] {
         assert!(out.contains(said), "should say {said:?}: {out}");
     }

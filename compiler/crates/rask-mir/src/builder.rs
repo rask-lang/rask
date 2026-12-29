@@ -64,6 +64,7 @@ impl BlockBuilder {
             branch_results: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -318,6 +319,11 @@ impl BlockBuilder {
     /// `addr` is the address of a field `size` bytes long.
     pub fn note_field_addr(&mut self, addr: LocalId, size: u32) {
         self.function.field_addrs.insert(addr, size);
+    }
+
+    /// The assignment being lowered writes `shown`.
+    pub fn note_stored_place(&mut self, shown: String) {
+        self.function.stored_places.insert(self.current_span, shown);
     }
 
     pub fn note_linear_write(&mut self, write: crate::LinearWrite) {

@@ -580,6 +580,9 @@ pub struct MirFunction {
     /// isn't a plain variable: `h.c = v`, `c = v` on a `mutate` parameter,
     /// `link.c = v`.
     pub linear_writes: Vec<LinearWrite>,
+    /// The place each field assignment writes, as written (`h.u.v`), by the
+    /// assignment's span. A store's field slot names the last field only.
+    pub stored_places: std::collections::HashMap<rask_ast::Span, String>,
     /// The generic declaration and type arguments this function is a copy
     /// of. A mistake found in a copy whose type arguments must be consumed
     /// is reported at the call that chose them.

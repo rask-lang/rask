@@ -285,7 +285,7 @@ pub enum Owner {
     Variable(String),
     /// A struct's field, written into a variable's storage or into a literal
     /// being built: the variable when there is one, then the field.
-    Field { variable: Option<String>, layout: u32, field: u32 },
+    Field { variable: Option<String>, layout: u32, field: u32, place: Option<String> },
     /// A tuple or array element, or a slot lowering can't name.
     Element,
     /// A variant's payload.
@@ -1188,7 +1188,12 @@ impl<'a> Frame<'a> {
                 out.push((
                     v,
                     match field {
-                        Some(f) => Owner::Field { variable, layout: f.layout, field: f.field },
+                        Some(f) => Owner::Field {
+                            variable,
+                            layout: f.layout,
+                            field: f.field,
+                            place: self.func.stored_places.get(&stmt.span).cloned(),
+                        },
                         None => match variable {
                             Some(name) => Owner::Variable(name),
                             None => self.payload_of(root).map_or(Owner::Element, Owner::Payload),
@@ -1474,7 +1479,12 @@ fn handed_on(frame: &Frame, stmt: &MirStmt, modes: &Modes) -> Vec<(LocalId, Owne
                 out.push((
                     l,
                     match (field, variable) {
-                        (Some(f), variable) => Owner::Field { variable, layout: f.layout, field: f.field },
+                        (Some(f), variable) => Owner::Field {
+                            variable,
+                            layout: f.layout,
+                            field: f.field,
+                            place: frame.func.stored_places.get(&stmt.span).cloned(),
+                        },
                         (None, Some(name)) => Owner::Variable(name),
                         (None, None) => Owner::Element,
                     },

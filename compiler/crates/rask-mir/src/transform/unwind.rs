@@ -392,6 +392,7 @@ fn unwind_glue(func: &MirFunction, ctx: &mut crate::transform::pass::PassContext
         branch_results: Default::default(),
         moving_parts: Default::default(),
         linear_writes: Default::default(),
+        stored_places: Default::default(),
         field_debts: Default::default(),
         instance: None,
         made_for: None,
