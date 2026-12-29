@@ -1700,6 +1700,17 @@ impl TypeChecker {
         }
     }
 
+    /// A program's `extend` or `implements` block on `Lanes<T, N>` or a name
+    /// like `f32x4`. The stdlib's methods file under a stand-in only its own
+    /// blocks reach, and `f32x4` names no table entry at all, so a program's
+    /// block registered nowhere and its methods didn't exist.
+    fn is_program_block_on_lanes(&self, i: &ImplDecl) -> bool {
+        let base = i.target_ty.name().unwrap_or_default();
+        !self.types.stdlib_mode
+            && (base == super::type_table::LANES || rask_ast::primitives::simd_alias(&base).is_some())
+            && self.types.get_type_id(&base).is_none()
+    }
+
     pub(super) fn register_impl_methods(&mut self, i: &ImplDecl, decl_id: rask_ast::NodeId, span: rask_ast::Span) {
         let base_name = &i.target_ty.name().unwrap_or_default();
         let interface_name = i.interface.clone();
@@ -1721,6 +1732,10 @@ impl TypeChecker {
                     span: m.span,
                 });
             }
+            return;
+        }
+        if self.is_program_block_on_lanes(i) {
+            self.errors.push(TypeError::BlockOnLanes { ty: base_name.to_string(), span });
             return;
         }
         if self.types.stdlib_mode && i.interface.is_none() && base_name == "Shared" {
@@ -2943,7 +2958,7 @@ impl TypeChecker {
         }
         match ty {
             Type::Bool | Type::Char | Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128
-            | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::U128 | Type::F32 | Type::F64
+            | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::U128 | Type::Usize | Type::Isize | Type::F32 | Type::F64
             | Type::RawPtr(_) | Type::Unit => true,
             // Reported where it's resolved; one error is enough.
             Type::UnresolvedNamed(_) | Type::UnresolvedGeneric { .. } | Type::Error | Type::Var(_) => true,
@@ -4347,7 +4362,14 @@ impl TypeChecker {
                 let check_adapter = self.check_custom_wire(i);
                 let assoc_ok = self.check_conformance_assoc_types(i, decl.span);
 
-                if arity_ok && assoc_ok && i.interface.is_some() && i.target_ty.args().is_empty() {
+                // A block on `Lanes` is refused at registration; checking its
+                // methods against the interface would only repeat that.
+                if arity_ok
+                    && assoc_ok
+                    && i.interface.is_some()
+                    && i.target_ty.args().is_empty()
+                    && !self.is_program_block_on_lanes(i)
+                {
                     if let Some(target_ty) = self.current_self_type.clone() {
                         let mut interface_errors = Vec::new();
                         {

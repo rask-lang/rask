@@ -1236,6 +1236,15 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// A program's `extend` or `implements` block on `Lanes<T, N>` or one of
+    /// its names (`f32x4`). Its methods are the stdlib's; nothing else files
+    /// under it.
+    #[error("a program can't add to `{ty}`")]
+    BlockOnLanes {
+        ty: String,
+        span: Span,
+    },
+
     /// AT1: `type X = ...` or `Self.X` naming something no interface declares.
     #[error("no associated type `{assoc}` on `{interface_name}`")]
     UnknownAssocType {
@@ -2848,6 +2857,7 @@ impl TypeError {
             | MissingAssocType { .. }
             | UnknownAssocType { .. }
             | InherentMethodOnPrimitive { .. }
+            | BlockOnLanes { .. }
             | NoOperatorConformance { .. }
             | AmbiguousLiteralOperand { .. }
             | NotSerializable { .. }

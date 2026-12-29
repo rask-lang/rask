@@ -3005,6 +3005,14 @@ impl ToDiagnostic for crate::TypeError {
                 .with_why("a primitive's own methods are the compiler's, so an `extend` block on one adds nothing anyone can call — the method silently didn't exist. A conformance is different: it registers against an interface, which is how `2.0 * meters` becomes writable [type.operator-resolution/OR6]")
             }
 
+            BlockOnLanes { ty, span } => {
+                Diagnostic::error(format!("a program can't add to `{}`", ty))
+                    .with_code("E1019")
+                    .with_primary(*span, "this block's methods would never be found")
+                    .with_fix("write a function that takes the vector, or a struct of your own that holds one and carries the methods")
+                    .with_why("`Lanes` is compiler-provided, and its methods are the standard library's. A program's block on it filed its methods nowhere, so they didn't exist and the error turned up at the call instead [type.simd]")
+            }
+
             UnknownAssocType { assoc, interface_name, known, span } => {
                 let d = Diagnostic::error(format!(
                     "no associated type `{}` on `{}`",

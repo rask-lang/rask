@@ -59,3 +59,10 @@ test "an index store widens into the element" {
     m["k"] = a
     assert m["k"] == -7
 }
+
+// A method on an unsuffixed literal is looked up after the slot has pinned
+// the call's type, and its result goes into that slot the same way (#2613).
+test "a literal's method result widens into its slot" {
+    let m: u128 = (1.5).to_bits()
+    assert m == 4609434218613702656
+}

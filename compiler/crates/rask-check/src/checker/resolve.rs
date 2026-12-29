@@ -584,10 +584,37 @@ impl TypeChecker {
         let ret_ty = self.project_method_type(method_sig, &method_sig.ret, &subst, span);
         let ret_substituted = Self::substitute_type_params(&ret_ty, &subst);
         let ret_substituted = self.freshen_free_type_params(&ret_substituted, &mut method_params);
-        if self.unify(&ret_substituted, ret, span)? {
+        if self.settle_call_value(&ret_substituted, ret, call_node, span)? {
             progress = true;
         }
         Ok(progress)
+    }
+
+    /// The call's value, once its method is known, meets what its result was
+    /// already pinned to. A deferred call (a method on an unsuffixed literal)
+    /// can find `ret` settled by the slot it went into: `let n: u32 =
+    /// (1.5).to_bits()` pinned it to `u32` before `to_bits` was looked up. An
+    /// integer then goes into that slot by the slot rule (CV1a): it widens at
+    /// the call, or it doesn't fit.
+    fn settle_call_value(
+        &mut self,
+        actual: &Type,
+        ret: &Type,
+        call_node: Option<NodeId>,
+        span: Span,
+    ) -> Result<bool, TypeError> {
+        let pinned = self.ctx.apply(ret);
+        let value = self.ctx.apply(actual);
+        if let Some(node) = call_node {
+            if value != pinned && Self::int_shape(&value).is_some() && Self::int_shape(&pinned).is_some() {
+                if Self::is_integer_widening(&value, &pinned) {
+                    self.arm_widenings.entry(node).or_insert_with(|| pinned.clone());
+                    return Ok(false);
+                }
+                return Err(TypeError::NarrowingNeedsPolicy { from: value, to: pinned, span });
+            }
+        }
+        self.unify(actual, ret, span)
     }
 
     fn note_method_type_args(

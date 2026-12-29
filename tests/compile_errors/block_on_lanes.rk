@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A program's `extend` or `implements` block on `Lanes<T, N>`, or on one of
+// its short names, is refused (E1019). The blocks used to be accepted and
+// their methods simply didn't exist (#2622).
+
+import math.Lanes
+import math.f32x4
+
+interface Twice {
+    func twice(self) -> i32
+}
+
+extend Lanes<T, N> {                 // ERROR: E1019
+    public func doubled(self) -> i32 {
+        return 2
+    }
+}
+
+extend f32x4 {                       // ERROR: E1019
+    public func halved(self) -> i32 {
+        return 2
+    }
+}
+
+f32x4 implements Twice {             // ERROR: E1019
+    func twice(self) -> i32 {
+        return 2
+    }
+}
+
+struct Samples {
+    v: f32x4
+}
+
+extend Samples {
+    func doubled(self) -> f32x4 {
+        return self.v * 2.0
+    }
+}
+
+func main() {
+    let s = Samples(v: [1.0, 2.0, 3.0, 4.0])
+    println("{s.doubled()[0]}")
+}

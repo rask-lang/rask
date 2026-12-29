@@ -3251,7 +3251,7 @@ impl TypeChecker {
     /// The narrowest and widest an integer type is on any target, and its
     /// signedness; `None` if it isn't an integer. Only `usize` and `isize`
     /// differ: 32 bits on a 32-bit target, 64 on a 64-bit one.
-    fn int_shape(ty: &Type) -> Option<(u32, u32, bool)> {
+    pub(super) fn int_shape(ty: &Type) -> Option<(u32, u32, bool)> {
         let fixed = |bits, signed| (bits, bits, signed);
         Some(match ty {
             Type::I8 => fixed(8, true),
