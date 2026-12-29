@@ -432,6 +432,17 @@ void rask_closure_crossing(void *ptr, int sever) {
     else rask_owned_refuse_crossing((char *)ptr + 8, entries, base[2]);
 }
 
+// A closure copy whose clone function is running, on the unwind stack.
+typedef struct CopyUnwind {
+    RaskUnwindRec rec;
+    void *copy;
+} CopyUnwind;
+
+static void copy_unwind_run(RaskUnwindRec *self) {
+    int64_t *base = closure_header(((CopyUnwind *)self)->copy);
+    rask_realloc((void *)closure_block_start(base), base[0], 0);
+}
+
 // A copy of the closure's block, the environment's bytes and all, which then
 // takes what it owns for itself: through the closure's clone function when
 // `run_code` and the closure has one, else by the runtime's walk of the slots.
@@ -448,7 +459,14 @@ static void *closure_copy(const void *ptr, int run_code) {
                                     (int64_t)(flags & RASK_CLOSURE_TASK_BOUND), align, clone);
     memcpy(copy, ptr, (size_t)block_size);
     if (clone && run_code) {
+        // The function runs program code, which may panic. Until it returns
+        // the copy owns nothing: its slots hold the source's bytes, and the
+        // function keeps every clone it made in its own frame until all of
+        // them are made. So a panic gives back the bare block, slots unread.
+        CopyUnwind guard = { .rec = { .run = copy_unwind_run }, .copy = copy };
+        rask_unwind_push(&guard.rec);
         rask_clone_run_code(clone, (char *)copy + 8, (const char *)ptr + 8);
+        rask_unwind_pop(&guard.rec);
         // The links the copy holds sit at its own addresses now, and the rack
         // has to hear of them or a delete leaves the copy naming a freed
         // node. The function only stored values, so every slot is recorded

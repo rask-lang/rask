@@ -8,6 +8,7 @@
 import sync.Shared
 import memory.Rack
 import memory.Link
+import async.JoinError
 
 struct Bag {
     public items: Vec<i64>
@@ -332,4 +333,91 @@ test "a carried result clones the side it holds" {
     let e2 = e.clone()
     assert e() == -2
     assert e2() == -202
+}
+
+// A name bound by a pattern (`if o? as w`, `let (a, b) = …`, a loop
+// variable) has no type of its own on record, or the type of an earlier name
+// it shadows. The copy then took the Wrap's bytes, and both closures shared
+// one bag.
+func via_opt(take o: Wrap?) -> func() -> i64 {
+    if o? as w {
+        return || w.b.size()
+    }
+    return || -1
+}
+
+func via_tuple() -> func() -> i64 {
+    let a = 1
+    assert a == 1
+    let (a, n) = (mk(3), 7)
+    return || a.b.size() + n * 10
+}
+
+func via_loop() -> Vec<func() -> i64> {
+    mut ws: Vec<Wrap> = Vec.new()
+    ws.push(mk(3))
+    mut out: Vec<func() -> i64> = Vec.new()
+    for w in ws.take_all() {
+        out.push(|| w.b.size())
+    }
+    return out
+}
+
+test "a capture bound by a pattern clones through its own clone" {
+    let o = via_opt(mk(3))
+    assert o.clone()() == 0
+    assert o() == 3
+    let t = via_tuple()
+    assert t.clone()() == 70
+    assert t() == 73
+    let l = via_loop()
+    let l2 = l.clone()
+    assert l2[0]() == 0
+    assert l[0]() == 3
+}
+
+// A clone that panics part way. The closure copy is given back, and so is
+// every clone made for it before the panic: the copy's clone function makes
+// them all before it writes any into the copy. A Vec of closures clones one
+// closure at a time, so the ones already cloned go with the half-built Vec.
+struct Fussy {
+    public n: i64
+    public s: string
+}
+
+extend Fussy {
+    public func clone(self) -> Fussy {
+        if self.n < 0 { panic("refusing to clone") }
+        return Fussy(n: self.n + 100, s: "{self.s}, cloned onto the heap")
+    }
+}
+
+Fussy implements Cloneable {}
+
+func fussy(n: i64) -> func() -> i64 {
+    let first = Fussy(n: 1, s: "first")
+    let maybe: Fussy? = Fussy(n: 2, s: "maybe")
+    let text = "a string long enough to live on the heap"
+    let last = Fussy(n: n, s: "last")
+    return || first.n + (maybe ?? Fussy(n: 0, s: "")).n + text.len().to<i64>()! + last.n
+}
+
+test "a clone that panics part way gives back what it made" {
+    let f = fussy(-1)
+    mut v: Vec<func() -> i64> = Vec.new()
+    for i in 0..8 { v.push(fussy(if i == 5 { -1 } else { 4 })) }
+    using Multitasking {
+        let one = spawn {
+            let g = f.clone()
+            return g()
+        }
+        assert one.join() is JoinError
+        let many = spawn {
+            let w = v.clone()
+            return w.len()
+        }
+        assert many.join() is JoinError
+    }
+    assert fussy(-1)() == 42
+    assert fussy(4).clone()() == 347
 }

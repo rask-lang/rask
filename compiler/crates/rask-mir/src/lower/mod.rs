@@ -2782,6 +2782,19 @@ impl<'a> MirContext<'a> {
 /// Consolidates type prefix, full type string, collection element type,
 /// and channel element size into one struct so they stay in sync.
 /// A name's local and metadata as they were before a scope rebound it.
+/// A name a closure body reads from the frame around it.
+pub(super) struct FreeVar {
+    pub name: String,
+    /// The enclosing frame's local.
+    pub outer: LocalId,
+    pub ty: MirType,
+    /// The checker's answer, for `ClosureCapture::copy`.
+    pub moves: Option<rask_check::MoveCause>,
+    /// The first read of it in the body, whose checker type is the
+    /// variable's. None for a variable lowering made up.
+    pub read: Option<rask_ast::NodeId>,
+}
+
 pub(crate) struct SavedName {
     name: String,
     local: Option<(LocalId, MirType)>,
@@ -5221,7 +5234,7 @@ impl<'a> MirLowerer<'a> {
             let mut bound = std::collections::HashSet::new();
             bound.insert(param_name.clone());
             let mut seen: std::collections::HashSet<String> =
-                free.iter().map(|(n, _, _, _)| n.clone()).collect();
+                free.iter().map(|v| v.name.clone()).collect();
             self.walk_free_vars_block(handler_body, &bound, &mut seen, &mut free);
         }
 
@@ -5229,8 +5242,8 @@ impl<'a> MirLowerer<'a> {
         // Sound only while nothing writes it after the ensure is scheduled.
         let scalar_reads: Vec<&String> = free
             .iter()
-            .filter(|(_, _, ty, _)| !Self::is_ref_capturable(ty))
-            .map(|(name, _, _, _)| name)
+            .filter(|v| !Self::is_ref_capturable(&v.ty))
+            .map(|v| &v.name)
             .collect();
         if !scalar_reads.is_empty() && !self.scalars_frozen_after_here(&scalar_reads) {
             return None;
@@ -5248,12 +5261,12 @@ impl<'a> MirLowerer<'a> {
         }
         let mut caps: Vec<Cap> = free
             .iter()
-            .map(|(name, id, ty, moves)| Cap {
-                outer: *id,
-                name: name.clone(),
-                ty: ty.clone(),
-                by_ref: Self::is_ref_capturable(ty),
-                copy: moves.is_none(),
+            .map(|v| Cap {
+                outer: v.outer,
+                name: v.name.clone(),
+                ty: v.ty.clone(),
+                by_ref: Self::is_ref_capturable(&v.ty),
+                copy: v.moves.is_none(),
             })
             .collect();
         let res_index = resource.map(|res| {
@@ -7328,7 +7341,7 @@ impl<'a> MirLowerer<'a> {
         &self,
         body: &Expr,
         params: &[rask_ast::expr::ClosureParam],
-    ) -> Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)> {
+    ) -> Vec<FreeVar> {
         let mut free = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let bound: std::collections::HashSet<String> =
@@ -7345,7 +7358,7 @@ impl<'a> MirLowerer<'a> {
         id: rask_ast::NodeId,
         bound: &std::collections::HashSet<String>,
         seen: &mut std::collections::HashSet<String>,
-        free: &mut Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)>,
+        free: &mut Vec<FreeVar>,
     ) {
         if bound.contains(name) || seen.contains(name) {
             return;
@@ -7358,8 +7371,13 @@ impl<'a> MirLowerer<'a> {
                 return;
             }
             seen.insert(name.to_string());
-            // The checker's answer, for `ClosureCapture::copy`.
-            free.push((name.to_string(), *local_id, ty.clone(), self.ctx.move_cause(id)));
+            free.push(FreeVar {
+                name: name.to_string(),
+                outer: *local_id,
+                ty: ty.clone(),
+                moves: self.ctx.move_cause(id),
+                read: Some(id),
+            });
         }
     }
 
@@ -7370,7 +7388,7 @@ impl<'a> MirLowerer<'a> {
         pattern: &rask_ast::expr::Pattern,
         bound: &std::collections::HashSet<String>,
         seen: &mut std::collections::HashSet<String>,
-        free: &mut Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)>,
+        free: &mut Vec<FreeVar>,
     ) {
         use rask_ast::expr::PatternKind;
         match &pattern.kind {
@@ -7401,7 +7419,7 @@ impl<'a> MirLowerer<'a> {
         expr: &Expr,
         bound: &std::collections::HashSet<String>,
         seen: &mut std::collections::HashSet<String>,
-        free: &mut Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)>,
+        free: &mut Vec<FreeVar>,
     ) {
         use rask_ast::expr::ExprKind;
         match &expr.kind {
@@ -7571,7 +7589,7 @@ impl<'a> MirLowerer<'a> {
         stmts: &[rask_ast::stmt::Stmt],
         bound: &std::collections::HashSet<String>,
         seen: &mut std::collections::HashSet<String>,
-        free: &mut Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)>,
+        free: &mut Vec<FreeVar>,
     ) {
         let mut local_bound = bound.clone();
         for stmt in stmts {
@@ -7598,7 +7616,7 @@ impl<'a> MirLowerer<'a> {
         stmt: &rask_ast::stmt::Stmt,
         bound: &std::collections::HashSet<String>,
         seen: &mut std::collections::HashSet<String>,
-        free: &mut Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)>,
+        free: &mut Vec<FreeVar>,
     ) {
         use rask_ast::stmt::{ForBinding, StmtKind};
         match &stmt.kind {

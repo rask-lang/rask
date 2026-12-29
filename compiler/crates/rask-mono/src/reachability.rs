@@ -1594,7 +1594,9 @@ impl<'a> Monomorphizer<'a> {
             let elem = (**elem).clone();
             return self.note_elem_clone(&elem);
         }
-        if !typed.types.clone_runs_program_code(ty) {
+        // A closure's clone is the runtime's copy, which lowering calls
+        // itself (`clone_one`).
+        if matches!(ty, Type::Fn { .. }) || !typed.types.clone_runs_program_code(ty) {
             return;
         }
         let key = typed.types.resolve_type_names(ty);
