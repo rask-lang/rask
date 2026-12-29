@@ -436,7 +436,7 @@ interface Cloneable {
 | Struct with raw pointer | Auto-derived (address copy). One that owns what it points at is a `@resource`: no clone, no copy |
 | Array/Vec of Cloneable | Auto-derived (element-wise clone) |
 | `Map<K, V>`, `Set<T>` of Cloneable | Auto-derived (entry-wise clone) |
-| Handle types | Auto-derived (handle copy, not referent) |
+| Handle types | Auto-derived (handle copy, not referent). A channel end's clone is another end of the same channel: a cloned `Receiver` competes for values (`conc.async/CH5`) |
 
 ## Compiler-Verified Equal
 

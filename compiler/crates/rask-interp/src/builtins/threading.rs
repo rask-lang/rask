@@ -138,6 +138,8 @@ impl Interpreter {
                 }
                 Err(_) => Ok(chan_error("TryReceiveError", "Closed", vec![])),
             },
+            // Another receiver on the same channel; each value goes to one.
+            "clone" => Ok(Value::Receiver(rx.clone_end())),
             "close" => {
                 rx.close();
                 Ok(chan_ok(Value::Unit))

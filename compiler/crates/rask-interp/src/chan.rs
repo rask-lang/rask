@@ -320,6 +320,11 @@ impl ReceiverEnd {
         Arc::new(ReceiverEnd { chan, open: AtomicBool::new(true) })
     }
 
+    pub fn clone_end(&self) -> Arc<ReceiverEnd> {
+        self.chan.state.lock().unwrap().receivers += 1;
+        ReceiverEnd::new(self.chan.clone())
+    }
+
     pub fn recv(&self) -> Result<Value, RecvError> {
         if !self.open.load(Ordering::Acquire) {
             return Err(RecvError::Closed);

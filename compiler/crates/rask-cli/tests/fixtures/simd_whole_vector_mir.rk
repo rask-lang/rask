@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+import math.f32x8
+import math.i32x4
+
+func main() {
+    let a: f32x8 = [1.0; 8]
+    let b: f32x8 = [2.0; 8]
+    let p = a * b
+    let x: i32x4 = [1, 2, 3, 4]
+    let m = x & 6
+    let s = x + 1
+    println("{p[0]} {m[1]} {s[2]}")
+}

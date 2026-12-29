@@ -142,7 +142,7 @@ serialization step.
 | **MM0: A rack is never mmappable** | Not even with a flat payload. A rack node carries a header — its rack, its incoming-edge list, its slot number — and the first two are addresses, so the storage is not an image that can be mapped back in. Graphs take the RB1/RB2 path, always. This is R1 losing graphs, said in terms of the operation that noticed |
 | **MM1: Flat constraint** | `from_mmap(path)` / `to_mmap(path)` require the element type to be flat (`FL1`). Compile error otherwise. The receiver went with the pool; the operation is waiting on a container to sit on |
 | **MM2: Bitwise layout** | An mmap'd container uses the type's in-memory layout directly. No encode/decode step |
-| **MM3: Platform constraint** | Mmap files are valid only on the same platform (same endianness, same alignment). Not cross-platform by default |
+| **MM3: Platform constraint** | An mmap file means what it says only on a platform with the same endianness and alignment. `from_mmap` checks every field that has invalid bit patterns (`bool`, an enum tag, `char`) as it loads and returns an error on one, so a foreign or corrupted file gives wrong numbers at worst, never undefined behaviour (`mem.model/OP3`). A type made only of integers and floats needs no check |
 | **MM4: Compile error message** | When T is not flat, the error must identify which field is heap-backed and suggest `to_bytes()` as the alternative |
 
 **MM4 error format:**
@@ -224,7 +224,7 @@ FIX: Add a migration step, or keep the old field and add a new one.
 | `from_bytes()` with corrupted data | RB2 | Returns `DecodeError` |
 | Flat struct with or without `@copies` | FL1 | Flat either way: `@copies` affects copy semantics, not memory layout |
 | A link held across a round trip | RB3 | Dangles — the graph survives, the reference doesn't. Find the node by an id it declares |
-| Mmap file from different platform | MM3 | Undefined — no cross-platform guarantee |
+| Mmap file from different platform | MM3 | Wrong numbers, or a load error on an invalid `bool`, tag or `char` |
 | A rack with a flat node type | MM0 | Still not mmappable — the node header holds addresses |
 
 ---
