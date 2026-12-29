@@ -168,6 +168,10 @@ pub struct Resolver {
     /// A module symbol per stdlib module a stdlib body names through its
     /// namespace struct (`os.Command`), made on first use.
     stdlib_module_symbols: HashMap<String, SymbolId>,
+    /// `memory.Heap`, `sync.Shared`: one symbol per compiler-provided type a
+    /// module brings, for the qualified spelling to resolve to. Not in any
+    /// scope; `import sync.Shared` binds its own.
+    module_builtin_types: HashMap<(&'static str, &'static str), SymbolId>,
     /// Stdlib functions registered from the stubs, by name. When the stdlib's
     /// own body for one is declared it takes this symbol rather than a second
     /// one: calls resolve to the stub's, and two symbols for one function left
@@ -250,6 +254,7 @@ impl Resolver {
             stdlib_symbols: HashSet::new(),
             stdlib_types: HashMap::new(),
             stdlib_module_symbols: HashMap::new(),
+            module_builtin_types: HashMap::new(),
             stub_functions: HashMap::new(),
             builtin_enums: HashSet::new(),
             local_bindings: Vec::new(),
@@ -291,6 +296,18 @@ impl Resolver {
                 true,
             );
             let _ = self.scopes.define(entry.name.to_string(), sym_id, Span::new(0, 0));
+        }
+
+        for entry in crate::symbol::BUILTIN_TYPES {
+            let Some(module) = entry.module else { continue };
+            let sym_id = self.symbols.insert(
+                entry.name.to_string(),
+                SymbolKind::BuiltinType { builtin: entry.kind },
+                None,
+                Span::new(0, 0),
+                true,
+            );
+            self.module_builtin_types.insert((module, entry.name), sym_id);
         }
 
         // Primitive types — always in scope so stdlib stubs and user code
@@ -519,12 +536,14 @@ impl Resolver {
 
     /// The type stdlib module `module` exports as `name`: the stdlib's own
     /// declaration, never a program type of the same name. A type the
-    /// compiler provides (`memory.Rack`) has no declaration and isn't bound.
+    /// compiler provides with no declaration (`sync.Shared`) is its builtin
+    /// symbol, the same table `import sync.Shared` reads (#2497).
     fn module_type(&self, module: &str, name: &str) -> Option<SymbolId> {
-        if !rask_stdlib::modules::exports(module).exports_type(name) {
-            return None;
-        }
-        self.stdlib_types.get(name).copied()
+        let declared = rask_stdlib::modules::exports(module)
+            .exports_type(name)
+            .then(|| self.stdlib_types.get(name).copied())
+            .flatten();
+        declared.or_else(|| self.module_builtin_types.get(&(module, name)).copied())
     }
 
     /// Everything a stdlib module offers under a selective import — its types,

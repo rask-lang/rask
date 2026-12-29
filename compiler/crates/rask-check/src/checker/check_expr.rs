@@ -5323,6 +5323,18 @@ impl TypeChecker {
         // recorded no target, so a generic type's instance was never made
         // (#2472). An enum variant (`net.Shutdown.Read`) is the branch below.
         if let ExprKind::Field { object: head, field, .. } = &object.kind {
+            // `sync.Shared.new(10)`: a compiler-provided type the module
+            // brings into scope. It has no stdlib declaration to pin, so it
+            // takes the same path as the imported spelling `Shared.new(10)`,
+            // answered from the table `import sync.Shared` reads (#2497).
+            if let Some(module) = self.module_named_by(head) {
+                if rask_resolve::module_builtin_type(module, field).is_some()
+                    && self.types.module_type_id(module, field).is_none()
+                {
+                    let field = field.clone();
+                    return Some(self.static_call_on_stdlib_type(call_id, None, &field, &[], object.span, method, args, span));
+                }
+            }
             if let Some(id) = self.module_member_type(head, field) {
                 let is_variant = matches!(
                     self.types.get(id),
