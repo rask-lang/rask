@@ -2041,9 +2041,15 @@ impl TypeChecker {
                 } else {
                     enum_path.rsplit('.').next().unwrap_or(enum_path)
                 };
+                // `json.JsonError.Refused { … }` is the module's enum even
+                // where the program declares a `JsonError` (#2758).
+                let module_enum = name.split_once('.').and_then(|(module, rest)| {
+                    let (enum_member, _) = rest.rsplit_once('.')?;
+                    self.types.module_type_id(module, enum_member)
+                });
                 // The value's type is the enum, not the variant, so methods
                 // declared via `extend Enum` resolve.
-                if let Some(type_id) = self.types.get_type_id(enum_name) {
+                if let Some(type_id) = module_enum.or_else(|| self.types.get_type_id(enum_name)) {
                     let variant_types = match self.types.get(type_id) {
                         Some(TypeDef::Enum { variants, .. }) => variants.iter()
                             .find(|(v, _)| v == variant_name)
