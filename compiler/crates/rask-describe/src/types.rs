@@ -23,6 +23,12 @@ pub struct ModuleDescription {
     pub constants: Vec<ConstantDesc>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub externs: Vec<ExternDesc>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<AliasDesc>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unions: Vec<UnionDesc>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub exports: Vec<ExportDesc>,
 }
 
 /// Function or method description.
@@ -55,6 +61,9 @@ pub struct ParamDesc {
     #[serde(rename = "type")]
     pub type_str: String,
     pub mode: String,
+    /// The default value as written: `timeout: Duration = 30.seconds()`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
 }
 
 /// Return type, split into ok/err for Result types.
@@ -83,6 +92,14 @@ pub struct StructDesc {
     pub type_params: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attrs: Option<Vec<String>>,
+    /// Interfaces the type conforms to, from `T implements I` blocks, each as
+    /// written with its `where` condition: `Displayable where T: Displayable`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub implements: Option<Vec<String>>,
+    /// Set when the struct has fields this listing leaves out: it can't be
+    /// built from a literal outside its package (struct.modules/SV3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden_fields: Option<bool>,
     pub fields: Vec<FieldDesc>,
     pub methods: Vec<FunctionDesc>,
 }
@@ -96,6 +113,9 @@ pub struct FieldDesc {
     pub public: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc: Option<String>,
+    /// The default value as written: `port: i32 = 8080`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
 }
 
 /// Enum type description.
@@ -107,6 +127,12 @@ pub struct EnumDesc {
     pub public: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub type_params: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attrs: Option<Vec<String>>,
+    /// Interfaces the type conforms to, from `T implements I` blocks, each as
+    /// written with its `where` condition: `Displayable where T: Displayable`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub implements: Option<Vec<String>>,
     pub variants: Vec<VariantDesc>,
     pub methods: Vec<FunctionDesc>,
 }
@@ -125,7 +151,54 @@ pub struct InterfaceDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc: Option<String>,
     pub public: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub type_params: Option<Vec<String>>,
+    /// Super-interfaces: `interface Ordered: Equal`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extends: Option<Vec<String>>,
+    /// Associated types as written: `type Out: Comparable`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assoc_types: Option<Vec<String>>,
+    /// `duck interface`: matched by shape, not by `implements`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duck: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub r#unsafe: Option<bool>,
     pub methods: Vec<FunctionDesc>,
+}
+
+/// `type Meters = f64` (nominal) or `type alias Bytes = Vec<u8>`.
+#[derive(Debug, Serialize)]
+pub struct AliasDesc {
+    pub name: String,
+    pub public: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub type_params: Option<Vec<String>>,
+    #[serde(rename = "type")]
+    pub type_str: String,
+    /// True for `type alias` (transparent); false for a nominal `type`.
+    pub transparent: bool,
+    /// `type Id = i64 implements Equal, Hashable`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub implements: Option<Vec<String>>,
+}
+
+/// A C-layout union.
+#[derive(Debug, Serialize)]
+pub struct UnionDesc {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doc: Option<String>,
+    pub public: bool,
+    pub fields: Vec<FieldDesc>,
+}
+
+/// A re-export: `export internal.Parser as P`.
+#[derive(Debug, Serialize)]
+pub struct ExportDesc {
+    pub path: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
 }
 
 /// Import declaration.
@@ -146,6 +219,9 @@ pub struct ConstantDesc {
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub type_str: Option<String>,
     pub public: bool,
+    /// The value, when the source writes it as a literal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
 }
 
 /// External function declaration.
