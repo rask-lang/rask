@@ -44,7 +44,7 @@ func h(which: i64) -> i64 or (Code | Bad) {
     return Bad.Nope
 }
 
-func first<T>(items: Vec<T>) -> T or Code {
+func first<T: Cloneable>(items: Vec<T>) -> T or Code {
     if items.len() == 0 {
         return Code(0)
     }

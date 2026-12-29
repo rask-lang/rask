@@ -4132,9 +4132,15 @@ impl TypeChecker {
                     }
                 }
                 self.current_self_type = self.types.get_type_id(&s.name).map(|id| self.own_self_type(id));
+                // type.generics/GF6: a method written inside the struct body
+                // sees the struct's bounds, the same as one in `extend`. They
+                // were never put in scope, so `struct Holder<T: Named>` with
+                // `func get(self) { self.v.name() }` failed (#2615).
+                self.current_impl_type_param_bounds = self.own_declared_bounds(&s.name);
                 for method in &s.methods {
                     self.check_fn(method);
                 }
+                self.current_impl_type_param_bounds = std::collections::HashMap::new();
                 self.current_self_type = None;
             }
             DeclKind::Enum(e) => {
@@ -4149,9 +4155,11 @@ impl TypeChecker {
                     self.reject_non_optional_link(&ty, span);
                 }
                 self.current_self_type = self.types.get_type_id(&e.name).map(|id| self.own_self_type(id));
+                self.current_impl_type_param_bounds = self.own_declared_bounds(&e.name);
                 for method in &e.methods {
                     self.check_fn(method);
                 }
+                self.current_impl_type_param_bounds = std::collections::HashMap::new();
                 self.current_self_type = None;
             }
             DeclKind::Impl(i) => {
@@ -4634,6 +4642,18 @@ impl TypeChecker {
                 let name = arg.bare_name().filter(|n| params.iter().any(|p| p == n))?;
                 Some((name.to_string(), Type::UnresolvedNamed(decl)))
             })
+            .collect()
+    }
+
+    /// The bounds a struct or enum declares on its own parameters, under its
+    /// own names: what a method written inside its body may assume.
+    fn own_declared_bounds(&self, name: &str) -> std::collections::HashMap<String, Vec<TypeExpr>> {
+        let Some(id) = self.types.get_type_id(name) else { return Default::default() };
+        self.types
+            .param_bounds(id)
+            .iter()
+            .filter(|(_, b)| !b.is_empty())
+            .map(|(p, b)| (p.clone(), b.clone()))
             .collect()
     }
 

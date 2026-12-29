@@ -276,6 +276,8 @@ pub enum TypeError {
         param: String,
         method: String,
         bounds: Vec<String>,
+        /// The core interface that declares `method`, if one does.
+        suggest: Option<String>,
         span: Span,
     },
     #[error("infinite type: type variable would create infinite type")]
