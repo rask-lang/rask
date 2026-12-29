@@ -677,7 +677,9 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 // sits. Without this, `o?.inner?.tags ?? []` saw nothing read
                 // `tags` again (the later `o!.inner!.tags` reads `o`, not the
                 // join), took the field out at the join, and leaked `o`.
-                MirStmtKind::Phi { dst, args } => {
+                MirStmtKind::Phi { dst, args }
+                    if args.iter().any(|(_, op)| uses::operand_local(op).is_some_and(|a| wrapping.contains(&a))) =>
+                {
                     let mut held = args
                         .iter()
                         .filter_map(|(_, op)| uses::operand_local(op))
@@ -688,6 +690,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                         }
                     }
                 }
+                MirStmtKind::Phi { .. } => {}
                 // Lowering copied the value out with references of its own
                 // (a copy out of borrowed storage): the copy owns them.
                 MirStmtKind::Assign { dst, rvalue }
