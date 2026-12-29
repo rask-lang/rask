@@ -3868,8 +3868,11 @@ impl<'a> MirLowerer<'a> {
                     base = inner;
                 }
                 // `(o ?? x).tags` reads `o`'s storage on the path where `o`
-                // is present, as `o!.tags` does (#2599).
-                ExprKind::NullCoalesce { value: inner, .. } if !self.views_an_element(base) => {
+                // is present, as `o!.tags` does (#2599). Of `(o ?? p) ?? x`
+                // it reads `o`'s or `p`'s, which one view can't say: no view.
+                ExprKind::NullCoalesce { value: inner, .. }
+                    if !self.views_an_element(base) && !matches!(inner.kind, ExprKind::NullCoalesce { .. }) =>
+                {
                     forced = true;
                     base = inner;
                 }
