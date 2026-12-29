@@ -317,6 +317,28 @@ impl ToDiagnostic for crate::ResolveError {
                  you [struct.modules/IM8]"
             )),
 
+            GlobClash { name, offers } => {
+                let modules: Vec<String> = offers.iter().map(|(m, _)| format!("`import {m}.*`")).collect();
+                let first = &offers[0].0;
+                let mut d = Diagnostic::error(format!(
+                    "`{name}` is offered by both {}",
+                    modules.join(" and ")
+                ))
+                .with_code("E0232")
+                .with_primary(self.span, format!("which `{name}`?"));
+                for (module, at) in offers {
+                    d = d.with_secondary(*at, format!("`{module}` has a `{name}`"));
+                }
+                d.with_fix(format!("import {first}.{name}"))
+                    .with_help(format!(
+                        "or name the module at the use: `{first}.{name}`, with `import {first}`"
+                    ))
+                    .with_why(
+                        "two globs may offer one name, but a use has to mean one item, and \
+                         nothing in the source says which [struct.modules/IM6]",
+                    )
+            }
+
             TwoEntryPoints { first, first_span, second } => {
                 Diagnostic::error(format!("two entry points: `{first}` and `{second}`"))
                     .with_code("E0229")

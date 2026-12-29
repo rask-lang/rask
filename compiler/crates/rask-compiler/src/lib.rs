@@ -1222,11 +1222,13 @@ fn check_package_scoped(
         exports.extend(c.exports);
         diags.extend(c.diagnostics);
     }
-    for (_, decls) in merged {
+    // Per package: what one package declares or imports says nothing about
+    // another's globs.
+    package_scope::expand_stdlib_globs(&mut pkg_ctx.all_decls);
+    for (_, mut decls) in merged {
+        package_scope::expand_stdlib_globs(&mut decls);
         pkg_ctx.all_decls.extend(decls);
     }
-
-    package_scope::expand_stdlib_globs(&mut pkg_ctx.all_decls);
 
     // --- Build configuration into `comptime` code (CC1) ---
     // After the merge, so a dependency's `comptime if` is settled too.

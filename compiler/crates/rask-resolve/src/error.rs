@@ -129,6 +129,10 @@ impl ResolveError {
         Self { kind: ResolveErrorKind::ImportedTwice { name, first, second, first_span }, span }
     }
 
+    pub fn glob_clash(name: String, offers: Vec<(String, Span)>, span: Span) -> Self {
+        Self { kind: ResolveErrorKind::GlobClash { name, offers }, span }
+    }
+
     pub fn no_such_stdlib_export(
         module: String,
         symbol: String,
@@ -273,6 +277,11 @@ pub enum ResolveErrorKind {
 
     #[error("`{name}` is imported twice")]
     ImportedTwice { name: String, first: String, second: String, first_span: Span },
+
+    /// IM6: a use of a name two glob imports offer with different items.
+    /// `offers` is each glob's module and where its import is written.
+    #[error("`{name}` could be either of two glob imports' items")]
+    GlobClash { name: String, offers: Vec<(String, Span)> },
 
     #[error("cannot define `{name}` because it shadows a built-in; built-in types and functions cannot be redefined")]
     ShadowsBuiltin { name: String },

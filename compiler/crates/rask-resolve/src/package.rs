@@ -1176,6 +1176,21 @@ impl PackageRegistry {
             .collect();
         let mut imports: HashMap<PackageId, rask_ast::package::PackageImports> = HashMap::new();
         for p in self.packages() {
+            // A name imported by name wins over a glob's (modules/IM6),
+            // whichever line comes first, and so does one from the stdlib,
+            // which binds nothing here. Two globs offering one name keep the
+            // first: a use of it is the resolver's error, and a re-export of
+            // one item through both means the same either way.
+            let explicit: HashSet<String> = p
+                .all_decls()
+                .filter_map(|d| match &d.kind {
+                    DeclKind::Import(i) if !i.is_glob => {
+                        Some(i.alias.clone().unwrap_or_else(|| i.path.last().cloned().unwrap_or_default()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let mut globbed: Vec<(String, (PackageId, String))> = Vec::new();
             for decl in p.all_decls() {
                 let DeclKind::Import(import) = &decl.kind else { continue };
                 let path = &import.path;
@@ -1185,7 +1200,9 @@ impl PackageRegistry {
                 if len == path.len() {
                     if import.is_glob {
                         for name in names.into_iter().flatten() {
-                            entry.names.insert(name.clone(), (pkg, name.clone()));
+                            if !explicit.contains(name) {
+                                globbed.push((name.clone(), (pkg, name.clone())));
+                            }
                         }
                     } else {
                         let binding = import.alias.clone().unwrap_or_else(|| path[len - 1].clone());
@@ -1197,6 +1214,12 @@ impl PackageRegistry {
                         let binding = import.alias.clone().unwrap_or_else(|| name.clone());
                         entry.names.insert(binding, (pkg, name.clone()));
                     }
+                }
+            }
+            if !globbed.is_empty() {
+                let entry = imports.entry(p.id).or_default();
+                for (name, item) in globbed {
+                    entry.names.entry(name).or_insert(item);
                 }
             }
         }

@@ -61,6 +61,23 @@ fn nearest_name<'a>(symbol: &str, candidates: impl Iterator<Item = &'a str>) -> 
         .map(|(_, name)| name.to_string())
 }
 
+/// One item a glob import offers under a name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum GlobItem {
+    /// A dependency's public declaration.
+    Package(SymbolId),
+    /// A stdlib module's member, by module.
+    Stdlib(String),
+}
+
+/// What a glob-offered name binds to in one package.
+#[derive(Debug, Clone)]
+enum GlobPick {
+    Bind(GlobItem),
+    /// Different items; each glob's module and where it's imported.
+    Clash(Vec<(String, Span)>),
+}
+
 pub struct Resolver {
     symbols: SymbolTable,
     decl_symbols: HashMap<NodeId, SymbolId>,
@@ -134,6 +151,13 @@ pub struct Resolver {
     /// Where each `import a.b.Name` in a package's scope came from, so a
     /// second import of the same name from somewhere else is caught.
     import_origins: HashMap<(ScopeId, String), (Vec<String>, Span)>,
+    /// What each glob-offered name in a package's scope binds to, decided once
+    /// the package's declarations and imports are all known (modules/IM6). A
+    /// name the package declares or imports by name has no entry: that wins.
+    glob_picks: HashMap<(ScopeId, String), GlobPick>,
+    /// Names whose clash has been reported, so each is reported at its first
+    /// use only.
+    reported_glob_clashes: HashSet<(ScopeId, String)>,
     /// Type-parameter names in scope, innermost frame last.
     ///
     /// IM1's annotation check reads type strings by name, and a type parameter
@@ -246,6 +270,8 @@ impl Resolver {
             failed_imports: HashSet::new(),
             imported_type_names: HashMap::new(),
             import_origins: HashMap::new(),
+            glob_picks: HashMap::new(),
+            reported_glob_clashes: HashSet::new(),
             type_param_scopes: Vec::new(),
             reported_missing_imports: HashSet::new(),
             lazy_imports: HashMap::new(),
@@ -1121,10 +1147,97 @@ impl Resolver {
                 self.package_exports.entry(pkg).or_default().insert(name, sym);
             }
         }
+        if !self.stdlib_mode {
+            self.pick_glob_names(&rest);
+        }
         for decl in rest {
             self.collect_declaration(decl);
         }
         self.scopes.enter(ScopeId::GLOBAL);
+    }
+
+    /// Decide, per package, what each name a glob import offers binds to
+    /// (modules/IM6): nothing, when the package declares the name or imports
+    /// it by name; the item, when every glob offering the name offers the same
+    /// one; a clash reported at the name's first use, when they differ.
+    ///
+    /// Decided before any import binds, so the answer doesn't depend on the
+    /// order files or import lines come in.
+    fn pick_glob_names(&mut self, decls: &[&Decl]) {
+        let mut taken: HashSet<(ScopeId, String)> = HashSet::new();
+        let mut offers: Vec<((ScopeId, String), GlobItem, String, Span)> = Vec::new();
+        for &decl in decls {
+            let scope = self.top_level_scope(decl);
+            let DeclKind::Import(import) = &decl.kind else {
+                let name = match &decl.kind {
+                    DeclKind::Extern(e) => Some(e.name.clone()),
+                    _ => decl.name().map(str::to_string),
+                };
+                if let Some(name) = name {
+                    taken.insert((scope, name));
+                }
+                continue;
+            };
+            let path = &import.path;
+            if import.from_glob {
+                let (Some(module), Some(name)) = (path.first(), path.get(1)) else { continue };
+                offers.push(((scope, name.clone()), GlobItem::Stdlib(module.clone()), module.clone(), decl.span));
+                continue;
+            }
+            if !import.is_glob {
+                if let Some(last) = path.last() {
+                    taken.insert((scope, import.alias.clone().unwrap_or_else(|| last.clone())));
+                }
+                continue;
+            }
+            let importer = self.file_package_ids.get(&decl.span.file_id).copied();
+            let Some((pkg, _)) = self.import_index.package(path, importer).filter(|(_, n)| *n == path.len()) else {
+                continue;
+            };
+            let module = path.join(".");
+            for (name, &sym) in self.package_exports.get(&pkg).into_iter().flatten() {
+                offers.push(((scope, name.clone()), GlobItem::Package(sym), module.clone(), decl.span));
+            }
+        }
+        let mut by_name: HashMap<(ScopeId, String), Vec<(GlobItem, String, Span)>> = HashMap::new();
+        for (key, item, module, span) in offers {
+            if taken.contains(&key) {
+                continue;
+            }
+            let seen = by_name.entry(key).or_default();
+            if !seen.iter().any(|(i, _, _)| *i == item) {
+                seen.push((item, module, span));
+            }
+        }
+        for (key, mut items) in by_name {
+            let pick = if items.len() == 1 {
+                GlobPick::Bind(items.pop().expect("one item").0)
+            } else {
+                items.sort_by_key(|(_, _, span)| (span.file_id, span.start));
+                GlobPick::Clash(items.into_iter().map(|(_, module, span)| (module, span)).collect())
+            };
+            self.glob_picks.insert(key, pick);
+        }
+    }
+
+    /// Whether a glob import binds `name` to `item` in the current package.
+    fn glob_binds(&self, name: &str, item: &GlobItem) -> bool {
+        matches!(
+            self.glob_picks.get(&(self.scopes.top_level(), name.to_string())),
+            Some(GlobPick::Bind(bound)) if bound == item
+        )
+    }
+
+    /// Report a use of a name two globs offer with different items, once per
+    /// name. Whether it was such a use.
+    fn report_glob_clash(&mut self, name: &str, span: Span) -> bool {
+        let key = (self.scopes.top_level(), name.to_string());
+        let Some(GlobPick::Clash(offers)) = self.glob_picks.get(&key) else { return false };
+        let offers = offers.clone();
+        if self.reported_glob_clashes.insert(key) {
+            self.errors.push(ResolveError::glob_clash(name.to_string(), offers, span));
+        }
+        true
     }
 
     /// Declare one top-level declaration. Returns the symbol of a function,
@@ -1811,6 +1924,9 @@ impl Resolver {
                     // Glob import: bring all public symbols directly into scope
                     if let Some(exports) = self.package_exports.get(&pkg_id).cloned() {
                         for (name, sym_id) in &exports {
+                            if !self.glob_binds(name, &GlobItem::Package(*sym_id)) {
+                                continue;
+                            }
                             if let Err(e) = self.scopes.define(name.clone(), *sym_id, span) {
                                 self.errors.push(e);
                             }
@@ -1858,7 +1974,10 @@ impl Resolver {
             // `import liba.Cat` and `import libb.Cat` both bind `Cat`; the
             // second used to replace the first without a word. The same import
             // written twice is harmless.
-            if !self.stdlib_mode {
+            if import_decl.from_glob && !self.glob_binds(&binding_name, &GlobItem::Stdlib(pkg_name.clone())) {
+                return;
+            }
+            if !self.stdlib_mode && !import_decl.from_glob {
                 let key = (self.scopes.top_level(), binding_name.clone());
                 let module = path[..path.len() - 1].to_vec();
                 match self.import_origins.get(&key) {
@@ -2455,6 +2574,9 @@ impl Resolver {
         if local {
             return;
         }
+        if self.scopes.lookup(root).is_none() {
+            self.report_glob_clash(root, span);
+        }
         self.used_names.insert((pkg, root.to_string()));
     }
 
@@ -2955,6 +3077,9 @@ impl Resolver {
     /// Report `name` as needing an import, once. True when it did.
     fn report_missing_import(&mut self, name: &str, span: Span) -> bool {
         self.note_use(name, span);
+        if !self.stdlib_mode && self.scopes.lookup(name).is_none() && self.report_glob_clash(name, span) {
+            return true;
+        }
         let Some(module) = self.needs_import_from(name) else { return false };
         if !self.reported_missing_imports.insert(name.to_string()) {
             // Already said. Still "yes, this name needs an import" for callers
@@ -3929,6 +4054,7 @@ mod tests {
                 is_glob,
                 is_lazy,
                 implicit: false,
+                from_glob: false,
                 member_span: None,
             }),
             span: Span::new(0, 10),

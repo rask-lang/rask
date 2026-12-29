@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+// Both globs offer `who`, `label` and `Tag`, and `math.*` and `libb.*` both
+// offer `sin`. Unused, `who` and `sin` are fine; `label` is declared here and
+// `Tag` and `who` are imported by name in pick.rk, so those win.
+import liba.*
+import libb.*
+import math.*
+
+func label() -> string {
+    return "app label"
+}
+
+func main() {
+    println(a_only())
+    println(b_only())
+    println(label())
+    let t: Tag = make_tag()
+    println(t.text)
+    println(chosen())
+    println("{cos(0.0)}")
+}
