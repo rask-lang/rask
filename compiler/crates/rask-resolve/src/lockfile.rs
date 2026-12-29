@@ -80,7 +80,8 @@ impl LockFile {
 
         for pkg in registry.packages() {
             if root_ids.contains(&pkg.id) { continue; }
-            if !pkg.is_external { continue; }
+            // A dependency's sub-package is part of the dependency's entry.
+            if !pkg.is_external || pkg.path.len() > 1 { continue; }
             if !seen.insert(pkg.name.clone()) { continue; }
 
             let version = pkg.manifest.as_ref()
@@ -176,7 +177,8 @@ impl LockFile {
 
         for pkg in registry.packages() {
             if pkg.id == root_id { continue; }
-            if !pkg.is_external { continue; }
+            // A dependency's sub-package is part of the dependency's entry.
+            if !pkg.is_external || pkg.path.len() > 1 { continue; }
 
             if let Some(locked_pkg) = locked.get(pkg.name.as_str()) {
                 let Some(locked_sum) = &locked_pkg.checksum else { continue };

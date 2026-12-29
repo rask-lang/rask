@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+public func via_spawn() -> string {
+    let h = Thread.spawn { println("lib") }
+    let _ = h.join()
+    return "joined"
+}

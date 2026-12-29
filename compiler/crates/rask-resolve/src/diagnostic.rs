@@ -304,6 +304,19 @@ impl ToDiagnostic for crate::ResolveError {
                 }
             }
 
+            ImportedTwice { name, first, second, first_span } => Diagnostic::error(format!(
+                "`{name}` is imported from both `{first}` and `{second}`"
+            ))
+            .with_code("E0231")
+            .with_primary(self.span, format!("a second `{name}`"))
+            .with_secondary(*first_span, format!("`{name}` from `{first}`"))
+            .with_fix(format!("import {second}.{name} as Other{name}"))
+            .with_why(format!(
+                "one name, one meaning: with both in scope nothing in the source \
+                 says which `{name}` a use means, and the compiler would be picking for \
+                 you [struct.modules/IM8]"
+            )),
+
             TwoEntryPoints { first, first_span, second } => {
                 Diagnostic::error(format!("two entry points: `{first}` and `{second}`"))
                     .with_code("E0229")

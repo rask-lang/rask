@@ -1513,6 +1513,9 @@ struct Take {
     into: Option<Owner>,
     /// The pattern's name for `path` (`a` for `p.a`).
     named: Option<String>,
+    /// The part moves only at this generic instance's type: a view the
+    /// body as written copies (`View::by_instance`).
+    by_instance: bool,
 }
 
 /// What took the part a read moved out (`field_moves`): the name it was
@@ -1613,6 +1616,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
     let replaces = &program.replaces;
     let mut takes: Vec<Take> = Vec::new();
     let mut made: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+    let mut walks_astray = Vec::new();
     for (bi, b) in func.blocks.iter().enumerate() {
         for (si, stmt) in b.statements.iter().enumerate() {
             let mut here = Vec::new();
@@ -1621,7 +1625,16 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
                     if let (Some(m), Some(MirOperand::Local(a)), Some(MirOperand::Constant(MirConst::Int(n)))) =
                         (func.field_moves.get(d), args.first(), args.get(1))
                     {
-                        here.push(Take { region: frame.written(*a, 0, *n as u32), path: m.path.clone(), at: m.at, into: taker(frame, modes, *d), named: None });
+                        let region = taken_from(frame, *a, *n);
+                        if m.walk && !walk_lands(frame, replaces, region, m.at) {
+                            walks_astray.push(Finding::BoxTakenFromPart {
+                                path: m.path.clone(),
+                                root: frame.name_of(region.root).unwrap_or_else(|| m.path.clone()),
+                                at: m.at,
+                            });
+                            continue;
+                        }
+                        here.push(Take { region, path: m.path.clone(), at: m.at, into: taker(frame, modes, *d), named: None, by_instance: false });
                     }
                 }
                 // `o.bag.finish()` with `finish(take self)`: the call takes
@@ -1635,6 +1648,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
                         at: stmt.span,
                         into: Some(Owner::TakeArg(written)),
                         named: None,
+                        by_instance: func.views[&v].by_instance,
                     });
                 }
             }
@@ -1649,12 +1663,12 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
                     }
                     let path = part.shown.clone().or_else(|| frame.name_of(l)).unwrap_or_else(|| part.from.clone());
                     let named = frame.name_of(l).filter(|n| part.shown.is_some() && *n != path);
-                    here.push(Take { region, path, at: stmt.span, into: Some(into.clone()), named });
+                    here.push(Take { region, path, at: stmt.span, into: Some(into.clone()), named, by_instance: false });
                 }
             }
             for (v, into) in frame.stored(stmt, modes, program) {
                 if moves_a_part(frame, v) && !refilled_by_its_statement(frame, replaces, v) {
-                    here.push(Take { region: frame.region(v).expect("moves_a_part has a region"), path: func.views[&v].path.clone(), at: stmt.span, into: Some(into), named: None });
+                    here.push(Take { region: frame.region(v).expect("moves_a_part has a region"), path: func.views[&v].path.clone(), at: stmt.span, into: Some(into), named: None, by_instance: func.views[&v].by_instance });
                 }
             }
             if !here.is_empty() {
@@ -1665,7 +1679,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
         }
     }
     if takes.is_empty() {
-        return Vec::new();
+        return walks_astray;
     }
 
     // What a statement reads, with every argument of a call read whole: a
@@ -1688,7 +1702,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
         match &stmt.kind {
             MirStmtKind::Call { func: callee, args, .. } if callee.is_native(crate::runtime_ops::FIELD_TAKE) => {
                 if let (Some(MirOperand::Local(a)), Some(MirOperand::Constant(MirConst::Int(n)))) = (args.first(), args.get(1)) {
-                    out.push(frame.written(*a, 0, *n as u32));
+                    out.push(taken_from(frame, *a, *n));
                 }
             }
             // Handing a value on uses all of it. A borrowed argument reads
@@ -1862,6 +1876,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
                 named: take.named.clone(),
                 write,
                 at,
+                by_instance: take.by_instance,
             });
         });
     }
@@ -1883,7 +1898,33 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
         .collect();
     let mut keep = inner.into_iter().map(|i| !i);
     found.retain(|_| keep.next().unwrap_or(true));
+    found.extend(walks_astray);
     found
+}
+
+/// What a `rask_field_take` of `n` bytes from `a` empties. Out of a box
+/// (`mut b = *hb`) the hole is the box's contents, which a write over the
+/// box's slot replaces whole: `h.t = *n` with `n` the box at `h.t.a`.
+fn taken_from(frame: &Frame, a: LocalId, n: i64) -> Region {
+    let len = match frame.func.local_ty(a) {
+        Some(t @ MirType::Heap(_)) => rask_layout::size_of(t, frame.target),
+        _ => n as u32,
+    };
+    frame.written(a, 0, len)
+}
+
+/// Whether the assignment around the read at `at` writes over all of the
+/// box the read takes from (`region`): `h.t = *n` with `n` the box at
+/// `h.t.a` does, `h.u = *n` doesn't. The take itself writes through the
+/// box, so it doesn't count.
+fn walk_lands(frame: &Frame, replaces: &Replaces, region: Region, at: Span) -> bool {
+    frame.func.blocks.iter().flat_map(|b| &b.statements).any(|s| {
+        !matches!(&s.kind, MirStmtKind::Call { func, .. } if func.is_native(crate::runtime_ops::FIELD_TAKE))
+            && s.span.start <= at.start
+            && at.end <= s.span.end
+            && (matches!(&s.kind, MirStmtKind::Assign { dst, .. } if *dst == region.root)
+                || frame.refills(s, replaces).iter().any(|w| w.covers(region)))
+    })
 }
 
 /// What changes the size, order or whole value of a collection inside a
@@ -2240,6 +2281,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
                         owner,
                         to: Some(modes.written(f)),
                         again: super::runs_again(func, block),
+                        by_instance: false,
                     });
                     gave_away = Some(v);
                 }
@@ -2261,7 +2303,12 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     // (`Vec.max_by_key` forwarding to its sequence) lends what it returns.
     let lends_from = func.lends_from.and_then(|i| func.params.get(i)).map(|p| p.id);
     for b in &func.blocks {
-        let MirTerminatorKind::Return { value: Some(op) } = &b.terminator.kind else { continue };
+        // A `return` under an `ensure` runs the cleanups, then returns.
+        let (MirTerminatorKind::Return { value: Some(op) } | MirTerminatorKind::CleanupReturn { value: Some(op), .. }) =
+            &b.terminator.kind
+        else {
+            continue;
+        };
         let Some(v) = frame.view_op(op) else { continue };
         if matches!(func.views[&v].kind, ViewKind::Box { .. }) {
             found.push(Finding::ViewStored { view: view(v), into: Owner::Returned, at: b.terminator.span, kept: None });
@@ -2283,6 +2330,16 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
         }
         if let Some(owner) = frame.owner_of(v) {
             found.push(Finding::ViewReturned { view: view(v), at: b.terminator.span, owner });
+            continue;
+        }
+        // A field read out of something that can't lose a part (what a `Heap`
+        // holds, a resource) is still the owner's when the frame frees it,
+        // returned as it is or wrapped (`return c` from a `-> Big?`).
+        let read = frame.wrapped_view(v).unwrap_or(v);
+        if matches!(func.views[&read].kind, ViewKind::Field) && !moves_a_part(&frame, read) {
+            if let Some(kept) = frame.region(read).and_then(|r| kept_whole(&frame, r.root)) {
+                found.push(Finding::ViewStored { view: view(read), into: Owner::Returned, at: b.terminator.span, kept: Some(kept) });
+            }
         }
     }
 

@@ -322,6 +322,22 @@ impl TypeChecker {
                 })
                 .collect()
         };
+        // A type built from the body's own parameters copies in the body when
+        // its fields do (type.generics/G1b): `Pair<T>` with `T: Copy` meets
+        // `U: Copy` here, and each call is checked again at its own size.
+        // The checker below sees no parameters, so it would call `T` unknown.
+        let interfaces: Vec<_> = if ty.mentions_type_param(&|n| param_bounds.contains_key(n)) {
+            let param_is_copy = |n: &str| {
+                param_bounds
+                    .get(n)
+                    .is_some_and(|bs| bs.iter().any(|b| crate::interfaces::bound_implies_copy(&self.types.interface_name(b))))
+            };
+            let copies = self.types.copy_verdict_with(&ty, &|n| param_bounds.contains_key(n), &param_is_copy)
+                == crate::CopyVerdict::Copy;
+            interfaces.into_iter().filter(|t| !(copies && self.types.interface_name(t) == "Copy")).collect()
+        } else {
+            interfaces
+        };
         let bound = crate::interfaces::InterfaceBound::new("_", interfaces);
         if let Err(errs) = crate::interfaces::verify_instantiation(&self.types, &ty, std::slice::from_ref(&bound), span) {
             for e in errs {

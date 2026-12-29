@@ -116,6 +116,13 @@ pub enum OwnershipErrorKind {
         kept: Option<KeptWhole>,
     },
 
+    /// mem.heap/HP3: `h.u = *n`, with `n` a box `h` holds: the payload
+    /// leaves the box only to a write over the place holding it.
+    BoxTakenFromPart {
+        path: String,
+        root: String,
+    },
+
     /// mem.borrowing/S1, S3: a non-Copy field read handed to something that
     /// owns what it holds: `out.items = src.items`, `Bag(items: src.items)`,
     /// `v.push(src.items)`. The read is a view, so the two would be one value
@@ -856,6 +863,20 @@ pub enum OwnershipErrorKind {
         /// Generic functions from the call down to the one with the problem.
         chain: Vec<String>,
         /// `T = Conn`.
+        type_args: String,
+        /// What re-checking the body found, and where in the body.
+        inner: Box<OwnershipErrorKind>,
+        inner_span: Span,
+    },
+
+    /// mem.value/CP5 per instantiation (#2518): a generic body uses a value
+    /// again after handing it on, fine where its type copies (`Pair<T>` at
+    /// `T = i32`), and this call makes it one over 16 bytes, which moves.
+    /// Reported at the call, since the call is what made it wrong.
+    MovesInGenericInstance {
+        /// Generic functions from the call down to the one with the problem.
+        chain: Vec<String>,
+        /// `T = i128`.
         type_args: String,
         /// What re-checking the body found, and where in the body.
         inner: Box<OwnershipErrorKind>,

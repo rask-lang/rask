@@ -382,8 +382,11 @@ impl<'a> MirLowerer<'a> {
     /// call, which is what happened before this question was asked at all.
     fn receiver_is_copy_scalar(&self, object: &Expr) -> bool {
         use rask_types::Type;
+        // A newtype that writes no `clone` clones as what it wraps: `T` bound
+        // to `type Id = i64` is an `i64` here.
+        let ty = self.ctx.lookup_raw_type(object.id).map(|t| self.ctx.type_defs.clone_as(&t));
         matches!(
-            self.ctx.lookup_raw_type(object.id).as_deref(),
+            ty.as_ref(),
             Some(
                 Type::Bool
                     | Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128 | Type::Isize
@@ -1540,6 +1543,14 @@ impl<'a> MirLowerer<'a> {
         let borrowed = smut.is_none() && !agg_mut && sig.is_some_and(|s| !s.takes.contains(&param));
         let (op, mir_ty) = match lowered {
             Some(r) => r,
+            // `keep.push(*hb)` gives the payload away: out of a box this
+            // function owns it moves, leaving the box to free empty; out of
+            // a lent one it is a view the ownership check refuses to give.
+            None if sig.is_some() && !borrowed && smut.is_none() && !agg_mut
+                && matches!(arg.kind, ExprKind::Unary { op: UnaryOp::Deref, .. }) =>
+            {
+                self.lower_moved_value(arg, None)?
+            }
             None => {
                 let outer = std::mem::replace(&mut self.borrowed_arg, borrowed.then_some(arg.id));
                 let r = self.lower_call_arg(arg, smut.as_ref(), agg_mut);
@@ -2318,7 +2329,7 @@ impl<'a> MirLowerer<'a> {
             let synthetic = Expr {
                 id: expr.id,
                 span: expr.span,
-                kind: ExprKind::Field { object: Box::new(object.clone()), field: name, reflected: false },
+                kind: ExprKind::Field { object: Box::new(object.clone()), field: name, reflected: false, type_args: Vec::new() },
             };
             self.lower_expr(&synthetic)
         }
@@ -3746,12 +3757,12 @@ impl<'a> MirLowerer<'a> {
         let (root, fields) = Self::peel_field_path(expr);
         if let Some(root) = root.name() {
             let path = std::iter::once(root).chain(fields).collect::<Vec<_>>().join(".");
-            self.builder.note_field_move(dst, crate::FieldMove { path, at: expr.span, refilled, bound: None });
+            self.builder.note_field_move(dst, crate::FieldMove { path, at: expr.span, refilled, bound: None, walk: false });
         }
         Ok((MirOperand::Local(dst), fty))
     }
 
-    /// A value going into a binding: `let x = e`, `x = e`.
+    /// A value going into a binding: `mut x = e`, `x = e` (`into` is `x`).
     ///
     /// `rest = *next` on a `Heap` of something that owns parts moves the
     /// payload out of the block. Read as a place, `*next` is the block's
@@ -3759,7 +3770,7 @@ impl<'a> MirLowerer<'a> {
     /// the walk moved on, one leaked block per list cell. The payload's bytes
     /// are taken out instead and the block left zeroed, so the block goes
     /// with whoever holds `next` and releases as an empty block.
-    pub(super) fn lower_moved_value(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
+    pub(super) fn lower_moved_value(&mut self, expr: &Expr, into: Option<&str>) -> Result<TypedOperand, LoweringError> {
         let ExprKind::Unary { op: UnaryOp::Deref, operand } = &expr.kind else {
             return self.lower_expr(expr);
         };
@@ -3769,6 +3780,31 @@ impl<'a> MirLowerer<'a> {
             .is_some_and(|t| !self.ctx.is_copy(&t));
         if !moves {
             return self.lower_expr(expr);
+        }
+        // Only a box this function owns outright gives its payload up
+        // (mem.ownership/O12, O14). One it was lent, one reached through a
+        // `mutate` parameter, a field or an element goes back whole, so the
+        // read stays a view and the ownership check refuses taking it.
+        // The walk `rest = *next` or `h.t = *n`, with the box inside what
+        // the assignment writes over, takes from the box and writes over it
+        // in the same step: the hole goes with the old value. `into` is the
+        // variable the assignment writes into; the ownership check confirms
+        // the write covers the box (`h.u = *n` doesn't).
+        // A box a call just made (`*mk()`, `*hb.clone()`) is this
+        // expression's alone: the payload leaves it and the empty block is
+        // freed with the temporary.
+        let fresh = matches!(operand.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. });
+        let local = operand.name().and_then(|n| self.locals.get(n)).map(|&(id, _)| id);
+        let outright = fresh || local.is_some_and(|id| !self.builder.reads_elsewhere(id));
+        // The box named in place, `rest.next!` or `h.t.a!`, is inside
+        // whatever the path starts at.
+        let place_root = match local {
+            Some(id) => self.builder.view(id).map(|v| v.root.clone()),
+            None => Self::box_place_root(operand).filter(|n| self.locals.contains_key(*n)).map(str::to_string),
+        };
+        let walk = !outright && into.is_some_and(|into| place_root.as_deref() == Some(into));
+        if !outright && !walk {
+            return self.lower_payload_view(expr);
         }
         let (block, block_ty) = self.lower_expr(operand)?;
         let MirType::Heap(payload) = block_ty else {
@@ -3785,6 +3821,91 @@ impl<'a> MirLowerer<'a> {
             func: crate::runtime_ops::field_take(),
             args: vec![block, MirOperand::Constant(MirConst::Int(size as i64))],
         }));
+        // The box is empty until a new payload goes in: reading `*hb` again
+        // is reading a moved-out part, as `p.f` is after `mut x = p.f`.
+        if Self::box_place_root(operand).is_some_and(|n| self.locals.contains_key(n)) {
+            let path = format!("*{}", Self::place_text(operand));
+            self.builder.note_field_move(dst, crate::FieldMove { path, at: expr.span, refilled: false, bound: None, walk });
+        }
+        Ok((MirOperand::Local(dst), payload))
+    }
+
+    /// The variable a box named in place starts at: `hb`, `s.h`, `rest.next!`.
+    fn box_place_root(operand: &Expr) -> Option<&str> {
+        let peeled = match &operand.kind {
+            ExprKind::Unwrap { expr: inner, .. } => inner.as_ref(),
+            _ => operand,
+        };
+        Self::peel_field_path(peeled).0.name()
+    }
+
+    /// `let c = *hb` on a `Heap` of something that owns parts borrows the
+    /// payload where the block keeps it (mem.heap/HP3), as `let c = s.v`
+    /// borrows a field: `c` reads the block in place, `hb` still owns and
+    /// frees it, and the views check holds `hb` still while `c` lives.
+    /// Lowered as the box itself under the payload's type, `c` was a second
+    /// owner of the block; taken out (`lower_moved_value`), it emptied the
+    /// box behind its owner's back (#2513).
+    pub(super) fn lower_payload_view(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
+        let ExprKind::Unary { op: UnaryOp::Deref, operand } = &expr.kind else {
+            return self.lower_expr(expr);
+        };
+        if matches!(operand.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) {
+            return self.lower_moved_value(expr, None);
+        }
+        let Some(ty) = self.ctx.lookup_raw_type(expr.id) else { return self.lower_expr(expr) };
+        let base = match &operand.kind {
+            ExprKind::Unwrap { expr: inner, .. } => Self::peel_field_path(inner).0,
+            _ => Self::peel_field_path(operand).0,
+        };
+        let named = base.name().filter(|n| self.locals.contains_key(*n)).map(str::to_string);
+        // A box an element holds (`*v[0]`, `*m["a"]`) is lent with the
+        // element: the payload is on the element's loan.
+        if named.is_none() && !matches!(base.kind, ExprKind::Index { .. }) {
+            return self.lower_expr(expr);
+        }
+        if self.ctx.is_copy(&ty) || self.ctx.type_defs.is_linear_value(&ty) {
+            return self.lower_expr(expr);
+        }
+        let (block, block_ty) = self.lower_expr(operand)?;
+        let MirType::Heap(payload) = block_ty else {
+            return self.lower_expr(expr);
+        };
+        let payload = *payload;
+        if !payload.passed_by_address() {
+            return self.lower_expr(expr);
+        }
+        let (root, path, kind) = match named {
+            Some(root) => (root, Self::place_text(operand), crate::ViewKind::Field),
+            None => {
+                let lent = match &block {
+                    MirOperand::Local(b) => self.builder.view(*b).cloned(),
+                    _ => None,
+                };
+                // Not on a loan (an element the container doesn't lend):
+                // `*b` on a block of an aggregate is the block's address.
+                let Some(lent) = lent else { return Ok((block, payload)) };
+                (lent.root, lent.path, lent.kind)
+            }
+        };
+        let size = rask_layout::size_of(&payload, self.ctx.target());
+        let dst = self.builder.alloc_temp(payload.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst,
+            rvalue: MirRValue::Field { base: block, field_index: 0, byte_offset: Some(0), access: FieldAccess::InPlace(size) },
+        }));
+        let view = crate::View {
+            path: format!("*{path}"),
+            root,
+            ty: self.ctx.type_defs.display_type_names(&ty).to_string(),
+            at: expr.span,
+            bound: None,
+            mutable: false,
+            kind,
+            by_instance: self.ctx.moves_by_instance(expr.id),
+        };
+        self.builder.note_view(dst, view);
+        self.expr_views.insert(expr.id, dst);
         Ok((MirOperand::Local(dst), payload))
     }
 
@@ -3813,6 +3934,7 @@ impl<'a> MirLowerer<'a> {
             ExprKind::Field { object, field, .. } => format!("{}.{field}", Self::place_text(object)),
             ExprKind::OptionalField { object, field } => format!("{}?.{field}", Self::place_text(object)),
             ExprKind::Unwrap { expr: inner, .. } => format!("{}!", Self::place_text(inner)),
+            ExprKind::Unary { op: UnaryOp::Deref, operand } => format!("(*{})", Self::place_text(operand)),
             ExprKind::Index { object, index } => {
                 let i = match &index.kind {
                     ExprKind::Int(n, _) => n.to_string(),
@@ -3838,8 +3960,11 @@ impl<'a> MirLowerer<'a> {
             _ => &ty,
         };
         // A link copies. A field of type `T` is judged by the generic body,
-        // which can't tell.
-        if !self.ctx.declared_moves(expr.id) || self.ctx.is_copy(read) || self.ctx.is_link_type(&ty) {
+        // which can't tell. One the body copies and this instance moves (a
+        // `Pair<T>` field at `T = i128`) is a view here, blamed on the call
+        // (type.generics/G1b).
+        let by_instance = self.ctx.moves_by_instance(expr.id);
+        if !(self.ctx.declared_moves(expr.id) || by_instance) || self.ctx.is_copy(read) || self.ctx.is_link_type(&ty) {
             return;
         }
         // The receiver of a `.clone()` that is a byte copy stands in for the
@@ -3865,6 +3990,12 @@ impl<'a> MirLowerer<'a> {
                 ExprKind::Unwrap { expr: inner, .. } if self.viewing_local(base).is_none() => {
                     forced = true;
                     base = inner;
+                }
+                // `(*hb).v` reads the storage of the block `hb` owns
+                // (mem.heap/HP3): a view of `hb`, which can't lose it.
+                ExprKind::Unary { op: UnaryOp::Deref, operand } if operand.name().is_some_and(|n| matches!(self.locals.get(n), Some((_, MirType::Heap(_))))) => {
+                    forced = true;
+                    base = operand;
                 }
                 _ => break,
             }
@@ -3912,6 +4043,7 @@ impl<'a> MirLowerer<'a> {
             bound: None,
             mutable: false,
             kind: crate::ViewKind::Field,
+            by_instance,
         };
         self.builder.note_view(*t, view);
         self.expr_views.insert(expr.id, *t);
@@ -4012,6 +4144,7 @@ impl<'a> MirLowerer<'a> {
             bound: None,
             mutable: false,
             kind: crate::ViewKind::Element { holder, lender },
+            by_instance: self.ctx.moves_by_instance(expr.id),
         };
         self.builder.note_view(*t, view);
         self.expr_views.insert(expr.id, *t);
@@ -4123,7 +4256,7 @@ impl<'a> MirLowerer<'a> {
                     kind: ExprKind::Field {
                         object: Box::new(g),
                         field: field.to_string(),
-                        reflected: false,
+                        reflected: false, type_args: Vec::new(),
                     },
                 });
             }
@@ -4951,6 +5084,7 @@ impl<'a> MirLowerer<'a> {
                                     bound: None,
                                     mutable: false,
                                     kind: crate::ViewKind::Field,
+                                    by_instance: false,
                                 };
                                 self.builder.note_view(tmp, view);
                             }
@@ -7720,25 +7854,8 @@ impl<'a> MirLowerer<'a> {
             return Ok(handled);
         }
 
-        // CALL6: what dispatch actually resolved to, when MIR can confirm the
-        // type exists here. The confirmation matters — the record is written
-        // before monomorphization, so a receiver typed as a bare type parameter
-        // (`T`) would otherwise mangle to `T_method`. Anything unconfirmed falls
-        // through to the guessing chain below, so this can only add precision.
-        let recorded_prefix = self.ctx.recorded_prefix(expr.id).filter(|prefix| {
-            // The one thing the record can't be trusted for: it's written
-            // before monomorphization, so a receiver still typed as one of
-            // this function's type parameters would mangle to `T_method`.
-            // Which names those are comes from the declarations, so
-            // `Output_method` is dropped as surely as `T_method` (#1566).
-            //
-            // Nothing else needs confirming. Requiring the type to also
-            // declare the method in a stub sounded safer and wasn't — it
-            // rejected `string.push_str`, which codegen has and no stub
-            // declares, sending a call the checker had already resolved back
-            // to the guessing chain.
-            !self.ctx.is_own_type_param(prefix.trim())
-        })
+        // CALL6: what dispatch actually resolved to.
+        let recorded_prefix = self.ctx.recorded_prefix(expr.id)
         // An integer method is declared once per width (stdlib/int.rk), and
         // the checker records the width it resolved on. The runtime has one
         // entry per family, so the name collapses the way an undeclared one

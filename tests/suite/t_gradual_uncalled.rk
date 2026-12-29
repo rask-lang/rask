@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// type.gradual GC17: a function no call reaches is checked where it can be,
+// and what depends on its untyped parameters waits for a call. Nothing calls
+// it, so nothing of it is compiled (#2586). It used to reach MIR lowering as
+// written, where `x.len()` on a parameter with no type was an internal
+// compiler error.
+
+func unused(x) {
+    return x.len()
+}
+
+// Nothing calls `first`, but checking it makes a copy of `second` at `i64`,
+// whose body calls `first` at `i64`. That copy of `first` is compiled, and
+// `first` as written is not.
+func first(x) {
+    if x.len() > 100 {
+        return second(5)
+    }
+    return 0
+}
+
+func second(n) {
+    if n > 0 {
+        return first("abc")
+    }
+    return n
+}
+
+// A function nothing calls and something does: only the called one runs.
+func used(x) {
+    return x.len()
+}
+
+test "a called function next to uncalled ones" {
+    assert used("four") == 4
+    assert used([1, 2, 3]) == 3
+}

@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+const LIMIT: string = "bee"
+const N: usize = 7
+
+public func shout() -> string { return "{LIMIT}!" }
+
+func filled() -> [i64; N] {
+    return [1; N]
+}
+
+public func count() -> i64 {
+    return filled().len().to<i64>()!
+}

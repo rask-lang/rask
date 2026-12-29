@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Type arguments on a type reached through its module (#2505).
+//
+// `Vec<f64>.new()` parsed, but `collections.Vec<f64>.new()` was read as two
+// comparisons and refused with "comparisons don't chain".
+
+import collections
+import sync
+import memory
+
+struct Node {
+    v: i64
+}
+
+test "collections types with written arguments" {
+    mut b = collections.Vec<f64>.new()
+    b.push(2.5)
+    assert b[0] == 2.5
+    mut m = collections.Map<string, f32>.new()
+    m.insert("a", 1.5)
+    assert m.len() == 1
+}
+
+test "sync and memory types with written arguments" {
+    let a = sync.Atomic<i64>.new(7)
+    assert a.load() == 7
+    let s = sync.Shared<i64>.new(3)
+    assert s.get() == 3
+    let r = memory.Rack<Node>.new()
+    assert r.len() == 0
+}

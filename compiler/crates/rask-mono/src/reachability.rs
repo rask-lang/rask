@@ -210,7 +210,7 @@ fn header_owner(target: &TypeExpr, header_params: Option<&[String]>) -> Option<M
     if params.is_empty() || target.name().is_none() {
         return None;
     }
-    Some(MethodOwner { params, template: target.clone(), bounds: Vec::new() })
+    Some(MethodOwner { params, template: target.clone(), bounds: Vec::new(), has_comptime_param: false })
 }
 
 /// Methods declared directly by a type declaration or an `extend` block.
@@ -265,7 +265,15 @@ fn operator_filed_name(decl: &Decl, method: &FnDecl, conformance_interfaces: &Ha
 /// the fallback such a method had no parameters to bind and never got a
 /// per-receiver copy, so one `Wrapper_get` returning a word served
 /// `Wrapper<f64>` and `Wrapper<string>` alike (#916).
-fn method_owner(target: &TypeExpr, parent_decl: &Decl, type_params: Option<&[String]>) -> Option<MethodOwner> {
+/// `has_comptime_param` comes from the owning type's declaration, by
+/// identity: a program `Wide<comptime N>` shares its name with the stdlib's
+/// `Wide<T>` (#2540).
+fn method_owner(
+    target: &TypeExpr,
+    parent_decl: &Decl,
+    type_params: Option<&[String]>,
+    has_comptime_param: bool,
+) -> Option<MethodOwner> {
     let type_name = target.name()?;
     let header_params = match &parent_decl.kind {
         DeclKind::Impl(i) => i.header_params.as_deref(),
@@ -276,8 +284,10 @@ fn method_owner(target: &TypeExpr, parent_decl: &Decl, type_params: Option<&[Str
             template: TypeExpr::generic(type_name.clone(), params.iter().map(TypeExpr::named).collect()),
             params: params.to_vec(),
             bounds: Vec::new(),
+            has_comptime_param: false,
         })
     })?;
+    owner.has_comptime_param = has_comptime_param;
     owner.bounds = match &parent_decl.kind {
         DeclKind::Impl(i) => i.where_bounds.clone(),
         DeclKind::Struct(s) => s.type_params.clone(),
@@ -301,7 +311,12 @@ fn register_method(
     let qualified = format!("{}_{}", type_name, method.name);
     let method = with_self_type(method, &TypeExpr::named(type_name.as_str()));
     let fallback = owner_params.get(&type_name).map(Vec::as_slice);
-    if let Some(owner) = method_owner(target, parent_decl, fallback) {
+    let has_comptime_param = match &parent_decl.kind {
+        DeclKind::Struct(s) => s.type_params.iter().any(|tp| tp.is_comptime),
+        DeclKind::Enum(e) => e.type_params.iter().any(|tp| tp.is_comptime),
+        _ => false,
+    };
+    if let Some(owner) = method_owner(target, parent_decl, fallback, has_comptime_param) {
         method_owners.insert(qualified.clone(), owner);
     }
     let wrapped = Decl {
@@ -534,6 +549,7 @@ impl<'a> Monomorphizer<'a> {
             let type_name = typed.types.type_name(type_id);
             let self_owner = TypeExpr::named(type_name.as_str());
             let type_params = typed.types.get(type_id).map(|def| def.type_params());
+            let has_comptime_param = typed.types.get(type_id).is_some_and(|def| !def.comptime_params().is_empty());
 
             for decl_id in decl_ids {
                 let Some(decl) = by_id.get(&decl_id) else { continue };
@@ -566,7 +582,7 @@ impl<'a> Monomorphizer<'a> {
                     // `Staged<f64>` finds the parameters to copy the body at.
                     // The owning type's parameters come from the checker: by
                     // name, a program `Staged<T>` and the stdlib's are one.
-                    match method_owner(&target, decl, type_params) {
+                    match method_owner(&target, decl, type_params, has_comptime_param) {
                         Some(owner) => self.symbols.owners.insert(qualified.clone(), owner),
                         None => self.symbols.owners.remove(&qualified),
                     };
@@ -729,7 +745,13 @@ impl<'a> Monomorphizer<'a> {
         for decl in self.decls {
             let DeclKind::Fn(f) = &decl.kind else { continue };
             // Generic counts a parameter written without `<T>` (`value: T`).
+            // One with untyped parameters that no call reached has nothing
+            // to lower at: its parameters have no types (type.gradual/GC17).
+            // The ownership check runs on MIR, so it skips the whole body
+            // for now, not only what depends on a parameter (#2675).
+            let waiting = self.typed.is_some_and(|t| t.waiting_for_a_call.contains(&decl.id));
             if !f.body_lives_elsewhere()
+                && !waiting
                 && rask_ast::type_params::signature_type_param_names(f).is_empty()
                 && !rask_stdlib::is_stdlib_span(decl.span)
             {
@@ -779,15 +801,6 @@ impl<'a> Monomorphizer<'a> {
         // A method binds its owner's parameters first (`Box<T>` in
         // `extend Box<T>`), then its own, the order `method_call` uses. A
         // `comptime N` on either side rules it out, as for functions.
-        let comptime_owners: HashSet<String> = self
-            .decls
-            .iter()
-            .filter_map(|d| match &d.kind {
-                DeclKind::Struct(s) if s.type_params.iter().any(|tp| tp.is_comptime) => Some(s.name.trim().to_string()),
-                DeclKind::Enum(e) if e.type_params.iter().any(|tp| tp.is_comptime) => Some(e.name.trim().to_string()),
-                _ => None,
-            })
-            .collect();
         let mut methods: Vec<(String, Vec<String>)> = self
             .method_table
             .iter()
@@ -800,7 +813,7 @@ impl<'a> Monomorphizer<'a> {
                     return None;
                 }
                 let owner = self.symbols.owners.get(name);
-                if owner.and_then(|o| o.template.name()).is_some_and(|t| comptime_owners.contains(t.trim())) {
+                if owner.is_some_and(|o| o.has_comptime_param) {
                     return None;
                 }
                 let owner = owner.map(|o| o.params.clone()).unwrap_or_default();

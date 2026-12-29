@@ -865,9 +865,9 @@ impl<'a> MirLowerer<'a> {
                 // `value.(name)` before, it doesn't now.
                 self.comptime_strings.remove(name);
                 let r = if self.mut_takes_field(init) {
-                    self.lower_binding(name, ty.as_ref().map(|_| stmt.id), init, Some(stmt.span))
+                    self.lower_binding(name, ty.as_ref().map(|_| stmt.id), init, Some(stmt.span), true)
                 } else {
-                    self.lower_binding(name, ty.as_ref().map(|_| stmt.id), init, None)
+                    self.lower_binding(name, ty.as_ref().map(|_| stmt.id), init, None, true)
                 };
                 self.mark_consumed_by(init);
                 self.bind_view(name, init, stmt.span, true);
@@ -887,7 +887,7 @@ impl<'a> MirLowerer<'a> {
                     Ok(Some(s)) => { self.comptime_strings.insert(name.clone(), s); }
                     _ => { self.comptime_strings.remove(name); }
                 }
-                let r = self.lower_binding(name, ty.as_ref().map(|_| stmt.id), init, None);
+                let r = self.lower_binding(name, ty.as_ref().map(|_| stmt.id), init, None, false);
                 if let Some(&(l, _)) = self.locals.get(name) {
                     self.builder.note_let(l);
                 }
@@ -899,7 +899,10 @@ impl<'a> MirLowerer<'a> {
             StmtKind::Return(opt_expr) => {
                 let mut returned_ty = None;
                 let value = if let Some(e) = opt_expr {
-                    let (op, op_ty) = self.lower_expr(e)?;
+                    // `return *hb` hands the payload on: out of a box this
+                    // function owns it moves and the box is freed empty; out
+                    // of a lent one it is a view, which can't be returned.
+                    let (op, op_ty) = self.lower_moved_value(e, None)?;
                     // `return c` hands the value itself to the caller, so the
                     // ensure is cancelled before the cleanup chain runs —
                     // without it the cleanup ran as part of returning and the
@@ -1009,7 +1012,7 @@ impl<'a> MirLowerer<'a> {
                 if same_place(target, value) {
                     return Ok(());
                 }
-                let (val_op, val_ty) = self.lower_moved_value(value)?;
+                let (val_op, val_ty) = self.lower_moved_value(value, Self::peel_field_path(target).0.name())?;
                 // Before any widening into `T?`: a link stored into a slot is
                 // registered as the link, not as the optional around it.
                 let unwrapped_val = val_op.clone();
@@ -2632,6 +2635,7 @@ impl<'a> MirLowerer<'a> {
             bound: None,
             mutable: false,
             kind: crate::ViewKind::Field,
+            by_instance: false,
         })
     }
 
@@ -2742,6 +2746,7 @@ impl<'a> MirLowerer<'a> {
                 bound: Some((name.to_string(), holder.span)),
                 mutable: false,
                 kind: crate::ViewKind::Box { takeable },
+                by_instance: false,
             },
         );
     }
@@ -2756,6 +2761,7 @@ impl<'a> MirLowerer<'a> {
         annotated: Option<rask_ast::NodeId>,
         init: &Expr,
         takes_field: Option<rask_ast::Span>,
+        mutable: bool,
     ) -> Result<(), LoweringError> {
         let is_closure = matches!(&init.kind, ExprKind::Closure { .. });
         let (init_op, inferred_ty) = match takes_field {
@@ -2773,12 +2779,14 @@ impl<'a> MirLowerer<'a> {
                         bound: Some((name.to_string(), at)),
                         mutable: true,
                         kind: crate::ViewKind::Field,
+                        by_instance: false,
                     };
                     self.builder.bind_field_move(t, view);
                 }
                 read
             }
-            None => self.lower_moved_value(init)?,
+            None if mutable => self.lower_moved_value(init, None)?,
+            None => self.lower_payload_view(init)?,
         };
         // A container of links that arrives whole — `let w = h.v.clone()`, a
         // `filter` result — carries edges nothing recorded, the same gap an
@@ -3219,7 +3227,7 @@ impl<'a> MirLowerer<'a> {
             },
         }));
         self.builder.note_part_addr(addr, slot, down);
-        self.builder.note_field_move(dst, crate::FieldMove { path, at, refilled: false, bound: None });
+        self.builder.note_field_move(dst, crate::FieldMove { path, at, refilled: false, bound: None, walk: false });
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(dst),
             func: crate::runtime_ops::field_take(),

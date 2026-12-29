@@ -2402,6 +2402,11 @@ impl<'a> MirContext<'a> {
             || self.type_params.iter().chain(self.owner_bounds).any(|p| p.name == name)
     }
 
+    /// Whether `ty` is one of this function's own type parameters.
+    fn is_own_type_param_type(&self, ty: &Type) -> bool {
+        matches!(ty, Type::UnresolvedNamed(name) | Type::UnresolvedGeneric { name, .. } if self.is_own_type_param(name))
+    }
+
     /// Whether `ty` still mentions one of this function's own type
     /// parameters. A concrete instance must not: mono substitutes every record
     /// it copies, so one that survives means a substitution went missing, and
@@ -2503,6 +2508,14 @@ impl<'a> MirContext<'a> {
         })
     }
 
+    /// This copy of a generic body moves the value the generic body as
+    /// written copies at `node_id`: a `Pair<T>` read at `T = i128`. What goes
+    /// wrong with it is the call's doing (type.generics/G1b).
+    pub fn moves_by_instance(&self, node_id: NodeId) -> bool {
+        self.instance_args.is_some()
+            && self.node_types.global.get(&node_id).is_some_and(|d| self.declared_verdict(d) == rask_check::CopyVerdict::Copy)
+    }
+
     /// What the resolver bound the name written at `node` to.
     pub fn symbol_at(&self, node: NodeId) -> Option<&'a rask_resolve::Symbol> {
         let typed = self.typed?;
@@ -2583,14 +2596,12 @@ impl<'a> MirContext<'a> {
     /// the checker's type for it is Copy. A type the checker didn't record
     /// moves, for no reason it can name.
     pub fn move_cause(&self, node_id: NodeId) -> Option<rask_check::MoveCause> {
-        // The generic body's type can move whatever an instance makes of
-        // it: a `Lanes<T, N>` at a `comptime N` moves in the body as written,
-        // so `dupl<2>` must not pass where `dupl<16>` fails (type.simd/T6).
-        // That reason comes first: blaming one instance's size (`i64x4` is
-        // 32 bytes) reads as if a smaller instance would pass. Judged, and
-        // blamed, with the instance's parameters as parameters: sized as
-        // written, `Lanes<T, 4>` read `T` as a word.
-        if let Some(declared) = self.node_types.global.get(&node_id) {
+        // A type that moves in the generic body as written moves at every
+        // instance, so the body's reason is the one to give: a `Box<T>` has
+        // no `@copies` whatever `T` is. Judged, and blamed, with the
+        // instance's parameters as parameters.
+        let declared = self.node_types.global.get(&node_id);
+        if let Some(declared) = declared {
             if self.declared_verdict(declared) == rask_check::CopyVerdict::Move {
                 let bindings = self.instance_args.map(|(b, _)| b).unwrap_or(&[]);
                 return Some(self.type_defs.move_cause(
@@ -2601,7 +2612,16 @@ impl<'a> MirContext<'a> {
             }
         }
         let ty = self.lookup_raw_type(node_id)?;
-        (!self.is_copy(&ty)).then(|| self.move_cause_of(&ty))
+        if self.is_copy(&ty) {
+            return None;
+        }
+        let cause = self.move_cause_of(&ty);
+        // The body copies it and this instance's type doesn't fit: a
+        // `Pair<T>` at `T = i128`. The call chose that, so the error goes
+        // there (mem.value/CP5).
+        let by_instance = self.instance_args.is_some()
+            && declared.is_some_and(|d| self.declared_verdict(d) == rask_check::CopyVerdict::Copy);
+        Some(if by_instance { rask_check::MoveCause::AtInstance(Box::new(cause)) } else { cause })
     }
 
     /// Is a value of this checked type text: a `string`, or a nominal type
@@ -2747,6 +2767,12 @@ impl<'a> MirContext<'a> {
             return Self::conformance_prefix(&target.recv, self.type_names);
         }
         match &*self.call_targets.get(&node)? {
+            // The record is written before monomorphization, so a receiver
+            // still typed as one of this function's type parameters would
+            // mangle to `T_method`. Asked of the type, not its spelling: a
+            // parameter named `Duration` must not hide `time.Duration`, which
+            // the record holds by id (#2504).
+            rask_check::Callee::Method { recv, .. } if self.is_own_type_param_type(recv) => None,
             rask_check::Callee::Method { recv, method, .. } => Self::type_prefix(recv, self.type_names)
                 .or_else(|| Self::declared_width_prefix(recv, method))
                 .or_else(|| builtin_method_prefix(recv).map(str::to_string)),
@@ -5999,7 +6025,7 @@ impl<'a> MirLowerer<'a> {
             let declared = declared_ty.map_or(rask_check::CopyVerdict::Unknown, |t| ctx.declared_verdict(t));
             let moves_here = checked_param
                 .as_ref()
-                .filter(|t| declared == rask_check::CopyVerdict::Unknown && !ctx.is_copy(t))
+                .filter(|t| declared != rask_check::CopyVerdict::Move && !ctx.is_copy(t))
                 .map(|t| ctx.type_defs.display_type_names(t).to_string());
             lowerer.builder.declare_param(crate::DeclaredParam {
                 local: local_id,
@@ -6066,6 +6092,7 @@ impl<'a> MirLowerer<'a> {
         lowerer.const_facts = rask_ast::comptime_if::const_facts_keyed(
             module_consts.iter().map(|(key, c, _)| (key.as_str(), &c.init, c.ty.as_ref().and_then(|t| t.bare_name()))),
             &|node| ctx.const_key_at(node),
+            &|_| None,
         )
         .into_iter()
         .collect();

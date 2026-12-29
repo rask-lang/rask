@@ -19,6 +19,10 @@ pub struct FieldMove {
     /// way; a refill pairing (`let old = p.f`, then `p.f = …`) leaves this
     /// `None`.
     pub bound: Option<crate::View>,
+    /// `rest = *next`, `h.t = *n`: a box this frame doesn't own outright
+    /// gives its payload up only to the assignment that writes over the
+    /// box, which the ownership check confirms.
+    pub walk: bool,
 }
 
 /// A linear part a pattern matched without naming it.
@@ -258,6 +262,9 @@ pub struct View {
     /// Bound with `mut`.
     pub mutable: bool,
     pub kind: ViewKind,
+    /// The generic body as written copies this value; only this copy of it,
+    /// at the caller's type, lends it (type.generics/G1b).
+    pub by_instance: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -790,7 +797,8 @@ pub struct DeclaredParam {
     /// written, lends it for one pass of the loop at the span, and takes it
     /// back after (type.sequence/SEQ34).
     pub lent_by: Option<(String, rask_ast::Span)>,
-    /// When `declared` is `Unknown`: the type this copy of the body gives it,
+    /// When `declared` is `Unknown`, or `Copy` in a copy of the body whose type
+    /// moves (type.generics/G1b): the type this copy of the body gives it,
     /// if that type moves. Something the body may do with any `T` can be
     /// wrong for this one, and the call that chose it is told.
     pub moves_here: Option<String>,

@@ -429,6 +429,10 @@ pub struct TypeChecker {
     /// them, and only the first has to resolve against a declared conformance.
     /// Desugar is the last pass that knows, so it says.
     pub(super) operator_calls: std::collections::HashSet<NodeId>,
+    /// The blocks that stand where a `comptime if` decided by module consts
+    /// was (`const_branches`). One that leaves the function doesn't make
+    /// the code after it dead: the source holds the other branch too.
+    pub(super) decided_branches: std::collections::HashSet<NodeId>,
     /// A `x?.m(…)` receiver binding → how `x` was written, when it's a path.
     pub(super) chain_receivers: HashMap<String, Option<String>>,
     /// SymbolId → type param names for generic functions.
@@ -735,6 +739,12 @@ pub struct TypeChecker {
     /// Method calls whose receiver was still an inference variable when solving
     /// finished — retried after literal defaults land (`retry_deferred_methods`).
     pub(super) deferred_methods: Vec<TypeConstraint>,
+    /// The type parameters and bounds in scope where a put-off method call
+    /// was written, keyed by the call. A retry can run after the checker has
+    /// left that function, and then `T` would mean nothing: `inner(xs) + x`
+    /// in a `T: Numeric` generic, where `inner`'s result is only known once
+    /// its copy is checked, came back "no method `add` on `T`" (#2587).
+    pub(super) deferred_method_scopes: HashMap<NodeId, std::rc::Rc<resolve::GenericScope>>,
     /// Field accesses and `for` items whose receiver or source was still open
     /// when the leftovers pass ran — a closure parameter, or the result of a
     /// call that itself deferred, which settle later.
@@ -923,6 +933,7 @@ impl TypeChecker {
             conformance_calls: HashMap::new(),
             waiting_conformance_calls: HashMap::new(),
             operator_calls: std::collections::HashSet::new(),
+            decided_branches: std::collections::HashSet::new(),
             chain_receivers: HashMap::new(),
             fn_type_params: HashMap::new(),
             fn_comptime_params: HashMap::new(),
@@ -995,6 +1006,7 @@ impl TypeChecker {
             pending_comptime_field_names: Vec::new(),
             type_param_static_calls: std::collections::HashSet::new(),
             deferred_methods: Vec::new(),
+            deferred_method_scopes: HashMap::new(),
             deferred_shapes: Vec::new(),
             pending_index: Vec::new(),
             pending_lane_index: Vec::new(),
@@ -1289,6 +1301,7 @@ impl TypeChecker {
         // Wrapper `==` and wrapper map keys, which need the settled types.
         self.settle_derived_wrappers(decls);
         let gradual_copies = self.settle_gradual_copies();
+        let waiting_for_a_call = self.gradual_waiting_for_a_call();
         self.drop_repeated_copy_errors();
 
         // Every recorded type, with inference's answers substituted in.
@@ -1610,6 +1623,7 @@ impl TypeChecker {
                 .collect(),
             link_symbols: self.resolved.link_symbols.clone(),
             gradual: gradual_copies,
+            waiting_for_a_call,
             comptime_params: self.resolved.comptime_params.clone(),
             entry: self.resolved.entry,
             conformance_disambiguation: self.conformance_disambiguation,
@@ -1784,13 +1798,19 @@ fn heap_calls_allocate(resolved: &ResolvedProgram, decls: &mut [Decl]) {
     struct Allocations<'a>(&'a ResolvedProgram);
     impl rask_ast::rewrite::Rewrite for Allocations<'_> {
         fn expr(&mut self, e: &mut Expr) {
-            let ExprKind::Call { func, .. } = &e.kind else { return };
-            let is_builtin = self
-                .0
-                .resolutions
-                .get(&func.id)
-                .and_then(|sym| self.0.symbols.get(*sym))
-                .is_some_and(|s| matches!(s.kind, SymbolKind::BuiltinType { builtin: BuiltinTypeKind::Heap }));
+            let symbol = |id| self.0.resolutions.get(&id).and_then(|sym| self.0.symbols.get(*sym)).map(|s| &s.kind);
+            let is_builtin = match &e.kind {
+                ExprKind::Call { func, .. } => {
+                    matches!(symbol(func.id), Some(SymbolKind::BuiltinType { builtin: BuiltinTypeKind::Heap }))
+                }
+                // `memory.Heap(x)`: the module spelling of the same type (#2497).
+                ExprKind::MethodCall { object, method, type_args: None, .. } => matches!(
+                    symbol(object.id),
+                    Some(SymbolKind::BuiltinModule { module })
+                        if rask_resolve::module_builtin_type(module.name(), method) == Some(BuiltinTypeKind::Heap)
+                ),
+                _ => false,
+            };
             if is_builtin {
                 e.make_heap_allocation();
             }
@@ -1959,8 +1979,10 @@ pub fn typecheck(
 ) -> (TypedProgram, Vec<TypeError>) {
     let resolved = drop_module_qualifiers(resolved, decls);
     write_header_params(&resolved, decls);
+    let decided_branches = crate::const_branches::decide(decls, &resolved);
     let mut checker = TypeChecker::new(resolved, target);
     checker.operator_calls = operator_calls.clone();
+    checker.decided_branches = decided_branches;
     // Stdlib types register first so a program declaration of the same name
     // shadows rather than overwrites.
     let mut stdlib_decls = rask_stdlib::StubRegistry::checked_decls();

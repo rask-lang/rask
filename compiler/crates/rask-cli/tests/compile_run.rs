@@ -8540,7 +8540,7 @@ fn error_field_view_stored_says_why_it_stays() {
         "swap a replacement in: `let items = src.items`, then `src.items = …`",
         "`src` is borrowed: the caller still owns it",
         "A `take src` parameter could give `src.items` away",
-        "`h` is a `Heap`: it hands out what it holds only whole",
+        "`h` is a `Heap`: its payload moves out only by `mut x = *h`",
         "`c` is a `@resource` `Conn`: it moves whole",
         "`push` takes `src.items`, which `src` still holds",
         "`push` takes `t.0`, which `t` still holds",
@@ -12171,4 +12171,17 @@ fn borrowed_param_given_away_suggests_clone() {
          func main() {}\n",
     );
     assert!(field.contains("E0835") && !field.contains(".clone()"), "{field}");
+}
+
+/// A generic or comptime-sized enum's variant is named as the program writes
+/// it, not by its compiled instance (`Gg$arr8$i64.Two`) (#2557).
+#[test]
+fn a_generic_variant_is_named_as_written() {
+    let (failed, out) = compile_error_output("generic_variant_payload_shared.rk");
+    assert!(failed, "{out}");
+    assert!(out.contains("`Gg.Two` would share its payload"), "{out}");
+    assert!(out.contains("`Shape.Two` would share its payload"), "{out}");
+    assert!(out.contains("`ParseError.Two` would share its payload"), "{out}");
+    assert!(out.contains("the new `Duration<Vec<i64>>` would share"), "{out}");
+    assert!(!out.contains('$') && !out.contains('#'), "{out}");
 }

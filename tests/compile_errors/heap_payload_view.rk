@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `let c = *hb` borrows the box's payload, as `let c = s.v` borrows a field
+// (mem.heap/HP3): while `c` lives the box can't be given away, written over,
+// or have its payload handed to a new owner. `mut c = *hb` moves the payload
+// out, and the box holds nothing to read until a new one goes in (#2513).
+import memory.Heap
+
+struct Big { v: Vec<i64>, n: i64 }
+
+struct Step { label: string, next: Heap<Step>? }
+struct Steps { a: Step, b: Step }
+
+func eat(take b: Big) -> i64 {
+    return b.n
+}
+
+func make() -> Heap<Big> {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    return Heap(Big(v: v, n: 2))
+}
+
+func dropped_under_view() {
+    let hb = make()
+    let c = *hb
+    drop(hb)                            // ERROR: box given away under the view [E0958]
+    println("{c.v.len()}")
+}
+
+func written_under_view() {
+    mut hb = make()
+    ensure drop(hb)
+    let c = *hb
+    (*hb).v = Vec.new()                 // ERROR: payload written under the view [E0958]
+    println("{c.v.len()}")
+}
+
+func view_handed_on() {
+    let hb = make()
+    ensure drop(hb)
+    let c = *hb
+    println("{eat(c)}")                 // ERROR: the box still holds what `c` names [E0909]
+}
+
+func read_after_move_out() {
+    let hb = make()
+    ensure drop(hb)
+    mut c = *hb
+    println("{c.v.len()} {(*hb).v.len()}")    // ERROR: the payload moved out [E0959]
+}
+
+func returned_under_ensure() -> Big {
+    let hb = make()
+    ensure drop(hb)
+    let c = *hb
+    return c                            // ERROR: `drop(hb)` frees what `c` names [E0909]
+}
+
+func field_returned_under_ensure() -> Vec<i64> {
+    let hb = make()
+    ensure drop(hb)
+    return (*hb).v                      // ERROR: the box frees `v` with itself [E0909]
+}
+
+func taken_from_borrowed(hb: Heap<Big>) -> i64 {
+    mut c = *hb                         // ERROR: the caller gets `hb` back whole [E0873]
+    return c.n
+}
+
+func view_not_dropped() {
+    let hb = make()
+    let c = *hb
+    println("{c.n}")                    // ERROR: `hb` still owes its `drop` [E0837]
+}
+
+// `s.a = *n` would be the walk: the write takes the box away with the old
+// `s.a`. Writing `s.b` leaves the emptied box in `s.a`.
+func moved_beside_its_box() {
+    mut s = Steps(a: Step(label: "a", next: Heap(Step(label: "x", next: none))), b: Step(label: "b", next: none))
+    if s.a.next? as n {
+        s.b = *n                        // ERROR: the box belongs to `s` [E0807]
+    }
+    println(s.b.label)
+}
+
+func main() {
+    moved_beside_its_box()
+    dropped_under_view()
+    written_under_view()
+    view_handed_on()
+    read_after_move_out()
+    println("{returned_under_ensure().n} {field_returned_under_ensure().len()}")
+    ensure drop(make())
+    view_not_dropped()
+}
