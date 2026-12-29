@@ -1519,12 +1519,12 @@ impl CodeGenerator {
     /// return type even when the Rask source returns a `T or E`.
     fn rask_fn_signature(&mut self, mir_fn: &MirFunction) -> CodegenResult<Signature> {
         let mut sig = self.module.make_signature();
-        let is_main = mir_fn.name == "main";
+        let is_entry = mir_fn.is_entry;
         // The destination pointer goes first, so the ordinary arguments keep
         // the positions everything else counts on. Cranelift requires a
         // `StructReturn` signature to return nothing — the pointer the caller
         // passed *is* the answer, so there is nothing left to hand back (#1109).
-        let through_dst = !is_main
+        let through_dst = !is_entry
             && crate::builder::FunctionBuilder::returns_through_dst(&mir_fn.ret_ty, self.target());
         if through_dst {
             sig.params.push(AbiParam::special(
@@ -1535,7 +1535,7 @@ impl CodeGenerator {
         for param in &mir_fn.params {
             sig.params.push(AbiParam::new(mir_to_cranelift_type(&param.ty)?));
         }
-        if !matches!(mir_fn.ret_ty, rask_mir::MirType::Void) && !is_main && !through_dst {
+        if !matches!(mir_fn.ret_ty, rask_mir::MirType::Void) && !is_entry && !through_dst {
             sig.returns.push(AbiParam::new(mir_to_cranelift_type(&mir_fn.ret_ty)?));
         }
         Ok(sig)
@@ -1558,7 +1558,7 @@ impl CodeGenerator {
             // was the one the linker handed the C runtime, so `sock_write`'s
             // call to libc's `write(2)` ran a Rask function instead.
             let exported = mir_fn.is_extern_c
-                || mir_fn.name == "main"
+                || mir_fn.is_entry
                 || mir_fn.name == rask_mir::CONST_FREE_FN;
             let linkage = if exported { Linkage::Export } else { Linkage::Local };
 
@@ -1569,7 +1569,7 @@ impl CodeGenerator {
             // was a second, clashing declaration of one symbol (#2087).
             let export_name = if mir_fn.is_extern_c || mir_fn.name == rask_mir::CONST_FREE_FN {
                 mir_fn.name.clone()
-            } else if mir_fn.name == "main" {
+            } else if mir_fn.is_entry {
                 "rask_main".to_string()
             } else {
                 program_fn_symbol(&mir_fn.name)

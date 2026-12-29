@@ -117,13 +117,16 @@ pub struct MonoProgram {
     /// Type → the `generate` that builds it as a claim input (type.claims/IN2).
     pub claim_generators: HashMap<rask_types::TypeId, FuncId>,
     /// Type -> how it decodes through its own `decode` (std.encoding/E12b).
-    pub custom_decodes: HashMap<String, CustomDecodeFn>,
+    pub custom_decodes: HashMap<rask_types::TypeId, CustomDecodeFn>,
     /// Type -> its `__encode_json`, for a type that writes itself out
     /// through its own `encode` (std.encoding/E12b).
-    pub custom_encodes: HashMap<String, FuncId>,
+    pub custom_encodes: HashMap<rask_types::TypeId, FuncId>,
     /// Type -> its own `debug`, where a derived debug renders a value of it
     /// as a part: a field, a payload, an element (std.fmt/G3, #2420).
     pub own_debugs: HashMap<rask_types::Type, FuncId>,
+    /// Element type -> its `clone`, where a fixed array's clone (or a `Vec`
+    /// made from a held array) runs each element's own (type.generics/CL1).
+    pub elem_clones: HashMap<rask_types::Type, FuncId>,
     /// Every vtable the program boxes into, by (concrete type, interface).
     /// The one place a vtable's name and slots are decided; lowering points a
     /// box at an entry and codegen builds the data from it.
@@ -136,12 +139,14 @@ pub struct MonoProgram {
     /// The functions run from outside the program's own calls
     /// (`Monomorphizer::roots`).
     pub roots: Vec<FuncId>,
-    /// The program's entry points by name: `main` and the functions a test,
-    /// bench or claim runner calls.
+    /// The program's entry point (`main`, or the function marked `@entry`).
+    /// None in a runner build: the runner is the entry, and codegen makes it.
+    pub entry: Option<FuncId>,
+    /// The functions a test, bench or claim runner calls, by symbol.
     pub entries: HashMap<String, FuncId>,
     /// Stdlib consts nothing reachable reads, whose initializers don't run
     /// before `main` (`Monomorphizer::unreached_consts`, #1622).
-    pub unreached_consts: std::collections::HashSet<String>,
+    pub unreached_consts: std::collections::HashSet<NodeId>,
 }
 
 /// Everything recorded per node, for the whole program: the checker's records
@@ -894,8 +899,13 @@ fn collect_generic_instances(ty: &Type, out: &mut Vec<(TypeId, Vec<Type>)>) {
 /// Where reachability starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Roots {
-    /// `main`. A program with none is an error: there is nothing to run.
+    /// The entry point (`main`, or the function marked `@entry`). A program
+    /// with none is an error: there is nothing to run.
     Main,
+    /// The functions a test, bench or claim runner calls. The runner is the
+    /// entry and codegen builds it, so the program's own `main` is no root:
+    /// it's an ordinary function, there only if something calls it.
+    Runner,
     /// `main` if there is one, else every non-generic top-level function.
     ///
     /// For analysis only. A file of `test` blocks has no `main`, and
@@ -941,7 +951,7 @@ pub fn monomorphize(
         mono.add_literal_conversion_roots();
         mono.add_runner_entries();
     } else {
-        let has_main = mono.add_entry("main");
+        let has_main = roots != Roots::Runner && mono.add_entry(program.entry);
         match roots {
             Roots::Main if !has_main => return Err(MonomorphizeError::NoEntryPoint),
             Roots::Analysis if !has_main => mono.add_all_plain_fn_roots(),
@@ -1097,10 +1107,12 @@ pub fn monomorphize(
         custom_decodes: mono.custom_decodes,
         custom_encodes: mono.custom_encodes,
         own_debugs: mono.own_debugs,
+        elem_clones: mono.elem_clones,
         vtables: mono.vtables,
         written_slots: mono.written_slots,
         symbols: mono.symbols,
         roots: mono.roots,
+        entry: mono.entry,
         entries: mono.entries,
         unreached_consts,
     })
@@ -1314,11 +1326,14 @@ mod tests {
         }
     }
 
+    /// Each function its own id, so `by_decl` can tell them apart.
     fn make_fn(name: &str, params: Vec<(&str, &str)>, ret_ty: Option<&str>, body: Vec<Stmt>) -> Decl {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+        let id = NodeId(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         Decl {
-            id: NodeId(0),
+            id,
             kind: DeclKind::Fn(FnDecl {
-                id: rask_ast::NodeId::DUMMY,
+                id,
                 name: name.to_string(),
                 type_params: vec![],
                 params: params
@@ -1346,6 +1361,18 @@ mod tests {
             }),
             span: sp(),
         }
+    }
+
+    fn fn_id(decls: &[Decl], name: &str) -> Option<NodeId> {
+        decls.iter().find_map(|d| match &d.kind {
+            DeclKind::Fn(f) if f.name == name => Some(f.id),
+            _ => None,
+        })
+    }
+
+    /// The checker's answer for `decls`, with `main` as the entry.
+    fn typed_with_main(decls: &[Decl]) -> TypedProgram {
+        TypedProgram { entry: fn_id(decls, "main"), ..dummy_typed_program() }
     }
 
     fn dummy_typed_program() -> TypedProgram {
@@ -1441,7 +1468,7 @@ mod tests {
             None,
             vec![return_stmt(None)],
         )];
-        let tp = dummy_typed_program();
+        let tp = typed_with_main(&decls);
         let result = monomorphize(&tp, &decls, Default::default(), Roots::Main).unwrap();
         assert_eq!(result.functions.len(), 1);
         assert_eq!(result.functions[0].name, "main");
@@ -1453,7 +1480,7 @@ mod tests {
             make_fn("main", vec![], None, vec![return_stmt(None)]),
             make_fn("dead_code", vec![], None, vec![return_stmt(None)]),
         ];
-        let tp = dummy_typed_program();
+        let tp = typed_with_main(&decls);
         let result = monomorphize(&tp, &decls, Default::default(), Roots::Main).unwrap();
         assert_eq!(result.functions.len(), 1);
         assert_eq!(result.functions[0].name, "main");
@@ -1468,7 +1495,7 @@ mod tests {
             None,
             vec![expr_stmt(call_expr("main", vec![])), return_stmt(None)],
         )];
-        let tp = dummy_typed_program();
+        let tp = typed_with_main(&decls);
         let result = monomorphize(&tp, &decls, Default::default(), Roots::Main).unwrap();
         assert_eq!(result.functions.len(), 1);
     }
@@ -1555,7 +1582,7 @@ mod tests {
 
         let empty_type_args = std::collections::HashMap::new();
         let mut mono = Monomorphizer::new(&decls, &empty_type_args, &HashMap::new(), &HashMap::new());
-        mono.add_entry("main");
+        mono.add_entry(fn_id(&decls, "main"));
         mono.run();
 
         let names: Vec<&str> = mono.results.iter().map(|f| f.name.as_str()).collect();
@@ -1597,7 +1624,7 @@ mod tests {
 
         let empty_type_args = std::collections::HashMap::new();
         let mut mono = Monomorphizer::new(&decls, &empty_type_args, &HashMap::new(), &HashMap::new());
-        mono.add_entry("main");
+        mono.add_entry(fn_id(&decls, "main"));
         mono.run();
 
         let names: Vec<&str> = mono.results.iter().map(|f| f.name.as_str()).collect();
@@ -1628,7 +1655,7 @@ mod tests {
 
         let empty_type_args = std::collections::HashMap::new();
         let mut mono = Monomorphizer::new(&decls, &empty_type_args, &HashMap::new(), &HashMap::new());
-        mono.add_entry("main");
+        mono.add_entry(fn_id(&decls, "main"));
         mono.run();
 
         assert_eq!(mono.results.len(), 1);
@@ -1671,7 +1698,7 @@ mod tests {
 
         let empty_type_args = std::collections::HashMap::new();
         let mut mono = Monomorphizer::new(&decls, &empty_type_args, &HashMap::new(), &HashMap::new());
-        mono.add_entry("main");
+        mono.add_entry(fn_id(&decls, "main"));
         mono.run();
 
         let names: Vec<&str> = mono.results.iter().map(|f| f.name.as_str()).collect();

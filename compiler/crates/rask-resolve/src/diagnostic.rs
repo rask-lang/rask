@@ -304,6 +304,19 @@ impl ToDiagnostic for crate::ResolveError {
                 }
             }
 
+            TwoEntryPoints { first, first_span, second } => {
+                Diagnostic::error(format!("two entry points: `{first}` and `{second}`"))
+                    .with_code("E0229")
+                    .with_primary(self.span, "second entry point here")
+                    .with_secondary(*first_span, "first entry point here")
+                    .with_help(if first == "main" || second == "main" {
+                        "keep one: drop `@entry`, or rename `main`"
+                    } else {
+                        "keep `@entry` on one function"
+                    })
+                    .with_why("a program starts in one place: `main`, or the one function marked `@entry`")
+            }
+
             ConflictingExtern { name, previous, current, previous_span: _ } => {
                 Diagnostic::error(format!(
                     "`{}` is already declared with a different signature", name

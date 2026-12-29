@@ -14,8 +14,8 @@ func answer() -> i64 {
 
 public const PICK: func() -> i64 = answer
 
-// A library matching on its own constant: the name is renamed with the
-// package, so the pattern has to be too (type.enums/PM9).
+// A library matching on its own constant: the pattern names the library's
+// `LIMIT`, not anything the program declares (type.enums/PM9).
 public func describe(n: i64) -> string {
     return match n {
         LIMIT => "at the limit"
@@ -23,8 +23,7 @@ public func describe(n: i64) -> string {
     }
 }
 
-// A bare variant spelled like one of the package's types stays a variant:
-// only a constant's name is renamed in a pattern.
+// A bare variant spelled like one of the package's types stays a variant.
 public struct Circle {
     public r: i64
 }

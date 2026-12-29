@@ -430,6 +430,9 @@ pub enum Finding {
     PointerEscapes { pointee: String, into: PointerSink, at: Span },
     /// A write through a raw pointer into a place a block holds (E0931).
     PointerWriteUnderView { pointee: String, holder_span: Span, in_loop: bool, at: Span },
+    /// `p.init(v)` with an owning `T` through a pointer made by `&x`: `x`
+    /// holds a live value, and `init` drops nothing (E1011).
+    InitOverLive { pointee: String, at: Span },
     /// A delete that picks its own victims in a rack the caller handed over
     /// without `deleting` (E0329).
     UndeclaredDelete { param: String, how: UnnamedDelete, at: Span },
@@ -542,6 +545,9 @@ impl Modes {
     /// How a message names the callee, as `name` does; a stdlib native by
     /// the name the program wrote (`push`).
     pub fn written(&self, func: &crate::FunctionRef) -> String {
+        if let Some(w) = func.written {
+            return w.to_string();
+        }
         match &func.callee {
             crate::Callee::Func(id) => self.name(*id),
             // What `drop` of a `Heap` lowers to.
@@ -2541,6 +2547,7 @@ fn check_moves(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> V
         | Finding::PointerDangles { at, .. }
         | Finding::PointerEscapes { at, .. }
         | Finding::PointerWriteUnderView { at, .. }
+        | Finding::InitOverLive { at, .. }
         | Finding::UndeclaredDelete { at, .. }
         | Finding::HeldNodeDeleted { at, .. }
         | Finding::HeldEntryRemoved { at, .. }

@@ -335,6 +335,12 @@ pub struct Attr {
     /// arguments in the order written.
     pub args: Option<Vec<AttrArg>>,
     pub span: Span,
+    /// The user annotation this attachment names, by its `Decl` id. Desugar
+    /// sets it, looking the path up from the package the attachment is in:
+    /// two packages may each declare `@validate`, and `@liba.validate` and an
+    /// imported `@validate` name one of them. `None` for a compiler attribute
+    /// and for a path that names no annotation.
+    pub declared: Option<crate::NodeId>,
 }
 
 /// One argument: `max: 100`, or `"user_name"` with no label.
@@ -408,7 +414,7 @@ impl Attr {
     /// An attribute the compiler attaches itself (`@entry` on a script's
     /// `main`, `@layout(C)` on an imported C struct).
     pub fn synthetic(name: &str, args: Option<Vec<AttrArg>>) -> Attr {
-        Attr { path: vec![name.to_string()], args, span: Span::new(0, 0) }
+        Attr { path: vec![name.to_string()], args, span: Span::new(0, 0), declared: None }
     }
 
     /// The name as written, segments joined with `.`.

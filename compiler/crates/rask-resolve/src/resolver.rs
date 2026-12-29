@@ -79,7 +79,7 @@ pub struct Resolver {
     /// The package whose code is being resolved (`None` outside one); unset
     /// in a template's copy, which belongs to whoever reached it.
     code_package: Option<Option<PackageId>>,
-    /// `PackageBuild::instances`.
+    /// `ResolveInput::copies`.
     instances: HashSet<NodeId>,
     /// Each extern's C symbol, against the first declaration of it. Two
     /// packages' externs have names of their own and still link one symbol,
@@ -87,8 +87,6 @@ pub struct Resolver {
     extern_symbols: HashMap<String, SymbolId>,
     /// What an import path names, and from which package each file imports.
     import_index: crate::ImportIndex,
-    /// See [`crate::PackageBuild::written_uses`].
-    written_uses: HashMap<crate::PackageId, HashSet<String>>,
     file_package_ids: HashMap<u16, PackageId>,
     /// Each dependency's top-level scope, where its functions, externs and
     /// imports are bound. Two packages may each declare `helper`.
@@ -104,8 +102,9 @@ pub struct Resolver {
     link_symbols: HashMap<NodeId, String>,
     /// See `ResolvedProgram::comptime_params`.
     comptime_params: HashSet<SymbolId>,
-    /// See `ResolvedProgram::entry`.
-    entry: Option<NodeId>,
+    /// See `ResolvedProgram::entry`; with its name and span, to point at
+    /// it when a second entry turns up.
+    entry: Option<(NodeId, String, Span)>,
     /// The root package's own top-level declarations, by name. A dependency
     /// doesn't depend on the program, so its code can't see them (#2118).
     root_globals: HashSet<String>,
@@ -160,6 +159,9 @@ pub struct Resolver {
     /// Kept for an interface default copied into a program type: its body is
     /// the stdlib's code, written against the stdlib's names (#1624).
     stdlib_globals: HashMap<String, SymbolId>,
+    /// The stdlib's top-level declarations not marked `public`. Program code
+    /// can't see them; the stdlib's own bodies and its template copies can.
+    stdlib_private: HashSet<SymbolId>,
     /// Symbols defined during stdlib_mode — imports may override these.
     stdlib_symbols: HashSet<SymbolId>,
     /// The stdlib's own structs and enums by name, so `io.IoError` names the
@@ -223,7 +225,6 @@ impl Resolver {
             code_package: None,
             instances: HashSet::new(),
             import_index: crate::ImportIndex::default(),
-            written_uses: HashMap::new(),
             extern_symbols: HashMap::new(),
             file_package_ids: HashMap::new(),
             package_scopes: HashMap::new(),
@@ -248,6 +249,7 @@ impl Resolver {
             dependency_paths: HashMap::new(),
             stdlib_mode: false,
             stdlib_globals: HashMap::new(),
+            stdlib_private: HashSet::new(),
             stdlib_symbols: HashSet::new(),
             stdlib_types: HashMap::new(),
             stdlib_module_symbols: HashMap::new(),
@@ -687,14 +689,11 @@ impl Resolver {
 
     /// Resolve every name in a program. See [`crate::ResolveInput`].
     pub fn resolve(input: crate::ResolveInput) -> Result<ResolvedProgram, Vec<ResolveError>> {
-        let crate::ResolveInput { decls, stdlib, package } = input;
+        let crate::ResolveInput { decls, stdlib, package, copies } = input;
         let mut resolver = Resolver::new();
+        resolver.instances = copies.clone();
         let (package_names, package_deps) = match package {
-            Some(build) => {
-                resolver.written_uses = build.written_uses.clone();
-                resolver.instances = build.instances.clone();
-                resolver.load_packages(build.registry, build.id)
-            }
+            Some(build) => resolver.load_packages(build.registry, build.id),
             None => Default::default(),
         };
 
@@ -708,6 +707,11 @@ impl Resolver {
         resolver.check_annotations(stdlib);
         resolver.stdlib_mode = false;
         resolver.stdlib_globals = resolver.scopes.globals();
+        resolver.stdlib_private = stdlib
+            .iter()
+            .filter_map(private_stdlib_name)
+            .filter_map(|name| resolver.stdlib_globals.get(name).copied())
+            .collect();
         resolver.root_has_entry = decls.iter().any(|d| {
             matches!(&d.kind, DeclKind::Fn(f) if is_entry(f)) && !resolver.in_dependency(d)
         });
@@ -724,6 +728,20 @@ impl Resolver {
         resolver.scopes.set_stdlib_view(None);
         resolver.stdlib_mode = false;
         resolver.resolve_bodies(decls);
+        // An attachment desugar resolved is a use of the import that brought
+        // its annotation in: `@validate` reads `import liba.validate`, and
+        // `@liba.validate` reads `import liba`.
+        let mut attached: Vec<(String, Span)> = Vec::new();
+        for decl in decls {
+            rask_ast::attr::each_attr(decl, &mut |a| {
+                if a.declared.is_some() {
+                    attached.push((a.path[0].clone(), a.span));
+                }
+            });
+        }
+        for (name, span) in attached {
+            resolver.note_use(&name, span);
+        }
 
         if resolver.errors.is_empty() {
             let unused_locals = resolver.unused_locals();
@@ -742,7 +760,7 @@ impl Resolver {
                 package_imports: resolver.package_imports,
                 link_symbols: resolver.link_symbols,
                 comptime_params: resolver.comptime_params,
-                entry: resolver.entry,
+                entry: resolver.entry.map(|(id, _, _)| id),
                 field_type_pattern_names: resolver.field_type_pattern_names,
                 patterns_hiding_constants: resolver.patterns_hiding_constants,
                 unused_locals,
@@ -1071,6 +1089,7 @@ impl Resolver {
                 DeclKind::Interface(i) => i.is_pub,
                 DeclKind::TypeAlias(a) => a.is_pub,
                 DeclKind::Union(u) => u.is_pub,
+                DeclKind::Const(c) => c.is_pub,
                 _ => false,
             };
             public && r.in_dependency(d)
@@ -1109,6 +1128,7 @@ impl Resolver {
                 | DeclKind::Interface(_)
                 | DeclKind::TypeAlias(_)
                 | DeclKind::Union(_)
+                | DeclKind::Const(_)
         );
         let scope = if own_scope { self.top_level_scope(decl) } else { ScopeId(0) };
         self.scopes.enter(scope);
@@ -1121,11 +1141,29 @@ impl Resolver {
                         && !self.stdlib_mode
                         && (!self.in_dependency(decl) || fn_decl.abi.is_none() && self.links_by_name(decl, fn_decl))
                     {
-                        self.entry = Some(fn_decl.id);
+                        if let Some((_, first, first_span)) = &self.entry {
+                            self.errors.push(ResolveError {
+                                kind: ResolveErrorKind::TwoEntryPoints {
+                                    first: first.clone(),
+                                    first_span: *first_span,
+                                    second: fn_decl.name.clone(),
+                                },
+                                span: decl.span,
+                            });
+                        } else {
+                            self.entry = Some((fn_decl.id, fn_decl.name.clone(), decl.span));
+                        }
                     }
                     if !self.links_by_name(decl, fn_decl) {
                         if let Some(symbol) = self.dependency_symbol(decl, &fn_decl.name) {
                             self.link_symbols.insert(decl.id, symbol);
+                        } else if self.stdlib_mode && !fn_decl.is_pub && !self.instances.contains(&decl.id) {
+                            // A private helper's name is free for anything
+                            // else: url.rk's `url_decode` is also the symbol
+                            // of the module function `url.decode`. Like a
+                            // private const, it gets one nothing else can spell.
+                            self.link_symbols
+                                .insert(decl.id, rask_types::conformance_symbol(&fn_decl.name, "std"));
                         }
                     }
                     return Some(sym);
@@ -1161,7 +1199,14 @@ impl Resolver {
                     }
                     if let Some(symbol) = self.dependency_symbol(decl, &const_decl.name) {
                         self.link_symbols.insert(decl.id, symbol);
+                    } else if self.stdlib_mode && !const_decl.is_pub {
+                        // A program const may share the name; below the
+                        // checker consts are held by symbol, so the stdlib's
+                        // gets one no program can declare.
+                        self.link_symbols
+                            .insert(decl.id, rask_types::conformance_symbol(&const_decl.name, "std"));
                     }
+                    return Some(sym_id);
                 }
                 DeclKind::TypeAlias(alias) => {
                     self.check_shadows_import(&alias.name, decl.span);
@@ -1223,10 +1268,15 @@ impl Resolver {
                     // there. Agreeing redeclarations stay legal: a program
                     // shouldn't have to know std.fs already declared `strlen`.
                     // Another package's extern of the name is its own binding;
-                    // only the C symbol they share has to agree, below.
+                    // only the C symbol they share has to agree, below. The
+                    // stdlib counts as another package to a program: its
+                    // externs are private to it, so sharing its binding would
+                    // hide the program's own declaration along with it.
                     let same_package = |r: &Self, id: SymbolId| {
-                        r.stdlib_symbols.contains(&id)
-                            || r.symbols.get(id).is_some_and(|p| r.package_of(p.span) == r.package_of(decl.span))
+                        r.symbols.get(id).is_some_and(|p| {
+                            rask_stdlib::stubs::is_stdlib_span(p.span) == r.stdlib_mode
+                                && r.package_of(p.span) == r.package_of(decl.span)
+                        })
                     };
                     if let Some(prev_id) = self.scopes.lookup(&extern_decl.name).filter(|id| same_package(self, *id)) {
                         if let Some(prev) = self.symbols.get(prev_id) {
@@ -2134,7 +2184,9 @@ impl Resolver {
             let globals = std::mem::take(&mut self.stdlib_globals);
             self.stdlib_mode = true;
             self.scopes.set_stdlib_view(Some(&globals));
+            let outer_hidden = self.scopes.set_hidden_symbols(HashSet::new());
             self.resolve_function_body(fn_decl, outer_type_params, fn_sym);
+            self.scopes.set_hidden_symbols(outer_hidden);
             self.scopes.set_stdlib_view(None);
             self.stdlib_mode = false;
             self.stdlib_globals = globals;
@@ -2284,6 +2336,8 @@ impl Resolver {
             && self.package_of(decl.span).is_some_and(|p| Some(p) != self.current_package);
         let hidden = if dependency { self.root_globals.clone() } else { HashSet::new() };
         self.scopes.set_hidden(hidden);
+        let program = !self.stdlib_mode && !self.instances.contains(&decl.id);
+        self.scopes.set_hidden_symbols(if program { self.stdlib_private.clone() } else { HashSet::new() });
         let scope = self.top_level_scope(decl);
         self.scopes.enter(scope);
     }
@@ -2375,13 +2429,17 @@ impl Resolver {
         let root = name.split('.').next().unwrap_or(name);
         // A local with the import's name hides it: in `func f(time: i64)`,
         // reading `time` reads the parameter.
-        let local = self.scopes.lookup(root).and_then(|id| self.symbols.get(id)).is_some_and(|sym| {
-            matches!(sym.kind, SymbolKind::Variable { .. } | SymbolKind::Constant { .. } | SymbolKind::Parameter { .. })
+        // Another package's constant is what `import pkg.{LIMIT}` bound, so
+        // reading it is a use of that import.
+        let pkg = self.package_of(span);
+        let local = self.scopes.lookup(root).and_then(|id| self.symbols.get(id)).is_some_and(|sym| match sym.kind {
+            SymbolKind::Variable { .. } | SymbolKind::Parameter { .. } => true,
+            SymbolKind::Constant { .. } => self.package_of(sym.span) == pkg,
+            _ => false,
         });
         if local {
             return;
         }
-        let pkg = self.package_of(span);
         self.used_names.insert((pkg, root.to_string()));
     }
 
@@ -2484,14 +2542,9 @@ impl Resolver {
         });
     }
 
-    /// Whether anything in its package refers to `import` by its binding,
-    /// here or in a reference the driver rewrote before resolve.
+    /// Whether anything in its package refers to `import` by its binding.
     fn import_used(&self, import: &crate::ProgramImport) -> bool {
         self.used_names.contains(&(import.package, import.binding.clone()))
-            || import
-                .package
-                .and_then(|p| self.written_uses.get(&p))
-                .is_some_and(|written| written.contains(&import.binding))
     }
 
     /// Imports nothing in their package refers to (tool.warnings/W1).
@@ -3729,8 +3782,14 @@ impl Resolver {
                 // names a variant or a type; a binding is one identifier.
                 if name.contains('.') || self.pattern_name_is_not_a_binding(name) {
                     self.note_use(name, pattern.span);
-                    // A constant read here is a use like any other.
-                    if let Some(id) = self.scopes.lookup(name) {
+                    // A constant read here is a use like any other, also one
+                    // reached through its package: `libpkg.LIMIT => …`.
+                    let through_package = name.split_once('.').and_then(|(head, member)| {
+                        let sym = self.symbols.get(self.scopes.lookup(head)?)?;
+                        let SymbolKind::ExternalPackage { package_id } = sym.kind else { return None };
+                        self.package_exports.get(&package_id)?.get(member).copied()
+                    });
+                    if let Some(id) = through_package.or_else(|| self.scopes.lookup(name)) {
                         if matches!(self.symbols.get(id).map(|s| &s.kind), Some(SymbolKind::Variable { .. } | SymbolKind::Constant { .. })) {
                             self.resolutions.insert(pattern.id, id);
                         }
@@ -3861,42 +3920,42 @@ mod tests {
     #[test]
     fn test_stdlib_import() {
         let decls = vec![make_import_decl(vec!["io"], None, false, false)];
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() });
         assert!(result.is_ok(), "Stdlib import should succeed");
     }
 
     #[test]
     fn test_symbol_import() {
         let decls = vec![make_import_decl(vec!["io", "stdin"], None, false, false)];
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() });
         assert!(result.is_ok(), "Symbol import should succeed");
     }
 
     #[test]
     fn test_aliased_import() {
         let decls = vec![make_import_decl(vec!["io"], Some("h"), false, false)];
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() });
         assert!(result.is_ok(), "Aliased import should succeed");
     }
 
     #[test]
     fn test_glob_import() {
         let decls = vec![make_import_decl(vec!["io"], None, true, false)];
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() });
         assert!(result.is_ok(), "Glob import should succeed (with warning)");
     }
 
     #[test]
     fn test_lazy_import() {
         let decls = vec![make_import_decl(vec!["fs"], None, false, true)];
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() });
         assert!(result.is_ok(), "Lazy import should succeed");
     }
 
     #[test]
     fn test_unknown_package_import_fails() {
         let decls = vec![make_import_decl(vec!["nonexistent"], None, false, false)];
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() });
         assert!(result.is_err(), "Unknown package import should fail");
     }
 
@@ -3975,7 +4034,7 @@ mod tests {
             },
         ];
 
-        let resolved = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None }).expect("should resolve");
+        let resolved = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() }).expect("should resolve");
         let sym = resolved
             .symbols
             .iter()
@@ -3998,7 +4057,7 @@ mod tests {
         for name in ["min", "max", "clamp", "drop"] {
             let decls = vec![make_fn_decl(name)];
             assert!(
-                crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None }).is_ok(),
+                crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() }).is_ok(),
                 "`{}` is not in BF1, so a program may declare its own",
                 name
             );
@@ -4017,7 +4076,7 @@ mod tests {
             "todo", "unreachable", "spawn", "transmute",
         ] {
             let decls = vec![make_fn_decl(name)];
-            let err = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None })
+            let err = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() })
                 .expect_err(&format!("`{}` is in BF1 and must be rejected", name));
             assert!(
                 err.iter().any(|e| matches!(
@@ -4047,7 +4106,7 @@ mod tests {
             }),
             span: Span::new(0, 10),
         }];
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() });
         assert!(result.is_err(), "Shadowing built-in type should fail");
     }
 
@@ -4068,7 +4127,7 @@ mod tests {
             }),
             span: Span::new(0, 10),
         }];
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() });
         assert!(result.is_err(), "Shadowing prelude enum should fail");
     }
 
@@ -4106,7 +4165,7 @@ mod tests {
         ] {
             let decls = vec![make_struct_decl(name)];
             assert!(
-                crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None }).is_err(),
+                crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() }).is_err(),
                 "`{}` is always in scope, so a program may not declare it",
                 name
             );
@@ -4126,7 +4185,7 @@ mod tests {
         ] {
             let decls = vec![make_struct_decl(name)];
             assert!(
-                crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None }).is_ok(),
+                crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() }).is_ok(),
                 "`{}` is not in BI1's set, so a program that hasn't imported it \
                  may declare its own",
                 name
@@ -4143,7 +4202,7 @@ mod tests {
             make_import_decl(vec!["time", "Duration"], None, false, false),
             make_struct_decl("Duration"),
         ];
-        let err = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None }).expect_err("IM8: the second `Duration` is an error");
+        let err = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() }).expect_err("IM8: the second `Duration` is an error");
         assert!(
             err.iter().any(|e| matches!(
                 &e.kind,
@@ -4217,7 +4276,7 @@ mod tests {
         );
 
         let decls = vec![make_fn_decl("main")];
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: pkg_id, written_uses: &HashMap::new(), instances: &HashSet::new() }) });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: pkg_id }), copies: &HashSet::new() });
         assert!(result.is_ok(), "Package resolution should succeed");
     }
 
@@ -4243,7 +4302,7 @@ mod tests {
             make_fn_decl("main"),
         ];
 
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: main_pkg, written_uses: &HashMap::new(), instances: &HashSet::new() }) });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: main_pkg }), copies: &HashSet::new() });
         assert!(result.is_ok(), "Package with import should resolve");
     }
 
@@ -4318,7 +4377,7 @@ mod tests {
             make_fn_decl("main"),
         ];
 
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg, written_uses: &HashMap::new(), instances: &HashSet::new() }) });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg }), copies: &HashSet::new() });
         assert!(result.is_ok(), "Cross-package import should resolve: {:?}", result.err());
 
         // Verify the import created an ExternalPackage symbol
@@ -4361,7 +4420,7 @@ mod tests {
         ];
 
         // A member the package doesn't export names nothing here.
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg, written_uses: &HashMap::new(), instances: &HashSet::new() }) });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg }), copies: &HashSet::new() });
         let errors = result.expect_err("a private member isn't importable");
         assert!(
             errors.iter().any(|e| matches!(&e.kind, crate::ResolveErrorKind::UndefinedSymbol { name, .. } if name == "internal_helper")),
@@ -4395,7 +4454,7 @@ mod tests {
             make_fn_decl("main"),
         ];
 
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg, written_uses: &HashMap::new(), instances: &HashSet::new() }) });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg }), copies: &HashSet::new() });
         assert!(result.is_ok(), "Unqualified import should resolve: {:?}", result.err());
 
         // Verify greet is in scope as a Function symbol (not a dummy Variable)
@@ -4435,7 +4494,7 @@ mod tests {
             make_fn_decl("main"),
         ];
 
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg, written_uses: &HashMap::new(), instances: &HashSet::new() }) });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg }), copies: &HashSet::new() });
         assert!(result.is_ok(), "Struct import should resolve: {:?}", result.err());
 
         let resolved = result.unwrap();
@@ -4456,14 +4515,14 @@ mod tests {
             make_import_decl(vec!["io"], None, false, false),
             make_fn_decl("main"),
         ];
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() });
         assert!(result.is_ok(), "Single-file resolve should still work");
     }
 
     #[test]
     fn stdlib_may_define_builtin_function() {
         let decls = vec![make_fn_decl("println")];
-        let result = crate::resolve(ResolveInput { decls: &[], stdlib: &decls, package: None });
+        let result = crate::resolve(ResolveInput { decls: &[], stdlib: &decls, package: None, copies: &Default::default() });
         assert!(result.is_ok(), "the stdlib may define redefining builtin functions");
     }
 
@@ -4483,7 +4542,7 @@ mod tests {
             }),
             span: Span::new(0, 10),
         }];
-        let result = crate::resolve(ResolveInput { decls: &[], stdlib: &decls, package: None });
+        let result = crate::resolve(ResolveInput { decls: &[], stdlib: &decls, package: None, copies: &Default::default() });
         assert!(result.is_ok(), "the stdlib may define redefining builtin types");
     }
 
@@ -4504,7 +4563,7 @@ mod tests {
             }),
             span: Span::new(0, 10),
         }];
-        let result = crate::resolve(ResolveInput { decls: &[], stdlib: &decls, package: None });
+        let result = crate::resolve(ResolveInput { decls: &[], stdlib: &decls, package: None, copies: &Default::default() });
         assert!(result.is_ok(), "the stdlib may define redefining builtin enums");
     }
 
@@ -4605,7 +4664,7 @@ mod tests {
             main_decl,
         ];
 
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg, written_uses: &HashMap::new(), instances: &HashSet::new() }) });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg }), copies: &HashSet::new() });
         assert!(result.is_ok(), "Should resolve: {:?}", result.err());
 
         let resolved = result.unwrap();
@@ -4624,5 +4683,22 @@ mod tests {
             "DbError should resolve to Enum, got {:?}",
             sym.kind
         );
+    }
+}
+
+/// The name of a stdlib declaration program code can't see: one not marked
+/// `public`. A module's lowercase namespace struct (`struct fs { }`) stays
+/// visible, because `fs.read_text` names the module through it.
+fn private_stdlib_name(decl: &Decl) -> Option<&str> {
+    match &decl.kind {
+        DeclKind::Fn(f) if !f.is_pub => Some(&f.name),
+        DeclKind::Struct(s) if !s.is_pub && !s.name.starts_with(|c: char| c.is_ascii_lowercase()) => Some(&s.name),
+        DeclKind::Enum(e) if !e.is_pub => Some(&e.name),
+        DeclKind::Const(c) if !c.is_pub => Some(&c.name),
+        DeclKind::TypeAlias(a) if !a.is_pub => Some(&a.name),
+        DeclKind::Union(u) if !u.is_pub => Some(&u.name),
+        DeclKind::Interface(i) if !i.is_pub => Some(&i.name),
+        DeclKind::Extern(e) => Some(&e.name),
+        _ => None,
     }
 }

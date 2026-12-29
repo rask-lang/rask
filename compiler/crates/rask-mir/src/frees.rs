@@ -283,6 +283,10 @@ fn retain(local: LocalId, span: crate::Span) -> MirStmt {
     MirStmt::new(MirStmtKind::RcIncContents { local, for_hand_off: false }, span)
 }
 
+fn is_address(ty: Option<&MirType>) -> bool {
+    matches!(ty, Some(MirType::Ptr | MirType::RawPtr))
+}
+
 fn insert_for_function(func: &mut MirFunction, program: &Program) {
     let name = func.id;
     let ty_of: HashMap<LocalId, MirType> =
@@ -382,6 +386,99 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
     // Field reads that move a value out of a struct or tuple, with where it
     // sat, so a hand-over empties the slot (`Plan::moved_out`).
     let mut parts: HashMap<LocalId, Part> = HashMap::new();
+    // An option's payload slot holding a field it was built around
+    // (`WrapsPart`): (option, payload offset) → the field read.
+    let mut wrapped: HashMap<(LocalId, u32), LocalId> = HashMap::new();
+    let temps: HashSet<LocalId> = func.locals.iter().filter(|l| l.name.is_none()).map(|l| l.id).collect();
+    // Temporary options that never hold a value of their own: every payload
+    // stored into one, and every whole value given it, is a field read where
+    // it sits (`o?.tags`; `o?.inner` with `inner: Inner?`). Where one
+    // is built empty it holds nothing: made a value of its own there, the
+    // join let it take over all of `o`, released through the option, which
+    // freed the field `o` still held and leaked the rest of `o`.
+    let wrapping: HashSet<LocalId> = {
+        let stmts = || func.blocks.iter().flat_map(|b| b.statements.iter());
+        let field_reads: HashSet<LocalId> = stmts()
+            .filter_map(|s| match &s.kind {
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Field { .. } } => Some(*dst),
+                _ => None,
+            })
+            .collect();
+        let mut built: HashSet<LocalId> = stmts()
+            .filter_map(|s| match &s.kind {
+                MirStmtKind::ZeroAggregate { local }
+                    if temps.contains(local) && matches!(frame.ty_of.get(local), Some(MirType::Option(_))) =>
+                {
+                    Some(*local)
+                }
+                _ => None,
+            })
+            .collect();
+        // A `none` that never gets a payload anywhere (`Hop(opt: none)`)
+        // wraps nothing: it is an option value like any other. Only one that
+        // some path fills with a field read, or that meets one at a join, is
+        // the `o?.f` join.
+        let mut filled: HashSet<LocalId> = HashSet::new();
+        for s in stmts() {
+            match &s.kind {
+                MirStmtKind::Store { addr, offset, value, .. } if *offset > 0 && built.contains(addr) => {
+                    let wraps = matches!(value, MirOperand::Local(v) if field_reads.contains(v))
+                        && wrapped_part(&temps, &frame, s, *addr).is_some();
+                    if wraps {
+                        filled.insert(*addr);
+                    } else {
+                        built.remove(addr);
+                    }
+                }
+                _ => {
+                    // Written any other way (a whole value, a call given its
+                    // address), it may hold a value of its own.
+                    for t in built.clone() {
+                        let addressed = matches!(&s.kind, MirStmtKind::Assign { rvalue: MirRValue::Ref(r), .. } if *r == t)
+                            || matches!(&s.kind, MirStmtKind::ArrayStore { base, .. } if *base == t);
+                        // `_10 = _12`, the option field itself: still a
+                        // field read where it sits (`o?.inner`).
+                        let field_copy = matches!(&s.kind, MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) } if *dst == t && field_reads.contains(v));
+                        if addressed || (uses::stmt_def(s) == Some(t) && !field_copy) {
+                            built.remove(&t);
+                        } else if field_copy {
+                            filled.insert(t);
+                        }
+                    }
+                }
+            }
+        }
+        // The empty side of a join with a field read (`phi(o.inner, none)`
+        // once copies are folded, maybe through a copy of the `none`) is the
+        // same join.
+        let mut links: Vec<Vec<LocalId>> = Vec::new();
+        for s in stmts() {
+            match &s.kind {
+                MirStmtKind::Phi { dst, args } => {
+                    let mut g: Vec<LocalId> = args.iter().filter_map(|(_, op)| uses::operand_local(op)).collect();
+                    g.push(*dst);
+                    links.push(g);
+                }
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) } => links.push(vec![*dst, *v]),
+                _ => {}
+            }
+        }
+        let mut joined: HashSet<LocalId> = field_reads.iter().chain(filled.iter()).copied().collect();
+        loop {
+            let before = joined.len();
+            for g in &links {
+                if g.iter().any(|a| joined.contains(a)) {
+                    joined.extend(g.iter().copied());
+                }
+            }
+            if joined.len() == before {
+                break;
+            }
+        }
+        filled.extend(built.iter().filter(|t| joined.contains(t)).copied());
+        built.retain(|t| filled.contains(t));
+        built
+    };
     // Every by-value field read with its base and offset, payloads of an
     // optional or enum included: a part read out of such a copy sits in the
     // base's slot, and that's where emptying it has to land.
@@ -415,6 +512,14 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             let MirStmtKind::Assign { dst, rvalue } = &stmt.kind else { continue };
             let root = match rvalue {
                 MirRValue::Ref(src) if frame.named(src) => *src,
+                // `let pb = &bo` binds a copy of the address: writes through
+                // `pb` land in `bo`'s slot all the same. Only into an
+                // address: an aggregate assigned from an address is a copy
+                // of the bytes there (`aggregate_at`).
+                MirRValue::Use(MirOperand::Local(a)) if is_address(frame.ty_of.get(dst)) => match ref_of.get(a) {
+                    Some(r) => *r,
+                    None => continue,
+                },
                 MirRValue::BinaryOp { op: crate::BinOp::Add, left: MirOperand::Local(base), .. } => {
                     match ref_of.get(base) {
                         Some(r) => *r,
@@ -442,6 +547,20 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             _ => None,
         })
         .collect();
+    // A copy of `&s` is `&s` too.
+    loop {
+        let before = whole_ref.len();
+        for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
+            if let MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(a)) } = &stmt.kind {
+                if let Some(r) = whole_ref.get(a).copied().filter(|_| is_address(frame.ty_of.get(dst))) {
+                    whole_ref.entry(*dst).or_insert(r);
+                }
+            }
+        }
+        if whole_ref.len() == before {
+            break;
+        }
+    }
     // A lent `any I` is the whole value it points at, as `&s` is.
     for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
         if let MirStmtKind::InterfaceLend { dst, addr: MirOperand::Local(a), .. } = &stmt.kind {
@@ -543,7 +662,8 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         let mut events: Vec<Vec<Event>> = Vec::with_capacity(old.len());
         for (si, stmt) in old.iter().enumerate() {
             let span = stmt.span;
-            let mut ev: Vec<Event> = Vec::new();
+            let mut ev: Vec<Event> =
+                pointer_escapes(stmt, &ref_of, &frame).into_iter().map(Event::WriteThrough).collect();
             let mut before: Vec<MirStmt> = Vec::new();
             let mut after: Vec<MirStmt> = Vec::new();
             // A value leaves for somewhere that keeps it. A counted one leaves
@@ -579,6 +699,24 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 }
             };
             match &stmt.kind {
+                // `o?.inner` joins the field read with an empty option that
+                // holds nothing: the join's bytes are the field's, where it
+                // sits. Without this, `o?.inner?.tags ?? []` saw nothing read
+                // `tags` again (the later `o!.inner!.tags` reads `o`, not the
+                // join), took the field out at the join, and leaked `o`.
+                MirStmtKind::Phi { dst, args }
+                    if args.iter().any(|(_, op)| uses::operand_local(op).is_some_and(|a| wrapping.contains(&a))) =>
+                {
+                    let mut held = args
+                        .iter()
+                        .filter_map(|(_, op)| uses::operand_local(op))
+                        .filter(|a| !wrapping.contains(a));
+                    if let (Some(src), None) = (held.next(), held.next()) {
+                        if frame.kind(dst) == Some(Kind::Moves) && read_from.contains_key(&src) {
+                            read_from.insert(*dst, (src, 0));
+                        }
+                    }
+                }
                 MirStmtKind::Phi { .. } => {}
                 // Lowering copied the value out with references of its own
                 // (a copy out of borrowed storage): the copy owns them.
@@ -602,6 +740,13 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                                 // the result `q` came from, and that was
                                 // freed with `b` still in it.
                                 read_from.insert(*dst, (*src, 0));
+                                // `let r = o?.tags; r ?? []`: the copy wraps
+                                // the same field the temporary did.
+                                let carried: Vec<(u32, LocalId)> =
+                                    wrapped.iter().filter(|((w, _), _)| w == src).map(|((_, at), v)| (*at, *v)).collect();
+                                for (at, v) in carried {
+                                    wrapped.insert((*dst, at), v);
+                                }
                             } else {
                                 ev.push(Event::Other(*dst));
                             }
@@ -641,7 +786,20 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                                     FieldAccess::InPlace(n) => (*n, true),
                                     FieldAccess::InRegister(n) => (*n, false),
                                 };
-                                parts.insert(*dst, Part { root: *base, offset: *at, size, by_address });
+                                // The payload of an option built around a
+                                // field (`o?.tags ?? []`) is that field,
+                                // where it sits in `o`. Seen as bytes of the
+                                // temporary option, nothing read them again,
+                                // so the join took the field out of `o` and
+                                // `o` was never released (#2578).
+                                if let Some(&v) = wrapped.get(&(*base, *at)) {
+                                    read_from.insert(*dst, (v, 0));
+                                    if let Some(&p) = parts.get(&v) {
+                                        parts.insert(*dst, p);
+                                    }
+                                } else {
+                                    parts.insert(*dst, Part { root: *base, offset: *at, size, by_address });
+                                }
                             }
                         }
                         Some(_) => ev.push(Event::Other(*dst)),
@@ -797,6 +955,17 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                         if let Some(v) = uses::operand_local(value) {
                             ev.push(Event::Lends { dst: root, base: v });
                         }
+                    } else if let Some(v) = wrapped_part(&temps, &frame, stmt, root).filter(|v| parts.contains_key(v)) {
+                        // `o?.tags`, or `let r: Vec<string>? = c.tags`: an
+                        // option built around a field read where it sits is
+                        // the field, as `let t = o!.tags` is. Given to the
+                        // option, the field left `o` at once, and a later
+                        // `o!.tags` read an emptied vector (#2578).
+                        ev.push(Event::WrapsPart { dst: root, base: v });
+                        copies.push((root, v));
+                        if let MirStmtKind::Store { offset, .. } = &stmt.kind {
+                            wrapped.insert((root, *offset), v);
+                        }
                     } else if !slot_retained {
                         // An element read where it sits, stored into an
                         // option this frame built: the option is a view of
@@ -890,7 +1059,17 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                     (_, Some(Kind::Counted)) => copied(*dst, &mut ev, &mut after),
                     _ => ev.push(Event::Other(*dst)),
                 },
-                MirStmtKind::ZeroAggregate { local } if frame.tracked(local) => ev.push(Event::Make(*local)),
+                MirStmtKind::ZeroAggregate { local } if frame.tracked(local) => {
+                    let payload_stored = wrapping.contains(local)
+                        && old[si + 1..].iter().any(|s| {
+                            matches!(&s.kind, MirStmtKind::Store { addr, offset, .. } if addr == local && *offset > 0)
+                        });
+                    if wrapping.contains(local) && !payload_stored {
+                        ev.push(Event::Other(*local))
+                    } else {
+                        ev.push(Event::Make(*local))
+                    }
+                }
                 // Lowering's retain of a whole move-only slot: the slot was
                 // just filled with a copy of something (`a.clone()` on a
                 // `[string; 2]` word by word, a Copy struct bound out of a
@@ -1513,6 +1692,14 @@ fn takes_from_parts(
     out
 }
 
+/// The value `stmt` stores as the payload of `root`, a temporary `T?`
+/// lowering is building around it.
+fn wrapped_part(temps: &HashSet<LocalId>, frame: &Frame, stmt: &MirStmt, root: LocalId) -> Option<LocalId> {
+    let MirStmtKind::Store { value: MirOperand::Local(v), offset, .. } = &stmt.kind else { return None };
+    let Some(MirType::Option(inner)) = frame.ty_of.get(&root) else { return None };
+    (temps.contains(&root) && *offset > 0 && frame.kind(v) == Some(Kind::Moves) && frame.ty_of.get(v) == Some(&**inner)).then_some(*v)
+}
+
 /// Stores that zero `size` bytes at `offset` in `addr`, the widest first: an
 /// emptied slot holds the value that frees as nothing.
 pub(crate) fn zero_stores(addr: LocalId, offset: u32, size: u32) -> Vec<MirStmt> {
@@ -1557,6 +1744,31 @@ fn mutated_through(arg: &MirOperand, ref_of: &HashMap<LocalId, LocalId>, frame: 
         if frame.by_address(&root) {
             ev.push(Event::WriteThrough(root));
         }
+    }
+}
+
+/// Names whose address this statement puts somewhere the pass can't follow:
+/// into a struct field, an optional, a closure's captures, or a cast. Any
+/// write through that pointer later (`w.p.replace(v)`, a closure doing it)
+/// lands in the name's slot with nothing here to see it, so from now on the
+/// slot is where the value is and every copy made before is stale. Left
+/// alone, `let w = Wrap(p: &b)` then `w.p.replace(..)` freed the old value
+/// twice: once as what `replace` handed back, once through a stale copy of
+/// `b` the drop had settled on.
+fn pointer_escapes(stmt: &MirStmt, ref_of: &HashMap<LocalId, LocalId>, frame: &Frame) -> Vec<LocalId> {
+    let root = |a: &LocalId| ref_of.get(a).copied().filter(|r| is_address(frame.ty_of.get(a)) && frame.tracked(r));
+    let of = |op: &MirOperand| uses::operand_local(op).and_then(|a| root(&a));
+    match &stmt.kind {
+        MirStmtKind::Store { value, .. } | MirStmtKind::ArrayStore { value, .. } => of(value).into_iter().collect(),
+        MirStmtKind::ClosureCreate { captures, .. } => captures.iter().filter_map(|c| root(&c.local_id)).collect(),
+        MirStmtKind::Assign { dst, rvalue } => match rvalue {
+            MirRValue::Use(op) if !is_address(frame.ty_of.get(dst)) => of(op).into_iter().collect(),
+            MirRValue::WrapSome(op) | MirRValue::Cast { value: op, .. } | MirRValue::Bitcast { value: op, .. } => {
+                of(op).into_iter().collect()
+            }
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
     }
 }
 

@@ -22,7 +22,7 @@ func main() {
     sum += unsafe (*q.add(3)).wrap<i64>()
     sum += unsafe r.add(1).read()
     unsafe {
-        r.write(1)
+        r.init(1)
     }
     // A pointer only ever stepped along from itself keeps its block.
     mut w = unsafe xs.as_ptr()

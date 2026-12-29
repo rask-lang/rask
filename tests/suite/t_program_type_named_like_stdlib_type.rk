@@ -23,8 +23,18 @@ test "io.IoError names the stdlib's enum beside a program IoError" {
 }
 
 test "time.Instant names the stdlib's type beside a program Instant" {
-    let x = Instant(value: 5)
+    let x = Instant(5)
     assert x.value == 5
     let a = time.Instant.now()
     assert a.elapsed().as_nanos() < 5000000000
+}
+
+// A program `type Duration` constructed the stdlib's `time.Duration` struct
+// instead (#2469): desugar's scope let the stdlib's name win over a program
+// type alias.
+type Duration = f64 implements Copy
+
+test "a nominal type sharing a stdlib type's name constructs itself" {
+    let d = Duration(2.5)
+    assert d.value == 2.5
 }

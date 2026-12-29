@@ -251,6 +251,7 @@ fn build(id: crate::FuncId, owned: &[(String, Release, MirType)]) -> MirFunction
         }],
         entry_block: BlockId(0),
         is_extern_c: true,
+        is_entry: false,
         span: rask_ast::Span::new(0, 0),
         inline_hint: false,
         param_modes: Vec::new(),

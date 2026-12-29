@@ -522,6 +522,13 @@ impl TypeChecker {
         }
     }
 
+    /// The type of the module constant the pattern at `node` resolved to.
+    fn package_constant_type(&self, node: rask_ast::NodeId) -> Option<Type> {
+        let sym = self.resolved.symbols.get(*self.resolved.resolutions.get(&node)?)?;
+        let rask_resolve::SymbolKind::Constant { decl: Some(decl) } = sym.kind else { return None };
+        self.const_types.get(&decl).cloned()
+    }
+
     /// The value of the module constant the name at `node` resolved to,
     /// when its initializer settled one.
     pub(super) fn const_value_at(&self, node: rask_ast::NodeId) -> Option<&rask_ast::expr::Literal> {
@@ -626,7 +633,24 @@ impl TypeChecker {
         }
     }
 
+    /// The names a pattern binds and their types. A pattern that fails to
+    /// check still binds its names, as errors: left unbound, each use of one
+    /// gets a type nothing settles, and is reported a second time as an open
+    /// type (`if maybe is some(f) { f(1) }`).
     pub(super) fn check_pattern(&mut self, pattern: &Pattern, scrutinee_ty: &Type, span: Span) -> Vec<(String, Type)> {
+        let errors_before = self.errors.len();
+        let mut bindings = self.check_pattern_shape(pattern, scrutinee_ty, span);
+        if self.errors.len() > errors_before {
+            for name in rask_ast::stmt::pattern_binding_names(pattern) {
+                if !bindings.iter().any(|(n, _)| *n == name) && !name.starts_with(|c: char| c.is_ascii_uppercase()) {
+                    bindings.push((name, Type::Error));
+                }
+            }
+        }
+        bindings
+    }
+
+    fn check_pattern_shape(&mut self, pattern: &Pattern, scrutinee_ty: &Type, span: Span) -> Vec<(String, Type)> {
         // A pattern that may name a variant is read against the scrutinee's
         // enum, and the scrutinee may only be open because a call's result
         // hasn't been settled yet: `m.get(k)? as v` gives `v` the payload of a
@@ -667,6 +691,14 @@ impl TypeChecker {
                 {
                     self.check_constant_pattern(pattern, name, const_ty, scrutinee_ty, span);
                     return vec![];
+                }
+                // Another package's constant, `libpkg.LIMIT => …`, compares
+                // like a bare one.
+                if name.contains('.') {
+                    if let Some(const_ty) = self.package_constant_type(pattern.id) {
+                        self.check_constant_pattern(pattern, name, const_ty, scrutinee_ty, span);
+                        return vec![];
+                    }
                 }
                 // Qualified enum variant (e.g., "Status.Active") — match, don't bind
                 if name.contains('.') {

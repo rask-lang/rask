@@ -38,6 +38,7 @@ links and then prints the wrong number.
 | `variant-named-like-type/` | a variant spelled like the library's own struct, matched as `Circle(r)` on the enum and on the struct | green (#2119) |
 | `reflected-construction/` | a library's `T(comptime for …)` building the app's type: package-visible fields written from outside the package, `private` and `@no_serialize` ones left to their defaults; then a library generic reading them back with `v.(f.name)`, package-visible ones included | green |
 | `embed-file/` | `@embed_file` in the app and in a dependency, each relative to its own package root | green (#1890) |
+| `namesakes-desugar/` | the app and the library each declare `Oops` and a `@binary struct Header`: the library's derived `message()` delegates to its own `Oops`, and `Header.SIZE` / `libpkg.Header.SIZE` read the right struct | green (#2282) |
 
 Five of the six are the same root: `check_package` flattens a dependency's public
 declarations into the root's and renames each through `prefix_decl`, which renames

@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `ptr.replace(v)` and `ptr.init(v)` take `v`: it lives behind the pointer
+// afterwards, so the old name can't be used.
+
+struct Bag { a: i64, items: Vec<i64> }
+
+func replaced_then_used() {
+    mut bo = Bag(a: 2, items: Vec.from([1, 2]))
+    let pb = &bo
+    let fresh = Bag(a: 5, items: Vec.from([9]))
+    let _ = unsafe pb.replace(fresh)
+    println("{fresh.a}")             // ERROR: E0800
+}
+
+func init_then_used() {
+    mut bo = Bag(a: 2, items: Vec.from([1, 2]))
+    let pb = &bo
+    let fresh = Bag(a: 5, items: Vec.from([9]))
+    unsafe pb.init(fresh)
+    println("{fresh.a}")             // ERROR: E0800
+}
+
+func main() {}

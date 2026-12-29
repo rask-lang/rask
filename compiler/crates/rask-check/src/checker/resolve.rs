@@ -2496,7 +2496,7 @@ impl TypeChecker {
     /// `[i32; 3].push(4)` type-check (#901), so the array receiver is filtered
     /// through this before the shared lookup runs.
     fn changes_length(&self, method: &str) -> bool {
-        let Some(Type::Named(id) | Type::Generic { base: id, .. }) = self.types.lookup("Vec") else {
+        let Some(id) = self.types.stdlib_type("Vec") else {
             return false;
         };
         match self.types.get(id) {
@@ -3710,7 +3710,7 @@ impl TypeChecker {
 
         let wants_arg = matches!(
             entry.sig,
-            PtrSig::Write | PtrSig::Arith | PtrSig::PredicateInt | PtrSig::Comparison | PtrSig::ToInt
+            PtrSig::Init | PtrSig::Replace | PtrSig::Arith | PtrSig::PredicateInt | PtrSig::Comparison | PtrSig::ToInt
         );
         if wants_arg != (args.len() == 1) {
             return Err(no_such());
@@ -3728,9 +3728,13 @@ impl TypeChecker {
 
         match entry.sig {
             PtrSig::Read => self.unify(ret, inner, span),
-            PtrSig::Write => {
+            PtrSig::Init => {
                 let _ = self.unify(&args[0], inner, span);
                 self.unify(ret, &Type::Unit, span)
+            }
+            PtrSig::Replace => {
+                let _ = self.unify(&args[0], inner, span);
+                self.unify(ret, inner, span)
             }
             // The step count is left open — a `usize` index and an `i32` loop
             // variable are both fine here.
@@ -3825,13 +3829,8 @@ impl TypeChecker {
 
     /// Does the block's header say more than "any argument" anywhere: a
     /// tuple, a generic, or a concrete type in place of a parameter?
-    fn header_has_shape(sig: &MethodSig) -> bool {
-        sig.owner_patterns.iter().any(|p| match p {
-            TypeExpr::Named { path, args } if args.is_empty() && path.len() == 1 => {
-                !sig.header_params.iter().any(|p| *p == path[0])
-            }
-            _ => true,
-        })
+    pub(super) fn header_has_shape(sig: &MethodSig) -> bool {
+        sig.owner_patterns.iter().any(|p| crate::TypeTable::narrows(sig, p))
     }
 
     /// Does this receiver's type arguments fit the header of the block that

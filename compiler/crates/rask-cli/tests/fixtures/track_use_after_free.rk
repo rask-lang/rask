@@ -4,7 +4,7 @@ extern "C" func rask_free(p: *u8)
 
 func main() {
     let p = unsafe rask_alloc(24)
-    unsafe p.write(7u8)
+    unsafe p.init(7u8)
     unsafe rask_free(p)
     let v = unsafe p.read()
     println("{v}")

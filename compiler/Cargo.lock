@@ -1720,6 +1720,7 @@ dependencies = [
  "rask-lexer",
  "rask-parser",
  "rask-stdlib",
+ "rask-types",
  "reqwest",
  "serde",
  "serde_json",
