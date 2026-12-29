@@ -1688,14 +1688,11 @@ impl<'a> VecStep<'a> {
             Some("Vec_replace") => return index().map_or(VecStep::Unknown, VecStep::Replace),
             _ => {}
         }
-        // A native's flags describe only a method's `self`: a free
+        // The mutate/take flags describe only a declared `self`: a free
         // function such as `random.shuffle(mutate v)` has neither set, so
-        // only a `Vec` method can count as a read.
+        // only a method on the vector can count as a read.
         let reads = match f.native_name() {
-            Some(name) => {
-                name.starts_with("Vec_")
-                    && rask_stdlib::mir_metadata::lookup(name).is_some_and(|m| !m.mutate_self && !m.take_self)
-            }
+            Some(name) => rask_stdlib::mir_metadata::lookup(name).is_some_and(|m| m.takes_self && !m.mutate_self && !m.take_self),
             None => f.shape.is_none() && modes.of(f).is_some_and(|m| m.first() == Some(&ParamMode::Borrow)),
         };
         if reads {
