@@ -679,7 +679,20 @@ impl TypeChecker {
     /// instance boxes its own type, checked per instantiation (TR17), and the
     /// bound is what every instance promises (#2323).
     pub(super) fn boxes_as(&self, ty: &Type, interface_name: &str, decl: Option<rask_types::TypeId>, args: &[Type]) -> bool {
-        if let Some(bounds) = self.param_bounds_of(ty) {
+        self.boxes_as_bounded(ty, self.param_bounds_of(ty), interface_name, decl, args)
+    }
+
+    /// `boxes_as`, with the bounds of `ty` (when it is a type parameter)
+    /// given rather than read from the scope being checked now.
+    fn boxes_as_bounded(
+        &self,
+        ty: &Type,
+        param_bounds: Option<Vec<TypeExpr>>,
+        interface_name: &str,
+        decl: Option<rask_types::TypeId>,
+        args: &[Type],
+    ) -> bool {
+        if let Some(bounds) = param_bounds {
             let interface_id = |name: &str| {
                 self.types.get_type_id(name).filter(|id| matches!(self.types.get(*id), Some(TypeDef::Interface { .. })))
             };
@@ -3035,11 +3048,20 @@ impl TypeChecker {
                     package: self.boxing_package(expr.span),
                 };
                 self.interface_casts.insert(expr.id, boxed);
-                if !matches!(inner_ty, Type::Var(_) | Type::Error) {
-                    if !self.boxes_as(&inner_ty, interface_name, decl, &args) {
-                        self.errors.push(self.not_boxable(&inner_ty, interface_name, args, expr.span));
-                    }
-                }
+                // The value's type may still be open here: `Holder(h: "q")`
+                // is `Holder<_>` until the struct literal's constraints are
+                // solved, and checking it now refused a conformance that
+                // `Holder<string>` has (#2623). So it is checked once every
+                // type is settled, with the bounds in scope at the cast.
+                let bounds = self.param_bounds_of(&inner_ty);
+                self.pending_boxings.push(PendingBoxing {
+                    source: inner_ty,
+                    interface_name: interface_name.clone(),
+                    decl,
+                    args: args.clone(),
+                    param_bounds: bounds,
+                    span: expr.span,
+                });
             } else if is_scalar_ty(&target) || matches!(self.ctx.apply(&inner_ty), Type::Var(_)) {
                 // CV1–CV4, CH5, BL3: `as` is lossless widening only. Defer the
                 // check until literal defaults resolve `inner_ty` — for a
@@ -8738,6 +8760,19 @@ impl TypeChecker {
         }
     }
 
+    /// `as any I` casts, checked once the values' types are solved.
+    pub(super) fn validate_pending_boxings(&mut self) {
+        for pb in std::mem::take(&mut self.pending_boxings) {
+            let src = self.ctx.apply(&pb.source);
+            if matches!(src, Type::Error) || src.has_unsolved_var() {
+                continue;
+            }
+            if !self.boxes_as_bounded(&src, pb.param_bounds, &pb.interface_name, pb.decl, &pb.args) {
+                self.errors.push(self.not_boxable(&src, &pb.interface_name, &pb.args, pb.span));
+            }
+        }
+    }
+
     pub(super) fn validate_pending_casts(&mut self) {
         let pending = std::mem::take(&mut self.pending_casts);
         for pc in pending {
@@ -9595,6 +9630,18 @@ enum Integerness {
 }
 
 /// A cast/convert site validated after inference finalizes (mod.rs).
+/// An `as any I` cast whose value is checked to conform to `I` once its
+/// type is solved.
+pub(super) struct PendingBoxing {
+    pub source: Type,
+    pub interface_name: String,
+    pub decl: Option<rask_types::TypeId>,
+    pub args: Vec<Type>,
+    /// The source's bounds when it is a type parameter, taken at the cast.
+    pub param_bounds: Option<Vec<TypeExpr>>,
+    pub span: Span,
+}
+
 pub(super) struct PendingCast {
     pub source: Type,
     pub target: Type,

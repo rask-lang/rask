@@ -619,6 +619,7 @@ pub struct TypeChecker {
     /// CV1–CV10: cast/convert sites validated after literal defaults resolve
     /// their source types. Deferred so `1 as bool` sees `i32`, not a fresh var.
     pub(super) pending_casts: Vec<check_expr::PendingCast>,
+    pub(super) pending_boxings: Vec<check_expr::PendingBoxing>,
     /// `transmute` calls, settled once inference has: (source, target, span).
     /// Each `transmute`'s source and target, its span, and the type
     /// parameters in scope where it was written.
@@ -1005,6 +1006,7 @@ impl TypeChecker {
             extern_sigs: HashMap::new(),
             accumulate_errors: false,
             pending_casts: Vec::new(),
+            pending_boxings: Vec::new(),
             pending_transmutes: Vec::new(),
             pending_for_mutate: Vec::new(),
             pending_int_literals: Vec::new(),
@@ -1277,6 +1279,7 @@ impl TypeChecker {
         // CV1–CV10: validate casts/conversions now that literal source types
         // are concrete (e.g. `1 as bool` sees `i32`).
         self.validate_pending_casts();
+        self.validate_pending_boxings();
         self.validate_pending_range_bounds();
         self.validate_pending_value_sizes();
         self.validate_pending_array_values();
