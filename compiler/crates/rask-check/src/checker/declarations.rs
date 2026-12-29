@@ -292,7 +292,22 @@ impl TypeChecker {
         for decl in decls {
             self.in_code_at(decl.span, |this| {
                 let params = owner_type_params(&decl.kind, &this.types);
-                this.with_type_params(params, |this| this.resolve_forward_field_types(decl));
+                this.with_type_params(params, |this| {
+                    this.resolve_forward_field_types(decl);
+                    // Only now does every type have an entry: a `Buf<N>`
+                    // field above `struct Buf<comptime N: usize>`, or in
+                    // another file, or a `Tree<N>` inside `Tree`, reads its
+                    // `N` as a length.
+                    match &decl.kind {
+                        DeclKind::Struct(s) => this.check_param_kinds(&s.type_params, s.fields.iter().map(|f| &f.ty), decl.span),
+                        DeclKind::Enum(e) => this.check_param_kinds(
+                            &e.type_params,
+                            e.variants.iter().flat_map(|v| &v.fields).map(|f| &f.ty),
+                            decl.span,
+                        ),
+                        _ => {}
+                    }
+                });
                 this.record_fn_bounds(decl);
             });
         }
@@ -535,7 +550,6 @@ impl TypeChecker {
         match &decl.kind {
             DeclKind::Struct(s) => {
                 self.check_declared_type_name(&s.name, "struct", decl.span, s.fields.is_empty());
-                self.check_param_kinds(&s.type_params, s.fields.iter().map(|f| &f.ty), decl.span);
                 let id = self.register_struct(s);
                 if s.type_params.is_empty() {
                     self.pending_value_sizes.push((Type::Named(id), decl.span, self.types.type_params_in_scope()));
@@ -4501,31 +4515,46 @@ pub(super) fn owner_type_params(kind: &DeclKind, types: &crate::TypeTable) -> Ve
     }
 }
 
-/// Every unresolved name standing as a length: an array's `N` in `[T; N]`,
-/// a vector's in `Lanes<T, N>`.
-pub(super) fn for_each_length_name(ty: &Type, f: &mut dyn FnMut(&str)) {
+/// Every bare name in a written type, with whether it stands as a length
+/// or as a type. A length is an array's `N` in `[T; N]`, a vector's in
+/// `Lanes<T, N>`, and a generic argument whose own parameter is `comptime`:
+/// the `N` in `Buf<N>` for `struct Buf<comptime N: usize>`. Everything else
+/// is a type.
+pub(super) fn for_each_bare_name(ty: &Type, types: &crate::TypeTable, f: &mut dyn FnMut(&str, bool)) {
     use rask_types::{ArrayLen, GenericArg};
+    let mut arg = |t: &Type, is_length: bool, f: &mut dyn FnMut(&str, bool)| match t {
+        Type::UnresolvedNamed(name) if is_length => f(name, true),
+        t => for_each_bare_name(t, types, f),
+    };
     match ty {
+        Type::UnresolvedNamed(name) => f(name, false),
         Type::Array { elem, len } | Type::SimdVector { elem, lanes: len } => {
             if let ArrayLen::Of(t) = len {
-                if let Type::UnresolvedNamed(name) = &**t {
-                    f(name);
-                }
+                arg(t, true, f);
             }
-            for_each_length_name(elem, f);
+            for_each_bare_name(elem, types, f);
         }
-        Type::UnresolvedGeneric { args, .. } | Type::Generic { args, .. } => {
-            args.iter().for_each(|GenericArg::Type(t)| for_each_length_name(t, f))
+        Type::Generic { base, args } => {
+            for (i, GenericArg::Type(t)) in args.iter().enumerate() {
+                arg(t, types.arg_is_length(*base, i), f);
+            }
+        }
+        Type::UnresolvedGeneric { name, args } => {
+            f(name, false);
+            let base = types.get_type_id(name);
+            for (i, GenericArg::Type(t)) in args.iter().enumerate() {
+                arg(t, base.is_some_and(|b| types.arg_is_length(b, i)), f);
+            }
         }
         Type::Result { ok, err } => {
-            for_each_length_name(ok, f);
-            for_each_length_name(err, f);
+            for_each_bare_name(ok, types, f);
+            for_each_bare_name(err, types, f);
         }
-        Type::Tuple(elems) | Type::Union(elems) => elems.iter().for_each(|t| for_each_length_name(t, f)),
-        Type::RawPtr(inner) => for_each_length_name(inner, f),
+        Type::Tuple(elems) | Type::Union(elems) => elems.iter().for_each(|t| for_each_bare_name(t, types, f)),
+        Type::RawPtr(inner) => for_each_bare_name(inner, types, f),
         Type::Fn { params, ret } => {
-            params.iter().for_each(|p| for_each_length_name(&p.ty, f));
-            for_each_length_name(ret, f);
+            params.iter().for_each(|p| for_each_bare_name(&p.ty, types, f));
+            for_each_bare_name(ret, types, f);
         }
         _ => {}
     }
