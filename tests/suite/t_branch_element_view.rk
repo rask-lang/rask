@@ -37,3 +37,25 @@ test "an if in a loop picks one element per turn" {
     }
     assert sum == 6
 }
+
+// An arm that panics, breaks or continues has no value to join, so it
+// doesn't stop the others' elements from being a view. Lowering still writes
+// a value into the join after the jump, in a block nothing reaches; that dead
+// write made `x` look like a second owner.
+test "an arm that panics leaves the other a view" {
+    let c: [Heap<Item>; 3] = [mk(1), mk(2), mk(3)]
+    mut k = 0
+    k = k + 1
+    let x = match k { 1 => c[1], _ => panic("no") }
+    assert (*x).n == 2
+}
+
+test "an arm that continues or breaks leaves the other a view" {
+    let c: [Heap<Item>; 3] = [mk(1), mk(2), mk(3)]
+    mut sum = 0
+    for i in 0..4 {
+        let y = if i < 2 { c[i] } else if i == 2 { continue } else { break }
+        sum = sum + (*y).n
+    }
+    assert sum == 3
+}

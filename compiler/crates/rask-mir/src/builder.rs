@@ -469,17 +469,28 @@ impl BlockBuilder {
     /// `[Heap<T>; N]`): a name for it is a view like a name for either
     /// element. A join with no value yet, or with any value that isn't such
     /// an element, is not.
+    ///
+    /// An arm that panics, breaks or continues still writes its "value" into
+    /// the join, in the dead block lowering opens after the jump. Nothing
+    /// runs there, so only blocks the entry reaches count: counted,
+    /// `match k { 1 => c[1], _ => panic("no") }` read as a second owner.
     pub fn joins_element_views(&self, local: LocalId) -> bool {
-        self.joins_element_views_from(local, &mut Vec::new())
+        let live = crate::analysis::cfg::reachable_blocks(&self.function);
+        self.joins_element_views_from(local, &live, &mut Vec::new())
     }
 
-    fn joins_element_views_from(&self, local: LocalId, seen: &mut Vec<LocalId>) -> bool {
+    fn joins_element_views_from(
+        &self,
+        local: LocalId,
+        live: &std::collections::HashSet<crate::BlockId>,
+        seen: &mut Vec<LocalId>,
+    ) -> bool {
         if !self.function.branch_results.contains(&local) || seen.contains(&local) {
             return false;
         }
         seen.push(local);
         let mut any = false;
-        for block in &self.function.blocks {
+        for block in self.function.blocks.iter().filter(|b| live.contains(&b.id)) {
             for s in &block.statements {
                 let crate::MirStmtKind::Assign { dst, rvalue } = &s.kind else { continue };
                 if *dst != local {
@@ -487,7 +498,7 @@ impl BlockBuilder {
                 }
                 let crate::MirRValue::Use(crate::MirOperand::Local(v)) = rvalue else { return false };
                 let element = self.view(*v).is_some_and(|v| matches!(v.kind, crate::ViewKind::Element { .. }));
-                if !element && !self.joins_element_views_from(*v, seen) {
+                if !element && !self.joins_element_views_from(*v, live, seen) {
                     return false;
                 }
                 any = true;
