@@ -229,7 +229,10 @@ fn parse_stub(stub_index: usize, next_id: &mut u32) -> Option<Vec<Decl>> {
     struct HeapAllocations;
     impl rask_ast::rewrite::Rewrite for HeapAllocations {
         fn expr(&mut self, e: &mut rask_ast::expr::Expr) {
-            e.make_heap_allocation();
+            use rask_ast::expr::ExprKind;
+            if matches!(&e.kind, ExprKind::Call { func, .. } if matches!(&func.kind, ExprKind::Ident(n) if n == "Heap")) {
+                e.make_heap_allocation();
+            }
         }
     }
     rask_ast::rewrite::rewrite_decls(&mut decls, &mut HeapAllocations);

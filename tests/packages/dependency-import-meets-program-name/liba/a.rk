@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+import libb
+import libb.common
+public func value() -> i64 { return common() }

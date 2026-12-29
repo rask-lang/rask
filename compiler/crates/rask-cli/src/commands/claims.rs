@@ -623,8 +623,14 @@ fn prepare(path: &str, variant: Variant) -> Option<(super::build::PreparedBuild,
     }
     let root_id = prepared.root_id;
     let root_name = prepared.registry.get(root_id)?.name.clone();
-    if let Some(root_pkg) = prepared.registry.get_mut(root_id) {
-        root_pkg.is_external = true;
+    // Its sub-packages with it, as a dependency's are.
+    let root_path = prepared.registry.get(root_id)?.path.clone();
+    let own: Vec<_> =
+        prepared.registry.packages().iter().filter(|p| p.path.starts_with(&root_path)).map(|p| p.id).collect();
+    for id in own {
+        if let Some(pkg) = prepared.registry.get_mut(id) {
+            pkg.is_external = true;
+        }
     }
     if let Some((file, text)) = variant.edit {
         if let Err(e) = prepared.registry.replace_source(root_id, file, text.to_string()) {
@@ -696,7 +702,7 @@ fn add_claims_package(
     let all_decls: Vec<Decl> = prepared.registry.get(claims_id)?.all_decls().cloned().collect();
     let cfg = rask_compiler::CfgConfig::from_host("debug", prepared.resolved_feature_names.clone());
     Some(ClaimsPackage {
-        ctx: rask_compiler::PackageContext { registry: prepared.registry, root_id: claims_id, all_decls },
+        ctx: rask_compiler::PackageContext { registry: prepared.registry, root_id: claims_id, project: root_id, all_decls },
         config: crate::compiler_config(cfg).with_claims(),
         link_opts: prepared.link_opts,
         sources,

@@ -139,6 +139,11 @@ fn build_module_outside_build_script(decls: &[Decl]) -> Vec<Diagnostic> {
 pub struct PackageContext {
     pub registry: PackageRegistry,
     pub root_id: PackageId,
+    /// The package whose manifest is the project's: its `allow` lists grant
+    /// dependencies their capabilities, and it is restricted by none. The
+    /// root, except under `--claims`, where the root is the claims package
+    /// and this is the package under test.
+    pub project: PackageId,
     /// All declarations from the root package (all files combined).
     pub all_decls: Vec<Decl>,
 }
@@ -319,7 +324,7 @@ fn discover_package(root: &Path) -> Result<Option<PackageContext>, rask_resolve:
     if registry.packages().iter().all(|p| p.all_decls().next().is_none()) {
         return Ok(None);
     }
-    Ok(Some(PackageContext { registry, root_id, all_decls }))
+    Ok(Some(PackageContext { registry, root_id, project: root_id, all_decls }))
 }
 
 /// A package that didn't load, as pipeline diagnostics. Each failing file
@@ -1119,6 +1124,11 @@ fn check_package_scoped(
     // package (modules/PO1), so this is what made the ordinary `src/` layout
     // fail: `func main()` in `src/main.rk` is a private declaration by this
     // rule (#1100).
+    diags.extend(
+        rask_resolve::capabilities::unallowed(&pkg_ctx.registry, pkg_ctx.project)
+            .iter()
+            .map(unallowed_capability_diagnostic),
+    );
     let index = rask_resolve::ImportIndex::new(&pkg_ctx.registry, pkg_ctx.root_id);
     // PC4 against the root package's own types.
     diags.extend(package_scope::type_params_named_like_types(
@@ -1215,6 +1225,9 @@ fn check_package_scoped(
             pkg_ctx.registry.next_node_id_mut(),
             &c_import::Context { source_dirs: &source_dirs, arch: &config.cfg.arch, os: &config.cfg.os },
         );
+        for file_id in c.headers {
+            pkg_ctx.registry.record_translated_header(file_id);
+        }
         exports.extend(c.exports);
         diags.extend(c.diagnostics);
     }
@@ -1773,6 +1786,19 @@ fn private_declaration_named(
                 owner_name
             )),
     )
+}
+
+/// A dependency uses a capability the package depending on it doesn't allow.
+fn unallowed_capability_diagnostic(u: &rask_resolve::capabilities::Unallowed) -> Diagnostic {
+    Diagnostic::error(format!(
+        "dependency `{}` uses {} but isn't allowed to",
+        u.package,
+        rask_resolve::capabilities::capability_description(&u.capability)
+    ))
+    .with_code("E0230")
+    .with_primary(u.span, format!("this needs `{}`", u.capability))
+    .with_fix(format!("add `allow = [\"{}\"]` to `{}`'s entry in rask.toml", u.capability, u.package))
+    .with_why("a dependency gets a capability only when the package depending on it allows it [struct.build/PM3]")
 }
 
 /// modules/IM8: an unqualified import and a local declaration want one name.

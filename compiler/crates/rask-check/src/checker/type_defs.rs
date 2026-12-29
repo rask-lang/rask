@@ -165,7 +165,17 @@ impl TypedProgram {
     /// (`K: Hashable`) lands on whatever `K` is; outside one the checker
     /// rewrote the call itself (`wrapper_calls`). `None` when `recv` isn't a
     /// wrapper or nothing was written for it.
+    ///
+    /// A newtype that writes no `clone` clones as what it wraps, so `T` bound
+    /// to `type Pair = (Names, i64)` runs the tuple's clone.
     pub fn wrapper_method(&self, recv: &Type, method: &str) -> Option<WrapperMethod> {
+        let peeled;
+        let recv = if method == "clone" {
+            peeled = self.types.clone_as(recv);
+            &peeled
+        } else {
+            recv
+        };
         let fns = self.wrapper_fns.iter().find(|w| &w.ty == recv)?;
         fns.methods.iter().find(|(m, _)| m == method).map(|(_, run)| *run)
     }

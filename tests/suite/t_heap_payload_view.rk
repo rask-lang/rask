@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `let c = *hb` borrows the payload where the box keeps it (mem.heap/HP3):
+// the box still owns it and frees it. It used to take the payload's bytes
+// out and leave the box zeroed, so `(*hb).v.len()` read 0 (#2513).
+import memory.Heap
+
+struct Big { v: Vec<i64>, n: i64 }
+
+func make(k: i64) -> Heap<Big> {
+    mut v: Vec<i64> = Vec.new()
+    for i in 0..k {
+        v.push(i)
+    }
+    return Heap(Big(v: v, n: k))
+}
+
+func sum_through(hb: Heap<Big>) -> i64 {
+    let c = *hb
+    mut s = c.n
+    for x in c.v {
+        s += x
+    }
+    return s
+}
+
+test "let of a deref leaves the box full" {
+    let hb = make(3)
+    ensure drop(hb)
+    let c = *hb
+    assert c.v.len() == 3
+    assert (*hb).v.len() == 3
+    assert c.n == (*hb).n
+}
+
+test "two names read the same payload" {
+    let hb = make(2)
+    ensure drop(hb)
+    let a = *hb
+    let b = *hb
+    assert a.v[1] == b.v[1]
+}
+
+test "a parameter's payload read in place" {
+    let hb = make(4)
+    ensure drop(hb)
+    assert sum_through(hb) == 10
+    assert sum_through(hb) == 10
+}
+
+test "mut of a deref takes the payload, the box frees an empty block" {
+    let hb = make(2)
+    ensure drop(hb)
+    mut c = *hb
+    c.v.push(9)
+    assert c.v.len() == 3
+}
+
+test "a closure reads the viewed payload, the box frees it once" {
+    let hb = make(3)
+    ensure drop(hb)
+    let c = *hb
+    let f = |k: i64| -> i64 { return c.n + k }
+    assert f(1) == 4
+    assert (*hb).n == 3
+}
+
+test "a field read through the box, captured" {
+    let hb = make(3)
+    ensure drop(hb)
+    let n = (*hb).n
+    let f = |k: i64| -> i64 { return n + k }
+    assert f(2) == 5
+}
+
+test "the payload of a box a call made leaves it" {
+    let c = *make(3)
+    mut keep: Vec<Big> = Vec.new()
+    keep.push(c)
+    assert keep[0].v.len() == 3
+    let hb = make(2)
+    ensure drop(hb)
+    let d = *hb.clone()
+    assert d.n == 2
+}
+
+test "a popped box is this frame's, so its payload moves out" {
+    mut work: Vec<Heap<Big>> = Vec.new()
+    ensure work.consume(|take x| drop(x))
+    work.push(make(2))
+    work.push(make(3))
+    mut done: Vec<Big> = Vec.new()
+    while work.pop()? as hb {
+        ensure drop(hb)
+        mut b = *hb
+        b.n += 1
+        done.push(b)
+    }
+    assert done.len() == 2
+    assert done[0].n == 4
+    assert done[1].v.len() == 2
+}
+
+struct Step { label: string, next: Heap<Step>? }
+struct Steps { a: Step, b: Step }
+
+test "a walk into a field writes over the box it takes from" {
+    mut s = Steps(
+        a: Step(label: "a", next: Heap(Step(label: "x", next: Heap(Step(label: "y", next: none))))),
+        b: Step(label: "b", next: none),
+    )
+    mut hops = 0
+    while s.a.next? as n {
+        s.a = *n
+        hops += 1
+    }
+    assert hops == 2
+    assert s.a.label == "y"
+}
+
+test "a box an element holds lends its payload with the element" {
+    mut v: Vec<Heap<Big>> = Vec.new()
+    ensure v.consume(|take x| drop(x))
+    v.push(make(2))
+    let c = *v[0]
+    assert c.n == 2
+    assert (*v[0]).v.len() == 2
+}
+
+test "a walk through an unwrapped field moves and frees each block" {
+    mut rest = Step(label: "a", next: Heap(Step(label: "b", next: Heap(Step(label: "c", next: none)))))
+    mut hops = 0
+    while rest.next? {
+        rest = *rest.next!
+        hops += 1
+    }
+    assert hops == 2
+    assert rest.label == "c"
+}
+
+test "a payload unwrapped out of a field is lent with the field" {
+    let s = Step(label: "a", next: Heap(Step(label: "b", next: none)))
+    let c = *s.next!
+    assert c.label == "b"
+    assert (*s.next!).label == "b"
+}
+
+func give_back() -> Big {
+    let hb = make(3)
+    ensure drop(hb)
+    return *hb
+}
+
+test "returning the payload of an owned box moves it and frees the empty block" {
+    let b = give_back()
+    assert b.v.len() == 3
+    assert b.v[2] == 2
+}
+
+test "handing the payload of an owned box to a take parameter moves it" {
+    let hb = make(3)
+    ensure drop(hb)
+    mut keep: Vec<Big> = Vec.new()
+    keep.push(*hb)
+    assert keep[0].v.len() == 3
+}

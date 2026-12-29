@@ -19,14 +19,14 @@ func lenof<T>(items: Vec<T>) -> u64 {
     return items.len()
 }
 
-func firstof<T>(items: Vec<T>) -> T? {
+func firstof<T: Cloneable>(items: Vec<T>) -> T? {
     for it in items {
         return it.clone()
     }
     return none
 }
 
-func biggest<T>(items: Vec<T>) -> T? where T: Comparable {
+func biggest<T>(items: Vec<T>) -> T? where T: Comparable + Cloneable {
     mut best: T? = none
     for it in items {
         if best? as b {
