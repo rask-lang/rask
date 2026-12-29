@@ -749,9 +749,22 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     }
     // The constant an index is: written in place, or held by a local
     // written once (`m.insert(1, r)` passes `1` through one).
+    // A local whose address is taken (`down(mutate i)`, a closure
+    // capturing it) can be written through that address, which isn't a
+    // definition, so it holds no known constant.
+    let addressed: HashSet<LocalId> = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|st| match &st.kind {
+            MirStmtKind::Assign { rvalue: MirRValue::Ref(l), .. } => Some(known.root(*l)),
+            _ => None,
+        })
+        .collect();
     let constant = |op: &MirOperand| -> Option<MirConst> {
         match op {
             MirOperand::Constant(c) => Some(c.clone()),
+            MirOperand::Local(l) if addressed.contains(&known.root(*l)) => None,
             MirOperand::Local(l) => match defs_of.get(l).map(Vec::as_slice) {
                 Some(&[(bi, si)]) => match &func.blocks[bi].statements[si].kind {
                     MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Constant(c)), .. } => Some(c.clone()),
@@ -1675,8 +1688,14 @@ impl<'a> VecStep<'a> {
             Some("Vec_replace") => return index().map_or(VecStep::Unknown, VecStep::Replace),
             _ => {}
         }
+        // A native's flags describe only a method's `self`: a free
+        // function such as `random.shuffle(mutate v)` has neither set, so
+        // only a `Vec` method can count as a read.
         let reads = match f.native_name() {
-            Some(name) => rask_stdlib::mir_metadata::lookup(name).is_some_and(|m| !m.mutate_self && !m.take_self),
+            Some(name) => {
+                name.starts_with("Vec_")
+                    && rask_stdlib::mir_metadata::lookup(name).is_some_and(|m| !m.mutate_self && !m.take_self)
+            }
             None => f.shape.is_none() && modes.of(f).is_some_and(|m| m.first() == Some(&ParamMode::Borrow)),
         };
         if reads {

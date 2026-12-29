@@ -14,9 +14,12 @@
 // other call (`swap`, an index known only at run time), writing over any
 // element may free the rack. So too when the vector is handed on with
 // `mutate` (to a function or a closure), or when what a pop took out is
-// used before the write: it may have gone back in. A key that is provably another leaves the
-// link good, as does a write before the rack went in.
+// used before the write: it may have gone back in. An index held in a
+// local counts as a constant only while nothing takes its address. A key
+// that is provably another leaves the link good, as does a write before
+// the rack went in.
 import memory.Rack
+import random
 
 struct Conn { fd: i64 }
 
@@ -28,6 +31,10 @@ func grow(n: i64, mutate v: Vec<Rack<Conn>>) {
 
 func shove(mutate v: Vec<Rack<Conn>>) {
     v.insert(0, Rack.new())
+}
+
+func down(mutate i: i64) {
+    i = 0
 }
 
 func back_in(take x: Rack<Conn>?) -> Rack<Conn> {
@@ -182,6 +189,42 @@ func grown_elsewhere() {
     println("{a.fd} {back != none}")
 }
 
+// A free native that takes the vector with `mutate` can move every
+// element.
+func shuffled() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(Rack.new())
+    v[0] = r
+    v.push(Rack.new())
+    random.shuffle(mutate v)
+    if v.len() > 1 {
+        v[1] = Rack.new()
+    }
+    // ERROR: `a` may point into a rack that was freed [E0328]
+    println("{a.fd}")
+}
+
+// `i` starts at 1 but `down` writes 0 through its address, so the insert
+// is in front and `r` moves to index 1.
+func index_written_elsewhere() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(Rack.new())
+    v.push(Rack.new())
+    mut i = 1
+    down(mutate i)
+    v[0] = r
+    v.insert(i, Rack.new())
+    if v.len() > 1 {
+        v[1] = Rack.new()
+    }
+    // ERROR: `a` may point into a rack that was freed [E0328]
+    println("{a.fd}")
+}
+
 // The same through a closure.
 func grown_by_closure() {
     mut r: Rack<Conn> = Rack.new()
@@ -303,5 +346,7 @@ func main() {
     grown_by_closure()
     shoved_elsewhere()
     put_back()
+    shuffled()
+    index_written_elsewhere()
     left_alone()
 }
