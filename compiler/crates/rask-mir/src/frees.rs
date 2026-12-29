@@ -382,6 +382,10 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
     // Field reads that move a value out of a struct or tuple, with where it
     // sat, so a hand-over empties the slot (`Plan::moved_out`).
     let mut parts: HashMap<LocalId, Part> = HashMap::new();
+    // An option's payload slot holding a field it was built around
+    // (`WrapsPart`): (option, payload offset) → the field read.
+    let mut wrapped: HashMap<(LocalId, u32), LocalId> = HashMap::new();
+    let temps: HashSet<LocalId> = func.locals.iter().filter(|l| l.name.is_none()).map(|l| l.id).collect();
     // Every by-value field read with its base and offset, payloads of an
     // optional or enum included: a part read out of such a copy sits in the
     // base's slot, and that's where emptying it has to land.
@@ -641,7 +645,20 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                                     FieldAccess::InPlace(n) => (*n, true),
                                     FieldAccess::InRegister(n) => (*n, false),
                                 };
-                                parts.insert(*dst, Part { root: *base, offset: *at, size, by_address });
+                                // The payload of an option built around a
+                                // field (`o?.tags ?? []`) is that field,
+                                // where it sits in `o`. Seen as bytes of the
+                                // temporary option, nothing read them again,
+                                // so the join took the field out of `o` and
+                                // `o` was never released (#2578).
+                                if let Some(&v) = wrapped.get(&(*base, *at)) {
+                                    read_from.insert(*dst, (v, 0));
+                                    if let Some(&p) = parts.get(&v) {
+                                        parts.insert(*dst, p);
+                                    }
+                                } else {
+                                    parts.insert(*dst, Part { root: *base, offset: *at, size, by_address });
+                                }
                             }
                         }
                         Some(_) => ev.push(Event::Other(*dst)),
@@ -796,6 +813,17 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                         // stays with its owner (#2147).
                         if let Some(v) = uses::operand_local(value) {
                             ev.push(Event::Lends { dst: root, base: v });
+                        }
+                    } else if let Some(v) = wrapped_part(&temps, &frame, stmt, root).filter(|v| parts.contains_key(v)) {
+                        // `o?.tags`, or `let r: Vec<string>? = c.tags`: an
+                        // option built around a field read where it sits is
+                        // the field, as `let t = o!.tags` is. Given to the
+                        // option, the field left `o` at once, and a later
+                        // `o!.tags` read an emptied vector (#2578).
+                        ev.push(Event::WrapsPart { dst: root, base: v });
+                        copies.push((root, v));
+                        if let MirStmtKind::Store { offset, .. } = &stmt.kind {
+                            wrapped.insert((root, *offset), v);
                         }
                     } else if !slot_retained {
                         // An element read where it sits, stored into an
@@ -1511,6 +1539,14 @@ fn takes_from_parts(
         }
     }
     out
+}
+
+/// The value `stmt` stores as the payload of `root`, a temporary `T?`
+/// lowering is building around it.
+fn wrapped_part(temps: &HashSet<LocalId>, frame: &Frame, stmt: &MirStmt, root: LocalId) -> Option<LocalId> {
+    let MirStmtKind::Store { value: MirOperand::Local(v), offset, .. } = &stmt.kind else { return None };
+    let Some(MirType::Option(inner)) = frame.ty_of.get(&root) else { return None };
+    (temps.contains(&root) && *offset > 0 && frame.kind(v) == Some(Kind::Moves) && frame.ty_of.get(v) == Some(&**inner)).then_some(*v)
 }
 
 /// Stores that zero `size` bytes at `offset` in `addr`, the widest first: an

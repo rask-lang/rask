@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `o?.tags` read from an optional the frame owns is the field where it sits,
+// as `o!.tags` is (#2578). The option built around it took the field out of
+// `o`, so the next `o!.tags` read an emptied vector. The leak gate runs this
+// file: the `??` form left `o` unreleased once the field stayed put.
+
+struct Circle {
+    r: f64
+    tags: Vec<string>
+}
+
+func eat(take v: Vec<string>) -> usize {
+    return v.len()
+}
+
+func give(take o: Circle?) -> Vec<string>? {
+    return o?.tags
+}
+
+test "an optional field read leaves the field in place" {
+    let o: Circle? = Circle(r: 1.0, tags: ["a", "b"])
+    let t = o?.tags
+    assert t!.len() == 2
+    assert o!.tags.len() == 2
+    assert o?.tags.clone()!.len() == 2
+    assert (o?.tags)!.len() == 2
+    assert o!.tags.len() == 2
+}
+
+test "a defaulted optional field read leaves the field in place" {
+    let o: Circle? = Circle(r: 1.0, tags: ["a", "b"])
+    let t = o?.tags ?? Vec.new()
+    assert t.len() == 2
+    assert o!.tags.len() == 2
+    let n: Circle? = none
+    let u = n?.tags ?? Vec.new()
+    assert u.len() == 0
+}
+
+test "a T? bound to a field leaves the field in place" {
+    let c = Circle(r: 1.0, tags: ["a"])
+    let r: Vec<string>? = c.tags
+    assert r!.len() == 1
+    assert c.tags.len() == 1
+}
+
+test "an owned optional hands its field on" {
+    let o: Circle? = Circle(r: 1.0, tags: ["a", "b"])
+    assert give(o)!.len() == 2
+    let p: Circle? = Circle(r: 1.0, tags: ["a", "b", "c"])
+    let t = p!.tags
+    assert eat(t) == 3
+}

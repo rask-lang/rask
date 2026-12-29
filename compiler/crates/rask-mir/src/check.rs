@@ -122,6 +122,14 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
         if let Some(h) = func.loop_items.iter().find(|h| h.local == p.root) {
             return Some(Lender::LoopItem { collection: h.collection.clone(), loop_at: h.at });
         }
+        // `|| o!`, `|| o ?? fresh()`: the payload of a capture the closure
+        // only borrows is as lent as the capture, so it can't be returned.
+        // Missed, the closure's result took the payload out of `o` (#2577).
+        // Handing it on is checked where it's taken (`|| eat(o!)`); asked
+        // here, `let x = h.o ?? []` in the body was refused as a give-away.
+        if !handing_on && func.borrowed_captures.iter().any(|c| c.local == p.root) {
+            return lender(func, p.root, handing_on);
+        }
         // A resource bound out of a `mutate` parameter may be given away
         // if a new one is put back on every path; `lent_parts`
         // checks that (E0994). So may the whole value under a second name

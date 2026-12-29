@@ -108,6 +108,10 @@ pub enum Event {
     /// owns nothing from here on and reaches into what `base` holds, which
     /// stays where it was.
     Lends { dst: LocalId, base: LocalId },
+    /// `base`, a part of a variable, was stored as `dst`'s payload: `dst`
+    /// is that part, wrapped. It owns nothing of its own from here on, and
+    /// handing it on hands on the part.
+    WrapsPart { dst: LocalId, base: LocalId },
     /// `dst` holds a new value, ours exactly when what every one of `srcs`
     /// held was ours here, and each is handed over either way. A call that
     /// gives back one of the containers it took, or one it built in their
@@ -161,7 +165,8 @@ impl Event {
             | Event::View { dst, .. }
             | Event::ViewAlso { dst, .. }
             | Event::StoredViews { dst, .. }
-            | Event::Lends { dst, .. } => *dst,
+            | Event::Lends { dst, .. }
+            | Event::WrapsPart { dst, .. } => *dst,
         }
     }
 }
@@ -836,6 +841,23 @@ fn apply(
                 if seen.is_empty() {
                     seen.insert(Bind::Other);
                 }
+                st.bind.insert(*dst, Rc::new(seen));
+            }
+            Event::WrapsPart { dst, base } => {
+                for b in st.binds(*dst) {
+                    if let Bind::Own(v) = b {
+                        st.own.insert(v, false);
+                    }
+                }
+                let seen: BTreeSet<Bind> = st
+                    .binds(*base)
+                    .into_iter()
+                    .map(|b| match b {
+                        Bind::Own(v) | Bind::Part(v) => Bind::Part(v),
+                        Bind::View(v) => Bind::View(v),
+                        Bind::Other => Bind::Other,
+                    })
+                    .collect();
                 st.bind.insert(*dst, Rc::new(seen));
             }
             Event::Remake { dst, srcs } => {
