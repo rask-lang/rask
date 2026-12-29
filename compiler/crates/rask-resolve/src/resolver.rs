@@ -101,8 +101,9 @@ pub struct Resolver {
     link_symbols: HashMap<NodeId, String>,
     /// See `ResolvedProgram::comptime_params`.
     comptime_params: HashSet<SymbolId>,
-    /// See `ResolvedProgram::entry`.
-    entry: Option<NodeId>,
+    /// See `ResolvedProgram::entry`; with its name and span, to point at
+    /// it when a second entry turns up.
+    entry: Option<(NodeId, String, Span)>,
     /// The root package's own top-level declarations, by name. A dependency
     /// doesn't depend on the program, so its code can't see them (#2118).
     root_globals: HashSet<String>,
@@ -758,7 +759,7 @@ impl Resolver {
                 package_imports: resolver.package_imports,
                 link_symbols: resolver.link_symbols,
                 comptime_params: resolver.comptime_params,
-                entry: resolver.entry,
+                entry: resolver.entry.map(|(id, _, _)| id),
                 field_type_pattern_names: resolver.field_type_pattern_names,
                 patterns_hiding_constants: resolver.patterns_hiding_constants,
                 unused_locals,
@@ -1139,7 +1140,18 @@ impl Resolver {
                         && !self.stdlib_mode
                         && (!self.in_dependency(decl) || fn_decl.abi.is_none() && self.links_by_name(decl, fn_decl))
                     {
-                        self.entry = Some(fn_decl.id);
+                        if let Some((_, first, first_span)) = &self.entry {
+                            self.errors.push(ResolveError {
+                                kind: ResolveErrorKind::TwoEntryPoints {
+                                    first: first.clone(),
+                                    first_span: *first_span,
+                                    second: fn_decl.name.clone(),
+                                },
+                                span: decl.span,
+                            });
+                        } else {
+                            self.entry = Some((fn_decl.id, fn_decl.name.clone(), decl.span));
+                        }
                     }
                     if !self.links_by_name(decl, fn_decl) {
                         if let Some(symbol) = self.dependency_symbol(decl, &fn_decl.name) {
