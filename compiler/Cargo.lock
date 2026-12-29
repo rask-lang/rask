@@ -1750,13 +1750,10 @@ name = "rask-spec-test"
 version = "0.7.0"
 dependencies = [
  "rask-ast",
- "rask-check",
  "rask-compiler",
- "rask-desugar",
  "rask-diagnostics",
  "rask-lexer",
  "rask-parser",
- "rask-resolve",
  "rask-stdlib",
 ]
 
