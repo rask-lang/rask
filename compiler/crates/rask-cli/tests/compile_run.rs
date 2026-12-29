@@ -3914,6 +3914,24 @@ fn check_output_with(source: &str, flags: &[&str]) -> String {
     format!("{}{}", stdout, stderr)
 }
 
+// A boxed value has no single `Self`, so an interface `clone(self) -> Self`
+// can't be called through `any` (TR2). The fix is the interface clone that
+// returns the box itself, so the error has to name it, not only say no (#2550).
+#[test]
+fn a_self_clone_through_a_box_points_at_the_boxed_clone() {
+    let out = check_output(
+        "interface Named {\n    func name(self) -> string\n    func clone(self) -> Self\n}\n\
+         struct Dog { n: i64 }\n\
+         Dog implements Named {\n    func name(self) -> string { return \"dog\" }\n    func clone(self) -> Dog { return Dog(n: self.n) }\n}\n\
+         func main() {\n    let d: any Named = Dog(n: 1)\n    let e = d.clone()\n}\n",
+    );
+    assert!(out.contains("E0332"), "expected E0332, got:\n{out}");
+    assert!(
+        out.contains("func clone(self) -> any Named"),
+        "the fix should name the boxed clone, got:\n{out}"
+    );
+}
+
 // Starting a thread or handing work to a pool returns at once, but `spawn` was
 // classed as blocking, so every spawn loop got CW2's "blocks thread on each
 // iteration" and an advice to wrap it in `using Multitasking`, which doesn't
