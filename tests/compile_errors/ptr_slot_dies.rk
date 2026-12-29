@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a pointer made by `&x` outliving `x`
+// Rejects: returning `&x`, and using it after `x` moves or its block ends
+//
+// `&x` points at the variable itself. Assigning to `x` keeps the slot, but
+// a move takes the value somewhere else and the end of the block frees the
+// slot, so the pointer has nothing left to read (#2607).
+
+struct Box2 { v: Vec<i64> }
+
+func leak() -> *i64 {
+    let x = 5
+    return &x                          // [E0930]
+}
+
+func after_move() {
+    let b = Box2(v: Vec.new())
+    let p = &b
+    let c = b
+    println("{c.v.len()}")
+    println("{unsafe (*p).v.len()}")   // [E0929]
+}
+
+func after_block() {
+    let z = 0
+    mut p = &z
+    if true {
+        let y = 7
+        p = &y
+    }
+    println("{unsafe *p}")             // [E0929]
+}
+
+func main() {
+    let p = leak()
+    println("{unsafe *p}")
+    after_move()
+    after_block()
+}

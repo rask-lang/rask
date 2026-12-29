@@ -227,6 +227,17 @@ impl<'f, 'a> Walk<'f, 'a> {
         uses::operand_local(op).map(|l| self.of(state, l)).unwrap_or_default()
     }
 
+    /// Everything `l`'s pointers point into or at: what can't outlive them.
+    fn reaches(&self, state: &State, l: LocalId) -> BTreeSet<LocalId> {
+        let mut s = self.of(state, l);
+        s.extend(state.at.get(&l).into_iter().flatten().copied());
+        s
+    }
+
+    fn op_reaches(&self, state: &State, op: &MirOperand) -> BTreeSet<LocalId> {
+        uses::operand_local(op).map(|l| self.reaches(state, l)).unwrap_or_default()
+    }
+
     /// What a pointer made from argument `a` can point into: the pointers
     /// it holds, and its own storage.
     fn through_arg(&self, state: &State, a: LocalId) -> BTreeSet<LocalId> {
@@ -254,7 +265,16 @@ impl<'f, 'a> Walk<'f, 'a> {
     }
 
     fn kill(&self, state: &mut State, pointee: LocalId, loss: PointerLoss, at: Span) {
-        let victims: Vec<LocalId> = state.into.iter().filter(|(_, s)| s.contains(&pointee)).map(|(l, _)| *l).collect();
+        // A pointer at the variable's slot (`&x`) outlives `x = v` and a
+        // resize of what `x` owns: the slot stays put (mem.unsafe/PT1).
+        let slot = matches!(loss, PointerLoss::Moved | PointerLoss::OutOfScope);
+        let victims: Vec<LocalId> = state
+            .into
+            .iter()
+            .chain(state.at.iter().filter(|_| slot))
+            .filter(|(_, s)| s.contains(&pointee))
+            .map(|(l, _)| *l)
+            .collect();
         for l in victims {
             state.dead.insert(l, (pointee, loss.clone(), at));
         }
@@ -383,7 +403,7 @@ impl<'f, 'a> Walk<'f, 'a> {
                 } else {
                     let from = self.op_of(state, value);
                     if func.params.iter().any(|p| p.id == root) {
-                        report(Event::Stored { param: root, into: from.clone(), at: stmt.span });
+                        report(Event::Stored { param: root, into: self.op_reaches(state, value), at: stmt.span });
                     }
                     if !from.is_empty() {
                         state.into.entry(root).or_default().extend(from);
@@ -472,7 +492,7 @@ impl<'f, 'a> Walk<'f, 'a> {
             let Some(mut state) = entry[bi].clone() else { continue };
             through(bi, &mut state, report);
             if let MirTerminatorKind::Return { value: Some(op) } = &block.terminator.kind {
-                report(Event::Returned { into: self.op_of(&state, op), at: block.terminator.span });
+                report(Event::Returned { into: self.op_reaches(&state, op), at: block.terminator.span });
             }
         }
     }
@@ -653,7 +673,7 @@ pub(super) fn check(frame: &Frame, known: &Known, capture_uses: &HashMap<FuncId,
     for task in &func.carrying_tasks {
         let Some((body, captures, state)) = walk.closure_at(task.closure) else { continue };
         for c in captures {
-            let Some(p) = walk.of(&state, c.local_id).into_iter().next() else { continue };
+            let Some(p) = walk.reaches(&state, c.local_id).into_iter().next() else { continue };
             let at = capture_uses.get(&body).and_then(|u| u.get(&c.offset)).copied().unwrap_or(task.at);
             found.push(Finding::PointerEscapes {
                 pointee: name(p),
