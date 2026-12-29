@@ -299,7 +299,7 @@ extend Player {
     func damage(self, amount: i32) {
         self.health -= amount
     }
-    // IDE ghost text: func damage(mutate self, amount: i32)
+    // Ghost label (tool.annotate): damage: (mutate self, i32)
 
     // Private: self mode inferred as take (self consumed)
     func into_stats(self) -> Stats {

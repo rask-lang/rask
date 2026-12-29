@@ -767,9 +767,10 @@ pub struct TypedProgram {
     /// interpreter both read it, so they agree (`closures::find`, like the
     /// other closure facts below).
     pub escaping_closures: std::collections::HashSet<NodeId>,
-    /// What each closure literal captures, by name; the interpreter's
-    /// carrying closure holds these.
-    pub closure_captures: HashMap<NodeId, Vec<String>>,
+    /// What each closure literal captures, by name, with the body's first
+    /// read of each (by symbol, so a shadowing inner binding isn't it); the
+    /// interpreter's carrying closure holds these.
+    pub closure_captures: HashMap<NodeId, Vec<(String, NodeId)>>,
     /// Reads that hand a binding to a new owner (`moving_reads::find`).
     /// The interpreter empties those slots so a moved channel end closes
     /// when its new owner is done with it (#2037); lowering takes the value
