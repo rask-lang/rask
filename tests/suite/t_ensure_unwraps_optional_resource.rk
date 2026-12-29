@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An `ensure` body that unwraps an optional resource and consumes it pays the
+// debt, and so does `ensure drop(o)` (#2560).
+//
+// The checker used to read `if o? as h { h.close() }` inside `ensure` as
+// leaving `o` owed, because it never saw the `none` edge settle `o` and never
+// counted taking the payload out as consuming it.
+
+import memory.Heap
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+}
+
+struct Item {
+    n: i64
+}
+
+func give(take c: Conn?) -> i64 {
+    if c? as h {
+        return h.close()
+    }
+    return 0
+}
+
+func conn_unwrapped(n: i64) -> i64 {
+    mut o: Conn? = Conn(id: n)
+    ensure {
+        if o? as h {
+            h.close()
+        }
+    }
+    return n + 1
+}
+
+func conn_given_away(n: i64) -> i64 {
+    mut o: Conn? = Conn(id: n)
+    ensure {
+        if o? as h {
+            h.close()
+        }
+    }
+    return give(o)
+}
+
+func heap_unwrapped(n: i64) -> i64 {
+    mut o: Heap<Item>? = Heap(Item(n: n))
+    ensure {
+        if o? as h {
+            drop(h)
+        }
+    }
+    return n * 2
+}
+
+func heap_dropped(n: i64) -> i64 {
+    mut o: Heap<Item>? = Heap(Item(n: n))
+    ensure drop(o)
+    return n * 3
+}
+
+test "mem.linear — ensure can unwrap an optional resource and consume it" {
+    assert conn_unwrapped(4) == 5
+    assert conn_given_away(6) == 6
+    assert heap_unwrapped(5) == 10
+    assert heap_dropped(5) == 15
+}

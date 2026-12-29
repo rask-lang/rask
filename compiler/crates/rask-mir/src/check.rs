@@ -1304,10 +1304,17 @@ impl Frame<'_> {
                     }
                 }
                 for n in next {
+                    // The body's own tests count as they do anywhere else:
+                    // `if o? as h { drop(h) }` settles `o` on its `none`
+                    // side (#2560).
+                    let mut out = st.clone();
+                    if let Some(v) = self.proves_empty(bi, n) {
+                        self.settle(v, &mut out);
+                    }
                     let changed = match entry.get_mut(&n) {
-                        Some(e) => join(e, &st),
+                        Some(e) => join(e, &out),
                         None => {
-                            entry.insert(n, st.clone());
+                            entry.insert(n, out);
                             true
                         }
                     };
@@ -1378,14 +1385,31 @@ impl Frame<'_> {
     /// the cleanup they make up. A part counts as gone only once its whole
     /// variable went: `ensure p.a.close()` stands down after `eat_pair(p)`
     /// (#2189) and still runs after `eat(p.b)`, which leaves `p` settled.
+    ///
+    /// A name the body binds itself (`h` in `if o? as h { drop(h) }`) was
+    /// never there to give away before it ran; the variable whose payload it
+    /// binds is what the body consumes (#2560).
     fn consumes_gone(&self, index: &HashMap<BlockId, usize>, blocks: &std::collections::HashSet<BlockId>, state: &State) -> bool {
-        blocks.iter().filter_map(|b| index.get(b)).any(|&bi| {
-            self.func.blocks[bi].statements.iter().any(|s| {
-                let (whole, part) = self.hands_on(&s.kind);
-                whole.iter().any(|v| state.contains_key(v))
-                    || part.iter().any(|v| matches!(state.get(v), Some(Gone::Moved(_) | Gone::Maybe(_) | Gone::MaybePaid(_))))
-            })
+        let stmts = || blocks.iter().filter_map(|b| index.get(b)).flat_map(|&bi| self.func.blocks[bi].statements.iter());
+        let bound: std::collections::HashSet<LocalId> = stmts().filter_map(uses::stmt_def).collect();
+        stmts().any(|s| {
+            let (whole, part) = self.hands_on(&s.kind);
+            whole.iter().chain(self.binds_payload(&s.kind).iter()).any(|v| !bound.contains(v) && state.contains_key(v))
+                || part.iter().any(|v| matches!(state.get(v), Some(Gone::Moved(_) | Gone::Maybe(_) | Gone::MaybePaid(_))))
         })
+    }
+
+    /// The linear variable whose variant payload `kind` binds to a name,
+    /// as a match arm or `if o? as h` does: what it owed is the name's now.
+    fn binds_payload(&self, kind: &MirStmtKind) -> Option<LocalId> {
+        match kind {
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base, .. } }
+                if self.keeps(*dst) && self.can_hold_linear(*dst) && self.is_variant_value(base) =>
+            {
+                uses::operand_local(base).and_then(|b| self.linear(b))
+            }
+            _ => None,
+        }
     }
 
     /// Whether the edge from block `bi` to `to` is never taken because of
@@ -2694,7 +2718,9 @@ fn commit_windows(frame: &Frame, index: &HashMap<BlockId, usize>, entry: &[Optio
             break;
         }
     }
-    // What each `ensure` commits: the variables its body consumes.
+    // What each `ensure` commits: the variables its body consumes. Binding
+    // a variable's variant payload, `if o? as h { drop(h) }`, takes what it
+    // owes the way a match arm does; the binding then owes it (#2560).
     let mut commits: HashMap<(usize, usize), Vec<LocalId>> = HashMap::new();
     for (bi, b) in func.blocks.iter().enumerate() {
         for (si, stmt) in b.statements.iter().enumerate() {
@@ -2707,6 +2733,14 @@ fn commit_windows(frame: &Frame, index: &HashMap<BlockId, usize>, entry: &[Optio
                     func.blocks[ci].statements.iter().flat_map(|s| {
                         let mut gone = frame.moves(&s.kind);
                         gone.extend(frame.parts_given(&s.kind));
+                        gone.extend(frame.binds_payload(&s.kind));
+                        // `ensure drop(o)`: the hand-written release, as the
+                        // walk counts it (`frees`).
+                        if let MirStmtKind::Drop { local } = &s.kind {
+                            if func.frees.iter().any(|(at, _)| *at == s.span) {
+                                gone.extend(frame.variable(*local));
+                            }
+                        }
                         gone
                     })
                 })
