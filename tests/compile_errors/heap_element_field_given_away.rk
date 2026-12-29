@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `Heap` field of an element of a fixed array stays the array's: the
+// array frees its elements whole. `v.push(c[0].h)` compiled and freed the
+// box twice, once by the vector and once with the array (#2527).
+import memory.Heap
+
+struct Item { tag: string, n: i64 }
+struct Wr { h: Heap<Item> }
+
+func push_field() {
+    let c: [Wr; 1] = [Wr(h: Heap(Item(tag: "one", n: 1)))]
+    mut v: Vec<Heap<Item>> = Vec.new()
+    ensure v.consume(|take h| drop(h))
+    // ERROR: `push` takes `c[0].h`, which `c` still holds [E0906]
+    v.push(c[0].h)
+}
+
+func push_field_of_name() {
+    let c: [Wr; 1] = [Wr(h: Heap(Item(tag: "one", n: 1)))]
+    mut v: Vec<Heap<Item>> = Vec.new()
+    ensure v.consume(|take h| drop(h))
+    let s = c[0]
+    // ERROR: `push` takes `s.h`, which `c` still holds [E0906]
+    v.push(s.h)
+}
+
+func drop_field() {
+    let c: [Wr; 1] = [Wr(h: Heap(Item(tag: "one", n: 1)))]
+    // ERROR: `drop` takes `c[0].h`, which `c` still holds [E0906]
+    drop(c[0].h)
+}
+
+func main() {}

@@ -3832,9 +3832,9 @@ impl<'a> MirLowerer<'a> {
             ExprKind::OptionalField { .. } => ty.as_option().unwrap_or(&ty),
             _ => &ty,
         };
-        // A linear field moves out with what it owes, and a link copies. A
-        // field of type `T` is judged by the generic body, which can't tell.
-        if !self.ctx.declared_moves(expr.id) || self.ctx.is_copy(read) || self.ctx.type_defs.is_linear_value(&ty) || self.ctx.is_link_type(&ty) {
+        // A link copies. A field of type `T` is judged by the generic body,
+        // which can't tell.
+        if !self.ctx.declared_moves(expr.id) || self.ctx.is_copy(read) || self.ctx.is_link_type(&ty) {
             return;
         }
         // The receiver of a `.clone()` that is a byte copy stands in for the
@@ -3871,6 +3871,11 @@ impl<'a> MirLowerer<'a> {
                 self.builder.note_view(*t, view);
                 self.expr_views.insert(expr.id, *t);
             }
+            return;
+        }
+        // A linear field of a variable moves out with what it owes. Of an
+        // element it can't: the container still frees it (#2527).
+        if self.ctx.type_defs.is_linear_value(&ty) {
             return;
         }
         // `IoError.Eof` names a variant, not a variable's field.

@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `Heap` field of a fixed array's element is read where it sits; handing
+// it on is refused (#2527). A field of a struct the function owns still
+// moves out.
+import memory.Heap
+
+struct Item { tag: string, n: i64 }
+struct Wr { h: Heap<Item> }
+
+func n_of(w: Wr) -> i64 {
+    return w.h.n
+}
+
+test "a heap field of an array element is read in place" {
+    let c: [Wr; 2] = [Wr(h: Heap(Item(tag: "one", n: 1))), Wr(h: Heap(Item(tag: "two", n: 2)))]
+    assert c[0].h.n == 1
+    assert c[1].h.tag == "two"
+    let s = c[1]
+    assert s.h.n == 2
+    let r = c[0].h
+    assert r.n == 1
+    assert n_of(c[1]) == 2
+}
+
+test "a heap field of an owned struct moves out" {
+    let w = Wr(h: Heap(Item(tag: "four", n: 4)))
+    mut keep: Vec<Heap<Item>> = Vec.new()
+    ensure keep.consume(|take h| drop(h))
+    keep.push(w.h)
+    assert keep[0].n == 4
+}
