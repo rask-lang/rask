@@ -425,6 +425,7 @@ fn unwind_glue(func: &MirFunction, ctx: &mut crate::transform::pass::PassContext
         inline_hint: false,
         param_modes: vec![rask_ast::ty::ParamMode::Borrow],
         item_mode_from_body: false,
+        seq_body: None,
     })
 }
 

@@ -234,7 +234,7 @@ Each mechanism has its own spec with full details. This section gives the shape 
 
 **Value semantics.** Builtin values (numbers, `string`, links) and payload-free enums copy implicitly. A struct, or an enum with payloads, moves unless its declaration says `@copies`, which is allowed only at 16 bytes or less with fields that are plain data. Tuples and fixed arrays move. An optional copies when its inside does. The cap is fixed (not configurable) for semantic stability across platforms. `@resource` requires exactly-once consumption. See [value-semantics.md](memory/value-semantics.md).
 
-**Borrowing.** References are block-scoped for fixed-layout sources (struct fields, arrays — valid until end of enclosing block). Growable sources (Vec, Map, string) use inline access: expression-scoped for one-liners, `with...as` blocks for multi-statement operations. Cannot be stored in structs, returned, or sent cross-task. See [borrowing.md](memory/borrowing.md).
+**Borrowing.** A `let` of a field or an element is a view that holds its source until its last use. A view of a struct field or array element can be read alongside anything; a view of a `Vec` or `Map` element stops that collection's elements from being written or removed until then, so writes go inline or through `with...as` blocks. Cannot be stored in structs, returned, or sent cross-task. See [borrowing.md](memory/borrowing.md).
 
 **Parameters.** Three modes declared in the signature: borrow (default, read-only), `mutate` (mutable access, caller keeps ownership), and `take` (ownership transfer). Mutation is marked at both ends — `f(mutate x)` at the call site, receivers exempt (`mem.parameters/PM4`). Passing `mutate value.field` borrows only that field — disjoint fields don't conflict. See [parameters.md](memory/parameters.md), [borrowing.md](memory/borrowing.md).
 
@@ -270,7 +270,7 @@ I'm not pretending there aren't costs to these choices. Every design has tradeof
 
 ### Clone Ergonomics
 
-**Decision:** No storable references. References are block-scoped (struct fields, arrays) or inline expression-scoped (anything with a heap buffer). Multi-statement access via `with`.
+**Decision:** No storable references. A view lasts until its last use, inline access for the expression. Multi-statement writes via `with`.
 
 **Cost:** Collections (`Vec`, `Map`) and custom types that need sharing require explicit `.clone()` calls. Strings copy freely — `string` is immutable, refcounted, and Copy (16 bytes). The remaining clones concentrate at API boundaries for collections, not strings.
 

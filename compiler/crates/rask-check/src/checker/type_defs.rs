@@ -696,6 +696,9 @@ pub struct TypedProgram {
     /// CB1/CB2: a function value handed where C wants a function pointer. MIR
     /// passes its code address instead of a closure (struct.c-interop).
     pub c_fn_pointers: std::collections::HashSet<NodeId>,
+    /// The `comptime if` statements this check emptied, to run their
+    /// conditions (`CallConditions::blank_rest`). Empty on a real check.
+    pub blanked_comptime_ifs: std::collections::HashSet<NodeId>,
     /// CB3: each extern whose callback takes a closure through its context
     /// pointer, by name: which parameters, and the callback's C signature
     /// for the trampoline MIR builds.

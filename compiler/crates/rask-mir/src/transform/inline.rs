@@ -286,6 +286,7 @@ pub(crate) fn params_written_through(fns: &[MirFunction]) -> HashMap<FuncId, std
                     MirStmtKind::Assign { dst, .. } if loads_capture(f, *dst) => Some(dst),
                     MirStmtKind::Store { addr, .. } => Some(addr),
                     MirStmtKind::ArrayStore { base, .. } => Some(base),
+                    MirStmtKind::LaneOp { dst, .. } => Some(dst),
                     MirStmtKind::ZeroAggregate { local } => Some(local),
                     _ => None,
                 };
@@ -1005,6 +1006,17 @@ fn remap_stmt(
             inline: *inline,
             value: remap_operand(value, local_map),
         },
+        MirStmtKind::LaneOp { dst, op, left, right, elem, lanes } => MirStmtKind::LaneOp {
+            dst: local_map.get(dst).copied().unwrap_or(*dst),
+            op: *op,
+            left: remap_operand(left, local_map),
+            right: right.as_ref().map(|r| match r {
+                crate::LaneRight::Vector(o) => crate::LaneRight::Vector(remap_operand(o, local_map)),
+                crate::LaneRight::Scalar(o) => crate::LaneRight::Scalar(remap_operand(o, local_map)),
+            }),
+            elem: elem.clone(),
+            lanes: *lanes,
+        },
         MirStmtKind::GlobalRef { dst, name } => MirStmtKind::GlobalRef {
             dst: local_map.get(dst).copied().unwrap_or(*dst),
             name: name.clone(),
@@ -1461,6 +1473,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
 
         }
     }
@@ -1539,6 +1552,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
 
         }
     }
@@ -1657,6 +1671,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
         let caller = MirFunction {
             id: crate::fid("main"),
@@ -1726,6 +1741,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut fns = vec![caller, callee];
@@ -1845,6 +1861,7 @@ mod tests {
                 inline_hint: false,
                 param_modes: Vec::new(),
                 item_mode_from_body: false,
+                seq_body: None,
     
             },
         ];
@@ -1929,6 +1946,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         }
     }
 
@@ -2030,6 +2048,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
 
         }];
         let blocks_before = fns[0].blocks.len();

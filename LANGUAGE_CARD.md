@@ -60,7 +60,7 @@ eat(v)                             // `v` is gone after this — the next use is
 
 No references can be stored in structs, returned, or sent cross-task — this is the keystone rule; it's why there are no lifetimes (`mem.borrowing`). What you get instead depends on one question: **can the source change size?**
 
-- **Fixed layout** (struct fields, arrays): views last until end of block.
+- **Fixed layout** (struct fields, arrays): views last until their last use.
 - **Growable** (Vec, Map, string): access is per-expression, or a `with` block for multiple statements.
 
 <!-- test: parse -->

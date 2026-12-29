@@ -984,8 +984,9 @@ impl<'a> Frame<'a> {
                 vec![op]
             }
             // Moved into a struct, tuple or optional being built, or into a
-            // field: the new value owns it, and frees it when it goes.
-            MirStmtKind::Store { value, .. } => vec![value],
+            // field or an array element: the new value owns it, and frees it
+            // when it goes.
+            MirStmtKind::Store { value, .. } | MirStmtKind::ArrayStore { value, .. } => vec![value],
             _ => Vec::new(),
         };
         ops.into_iter().filter_map(uses::operand_local).filter_map(|l| self.whole(l)).collect()
@@ -1363,6 +1364,18 @@ impl<'a> Frame<'a> {
                         },
                     },
                 ));
+            }
+            // `d[0] = c[0]` gives `d` what `c` still holds, as `push(c[0])`
+            // would (#2478). An element store takes no part of a value
+            // apart, so unlike a field store nothing read can be the slot
+            // being replaced: `c[1] = c[0]` leaves `c` holding it twice.
+            MirStmtKind::ArrayStore { base, value, .. } => {
+                let Some(v) = self.view_op(value) else { return out };
+                let root = self.place(*base).root;
+                if self.answer_slots.contains(&root) || self.func.views.contains_key(&root) {
+                    return out;
+                }
+                out.push((v, Owner::Element));
             }
             MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) } => {
                 if let (Some(v), Some(name)) = (self.view_op(op), self.name_of(*dst)) {
@@ -2595,15 +2608,25 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
             e.1 |= matches!(s.kind, MirStmtKind::Drop { .. });
         }
     }
-    let mut seen = BTreeSet::new();
+    let mut seen: BTreeMap<(LocalId, usize, usize), usize> = BTreeMap::new();
     for (bi, e) in entry.iter().enumerate() {
         let Some(e) = e else { continue };
         let mut state = e.clone();
-        run_block(&frame, replaces, modes, bi, &mut state, &mut |v, write, _read, reader| {
+        run_block(&frame, replaces, modes, bi, &mut state, &mut |v, write, read, reader| {
             if matches!(func.views[&v].kind, ViewKind::Box { .. }) {
                 return;
             }
-            if seen.insert((v, write.start, write.end)) {
+            // The earliest read after the write is the one to name.
+            if let Some(&i) = seen.get(&(v, write.start, write.end)) {
+                if let Finding::ViewReplaced { read: r, .. } = &mut found[i] {
+                    if read.start < r.start {
+                        *r = read;
+                    }
+                }
+                return;
+            }
+            {
+                seen.insert((v, write.start, write.end), found.len());
                 // A path of a join (`let x = if c { a.items } else { b.items }`)
                 // is unnamed: the name that reads it is the one to report.
                 let mut view = view(v);
@@ -2614,7 +2637,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
                     let g = g.iter().find(|g| frame.roots(v).contains(g))?;
                     Some(Gone { what: frame.name_of(*g)?, freed: *freed })
                 });
-                found.push(Finding::ViewReplaced { view, at: write, given });
+                found.push(Finding::ViewReplaced { view, at: write, read, given });
             }
         });
     }

@@ -244,7 +244,7 @@ inferred from the body, exactly as a read capture already is.
 | Rule | Description |
 |------|-------------|
 | **MC1: Inferred from use** | A closure's captures are inferred: read the variable and it's borrowed, write it and it's borrowed mutably. There is no capture list and no `mutate` annotation on a capture. A read borrow lasts until the closure's last use, and what it reads can't change until then (`mem.borrowing/A2`, E0868): `let s: Sequence<T> = v` then `v.clear()` would leave `s` walking whatever `v` holds next. Like any capture it's per field (`mem.borrowing/F4`): a closure reading `w.width` leaves `w.xs` free to change |
-| **MC2: Exclusive access** | While a mutable capture exists, no other access to the variable |
+| **MC2: Exclusive access** | While a closure that writes a variable lives, nothing else reaches what it writes. Per field, like MC1: a closure writing `w.physics` leaves `w.meshes` free for another closure or the frame |
 | **MC3: Scope-limited** | A closure that points can't outlive any variable it captured, read or written, Copy or not. A variable ends with its block, so a closure kept in an outer variable past a loop body can't point at the body's `let` (E0862). Giving the variable away or freeing it ends it too, so neither may happen before the closure's last use (E0861) |
 | **MC4: See mutations** | Caller sees mutations after closure completes |
 <!-- test: run | 8 -->
@@ -277,8 +277,27 @@ func two_writers() {
 }
 ```
 
-and the same for a read or a write from outside between two calls. One closure that does both
-jobs is usually the answer; `Shared` is the answer when they genuinely have to be separate.
+and the same for a read or a write from outside between two calls. Two closures over different
+fields of one struct don't conflict:
+
+<!-- test: run | 1 1 -->
+```rask
+struct Physics { steps: i64 }
+struct World { physics: Physics, meshes: Vec<i64> }
+
+func step(mutate p: Physics) { p.steps += 1 }
+
+func main() {
+    mut w = World(physics: Physics(steps: 0), meshes: Vec.new())
+    let a = || { step(mutate w.physics) }
+    let b = || { w.meshes.push(1) }    // fine: `a` holds `w.physics`, not `w`
+    a()
+    b()
+    println("{w.physics.steps} {w.meshes.len()}")
+}
+```
+
+When two closures do need the same field, one closure that does both jobs is usually the answer; `Shared` is the answer when they genuinely have to be separate.
 
 **Why inferred, when `ensure`, `take` and `mutate`-on-a-parameter are all explicit.** Those three
 are visible because each one costs something or changes what the caller may do afterwards: `take`

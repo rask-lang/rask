@@ -1328,7 +1328,7 @@ func Sender::send(self, value: T) -> void or SendError {
 
 **Backpressure:** Naturally emerges from bounded buffer. Fast sender blocks when buffer full until receiver drains.
 
-**Waker queue fairness:** FIFO order (VecDeque) ensures senders/receivers wake in arrival order.
+**Waker order:** unspecified. Values leave in send order; which waiting receiver takes the next one isn't promised (`conc.async/CH5`).
 
 ### Receive Flow (realizes conc.async/CH3)
 
