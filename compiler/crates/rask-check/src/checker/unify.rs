@@ -164,7 +164,7 @@ impl TypeChecker {
                     // receiver from its own type further down the chain (#425).
                     // Keep it and retry once defaults have landed.
                     if matches!(resolved, Type::Var(_)) {
-                        self.deferred_methods.push(TypeConstraint::HasMethod {
+                        self.defer_method(TypeConstraint::HasMethod {
                             ty, method, args, ret, span, call_node,
                         });
                         continue;

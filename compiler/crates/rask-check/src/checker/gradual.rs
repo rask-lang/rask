@@ -62,6 +62,18 @@ struct Waiting {
     /// The bounds the referring function puts on its type parameters, for
     /// a copy made at one of them (GC23).
     bounds: HashMap<String, Vec<TypeExpr>>,
+    /// The referring function's `comptime` lengths.
+    lengths: Vec<String>,
+}
+
+/// GC23: one of the caller's type parameters that a copy's types name. The
+/// copy is generic over it, with the caller's bounds.
+#[derive(Clone, PartialEq)]
+struct CopyParam {
+    name: String,
+    bounds: Vec<TypeExpr>,
+    /// A `comptime` length, like the `N` of `[i64; N]`, rather than a type.
+    length: bool,
 }
 
 struct Copy {
@@ -80,9 +92,9 @@ struct Copy {
     uses: Vec<(NodeId, Option<NodeId>)>,
     /// Merged into another copy whose types came out the same.
     merged_into: Option<usize>,
-    /// GC23: the caller's bounds on each type parameter the copy's types
-    /// name. The body may use what they give and nothing else.
-    bounds: Vec<(String, Vec<TypeExpr>)>,
+    /// GC23: the caller's type parameters the copy's types name. The body
+    /// may use what their bounds give and nothing else.
+    generics: Vec<CopyParam>,
 }
 
 /// What `TypedProgram` carries out: the copies to compile, and the functions
@@ -151,7 +163,8 @@ impl TypeChecker {
     fn gradual_wait(&mut self, of: SymbolId, instance: Type, ident: NodeId, call: Option<NodeId>, span: Span) {
         let within = self.gradual.current;
         let bounds = self.current_type_param_bounds.clone();
-        self.gradual.waiting.push(Waiting { of, instance, ident, call, span, within, bounds });
+        let lengths = self.current_comptime_params.clone();
+        self.gradual.waiting.push(Waiting { of, instance, ident, call, span, within, bounds, lengths });
     }
 
     fn gradual_instance(&mut self, sym: SymbolId) -> Type {
@@ -167,13 +180,15 @@ impl TypeChecker {
         let sym = copy.sym;
         // A copy generic over the caller's `T` (GC23) takes that same `T`.
         let passed: Vec<(String, Type)> =
-            copy.bounds.iter().map(|(n, _)| (n.clone(), Type::UnresolvedNamed(n.clone()))).collect();
+            copy.generics.iter().map(|g| (g.name.clone(), Type::UnresolvedNamed(g.name.clone()))).collect();
         self.resolved.resolutions.insert(ident, sym);
         if let Some(call) = call {
             self.call_targets.insert(call, Callee::Free(sym));
-            if !passed.is_empty() {
-                self.pending_call_type_args.push((call, passed));
-            }
+        }
+        // A call's type arguments are recorded at the call, a function
+        // value's at its name; lowering and mono read them there.
+        if !passed.is_empty() {
+            self.pending_call_type_args.push((call.unwrap_or(ident), passed));
         }
     }
 
@@ -187,6 +202,7 @@ impl TypeChecker {
         span: Span,
         within: Option<usize>,
         caller_bounds: &HashMap<String, Vec<TypeExpr>>,
+        caller_lengths: &[String],
     ) -> usize {
         let Type::Fn { params, ret } = instance else {
             unreachable!("collect_gradual_fns takes functions only")
@@ -199,20 +215,21 @@ impl TypeChecker {
         for t in &key {
             type_param_names(t, &mut named);
         }
-        let mut bounds: Vec<(String, Vec<TypeExpr>)> = named
+        named.sort();
+        named.dedup();
+        let generics: Vec<CopyParam> = named
             .into_iter()
-            .map(|n| {
-                let b = caller_bounds.get(&n).cloned().unwrap_or_default();
-                (n, b)
+            .map(|name| CopyParam {
+                bounds: caller_bounds.get(&name).cloned().unwrap_or_default(),
+                length: caller_lengths.contains(&name),
+                name,
             })
             .collect();
-        bounds.sort_by(|a, b| a.0.cmp(&b.0));
-        bounds.dedup_by(|a, b| a.0 == b.0);
 
         // GC18: the same argument types share a copy.
         let same = (0..self.gradual.copies.len()).find(|&i| {
             let c = &self.gradual.copies[i];
-            c.of == of && c.merged_into.is_none() && c.bounds == bounds && self.applied(&c.params) == key
+            c.of == of && c.merged_into.is_none() && c.generics == generics && self.applied(&c.params) == key
         });
         if let Some(i) = same {
             self.join_copy(i, &params, ret, span);
@@ -251,7 +268,7 @@ impl TypeChecker {
             return i;
         }
 
-        self.new_copy(of, params, (**ret).clone(), span, within, bounds)
+        self.new_copy(of, params, (**ret).clone(), span, within, generics)
     }
 
     /// Whether a recursive call's argument type and the type of the same
@@ -323,7 +340,7 @@ impl TypeChecker {
         ret: Type,
         span: Span,
         within: Option<usize>,
-        bounds: Vec<(String, Vec<TypeExpr>)>,
+        generics: Vec<CopyParam>,
     ) -> usize {
         let mut decl = self.gradual.fns[&of].clone();
         let original_id = decl.id;
@@ -362,13 +379,13 @@ impl TypeChecker {
         // `Vec<i64>` and `Vec<f64>` don't share one body.
         if let DeclKind::Fn(f) = &mut decl.kind {
             let at = f.span;
-            f.type_params = bounds
+            f.type_params = generics
                 .iter()
-                .map(|(name, tys)| rask_ast::decl::TypeParam {
-                    name: name.clone(),
-                    is_comptime: false,
-                    comptime_type: None,
-                    bounds: tys.iter().map(|ty| rask_ast::decl::Bound { ty: ty.clone(), span: at }).collect(),
+                .map(|g| rask_ast::decl::TypeParam {
+                    name: g.name.clone(),
+                    is_comptime: g.length,
+                    comptime_type: g.length.then(|| TypeExpr::named("usize")),
+                    bounds: g.bounds.iter().map(|ty| rask_ast::decl::Bound { ty: ty.clone(), span: at }).collect(),
                     default: None,
                 })
                 .collect();
@@ -410,7 +427,7 @@ impl TypeChecker {
             checked: false,
             uses: Vec::new(),
             merged_into: None,
-            bounds,
+            generics,
         });
         self.gradual.copies.len() - 1
     }
@@ -429,7 +446,7 @@ impl TypeChecker {
             self.propagate_constraints();
             if !self.gradual.waiting.is_empty() {
                 for w in std::mem::take(&mut self.gradual.waiting) {
-                    let k = self.gradual_copy(w.of, &w.instance, w.span, w.within, &w.bounds);
+                    let k = self.gradual_copy(w.of, &w.instance, w.span, w.within, &w.bounds, &w.lengths);
                     self.gradual_use(k, w.ident, w.call);
                 }
                 continue;

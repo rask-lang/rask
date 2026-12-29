@@ -52,6 +52,42 @@ func lead<T: Numeric>(xs: Vec<T>) -> T {
     return double_first(xs)
 }
 
+// Named, not called: the copy at `T` is passed on as a value.
+func apply<T: Numeric>(f: func(Vec<T>) -> T, xs: Vec<T>) -> T {
+    return f(xs)
+}
+
+func head_by_name<T: Numeric>(xs: Vec<T>) -> T {
+    return apply(first_two, xs)
+}
+
+func doubled<T: Numeric>(xs: Vec<T>) -> Vec<T> {
+    return xs.map(twice).to_vec()
+}
+
+// An operator on a copy's result: `add` on `T` is answered by `T`'s bounds,
+// even though the call is only resolved after the generic's body is done.
+func pick(xs) {
+    return xs[0]
+}
+
+func pick_plus_second<T: Numeric>(xs: Vec<T>) -> T {
+    return pick(xs) + xs[1]
+}
+
+// A `comptime` length reaches the copy as a length, not a type.
+func array_sum(arr) {
+    mut t = 0
+    for x in arr {
+        t = t + x
+    }
+    return t
+}
+
+func sum_n<comptime N: usize>(a: [i64; N]) -> i64 {
+    return array_sum(a)
+}
+
 test "type.gradual/GC23 — the copy at T sees T's bounds" {
     let a: Vec<i64> = [1, 2, 3]
     let b: Vec<f64> = [1.5, 2.5]
@@ -79,6 +115,29 @@ test "type.gradual/GC23 — a copy at T calls another at T" {
     let b: Vec<f32> = [0.25]
     assert lead(a) == 10
     assert lead(b) == 0.5
+}
+
+test "type.gradual/GC23 — a copy at T named as a value" {
+    let a: Vec<i64> = [7, 2]
+    let b: Vec<f64> = [1.5, 2.5]
+    assert head_by_name(a) == 9
+    assert head_by_name(b) == 4.0
+    assert doubled(a)[1] == 4
+    assert doubled(b)[1] == 5.0
+}
+
+test "type.gradual/GC23 — an operator on a copy's result" {
+    let a: Vec<i64> = [7, 2]
+    let b: Vec<f64> = [1.5, 2.5]
+    assert pick_plus_second(a) == 9
+    assert pick_plus_second(b) == 4.0
+}
+
+test "type.gradual/GC23 — a comptime length" {
+    let a: [i64; 3] = [1, 2, 3]
+    let b: [i64; 2] = [10, 20]
+    assert sum_n(a) == 6
+    assert sum_n(b) == 30
 }
 
 func main() {}
