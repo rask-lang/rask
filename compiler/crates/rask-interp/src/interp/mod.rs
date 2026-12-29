@@ -275,7 +275,7 @@ pub struct Interpreter {
     /// `(type, method)` → its `extend` header's target arguments as written
     /// (`["(K, V)"]` for `extend Pairs<(K, V)>`), for a header that has any. A
     /// method call matches them against the receiver's type.
-    pub(crate) extend_header_patterns: HashMap<(String, String), Vec<rask_ast::ty::TypeExpr>>,
+    pub(crate) extend_header_patterns: HashMap<(String, String), (Vec<rask_ast::ty::TypeExpr>, Vec<String>)>,
     /// OR4: each `implements` block's interface by its own name (the checker's).
     pub(crate) conformance_interfaces: HashMap<rask_ast::NodeId, String>,
     /// OR1: operator calls the checker resolved to a conformance, so `2.0 * m`
@@ -435,18 +435,21 @@ impl Interpreter {
         let base = base.as_str();
         // A header that leaves the arguments out (`extend Box`), and a method
         // declared in the type's own body, mean the declaration's names.
-        let patterns: Vec<TypeExpr> = match self.extend_header_patterns.get(&(base.to_string(), method.to_string())) {
-            Some(patterns) => patterns.clone(),
-            None => match (self.struct_decls.get(base), self.enums.get(base)) {
-                (Some(s), _) => rask_ast::type_params::struct_type_param_names(s),
-                (None, Some(e)) => rask_ast::type_params::enum_type_param_names(e),
-                (None, None) => return Vec::new(),
-            }
-            .iter()
-            .map(TypeExpr::named)
-            .collect(),
-        };
-        rask_check::bind_header_patterns(&self.types, &patterns, args).unwrap_or_default()
+        let (patterns, params): (Vec<TypeExpr>, Vec<String>) =
+            match self.extend_header_patterns.get(&(base.to_string(), method.to_string())) {
+                Some(header) => header.clone(),
+                None => {
+                    let params = match (self.struct_decls.get(base), self.enums.get(base)) {
+                        (Some(s), _) => rask_ast::type_params::struct_type_param_names(s),
+                        (None, Some(e)) => rask_ast::type_params::enum_type_param_names(e),
+                        (None, None) => return Vec::new(),
+                    };
+                    (params.iter().map(TypeExpr::named).collect(), params)
+                }
+            };
+        rask_check::bind_header_patterns(&self.types, &patterns, &params, args)
+            .map(|bound| bound.into_iter().collect())
+            .unwrap_or_default()
     }
 
     /// The filed `to_string` that renders the value `object` evaluated to, in

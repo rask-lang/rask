@@ -495,19 +495,8 @@ pub(crate) fn header_subst(
 ) -> Option<HashMap<String, Type>> {
     let mut subst = decl_subst.clone();
     if !sig.owner_patterns.is_empty() {
-        let bound = crate::bind_header_patterns(types, &sig.owner_patterns, args)?;
-        // The matcher binds every leaf, a concrete one too: `extend
-        // Vec<u8>` "binds" `u8` to whatever a `Vec<f64>` holds. A concrete
-        // leaf has to *be* the argument.
-        let fits = bound.iter().all(|(leaf, actual)| {
-            sig.header_params.iter().any(|p| p == leaf)
-                || def.type_params().iter().any(|p| p == leaf)
-                || resolve_type_expr(&TypeExpr::named(leaf), types)
-                    .is_ok_and(|t| named(types, t) == named(types, actual.clone()))
-        });
-        if !fits {
-            return None;
-        }
+        let params: Vec<String> = sig.header_params.iter().chain(def.type_params()).cloned().collect();
+        let bound = crate::bind_header_patterns(types, &sig.owner_patterns, &params, args)?;
         subst.extend(bound);
     }
     Some(subst)

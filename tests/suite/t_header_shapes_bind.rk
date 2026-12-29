@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+// Every header shape binds its names the same way in the checker,
+// monomorphization and the interpreter: `T?` and `[T; 2]` take the wrapper
+// apart, `Two<B, A>` names by position, `Two<T, T>` binds one `T`, and a
+// user struct binds as itself. Monomorphization had a matcher of its own
+// that read `T?` as one word, so a method in `extend Box2<T?>` was copied
+// with `T` = `i64?` and `self.a == none` failed in codegen (#2576), and a
+// conformance on `Holder<T?>` printed garbage once the checker accepted it.
+
+interface Render<T> {
+    func render(self, x: T) -> string
+}
+
+interface Conv<T> {
+    func conv(self, x: T) -> string
+}
+
+struct Item {
+    n: i64
+}
+
+extend Item {
+    public func to_string(self) -> string {
+        return "item {self.n}"
+    }
+}
+
+struct Holder<T> {
+    h: T
+}
+
+Holder<T?> implements Render<T> {
+    public func render(self, x: T) -> string {
+        if self.h == none {
+            return "none x={x}"
+        }
+        return "some x={x}"
+    }
+}
+
+struct Arr<T> {
+    a: T
+}
+
+Arr<[T; 2]> implements Render<T> {
+    public func render(self, x: T) -> string {
+        return "a0={self.a[0]} x={x}"
+    }
+}
+
+struct Bag<T> {
+    items: T
+}
+
+Bag<Vec<T>> implements Render<T> {
+    public func render(self, x: T) -> string {
+        return "n={self.items.len()} x={x}"
+    }
+}
+
+struct Two<A, B> {
+    a: A
+    b: B
+}
+
+Two<B, A> implements Conv<A> {
+    public func conv(self, x: A) -> string {
+        return "b={self.b} x={x}"
+    }
+}
+
+struct Box2<T> {
+    a: T
+}
+
+extend Box2<T?> {
+    public func shout(self) -> string {
+        if self.a == none {
+            return "none"
+        }
+        return "some"
+    }
+}
+
+struct Same<A, B> {
+    a: A
+    b: B
+}
+
+extend Same<T, T> {
+    public func both(self) -> string {
+        return "{self.a}/{self.b}"
+    }
+}
+
+func r<P: Render<i64>>(p: P) -> string {
+    return p.render(3)
+}
+
+func ri<P: Render<Item>>(p: P) -> string {
+    return p.render(Item(n: 5))
+}
+
+func c<P: Conv<string>>(p: P) -> string {
+    return p.conv("d")
+}
+
+func main() {
+    let o: i64? = 7
+    let h: Holder<i64?> = Holder(h: o)
+    println(r(h))
+    let e: i64? = none
+    let he: Holder<i64?> = Holder(h: e)
+    println(he.render(4))
+
+    let ar: Arr<[i64; 2]> = Arr(a: [10, 20])
+    println(r(ar))
+
+    mut items: Vec<Item> = Vec.new()
+    items.push(Item(n: 1))
+    let bag: Bag<Vec<Item>> = Bag(items: items)
+    println(ri(bag))
+    let boxed = bag as any Render<Item>
+    println(boxed.render(Item(n: 6)))
+
+    let t: Two<i64, string> = Two(a: 1, b: "bee")
+    println(c(t))
+
+    let b: Box2<i64?> = Box2(a: o)
+    println(b.shout())
+
+    let s: Same<i64, i64> = Same(a: 2, b: 3)
+    println(s.both())
+}

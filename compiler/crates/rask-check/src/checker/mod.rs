@@ -48,7 +48,7 @@ pub use inference::{TypeConstraint, InferenceContext};
 pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSite, KeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, TwoBranch, FreeConversion};
 pub use parse_type::resolve_type_expr;
 
-pub use generics::{bind_header_pattern, bind_header_patterns, header_pattern_names};
+pub use generics::{bind_header_patterns, header_pattern_names};
 pub use declarations::header_type_params;
 
 use borrow::ActiveBorrow;

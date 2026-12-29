@@ -2513,8 +2513,8 @@ impl TypeTable {
     }
 
     /// Record the header a conformance was declared on: the instance's
-    /// patterns (`Pair<string> implements Marker`), or none when the header
-    /// is distinct bare parameters and holds for every instance.
+    /// patterns as written (`Pair<string> implements Marker`, `Two<B, A>`),
+    /// or none when the header leaves the arguments out.
     pub fn record_conformance_header(
         &mut self,
         type_id: TypeId,
@@ -2697,9 +2697,7 @@ impl TypeTable {
                 // names (`extend Reader<T>` on a `struct Reader<R>`), bound
                 // against the receiver's arguments on top of the declaration's.
                 let mut subst = declared.clone();
-                if let Some(bound) = super::bind_header_patterns(self, &m.owner_patterns, &args) {
-                    subst.extend(bound.into_iter().filter(|(leaf, _)| m.header_params.contains(leaf)));
-                }
+                subst.extend(self.header_names(&m.owner_patterns, &m.header_params, id, &args));
                 let ret = crate::interfaces::substitute_type(&m.ret, &subst);
                 if !self.type_is_transitive_resource(&ret) {
                     return vec![call];
@@ -2761,11 +2759,26 @@ impl TypeTable {
         }
         let params = self.get(base).map(|d| d.type_params().to_vec()).unwrap_or_default();
         let is_param = |n: &str| header_params.iter().any(|p| p == n) || params.iter().any(|p| p == n);
+        self.match_header(patterns, &is_param, args)
+    }
+
+    /// The header patterns against the instance's arguments, `is_param`
+    /// saying which words are parameters. What `bind_header_patterns` and
+    /// `patterns_fit` share.
+    pub(crate) fn match_header(
+        &self,
+        patterns: &[TypeExpr],
+        is_param: &dyn Fn(&str) -> bool,
+        args: &[GenericArg],
+    ) -> (Fit, HashMap<String, Type>) {
+        if patterns.len() != args.len() {
+            return (Fit::No, HashMap::new());
+        }
         let mut state = FitState::default();
         let fits = patterns
             .iter()
             .zip(args)
-            .all(|(pattern, GenericArg::Type(actual))| self.pattern_fits(pattern, actual, &is_param, &mut state));
+            .all(|(pattern, GenericArg::Type(actual))| self.pattern_fits(pattern, actual, is_param, &mut state));
         let fit = match (fits, state.open) {
             (false, _) => Fit::No,
             (true, false) => Fit::Yes,
@@ -2802,16 +2815,18 @@ impl TypeTable {
         }
         match pattern {
             TypeExpr::Named { path, .. } if bare_param => {
-                let actual = self.resolve_type_names(actual);
+                // Compared by name, but bound as it arrived: the bound type
+                // is substituted into signatures, and `UnresolvedNamed("Item")`
+                // there no longer equals the interface's `Named(Item)`.
                 match state.binds.get(&path[0]) {
-                    Some(bound) if *bound == actual => true,
+                    Some(bound) if self.resolve_type_names(bound) == self.resolve_type_names(actual) => true,
                     Some(bound) if bound.has_unsolved_var() || actual.has_unsolved_var() => {
                         state.open = true;
                         true
                     }
                     Some(_) => false,
                     None => {
-                        state.binds.insert(path[0].clone(), actual);
+                        state.binds.insert(path[0].clone(), actual.clone());
                         true
                     }
                 }
