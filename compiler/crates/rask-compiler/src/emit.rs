@@ -1539,7 +1539,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                             method: c.method.clone(),
                             ty: c.ty.clone(),
                             handle: c.handle.clone(),
-                            boxed: c.boxed,
+                            kind: c.kind,
                             at: c.at,
                         }
                     }

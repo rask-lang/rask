@@ -6675,8 +6675,14 @@ impl<'a> MirLowerer<'a> {
         let recv = self.ctx.lookup_raw_type(object.id)?;
         let defs = self.ctx.type_defs;
         let cloned = method == "clone" && args.is_empty();
-        let handle = if cloned {
-            defs.clone_call_handle(&recv)?
+        let (handle, kind) = if cloned {
+            // A `@resource` is consumed exactly once, so a copy is a second
+            // close: the same refusal concrete code gets (E0917), here for
+            // the instance that chose the type (#2552).
+            match defs.clone_call_handle(&recv) {
+                Some(h) => (h, None),
+                None => (defs.clone_refusing_part(&recv)?, Some(crate::CopiedKind::Linear)),
+            }
         } else {
             if !self.in_instance() {
                 return None;
@@ -6687,16 +6693,21 @@ impl<'a> MirLowerer<'a> {
             {
                 return None;
             }
-            args.iter().find_map(|a| match a {
+            let h = args.iter().find_map(|a| match a {
                 rask_types::GenericArg::Type(t) => defs.uncloneable_handle(t),
-            })?
+            })?;
+            (h, None)
         };
         let shown = defs.display_type_names(&handle).to_string();
         self.note_handle_copy_record(crate::HandleCopy {
             method: method.to_string(),
             ty: defs.display_type_names(&recv).to_string(),
             handle: shown.clone(),
-            boxed: matches!(handle, Type::InterfaceObject { .. }),
+            kind: kind.unwrap_or(if matches!(handle, Type::InterfaceObject { .. }) {
+                crate::CopiedKind::Boxed
+            } else {
+                crate::CopiedKind::Freed
+            }),
             at: expr.span,
         });
         cloned.then_some(shown)

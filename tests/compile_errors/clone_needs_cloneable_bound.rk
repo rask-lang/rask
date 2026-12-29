@@ -54,6 +54,24 @@ struct Boxed<T: Cloneable> {
     }
 }
 
+// Legal: `T: Copy` admits only types that copy, so they clone too.
+func dup_copy<T: Copy>(p: T) -> T {
+    return p.clone()
+}
+
+// Legal: an enum's inline methods see its bounds too.
+enum Slot<T: Cloneable> {
+    Full(T)
+    Empty
+
+    func peek(self) -> T? {
+        match self {
+            Slot.Full(v) => return v.clone()
+            Slot.Empty => return none
+        }
+    }
+}
+
 func each_ok<T: Cloneable>(items: Vec<T>) -> Vec<T> {
     mut out: Vec<T> = Vec.new()
     out.push_all(items)
@@ -81,6 +99,6 @@ func main() {
     ensure b.close()
     let c = dup(b)
     ensure c.close()
-    print("{dup_ok(3)} {dup_ok2(4)} {Boxed(item: 5).copy_item()}\n")
+    print("{dup_ok(3)} {dup_ok2(4)} {Boxed(item: 5).copy_item()} {dup_copy(6)} {Slot.Full(7).peek()!}\n")
     calls()
 }

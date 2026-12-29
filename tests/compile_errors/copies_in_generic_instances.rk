@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // Compile Error: a generic body copies values its caller made uncopyable
-// Rejects: `clone` and `chunks` on a `Vec<T>`, called with `T` = `any Grows`
-// or `T` = `Random`
+// Rejects: `clone` and `chunks` on a `Vec<T>`, called with `T` = `any Grows`,
+// `T` = `Random` or `T` = a `@resource`
 //
 // The checker passes the generic body, where a `Vec<T>` clones. Called with an
 // `any Grows`, each copy would point at the same `Bag`, so growing one grew the
@@ -53,6 +53,35 @@ func handles() {
     let r = cl(v)
 }
 
+@resource
+struct Conn { id: i32 }
+extend Conn {
+    public func close(take self) { print("close {self.id}\n") }
+}
+
+struct Holder<T> { item: T }
+// `Holder<T>`'s derived clone clones `item`, which the checker can't see from here.
+func duph<T>(h: Holder<T>) -> Holder<T> { return h.clone() }
+// A closure parameter's type is inferred, so no bound is asked of it.
+func via_closure<T>(p: T) -> T {
+    let g = |x| x.clone()
+    return g(p)
+}
+
+// A `@resource` is closed exactly once; a copy would be closed again (#2552).
+func resources() {
+    let h = Holder(item: Conn(id: 3))
+    ensure h.item.close()
+    // ERROR: the copy would close the same connection a second time [E1002]
+    let h2 = duph(h)
+    ensure h2.item.close()
+    let c = Conn(id: 4)
+    ensure c.close()
+    // ERROR: the same through a closure [E1002]
+    let c2 = via_closure(c)
+    ensure c2.close()
+}
+
 // FIX: the same generics on values that clone
 func plain() {
     mut v: Vec<i64> = Vec.new()
@@ -66,5 +95,6 @@ func plain() {
 func main() {
     boxes()
     handles()
+    resources()
     plain()
 }

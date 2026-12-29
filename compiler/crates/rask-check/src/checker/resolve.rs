@@ -2056,7 +2056,13 @@ impl TypeChecker {
     fn type_param_bound_declares(&self, param: &str, method: &str) -> bool {
         let checker = crate::interfaces::InterfaceChecker::new(&self.types);
         self.current_type_param_bounds.get(param).is_some_and(|bounds| {
-            bounds.iter().any(|b| checker.interface_methods_written(b).iter().any(|m| m.name == method))
+            bounds.iter().any(|b| {
+                // G1a: every type `T: Copy` admits copies, so it clones too.
+                if b.bare_name() == Some("Copy") {
+                    return checker.stdlib_interface_methods("Cloneable").iter().any(|m| m.name == method);
+                }
+                checker.interface_methods_written(b).iter().any(|m| m.name == method)
+            })
         })
     }
 
