@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// type.gradual GC23: a generic function that passes its `T` to an untyped
+// parameter makes one copy at `T`, checked with `T`'s bounds like the generic
+// itself (#2587). Before, the copy didn't see `T: Numeric`, so `t + xs[i]` was
+// "no method `add` on `T`". And one compiled body served every `T`: `head` on
+// a `Vec<f64>` read the floats as integers and printed 9222246136947933000.
+
+func sum(xs) {
+    mut t = xs[0]
+    for i in 1..xs.len() {
+        t = t + xs[i]
+    }
+    return t
+}
+
+func total<T: Numeric>(xs: Vec<T>) -> T {
+    return sum(xs)
+}
+
+func first_two(xs) {
+    return xs[0] + xs[1]
+}
+
+func head<T: Numeric>(xs: Vec<T>) -> T {
+    return first_two(xs)
+}
+
+// An unbounded `T` makes a copy too; the body uses nothing `T` lacks.
+func count(xs) {
+    return xs.len()
+}
+
+func size<T>(xs: Vec<T>) -> usize {
+    return count(xs)
+}
+
+// Same name, other bounds: `count` at this `T` is a copy of its own.
+func size_numeric<T: Numeric>(xs: Vec<T>) -> usize {
+    return count(xs)
+}
+
+// The copy calls on to another untyped function, still at `T`.
+func twice(x) {
+    return x + x
+}
+
+func double_first(xs) {
+    return twice(xs[0])
+}
+
+func lead<T: Numeric>(xs: Vec<T>) -> T {
+    return double_first(xs)
+}
+
+test "type.gradual/GC23 — the copy at T sees T's bounds" {
+    let a: Vec<i64> = [1, 2, 3]
+    let b: Vec<f64> = [1.5, 2.5]
+    assert total(a) == 6
+    assert total(b) == 4.0
+}
+
+test "type.gradual/GC23 — each instance of the caller gets its own copy" {
+    let a: Vec<i64> = [7, 2, 3]
+    let b: Vec<f64> = [1.5, 2.5]
+    assert head(a) == 9
+    assert head(b) == 4.0
+}
+
+test "type.gradual/GC23 — an unbounded T" {
+    let words: Vec<string> = ["a", "b"]
+    let ns: Vec<i32> = [1, 2, 3]
+    assert size(words) == 2
+    assert size(ns) == 3
+    assert size_numeric(ns) == 3
+}
+
+test "type.gradual/GC23 — a copy at T calls another at T" {
+    let a: Vec<i64> = [5]
+    let b: Vec<f32> = [0.25]
+    assert lead(a) == 10
+    assert lead(b) == 0.5
+}
+
+func main() {}
