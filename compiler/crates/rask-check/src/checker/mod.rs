@@ -444,10 +444,6 @@ pub struct TypeChecker {
     /// SymbolId → (type param name → interface bounds) for generic functions.
     /// Used to check bound satisfaction at call sites (#314).
     pub(super) fn_type_param_bounds: HashMap<SymbolId, HashMap<String, Vec<TypeExpr>>>,
-    /// Names declared as annotations (type.annotations). Registered as struct
-    /// types for `has<A>()` name resolution, but comptime-only: runtime
-    /// construction is rejected.
-    pub(super) annotation_types: std::collections::HashSet<String>,
     /// Call-site bound obligations, verified after constraint solving resolves
     /// the type args to concrete types.
     pub(super) pending_bound_checks: Vec<validate::BoundObligation>,
@@ -848,7 +844,11 @@ impl TypeChecker {
     /// Create a new type checker.
     pub fn new(resolved: ResolvedProgram, target: rask_ast::Target) -> Self {
         let mut types = TypeTable::new(target);
-        types.set_packages(resolved.package_imports.clone(), resolved.dependency_paths.clone());
+        types.set_packages(
+            resolved.package_imports.clone(),
+            resolved.dependency_paths.clone(),
+            resolved.file_packages.clone(),
+        );
         Self {
             resolved,
             conformance_disambiguation: HashMap::new(),
@@ -927,7 +927,6 @@ impl TypeChecker {
             fn_comptime_params: HashMap::new(),
             fn_defaults: HashMap::new(),
             fn_type_param_bounds: HashMap::new(),
-            annotation_types: std::collections::HashSet::new(),
             pending_bound_checks: Vec::new(),
             pending_box_checks: Vec::new(),
             unsettled_instance_vars: Vec::new(),
@@ -1844,8 +1843,11 @@ fn call_module_functions_bare(mut resolved: ResolvedProgram, decls: &mut [Decl])
             let ExprKind::MethodCall { object, method, args, type_args } = &mut e.kind else {
                 return;
             };
+            // `libpkg.PICK()` calls the function a package's constant holds.
             let through_module = matches!(kind_of(self.resolved, object.id), Some(SymbolKind::BuiltinModule { .. }))
-                || (is_package(self.resolved, object.id) && is_function(self.resolved, e.id));
+                || (is_package(self.resolved, object.id)
+                    && (is_function(self.resolved, e.id)
+                        || matches!(kind_of(self.resolved, e.id), Some(SymbolKind::Constant { .. }))));
             if !through_module {
                 return;
             }
@@ -2003,6 +2005,7 @@ pub fn typecheck(
     errors.extend(crate::copies_decls::check(decls, &typed));
     errors.extend(crate::lent_items::check(decls, &typed));
     errors.extend(crate::repeat_copy::check(decls, &typed));
+    errors.extend(crate::pointer_stores::check(decls, &typed));
     errors.extend(crate::c_callbacks::check(decls, &typed));
     typed.attach_derived(decls);
     // After the rewrite: placed arguments are in parameter order there. The

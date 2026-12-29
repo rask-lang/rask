@@ -509,14 +509,15 @@ mod empty {
         };
     }
     empty_of!(strings, std::collections::HashSet<String>);
+    empty_of!(node_ids, std::collections::HashSet<NodeId>);
     empty_of!(folded, Folded);
     empty_of!(node_names, HashMap<NodeId, String>);
     empty_of!(nominal_map, HashMap<String, Type>);
     empty_of!(map_key_fns, HashMap<NodeId, rask_mono::MapKeyFns>);
     empty_of!(decode_defaults, HashMap<(rask_layout::LayoutKey, String), crate::FuncId>);
     empty_of!(claim_generators, HashMap<rask_types::TypeId, crate::FuncId>);
-    empty_of!(custom_decodes, HashMap<String, rask_mono::CustomDecodeFn>);
-    empty_of!(custom_encodes, HashMap<String, crate::FuncId>);
+    empty_of!(custom_decodes, HashMap<rask_types::TypeId, rask_mono::CustomDecodeFn>);
+    empty_of!(custom_encodes, HashMap<rask_types::TypeId, crate::FuncId>);
     empty_of!(own_debugs, HashMap<rask_types::Type, crate::FuncId>);
     empty_of!(elem_clones, HashMap<rask_types::Type, crate::FuncId>);
     empty_of!(vtables, HashMap<(rask_types::Type, rask_check::BoxedAs), rask_mono::VTable>);
@@ -617,7 +618,8 @@ impl<'a> MirContext<'a> {
             elem_clones: empty::elem_clones(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
-            unreached_consts: empty::strings(),
+            unreached_consts: empty::node_ids(),
+            entry: None,
             resource_types: empty::strings(),
             nominal_underlying: empty::nominal_map(),
             const_slot_types: std::cell::RefCell::new(HashMap::new()),
@@ -772,6 +774,7 @@ impl<'a> MirContext<'a> {
         self.vtables = &mono.vtables;
         self.symbols = &mono.symbols;
         self.unreached_consts = &mono.unreached_consts;
+        self.entry = mono.entry;
         self
     }
 
@@ -905,8 +908,8 @@ pub struct MirContext<'a> {
     pub decode_defaults: &'a HashMap<(rask_layout::LayoutKey, String), crate::FuncId>,
     /// Type → the `generate` that builds it as a claim input (type.claims/IN2).
     pub claim_generators: &'a HashMap<rask_types::TypeId, crate::FuncId>,
-    pub custom_decodes: &'a HashMap<String, rask_mono::CustomDecodeFn>,
-    pub custom_encodes: &'a HashMap<String, crate::FuncId>,
+    pub custom_decodes: &'a HashMap<rask_types::TypeId, rask_mono::CustomDecodeFn>,
+    pub custom_encodes: &'a HashMap<rask_types::TypeId, crate::FuncId>,
     /// A type's own `debug`, for a derived debug that renders a value of it
     /// as a part (`rask_mono::MonoProgram::own_debugs`).
     pub own_debugs: &'a HashMap<rask_types::Type, crate::FuncId>,
@@ -918,7 +921,9 @@ pub struct MirContext<'a> {
     pub symbols: &'a rask_mono::Symbols,
     /// Stdlib consts nothing reachable reads: `main` doesn't run their
     /// initializers (`MonoProgram::unreached_consts`).
-    pub unreached_consts: &'a std::collections::HashSet<String>,
+    pub unreached_consts: &'a std::collections::HashSet<NodeId>,
+    /// The program's entry point (`MonoProgram::entry`).
+    pub entry: Option<crate::FuncId>,
     /// Monomorphization's vtables, by (concrete type, interface).
     pub vtables: &'a HashMap<(rask_types::Type, rask_check::BoxedAs), rask_mono::VTable>,
     /// See `TypedProgram::erased_try_errors`.
@@ -1440,7 +1445,8 @@ impl<'a> MirContext<'a> {
             elem_clones: empty::elem_clones(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
-            unreached_consts: empty::strings(),
+            unreached_consts: empty::node_ids(),
+            entry: None,
             call_targets: NodeMap::of(&EMPTY_TARGETS),
             instance_args: None,
             stand_in: false,
@@ -5868,21 +5874,23 @@ impl<'a> MirLowerer<'a> {
         // once for the program: the first function lowered builds it.
         ctx.signatures.get_or_init(|| program_signatures(all_decls, ctx));
 
-        // Const slots are filled from main, so only main emits the thunk calls.
-        let is_entry_point = func_name == "main" && const_init.is_none();
+        // Const slots are filled from the entry point, so only it emits the
+        // thunk calls.
+        let is_entry_point = const_init.is_none() && ctx.entry.is_some_and(|e| e == own_id);
         let mut const_init_thunks: Vec<(String, ConstDecl)> = Vec::new();
 
-        // A `main` that can return an error is lowered as an ordinary function
-        // under another name, and `main` becomes a wrapper that calls it and
-        // reports the error (`entry_wrapper`). C calls `main` as `void
-        // rask_main(void)`, so the error has to be dealt with before it gets
-        // there, and by then the body's `ensure`s have run.
+        // An entry point that can return an error is lowered as an ordinary
+        // function under another name, and the entry becomes a wrapper that
+        // calls it and reports the error (`entry_wrapper`). C calls the entry
+        // as `void rask_main(void)`, so the error has to be dealt with before
+        // it gets there, and by then the body's `ensure`s have run.
         let fallible_entry = is_entry_point
             && matches!(own_sig.as_ref().map(|s| &s.ret), Some(Type::Result { err, .. }) if **err != Type::None);
         let entry_messages = own_sig
             .as_ref()
             .filter(|_| fallible_entry)
             .and_then(|sig| ctx.symbols.error_messages(&sig.ret, ctx.type_defs));
+        let entry_name = func_name.clone();
         let (body_id, func_name) = if fallible_entry { (ctx.fresh_func(), ENTRY_BODY_FN.to_string()) } else { (own_id, func_name) };
 
         let mut lowerer = MirLowerer::blank(ctx, body_id, func_name.clone(), ret_ty.clone());
@@ -6109,9 +6117,9 @@ impl<'a> MirLowerer<'a> {
         // const nothing reachable reads isn't run (#1622).
         if is_entry_point {
             let mut seen = std::collections::HashSet::new();
-            for (key, c, _) in &module_consts {
+            for (key, c, decl) in &module_consts {
                 if !lowerer.const_slots.contains_key(key)
-                    || ctx.unreached_consts.contains(key)
+                    || ctx.unreached_consts.contains(decl)
                     || !seen.insert(key.clone())
                 {
                     continue;
@@ -6185,9 +6193,11 @@ impl<'a> MirLowerer<'a> {
         );
 
         let wrapper = if fallible_entry {
-            let body = std::mem::replace(&mut lowerer.builder, BlockBuilder::new(own_id, "main".to_string(), MirType::Void));
+            let body = std::mem::replace(&mut lowerer.builder, BlockBuilder::new(own_id, entry_name, MirType::Void));
             lowerer.entry_wrapper(body_id, &ret_ty, entry_messages.as_deref());
-            Some(std::mem::replace(&mut lowerer.builder, body).finish())
+            let mut wrapper = std::mem::replace(&mut lowerer.builder, body).finish();
+            wrapper.is_entry = true;
+            Some(wrapper)
         } else {
             None
         };
@@ -6195,6 +6205,7 @@ impl<'a> MirLowerer<'a> {
         let mut main_fn = lowerer.builder.finish();
         main_fn.instance = lowerer.instance.take();
         main_fn.is_extern_c = fn_decl.abi.is_some();
+        main_fn.is_entry = is_entry_point && !fallible_entry;
         main_fn.span = decl.span;
         main_fn.inline_hint = fn_decl.attrs.iter().any(|a| a.is("inline"));
         let mut result = vec![main_fn];
@@ -9202,7 +9213,8 @@ mod tests {
             elem_clones: empty::elem_clones(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
-            unreached_consts: empty::strings(),
+            unreached_consts: empty::node_ids(),
+            entry: None,
             call_targets: NodeMap::of(&empty_targets),
             instance_args: None,
             stand_in: false,
@@ -9320,7 +9332,8 @@ mod tests {
             elem_clones: empty::elem_clones(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
-            unreached_consts: empty::strings(),
+            unreached_consts: empty::node_ids(),
+            entry: None,
             call_targets: NodeMap::of(&empty_targets),
             instance_args: None,
             stand_in: false,
@@ -9445,7 +9458,8 @@ mod tests {
             elem_clones: empty::elem_clones(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
-            unreached_consts: empty::strings(),
+            unreached_consts: empty::node_ids(),
+            entry: None,
             call_targets: NodeMap::of(&empty_targets),
             instance_args: None,
             stand_in: false,

@@ -1014,7 +1014,7 @@ impl ToDiagnostic for crate::TypeError {
                 }
             }
 
-            UnresolvedType { name, hint, span } => {
+            UnresolvedType { name: Some(name), hint, span, .. } => {
                 let shown = hint.as_deref().unwrap_or("SomeType");
                 Diagnostic::error(format!("couldn't work out the type of `{}`", name))
                     .with_code("E0361")
@@ -1027,6 +1027,20 @@ impl ToDiagnostic for crate::TypeError {
                          worth reporting.",
                         name, shown
                     ))
+                    .with_why("every value needs a known type before it can be compiled — guessing one would silently pick the wrong size for a float, a string, or a struct")
+            }
+
+            UnresolvedType { name: None, ty, hint, span } => {
+                let shown = hint.as_deref().unwrap_or("SomeType");
+                Diagnostic::error("couldn't work out the type of this value")
+                    .with_code("E0361")
+                    .with_primary(*span, format!("this is a `{ty}`, and the `_` is still open"))
+                    .with_fix(format!("name it with a type first: `let v: {shown} = …`, then use `v`"))
+                    .with_help(
+                        "nothing around this value pins its type down, and it has no name to \
+                         annotate. Binding it with a type settles it. If you think it should \
+                         have been inferable, that's a compiler bug worth reporting.",
+                    )
                     .with_why("every value needs a known type before it can be compiled — guessing one would silently pick the wrong size for a float, a string, or a struct")
             }
 
@@ -2098,6 +2112,14 @@ impl ToDiagnostic for crate::TypeError {
             .with_fix(format!("write `{fix}`: a C function pointer, which an `extern \"C\" func` or a closure that captures nothing fills"))
             .with_why("a Rask closure is a pointer to a block holding its code and its captures, which C would call as if it were code [struct.c-interop/TM2]"),
 
+            OwningStoreThroughPointer { ty, span } => {
+                Diagnostic::error(format!("a plain store through a pointer can't write a `{ty}`"))
+                    .with_code("E1012")
+                    .with_primary(*span, format!("`{ty}` holds something a store over it would lose"))
+                    .with_fix("say which memory it is:\n    p.init(v)              // nothing lives there yet (malloc, a C buffer)\n    let old = p.replace(v) // a live value: it comes back and drops normally\nfor a field or element, point at it first: `let f = &p.items`, then `f.replace(v)`")
+                    .with_why("`=` through a pointer writes the bytes and drops nothing, so the value it writes over would never be freed or consumed. A plain store is only for a type that holds nothing: numbers, pointers, and structs, enums, tuples and arrays made only of those [mem.unsafe/PT9]")
+            }
+
             RepeatNotCopy { ty, cause, span } => {
                 use crate::MoveCause;
                 let because = match cause {
@@ -2983,9 +3005,8 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("joining strings allocates, and Rask keeps allocation visible at the call. `+` reads as free, so it's spelled out instead: interpolation shows the whole result being built in one place, and StringBuilder shows one allocation reused across many appends")
             }
 
-            NominalMismatch { expected, found, nominal_name, span } => {
-                let expected_is_nominal = format!("{}", expected) == *nominal_name;
-                let (label, fix, why) = if expected_is_nominal {
+            NominalMismatch { expected, found, nominal_name, expected_is_nominal, span } => {
+                let (label, fix, why) = if *expected_is_nominal {
                     // Expected nominal, found raw: wrap with constructor
                     (
                         format!("expected `{}`, found `{}`", expected, found),
@@ -4086,6 +4107,20 @@ impl ToDiagnostic for crate::TypeError {
                     .with_primary(*span, format!("`@{}` here", attr))
                     .with_fix(fix.clone())
                     .with_why("a serialization annotation the compiler can't act on is worse than one it rejects — the wire format would differ from what the source says [std.encoding/E19, E21]")
+            }
+
+            UnimportedAnnotation { name, binding, span } => {
+                Diagnostic::error(format!(
+                    "`@{}` is not in scope — `{}` declares it, but `import {}` brings in the package, not its names",
+                    name, binding, binding
+                ))
+                .with_code("E0228")
+                .with_primary(*span, format!("`{}` here means `{}.{}`", name, binding, name))
+                .with_fix(format!("@{}.{}", binding, name))
+                .with_help(format!(
+                    "or import the annotation by name: `import {}.{}` (structure.modules/IM1, type.annotations/AN5)",
+                    binding, name
+                ))
             }
 
             BadAnnotation { name, problem, fix, why, span } => {

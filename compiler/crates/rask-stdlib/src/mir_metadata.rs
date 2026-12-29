@@ -383,8 +383,12 @@ pub struct CallShape {
     /// Writes a link into a slot and records the edge with the link's rack
     /// (mem.racks/RK15), which every other store to that rack writes too.
     stores_link: bool,
-    /// Writes through the raw pointer it is handed first (`p.write(v)`).
+    /// Writes through the raw pointer it is handed first (`p.init(v)`).
     writes_pointee: bool,
+    /// Puts a value that holds something where the pointer points, dropping
+    /// nothing there (`p.init(v)` with a `string` or `Vec` `T`): the target
+    /// must hold nothing yet (mem.unsafe/PT8).
+    fills_pointee: bool,
     /// A runtime check that reads its arguments' bytes whatever state they
     /// are in, so it uses none of them: `ptr_check` reads a moved `Vec`'s
     /// header to bound a pointer into it.
@@ -407,6 +411,7 @@ impl CallShape {
             copies_receiver: false,
             stores_link: false,
             writes_pointee: false,
+            fills_pointee: false,
             probes: false,
         }
     }
@@ -493,6 +498,7 @@ impl CallShape {
             copies_receiver: false,
             stores_link: false,
             writes_pointee: false,
+            fills_pointee: false,
             probes: false,
         }
     }
@@ -521,6 +527,18 @@ impl CallShape {
     /// Does the call write through the pointer it is handed first?
     pub fn writes_pointee(&self) -> bool {
         self.writes_pointee
+    }
+
+    /// This operation, but putting an owning value at its first pointer over
+    /// storage that must hold nothing yet.
+    pub const fn filling_pointee(self) -> Self {
+        Self { writes_pointee: true, fills_pointee: true, ..self }
+    }
+
+    /// Does the call put an owning value where its first pointer points,
+    /// dropping nothing there?
+    pub fn fills_pointee(&self) -> bool {
+        self.fills_pointee
     }
 
     /// This operation, but only looking at its arguments' bytes.

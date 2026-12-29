@@ -24,25 +24,28 @@ pub(crate) type Key = (Owner, String);
 
 pub(crate) struct Scope<'a> {
     pub packages: &'a Packages,
-    /// The program's functions. A function owns its name in its package the
-    /// way a struct does: `func time(x)` called as `time(1)` was built as the
-    /// stdlib's `time` namespace struct, which has no fields, so the call
-    /// failed with "takes its fields by name" (#1581).
-    functions: HashSet<Key>,
+    /// Every name the program declares at module level. Any of them owns
+    /// its name in its package and hides the stdlib's: `func time(x)` called
+    /// as `time(1)` was built as the stdlib's `time` namespace struct (#1581),
+    /// and `type Duration = f64` built as the stdlib's `Duration` struct
+    /// (#2469).
+    declared: HashSet<Key>,
 }
 
 impl<'a> Scope<'a> {
     pub fn new(decls: &[Decl], packages: &'a Packages) -> Scope<'a> {
-        let mut functions = HashSet::new();
+        let mut declared = HashSet::new();
         for decl in decls {
             let name = match &decl.kind {
-                DeclKind::Fn(f) => &f.name,
                 DeclKind::Extern(e) => &e.name,
-                _ => continue,
+                _ => match decl.name() {
+                    Some(name) => name,
+                    None => continue,
+                },
             };
-            functions.insert((Owner::Program(packages.at(decl.span)), name.clone()));
+            declared.insert((Owner::Program(packages.at(decl.span)), name.to_string()));
         }
-        Scope { packages, functions }
+        Scope { packages, declared }
     }
 
     /// The key a declaration of the program (`stdlib` false) or the stdlib
@@ -84,7 +87,7 @@ impl<'a> Scope<'a> {
                 return Some(headers);
             }
         }
-        if self.functions.contains(&own) {
+        if self.declared.contains(&own) {
             return None;
         }
         Some((Owner::Stdlib, path[ty].clone())).filter(|k| has(k))

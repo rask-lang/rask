@@ -573,15 +573,10 @@ impl<'a> MirLowerer<'a> {
     }
 
     /// The `__encode_json` of a type that writes itself out
-    /// through its own `encode` (std.encoding/E12b), for a type as the checker
-    /// spells it. `None` for any other type.
+    /// through its own `encode` (std.encoding/E12b). `None` for any other type.
     fn custom_encode_adapter(&self, ty: &Type) -> Option<crate::FuncId> {
-        let name = match ty {
-            Type::Named(id) => self.ctx.type_names.get(id)?,
-            Type::UnresolvedNamed(name) => name,
-            _ => return None,
-        };
-        self.ctx.custom_encodes.get(name).copied()
+        let Type::Named(id) = ty else { return None };
+        self.ctx.custom_encodes.get(id).copied()
     }
 
     /// The JSON text of `value`, a `ty` with its own `encode`: its adapter's
@@ -603,12 +598,8 @@ impl<'a> MirLowerer<'a> {
     /// and the slot to fill. `None` for any other type; `Some(None)` when the
     /// type has one but its wire type has no shape.
     fn emit_custom_decode_shape(&mut self, ty: &Type, purpose: ShapeFor) -> Option<Option<crate::LocalId>> {
-        let name = match ty {
-            Type::Named(id) => self.ctx.type_names.get(id)?.clone(),
-            Type::UnresolvedNamed(name) => name.clone(),
-            _ => return None,
-        };
-        let custom = self.ctx.custom_decodes.get(&name)?.clone();
+        let Type::Named(id) = ty else { return None };
+        let custom = self.ctx.custom_decodes.get(id)?.clone();
         let Some(wire_shape) = self.emit_shape_for(&custom.wire, purpose) else { return Some(None) };
         let ty_mir = self.ctx.type_to_mir(ty);
         let wire_mir = self.ctx.type_to_mir(&custom.wire);

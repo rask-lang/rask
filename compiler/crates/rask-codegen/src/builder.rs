@@ -278,7 +278,7 @@ struct CodegenCtx<'a> {
     /// The caller's destination for an aggregate return, when the return goes
     /// through one. Block param zero of the entry block (#1109).
     dst_param: Option<Value>,
-    is_main: bool,
+    is_entry: bool,
     /// An `extern "C"` export: its body is bracketed with the FFI panic
     /// boundary, so a panic inside aborts rather than unwinding into C frames.
     is_extern_c: bool,
@@ -822,7 +822,7 @@ impl<'a> FunctionBuilder<'a> {
         // the slot doesn't exist until the loop after this one has run.
         // The destination pointer, when the caller supplies one, is block param
         // zero — the same position the signature puts it in (#1109).
-        let dst_param = if self.mir_fn.name != "main"
+        let dst_param = if !self.mir_fn.is_entry
             && Self::returns_through_dst(&self.mir_fn.ret_ty, target)
         {
             Some(builder.append_block_param(*entry_block, types::I64))
@@ -892,7 +892,7 @@ impl<'a> FunctionBuilder<'a> {
             current_col: self.current_col,
             ret_ty: &self.mir_fn.ret_ty,
             dst_param,
-            is_main: self.mir_fn.name == "main",
+            is_entry: self.mir_fn.is_entry,
             is_extern_c: self.mir_fn.is_extern_c,
             debug_checks: self.debug_checks,
             adapt_table: &self.adapt_table,
@@ -1010,11 +1010,11 @@ impl<'a> FunctionBuilder<'a> {
 
             // Add return value as block parameter if function returns a value
             // (main is called from C as void — never returns a value)
-            let is_main = self.mir_fn.name == "main";
-            let through_dst = !is_main
+            let is_entry = self.mir_fn.is_entry;
+            let through_dst = !is_entry
                 && Self::returns_through_dst(&self.mir_fn.ret_ty, target);
             let ret_param = if !matches!(self.mir_fn.ret_ty, MirType::Void)
-                && !is_main
+                && !is_entry
                 && !through_dst
             {
                 let ret_cl_ty = mir_to_cranelift_type(&self.mir_fn.ret_ty)?;
@@ -6089,7 +6089,7 @@ impl<'a> FunctionBuilder<'a> {
                 // main is called from C as void rask_main(void) — always return
                 // void. A `main` that can fail reports its error from the
                 // wrapper MIR builds around it (`MirLowerer::entry_wrapper`).
-                if ctx.is_main {
+                if ctx.is_entry {
                     Self::emit_unwind_pop(builder, ctx);
                     builder.ins().return_(&[]);
                 } else if let Some(val) = Self::exit_value(builder, value.as_ref(), ctx)? {
@@ -6189,7 +6189,7 @@ impl<'a> FunctionBuilder<'a> {
                         // becomes a plain zero, and the caller reads a Result tag
                         // out of address 0.
                         let value = value.as_ref().filter(|op| !Self::is_void_operand(op, ctx));
-                        if ctx.is_main {
+                        if ctx.is_entry {
                             builder.ins().jump(shared_block, &[]);
                         } else if let Some(val) = Self::exit_value(builder, value, ctx)? {
                             builder.ins().jump(shared_block, &[val]);
@@ -6655,7 +6655,7 @@ impl<'a> FunctionBuilder<'a> {
         value: Option<&MirOperand>,
         ctx: &CodegenCtx,
     ) -> CodegenResult<()> {
-        if ctx.is_main {
+        if ctx.is_entry {
             Self::emit_unwind_pop(builder, ctx);
             builder.ins().return_(&[]);
             return Ok(());

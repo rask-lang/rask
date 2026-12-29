@@ -223,6 +223,7 @@ fn check_front_end(code: &str) -> Result<(), (FailStage, String)> {
         decls: &parse_result.decls,
         stdlib: &stdlib_bodies,
         package: None,
+        copies: &Default::default(),
     }) {
         Ok(r) => r,
         Err(errors) => return Err((FailStage::Resolve, format!("{:?}", errors))),

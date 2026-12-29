@@ -2249,6 +2249,18 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 )
             }
 
+            InitOverLive { pointee } => Diagnostic::error(format!(
+                "`init` here would lose the value `{}` holds",
+                pointee
+            ))
+            .with_code("E1011")
+            .with_primary(self.span, format!("`{}` holds a live value, and `init` drops nothing", pointee))
+            .with_fix(format!("`let old = p.replace(v)` puts `v` in `{}` and hands the old value back", pointee))
+            .with_why(
+                "`init` is for memory that holds nothing yet. This pointer points at a variable, which \
+                 always holds a value, so whatever that value owns would never be freed [mem.unsafe/PT8]",
+            ),
+
             ForMutateStructuralMutation { collection, operation, via, loop_span, loop_form } => {
                 let (headline, primary) = match via {
                     Some(callee) => (

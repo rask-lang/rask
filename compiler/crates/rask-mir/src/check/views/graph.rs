@@ -69,6 +69,10 @@ impl Edges {
         Edges { rack_holders: rack_holding_structs(&fields), fn_structs, fn_enums, fields }
     }
 
+    pub fn fields(&self) -> &FieldTypes {
+        &self.fields
+    }
+
     /// Whether a value of this type can hold a closure inline: bare, or in a
     /// field, variant, tuple, array, optional or result. A collection's
     /// elements don't show in its type, so a `Vec` answers no.

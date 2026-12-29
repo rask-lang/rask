@@ -632,6 +632,10 @@ pub struct MirFunction {
     pub entry_block: BlockId,
     /// If true, export with C ABI (no name mangling)
     pub is_extern_c: bool,
+    /// The program's entry point (`main`, or the function marked `@entry`):
+    /// C calls it as `void rask_main(void)`, so it takes no destination
+    /// pointer and returns nothing whatever its source return type.
+    pub is_entry: bool,
     /// Written `@inline`: the inliner takes it whatever its size.
     pub inline_hint: bool,
     /// How each parameter was declared, by position. A `take` one the

@@ -55,7 +55,7 @@ test "a write through a narrow view changes only its bytes" {
     v.push(256)
     unsafe {
         let b = v.as_mut_ptr().cast<u8>()
-        b.write(7)
+        b.init(7)
         assert v[0] == 263
     }
 }
@@ -76,7 +76,7 @@ test "a wide view reads across several narrow elements" {
     unsafe {
         let w = v.as_mut_ptr().cast<u32>()
         assert *w == 67305985
-        w.write(0x0a0b0c0d)
+        assert w.replace(0x0a0b0c0d) == 67305985
     }
     assert v[0] == 13
     assert v[3] == 10

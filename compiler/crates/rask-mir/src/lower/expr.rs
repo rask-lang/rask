@@ -3026,6 +3026,9 @@ impl<'a> MirLowerer<'a> {
             // copy's. A variable's is `Ref` below, which also keeps a scalar
             // in memory so writes through the pointer land in it.
             if op == UnaryOp::Ref && matches!(operand.kind, ExprKind::Field { .. } | ExprKind::Index { .. }) {
+                if let Some(addr) = self.pointee_field_address(operand)? {
+                    return Ok((addr, MirType::Ptr));
+                }
                 if let Some(addr) = self.place_address(operand) {
                     return Ok((addr, MirType::Ptr));
                 }
@@ -3805,6 +3808,7 @@ impl<'a> MirLowerer<'a> {
             ExprKind::Ident(n) => n.to_string(),
             ExprKind::Field { object, field, .. } => format!("{}.{field}", Self::place_text(object)),
             ExprKind::OptionalField { object, field } => format!("{}?.{field}", Self::place_text(object)),
+            ExprKind::Unwrap { expr: inner, .. } => format!("{}!", Self::place_text(inner)),
             ExprKind::Index { object, index } => {
                 let i = match &index.kind {
                     ExprKind::Int(n, _) => n.to_string(),
@@ -3841,11 +3845,25 @@ impl<'a> MirLowerer<'a> {
         }
         // `o.h?.v` reads `o`'s storage as `o.h.v` does, on the path where
         // `o.h` is there.
+        // `o!.tags` reads `o`'s storage too, on the path where `o` is
+        // present: the payload read is a part of `o` (#2578).
         let mut base = expr;
         let mut fields = Vec::new();
-        while let ExprKind::Field { object, field, .. } | ExprKind::OptionalField { object, field } = &base.kind {
-            fields.push(field.as_str());
-            base = object;
+        let mut forced = false;
+        loop {
+            match &base.kind {
+                ExprKind::Field { object, field, .. } | ExprKind::OptionalField { object, field } => {
+                    fields.push(field.as_str());
+                    base = object;
+                }
+                // An unwrapped lookup (`rows.get(i)!.name`) is an element
+                // view of its own, handled below.
+                ExprKind::Unwrap { expr: inner, .. } if self.viewing_local(base).is_none() => {
+                    forced = true;
+                    base = inner;
+                }
+                _ => break,
+            }
         }
         fields.reverse();
         let ty_text = self.ctx.type_defs.display_type_names(&ty).to_string();
@@ -3877,7 +3895,7 @@ impl<'a> MirLowerer<'a> {
         }
         // `IoError.Eof` names a variant, not a variable's field.
         let Some(root) = base.name().filter(|n| self.locals.contains_key(*n)) else { return };
-        let path = if matches!(expr.kind, ExprKind::OptionalField { .. }) {
+        let path = if forced || matches!(expr.kind, ExprKind::OptionalField { .. }) {
             Self::place_text(expr)
         } else {
             std::iter::once(root).chain(fields).collect::<Vec<_>>().join(".")
@@ -5522,13 +5540,15 @@ impl<'a> MirLowerer<'a> {
             // A fixed array's element is a slot the same way (`take a[1]`):
             // read as a value it was a view of the array, and the taken
             // value went unreleased.
-            let array_slot = match &place.kind {
-                ExprKind::Index { object, .. } if self.is_fixed_array(object) && !self.through_pointer(place) => {
-                    self.place_addr(place)?
-                }
+            // A place behind a raw pointer (`take p.v`, `take p[1]`) is a slot
+            // too. Read as a plain value it was a view of whatever the
+            // pointer reaches, and the taken value leaked.
+            let slot = match &place.kind {
+                _ if self.through_pointer(place) => self.place_addr(place)?,
+                ExprKind::Index { object, .. } if self.is_fixed_array(object) => self.place_addr(place)?,
                 _ => None,
             };
-            let (val, ty) = if let Some((addr, elem_ty)) = array_slot {
+            let (val, ty) = if let Some((addr, elem_ty)) = slot {
                 let size = rask_layout::size_of(&elem_ty, self.ctx.target());
                 let dst = self.builder.alloc_temp(elem_ty.clone());
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
@@ -5538,7 +5558,7 @@ impl<'a> MirLowerer<'a> {
                 }));
                 self.builder.note_taking_temp(dst);
                 (MirOperand::Local(dst), elem_ty)
-            } else if matches!(place.kind, ExprKind::Field { .. }) && !self.through_pointer(place) {
+            } else if matches!(place.kind, ExprKind::Field { .. }) {
                 let (val, ty) = self.lower_field_move_out(place, true)?;
                 if let MirOperand::Local(l) = &val {
                     self.builder.note_taking_temp(*l);
@@ -8767,8 +8787,78 @@ impl<'a> MirLowerer<'a> {
         }
     }
 
+    /// The pointee's type, whatever it is.
+    fn pointee_ty(&self, expr: &Expr) -> Option<MirType> {
+        match &*self.ctx.lookup_raw_type(expr.id)? {
+            rask_types::Type::RawPtr(inner) => Some(self.ctx.type_to_mir(inner)),
+            _ => None,
+        }
+    }
+
+    /// The pointer in a local of its own, typed as a raw pointer so the view
+    /// check sees a store through it as a write through a pointer (PT4).
+    fn pointer_local(&mut self, ptr: &MirOperand) -> LocalId {
+        match ptr {
+            MirOperand::Local(id) => *id,
+            other => {
+                let tmp = self.builder.alloc_temp(MirType::RawPtr);
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst: tmp,
+                    rvalue: MirRValue::Use(other.clone()),
+                }));
+                tmp
+            }
+        }
+    }
+
+    /// Does the pointee of `expr`'s pointer hold something a store over it
+    /// would lose: a `string`, a `Vec`, a resource? A type parameter does,
+    /// since one of its instances is a `Vec`. Unknown answers no.
+    fn pointee_holds_something(&self, expr: &Expr) -> bool {
+        match self.ctx.lookup_raw_type(expr.id).as_deref() {
+            Some(rask_types::Type::RawPtr(inner)) => {
+                self.ctx.type_defs.holds_nothing(inner, &|n| self.ctx.is_own_type_param(n)) == Some(false)
+            }
+            _ => false,
+        }
+    }
+
     /// The pointee's own type, for a pointer to something that lives at an
     /// address (a struct, an enum, a tuple, an array).
+    /// `&p.f` (or `&p.f.g`) where `p` is a raw pointer: the pointer plus the
+    /// field's offset. Lowered as a value, `p.f` is a copy of the field, and a
+    /// pointer to the copy made `let f = &p.items; f.replace(v)` hand back the
+    /// live buffer as the old value and free it under the struct.
+    fn pointee_field_address(&mut self, place: &Expr) -> Result<Option<MirOperand>, LoweringError> {
+        let mut fields = Vec::new();
+        let mut root = place;
+        while let ExprKind::Field { object, field, .. } = &root.kind {
+            fields.push(field.clone());
+            root = object;
+        }
+        let Some(mut ty) = self.aggregate_pointee(root) else { return Ok(None) };
+        if fields.is_empty() {
+            return Ok(None);
+        }
+        let mut offset = 0u32;
+        for field in fields.iter().rev() {
+            let Some((foff, fty, _)) = self.field_offset_ty_size(&ty, field) else { return Ok(None) };
+            offset += foff;
+            ty = fty;
+        }
+        let (base, _) = self.lower_expr(root)?;
+        let addr = self.builder.alloc_temp(MirType::RawPtr);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: addr,
+            rvalue: MirRValue::BinaryOp {
+                op: crate::operand::BinOp::Add,
+                left: base,
+                right: MirOperand::Constant(MirConst::Int(offset as i64)),
+            },
+        }));
+        Ok(Some(MirOperand::Local(addr)))
+    }
+
     fn aggregate_pointee(&self, expr: &Expr) -> Option<MirType> {
         match &*self.ctx.lookup_raw_type(expr.id)? {
             rask_types::Type::RawPtr(inner) => {
@@ -9062,7 +9152,7 @@ impl<'a> MirLowerer<'a> {
         }
     }
 
-    /// Raw-pointer methods (`.read()`, `.write()`, `.add()`, `.cast()`, ...)
+    /// Raw-pointer methods (`.read()`, `.init()`, `.replace()`, `.add()`, `.cast()`, ...)
     /// dispatched to their `rask_ptr_*` C functions. Skips smart-pointer types.
     fn try_lower_raw_ptr_method(
         &mut self,
@@ -9097,9 +9187,9 @@ impl<'a> MirLowerer<'a> {
                 return Ok(Some((obj_op.clone(), MirType::RawPtr)));
             }
 
-            // `p.read()` / `p.write(v)` on a float go through the same typed
-            // load and store `*p` does — the C helpers move an `int64_t`, which
-            // is the wrong register class for a float (#1091).
+            // `p.read()` on a float goes through the same typed load `*p`
+            // does — the C helpers move an `int64_t`, which is the wrong
+            // register class for a float (#1091).
             //
             // An aggregate pointee goes the same way, for the same reason: the C
             // helpers move one `int64_t`, so a `*Point` read gave back its first
@@ -9116,46 +9206,71 @@ impl<'a> MirLowerer<'a> {
                     return Ok(Some((obj_op.clone(), want)));
                 }
             }
-            let stored = self
-                .scalar_pointee(object)
-                .filter(|t| t.is_float())
-                .or_else(|| self.aggregate_pointee(object));
-            if let Some(want) = stored {
-                if method == "write" && args.len() == 1 {
-                    // `po.write(5)` on a `*i64?` stores a present optional,
-                    // not 16 bytes copied from address 5.
-                    let (val, val_ty) = self.lower_expr(&args[0].expr)?;
-                    let (val, _) = self.coerce_arg(val, val_ty, &want, false);
-                    let val = self.as_slot_value(val, &want);
-                    let addr = match obj_op {
-                        MirOperand::Local(id) => *id,
-                        other => {
-                            let tmp = self.builder.alloc_temp(MirType::Ptr);
-                            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                                dst: tmp,
-                                rvalue: MirRValue::Use(other.clone()),
-                            }));
-                            tmp
-                        }
-                    };
-                    self.emit_pointer_check(&MirOperand::Local(addr), true, rask_layout::size_of(&want, self.ctx.target()) as i64);
-                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
-                        addr,
-                        offset: 0,
-                        value: val,
-                        store_size: rask_layout::size_of(&want, self.ctx.target()),
-                        field: None,
-                    }));
-                    return Ok(Some((MirOperand::Constant(MirConst::Int(0)), MirType::Void)));
+            // `p.init(v)`: the runtime copies `v`'s bytes to the pointer,
+            // whatever their type, and drops nothing that was there. `v` goes
+            // in by address, so a float, a struct and a present optional
+            // (`po.init(5)` on a `*i64?`) all arrive whole. When `T` holds
+            // something, the call says so, and the pointer view refuses it on
+            // a pointer it can trace to a live value (mem.unsafe/PT8).
+            if method == "init" && args.len() == 1 {
+                let want = self
+                    .scalar_pointee(object)
+                    .or_else(|| self.pointee_ty(object))
+                    .ok_or_else(|| LoweringError::InvalidConstruct("`init` on a pointer with no known pointee".to_string()))?;
+                let fills = self.pointee_holds_something(object);
+                let (val, val_ty) = self.lower_expr(&args[0].expr)?;
+                let (val, _) = self.coerce_arg(val, val_ty, &want, false);
+                let val = self.as_slot_value(val, &want);
+                let addr = self.pointer_local(obj_op);
+                let size = rask_layout::size_of(&want, self.ctx.target()) as i64;
+                self.emit_pointer_check(&MirOperand::Local(addr), true, size);
+                let mut func = FunctionRef::keeping("rask_ptr_init", &[1])
+                    .written_as("init")
+                    .writing_pointee()
+                    .with_abi(crate::runtime_ops::BOX_SET);
+                if fills {
+                    func = func.filling_pointee();
                 }
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                    dst: None,
+                    func,
+                    args: vec![MirOperand::Local(addr), val, MirOperand::Constant(MirConst::Int(size))],
+                }));
+                return Ok(Some((MirOperand::Constant(MirConst::Int(0)), MirType::Void)));
+            }
+            // `p.replace(v)`: the runtime copies the old value into the
+            // result's slot, then `v` over it. A call, so the result is a
+            // value of the caller's own and drops like one; a load through
+            // the pointer would be a view of someone else's bytes.
+            if method == "replace" && args.len() == 1 {
+                let want = self
+                    .scalar_pointee(object)
+                    .or_else(|| self.pointee_ty(object))
+                    .ok_or_else(|| LoweringError::InvalidConstruct("`replace` on a pointer with no known pointee".to_string()))?;
+                let (val, val_ty) = self.lower_expr(&args[0].expr)?;
+                let (val, _) = self.coerce_arg(val, val_ty, &want, false);
+                let val = self.as_slot_value(val, &want);
+                let addr = self.pointer_local(obj_op);
+                let size = rask_layout::size_of(&want, self.ctx.target()) as i64;
+                self.emit_pointer_check(&MirOperand::Local(addr), true, size);
+                let old = self.builder.alloc_temp(want.clone());
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                    dst: Some(old),
+                    func: FunctionRef::keeping("rask_ptr_replace", &[1])
+                        .written_as("replace")
+                        .writing_pointee()
+                        .with_abi(crate::runtime_ops::BOX_REPLACE),
+                    args: vec![MirOperand::Local(addr), val, MirOperand::Constant(MirConst::Int(size))],
+                }));
+                return Ok(Some((MirOperand::Local(old), want)));
             }
             let ptr_method = entry
                 .and_then(|e| e.c_symbol)
                 .map(str::to_string);
             if let Some(func_name) = ptr_method {
                 let elem_size = self.pointee_size(object).unwrap_or(8);
-                if matches!(method.as_str(), "read" | "write") {
-                    self.emit_pointer_check(obj_op, method == "write", elem_size);
+                if method == "read" {
+                    self.emit_pointer_check(obj_op, false, elem_size);
                 }
 
                 let mut all_args = vec![obj_op.clone()];
@@ -9169,7 +9284,6 @@ impl<'a> MirLowerer<'a> {
                     all_args.push(MirOperand::Constant(crate::operand::MirConst::Int(elem_size)));
                 }
                 let ret_ty = match entry.map(|e| e.sig) {
-                    Some(rask_stdlib::PtrSig::Write) => MirType::Void,
                     Some(rask_stdlib::PtrSig::Arith) => MirType::RawPtr,
                     Some(rask_stdlib::PtrSig::Predicate)
                     | Some(rask_stdlib::PtrSig::PredicateInt)
@@ -9179,7 +9293,7 @@ impl<'a> MirLowerer<'a> {
                 let result_local = self.builder.alloc_temp(ret_ty.clone());
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: Some(result_local),
-                    func: if matches!(entry.map(|e| e.sig), Some(rask_stdlib::PtrSig::Write)) { FunctionRef::keeping(func_name, &[1]).writing_pointee() } else { FunctionRef::reading(func_name) },
+                    func: FunctionRef::reading(func_name),
                     args: all_args,
                 }));
                 if ret_ty == MirType::RawPtr {

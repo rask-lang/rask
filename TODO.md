@@ -16,10 +16,6 @@ Open work, grouped by theme. Bugs are tracked as [GitHub issues](https://github.
 
 - [ ] **Build script sandbox** — Cross-platform sandbox for dep build scripts (SB1–SB7).
 
-## C Interop
-
-- [ ] **C header parser backend** — `import c "header.h"` parses and AST plumbing is done. Need actual C declaration parser to translate C decls to Rask AST. Manual `extern "C"` still works.
-
 ## Stdlib gaps
 
 Measured, not listed: `rask stdlib-coverage` prints each module's gaps against
@@ -38,6 +34,4 @@ used to be here was typed by hand and had already gone stale.
 - [ ] **No unsafe/atomics memory model** — no written memory model or UB catalog for the unsafe/atomics boundary (#527).
 
 - [ ] **Task-local storage syntax** — Deferred until M:N scheduler is real and explicit param passing proves inadequate.
-- [ ] **String C interop** — `as_c_str()`, `string.from_c()`.
-- [ ] **Small string optimization (SSO)** — Hybrid layout: inline ≤15 bytes (no heap, no refcount), refcounted heap for larger. Eliminates atomic overhead for the common case. See `comp.string-refcount-elision` for the heap path.
 - [ ] **Style guideline** — max 3 context clauses per function.

@@ -156,11 +156,7 @@ fn lower_then<R>(
         }
     }
 
-    let main = input.mono.entries.get("main");
     for mono_fn in &input.mono.functions {
-        if entry.replaces_main() && main == Some(&mono_fn.id) {
-            continue;
-        }
         if mono_fn.stand_in && !stand_ins {
             continue;
         }
@@ -1430,6 +1426,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 Finding::PointerWriteUnderView { pointee, holder_span, in_loop, at } => {
                     (K::PointerWriteUnderView { pointee, holder_span, in_loop }, at)
                 }
+                Finding::InitOverLive { pointee, at } => (K::InitOverLive { pointee }, at),
                 Finding::ArgsAtOnce { what, at } => (K::ParallelArgsConflict { what, other_span: at }, at),
                 Finding::TaskWriteLost { name, at, spawn_at } => (K::TaskWriteLost { name, spawn_span: spawn_at }, at),
                 Finding::TaskCarriesLoan { name, at, lender, .. } => (K::TaskCapturesBorrow { name, lender }, at),

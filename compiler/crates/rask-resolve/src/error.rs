@@ -228,6 +228,11 @@ pub enum ResolveErrorKind {
         previous_span: Span,
     },
 
+    /// A second entry point: `main` next to an `@entry` function, or two
+    /// `@entry` functions. A program starts in one place.
+    #[error("two entry points: `{first}` and `{second}`")]
+    TwoEntryPoints { first: String, first_span: Span, second: String },
+
     #[error("break outside of loop{}", label.as_ref().map(|l| format!(" (label: {})", l)).unwrap_or_default())]
     InvalidBreak { label: Option<String> },
 

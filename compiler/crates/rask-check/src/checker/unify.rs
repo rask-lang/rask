@@ -1713,7 +1713,7 @@ impl TypeChecker {
         span: Span,
     ) -> Result<Option<bool>, TypeError> {
         let is_sequence = match slot {
-            Type::Generic { base, .. } => self.types.get_type_id("Sequence") == Some(*base),
+            Type::Generic { base, .. } => self.types.stdlib_type("Sequence") == Some(*base),
             Type::UnresolvedGeneric { name, .. } => name == "Sequence",
             _ => false,
         };
@@ -1733,7 +1733,7 @@ impl TypeChecker {
     fn converts_at_node(&self, slot: &Type) -> bool {
         match self.resolve_named(slot) {
             Type::RawPtr(pointee) => matches!(self.resolve_named(&self.ctx.apply(&pointee)), Type::Fn { .. }),
-            Type::Generic { base, .. } => self.types.get_type_id("Sequence") == Some(base),
+            Type::Generic { base, .. } => self.types.stdlib_type("Sequence") == Some(base),
             Type::UnresolvedGeneric { name, .. } => name == "Sequence",
             _ => false,
         }
@@ -1870,6 +1870,7 @@ impl TypeChecker {
                         expected: resolved_expected.clone(),
                         found: resolved_ret.clone(),
                         nominal_name: self.types.get_nominal_name(id).unwrap(),
+                        expected_is_nominal: false,
                         span,
                     });
                 }
@@ -2294,6 +2295,7 @@ impl TypeChecker {
                                 expected: other.clone(),
                                 found: t1,
                                 nominal_name: name,
+                                expected_is_nominal: true,
                                 span,
                             });
                         }
@@ -2339,6 +2341,7 @@ impl TypeChecker {
                                 expected: other.clone(),
                                 found: t2,
                                 nominal_name: name,
+                                expected_is_nominal: true,
                                 span,
                             });
                         }
@@ -2753,10 +2756,12 @@ impl TypeChecker {
                 if self.wraps(*id, other, span) =>
             {
                 let nominal_name = self.types.get_nominal_name(*id).unwrap();
+                let expected_is_nominal = t1 == Type::Named(*id);
                 Err(TypeError::NominalMismatch {
                     expected: t1,
                     found: t2,
                     nominal_name,
+                    expected_is_nominal,
                     span,
                 })
             }
@@ -2786,7 +2791,7 @@ impl TypeChecker {
         match ty {
             Type::UnresolvedGeneric { name, args } if name == "Shared" => Some(args),
             Type::Generic { base, args }
-                if self.types.get_type_id("Shared") == Some(*base) => Some(args),
+                if self.types.stdlib_type("Shared") == Some(*base) => Some(args),
             _ => None,
         }
     }
@@ -2831,9 +2836,9 @@ impl TypeChecker {
             _ => return None,
         };
         let base = base?;
-        let mode = if self.types.get_type_id("Sequence") == Some(base) {
+        let mode = if self.types.stdlib_type("Sequence") == Some(base) {
             ParamMode::Borrow
-        } else if self.types.get_type_id("SequenceMut") == Some(base) {
+        } else if self.types.stdlib_type("SequenceMut") == Some(base) {
             ParamMode::Mutate
         } else {
             return None;

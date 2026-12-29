@@ -357,6 +357,9 @@ pub struct FunctionRef {
     /// How the C arguments and result line up with this call's operands and
     /// destination, for a runtime call (`crate::call_abi`).
     pub abi: crate::call_abi::CallAbi,
+    /// What the program wrote for a runtime call lowering made from a
+    /// method (`replace` for `rask_ptr_replace`), for messages.
+    pub written: Option<&'static str>,
 }
 
 impl FunctionRef {
@@ -370,7 +373,14 @@ impl FunctionRef {
             runtime,
             shape,
             abi: Default::default(),
+            written: None,
         }
+    }
+
+    /// Name the call in messages by what the program wrote.
+    pub fn written_as(mut self, name: &'static str) -> Self {
+        self.written = Some(name);
+        self
     }
 
     /// A call of a function the program compiles that has no declaration
@@ -458,6 +468,19 @@ impl FunctionRef {
     /// Does this call write through the raw pointer it is handed first?
     pub fn writes_pointee(&self) -> bool {
         self.shape.is_some_and(|s| s.writes_pointee())
+    }
+
+    /// This call, putting an owning value at its first pointer over storage
+    /// that must hold nothing yet (`p.init(v)` with a `string` `T`).
+    pub fn filling_pointee(self) -> Self {
+        let shape = self.shape.unwrap_or_else(CallShape::no_receiver).filling_pointee();
+        Self { shape: Some(shape), ..self }
+    }
+
+    /// Does this call put an owning value at its first pointer, dropping
+    /// nothing there?
+    pub fn fills_pointee(&self) -> bool {
+        self.shape.is_some_and(|s| s.fills_pointee())
     }
 
     /// A runtime check reading its arguments' bytes, using none of them.

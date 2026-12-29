@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A program struct named like a stdlib type keeps its own conformances, and
+// the stdlib's own uses of the name stay the stdlib's (#2481).
+//
+// A program `Duration`'s `Add` method was filed as `add$Duration` and looked
+// up as `add$Duration#N`, the checker's name for a second `Duration`, so
+// `a + b` reported no matching `add`. A program `Handle<T>` made `spawn`
+// answer the program's struct, and `join` didn't exist on it.
+
+@copies
+struct Duration { ms: i64 }
+
+Duration implements Add {
+    func add(self, other: Duration) -> Duration { return Duration(ms: self.ms + other.ms) }
+}
+
+struct Handle<T> { value: T }
+
+extend Handle<T> {
+    func open_it(take self) -> T { return self.value }
+}
+
+test "an operator on a program type sharing a stdlib type's name" {
+    assert (Duration(ms: 5) + Duration(ms: 7)).ms == 12
+    assert Duration(ms: 1).add(Duration(ms: 2)).ms == 3
+}
+
+test "spawn answers the stdlib's Handle beside a program Handle" {
+    using Multitasking {
+        let h = spawn { 40 + 2 }
+        assert h.join()! == 42
+    }
+    assert Handle(value: 3).open_it() == 3
+}
