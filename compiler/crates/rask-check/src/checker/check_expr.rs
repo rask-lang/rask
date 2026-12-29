@@ -9239,10 +9239,7 @@ impl TypeChecker {
                     },
                     // A rack iterates its links.
                     Some("Rack") => match arg(0) {
-                        Some(node) => ContainerElem::Known(Type::UnresolvedGeneric {
-                            name: "Link".to_string(),
-                            args: vec![GenericArg::Type(Box::new(node))],
-                        }),
+                        Some(node) => ContainerElem::Known(self.stdlib_ty("Link", vec![node])),
                         None => ContainerElem::Deferred,
                     },
                     // A channel end isn't a sequence. There's no cursor to

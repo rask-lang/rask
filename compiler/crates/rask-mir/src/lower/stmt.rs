@@ -282,12 +282,12 @@ impl<'a> MirLowerer<'a> {
 
     /// True when `expr` is a `Vec`.
     pub(crate) fn is_vec_expr(&self, expr: &Expr) -> bool {
-        self.type_base_of(expr).as_deref() == Some("Vec")
+        self.lang_of_expr(expr) == Some(rask_types::LangItem::Vec)
     }
 
     /// True when `expr` is a `Map`.
     pub(crate) fn is_map_expr(&self, expr: &Expr) -> bool {
-        self.type_base_of(expr).as_deref() == Some("Map")
+        self.lang_of_expr(expr) == Some(rask_types::LangItem::Map)
     }
 
     /// Peel a `.f.g.h` chain off a place, returning what it's rooted at and the
@@ -2551,7 +2551,8 @@ impl<'a> MirLowerer<'a> {
     /// string (narrowed by `lower_position`), anything else (a Map key) as is.
     pub(crate) fn lower_index_of(&mut self, object: &Expr, index: &Expr) -> Result<MirOperand, LoweringError> {
         let by_position = self.is_fixed_array(object)
-            || matches!(self.type_base_of(object).as_deref(), Some("Vec" | "string"));
+            || self.lang_of_expr(object) == Some(rask_types::LangItem::Vec)
+            || self.type_base_of(object).as_deref() == Some("string");
         if by_position {
             self.lower_position(index)
         } else {
@@ -3635,14 +3636,10 @@ impl<'a> MirLowerer<'a> {
         }
 
         // LP13: Detect Map iteration for correct writeback target.
-        // The name has to come from `type_prefix`, not a match on the
-        // Unresolved shapes alone: once the checker resolves the receiver it's
-        // a `Type::Generic { base: TypeId, .. }` and the literal-name test
-        // missed it entirely.
-        let is_map = self.ctx.lookup_raw_type(iter_expr.id).map_or(false, |ty| {
-            super::MirContext::type_prefix(&ty, self.ctx.type_names)
-                .is_some_and(|p| p == "Map")
-        });
+        let is_map = self
+            .ctx
+            .lookup_raw_type(iter_expr.id)
+            .is_some_and(|ty| self.ctx.lang_of(&ty) == Some(rask_types::LangItem::Map));
 
         // Index-based iteration: for item in collection { ... }
         // Desugars to: _i = 0; _len = collection.len(); while _i < _len { item = collection[_i]; ...; _i += 1 }

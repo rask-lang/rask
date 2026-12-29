@@ -4505,6 +4505,23 @@ impl TypeTable {
         matches!(ty, Type::Named(id) | Type::Generic { base: id, .. } if self.lang(item) == Some(*id))
     }
 
+    /// The lang item `ty` is, or is an instance of. A program's own
+    /// `struct Link<T>` answers `None`: it shares the name, not the
+    /// declaration.
+    pub fn lang_of(&self, ty: &Type) -> Option<rask_types::LangItem> {
+        let (Type::Named(id) | Type::Generic { base: id, .. }) = ty else { return None };
+        self.get(*id)?.lang_item().filter(|&item| self.lang(item) == Some(*id))
+    }
+
+    /// The type arguments of an instance of the lang item `item`:
+    /// `[T]` for a `Vec<T>`, `[K, V]` for a `Map<K, V>`.
+    pub fn lang_args<'t>(&self, ty: &'t Type, item: rask_types::LangItem) -> Option<&'t [rask_types::GenericArg]> {
+        match ty {
+            Type::Generic { base, args } if self.lang(item) == Some(*base) => Some(args),
+            _ => None,
+        }
+    }
+
     /// Is `ty` a `Sender<T>` or a `Receiver<T>`?
     pub fn is_channel_end(&self, ty: &Type) -> bool {
         self.is_lang(ty, rask_types::LangItem::Sender) || self.is_lang(ty, rask_types::LangItem::Receiver)
