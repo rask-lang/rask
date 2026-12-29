@@ -12,6 +12,7 @@ Same seed, same program: `python3 tools/fuzz/gen.py SEED`.
 """
 
 import random
+import re
 import sys
 
 BOUND = 100003  # every integer expression is reduced below this after each op
@@ -219,6 +220,18 @@ class Gen:
             lines.append("    }")
             lines.append("}")
             lines.append("")
+        for s in self.structs:
+            lines += [
+                f"func hash_vec_{s.name}(v: Vec<{s.name}>) -> i64 {{",
+                "    mut a: i64 = 4",
+                "    for x in v {",
+                f"        a = mix(a, hash_{s.name}(x))",
+                "    }",
+                "    return mix(a, len_i(v.len()))",
+                "}",
+                "",
+            ]
+        lines += self.emit_methods()
         lines += [
             "func hash_vec(v: Vec<i64>) -> i64 {",
             "    mut a: i64 = 3",
@@ -239,6 +252,33 @@ class Gen:
         ]
         return lines
 
+    def emit_methods(self):
+        """`val(self)` reads through the receiver, `bump(mutate self, d)` writes
+        through it, so both receiver modes cross a call."""
+        lines = []
+        for s in self.structs:
+            lines.append(f"extend {s.name} {{")
+            lines.append("    func val(self) -> i64 {")
+            lines.append(f"        return mix(hash_{s.name}(self), 3)")
+            lines.append("    }")
+            lines.append("")
+            lines.append("    func bump(mutate self, d: i64) {")
+            for n, t in s.fields:
+                if t == INT:
+                    lines.append(f"        self.{n} = (self.{n} + d) % {BOUND}")
+                elif t == BOOL:
+                    lines.append(f"        self.{n} = !self.{n}")
+                elif t == STR:
+                    lines.append(f'        self.{n} = "{{self.{n}}}{{d % 10}}"')
+                elif t.kind == "vec":
+                    lines.append(f"        self.{n}.push(d)")
+                elif t.kind == "struct":
+                    lines.append(f"        self.{n}.bump(d + 1)")
+            lines.append("    }")
+            lines.append("}")
+            lines.append("")
+        return lines
+
     def hash_expr(self, t, e):
         if t.kind == "int":
             return e
@@ -247,7 +287,9 @@ class Gen:
         if t.kind == "str":
             return f"hash_str({e})"
         if t.kind == "vec":
-            return f"hash_vec({e})"
+            if t.elem == INT:
+                return f"hash_vec({e})"
+            return f"hash_vec_{t.elem.name}({e})"
         if t.kind == "opt":
             # optionals are hashed only through ?? on int
             return f"({e} ?? 11)"
@@ -296,7 +338,17 @@ class Gen:
         if depth <= 0 or self.r(0.25):
             return self.int_atom(scope)
         d = depth - 1
-        k = self.rng.randint(0, 13)
+        k = self.rng.randint(0, 15)
+        if k == 14:
+            svs = [v for v in scope if v.alive and v.ty.kind == "struct"]
+            if svs:
+                return f"{self.pick(svs).name}.val()"
+            return self.int_atom(scope)
+        if k == 15:
+            vecs = self.vars_of(scope, T("vec", elem=INT))
+            if vecs:
+                return self.seq_terminal(self.pick(vecs).name, scope, d)
+            return self.int_atom(scope)
         if k <= 3:
             op = self.pick(["+", "-", "*", "+", "-"])
             return self.bnd(f"{self.int_expr(scope, d)} {op} {self.int_expr(scope, d)}")
@@ -336,6 +388,27 @@ class Gen:
         if k == 12:
             return f"{self.int_expr(scope, d)}.abs()"
         return self.int_atom(scope)
+
+    def seq_terminal(self, v, scope, depth):
+        """A lazy chain over a Vec<i64>, closures capturing what's in scope."""
+        x = self.fresh("x")
+        inner = scope + [Var(x, INT, False, 99)]
+        chain = v
+        for _ in range(self.rng.randint(0, 2)):
+            if self.r(0.5):
+                chain += f".map(|{x}| {self.bnd(self.int_expr(inner, 1))})"
+            else:
+                chain += f".filter(|{x}| {self.bool_expr(inner, 1)})"
+        k = self.rng.randint(0, 3)
+        if k == 0:
+            return self.bnd(f"{chain}.sum()")
+        if k == 1:
+            a = self.fresh("acc")
+            acc = inner + [Var(a, INT, False, 99)]
+            return f"{chain}.fold(0, |{a}, {x}| {self.bnd(self.int_expr(acc, 1))})"
+        if k == 2:
+            return f"len_i({chain}.count())"
+        return f"(if {chain}.any(|{x}| {self.bool_expr(inner, 1)}) {{ 1 }} else {{ 0 }})"
 
     def match_int(self, e, scr, scope, depth):
         arms = []
@@ -415,6 +488,8 @@ class Gen:
             f = self.callable(t, scope)
             if f:
                 return f
+        if depth > 0 and self.r(0.1):
+            return self.generic_wrap(t, scope, depth)
         args = ", ".join(f"{n}: {self.expr(ft, scope, max(depth - 1, 0))}" for n, ft in s.fields)
         return f"{s.name}({args})"
 
@@ -423,6 +498,8 @@ class Gen:
         vs = [v for v in self.vars_of(scope, t) if not v.borrowed]
         if vs and self.r(0.3):
             return self.value_of_var(self.pick(vs), scope, allow_move=False)
+        if depth > 0 and self.r(0.1):
+            return self.generic_wrap(t, scope, depth)
         vn, fs = self.pick(e.variants)
         if not fs:
             return f"{e.name}.{vn}"
@@ -433,11 +510,29 @@ class Gen:
         vs = [v for v in self.vars_of(scope, t) if not v.borrowed]
         if vs and self.r(0.3):
             return f"{self.pick(vs).name}.clone()"
-        n = self.rng.randint(0, 5)
+        if depth > 0 and self.r(0.15):
+            return self.generic_wrap(t, scope, depth)
+        if t.elem == INT and depth > 0 and vs and self.r(0.25):
+            # a lazy chain ending in to_vec
+            v = self.pick(vs).name
+            x = self.fresh("x")
+            inner = scope + [Var(x, INT, False, 99)]
+            if self.r(0.5):
+                return f"{v}.map(|{x}| {self.bnd(self.int_expr(inner, 1))}).to_vec()"
+            return f"{v}.filter(|{x}| {self.bool_expr(inner, 1)}).to_vec()"
+        n = self.rng.randint(0, 5 if t.elem == INT else 3)
         if n == 0 and self.r(0.5):
             return "Vec.new()"
-        elems = ", ".join(self.int_expr(scope, max(depth - 1, 0)) for _ in range(max(n, 1)))
+        elems = ", ".join(self.expr(t.elem, scope, max(depth - 1, 0)) for _ in range(max(n, 1)))
         return f"Vec.from([{elems}])"
+
+    def generic_wrap(self, t, scope, depth):
+        """The value goes through a generic function, so each type that reaches
+        here gets its own instance, moving its arguments in and out."""
+        d = max(depth - 1, 0)
+        if self.r(0.5):
+            return f"keep_g({self.expr(t, scope, d)})"
+        return f"pick_g({self.bool_expr(scope, 1)}, {self.expr(t, scope, d)}, {self.expr(t, scope, d)})"
 
     def callable(self, ret, scope):
         """A call to an already-declared function returning `ret`."""
@@ -470,8 +565,13 @@ class Gen:
 
     def stmt(self, scope, indent, ret, in_loop):
         pad = "    " * indent
-        k = self.rng.randint(0, 19)
+        k = self.rng.randint(0, 26)
         nest_ok = indent < 4
+        if k >= 20:
+            lines = self.stmt_more(k, scope, indent, ret, in_loop)
+            if lines is not None:
+                return lines
+            return self.decl(scope, indent)
         if k <= 3:
             return self.decl(scope, indent)
         if k <= 5:
@@ -580,6 +680,119 @@ class Gen:
                 return [f"{pad}h = mix(h, {self.hash_expr(v.ty, v.name)})"]
         return self.decl(scope, indent)
 
+    def stmt_more(self, k, scope, indent, ret, in_loop):
+        pad = "    " * indent
+        if k == 20:
+            # write through a method's `mutate self`
+            vs = [v for v in scope if v.mutable and v.alive and not v.borrowed and v.ty.kind == "struct"]
+            if not vs:
+                return None
+            v = self.pick(vs)
+            arg = self.int_expr(scope, 2)
+            if re.search(rf"\b{v.name}\b", arg):
+                return None
+            return [f"{pad}{v.name}.bump({arg})"]
+        if k == 21:
+            return self.struct_vec_stmt(scope, indent, ret, in_loop)
+        if k == 22 and self.structs:
+            # a Heap box: allocated, read through, released by its ensure
+            s = self.pick(self.structs)
+            hp = self.fresh("hp")
+            lines = [f"{pad}let {hp} = Heap({self.struct_expr(T('struct', s.name), scope, 2)})",
+                     f"{pad}ensure drop({hp})",
+                     f"{pad}h = mix(h, hash_{s.name}(*{hp}))"]
+            ints = [n for n, t in s.fields if t == INT]
+            if ints:
+                lines.append(f"{pad}h = mix(h, (*{hp}).{self.pick(ints)})")
+            return lines
+        if k == 23:
+            # build a tuple, then take it apart
+            ta, tb = self.random_type(), self.random_type()
+            t, a, b = self.fresh("t"), self.fresh("v"), self.fresh("v")
+            lines = [f"{pad}let {t}: ({ta.rask()}, {tb.rask()}) = ({self.expr(ta, scope, 2)}, {self.expr(tb, scope, 2)})",
+                     f"{pad}let ({a}, {b}) = {t}"]
+            scope.append(Var(a, ta, False, self.depth))
+            scope.append(Var(b, tb, False, self.depth))
+            return lines
+        if k == 24 and self.structs:
+            # an optional of a moving type
+            s = self.pick(self.structs)
+            st = T("struct", s.name)
+            o, b = self.fresh("o"), self.fresh("b")
+            lines = [f"{pad}let {o}: {s.name}? = if {self.bool_expr(scope, 1)} {{ {self.struct_expr(st, scope, 2)} }} else {{ none }}",
+                     f"{pad}if {o}? as {b} {{"]
+            lines += self.block(scope + [Var(b, st, False, 99)], 1, indent + 1, ret, in_loop)
+            lines.append(f"{pad}    h = mix(h, hash_{s.name}({b}))")
+            lines.append(f"{pad}}}")
+            return lines
+        if k == 25 and indent < 4:
+            c, lv = self.fresh("c"), self.fresh("v")
+            lines = [f"{pad}mut {c}: i64 = 0",
+                     f"{pad}let {lv}: i64 = loop {{",
+                     f"{pad}    {c} += 1",
+                     f"{pad}    if {c} > {self.rng.randint(0, 4)} || {self.bool_expr(scope, 1)} {{ break {self.int_expr(scope + [Var(c, INT, False, 99)], 2)} }}",
+                     f"{pad}}}"]
+            scope.append(Var(lv, INT, False, self.depth))
+            return lines
+        if k == 26:
+            sb, sv = self.fresh("sb"), self.fresh("v")
+            i = self.fresh("i")
+            lines = [f"{pad}mut {sb} = StringBuilder.new()",
+                     f"{pad}for {i} in 0..{self.rng.randint(0, 4)} {{",
+                     f'{pad}    {sb}.push("{{{i}}}")',
+                     f"{pad}    {sb}.push({self.str_expr(scope, 1)})",
+                     f"{pad}}}",
+                     f"{pad}let {sv} = {sb}.build()"]
+            scope.append(Var(sv, STR, False, self.depth))
+            return lines
+        return None
+
+    def struct_vec_stmt(self, scope, indent, ret, in_loop):
+        pad = "    " * indent
+        vs = [v for v in scope if v.alive and not v.borrowed and v.ty.kind == "vec" and v.ty.elem != INT]
+        if not vs:
+            return None
+        v = self.pick(vs)
+        s = self.struct(v.ty.elem.name)
+        st = v.ty.elem
+        k = self.rng.randint(0, 4)
+        if k == 0 and v.mutable:
+            return [f"{pad}{v.name}.push({self.struct_expr(st, scope, 2)})"]
+        if k == 1 and v.mutable:
+            e = self.fresh("e")
+            return [f"{pad}if {v.name}.pop()? as {e} {{ h = mix(h, hash_{s.name}({e})) }}"]
+        if k == 2 and v.mutable and indent < 4:
+            # write one element in place
+            e = self.fresh("e")
+            v.borrowed = True
+            inner = [w for w in scope if w is not v]
+            writes = []
+            for n, ft in s.fields:
+                if ft == INT and self.r(0.6):
+                    writes.append(f"{pad}        {e}.{n} = {self.bnd(f'{e}.{n} + {self.int_expr(inner, 1)}')}")
+            if not writes:
+                writes.append(f"{pad}        {e}.bump({self.int_expr(inner, 1)})")
+            v.borrowed = False
+            return ([f"{pad}if {v.name}.len() > 0 {{",
+                     f"{pad}    with {v.name}[idx({self.int_expr(scope, 1)}, {v.name}.len())] as {e} {{"]
+                    + writes + [f"{pad}    }}", f"{pad}}}"])
+        if k == 3 and v.mutable and indent < 4:
+            e = self.fresh("e")
+            v.borrowed = True
+            d = self.int_expr([w for w in scope if w is not v], 1)
+            v.borrowed = False
+            return [f"{pad}for mutate {e} in {v.name} {{", f"{pad}    {e}.bump({d})", f"{pad}}}"]
+        if indent < 4:
+            e = self.fresh("e")
+            v.borrowed = True
+            lines = [f"{pad}for {e} in {v.name} {{"]
+            lines += self.loop_body(scope + [Var(e, st, False, 99)], indent + 1, ret)
+            lines.append(f"{pad}    h = mix(h, {e}.val())")
+            lines.append(f"{pad}}}")
+            v.borrowed = False
+            return lines
+        return None
+
     def loop_body(self, scope, indent, ret):
         return self.block(scope, self.rng.randint(1, 3), indent, ret, in_loop=True)
 
@@ -598,6 +811,7 @@ class Gen:
         opts = [INT, INT, INT, BOOL, STR, T("vec", elem=INT)]
         opts += [T("struct", s.name) for s in self.structs] * 2
         opts += [T("enum", e.name) for e in self.enums]
+        opts += [T("vec", elem=T("struct", s.name)) for s in self.structs]
         return self.pick(opts)
 
     def call_stmt(self, scope, indent):
@@ -628,10 +842,9 @@ class Gen:
                 else:
                     args.append(self.expr(pt, scope, 1))
         # a var handed over as `mutate` can't also be read by another argument
-        import re as _re
         for m in used:
             others = [a for a in args if a != f"mutate {m}"]
-            if any(_re.search(rf"\b{m}\b", a) for a in others):
+            if any(re.search(rf"\b{m}\b", a) for a in others):
                 return self.decl(scope, indent)
         call = f"{f.name}({', '.join(args)})"
         if f.ret is None:
@@ -690,7 +903,7 @@ class Gen:
         for pn, pt, mode in params:
             if mode == "mutate" and pt == INT:
                 lines.append(f"    {pn} = {self.bnd(f'{pn} + h')}")
-            if mode == "mutate" and pt.kind == "vec":
+            if mode == "mutate" and pt == T("vec", elem=INT):
                 lines.append(f"    {pn}.push(h % 1000)")
         if ret is not None:
             alive = [v for v in scope if v.alive]
@@ -726,6 +939,17 @@ class Gen:
         prelude = [
             "// SPDX-License-Identifier: (MIT OR Apache-2.0)",
             f"// Generated by tools/fuzz/gen.py, seed {self.seed}",
+            "import memory.Heap",
+            "import string.StringBuilder",
+            "",
+            "func pick_g<T>(c: bool, take a: T, take b: T) -> T {",
+            "    if c { return a }",
+            "    return b",
+            "}",
+            "",
+            "func keep_g<T>(take x: T) -> T {",
+            "    return x",
+            "}",
             "",
             "func mix(h: i64, v: i64) -> i64 {",
             f"    return ((h * 31 + v) % {MOD} + {MOD}) % {MOD}",
