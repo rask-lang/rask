@@ -2483,6 +2483,14 @@ impl<'a> MirContext<'a> {
         })
     }
 
+    /// This copy of a generic body moves the value the generic body as
+    /// written copies at `node_id`: a `Pair<T>` read at `T = i128`. What goes
+    /// wrong with it is the call's doing (type.generics/G1b).
+    pub fn moves_by_instance(&self, node_id: NodeId) -> bool {
+        self.instance_args.is_some()
+            && self.node_types.global.get(&node_id).is_some_and(|d| self.declared_verdict(d) == rask_check::CopyVerdict::Copy)
+    }
+
     /// What the resolver bound the name written at `node` to.
     pub fn symbol_at(&self, node: NodeId) -> Option<&'a rask_resolve::Symbol> {
         let typed = self.typed?;
@@ -5912,7 +5920,7 @@ impl<'a> MirLowerer<'a> {
             let declared = declared_ty.map_or(rask_check::CopyVerdict::Unknown, |t| ctx.declared_verdict(t));
             let moves_here = checked_param
                 .as_ref()
-                .filter(|t| declared == rask_check::CopyVerdict::Unknown && !ctx.is_copy(t))
+                .filter(|t| declared != rask_check::CopyVerdict::Move && !ctx.is_copy(t))
                 .map(|t| ctx.type_defs.display_type_names(t).to_string());
             lowerer.builder.declare_param(crate::DeclaredParam {
                 local: local_id,

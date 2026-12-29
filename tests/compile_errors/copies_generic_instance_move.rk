@@ -13,7 +13,7 @@ struct Pair<T> {
     b: T
 }
 
-// Uses `p` after handing it on.
+// Hands on `p`, which it only borrowed, and uses it again.
 func dup<T: Copy>(p: Pair<T>) -> Pair<T> {
     let x = p
     let y = p
@@ -37,6 +37,30 @@ func back<T: Copy>(p: Pair<T>) -> Pair<T> {
     return p
 }
 
+// Hands its copy to a body bounded `Copy`, which uses it twice.
+func both<U: Copy>(take x: U) -> U {
+    let _y = x
+    return x
+}
+
+func through_bound<T: Copy>(take p: Pair<T>) -> T {
+    let q = both(p)
+    return q.a
+}
+
+// Swaps two elements by reading them out of the vector.
+func swap_ends<T: Copy>(mutate v: Vec<Pair<T>>) {
+    let n = v.len()
+    let e = v[0]
+    v[0] = v[n - 1]
+    v[n - 1] = e
+}
+
+// A detached task carries what it names.
+func announce<T: Copy>(p: Pair<T>) {
+    spawn { println("{p.a}") }.detach()
+}
+
 // Reaches `dup` through another generic body.
 func outer<T: Copy>(p: Pair<T>) -> Pair<T> {
     return dup(p)
@@ -47,10 +71,12 @@ func main() {
     mut smalls: Vec<Pair<i32>> = Vec.new()
     keep(small, mutate smalls)
     println("{dup(small).a} {twice(small).a} {back(small).a} {outer(small).b} {smalls.len()}")
+    println("{through_bound(small)}")
+    swap_ends(mutate smalls)
 
     let big = Pair(a: 1 as i128, b: 2 as i128)
     mut bigs: Vec<Pair<i128>> = Vec.new()
-    // ERROR: `dup` uses `p` after handing it on, at `T = i128` [E1013]
+    // ERROR: `dup` hands on `p`, which it only borrowed, at `T = i128` [E1013]
     println("{dup(big).a}")
     // ERROR: `twice` uses `p` after handing it on, at `T = i128` [E1013]
     println("{twice(Pair(a: 3 as i128, b: 4 as i128)).a}")
@@ -60,4 +86,13 @@ func main() {
     println("{back(big).a}")
     // ERROR: through `outer` [E1013]
     println("{outer(big).a}")
+    // ERROR: `both` uses `x` after handing it on, at `U = Pair<i128>` [E1013]
+    println("{through_bound(Pair(a: 5 as i128, b: 6 as i128))}")
+    bigs.push(Pair(a: 7 as i128, b: 8 as i128))
+    // ERROR: `swap_ends` gives away `v[0]`, which `v` still holds [E1013]
+    swap_ends(mutate bigs)
+    using Multitasking {
+        // ERROR: the task reads `p`, which is only borrowed and here a `Pair<i128>` [E0983]
+        announce(big)
+    }
 }

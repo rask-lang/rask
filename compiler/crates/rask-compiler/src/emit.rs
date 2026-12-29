@@ -1657,6 +1657,7 @@ fn moved_by_instance(finding: &rask_mir::check::Finding) -> bool {
     match finding {
         Finding::UseAfterMove(u) => matches!(u.cause, rask_check::MoveCause::AtInstance(_)),
         Finding::GaveAwayBorrowed { by_instance, .. } | Finding::ReturnedBorrowed { by_instance, .. } => *by_instance,
+        Finding::ViewStored { view, .. } => view.by_instance,
         _ => false,
     }
 }

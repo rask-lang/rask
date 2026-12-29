@@ -738,6 +738,11 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         None,
                         format!("return `{root}.clone()` in `{func}`, or declare it `take`"),
                     ),
+                    LentValueGivenAway { call, holder, .. } => (
+                        format!("gives away `{call}`, which `{holder}` still holds"),
+                        None,
+                        format!("hand on `{call}.clone()` in `{func}`"),
+                    ),
                     _ => (
                         "moves a value it copies for a smaller type".to_string(),
                         None,
