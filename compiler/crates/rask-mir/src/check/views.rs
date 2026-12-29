@@ -1083,7 +1083,7 @@ impl<'a> Frame<'a> {
         let region = |p: Place| Region { root: p.root, off: p.off, len: if p.dynamic { u32::MAX } else { p.len } };
         match &stmt.kind {
             MirStmtKind::Call { func, args, .. } => {
-                if func.shape.is_some_and(|s| s.takes_elements()) {
+                if func.effects().takes_elements() {
                     if let Some(MirOperand::Local(c)) = args.first() {
                         out.push(region(self.place(*c)));
                     }
@@ -1132,7 +1132,7 @@ impl<'a> Frame<'a> {
         };
         match &stmt.kind {
             MirStmtKind::Call { func, args, .. } => {
-                if let Some(word) = func.shape.and_then(|s| s.resizes()) {
+                if let Some(word) = func.effects().resizes() {
                     if let Some(MirOperand::Local(c)) = args.first() {
                         out.push((region(self.place(*c)), word, None));
                     }
@@ -1607,6 +1607,9 @@ struct Take {
     into: Option<Owner>,
     /// The pattern's name for `path` (`a` for `p.a`).
     named: Option<String>,
+    /// The part moves only at this generic instance's type: a view the
+    /// body as written copies (`View::by_instance`).
+    by_instance: bool,
 }
 
 /// What took the part a read moved out (`field_moves`): the name it was
@@ -1715,7 +1718,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
                     if let (Some(m), Some(MirOperand::Local(a)), Some(MirOperand::Constant(MirConst::Int(n)))) =
                         (func.field_moves.get(d), args.first(), args.get(1))
                     {
-                        here.push(Take { region: frame.written(*a, 0, *n as u32), path: m.path.clone(), at: m.at, into: taker(frame, modes, *d), named: None });
+                        here.push(Take { region: frame.written(*a, 0, *n as u32), path: m.path.clone(), at: m.at, into: taker(frame, modes, *d), named: None, by_instance: false });
                     }
                 }
                 // `o.bag.finish()` with `finish(take self)`: the call takes
@@ -1729,6 +1732,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
                         at: stmt.span,
                         into: Some(Owner::TakeArg(written)),
                         named: None,
+                        by_instance: func.views[&v].by_instance,
                     });
                 }
             }
@@ -1743,12 +1747,12 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
                     }
                     let path = part.shown.clone().or_else(|| frame.name_of(l)).unwrap_or_else(|| part.from.clone());
                     let named = frame.name_of(l).filter(|n| part.shown.is_some() && *n != path);
-                    here.push(Take { region, path, at: stmt.span, into: Some(into.clone()), named });
+                    here.push(Take { region, path, at: stmt.span, into: Some(into.clone()), named, by_instance: false });
                 }
             }
             for (v, into) in frame.stored(stmt, modes, program) {
                 if moves_a_part(frame, v) && !refilled_by_its_statement(frame, replaces, v) {
-                    here.push(Take { region: frame.region(v).expect("moves_a_part has a region"), path: func.views[&v].path.clone(), at: stmt.span, into: Some(into), named: None });
+                    here.push(Take { region: frame.region(v).expect("moves_a_part has a region"), path: func.views[&v].path.clone(), at: stmt.span, into: Some(into), named: None, by_instance: func.views[&v].by_instance });
                 }
             }
             if !here.is_empty() {
@@ -1956,6 +1960,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
                 named: take.named.clone(),
                 write,
                 at,
+                by_instance: take.by_instance,
             });
         });
     }
@@ -2334,6 +2339,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
                         owner,
                         to: Some(modes.written(f)),
                         again: super::runs_again(func, block),
+                        by_instance: false,
                     });
                     gave_away = Some(v);
                 }

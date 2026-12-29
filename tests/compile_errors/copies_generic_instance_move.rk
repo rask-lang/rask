@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a call that makes a `@copies` generic type over 16 bytes in a
+// generic body that copies it (type.generics/G1b, mem.value/CP5).
+//
+// `Pair<T>` copies at `Pair<i32>` (8 bytes) and moves at `Pair<i128>` (32
+// bytes). The body is checked for each type it is called with, and the error
+// goes to the call that chose the big type, naming it and pointing into the
+// body. Each body below is fine for `i32`, which `main` calls first.
+
+@copies
+struct Pair<T> {
+    a: T
+    b: T
+}
+
+// Hands on `p`, which it only borrowed, and uses it again.
+func dup<T: Copy>(p: Pair<T>) -> Pair<T> {
+    let x = p
+    let y = p
+    return Pair(a: y.b, b: x.a)
+}
+
+// Uses its own `p` after handing it on.
+func twice<T: Copy>(take p: Pair<T>) -> Pair<T> {
+    let x = p
+    let y = p
+    return Pair(a: y.b, b: x.a)
+}
+
+// Hands on `p`, which it only borrowed.
+func keep<T: Copy>(p: Pair<T>, mutate out: Vec<Pair<T>>) {
+    out.push(p)
+}
+
+// Returns `p`, which it only borrowed.
+func back<T: Copy>(p: Pair<T>) -> Pair<T> {
+    return p
+}
+
+// Hands its copy to a body bounded `Copy`, which uses it twice.
+func both<U: Copy>(take x: U) -> U {
+    let _y = x
+    return x
+}
+
+func through_bound<T: Copy>(take p: Pair<T>) -> T {
+    let q = both(p)
+    return q.a
+}
+
+// Swaps two elements by reading them out of the vector.
+func swap_ends<T: Copy>(mutate v: Vec<Pair<T>>) {
+    let n = v.len()
+    let e = v[0]
+    v[0] = v[n - 1]
+    v[n - 1] = e
+}
+
+// A detached task carries what it names.
+func announce<T: Copy>(p: Pair<T>) {
+    spawn { println("{p.a}") }.detach()
+}
+
+// Hands on `p` inside a closure, which is lowered as a function of its own.
+func in_closure<T: Copy>(take p: Pair<T>) -> T {
+    let f = || {
+        let x = p
+        let y = p
+        return Pair(a: y.b, b: x.a)
+    }
+    return f().a
+}
+
+// Leaves the caller's variable empty.
+func drain<T: Copy>(mutate p: Pair<T>) -> T {
+    let x = p
+    return x.a
+}
+
+struct Holder<T> {
+    p: Pair<T>
+    n: i64
+}
+
+// Returns, and hands on, a part of a value it only borrowed.
+func part_back<T: Copy>(h: Holder<T>) -> Pair<T> {
+    return h.p
+}
+
+func part_keep<T: Copy>(h: Holder<T>, mutate out: Vec<Pair<T>>) {
+    out.push(h.p)
+}
+
+// Reads its own `h.p` after handing it on.
+func part_twice<T: Copy>(take h: Holder<T>, mutate out: Vec<Pair<T>>) -> T {
+    out.push(h.p)
+    return h.p.a
+}
+
+// Reaches `dup` through another generic body.
+func outer<T: Copy>(p: Pair<T>) -> Pair<T> {
+    return dup(p)
+}
+
+func main() {
+    let small = Pair(a: 1, b: 2)
+    mut smalls: Vec<Pair<i32>> = Vec.new()
+    keep(small, mutate smalls)
+    println("{dup(small).a} {twice(small).a} {back(small).a} {outer(small).b} {smalls.len()}")
+    println("{through_bound(small)}")
+    swap_ends(mutate smalls)
+    mut small2 = small
+    let sh = Holder(p: small, n: 1)
+    part_keep(sh, mutate smalls)
+    println("{in_closure(small)} {drain(mutate small2)} {part_back(sh).a} {part_twice(sh, mutate smalls)}")
+
+    let big = Pair(a: 1 as i128, b: 2 as i128)
+    mut bigs: Vec<Pair<i128>> = Vec.new()
+    // ERROR: `dup` hands on `p`, which it only borrowed, at `T = i128` [E1014]
+    println("{dup(big).a}")
+    // ERROR: `twice` uses `p` after handing it on, at `T = i128` [E1014]
+    println("{twice(Pair(a: 3 as i128, b: 4 as i128)).a}")
+    // ERROR: `keep` hands on `p` at `T = i128` [E1014]
+    keep(big, mutate bigs)
+    // ERROR: `back` returns `p` at `T = i128` [E1014]
+    println("{back(big).a}")
+    // ERROR: through `outer` [E1014]
+    println("{outer(big).a}")
+    // ERROR: `both` uses `x` after handing it on, at `U = Pair<i128>` [E1014]
+    println("{through_bound(Pair(a: 5 as i128, b: 6 as i128))}")
+    bigs.push(Pair(a: 7 as i128, b: 8 as i128))
+    // ERROR: `swap_ends` gives away `v[0]`, which `v` still holds [E1014]
+    swap_ends(mutate bigs)
+    // ERROR: `in_closure` uses `p` after handing it on, inside its closure [E1014]
+    println("{in_closure(Pair(a: 9 as i128, b: 9 as i128))}")
+    mut big2 = Pair(a: 10 as i128, b: 10 as i128)
+    // ERROR: `drain` gives the caller back nothing [E1014]
+    println("{drain(mutate big2)}")
+    let bh = Holder(p: Pair(a: 11 as i128, b: 11 as i128), n: 1)
+    // ERROR: `part_back` returns `h.p`, which it only borrowed [E1014]
+    println("{part_back(bh).a}")
+    // ERROR: `part_keep` hands on `h.p`, part of a value it only borrowed [E1014]
+    part_keep(bh, mutate bigs)
+    // ERROR: `part_twice` reads `h.p` after handing it on [E1014]
+    println("{part_twice(bh, mutate bigs)}")
+    using Multitasking {
+        // ERROR: the task reads `p`, which is only borrowed and here a `Pair<i128>` [E0983]
+        announce(big)
+    }
+}

@@ -465,6 +465,11 @@ impl TypeChecker {
         Some(out)
     }
 
+    /// The functions no call reached, checked as written (GC17).
+    pub(super) fn gradual_waiting_for_a_call(&self) -> HashSet<NodeId> {
+        self.gradual.kept.iter().map(|s| self.gradual.fns[s].id).collect()
+    }
+
     fn replaced_originals(&self) -> HashSet<NodeId> {
         self.gradual
             .fns

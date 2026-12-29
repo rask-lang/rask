@@ -1958,6 +1958,7 @@ impl<'a> MirLowerer<'a> {
                 bound: None,
                 mutable: false,
                 kind: crate::ViewKind::Field,
+                by_instance: false,
             })
         });
         let Some(held) = held else { return };

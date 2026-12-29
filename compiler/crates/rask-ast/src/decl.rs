@@ -400,6 +400,36 @@ impl DeclaredEffects {
     pub fn changes_layout(self) -> bool {
         self.grows || self.shrinks || self.reorders
     }
+
+    /// Takes elements away from the receiver: removes them, drops them, or
+    /// hands one out (`remove`, `clear`, `Map.insert` over a present key). A
+    /// view of an element doesn't survive it.
+    pub fn takes_elements(self) -> bool {
+        self.shrinks || self.drops_elements || self.moves_out
+    }
+
+    /// Drops elements of the receiver: removes them or empties it (`clear`,
+    /// `pop`, `truncate`).
+    pub fn loses_any(self) -> bool {
+        self.shrinks || self.drops_elements || self.empties
+    }
+
+    /// What it does to the receiver's size or order, when it changes either:
+    /// a place held inside the receiver doesn't survive it (mem.borrowing/W2,
+    /// ctrl.loops/LP14). The word fits "cannot _ `v`".
+    pub fn resizes(self) -> Option<&'static str> {
+        if self.grows {
+            Some("grow")
+        } else if self.shrinks {
+            Some("shrink")
+        } else if self.drops_elements {
+            Some("empty")
+        } else if self.reorders {
+            Some("reorder")
+        } else {
+            None
+        }
+    }
 }
 
 /// What the checker resolved a method call to, for the passes after it:
