@@ -3568,7 +3568,8 @@ impl TypeChecker {
 
             // A derived `eq` reads each field's `eq`, so a field typed by a
             // parameter makes it conditional, like a written `extend Bx<T>
-            // where T: Equal`.
+            // where T: Equal`. `clone` the same: an unconditional one let a
+            // generic body clone a `Wr<T>` and so clone a `@resource` `T`.
             let held = |iface: &str, mut s: MethodSig| {
                 s.owner_bounds = Self::derive_bounds(&shape, iface);
                 s
@@ -3581,7 +3582,7 @@ impl TypeChecker {
                 new_methods.push(held("Hashable", sig("hash", SelfParam::Value, vec![], Type::U64)));
             }
             if clone_ok && !declared("clone") {
-                new_methods.push(sig("clone", SelfParam::Value, vec![], self_ty.clone()));
+                new_methods.push(held("Cloneable", sig("clone", SelfParam::Value, vec![], self_ty.clone())));
             }
             if cmp_ok && !declared("compare") {
                 let ordering_ty = self.ordering_type();
@@ -3605,7 +3606,7 @@ impl TypeChecker {
             // accepts eligible types without an explicit `T implements`.
             // A conformance whose methods carry a `where` carries it too, so a
             // `T: Equal` bound refuses `Bx<Sock>` as `==` on it does.
-            for (ok, iface) in [(eq_ok, "Equal"), (hash_ok, "Hashable"), (cmp_ok, "Comparable")] {
+            for (ok, iface) in [(eq_ok, "Equal"), (hash_ok, "Hashable"), (cmp_ok, "Comparable"), (clone_ok, "Cloneable")] {
                 if !ok {
                     continue;
                 }
@@ -3615,7 +3616,6 @@ impl TypeChecker {
                     self.types.record_conformance_condition(id, &TypeExpr::named(iface), condition);
                 }
             }
-            if clone_ok { self.types.record_derived_conformance(id, "Cloneable"); }
             self.types.record_derived_conformance(id, "Debug");
         }
         self.derive_assumed.clear();

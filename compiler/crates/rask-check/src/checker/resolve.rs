@@ -1052,6 +1052,18 @@ impl TypeChecker {
             }
             let progress = self.unify(&ty, &ret, span)?;
             let settled = self.ctx.apply(&ty);
+            // The same inside a tuple, optional, array, collection or struct:
+            // `(K, V)` clones only when `K` and `V` do, `Wr<T>`'s derived
+            // `clone` only when `T` does. Let through, the body lowered for
+            // an unbounded `V` and the closure check refused what the checker
+            // had passed. Held as a bound on the receiver, the check `==`
+            // on a `Wr<T>` gets.
+            let names_param = settled.contains(&|t| matches!(t, Type::UnresolvedNamed(n) if self.types.is_type_param_in_scope(n)));
+            if !self.in_derived_body && names_param {
+                let receiver = "Self".to_string();
+                let cloneable = vec![TypeExpr::named("Cloneable")];
+                self.note_bound_obligations(&[(receiver.clone(), settled.clone())], [(&receiver, &cloneable)], span);
+            }
             let handle = self.types.clone_call_handle(&settled);
             if let Some(handle) = handle {
                 let inherited = self.types.inherited_clone(&settled);
@@ -2218,13 +2230,7 @@ impl TypeChecker {
     fn type_param_bound_declares(&self, param: &str, method: &str) -> bool {
         let checker = crate::interfaces::InterfaceChecker::new(&self.types);
         self.current_type_param_bounds.get(param).is_some_and(|bounds| {
-            bounds.iter().any(|b| {
-                // G1a: every type `T: Copy` admits copies, so it clones too.
-                if b.bare_name() == Some("Copy") {
-                    return checker.stdlib_interface_methods("Cloneable").iter().any(|m| m.name == method);
-                }
-                checker.interface_methods_written(b).iter().any(|m| m.name == method)
-            })
+            bounds.iter().any(|b| checker.methods_bound_gives(b).iter().any(|m| m.name == method))
         })
     }
 

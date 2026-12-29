@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A generic body cloning something built from an unbounded parameter: a
+// tuple, a `Vec`, an optional, an array, or a generic struct holding it.
+// Each clones only when its parts do, so with `T` unbounded the body could
+// run at a `@resource` and copy the handle. A bare `T` was refused already;
+// these were let through, and a closure built from the clone was then
+// refused in lowering with nothing in the program to point at.
+
+struct Wr<T> {
+    t: T
+}
+
+func pair<K, V>(x: (K, V)) -> (K, V) {
+    // ERROR: does not implement `Cloneable` [E0333]
+    return x.clone()
+}
+
+func list<T>(v: Vec<T>) -> Vec<T> {
+    // ERROR: does not implement `Cloneable` [E0333]
+    return v.clone()
+}
+
+func maybe<T>(v: T?) -> T? {
+    // ERROR: does not implement `Cloneable` [E0333]
+    return v.clone()
+}
+
+func row<T>(v: [T; 2]) -> [T; 2] {
+    // ERROR: does not implement `Cloneable` [E0333]
+    return v.clone()
+}
+
+func wrapped<T>(v: Wr<T>) -> Wr<T> {
+    // ERROR: does not implement `Cloneable` [E0333]
+    return v.clone()
+}
+
+// Bounded, each is fine.
+func pair_ok<K: Cloneable, V: Cloneable>(x: (K, V)) -> (K, V) {
+    return x.clone()
+}
+
+func wrapped_ok<T: Cloneable>(v: Wr<(T, i64)>) -> Wr<(T, i64)> {
+    return v.clone()
+}
+
+func main() {
+    println("{pair_ok((1, 2)).0} {wrapped_ok(Wr(t: (3, 4))).t.1}")
+}

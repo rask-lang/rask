@@ -1197,6 +1197,16 @@ impl<'a> InterfaceChecker<'a> {
         self.get_interface_methods(interface_name).unwrap_or_default()
     }
 
+    /// The methods a type parameter's bound gives it in a generic body: the
+    /// interface's own, and for `Copy` `Cloneable`'s, since every type that
+    /// copies clones too (G1a).
+    pub fn methods_bound_gives(&self, bound: &TypeExpr) -> Vec<MethodSig> {
+        if bound.bare_name() == Some("Copy") {
+            return self.stdlib_interface_methods("Cloneable");
+        }
+        self.interface_methods_written(bound)
+    }
+
     /// Every method the interface a written reference names declares, its
     /// parents' included; empty for an unknown one.
     pub fn interface_methods_written(&self, interface: &TypeExpr) -> Vec<MethodSig> {

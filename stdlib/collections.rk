@@ -1121,7 +1121,9 @@ extend Set<T> {
     public func to_vec(self) -> Vec<T> {
         return self.entries.keys().to_vec()
     }
+}
 
+extend Set<T> where T: Cloneable {
     /// Clone the set.
     public func clone(self) -> Set<T> {
         return Set(entries: self.entries.clone())
