@@ -3707,6 +3707,18 @@ impl ToDiagnostic for crate::TypeError {
                     .with_fix(fix)
                     .with_why("a value that must be consumed exactly once can't have two copies: one of them would be closed twice or never [mem.linear/L8]")
             }
+            CloneNewtypePart { ty, part, can_write_clone, span } => {
+                let fix = if *can_write_clone {
+                    format!("add `implements Cloneable` to the declaration of `{}`, or write a `clone` for `{}`", part, ty)
+                } else {
+                    format!("add `implements Cloneable` to the declaration of `{}`", part)
+                };
+                Diagnostic::error(format!("`{}` can't be cloned", ty))
+                    .with_code("E0313")
+                    .with_primary(*span, format!("it holds a `{}`, a newtype with no `clone`", part))
+                    .with_fix(fix)
+                    .with_why("a newtype has only the interfaces it lists, so it can't be cloned unless it says so, and neither can what holds it [type.aliases/T10]")
+            }
             CloneHandle { ty, method, handle, boxed, span } if method != "clone" => {
                 let why = if *boxed {
                     "each copy would share the boxed value with the original, so a change through one would show in the other, and two tasks could write it at once [type.interfaces/TR11]"

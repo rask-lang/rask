@@ -633,18 +633,28 @@ impl TypeChecker {
     }
 
     /// The newtype a clone of `ty` would reach without one to run: `ty`
-    /// itself, or a part an optional, tuple, array or result clones part by
-    /// part. A newtype has `clone` only from its `extend` blocks or its
-    /// `implements` list (type.aliases/T10).
+    /// itself, or a part that `ty`'s clone copies part by part. A newtype
+    /// has `clone` only from its `extend` blocks or its `implements` list
+    /// (type.aliases/T10).
+    ///
+    /// The parts are an optional's, tuple's, array's or result's, a `Vec`'s
+    /// elements, a `Map`'s keys and values, and the fields or payloads of a
+    /// struct or enum that writes no `clone` of its own. A struct holding a
+    /// `Names` derived no clone, and `h.clone()` then copied it in place,
+    /// leaving both copies owning the one vector (#2668).
     fn uncloneable_newtype_part(&self, ty: &Type) -> Option<Type> {
+        self.uncloneable_newtype_part_in(ty, &mut std::collections::HashSet::new())
+    }
+
+    fn uncloneable_newtype_part_in(&self, ty: &Type, seen: &mut std::collections::HashSet<Type>) -> Option<Type> {
         if let Some(inner) = ty.as_option() {
-            return self.uncloneable_newtype_part(inner);
+            return self.uncloneable_newtype_part_in(inner, seen);
         }
         match ty {
-            Type::Tuple(parts) => parts.iter().find_map(|t| self.uncloneable_newtype_part(t)),
-            Type::Array { elem, .. } => self.uncloneable_newtype_part(elem),
+            Type::Tuple(parts) => parts.iter().find_map(|t| self.uncloneable_newtype_part_in(t, seen)),
+            Type::Array { elem, .. } => self.uncloneable_newtype_part_in(elem, seen),
             Type::Result { ok, err } => {
-                self.uncloneable_newtype_part(ok).or_else(|| self.uncloneable_newtype_part(err))
+                self.uncloneable_newtype_part_in(ok, seen).or_else(|| self.uncloneable_newtype_part_in(err, seen))
             }
             // A newtype that writes its own `clone`, for every instance
             // (`extend Ws<T>`) or one (`extend Ws<i64>`), answers for itself:
@@ -655,6 +665,40 @@ impl TypeChecker {
                     && !self.type_has_method_in(ty, "clone", &self.types.type_params_in_scope()) =>
             {
                 Some(ty.clone())
+            }
+            Type::Generic { base, args }
+                if self.types.declared_by_stdlib(*base)
+                    && matches!(self.types.type_name(*base).as_str(), "Vec" | "Map") =>
+            {
+                args.iter().find_map(|rask_types::GenericArg::Type(t)| self.uncloneable_newtype_part_in(t, seen))
+            }
+            Type::Named(id) | Type::Generic { base: id, .. } => {
+                let args: &[rask_types::GenericArg] = match ty {
+                    Type::Generic { args, .. } => args,
+                    _ => &[],
+                };
+                let (parts, type_params, methods) = match self.types.get(*id)? {
+                    TypeDef::Struct { fields, type_params, methods, .. } => {
+                        (fields.iter().map(|(_, t)| t).collect::<Vec<_>>(), type_params, methods)
+                    }
+                    TypeDef::Enum { variants, type_params, methods, .. } => {
+                        (variants.iter().flat_map(|(_, f)| f).collect(), type_params, methods)
+                    }
+                    _ => return None,
+                };
+                // A derived clone clones each field with the field's own
+                // `clone`, so it asks the fields at these arguments:
+                // `Box2<Names>` holds a `Names` however `Box2<T>` derived.
+                let written = methods.iter().any(|m| m.name == "clone" && m.origin == rask_types::MethodOrigin::Declared)
+                    || self.types.filed_methods.contains_key(&(*id, "clone".to_string()));
+                if written || !seen.insert(ty.clone()) {
+                    return None;
+                }
+                let subst = super::TypeTable::generic_field_subst(type_params, args);
+                parts.into_iter().find_map(|t| {
+                    let t = super::TypeTable::substitute_generic_field(t, &subst);
+                    self.uncloneable_newtype_part_in(&t, seen)
+                })
             }
             _ => None,
         }
@@ -1019,7 +1063,19 @@ impl TypeChecker {
             // `c.clone()` and `(c, 1).clone()` have no clone to run. Let
             // through, they reached lowering with nothing to dispatch to.
             if let Some(part) = self.uncloneable_newtype_part(&settled) {
-                self.errors.push(TypeError::NoSuchMethod { ty: part, method, span });
+                if part == settled {
+                    self.errors.push(TypeError::NoSuchMethod { ty: part, method, span });
+                } else {
+                    let can_write_clone = matches!(&settled, Type::Named(id) | Type::Generic { base: id, .. }
+                        if matches!(self.types.get(*id), Some(TypeDef::Struct { .. } | TypeDef::Enum { .. }))
+                            && !self.types.declared_by_stdlib(*id));
+                    self.errors.push(TypeError::CloneNewtypePart {
+                        ty: self.types.display_type(&settled),
+                        part: self.types.display_type(&part),
+                        can_write_clone,
+                        span,
+                    });
+                }
                 return Ok(progress);
             }
             // A clone's result is its receiver's type, so unifying settles both.

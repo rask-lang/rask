@@ -1632,6 +1632,17 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// type.aliases/T10: `clone` on a value holding a newtype that has no
+    /// `clone`, inside a struct, enum, tuple or collection.
+    #[error("`{ty}` can't be cloned — it holds a `{part}`, which has no `clone`")]
+    CloneNewtypePart {
+        ty: String,
+        part: String,
+        /// `ty` is a struct or enum, which can write a `clone` of its own.
+        can_write_clone: bool,
+        span: Span,
+    },
+
     /// `clone` on a value holding a handle that frees itself and has no
     /// `clone` of its own: the copy would be a second owner of one block.
     /// Also a method that copies a container's elements into something that
@@ -2855,6 +2866,7 @@ impl TypeError {
             | BareSyncAccess { .. }
             | NotAPlace { .. }
             | CloneLinear { .. }
+            | CloneNewtypePart { .. }
             | CloneHandle { .. }
             | TakeFromSharedBox { .. }
             | MultipleSyncAccesses { .. }
