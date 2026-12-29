@@ -410,12 +410,19 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 _ => None,
             })
             .collect();
+        // A `none` that never gets a payload anywhere (`Hop(opt: none)`)
+        // wraps nothing: it is an option value like any other. Only one that
+        // some path fills with a field read, or that meets one at a join, is
+        // the `o?.f` join.
+        let mut filled: HashSet<LocalId> = HashSet::new();
         for s in stmts() {
             match &s.kind {
                 MirStmtKind::Store { addr, offset, value, .. } if *offset > 0 && built.contains(addr) => {
                     let wraps = matches!(value, MirOperand::Local(v) if field_reads.contains(v))
                         && wrapped_part(&temps, &frame, s, *addr).is_some();
-                    if !wraps {
+                    if wraps {
+                        filled.insert(*addr);
+                    } else {
                         built.remove(addr);
                     }
                 }
@@ -430,11 +437,42 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                         let field_copy = matches!(&s.kind, MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) } if *dst == t && field_reads.contains(v));
                         if addressed || (uses::stmt_def(s) == Some(t) && !field_copy) {
                             built.remove(&t);
+                        } else if field_copy {
+                            filled.insert(t);
                         }
                     }
                 }
             }
         }
+        // The empty side of a join with a field read (`phi(o.inner, none)`
+        // once copies are folded, maybe through a copy of the `none`) is the
+        // same join.
+        let mut links: Vec<Vec<LocalId>> = Vec::new();
+        for s in stmts() {
+            match &s.kind {
+                MirStmtKind::Phi { dst, args } => {
+                    let mut g: Vec<LocalId> = args.iter().filter_map(|(_, op)| uses::operand_local(op)).collect();
+                    g.push(*dst);
+                    links.push(g);
+                }
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) } => links.push(vec![*dst, *v]),
+                _ => {}
+            }
+        }
+        let mut joined: HashSet<LocalId> = field_reads.iter().chain(filled.iter()).copied().collect();
+        loop {
+            let before = joined.len();
+            for g in &links {
+                if g.iter().any(|a| joined.contains(a)) {
+                    joined.extend(g.iter().copied());
+                }
+            }
+            if joined.len() == before {
+                break;
+            }
+        }
+        filled.extend(built.iter().filter(|t| joined.contains(t)).copied());
+        built.retain(|t| filled.contains(t));
         built
     };
     // Every by-value field read with its base and offset, payloads of an
