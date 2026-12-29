@@ -3573,11 +3573,18 @@ impl ToDiagnostic for crate::TypeError {
                 .with_help(format!("pass a value the body works with, or write the parameter's type ({first} here) so the call is checked against it"))
             }
 
-            GrowingRecursion { function, param, from, to, span } => {
+            GrowingRecursion { function, grows, from, to, span } => {
+                let (what, help) = match grows {
+                    crate::checker::Growing::Param(param) => (format!("`{param}`"), format!("write the type of `{param}`")),
+                    crate::checker::Growing::Receiver(name) => (
+                        format!("the receiver's `{name}`"),
+                        format!("write the types of `{function}`'s parameters, so it is checked once, generic over `{name}`"),
+                    ),
+                };
                 Diagnostic::error(format!("`{function}` calls itself at a growing type"))
                     .with_code("E1008")
-                    .with_primary(*span, format!("`{param}` is `{from}` in the caller and `{to}` here"))
-                    .with_help(format!("write the type of `{param}`"))
+                    .with_primary(*span, format!("{what} is `{from}` in the caller and `{to}` here"))
+                    .with_help(help)
                     .with_why("a parameter without a written type gets a copy of the function per type it's called with; a call to itself with a type that contains the one it got would need copies without end [type.gradual/GC16]")
             }
 
@@ -3707,7 +3714,7 @@ impl ToDiagnostic for crate::TypeError {
                     .with_fix(fix)
                     .with_why("a value that must be consumed exactly once can't have two copies: one of them would be closed twice or never [mem.linear/L8]")
             }
-            CloneHandle { ty, method, handle, boxed, span } if method != "clone" => {
+            CloneHandle { ty, method, handle, boxed, span, .. } if method != "clone" => {
                 let why = if *boxed {
                     "each copy would share the boxed value with the original, so a change through one would show in the other, and two tasks could write it at once [type.interfaces/TR11]"
                 } else {
@@ -3718,6 +3725,13 @@ impl ToDiagnostic for crate::TypeError {
                     .with_primary(*span, format!("`{}` has no `clone`, and the elements hold it", handle))
                     .with_fix("move the elements where they're wanted (`pop`, `remove`, `take_all`), or index into the original")
                     .with_why(why)
+            }
+            CloneHandle { ty, boxed: true, inherited: Some(found), span, .. } => {
+                Diagnostic::error(format!("`{}` can't be cloned", ty))
+                    .with_code("E0965")
+                    .with_primary(*span, format!("`{}` inherits `clone` from `{}`, which returns `{}`", found.own, found.parent, found.returns))
+                    .with_fix(format!("declare `func clone(self) -> {}` in `{}`", found.own_box, found.own))
+                    .with_why("a box clones only through a `clone` its own interface declares, returning that same box; the inherited one gives a different type [type.interfaces/TR11]")
             }
             CloneHandle { ty, handle, boxed: true, span, .. } => {
                 let label = if ty == handle {
@@ -3742,6 +3756,17 @@ impl ToDiagnostic for crate::TypeError {
                     .with_primary(*span, label)
                     .with_fix("move it, or borrow it where a copy was wanted")
                     .with_why("a clone copies the handle's pointer, and then both copies would free the same block")
+            }
+            CloneMissing { ty, field, span } => {
+                let label = match field {
+                    Some((name, fty)) => format!("`{}` has no `clone` because `{}` is a `{}`, which can't be cloned", ty, name, fty),
+                    None => format!("`{}` has no `clone`", ty),
+                };
+                Diagnostic::error(format!("`{}` can't be cloned", ty))
+                    .with_code("E1016")
+                    .with_primary(*span, label)
+                    .with_fix(format!("write `func clone(self) -> {}` in an `extend {}` block, or move the value instead", ty, ty))
+                    .with_why("a struct or enum derives `clone` only when every field can be cloned; without one, a copy would share the original's heap memory")
             }
             TakeFromSharedBox { payload, span } => {
                 Diagnostic::error(format!("`take` on a `Shared<{}>`", payload))

@@ -15,6 +15,36 @@ func nest(x, n: i64) -> i64 {
     return nest([x], n - 1)
 }
 
+struct Box2 {
+    v: i64
+}
+
+extend Box2 {
+    func dbl(self, k) {
+        return k * 2
+    }
+
+    func nest(self, x, n: i64) -> i64 {
+        if n == 0 { return 0 }
+        // ERROR: `nest` calls itself at a growing type [E1008]
+        return self.nest([x], n - 1)
+    }
+}
+
+struct Layer<T> {
+    items: Vec<T>
+}
+
+extend Layer<T> {
+    // The receiver's `T` grows: `Layer<T>` calls it on `Layer<Layer<T>>`.
+    func nest(self, n) -> i64 {
+        if n == 0 { return 0 }
+        let w = Layer(items: Vec<Layer<T>>.new())
+        // ERROR: `nest` calls itself at a growing type [E1008]
+        return 1 + w.nest(n - 1)
+    }
+}
+
 func main() {
     let names: Vec<string> = ["a"]
     print(first_of(names) ?? "none")
@@ -22,4 +52,11 @@ func main() {
     // ERROR: `first_of` doesn't check with `items: Map<string, i32>` [E0313]
     print(first_of(ages))
     print(nest(1, 3))
+    let b = Box2(v: 1)
+    print(b.dbl(3))
+    // ERROR: `dbl` doesn't check with `k: string` [E0313]
+    print(b.dbl("abc"))
+    print(b.nest(1, 3))
+    let l = Layer(items: Vec<string>.new())
+    print(l.nest(3))
 }

@@ -82,7 +82,8 @@ typedef struct SimTask {
     const void      *key;         // parked on
     const char      *what;        // what the park is for, for the deadlock report
     const struct SimTask *joining; // set while parked in join
-    int64_t          deadline_ns; // sleeping until
+    int64_t          deadline_ns; // sleeping until, or parked until when park_timed
+    int              park_timed;
     uint64_t         random;      // the task's user-random stream (SD3)
     RaskFiber        fiber;       // the test's own stack for task 0
     void            *tls;         // its thread-local state while switched out
@@ -246,10 +247,16 @@ static void switch_to_locked(SimTask *self, SimTask *next) {
 
 // ─── Picking who runs ───────────────────────────────────────
 
+// A task with a deadline: asleep, or parked with a time limit
+// (`rask_sim_park_until`).
+static int timed_locked(const SimTask *t) {
+    return t->state == SIM_SLEEPING || (t->state == SIM_PARKED && t->park_timed);
+}
+
 static void wake_expired_locked(void) {
     for (int64_t i = 0; i < g.count; i++) {
         SimTask *t = g.tasks[i];
-        if (t->state == SIM_SLEEPING && t->deadline_ns <= g.now_ns) {
+        if (timed_locked(t) && t->deadline_ns <= g.now_ns) {
             t->state = SIM_RUNNABLE;
         }
     }
@@ -261,7 +268,7 @@ static int jump_to_next_timer_locked(void) {
     int64_t earliest = 0;
     for (int64_t i = 0; i < g.count; i++) {
         SimTask *t = g.tasks[i];
-        if (t->state == SIM_SLEEPING && (!found || t->deadline_ns < earliest)) {
+        if (timed_locked(t) && (!found || t->deadline_ns < earliest)) {
             earliest = t->deadline_ns;
             found = 1;
         }
@@ -345,6 +352,26 @@ void rask_sim_park(const void *key, const char *what) {
     }
     pthread_mutex_lock(&g.lock);
     park_locked(self_or_die("a wait"), key, what);
+    pthread_mutex_unlock(&g.lock);
+}
+
+void rask_sim_park_until(const void *key, const char *what, int64_t deadline_ns) {
+    if (deadline_ns == 0) {
+        rask_sim_park(key, what);
+        return;
+    }
+    if (rask_fiber_active()) {
+        rask_fiber_park_until(key, what, deadline_ns);
+        return;
+    }
+    pthread_mutex_lock(&g.lock);
+    if (deadline_ns > g.now_ns) {
+        SimTask *self = self_or_die("a wait");
+        self->deadline_ns = deadline_ns;
+        self->park_timed = 1;
+        park_locked(self, key, what);
+        self->park_timed = 0;
+    }
     pthread_mutex_unlock(&g.lock);
 }
 

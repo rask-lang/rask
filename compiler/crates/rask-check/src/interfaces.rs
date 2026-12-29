@@ -1806,6 +1806,9 @@ pub(crate) fn shape_of(types: &TypeTable, ty: &Type) -> Option<Shape> {
     const THROUGH_PARTS: &[&str] = &["Equal", "Hashable", "Cloneable"];
     match ty {
         Type::Tuple(elems) => Some(Shape { conformances: THROUGH_PARTS, parts: elems.clone() }),
+        // An error union holds one of its members, so it has what all of
+        // them have.
+        Type::Union(members) => Some(Shape { conformances: THROUGH_PARTS, parts: members.clone() }),
         // A function value is Cloneable and nothing more: what it carries
         // is Cloneable by construction (mem.closures/CV4), and two closures
         // have no equality to compare.

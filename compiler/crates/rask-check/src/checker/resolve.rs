@@ -516,6 +516,11 @@ impl TypeChecker {
                 span,
             });
         }
+        // A private method with an untyped parameter is checked per call
+        // (type.gradual/GC1): the call takes a copy, not this signature.
+        if let Some(checked) = self.gradual_method_call(method_sig.decl, ty, &subst, &args, ret, call_node, span) {
+            return checked;
+        }
 
         // The method's own parameters differ from the receiver's in when
         // they're chosen — once per call rather than once per receiver. A type
@@ -1006,11 +1011,25 @@ impl TypeChecker {
             let settled = self.ctx.apply(&ty);
             let handle = self.types.clone_call_handle(&settled);
             if let Some(handle) = handle {
+                let inherited = self.types.inherited_clone(&settled);
+                // An inherited `clone -> Self` is refused for the reason a
+                // declared one is: the box has erased `Self` (TR2).
+                if let Some(found) = inherited.as_ref().filter(|i| i.returns_self) {
+                    self.errors.push(TypeError::InterfaceObjectSelfMethod {
+                        interface_name: found.own.clone(),
+                        method,
+                        returns: true,
+                        operator: false,
+                        span,
+                    });
+                    return Ok(progress);
+                }
                 self.errors.push(TypeError::CloneHandle {
                     ty: self.types.display_type(&settled),
                     method,
                     handle: self.types.display_type(&handle),
                     boxed: matches!(handle, Type::InterfaceObject { .. }),
+                    inherited,
                     span,
                 });
                 return Ok(progress);
@@ -1021,6 +1040,17 @@ impl TypeChecker {
             // through, they reached lowering with nothing to dispatch to.
             if let Some(part) = self.uncloneable_newtype_part(&settled) {
                 self.errors.push(TypeError::NoSuchMethod { ty: part, method, span });
+                return Ok(progress);
+            }
+            // A struct or enum clones by the `clone` it derived or wrote. One
+            // with neither was copied in place, and the copy shared the
+            // original's heap blocks (#2616).
+            if let Some(field) = self.missing_clone(&settled) {
+                self.errors.push(TypeError::CloneMissing {
+                    ty: self.types.display_type(&settled),
+                    field,
+                    span,
+                });
                 return Ok(progress);
             }
             // A clone's result is its receiver's type, so unifying settles both.

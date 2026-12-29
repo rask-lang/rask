@@ -945,9 +945,16 @@ impl Frame<'_> {
         }
     }
 
-    /// Where linear variable `l` first gets its value.
+    /// Where linear variable `l` first gets its value: a statement that
+    /// assigns it, or the clearing of its storage that starts a struct
+    /// literal built in place (`run_block`).
     fn acquired_at(&self, l: LocalId) -> Option<Span> {
-        self.func.blocks.iter().flat_map(|b| &b.statements).find(|s| uses::stmt_def(s) == Some(l)).map(|s| s.span)
+        self.func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .find(|s| uses::stmt_def(s) == Some(l) || matches!(&s.kind, MirStmtKind::ZeroAggregate { local } if *local == l))
+            .map(|s| s.span)
     }
 
     /// At a return: each `mutate` parameter that is still empty.
@@ -2100,9 +2107,15 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
             // that part still; a named one settles where it's bound.
             let (dst, b) = match &stmt.kind {
                 // What a box holds is read in place (mem.heap/HP3): naming
-                // it (`let c = *hb`) leaves the box owing its `drop`.
+                // it (`let c = *hb`) leaves the box owing its `drop`. So does
+                // reading through a temporary that is another name for the
+                // box: `(*he)? as e` on a `Heap<Ev?>` reads the optional
+                // through one, and `match e` then paid `he`'s drop (#2524).
                 MirStmtKind::Assign { rvalue: MirRValue::Field { base: MirOperand::Local(b), .. }, .. }
-                    if func.locals.iter().any(|x| x.id == *b && matches!(x.ty, MirType::Heap(_))) =>
+                    if {
+                        let r = frame.root.get(b).copied().unwrap_or(*b);
+                        func.locals.iter().any(|x| x.id == r && matches!(x.ty, MirType::Heap(_)))
+                    } =>
                 {
                     continue;
                 }
@@ -2221,9 +2234,15 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
             _ => None,
         }
     };
-    // A temporary copy of a value is that value.
+    // A temporary copy of a value is that value, unless it was built as a
+    // copy: `let c = *v[0]` on a `@copies` payload reads the box and leaves
+    // it in `v`.
     let copied_from = |l: LocalId| match def_of(l) {
-        Some(MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(b)), .. }) if !frame.keeps(l) => Some(*b),
+        Some(MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(b)), .. })
+            if !frame.keeps(l) && !func.copies_in.contains(&l) =>
+        {
+            Some(*b)
+        }
         _ => None,
     };
     let blocks = blocks::Blocks::new(func, &def_of, &copied_from);
@@ -2249,7 +2268,7 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
             let join = frame.joins.contains(&l);
             // A pattern's binding of a part (`Conn as c`) is that part.
             let bound = func.parts.iter().any(|p| p.local == l) && lender(func, l, false).is_none();
-            if !seen.insert(l) || (frame.keeps(l) && !join && !bound) {
+            if !seen.insert(l) || (frame.keeps(l) && !join && !bound) || func.copies_in.contains(&l) {
                 continue;
             }
             for d in defs.get(&l).into_iter().flatten() {
@@ -2810,6 +2829,14 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
         if let MirStmtKind::ZeroAggregate { local } = &stmt.kind {
             if let Some(v) = frame.variable(*local) {
                 state.remove(&v);
+                continue;
+            }
+            // A struct literal is built the same way, in a temp nothing
+            // names: no statement assigns the temp whole, so a linear one
+            // counted as never made, and a resource literal dropped as a
+            // statement (`Conn(id: 1)`) went unreported (#2425).
+            if frame.func.linear_locals.contains_key(local) {
+                state.remove(local);
                 continue;
             }
         }

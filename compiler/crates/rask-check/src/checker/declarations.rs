@@ -698,38 +698,14 @@ impl TypeChecker {
                     continue;
                 }
 
-                // Build param type list, creating fresh vars for empty-typed params
-                let mut param_vars = Vec::new();
-                let mut param_types = Vec::new();
-                for p in &f.params {
-                    if p.name == "self" {
-                        continue;
-                    }
-                    let ty = match &p.ty {
-                        None => self.ctx.fresh_var(),
-                        Some(t) => resolve_type_expr(t, &self.types).unwrap_or(Type::Error),
-                    };
-                    param_vars.push((p.name.clone(), ty.clone()));
-                    param_types.push(rask_types::FnParam {
-                        mode: ParamMode::from_flags(p.is_take, p.is_mutate),
-                        ty,
-                    });
-                }
-
-                let ret_ty = if let Some(ok) = inferred_error_ok {
-                    // `Config or _` → Result { ok: Config, err: fresh_var }
-                    let ok_ty = resolve_type_expr(ok, &self.types).unwrap_or(Type::Error);
-                    Type::Result {
-                        ok: Box::new(ok_ty),
-                        err: Box::new(self.ctx.fresh_var()),
-                    }
-                } else if has_inferred_return {
-                    self.ctx.fresh_var()
-                } else if let Some(t) = &f.ret_ty {
-                    resolve_type_expr(t, &self.types).unwrap_or(Type::Error)
-                } else {
-                    Type::Unit
-                };
+                let (param_vars, ret_ty) = self.inferred_fn_signature(f);
+                let param_types = f
+                    .params
+                    .iter()
+                    .filter(|p| p.name != "self")
+                    .zip(&param_vars)
+                    .map(|(p, (_, ty))| rask_types::FnParam { mode: ParamMode::from_flags(p.is_take, p.is_mutate), ty: ty.clone() })
+                    .collect();
 
                 // Register in symbol_types so callers see the right type.
                 if let Some(sym_id) = sym {
@@ -743,6 +719,40 @@ impl TypeChecker {
                 self.inferred_fn_types.insert(f.id, (param_vars, ret_ty));
             }
         }
+    }
+
+    /// The signature of a function whose parameter or return types are
+    /// left to inference: a fresh variable for each one not written.
+    pub(super) fn inferred_fn_signature(&mut self, f: &FnDecl) -> (Vec<(String, Type)>, Type) {
+        let inferred_error_ok = match &f.ret_ty {
+            Some(TypeExpr::Result { ok, err }) if err.is_name("_") => Some(ok.as_ref()),
+            _ => None,
+        };
+        let has_inferred_return =
+            f.ret_ty.is_none() && !f.is_pub && Self::body_returns_a_value(&f.body);
+        let mut param_vars = Vec::new();
+        for p in &f.params {
+            if p.name == "self" {
+                continue;
+            }
+            let ty = match &p.ty {
+                None => self.ctx.fresh_var(),
+                Some(t) => resolve_type_expr(t, &self.types).unwrap_or(Type::Error),
+            };
+            param_vars.push((p.name.clone(), ty));
+        }
+        let ret_ty = if let Some(ok) = inferred_error_ok {
+            // `Config or _` → Result { ok: Config, err: fresh_var }
+            let ok_ty = resolve_type_expr(ok, &self.types).unwrap_or(Type::Error);
+            Type::Result { ok: Box::new(ok_ty), err: Box::new(self.ctx.fresh_var()) }
+        } else if has_inferred_return {
+            self.ctx.fresh_var()
+        } else if let Some(t) = &f.ret_ty {
+            resolve_type_expr(t, &self.types).unwrap_or(Type::Error)
+        } else {
+            Type::Unit
+        };
+        (param_vars, ret_ty)
     }
 
     /// PC3: single uppercase letters are reserved for type parameters —
@@ -3618,6 +3628,38 @@ impl TypeChecker {
         self.type_has_method_in(ty, method, &[])
     }
 
+    /// A struct or enum that has no `clone`, and the first field (or
+    /// variant payload) that kept it from deriving one: its name and type.
+    /// `None` when the type clones, or isn't a struct or enum.
+    pub(super) fn missing_clone(&self, ty: &Type) -> Option<Option<(String, String)>> {
+        let id = match ty {
+            Type::Named(id) | Type::Generic { base: id, .. } => *id,
+            _ => return None,
+        };
+        let (methods, params, parts): (_, _, Vec<(String, &Type)>) = match self.types.get(id)? {
+            TypeDef::Struct { methods, type_params, fields, .. } => {
+                (methods, type_params, fields.iter().map(|(n, t)| (n.clone(), t)).collect())
+            }
+            TypeDef::Enum { methods, type_params, variants, .. } => (
+                methods,
+                type_params,
+                variants.iter().flat_map(|(n, ts)| ts.iter().map(move |t| (n.clone(), t))).collect(),
+            ),
+            _ => return None,
+        };
+        // `extend Gx<i64> { func clone }` is that instance's own.
+        let instance_clone = crate::reflect::instance_method(&self.types, ty, "clone").is_some();
+        if instance_clone || methods.iter().any(|m| m.name == "clone") || self.derive_assumed.contains(&(id, "clone")) {
+            return None;
+        }
+        Some(
+            parts
+                .into_iter()
+                .find(|(_, t)| !self.type_has_method_in(t, "clone", params))
+                .map(|(n, t)| (n, self.types.display_type(t))),
+        )
+    }
+
     /// `type_has_method` inside a generic type's declaration, whose own
     /// parameters are `params`.
     ///
@@ -3759,6 +3801,13 @@ impl TypeChecker {
             // holding a link derived no `clone`, and native copied it in place:
             // the copy shared the source's vectors and read them after the
             // source was freed (#1972).
+            // A `Shared` clones as another handle to the same value, so its
+            // payload needn't clone and its state marker has nothing to clone.
+            // A box holding something consumed exactly once has one owner
+            // and no `clone` (conc.sync/SH9).
+            t if method == "clone" && self.types.shared_payload(t).is_some() => {
+                !self.types.is_linear_value(t)
+            }
             Type::Generic { base, args } if method == "clone" =>
             {
                 self.type_has_method_in(&Type::Named(*base), method, params)
@@ -3783,25 +3832,18 @@ impl TypeChecker {
                     None => false,
                 }
             }
-            // A closure's clone copies its environment (mem.closures/CV2),
-            // and everything it carries can be cloned (CV4). Without this a
-            // struct with a closure field had no derived `clone`, and native
-            // copied it in place: two structs, one environment, freed twice.
-            //
-            // A vector clones lane by lane. Both answers come from `shape_of`,
-            // so a field asks the same question a bound does: answered only
-            // there, a vector met `T: Cloneable` while a struct holding one
-            // derived no `clone`, and its `.clone()` copied the struct's
-            // other fields in place, sharing their heap blocks.
-            Type::Fn { .. } | Type::SimdVector { .. } => {
-                crate::interfaces::shape_of(&self.types, ty).is_some_and(|shape| {
-                    shape
-                        .conformances
-                        .iter()
-                        .any(|i| crate::interfaces::interface_requires(i, method))
-                })
-            }
-            _ => false,
+            // What a type made of other types has from its shape alone: a
+            // closure's clone copies its environment (mem.closures/CV2), a
+            // vector clones lane by lane, an error union clones the member it
+            // holds. Each is asked here exactly as a bound asks it, through
+            // `shape_of`. Answered only there, a struct holding a vector or an
+            // error union derived no `clone` though the field met `T:
+            // Cloneable`, and its `.clone()` copied the struct's other fields
+            // in place, sharing their heap blocks (#2563, #2616).
+            _ => crate::interfaces::shape_of(&self.types, ty).is_some_and(|shape| {
+                shape.conformances.iter().any(|i| crate::interfaces::interface_requires(i, method))
+                    && shape.parts.iter().all(|p| self.type_has_method_in(p, method, params))
+            }),
         }
     }
 
@@ -4197,7 +4239,9 @@ impl TypeChecker {
                 // `func get(self) { self.v.name() }` failed (#2615).
                 self.current_impl_type_param_bounds = self.own_declared_bounds(&s.name);
                 for method in &s.methods {
-                    self.check_fn(method);
+                    if !self.is_gradual_method(method.id) {
+                        self.check_fn(method);
+                    }
                 }
                 self.current_impl_type_param_bounds = std::collections::HashMap::new();
                 self.current_self_type = None;
@@ -4218,7 +4262,9 @@ impl TypeChecker {
                 self.current_self_type = self.types.get_type_id(&e.name).map(|id| self.own_self_type(id));
                 self.current_impl_type_param_bounds = self.own_declared_bounds(&e.name);
                 for method in &e.methods {
-                    self.check_fn(method);
+                    if !self.is_gradual_method(method.id) {
+                        self.check_fn(method);
+                    }
                 }
                 self.current_impl_type_param_bounds = std::collections::HashMap::new();
                 self.current_self_type = None;
@@ -4375,7 +4421,7 @@ impl TypeChecker {
                 for method in &i.methods {
                     let is_adapter = method.name == rask_ast::decl::field_attrs::DECODE_ADAPTER
                         || method.name == rask_ast::decl::field_attrs::ENCODE_ADAPTER;
-                    if !check_adapter && is_adapter {
+                    if (!check_adapter && is_adapter) || self.is_gradual_method(method.id) {
                         continue;
                     }
                     self.check_fn(method);

@@ -2024,7 +2024,7 @@ impl<'a> MirLowerer<'a> {
 
     /// Each variant's tag and whether its payload holds something owed;
     /// empty for a type with no variants.
-    fn variant_debts(&self, ty: &Type) -> Vec<(u64, bool)> {
+    pub(super) fn variant_debts(&self, ty: &Type) -> Vec<(u64, bool)> {
         use rask_stdlib::wrappers::{ABSENT_TAG, PRESENT_TAG};
         let linear = |t: &Type| self.ctx.type_defs.is_linear_value(t);
         match ty {
@@ -2383,6 +2383,10 @@ impl<'a> MirLowerer<'a> {
         loop {
             match &base.kind {
                 ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => base = object,
+                // `o!!`, `o!.bag`, `(o ?? x).bag`: the payload is still `o`'s
+                // (#2561). A `??` may yield its owned fallback instead, but
+                // not knowing which, the read is `o`'s.
+                ExprKind::Unwrap { expr, .. } | ExprKind::NullCoalesce { value: expr, .. } => base = expr,
                 // `*h` on a `Heap` borrows the block (HP3): what a pattern
                 // binds out of it is still `h`'s, as with `match h`.
                 ExprKind::Unary { op: rask_ast::expr::UnaryOp::Deref, operand }

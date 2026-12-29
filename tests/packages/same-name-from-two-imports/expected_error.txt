@@ -1,1 +1,1 @@
-`MAX` is imported from both `liba` and `libb`
+`MAX` is offered by both `import liba.MAX` and `import libb.MAX`
