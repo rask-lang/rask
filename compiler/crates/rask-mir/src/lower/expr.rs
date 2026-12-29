@@ -2318,7 +2318,7 @@ impl<'a> MirLowerer<'a> {
             let synthetic = Expr {
                 id: expr.id,
                 span: expr.span,
-                kind: ExprKind::Field { object: Box::new(object.clone()), field: name, reflected: false },
+                kind: ExprKind::Field { object: Box::new(object.clone()), field: name, reflected: false, type_args: Vec::new() },
             };
             self.lower_expr(&synthetic)
         }
@@ -4119,7 +4119,7 @@ impl<'a> MirLowerer<'a> {
                     kind: ExprKind::Field {
                         object: Box::new(g),
                         field: field.to_string(),
-                        reflected: false,
+                        reflected: false, type_args: Vec::new(),
                     },
                 });
             }

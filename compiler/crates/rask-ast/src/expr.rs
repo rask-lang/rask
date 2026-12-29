@@ -25,7 +25,7 @@ impl Expr {
     /// The type arguments written on a name expression; empty for anything else.
     pub fn written_type_args(&self) -> &[crate::ty::TypeExpr] {
         match &self.kind {
-            ExprKind::GenericName { type_args, .. } => type_args,
+            ExprKind::GenericName { type_args, .. } | ExprKind::Field { type_args, .. } => type_args,
             _ => &[],
         }
     }
@@ -98,6 +98,9 @@ pub enum ExprKind {
         /// Written out from comptime field access (`v.(f.name)`), which reads
         /// any non-private field, even another package's (encoding.md).
         reflected: bool,
+        /// Type arguments written on a type reached through its module:
+        /// the `<f64>` of `collections.Vec<f64>.new()`. Empty otherwise.
+        type_args: Vec<crate::ty::TypeExpr>,
     },
     /// Dynamic field access: value.(expr) — comptime field name
     DynamicField {

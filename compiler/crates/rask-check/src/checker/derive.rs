@@ -1478,7 +1478,7 @@ impl TypeChecker {
     }
 
     fn field(&mut self, object: Expr, name: &str) -> Expr {
-        self.expr(ExprKind::Field { object: Box::new(object), field: name.to_string(), reflected: false })
+        self.expr(ExprKind::Field { object: Box::new(object), field: name.to_string(), reflected: false, type_args: Vec::new() })
     }
 
     /// An operator in its desugared form, marked as one.

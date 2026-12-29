@@ -375,9 +375,13 @@ pub fn rewrite_expr(expr: &mut Expr, r: &mut impl Rewrite) {
             }
         }
 
-        ExprKind::Field { object, .. } | ExprKind::OptionalField { object, .. } => {
-            rewrite_expr(object, r)
+        ExprKind::Field { object, type_args, .. } => {
+            rewrite_expr(object, r);
+            for t in type_args {
+                r.ty(t);
+            }
         }
+        ExprKind::OptionalField { object, .. } => rewrite_expr(object, r),
         ExprKind::DynamicField { object, field_expr } => {
             rewrite_expr(object, r);
             rewrite_expr(field_expr, r);

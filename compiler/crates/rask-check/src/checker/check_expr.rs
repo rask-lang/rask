@@ -888,7 +888,7 @@ impl TypeChecker {
 
             ExprKind::MethodCall { .. } => return self.infer_method_call_expr(expr),
 
-            ExprKind::Field { object, field, reflected } => {
+            ExprKind::Field { object, field, reflected, .. } => {
                 if *reflected {
                     self.reflected_reads.insert(expr.span);
                 }
@@ -5339,7 +5339,7 @@ impl TypeChecker {
         // receiver was a bare `Named(id)` with no type arguments and the call
         // recorded no target, so a generic type's instance was never made
         // (#2472). An enum variant (`net.Shutdown.Read`) is the branch below.
-        if let ExprKind::Field { object: head, field, .. } = &object.kind {
+        if let ExprKind::Field { object: head, field, type_args, .. } = &object.kind {
             // `sync.Shared.new(10)`: a compiler-provided type the module
             // brings into scope. It has no stdlib declaration to pin, so it
             // takes the same path as the imported spelling `Shared.new(10)`,
@@ -5348,8 +5348,8 @@ impl TypeChecker {
                 if rask_resolve::module_builtin_type(module, field).is_some()
                     && self.types.module_type_id(module, field).is_none()
                 {
-                    let field = field.clone();
-                    return Some(self.static_call_on_stdlib_type(call_id, None, &field, &[], object.span, method, args, span));
+                    let (field, type_args) = (field.clone(), type_args.clone());
+                    return Some(self.static_call_on_stdlib_type(call_id, None, &field, &type_args, object.span, method, args, span));
                 }
             }
             if let Some(id) = self.module_member_type(head, field) {
@@ -5358,8 +5358,8 @@ impl TypeChecker {
                     Some(TypeDef::Enum { variants, .. }) if variants.iter().any(|(v, _)| v == method)
                 );
                 if !is_variant {
-                    let field = field.clone();
-                    return Some(self.static_call_on_stdlib_type(call_id, Some(id), &field, &[], object.span, method, args, span));
+                    let (field, type_args) = (field.clone(), type_args.clone());
+                    return Some(self.static_call_on_stdlib_type(call_id, Some(id), &field, &type_args, object.span, method, args, span));
                 }
             }
         }

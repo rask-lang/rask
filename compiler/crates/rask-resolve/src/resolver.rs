@@ -3269,7 +3269,10 @@ impl Resolver {
                     self.resolve_expr(&arg.expr);
                 }
             }
-            ExprKind::Field { object, field, .. } => {
+            ExprKind::Field { object, field, type_args, .. } => {
+                for arg in type_args {
+                    self.check_type_annotation(arg, expr.span);
+                }
                 if let Some(name) = object.name() {
                     self.note_use(name, object.span);
                     // Check for qualified access on external packages
@@ -4633,7 +4636,7 @@ mod tests {
                     span: Span::new(0, 7),
                 }),
                 field: "NotFound".to_string(),
-                reflected: false,
+                reflected: false, type_args: Vec::new(),
             },
             span: Span::new(0, 16),
         };
