@@ -1476,7 +1476,7 @@ impl<'a> InterfaceChecker<'a> {
         }
         // Its arguments aren't compared: `required` is already at this
         // conformance's, and a declaration naming its box at other ones is
-        // refused where it is written (E1016), not at every conformer.
+        // refused where it is written (E1018), not at every conformer.
         let own_box = required.name == "clone"
             && required.self_param == rask_types::SelfParam::Value
             && required.params.is_empty();

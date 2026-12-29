@@ -10,7 +10,7 @@ interface Boxed<T> {
 }
 interface Sub<U>: Boxed<U> {
     func extra(self) -> i64
-    // ERROR: must return any Sub<U> [E1016]
+    // ERROR: must return any Sub<U> [E1018]
     func clone(self) -> any Sub<i64>
 }
 struct Dog { s: string }

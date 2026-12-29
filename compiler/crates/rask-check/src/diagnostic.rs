@@ -3716,7 +3716,7 @@ impl ToDiagnostic for crate::TypeError {
             }
             InterfaceCloneOtherBox { interface, found, own, span } => {
                 Diagnostic::error(format!("`clone` in `{}` must return `{}`", interface, own))
-                    .with_code("E1016")
+                    .with_code("E1018")
                     .with_primary(*span, format!("returns `{}`, a box of other type arguments", found))
                     .with_fix(format!("return `{}`", own))
                     .with_why("a box's `clone` runs the boxed value's own `clone` and boxes the copy, which has the same type arguments as the original: a `Sub<string>` copy is no `Sub<i64>` [type.interfaces/TR11]")

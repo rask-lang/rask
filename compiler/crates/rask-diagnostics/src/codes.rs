@@ -255,7 +255,7 @@ impl Default for ErrorCodeRegistry {
 "E1017" => ("`clone` of a value holding a newtype that has no `clone`", Type,
                     "A newtype has only the interfaces its declaration lists (type.aliases/T10), so `type Names = Vec<string>` has no `clone` unless it says `implements Cloneable`. A struct, enum, tuple, optional, `Vec` or `Map` holding one can't be cloned either: its clone clones each part, and this part has nothing to call. A struct or enum that writes its own `clone` decides for itself.",
                     "type Names = Vec<string>\nstruct Holder { n: Names }\nlet h2 = h.clone()   // error: `Names` has no `clone`\n// fix\ntype Names = Vec<string> implements Cloneable"),
-                "E1016" => ("an interface's `clone` returning its own box at other type arguments", Interface,
+                "E1018" => ("an interface's `clone` returning its own box at other type arguments", Interface,
                     "An `any I` box clones when `I` declares `func clone(self) -> any I` (type.interfaces/TR11). Each type fills that slot with its own `clone(self) -> Self`, and the box boxes the copy. The copy has the type arguments the original had, so in a generic interface the `clone` names its own box with its own parameters: `any Sub<U>` in `interface Sub<U>`. `any Sub<i64>` would hand a `Sub<string>` box's copy back typed as a box of `i64`s.",
                     "interface Sub<U> {\n    func get(self) -> U\n    func clone(self) -> any Sub<i64>   // error\n}\n// fix\ninterface Sub<U> {\n    func get(self) -> U\n    func clone(self) -> any Sub<U>\n}"),
                 "E1015" => ("a generic body renders a value no block renders at the call's types", Type,
