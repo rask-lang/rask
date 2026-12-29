@@ -182,6 +182,7 @@ go down.
 | [resize_while_walking.rk](resize_while_walking.rk) | `push`/`insert` on a collection a plain `for` is walking, directly or through a lazy chain like `m.keys()` (LP8, E0814). Only `for mutate` was tracked |
 | [self_out_of_place.rk](self_out_of_place.rk) | `self` after another parameter, or on a free function (E0219) |
 | [conformance_and_extend_targets.rk](conformance_and_extend_targets.rk) | A conformance answering `-> Self` with another type (E0888), and `extend Shape.Circle` on a variant, which registered nowhere (E0356) |
+| [debug_wrong_shape.rk](debug_wrong_shape.rk) | A type's own `debug` that isn't `func debug(self) -> string`: an extra parameter, a non-string answer, `mutate self`, `take self`, one written for another interface (E1009). `{x:debug}` read garbage or crashed |
 | [two_owners_through_a_side_door.rk](two_owners_through_a_side_door.rk) | A struct-update spread that takes a non-Copy field moves its base; a closure capturing a moved value; returning a `with` binding (E0919) |
 | [linear_overwritten.rk](linear_overwritten.rk) | Assigning over a `@resource`, `Heap` or task handle that hasn't been consumed (L1, E0948) |
 | [receiver_and_element_aliasing.rk](receiver_and_element_aliasing.rk) | A `mutate self` receiver also passed as an argument (`b.absorb(b)`), and the same element twice (`both(mutate v[0], mutate v[0])`), E0870 |

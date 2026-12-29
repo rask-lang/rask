@@ -2762,6 +2762,14 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("the header is the claim and the block is the evidence — a signature that differs answers a different question than the one the interface asked [type.generics/G1]")
             }
 
+            DebugSignatureMismatch { ty, found, span } => {
+                Diagnostic::error(format!("`{}.debug` doesn't match what `Debug` requires", ty))
+                    .with_code("E1009")
+                    .with_primary(*span, format!("this is `{}`", found))
+                    .with_fix("write it as `func debug(self) -> string`, or give the method another name")
+                    .with_why("every type has `Debug`, and a type's own `debug` replaces the derived one, so `{x:debug}` calls it as `func debug(self) -> string` [stdlib.fmt/G1]")
+            }
+
             OverlappingInterfaceConformance { ty, first, second, method, span } => {
                 Diagnostic::error(format!(
                     "`{}` conforms to both `{}` and `{}`, and a call to `{}` can't tell them apart",

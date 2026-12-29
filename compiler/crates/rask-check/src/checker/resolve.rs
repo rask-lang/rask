@@ -3825,13 +3825,8 @@ impl TypeChecker {
 
     /// Does the block's header say more than "any argument" anywhere: a
     /// tuple, a generic, or a concrete type in place of a parameter?
-    fn header_has_shape(sig: &MethodSig) -> bool {
-        sig.owner_patterns.iter().any(|p| match p {
-            TypeExpr::Named { path, args } if args.is_empty() && path.len() == 1 => {
-                !sig.header_params.iter().any(|p| *p == path[0])
-            }
-            _ => true,
-        })
+    pub(super) fn header_has_shape(sig: &MethodSig) -> bool {
+        sig.owner_patterns.iter().any(|p| crate::TypeTable::narrows(sig, p))
     }
 
     /// Does this receiver's type arguments fit the header of the block that

@@ -180,7 +180,7 @@ fn scalar_mutate_params(
                 return None;
             }
             let ty = param_mir_type(p, sig, ctx)?;
-            mutate_param_passing(ParamMode::Mutate, &p.name, &ty).0
+            mutate_param_passing(ParamMode::Mutate, false, &ty).0
         })
         .collect()
 }
@@ -188,33 +188,34 @@ fn scalar_mutate_params(
 /// Which params are `mutate` on an aggregate — the ones the caller passes by
 /// address, so a callee's write is supposed to reach the caller's storage.
 fn aggregate_mutate_params(
-    params: &[rask_ast::decl::Param],
+    f: &rask_ast::decl::FnDecl,
     sig: Option<&rask_types::FnSignature>,
     ctx: &MirContext,
 ) -> Vec<bool> {
-    params
+    let native = f.body_lives_elsewhere();
+    f.params
         .iter()
         .map(|p| {
             if !p.is_mutate {
                 return false;
             }
             let Some(ty) = param_mir_type(p, sig, ctx) else { return false };
-            mutate_param_passing(ParamMode::Mutate, &p.name, &ty).1
+            mutate_param_passing(ParamMode::Mutate, native && p.name == "self", &ty).1
         })
         .collect()
 }
 
 /// How a parameter of type `ty` is passed: `(Some(ty), _)` for a `mutate`
 /// parameter that gets a pointer of its own (a scalar, or a container handle
-/// that isn't `self`), `(_, true)` for a `mutate` aggregate whose local
+/// that isn't a native method's receiver), `(_, true)` for a `mutate` aggregate whose local
 /// already is the caller's address. A declared function, a closure literal
 /// and a call through a function value all answer from here, so the two
 /// ends of a call can't disagree.
-pub(crate) fn mutate_param_passing(mode: ParamMode, name: &str, ty: &MirType) -> (Option<MirType>, bool) {
+pub(crate) fn mutate_param_passing(mode: ParamMode, native_receiver: bool, ty: &MirType) -> (Option<MirType>, bool) {
     if mode != ParamMode::Mutate {
         return (None, false);
     }
-    if crate::lower::stmt::mutate_param_needs_own_pointer(name, ty) {
+    if crate::lower::stmt::mutate_param_needs_own_pointer(native_receiver, ty) {
         (Some(ty.clone()), false)
     } else {
         (None, crate::lower::stmt::mutate_param_by_pointer(ty))
@@ -291,7 +292,7 @@ impl FuncSig {
         FuncSig {
             ret_ty,
             scalar_mutate_params: scalar_mutate_params(f, sig.as_ref(), ctx),
-            aggregate_mutate_params: aggregate_mutate_params(&f.params, sig.as_ref(), ctx),
+            aggregate_mutate_params: aggregate_mutate_params(f, sig.as_ref(), ctx),
             ret_vec_elem,
             param_tys: sig_param_tys(&f.params, sig.as_ref()),
             take_self: f.params.first().is_some_and(|p| p.name == "self" && p.is_take),
@@ -517,6 +518,7 @@ mod empty {
     empty_of!(custom_decodes, HashMap<String, rask_mono::CustomDecodeFn>);
     empty_of!(custom_encodes, HashMap<String, crate::FuncId>);
     empty_of!(own_debugs, HashMap<rask_types::Type, crate::FuncId>);
+    empty_of!(elem_clones, HashMap<rask_types::Type, crate::FuncId>);
     empty_of!(vtables, HashMap<(rask_types::Type, rask_check::BoxedAs), rask_mono::VTable>);
     empty_of!(symbols, rask_mono::Symbols);
     empty_of!(erased_try_errors, HashMap<NodeId, rask_check::ErasedError>);
@@ -612,6 +614,7 @@ impl<'a> MirContext<'a> {
             custom_decodes: empty::custom_decodes(),
             custom_encodes: empty::custom_encodes(),
             own_debugs: empty::own_debugs(),
+            elem_clones: empty::elem_clones(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
             unreached_consts: empty::strings(),
@@ -764,6 +767,7 @@ impl<'a> MirContext<'a> {
         self.claim_generators = &mono.claim_generators;
         self.custom_decodes = &mono.custom_decodes;
         self.own_debugs = &mono.own_debugs;
+        self.elem_clones = &mono.elem_clones;
         self.custom_encodes = &mono.custom_encodes;
         self.vtables = &mono.vtables;
         self.symbols = &mono.symbols;
@@ -906,6 +910,9 @@ pub struct MirContext<'a> {
     /// A type's own `debug`, for a derived debug that renders a value of it
     /// as a part (`rask_mono::MonoProgram::own_debugs`).
     pub own_debugs: &'a HashMap<rask_types::Type, crate::FuncId>,
+    /// An element type's `clone`, for an array clone that runs each
+    /// element's (`rask_mono::MonoProgram::elem_clones`).
+    pub elem_clones: &'a HashMap<rask_types::Type, crate::FuncId>,
     /// Every function's symbol, and what a method call runs, from
     /// monomorphization.
     pub symbols: &'a rask_mono::Symbols,
@@ -1430,6 +1437,7 @@ impl<'a> MirContext<'a> {
             custom_decodes: empty::custom_decodes(),
             custom_encodes: empty::custom_encodes(),
             own_debugs: empty::own_debugs(),
+            elem_clones: empty::elem_clones(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
             unreached_consts: empty::strings(),
@@ -5867,7 +5875,10 @@ impl<'a> MirLowerer<'a> {
             // write back through it. Register the param local as a pointer; reads
             // load and writes store through it, keyed by the recorded scalar type.
             let scalar_mutate = param.is_mutate
-                && crate::lower::stmt::mutate_param_needs_own_pointer(&param.name, &param_ty);
+                && crate::lower::stmt::mutate_param_needs_own_pointer(
+                    param.name == "self" && fn_decl.body_lives_elsewhere(),
+                    &param_ty,
+                );
             let local_ty = if scalar_mutate { MirType::Ptr } else { param_ty.clone() };
             // The parameter keeps saying which container it is, so a frame that
             // gets it back from a call knows which free matches (#1502).
@@ -9091,6 +9102,7 @@ mod tests {
             custom_decodes: empty::custom_decodes(),
             custom_encodes: empty::custom_encodes(),
             own_debugs: empty::own_debugs(),
+            elem_clones: empty::elem_clones(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
             unreached_consts: empty::strings(),
@@ -9208,6 +9220,7 @@ mod tests {
             custom_decodes: empty::custom_decodes(),
             custom_encodes: empty::custom_encodes(),
             own_debugs: empty::own_debugs(),
+            elem_clones: empty::elem_clones(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
             unreached_consts: empty::strings(),
@@ -9332,6 +9345,7 @@ mod tests {
             custom_decodes: empty::custom_decodes(),
             custom_encodes: empty::custom_encodes(),
             own_debugs: empty::own_debugs(),
+            elem_clones: empty::elem_clones(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
             unreached_consts: empty::strings(),

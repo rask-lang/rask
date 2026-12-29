@@ -1978,6 +1978,26 @@ impl TypeTable {
         candidates.into_iter().find(|m| self.header_fit(m, id, args) == Fit::Yes)
     }
 
+    /// Whether header pattern `p` of `sig`'s block lets in only some
+    /// arguments: anything but one of the block's own parameters.
+    pub(super) fn narrows(sig: &MethodSig, p: &TypeExpr) -> bool {
+        match p {
+            TypeExpr::Named { path, args } if args.is_empty() && path.len() == 1 => {
+                !sig.header_params.iter().any(|h| *h == path[0])
+            }
+            _ => true,
+        }
+    }
+
+    /// The name a method filed under `name` was written with: `debug` for
+    /// `debug__i64` (`filed_methods`). `name` itself when it isn't filed.
+    pub fn plain_method_name<'n>(&'n self, id: TypeId, name: &'n str) -> &'n str {
+        self.filed_methods
+            .iter()
+            .find(|((owner, _), filed)| *owner == id && filed.iter().any(|f| f == name))
+            .map_or(name, |((_, plain), _)| plain.as_str())
+    }
+
     /// The name of the `to_string` that renders `recv`, when it's one filed
     /// under a name of its own (`Pair<string>`'s, beside `Pair<i64>`'s). The
     /// interpreter renders from values, which don't carry their type
@@ -3065,9 +3085,9 @@ impl TypeTable {
     /// ends the walk: the call runs that body, and a tuple, optional, field
     /// or payload holding it clones it by calling it too. `Wrap.clone`
     /// building a fresh box shares nothing, and what the body does with a box
-    /// is checked where it does it (#2436). A container's clone still copies
-    /// its elements without calling their clone (#2493), so a `Vec<Wrap>` is
-    /// still refused. An `extend Wrap<i64>` clone is `Wrap<i64>`'s alone.
+    /// is checked where it does it (#2436). A container or array clones each
+    /// element by calling its clone (type.generics/CL1), so a `Vec<Wrap>`
+    /// clones too. An `extend Wrap<i64>` clone is `Wrap<i64>`'s alone.
     pub fn clone_call_handle(&self, ty: &Type) -> Option<Type> {
         if self.boxed_clone(ty).is_some_and(|m| !m.mentions_self()) {
             return None;
@@ -3103,8 +3123,9 @@ impl TypeTable {
     /// started at. A struct that holds itself at a bigger type behind a `Vec`
     /// (`n: Vec<Grow<(T, T)>>`) has a new instance at every step, which `seen`
     /// never matches; past either limit nothing more is looked for (CT68).
-    /// `written` says a struct or enum's own written `clone` runs here, which
-    /// stops being true inside a container's elements.
+    /// `written` says a struct or enum's own written `clone` runs here: true
+    /// for a `clone` call, which reaches every element, field and payload
+    /// through their clones; false for a copy that only copies bytes.
     fn uncloneable_handle_in(
         &self,
         ty: &Type,
@@ -3121,8 +3142,7 @@ impl TypeTable {
             Type::Tuple(parts) | Type::Union(parts) => {
                 return parts.iter().find_map(|t| self.uncloneable_handle_in(t, written, seen, depth));
             }
-            // A fixed array copies its elements without calling their clone.
-            Type::Array { elem, .. } => return self.uncloneable_handle_in(elem, false, seen, depth),
+            Type::Array { elem, .. } => return self.uncloneable_handle_in(elem, written, seen, depth),
             Type::Result { ok, err } => {
                 return self
                     .uncloneable_handle_in(ok, written, seen, depth)
@@ -3142,10 +3162,8 @@ impl TypeTable {
             if !declares_clone {
                 return Some(ty.clone());
             }
-            // A container's clone copies its elements, without calling
-            // their own clone (#2493).
             return args.iter().find_map(|a| match a {
-                GenericArg::Type(t) => self.uncloneable_handle_in(t, false, seen, depth + 1),
+                GenericArg::Type(t) => self.uncloneable_handle_in(t, written, seen, depth + 1),
             });
         }
         if written && crate::reflect::instance_method(self, ty, "clone").is_some_and(|m| self.is_own_clone(m, id)) {

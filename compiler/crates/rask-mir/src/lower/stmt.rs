@@ -4863,14 +4863,14 @@ pub(crate) fn is_runtime_handle(ty: &MirType) -> bool {
 /// Every scalar does, which is what #270 built. A container does too, and for
 /// the same reason — its local is a value, not a place — with one exception.
 ///
-/// `self` is the exception, and it is the reason the naive version of this
-/// doesn't work. Every container method is lowered from the receiver operand
-/// directly: it is what the intrinsics read. Hand `Vec.push(mutate self, …)` a
-/// pointer to a handle and the whole family reads the pointer as the vector.
-/// A `mutate` parameter that isn't `self` is an ordinary variable the caller
-/// lends, and nothing reads it as a receiver.
-pub(crate) fn mutate_param_needs_own_pointer(name: &str, ty: &MirType) -> bool {
-    !mutate_param_by_pointer(ty) || (name != "self" && is_runtime_handle(ty))
+/// The receiver of a native method is the exception. Its C function takes the
+/// handle: hand `Vec.push(mutate self, …)` a pointer to a handle and the
+/// runtime reads the pointer as the vector. A receiver with a Rask body is an
+/// ordinary variable the caller lends: given the handle itself, `self = …`
+/// stored the new vector over the old one's header and freed it while the
+/// caller still held it (#2508).
+pub(crate) fn mutate_param_needs_own_pointer(native_receiver: bool, ty: &MirType) -> bool {
+    !mutate_param_by_pointer(ty) || (!native_receiver && is_runtime_handle(ty))
 }
 
 /// Do two expressions name the same place — the same binding and the same
