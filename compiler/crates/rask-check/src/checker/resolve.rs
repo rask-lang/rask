@@ -510,7 +510,7 @@ impl TypeChecker {
         }
         // A private method with an untyped parameter is checked per call
         // (type.gradual/GC1): the call takes a copy, not this signature.
-        if let Some(checked) = self.gradual_method_call(method_sig.decl, &args, ret, call_node, span) {
+        if let Some(checked) = self.gradual_method_call(method_sig.decl, ty, &subst, &args, ret, call_node, span) {
             return checked;
         }
 

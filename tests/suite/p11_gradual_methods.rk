@@ -67,6 +67,37 @@ extend Holder<T> {
     func dbl(self, k) {
         return k * 2
     }
+
+    func set(mutate self, take k) {
+        self.value = k
+    }
+}
+
+extend Holder<i64> {
+    func lab(self, k) -> string {
+        return "{self.value}/{k}"
+    }
+}
+
+struct Stack<T> {
+    items: Vec<T>
+}
+
+extend Stack<T> {
+    func push(mutate self, take x) {
+        self.items.push(x)
+    }
+}
+
+// The receiver is still generic here: the copy is checked with `T`.
+func fill<T>(mutate s: Stack<T>, take x: T) {
+    s.push(x)
+}
+
+extend string {
+    func times(self, k) {
+        return k * 2
+    }
 }
 
 test "type.gradual/GC1 — a method gets a copy per argument type" {
@@ -92,6 +123,29 @@ test "type.gradual/GC1 — a method of a generic type" {
     let h = Holder(value: "s")
     assert h.dbl(3) == 6
     assert h.dbl(1.5) == 3.0
+}
+
+test "type.gradual/GC1 — a copy is checked at its receiver's type arguments" {
+    mut words = Stack(items: Vec<string>.new())
+    words.push("a")
+    words.push("b")
+    mut nums = Stack(items: Vec<i64>.new())
+    nums.push(1)
+    fill(mutate nums, 2)
+    assert words.items.len() == 2
+    assert nums.items.len() == 2
+    // The receiver's literal settles to i64 before the copy is checked.
+    mut h = Holder(value: 5)
+    h.set(7)
+    assert h.value == 7
+    let g = Holder(value: 5)
+    assert g.lab("x") == "5/x"
+    assert g.lab(2.5) == "5/2.5"
+}
+
+test "type.gradual/GC1 — a method on string" {
+    assert "s".times(3) == 6
+    assert "s".times(1.5) == 3.0
 }
 
 func main() {}
