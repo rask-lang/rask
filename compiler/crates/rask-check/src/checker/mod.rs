@@ -324,8 +324,8 @@ pub struct TypeChecker {
     /// The `eq`/`hash` pairs written for wrapper types, and their symbols.
     pub(super) wrapper_fns: Vec<derive::WrapperFns>,
     pub(super) wrapper_symbols: HashMap<String, rask_resolve::SymbolId>,
-    /// The generic `clone` functions written for a `T or E` over a generic
-    /// type's own parameters (`generic_result_clone`).
+    /// The generic `clone` functions written for a wrapper naming type
+    /// parameters (`generic_wrapper_clone`).
     pub(super) generic_wrapper_clones: Vec<(Type, String)>,
     /// `TypedProgram::derived_generic_methods`.
     pub(super) derived_generic_methods: std::collections::HashSet<String>,

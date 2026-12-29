@@ -786,6 +786,11 @@ impl TypeChecker {
             // tuple runs the tuple's function.
             let ty = self.types.clone_as(&ty);
             if !is_concrete(&ty) {
+                // A wrapper naming the body's own type parameters, like
+                // `(Vec<T>, i64)` inside `func pair<T>`: its concrete type
+                // exists only per instance, so it runs a clone generic over
+                // those parameters, which each instance binds to its own.
+                self.generic_clone_call(call, &ty);
                 continue;
             }
             if self.clone_is_the_value(&ty) {
@@ -855,6 +860,36 @@ impl TypeChecker {
         self.check_pending_derived();
         self.pop_scope();
         self.solve_constraints();
+    }
+
+    /// `.clone()` on a wrapper whose parts name type parameters, sent to
+    /// `generic_wrapper_clone` with each parameter bound to itself.
+    fn generic_clone_call(&mut self, call: NodeId, ty: &Type) {
+        if !Self::is_wrapper(ty) || ty.contains(&|t| matches!(t, Type::Var(_) | Type::Error)) {
+            return;
+        }
+        let params = std::cell::RefCell::new(Vec::<String>::new());
+        ty.contains(&|t| {
+            if let Type::UnresolvedNamed(n) = t {
+                if !params.borrow().contains(n) {
+                    params.borrow_mut().push(n.clone());
+                }
+            }
+            false
+        });
+        let params = params.into_inner();
+        if params.is_empty() {
+            return;
+        }
+        let name = self.generic_wrapper_clone(ty, &params);
+        let sym = self.wrapper_symbols[&name];
+        let callee = self.derived_id();
+        self.resolved.resolutions.insert(callee, sym);
+        self.node_types.insert(callee, Type::fn_borrowing(vec![ty.clone()], ty.clone()));
+        self.call_targets.insert(call, super::type_defs::Callee::Free(sym));
+        self.wrapper_calls.insert(call, (callee, name));
+        let bound = self.fn_type_params[&sym].iter().map(|p| (p.clone(), Type::UnresolvedNamed(p.clone()))).collect();
+        self.pending_call_type_args.push((call, bound));
     }
 
     // ─── Wrappers ──────────────────────────────────────────────
@@ -1071,7 +1106,7 @@ impl TypeChecker {
     /// ```
     ///
     /// Not `if v? as x { x.clone() } else { none }`: an `if` doesn't widen its
-    /// branches to `T?`. A `T or E` goes through `generic_result_clone`.
+    /// branches to `T?`. A `T or E` goes through `generic_wrapper_clone`.
     fn clone_of(&mut self, v: Expr, ty: &Type, params: &[String], prelude: &mut Vec<Stmt>) -> Expr {
         // A newtype that writes no `clone` clones as what it wraps. Over a
         // scalar the value is its copy; over a tuple or optional the copy is
@@ -1143,7 +1178,7 @@ impl TypeChecker {
                     return self.ident(&r);
                 }
                 Type::Result { err, .. } if **err != Type::None => {
-                    let name = self.generic_result_clone(ty, params);
+                    let name = self.generic_wrapper_clone(ty, params);
                     return self.call_wrapper(&name, vec![v]);
                 }
                 _ => {}
@@ -1241,8 +1276,10 @@ impl TypeChecker {
         }
     }
 
-    /// The copy of a `T or E` naming a generic type's own parameters: a
-    /// generic function over the parameters it names.
+    /// The copy of a tuple, optional or `T or E` naming type parameters: a
+    /// generic function over the parameters it names. A derived clone
+    /// writes a tuple or optional in line and asks this only for a `T or E`;
+    /// a `.clone()` in a generic body asks it for any of them.
     ///
     /// ```text
     /// func derived#clone_generic#0<T>(a: T or MyErr) -> T or MyErr {
@@ -1257,17 +1294,17 @@ impl TypeChecker {
     /// and generic because the wrapper functions the concrete case uses are one
     /// per concrete type. Without it the type kept MIR's in-place copy, which
     /// freed the source before deep-copying out of it (#1439).
-    fn generic_result_clone(&mut self, ty: &Type, params: &[String]) -> String {
+    fn generic_wrapper_clone(&mut self, ty: &Type, params: &[String]) -> String {
         if let Some((_, name)) = self.generic_wrapper_clones.iter().find(|(t, _)| t == ty) {
             return name.clone();
         }
         let outer_span = std::mem::replace(&mut self.derive_span, SP);
-        let name = self.write_generic_result_clone(ty, params);
+        let name = self.write_generic_wrapper_clone(ty, params);
         self.derive_span = outer_span;
         name
     }
 
-    fn write_generic_result_clone(&mut self, ty: &Type, params: &[String]) -> String {
+    fn write_generic_wrapper_clone(&mut self, ty: &Type, params: &[String]) -> String {
         let name = derived_fn_name("clone_generic", self.generic_wrapper_clones.len());
         self.generic_wrapper_clones.push((ty.clone(), name.clone()));
         let named: Vec<String> = params
@@ -1276,7 +1313,15 @@ impl TypeChecker {
             .cloned()
             .collect();
 
-        let body = self.result_clone_body(ty, params);
+        let body = if matches!(ty, Type::Result { err, .. } if **err != Type::None) {
+            self.result_clone_body(ty, params)
+        } else {
+            let mut body = Vec::new();
+            let a = self.ident("a");
+            let copy = self.clone_of(a, ty, params, &mut body);
+            body.push(self.ret(copy));
+            body
+        };
 
         let sym = self.wrapper_symbol(&name, ty, ty.clone());
         self.wrapper_symbols.insert(name.clone(), sym);
