@@ -78,7 +78,7 @@ func view_not_dropped() {
 func moved_beside_its_box() {
     mut s = Steps(a: Step(label: "a", next: Heap(Step(label: "x", next: none))), b: Step(label: "b", next: none))
     if s.a.next? as n {
-        s.b = *n                        // ERROR: the box belongs to `s` [E0873]
+        s.b = *n                        // ERROR: the box belongs to `s` [E0807]
     }
     println(s.b.label)
 }

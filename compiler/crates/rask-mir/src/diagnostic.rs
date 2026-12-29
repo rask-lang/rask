@@ -245,7 +245,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
             BoxTakenFromPart { path, root } => {
                 let copy = if path.starts_with('*') { format!("({path}).clone()") } else { format!("{path}.clone()") };
                 Diagnostic::error(format!("`{path}` can't move out: the box belongs to `{root}`"))
-                    .with_code("E0873")
+                    .with_code("E0807")
                     .with_primary(self.span, format!("this takes what's in a box `{root}` holds, and leaves the box empty"))
                     .with_note(format!(
                         "a box inside `{root}` gives its payload up only to a write over the place that \
