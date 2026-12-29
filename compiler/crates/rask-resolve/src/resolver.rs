@@ -1156,6 +1156,13 @@ impl Resolver {
                     if !self.links_by_name(decl, fn_decl) {
                         if let Some(symbol) = self.dependency_symbol(decl, &fn_decl.name) {
                             self.link_symbols.insert(decl.id, symbol);
+                        } else if self.stdlib_mode && !fn_decl.is_pub {
+                            // A private helper's name is free for anything
+                            // else: url.rk's `url_decode` is also the symbol
+                            // of the module function `url.decode`. Like a
+                            // private const, it gets one nothing else can spell.
+                            self.link_symbols
+                                .insert(decl.id, rask_types::conformance_symbol(&fn_decl.name, "std"));
                         }
                     }
                     return Some(sym);
