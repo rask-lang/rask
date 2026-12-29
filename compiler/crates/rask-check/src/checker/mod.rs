@@ -1995,9 +1995,7 @@ pub fn typecheck(
         .collect();
     let (mut typed, mut errors) = checker.check_lenient_with_stdlib(&bodies, decls);
     // Functions checked per call are compiled as their copies.
-    let gradual = std::mem::take(&mut typed.gradual);
-    decls.retain(|d| !gradual.replaced.contains(&d.id));
-    decls.extend(gradual.copies);
+    std::mem::take(&mut typed.gradual).place(decls);
     errors.extend(crate::unused_results::unused_results(decls, &typed));
     errors.extend(crate::unused_results::unused_results(&bodies, &typed));
     typed.item_terminals = crate::lent_items::item_terminals(&[stdlib_decls, decls]);

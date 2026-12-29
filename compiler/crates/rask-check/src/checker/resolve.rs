@@ -508,6 +508,11 @@ impl TypeChecker {
                 span,
             });
         }
+        // A private method with an untyped parameter is checked per call
+        // (type.gradual/GC1): the call takes a copy, not this signature.
+        if let Some(checked) = self.gradual_method_call(method_sig.decl, &args, ret, call_node, span) {
+            return checked;
+        }
 
         // The method's own parameters differ from the receiver's in when
         // they're chosen — once per call rather than once per receiver. A type
