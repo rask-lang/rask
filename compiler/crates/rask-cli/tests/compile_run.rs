@@ -5582,6 +5582,56 @@ fn a_panic_cancels_the_borrowing_task_it_waits_for() {
     }
 }
 
+// A cancelled task's join hands the cancel on to the task it joins, and so on
+// down (conc.async/CN6). The outer task below is parked joining an inner one
+// that waits on a receive nobody sends to. The cancel used to stop at the
+// outer task's join, and the scheduler reported a deadlock (#2414).
+#[test]
+fn a_cancel_reaches_the_task_being_joined() {
+    for mode in ["--interp", "--native"] {
+        let out = Command::new("timeout")
+            .arg("60")
+            .arg(rask_binary())
+            .args(["run", mode])
+            .arg(fixture("panic_cancels_nested_borrowing_task.rk"))
+            .env("RASK_RUNTIME_DIR", runtime_dir())
+            .output()
+            .expect("failed to run rask");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(101), "{mode}: the panic's exit, not a hang; stderr: {stderr}");
+        assert!(!stderr.contains("deadlock"), "{mode}: stderr: {stderr}");
+        assert!(stderr.contains("before the send"), "{mode}: stderr: {stderr}");
+        assert_eq!(stdout, "unwound\n", "{mode}: the unwind reaches the ensure");
+
+        let out = Command::new("timeout")
+            .arg("60")
+            .arg(rask_binary())
+            .args(["run", mode])
+            .arg(fixture("cancel_reaches_nested_borrowing_task.rk"))
+            .env("RASK_RUNTIME_DIR", runtime_dir())
+            .output()
+            .expect("failed to run rask");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{mode}: stderr: {stderr}");
+        assert_eq!(stdout, "-1\n", "{mode}: the inner receive was cancelled; stderr: {stderr}");
+
+        let out = Command::new("timeout")
+            .arg("60")
+            .arg(rask_binary())
+            .args(["run", mode])
+            .arg(fixture("cancel_reaches_joined_handles.rk"))
+            .env("RASK_RUNTIME_DIR", runtime_dir())
+            .output()
+            .expect("failed to run rask");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{mode}: stderr: {stderr}");
+        assert_eq!(stdout, "-3\n", "{mode}: every joined task's sleep was cancelled; stderr: {stderr}");
+    }
+}
+
 // ctrl.panic/U3, U4, LK1–LK3: the locks a dying task holds get released.
 //
 // Codegen emits the acquire and the release around a `with` block, but only the

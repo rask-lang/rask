@@ -81,8 +81,10 @@ struct RaskTask {
 
     // How to wake the body out of the wait it is in, so a cancel reaches a
     // task parked in a receive, a sleep or a socket (conc.async/CN3). Set and
-    // cleared by the body around the wait; `waking` is the canceller using
-    // it, and the body doesn't leave the wait until it's done.
+    // cleared by the body around the wait; `waking` counts the cancellers
+    // using it, and the body doesn't leave the wait until they're done. Two
+    // can overlap when this task is being joined: its joiner's canceller
+    // hands the cancel on while the joiner, finding itself cancelled, does too.
     pthread_mutex_t   wait_lock;
     pthread_cond_t    wait_idle;
     RaskCancelWake   *wake;
@@ -581,10 +583,21 @@ static RaskTask *handle_task(void *h, const char *op) {
 }
 
 static void run_inline(RaskTask *t, RaskTaskFn func, void *env);
+static void request_cancel(RaskTask *t);
+
+// A cancelled task's join hands the cancel on to the task it joins
+// (conc.async/CN6): what it waits for is part of its work.
+static void cancel_joined(RaskCancelWake *w) {
+    request_cancel((RaskTask *)w->a);
+}
 
 // Wait for the body to finish. A green joiner parks rather than holding its
 // worker; `rask_task_cond_wait` knows which it is.
 static void wait_done(RaskTask *t) {
+    // The join is a wait a cancel reaches, but it doesn't end it: the cancel
+    // goes to the joined task, and the join waits on for that task to end.
+    RaskCancelWake hand_on = { .wake = cancel_joined, .a = t };
+    if (rask_cancel_wait_begin(&hand_on)) request_cancel(t);
     // A pool worker joining a pooled job nobody has started runs it here
     // rather than wait: a worker then only ever waits for a job another
     // thread is already running, which is what keeps a task that spawns and
@@ -613,6 +626,7 @@ static void wait_done(RaskTask *t) {
 #endif
         pthread_join(t->thread, NULL);
     }
+    rask_cancel_wait_end();
 }
 
 // ─── Running a task in place ───────────────────────────────
@@ -707,13 +721,12 @@ static void request_cancel(RaskTask *t) {
     // of the two always sees the other.
     pthread_mutex_lock(&t->wait_lock);
     RaskCancelWake *w = t->wake;
-    if (w) t->waking = 1;
+    if (w) t->waking++;
     pthread_mutex_unlock(&t->wait_lock);
     if (w) {
         w->wake(w);
         pthread_mutex_lock(&t->wait_lock);
-        t->waking = 0;
-        rask_task_cond_broadcast(&t->wait_idle);
+        if (--t->waking == 0) rask_task_cond_broadcast(&t->wait_idle);
         pthread_mutex_unlock(&t->wait_lock);
     }
 }

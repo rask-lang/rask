@@ -698,6 +698,9 @@ func Handle.cancel(mut self) -> T or JoinError {
 
     // Set cancel flag (CN1: cooperative)
     self.task.cancel_flag.store(true, Release);
+    // Wake a wait it is parked in (CN3); a join it is parked in hands the
+    // cancel on to the task it joins (CN6)
+    self.task.wake_if_parked();
 
     // Wait for task to exit (same as join)
     // Task checks flag at safe points (CN3)
@@ -711,6 +714,8 @@ func Handle.cancel(mut self) -> T or JoinError {
 - I/O entry (`File.open`, `TcpConnection.read`, etc.)
 - Channel operations (`send`, `receive`)
 - Explicit `cancelled()` function call
+
+**Joins hand it on (CN6):** A join registers the joined task as its wake, the same slot a channel wait uses. A cancel that finds a join there cancels the joined task, and a join that starts on an already cancelled task cancels its target first. The join itself keeps waiting.
 
 **Ensure blocks run (CN2):** Before task completes, ensure hooks execute LIFO (see §7).
 
