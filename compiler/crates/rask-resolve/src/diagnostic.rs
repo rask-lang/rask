@@ -249,6 +249,14 @@ impl ToDiagnostic for crate::ResolveError {
                     .with_why("imported packages must exist in the project or be declared as dependencies")
             }
 
+            UndeclaredDependency { importer, name } => {
+                Diagnostic::error(format!("`{importer}` imports `{name}`, which its rask.toml doesn't declare"))
+                    .with_code("E0233")
+                    .with_primary(self.span, format!("`{name}` is not a dependency of `{importer}`"))
+                    .with_fix(format!("add `{name}` under `[dependencies]` in `{importer}`'s rask.toml"))
+                    .with_why(format!("a package imports only what its own manifest declares, so whether `{importer}` builds doesn't depend on what the program using it depends on [struct.build/D3b]"))
+            }
+
             ScopedDependencyUse { name, scope } => {
                 let keeps_it = if scope == "dev" {
                     "a debug build or `rask test`"

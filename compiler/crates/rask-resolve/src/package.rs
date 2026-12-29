@@ -1076,6 +1076,9 @@ pub struct ImportIndex {
     key_of: HashMap<PackageId, String>,
     /// The dependency each dependency package belongs to, by name.
     dependency_of: HashMap<PackageId, String>,
+    /// The dependencies each dependency's manifest declares, by name: all
+    /// it may import besides itself (struct.build/D3b).
+    declared: HashMap<String, HashSet<String>>,
     root: Option<PackageId>,
     root_name: String,
 }
@@ -1099,6 +1102,11 @@ impl ImportIndex {
             };
             if let Some(dep) = registry.dependency(pkg.id) {
                 index.dependency_of.insert(pkg.id, dep.to_string());
+                if registry.dependency_root(pkg.id) == Some(pkg.id) {
+                    // A dependency links no scoped dependencies of its own.
+                    let declared = pkg.manifest.iter().flat_map(|m| &m.deps).filter(|d| d.scope.is_none());
+                    index.declared.insert(dep.to_string(), declared.map(|d| d.name.clone()).collect());
+                }
             }
             index.by_key.insert(key.clone(), pkg.id);
             index.key_of.insert(pkg.id, key);
@@ -1122,12 +1130,9 @@ impl ImportIndex {
             let segments = &path[..n];
             let written = segments.join(".");
             if let Some(dep) = importer_dep {
-                let own = [format!("{dep}.{written}"), format!("{}.{written}", importer_key.unwrap_or(dep))];
-                return own
-                    .into_iter()
-                    .chain(std::iter::once(written))
-                    .find_map(|k| self.by_key.get(&k).filter(|id| self.dependency_of.contains_key(id)))
-                    .map(|id| (*id, n));
+                return self.dependency_candidates(dep, importer_key, written)
+                    .find(|id| self.reaches(dep, *id))
+                    .map(|id| (id, n));
             }
             let mut candidates = vec![written.clone()];
             if n > 1 && segments[0] == self.root_name {
@@ -1137,6 +1142,41 @@ impl ImportIndex {
                 candidates.push(format!("{}.{}", k, written));
             }
             candidates.into_iter().find_map(|k| self.by_key.get(&k).map(|id| (*id, n)))
+        })
+    }
+
+    /// The dependency `path` names from inside a dependency whose manifest
+    /// doesn't declare it, when `package` finds nothing for that reason:
+    /// liba's `import libb`, where only the app lists libb.
+    pub fn undeclared(&self, path: &[String], importer: Option<PackageId>) -> Option<&str> {
+        let importer_key = importer.filter(|i| Some(*i) != self.root).and_then(|i| self.key(i));
+        let dep = importer.and_then(|i| self.dependency_of.get(&i))?;
+        (1..=path.len()).rev().find_map(|n| {
+            self.dependency_candidates(dep, importer_key, path[..n].join("."))
+                .find(|id| self.dependency_of.contains_key(id) && !self.reaches(dep, *id))
+                .and_then(|id| self.dependency_of.get(&id))
+                .map(String::as_str)
+        })
+    }
+
+    /// What a path written inside dependency `dep` may name, in order: its
+    /// own sub-packages, then another dependency.
+    fn dependency_candidates<'a>(
+        &'a self,
+        dep: &str,
+        importer_key: Option<&str>,
+        written: String,
+    ) -> impl Iterator<Item = PackageId> + 'a {
+        [format!("{dep}.{written}"), format!("{}.{written}", importer_key.unwrap_or(dep)), written]
+            .into_iter()
+            .filter_map(|k| self.by_key.get(&k).copied())
+    }
+
+    /// Whether code in dependency `from` may import package `id`: one of its
+    /// own, or part of a dependency its manifest declares.
+    fn reaches(&self, from: &str, id: PackageId) -> bool {
+        self.dependency_of.get(&id).is_some_and(|d| {
+            d == from || self.declared.get(from).is_some_and(|names| names.contains(d))
         })
     }
 }

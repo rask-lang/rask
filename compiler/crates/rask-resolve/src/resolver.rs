@@ -1914,6 +1914,22 @@ impl Resolver {
     // Import Resolution
     // =========================================================================
 
+    /// An import path that names no package this importer can reach. Inside
+    /// a dependency, a dependency its manifest doesn't declare says so; one
+    /// declared under a scope this build doesn't link says that; anything
+    /// else is unknown.
+    fn unknown_import(&self, path: &[String], importer: Option<PackageId>, span: Span) -> ResolveError {
+        if let Some(name) = self.import_index.undeclared(path, importer) {
+            let importer = importer
+                .and_then(|i| self.import_index.key(i))
+                .and_then(|k| k.split('.').next())
+                .unwrap_or_default();
+            return ResolveError::undeclared_dependency(importer.to_string(), name.to_string(), span);
+        }
+        let scope = path.first().and_then(|n| self.unlinked_scopes.get(n)).cloned();
+        ResolveError::unknown_package_in_scope(path.to_vec(), scope, span)
+    }
+
     fn resolve_import(&mut self, import_decl: &ImportDecl, span: Span) {
         let path = &import_decl.path;
 
@@ -2001,8 +2017,7 @@ impl Resolver {
                     self.errors.push(e);
                 }
             } else {
-                let scope = path.first().and_then(|n| self.unlinked_scopes.get(n)).cloned();
-                self.errors.push(ResolveError::unknown_package_in_scope(path.clone(), scope, span));
+                self.errors.push(self.unknown_import(path, importer, span));
                 self.failed_imports.insert(binding_name);
                 return;
             }
@@ -2214,8 +2229,7 @@ impl Resolver {
                 self.errors.push(ResolveError::undefined(symbol_name.clone(), span));
                 return;
             } else {
-                let scope = path.first().and_then(|n| self.unlinked_scopes.get(n)).cloned();
-                self.errors.push(ResolveError::unknown_package_in_scope(path.clone(), scope, span));
+                self.errors.push(self.unknown_import(path, importer, span));
                 self.failed_imports.insert(binding_name);
                 return;
             }
