@@ -436,6 +436,11 @@ impl TypeChecker {
             Some(TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. }) => methods,
             _ => return None,
         };
+        // A `@copies` generic copies at some instances and not others, and
+        // each call is checked at the instance it makes (G1b).
+        if iface == "Copy" {
+            return None;
+        }
         // Whether the type conforms at all is the conformance check's answer:
         // `Pair<string> implements Marker` leaves `Pair<T>` out. It counts a
         // parameter argument as meeting whatever its methods ask of it, so
