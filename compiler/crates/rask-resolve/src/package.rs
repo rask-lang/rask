@@ -122,6 +122,10 @@ pub enum PackageError {
     /// `rask.toml` didn't load: every problem the manifest loader found,
     /// one per line.
     Manifest { file: PathBuf, message: String },
+    /// A dependency entry named differently from the package it points at.
+    /// `import` uses the package's own name, so the entry's would bind
+    /// nothing (struct.build/D3).
+    EntryName { entry: String, name: String, dir: PathBuf },
     /// Multiple errors across files.
     Multiple(Vec<PackageError>),
 }
@@ -160,6 +164,14 @@ impl std::fmt::Display for PackageError {
             }
             PackageError::Manifest { file, message } => {
                 write!(f, "{}:\n{}", file.display(), message)
+            }
+            PackageError::EntryName { entry, name, dir } => {
+                write!(
+                    f,
+                    "dependency `{entry}` points at {}, whose rask.toml names it `{name}`: \
+                     name the entry `{name}`, the name `import` uses",
+                    dir.display()
+                )
             }
             PackageError::Multiple(errors) => {
                 for (i, e) in errors.iter().enumerate() {
@@ -673,13 +685,9 @@ impl PackageRegistry {
         let pkg_name = manifest.as_ref()
             .map(|m| m.name.clone())
             .unwrap_or_else(|| dep_name.to_string());
-
-        // Check again with the resolved name (build.rk may declare a different name)
         if pkg_name != dep_name {
-            if let Some(&id) = self.name_to_id.get(&pkg_name) {
-                self.discovering.remove(&canonical);
-                return Ok(id);
-            }
+            self.discovering.remove(&canonical);
+            return Err(PackageError::EntryName { entry: dep_name.to_string(), name: pkg_name, dir: canonical });
         }
 
         let (files, subdirs) = collect_rk_files(&canonical)?;
@@ -815,6 +823,9 @@ impl PackageRegistry {
         let pkg_name = manifest.as_ref()
             .map(|m| m.name.clone())
             .unwrap_or_else(|| name.to_string());
+        if pkg_name != name {
+            return Err(PackageError::EntryName { entry: name.to_string(), name: pkg_name, dir: cache_dir.to_path_buf() });
+        }
 
         let (files, _subdirs) = collect_rk_files(cache_dir)?;
         let source_files =
