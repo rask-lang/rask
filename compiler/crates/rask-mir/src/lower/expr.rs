@@ -3832,9 +3832,9 @@ impl<'a> MirLowerer<'a> {
             ExprKind::OptionalField { .. } => ty.as_option().unwrap_or(&ty),
             _ => &ty,
         };
-        // A linear field moves out with what it owes, and a link copies. A
-        // field of type `T` is judged by the generic body, which can't tell.
-        if !self.ctx.declared_moves(expr.id) || self.ctx.is_copy(read) || self.ctx.type_defs.is_linear_value(&ty) || self.ctx.is_link_type(&ty) {
+        // A link copies. A field of type `T` is judged by the generic body,
+        // which can't tell.
+        if !self.ctx.declared_moves(expr.id) || self.ctx.is_copy(read) || self.ctx.is_link_type(&ty) {
             return;
         }
         // The receiver of a `.clone()` that is a byte copy stands in for the
@@ -3871,6 +3871,11 @@ impl<'a> MirLowerer<'a> {
                 self.builder.note_view(*t, view);
                 self.expr_views.insert(expr.id, *t);
             }
+            return;
+        }
+        // A linear field of a variable moves out with what it owes. Of an
+        // element it can't: the container still frees it (#2527).
+        if self.ctx.type_defs.is_linear_value(&ty) {
             return;
         }
         // `IoError.Eof` names a variant, not a variable's field.
@@ -6034,6 +6039,8 @@ impl<'a> MirLowerer<'a> {
             // sits, so a write through it is a write to the element.
             let mut placed: Vec<PlacedElement> = Vec::new();
             let mut holds = Vec::new();
+            let mut array_holds = Vec::new();
+            let mut part_holds = Vec::new();
             for binding in bindings {
                 // An element of a value this frame can't write is read-only,
                 // as the checker binds it.
@@ -6079,9 +6086,20 @@ impl<'a> MirLowerer<'a> {
                 // A fixed-array element (`with rs[1]`, `with h.rooms[0]`) is
                 // named where it sits too. Read as a value it was a copy, and
                 // the body's writes never reached the array.
+                // The block holds the array by its own bytes, as a `for mutate`
+                // walk does, so handing the element or a linear part of it on
+                // is caught: `with c[0] as s { v.push(s.h) }` freed the box
+                // once in the vector and again with the array.
                 let array_element = match &binding.source.kind {
                     ExprKind::Index { object, .. } if element.is_none() && self.is_fixed_array(object) => {
-                        self.place_addr(&binding.source)?
+                        let array = self.place_addr(object)?;
+                        let found = self.place_addr(&binding.source)?;
+                        if let (Some((array_addr, array_ty)), Some(_)) = (array, &found) {
+                            let at = self.offset_address(array_addr, MirOperand::Constant(MirConst::Int(0)));
+                            let size = rask_layout::size_of(&array_ty, self.ctx.target());
+                            array_holds.push((at, size));
+                        }
+                        found
                     }
                     _ => None,
                 };
@@ -6101,6 +6119,9 @@ impl<'a> MirLowerer<'a> {
                     }
                     (None, Some((addr, elem_ty))) => {
                         let local = self.builder.alloc_local(binding.name.clone(), elem_ty.clone());
+                        if let Some((at, size)) = array_holds.pop() {
+                            part_holds.push((at, size, Self::held_name(&binding.source), binding.source.span, (local, binding.name.clone())));
+                        }
                         self.locals.insert(binding.name.clone(), (local, elem_ty));
                         if read_only {
                             self.read_only_withs.insert(local);
@@ -6127,10 +6148,14 @@ impl<'a> MirLowerer<'a> {
             self.emit_with_alias_check(&placed);
             let opened = placed.len();
             self.open_with_elements.extend(placed);
-            let holds: Vec<usize> = holds
-                .into_iter()
-                .map(|(c, name, at, b)| self.builder.open_hold(c, None, name, crate::HoldForm::With, at, Some(b)))
-                .collect();
+            let mut opened_holds = Vec::new();
+            for (c, name, at, b) in holds {
+                opened_holds.push(self.builder.open_hold(c, None, name, crate::HoldForm::With, at, Some(b)));
+            }
+            for (c, size, name, at, b) in part_holds {
+                opened_holds.push(self.builder.open_hold(c, Some((0, size)), name, crate::HoldForm::With, at, Some(b)));
+            }
+            let holds = opened_holds;
             let lent = self.lend_captured_elements(bindings, body);
             let value = self.lower_block(body);
             // Leaving normally: stop each cleanup and release here. A body
