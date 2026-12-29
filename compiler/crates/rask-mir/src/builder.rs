@@ -464,6 +464,38 @@ impl BlockBuilder {
         self.function.views.get(&local)
     }
 
+    /// `local` is an `if`/`match`/`loop` join whose every value is an element
+    /// a container still holds (`if k == 1 { c[0] } else { c[1] }` on a
+    /// `[Heap<T>; N]`): a name for it is a view like a name for either
+    /// element. A join with no value yet, or with any value that isn't such
+    /// an element, is not.
+    pub fn joins_element_views(&self, local: LocalId) -> bool {
+        self.joins_element_views_from(local, &mut Vec::new())
+    }
+
+    fn joins_element_views_from(&self, local: LocalId, seen: &mut Vec<LocalId>) -> bool {
+        if !self.function.branch_results.contains(&local) || seen.contains(&local) {
+            return false;
+        }
+        seen.push(local);
+        let mut any = false;
+        for block in &self.function.blocks {
+            for s in &block.statements {
+                let crate::MirStmtKind::Assign { dst, rvalue } = &s.kind else { continue };
+                if *dst != local {
+                    continue;
+                }
+                let crate::MirRValue::Use(crate::MirOperand::Local(v)) = rvalue else { return false };
+                let element = self.view(*v).is_some_and(|v| matches!(v.kind, crate::ViewKind::Element { .. }));
+                if !element && !self.joins_element_views_from(*v, seen) {
+                    return false;
+                }
+                any = true;
+            }
+        }
+        any
+    }
+
     /// `local` is a parameter the program wrote, declared at `at`.
     /// `id` as a parameter the program wrote without `take` or `mutate`.
     pub fn borrowed_param(&self, id: LocalId) -> Option<crate::DeclaredParam> {

@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// An `if` or `match` whose every arm is an element of a `[Heap<T>; N]`
+// names whichever element it picked, the way `let x = c[0]` does: the array
+// still frees both boxes. The binding used to own the box instead, so it was
+// "never dropped", and each arm was read as a second writable owner (#2480).
+
+import memory.Heap
+
+struct Item { tag: string, n: i64 }
+
+func mk(n: i64) -> Heap<Item> { return Heap(Item(tag: "tag-long-enough-to-allocate-{n}", n: n)) }
+
+test "an if picks one element" {
+    let c: [Heap<Item>; 2] = [mk(1), mk(2)]
+    mut k = 0
+    k = k + 1
+    let x = if k == 1 { c[0] } else { c[1] }
+    assert (*x).n == 1
+    assert (*x).tag == "tag-long-enough-to-allocate-1"
+}
+
+test "a match with a nested if picks one element" {
+    let c: [Heap<Item>; 3] = [mk(1), mk(2), mk(3)]
+    mut k = 0
+    k = k + 2
+    let x = match k { 0 => c[0], 1 => c[1], _ => if k == 2 { c[2] } else { c[0] } }
+    assert (*x).n == 3
+}
+
+test "an if in a loop picks one element per turn" {
+    let c: [Heap<Item>; 3] = [mk(1), mk(2), mk(3)]
+    mut sum = 0
+    for i in 0..3 {
+        let y = if i == 0 { c[2] } else { c[i - 1] }
+        sum = sum + (*y).n
+    }
+    assert sum == 6
+}
