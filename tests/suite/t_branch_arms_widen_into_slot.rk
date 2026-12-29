@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// CV1a: an integer widens wherever it fills a typed slot, and an `if`,
+// `match` or `??` filling one hands the slot to each arm. Joined with each
+// other first, `let z: i64 = if c { a } else { 0 }` with `a: i32` made the
+// `0` an `i32` too and then refused the `i32` against the `i64`.
+//
+// The value is negative so a store that zero-extends shows: `v[0] = a`
+// with `a: i32` -7 read back from a `Vec<i64>` as 4294967289.
+
+func narrow() -> i32 {
+    return -7
+}
+
+func pick(c: bool, a: i32) -> i64 {
+    return if c { a } else { 0 }
+}
+
+test "if and match arms widen into an i64 slot" {
+    let a = narrow()
+    let b: i64 = 9
+    let y: i64 = if a < 0 { a } else { 0 }
+    assert y == -7
+    assert pick(true, a) == -7
+    mut x: i64 = 0
+    x = if a < 0 { a } else { 0 }
+    assert x == -7
+    let m: i64 = match a {
+        1 => b,
+        _ => a,
+    }
+    assert m == -7
+    let o: i32? = a
+    let l: i64 = if o? as v { v } else { b }
+    assert l == -7
+}
+
+test "a ?? fallback widens into the payload" {
+    let a = narrow()
+    let m: Map<string, i64> = Map.new()
+    let x: i64 = m.get("k") ?? a
+    assert x == -7
+}
+
+test "a closure body widens into its declared return" {
+    let a = narrow()
+    let f: func() -> i64 = || a
+    assert f() == -7
+}
+
+test "an index store widens into the element" {
+    let a = narrow()
+    mut v: Vec<i64> = Vec.from([0])
+    v[0] = a
+    assert v[0] == -7
+    mut arr: [i64; 2] = [0, 0]
+    arr[1] = a
+    assert arr[1] == -7
+    mut m: Map<string, i64> = Map.new()
+    m["k"] = a
+    assert m["k"] == -7
+}

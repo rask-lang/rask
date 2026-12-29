@@ -379,7 +379,11 @@ impl TypeChecker {
                     if want_params.len() == params.len() {
                         self.closure_param_expectations
                             .insert(expr.id, want_params);
-                        if matches!(self.ctx.apply(&want_ret), Type::Result { .. }) {
+                        // An integer return is a typed slot a narrower
+                        // body widens into (CV1a): `|| a` with `a: i32`
+                        // fills a `func() -> i64`.
+                        let ret_now = self.ctx.apply(&want_ret);
+                        if matches!(ret_now, Type::Result { .. }) || Self::is_integer_type(&ret_now) {
                             self.closure_return_expectations.insert(expr.id, *want_ret);
                         }
                     }
@@ -1049,8 +1053,9 @@ impl TypeChecker {
                     // don't need to agree. Return unit.
                     Type::Unit
                 } else {
-                    self.join_arms(
+                    self.join_arms_in(
                         vec![(then_ty, then_branch.id), (else_ty, else_branch.id)],
+                        slot,
                         expr.span,
                     )
                 }
@@ -1114,6 +1119,11 @@ impl TypeChecker {
                     self.pop_scope();
                 }
                 if !is_stmt {
+                    if let Some(want) = self.integer_slot(slot) {
+                        self.coerce_into(CoercionSite::Branch, then_ty.clone(), want.clone(), Some(then_branch.id), expr.span);
+                        self.coerce_into(CoercionSite::Branch, else_ty, want.clone(), Some(else_branch.id), expr.span);
+                        return self.settle_expr_kind(expr, want);
+                    }
                     self.ctx.add_constraint(TypeConstraint::Equal(
                         then_ty.clone(),
                         else_ty,
@@ -1749,7 +1759,7 @@ impl TypeChecker {
                 // failure leaves behind (#1026).
                 Type::Never
             } else {
-                self.join_arms(arm_types, expr.span)
+                self.join_arms_in(arm_types, slot, expr.span)
             }
         };
         self.settle_expr_kind(expr, ty)
@@ -3489,6 +3499,15 @@ impl TypeChecker {
                 Some(want) => self.infer_in_slot(default, want, false),
                 None => self.infer_expr(default),
             };
+            // A narrower integer fallback widens into the payload (CV1a):
+            // `m.get(k) ?? a` with an `i64?` operand and `a: i32`.
+            let def_ty = match payload.as_ref().filter(|p| Self::is_integer_type(p)) {
+                Some(want) if Self::is_integer_widening(&self.ctx.apply(&def_ty), want) && self.ctx.apply(&def_ty) != *want => {
+                    self.coerce_into(CoercionSite::Branch, def_ty, want.clone(), Some(default.id), default.span);
+                    want.clone()
+                }
+                _ => def_ty,
+            };
 
             // ER12 from the other side: `??` supplies the value for a
             // miss, so an operand that can't miss leaves the fallback
@@ -3531,6 +3550,7 @@ impl TypeChecker {
             }
             self.ctx.add_constraint(TypeConstraint::Coalesce {
                 node: expr.id,
+                default_node: default.id,
                 value: val_ty,
                 default: def_ty,
                 result: result.clone(),
@@ -10109,6 +10129,26 @@ impl TypeChecker {
     ///
     /// Each arm used to be made equal to the others before anything knew the
     /// target, so `none` and `5` never met in the middle (#1692).
+    /// An integer slot the arms of an `if` or `match` fill.
+    fn integer_slot(&self, slot: Option<&Type>) -> Option<Type> {
+        slot.map(|t| self.ctx.apply(t)).filter(Self::is_integer_type)
+    }
+
+    /// `join_arms`, but into the typed slot the whole expression fills when
+    /// that slot is an integer: each arm widens into it on its own (CV1a).
+    /// Joined with each other first, `let z: i64 = if c { a } else { 0 }`
+    /// with `a: i32` made the `0` an `i32` too and then refused the `i32`
+    /// against the `i64`.
+    pub(super) fn join_arms_in(&mut self, arms: Vec<(Type, rask_ast::NodeId)>, slot: Option<&Type>, span: Span) -> Type {
+        let Some(want) = self.integer_slot(slot) else {
+            return self.join_arms(arms, span);
+        };
+        for (ty, node) in arms {
+            self.coerce_into(CoercionSite::Branch, ty, want.clone(), Some(node), span);
+        }
+        want
+    }
+
     pub(super) fn join_arms(&mut self, arms: Vec<(Type, rask_ast::NodeId)>, span: Span) -> Type {
         if arms.is_empty() {
             return self.ctx.fresh_var();

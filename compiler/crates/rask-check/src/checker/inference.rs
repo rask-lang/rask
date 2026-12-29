@@ -166,6 +166,9 @@ pub enum TypeConstraint {
         /// for the backends — a still-wrapped `??` yields the left operand
         /// as-is, a collapsing one yields the payload.
         node: NodeId,
+        /// The fallback, which an integer widening into the payload is
+        /// recorded against.
+        default_node: NodeId,
         value: Type,
         default: Type,
         result: Type,

@@ -3201,6 +3201,15 @@ fn derived_eq_on_a_growing_type_stops_at_the_limit() {
 }
 
 #[test]
+fn derived_clone_through_a_newtype_stops_at_the_limit() {
+    for backend in ["--native", "--interp"] {
+        let (_stdout, stderr, code) = run_capture(backend, "derived_clone_through_newtype_grows.rk");
+        assert_ne!(code, 0, "{backend}: {stderr}");
+        assert!(stderr.contains("E0927"), "{backend}: {stderr}");
+    }
+}
+
+#[test]
 fn error_rack_delete_while_held() {
     let (failed, out) = compile_error_output("rack_delete_while_held.rk");
     assert!(failed, "a delete of a held node, or through a closure, must be rejected: {}", out);

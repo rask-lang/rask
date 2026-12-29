@@ -8,7 +8,7 @@ use rask_ast::ty::TypeExpr;
 
 use super::type_defs::Callee;
 
-use rask_types::{MethodSig, SelfParam, TypeDef};
+use rask_types::{MethodOrigin, MethodSig, SelfParam, TypeDef};
 use super::type_table::{Fit, TypeOwner};
 use super::errors::TypeError;
 use super::inference::TypeConstraint;
@@ -647,6 +647,33 @@ impl TypeChecker {
     /// struct or enum that writes no `clone` of its own. A struct holding a
     /// `Names` derived no clone, and `h.clone()` then copied it in place,
     /// leaving both copies owning the one vector (#2668).
+    /// The `where` clause of the written `clone` a generic receiver runs,
+    /// noted as obligations on the receiver's arguments.
+    fn note_written_clone_bounds(&mut self, settled: &Type, span: rask_ast::Span) {
+        let Type::Generic { base, args } = settled else { return };
+        let (methods, type_params) = match self.types.get(*base) {
+            Some(TypeDef::Struct { methods, type_params, .. })
+            | Some(TypeDef::Enum { methods, type_params, .. })
+            | Some(TypeDef::NominalAlias { methods, type_params, .. }) => (methods, type_params),
+            _ => return,
+        };
+        let Some(sig) = methods
+            .iter()
+            .find(|m| m.name == "clone" && m.origin == MethodOrigin::Declared && !m.owner_bounds.is_empty())
+        else {
+            return;
+        };
+        let bounds = sig.owner_bounds.clone();
+        let mut pairs: Vec<(String, Type)> = Self::build_type_param_subst(type_params, args)
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        let header: Vec<(String, Type)> =
+            self.build_owner_pattern_subst(&sig.owner_patterns, &sig.header_params, args).into_iter().collect();
+        pairs.extend(header);
+        self.note_bound_obligations(&pairs, bounds.iter().map(|(n, b)| (n, b)), span);
+    }
+
     fn uncloneable_newtype_part(&self, ty: &Type) -> Option<Type> {
         self.uncloneable_newtype_part_in(ty, &mut std::collections::HashSet::new())
     }
@@ -668,9 +695,7 @@ impl TypeChecker {
                 self.clone_walk_key(ok, out);
                 self.clone_walk_key(err, out);
             }
-            Type::Generic { base, args }
-                if !matches!(self.types.get(*base), Some(TypeDef::NominalAlias { .. })) =>
-            {
+            Type::Generic { base, args } => {
                 if !out.contains(&Ok(*base)) {
                     out.push(Ok(*base));
                 }
@@ -1144,6 +1169,14 @@ impl TypeChecker {
                     });
                 }
                 return Ok(progress);
+            }
+            // A written `clone` in a `where` block runs only for receivers that
+            // meet the clause (CC3), the check every other method call gets.
+            // `Set<T>.clone` sits under `where T: Cloneable`; skipped here,
+            // `Set<Tag>.clone()` with a newtype `Tag` that never said
+            // `Cloneable` lowered to a copy that shared its buffers.
+            if !self.in_derived_body {
+                self.note_written_clone_bounds(&settled, span);
             }
             // A clone's result is its receiver's type, so unifying settles both.
             // But this arm answers before the `Var` handling further down, which

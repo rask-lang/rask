@@ -1027,6 +1027,13 @@ impl<'a> MirLowerer<'a> {
                     .map(std::borrow::Cow::into_owned)
                     .map(|t| self.ctx.type_to_mir(&t));
                 let (val_op, val_ty) = match &place_ty {
+                    // CV1a: a narrower integer widens into the place. A field
+                    // store converted it on its own; `v[i] = a` and
+                    // `m[k] = a` handed the runtime the narrow bytes, so an
+                    // `i32` -7 read back from an `i64` slot as 4294967289.
+                    Some(pt) if pt.is_int_like() && val_ty.is_int_like() && *pt != val_ty => {
+                        (self.widen_operand(val_op, pt), pt.clone())
+                    }
                     Some(pt) => self.wrap_for_option_place(val_op, val_ty, pt),
                     None => (val_op, val_ty),
                 };

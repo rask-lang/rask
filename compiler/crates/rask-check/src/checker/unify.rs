@@ -884,8 +884,8 @@ impl TypeChecker {
                 self.resolve_optional_chain(field, result, span)
             }
 
-            TypeConstraint::Coalesce { node, value, default, result, value_span, default_span, span } => {
-                self.resolve_coalesce(node, value, default, result, value_span, default_span, span)
+            TypeConstraint::Coalesce { node, default_node, value, default, result, value_span, default_span, span } => {
+                self.resolve_coalesce(node, default_node, value, default, result, value_span, default_span, span)
             }
 
             TypeConstraint::TakePlace { place, result, span } => {
@@ -1484,6 +1484,7 @@ impl TypeChecker {
     fn resolve_coalesce(
         &mut self,
         node: rask_ast::NodeId,
+        default_node: rask_ast::NodeId,
         value: Type,
         default: Type,
         result: Type,
@@ -1507,7 +1508,7 @@ impl TypeChecker {
             _ => false,
         };
         if matches!(def, Type::Var(_)) && !def_is_bare_literal {
-            self.ctx.add_constraint(TypeConstraint::Coalesce { node, value, default, result, value_span, default_span, span });
+            self.ctx.add_constraint(TypeConstraint::Coalesce { node, default_node, value, default, result, value_span, default_span, span });
             return Ok(false);
         }
         // An operand that is itself an unsuffixed number is never absent.
@@ -1531,7 +1532,7 @@ impl TypeChecker {
             && !self.late_coalesce
             && matches!(self.ctx.apply(&value), Type::Var(_))
         {
-            let waiting = TypeConstraint::Coalesce { node, value, default, result, value_span, default_span, span };
+            let waiting = TypeConstraint::Coalesce { node, default_node, value, default, result, value_span, default_span, span };
             if self.final_shape_pass {
                 self.carried_coalesce.push(waiting);
             } else {
@@ -1547,7 +1548,7 @@ impl TypeChecker {
         // `let v = try t.lookup(key) ?? continue` came out un-inferrable however
         // `lookup` later resolved (#620 family).
         if matches!(def, Type::Never) && matches!(self.ctx.apply(&value), Type::Var(_)) {
-            self.ctx.add_constraint(TypeConstraint::Coalesce { node, value, default, result, value_span, default_span, span });
+            self.ctx.add_constraint(TypeConstraint::Coalesce { node, default_node, value, default, result, value_span, default_span, span });
             return Ok(false);
         }
 
@@ -1609,6 +1610,16 @@ impl TypeChecker {
                     let payload = self.ctx.apply(&ok);
                     let inner = payload.as_option().cloned().expect("checked in the guard");
                     self.unify(&inner, other, default_span)?;
+                    (payload.clone(), payload)
+                }
+                // A narrower integer fallback widens into the payload (CV1a):
+                // `m.get(k) ?? a` with `a: i32` on an `i64?` gives an `i64`.
+                // MIR converts the fallback at its own node.
+                Type::Result { ok, .. }
+                    if Self::is_integer_widening(other, &self.ctx.apply(&ok)) && self.ctx.apply(&ok) != *other =>
+                {
+                    let payload = self.ctx.apply(&ok);
+                    self.arm_widenings.entry(default_node).or_insert_with(|| payload.clone());
                     (payload.clone(), payload)
                 }
                 _ => (other.clone(), other.clone()),
