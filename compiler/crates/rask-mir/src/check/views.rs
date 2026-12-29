@@ -418,10 +418,32 @@ impl<'a> Frame<'a> {
                 }
             }
         }
-        // Statements come in program order within a block, and a temporary
-        // is defined before it's used, so one sweep in block order settles
-        // nearly everything; a second picks up blocks laid out out of order.
-        for _ in 0..2 {
+        // Sweep until nothing new is learned. Blocks aren't laid out in
+        // program order: a `match` inside a match arm puts the outer join's
+        // `_4 = _7` ahead of the inner arms that fill `_7`, and each level
+        // of nesting needed one more sweep. Two sweeps left `let x = match
+        // v[0] { Bag(items, n) => match n { … _ => items } }` thinking `x`
+        // took `items` for itself (#2398).
+        let learned = |f: &Frame| {
+            (
+                f.copy_of.len(),
+                f.other_views.values().map(Vec::len).sum::<usize>(),
+                f.joined.len(),
+                f.lent_view.len(),
+                f.places.len(),
+                f.wraps_field.len(),
+                f.slot_read.len(),
+                f.copied_from.len(),
+                f.closure_fn.len(),
+            )
+        };
+        let mut before = None;
+        for _ in 0..func.blocks.len() + 2 {
+            let now = learned(&frame);
+            if before == Some(now) {
+                break;
+            }
+            before = Some(now);
             for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
                 match &stmt.kind {
                     // A temporary assigned on several paths joins them:
