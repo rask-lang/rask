@@ -378,7 +378,7 @@ pub fn expand_round(
         let mut ex = Expander { typed, mono, next_id, copied_from: Vec::new(), errors: Vec::new(), known: &known, unrolled: 0 };
         let copy = match site {
             Site::Free(template) => ex.expand(template, &inst.name, &inst.type_args),
-            Site::Method { target, method, block } => ex.expand_method(target, method, block, &inst.name, &inst.type_args),
+            Site::Method { target, method, block } => ex.expand_method(target, method, block, &inst.name, &inst.declared, &inst.type_args),
         };
         let shown_instance = out.instances.last().map(|(_, n)| n.clone()).unwrap_or_default();
         errors.extend(ex.errors.into_iter().map(|mut e| {
@@ -552,21 +552,16 @@ impl Expander<'_> {
         method: &FnDecl,
         block: &Decl,
         name: &str,
+        declared: &str,
         type_args: &[TypeBinding],
     ) -> Decl {
         let written = self.written(type_args);
         let concrete: HashMap<String, Type> = type_args.iter().map(|b| (b.param.clone(), b.ty.clone())).collect();
-        let base = target.last_segment().unwrap_or_default();
-        let method_name = match name.strip_prefix(&format!("{base}_")) {
-            Some(rest) => rest.to_string(),
-            None => {
-                self.errors.push(ExpandError {
-                    message: format!("`{name}` isn't named for a method of `{base}`"),
-                    span: method.span,
-                });
-                name.to_string()
-            }
-        };
+        // The instance's own type arguments, as its symbol spells them
+        // (`$Pair` in `Box_names$Pair`). The receiver's part of the symbol
+        // is left to the block the copy sits in.
+        let own_args = name.strip_prefix(declared).unwrap_or_default();
+        let method_name = format!("{}{own_args}", method.name);
         let mut copy = method.clone();
         copy.name = method_name;
         copy.type_params.clear();
@@ -588,6 +583,11 @@ impl Expander<'_> {
         };
         let values = comptime_values(&method.type_params, type_args);
         rewrite::rewrite_decl(&mut decl, &mut TypeParams { written: &written, values: &values, typed: self.typed });
+        // Settle the instance's `comptime if`s before writing loops out: a
+        // loop in an arm this instance drops may not make sense for it
+        // (`comptime for f in reflect.fields<T>()` under `is_struct<T>()`
+        // at `T = i64`). Settle again after, for the ifs unrolling exposes.
+        decide_instance(&mut decl, self.known);
         rewrite::rewrite_decl(&mut decl, &mut Unroll { ex: self, concrete: &concrete, lenient: false });
         decide_instance(&mut decl, self.known);
         let mut fresh = FreshIds { next: self.next_id, copied_from: &mut self.copied_from };
@@ -605,6 +605,11 @@ impl Expander<'_> {
         f.name = name.to_string();
         f.type_params.clear();
         rewrite::rewrite_decl(&mut decl, &mut TypeParams { written: &written, values: &values, typed: self.typed });
+        // Settle the instance's `comptime if`s before writing loops out: a
+        // loop in an arm this instance drops may not make sense for it
+        // (`comptime for f in reflect.fields<T>()` under `is_struct<T>()`
+        // at `T = i64`). Settle again after, for the ifs unrolling exposes.
+        decide_instance(&mut decl, self.known);
         rewrite::rewrite_decl(&mut decl, &mut Unroll { ex: self, concrete: &concrete, lenient: false });
         decide_instance(&mut decl, self.known);
         let mut fresh = FreshIds { next: self.next_id, copied_from: &mut self.copied_from };
