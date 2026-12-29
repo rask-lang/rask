@@ -1402,7 +1402,7 @@ fn bound_takes(frame: &Frame) -> Vec<Finding> {
 /// A field view whose hand-off moves the field out of a value this frame
 /// owns, leaving the rest of the value where it is (mem.ownership/O12).
 fn moves_a_part(frame: &Frame, v: LocalId) -> bool {
-    matches!(frame.func.views[&v].kind, ViewKind::Field)
+    matches!(frame.func.views[&v].kind, ViewKind::Field | ViewKind::Payload)
         && !frame.containers.contains_key(&v)
         && !frame.place(v).through
         && frame.region(v).is_some_and(|r| owns_parts(frame, r.root))
@@ -1787,7 +1787,11 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
             // The box's release: a resource still in it is lost. A move out
             // empties the box's whole slot (`taken_from`).
             let released = match &stmt.kind {
-                MirStmtKind::ReleaseSlot { addr, offset: 0, .. } => losing(*addr).map(|d| (d, *addr)),
+                // A payload write releases the old payload too; whether that
+                // loses it is the write's question (`overwrites`).
+                MirStmtKind::ReleaseSlot { addr, offset: 0, .. } if !func.linear_writes.iter().any(|w| w.at == stmt.span) => {
+                    losing(*addr).map(|d| (d, *addr))
+                }
                 MirStmtKind::Assign { rvalue: MirRValue::Deref(MirOperand::Local(b)), .. } if frees_slot.is_some() => {
                     losing(*b).map(|d| (d, *b))
                 }
@@ -2291,12 +2295,12 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     let view = |v: LocalId| func.views[&v].clone();
 
     for view in func.views.values() {
-        if view.mutable && matches!(view.kind, ViewKind::Element { .. } | ViewKind::Field) {
+        if view.mutable && matches!(view.kind, ViewKind::Element { .. } | ViewKind::Field | ViewKind::Payload) {
             found.push(Finding::ViewMutable { view: view.clone(), kept: None });
         }
     }
     for (l, name, at) in &func.mut_joins {
-        let Some(v) = frame.views_in(*l).into_iter().find(|v| matches!(func.views[v].kind, ViewKind::Element { .. } | ViewKind::Field)) else { continue };
+        let Some(v) = frame.views_in(*l).into_iter().find(|v| matches!(func.views[v].kind, ViewKind::Element { .. } | ViewKind::Field | ViewKind::Payload)) else { continue };
         let mut view = view(v);
         view.bound = Some((name.clone(), *at));
         view.mutable = true;
@@ -2345,7 +2349,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
                 continue;
             }
             if !refilled_by_its_statement(&frame, replaces, v) {
-                let kept = frame.region(v).filter(|_| matches!(func.views[&v].kind, ViewKind::Field)).and_then(|r| kept_whole(&frame, r.root));
+                let kept = frame.region(v).filter(|_| matches!(func.views[&v].kind, ViewKind::Field | ViewKind::Payload)).and_then(|r| kept_whole(&frame, r.root));
                 found.push(Finding::ViewStored { view: view(v), into, at: stmt.span, kept });
             }
         }
@@ -2387,7 +2391,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
         // holds, a resource) is still the owner's when the frame frees it,
         // returned as it is or wrapped (`return c` from a `-> Big?`).
         let read = frame.wrapped_view(v).unwrap_or(v);
-        if matches!(func.views[&read].kind, ViewKind::Field) && !moves_a_part(&frame, read) {
+        if matches!(func.views[&read].kind, ViewKind::Field | ViewKind::Payload) && !moves_a_part(&frame, read) {
             if let Some(kept) = frame.region(read).and_then(|r| kept_whole(&frame, r.root)) {
                 found.push(Finding::ViewStored { view: view(read), into: Owner::Returned, at: b.terminator.span, kept: Some(kept) });
             }

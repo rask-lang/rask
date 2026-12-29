@@ -411,5 +411,5 @@ pub(super) fn written_over(
 }
 
 fn finding(w: &LinearWrite) -> Finding {
-    Finding::Overwritten { name: w.shown.clone(), at: w.at, consume: w.consume.clone(), through: w.through.clone() }
+    Finding::Overwritten { name: w.shown.clone(), at: w.at, consume: w.consume.clone(), through: w.through.clone(), payload: w.payload }
 }

@@ -298,6 +298,8 @@ pub enum OwnershipErrorKind {
         /// The view is of an element (`rows[i]`, `rows.get(i)!`, a pick),
         /// and the write reaches some element of the same collection.
         element: bool,
+        /// The view is of a box's payload (`let c = *hb`).
+        payload: bool,
         /// The variable holding `path` freed or given away whole
         /// (`discard b`, `keep.push(b)`) rather than `path` written over.
         given: Option<crate::check::views::Gone>,
@@ -455,6 +457,8 @@ pub enum OwnershipErrorKind {
         /// The link or element `name` is reached through: the old value
         /// can't be moved out of it, so no order of statements fixes this.
         through: Option<crate::Through>,
+        /// `name` is a box's payload: `mut old = *h` moves it out.
+        payload: bool,
     },
 
     /// Resource type not consumed before scope exit.

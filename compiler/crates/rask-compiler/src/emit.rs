@@ -1196,7 +1196,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     (K::LinearCaptureCarried { name, ty: Some(ty).filter(|t| !t.is_empty()) }, at)
                 }
                 Finding::CarriesUncloneable { name, ty, at } => (K::CarriesUncloneable { captured: name, ty }, at),
-                Finding::Overwritten { name, at, consume, through } => (K::LinearOverwritten { name, consume, through }, at),
+                Finding::Overwritten { name, at, consume, through, payload } => (K::LinearOverwritten { name, consume, through, payload }, at),
                 Finding::CommitDeferred { name, at, acquired_at, ensure: true, consume } => {
                     (K::EnsureConsumesNothing { name, acquired_at, consume }, at)
                 }
@@ -1219,9 +1219,10 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         name: view.bound.as_ref().map(|(n, _)| n.clone()).unwrap_or_else(|| view.path.clone()),
                         viewed_at: view.bound.as_ref().map(|(_, s)| *s).unwrap_or(view.at),
                         element: matches!(view.kind, ViewKind::Element { .. }),
+                        payload: matches!(view.kind, ViewKind::Payload),
                         path: match view.kind {
                             ViewKind::Element { holder, .. } => holder,
-                            ViewKind::Field | ViewKind::Box { .. } => view.path,
+                            ViewKind::Field | ViewKind::Payload | ViewKind::Box { .. } => view.path,
                         },
                     },
                     at,
@@ -1229,7 +1230,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 Finding::ViewMutable { view, kept } => {
                     let (binding, at) = view.bound.clone().unwrap_or((view.path.clone(), view.at));
                     match view.kind {
-                        ViewKind::Field => (K::MutableFieldView { binding, path: view.path, field_ty: view.ty, root: view.root, kept }, at),
+                        ViewKind::Field | ViewKind::Payload => (K::MutableFieldView { binding, path: view.path, field_ty: view.ty, root: view.root, kept }, at),
                         _ => (K::MutableElementView { binding, elem_ty: view.ty, call: view.path }, at),
                     }
                 }

@@ -220,6 +220,8 @@ pub struct LinearWrite {
     /// it. `take self.link` ends this way, and the field it read out isn't
     /// owed again.
     pub holds_nothing: bool,
+    /// The place is a box's payload (`*h = v`): `mut old = *h` empties it.
+    pub payload: bool,
 }
 
 /// What a place is reached through, as written.
@@ -283,6 +285,10 @@ pub enum ViewKind {
     /// sits in an optional that `take` can empty (`s.next`); a payload of
     /// an enum (`Cons(_, rest)`) has no empty state to leave behind.
     Box { takeable: bool },
+    /// The payload of a box a variable holds (`let c = *hb`, mem.heap/HP3).
+    /// Held to the same rules as a field; only the messages differ, since
+    /// `mut c = *hb` moves the payload out.
+    Payload,
 }
 
 /// `let found = with rows[0] as r { r.tags.get(0) }`: the local the block's

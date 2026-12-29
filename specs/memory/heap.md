@@ -254,6 +254,8 @@ c.close()
 
 The check follows the paths: a box emptied on only one branch is still refused at the `drop`.
 
+`*hc = v` writes a new payload into the box: the old one is released and the box keeps its block. Over a resource that is still there, the write is refused like any write that would throw one away (`mem.linear/L1`). After a move out the box is empty, and the write refills it.
+
 ## Error Messages
 
 **Heap value not consumed [L1]:**

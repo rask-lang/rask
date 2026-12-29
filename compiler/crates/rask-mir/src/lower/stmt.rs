@@ -122,17 +122,6 @@ impl<'a> MirLowerer<'a> {
                 let (foff, fty, fsize) = self.field_offset_ty_size(&oty, field)?;
                 Some((base, off + foff, fty, fsize))
             }
-            // A deref through an `Owned` is a borrow, and `Owned<T>` is
-            // transparent — `(*p).x` is the same place as `p.x` (mem.owned/OW3).
-            // A raw pointer keeps its deref; that load is real.
-            ExprKind::Unary { op: rask_ast::expr::UnaryOp::Deref, .. } => {
-                let inner = self.peel_owned_deref(expr);
-                if std::ptr::eq(inner, expr) {
-                    None
-                } else {
-                    self.lower_place_chain(inner)
-                }
-            }
             _ => None,
         }
     }
@@ -146,7 +135,7 @@ impl<'a> MirLowerer<'a> {
         let tracked = match &target.kind {
             ExprKind::Field { .. } => true,
             ExprKind::Ident(name) => self.meta(name).is_some_and(|m| m.assigns_through),
-            _ => false,
+            _ => self.heap_deref_operand(target).is_some(),
         };
         if !tracked {
             return;
@@ -155,7 +144,11 @@ impl<'a> MirLowerer<'a> {
         if !self.ctx.type_defs.release_loses(&ty) {
             return;
         }
-        let shown = Self::place_text(target);
+        // A whole payload reads as `*h`, not the `(*h)` a field path on it needs.
+        let shown = match self.heap_deref_operand(target) {
+            Some(boxed) => format!("*{}", Self::place_text(boxed)),
+            None => Self::place_text(target),
+        };
         let mut through = None;
         let mut cur = target;
         while let ExprKind::Field { object, .. } = &cur.kind {
@@ -175,7 +168,7 @@ impl<'a> MirLowerer<'a> {
         let whole = matches!(target.kind, ExprKind::Ident(_));
         if whole && empty_tags.is_empty() {
             through = Some(crate::Through::Caller);
-        } else if !whole && through.is_none() && !matches!(cur.kind, ExprKind::Ident(_)) {
+        } else if !whole && through.is_none() && !matches!(cur.kind, ExprKind::Ident(_)) && self.heap_deref_operand(cur).is_none() {
             through = Some(crate::Through::Element(Self::place_text(cur)));
         }
         // A part of a `mutate` parameter can be moved out (`let old = h.c`)
@@ -190,7 +183,8 @@ impl<'a> MirLowerer<'a> {
         let at = self.builder.current_span();
         let mut parts = Vec::new();
         self.linear_parts(&ty, 0, &mut parts);
-        self.builder.note_linear_write(crate::LinearWrite { value, at, shown, consume, through, parts, empty_tags, holds_nothing });
+        let payload = self.heap_deref_operand(target).is_some();
+        self.builder.note_linear_write(crate::LinearWrite { value, at, shown, consume, through, parts, empty_tags, holds_nothing, payload });
     }
 
     /// The byte ranges of a `ty` at `base` that hold something to consume.
@@ -259,25 +253,16 @@ impl<'a> MirLowerer<'a> {
         self.note_lent_replacement_record(replacement);
     }
 
-    /// Strip derefs that are borrows through a transparent `Owned`, leaving a
-    /// raw-pointer deref alone. `Owned<T>` is `T` to the checker, so `*p` names
-    /// the same storage as `p`; treating it as a place of its own left the
-    /// store matching no arm at all and silently dropped it (#737).
-    pub(crate) fn peel_owned_deref<'e>(&self, expr: &'e Expr) -> &'e Expr {
-        let mut cur = expr;
-        while let ExprKind::Unary {
-            op: rask_ast::expr::UnaryOp::Deref, operand,
-        } = &cur.kind {
-            let operand_is_raw = matches!(
-                self.ctx.lookup_raw_type(operand.id).map(|t| self.ctx.type_to_mir(&t)),
-                Some(MirType::RawPtr)
-            );
-            if operand_is_raw {
-                return cur;
-            }
-            cur = operand;
-        }
-        cur
+    /// `*b` on a `Heap`: the operand, when `expr` is one. The payload lives
+    /// in the block the box points at, so `*b` is a place of its own, not
+    /// the box.
+    pub(crate) fn heap_deref_operand<'e>(&self, expr: &'e Expr) -> Option<&'e Expr> {
+        let ExprKind::Unary { op: rask_ast::expr::UnaryOp::Deref, operand } = &expr.kind else { return None };
+        let heap = self
+            .ctx
+            .lookup_raw_type(operand.id)
+            .is_some_and(|t| matches!(self.ctx.type_to_mir(&t), MirType::Heap(_)));
+        heap.then_some(&**operand)
     }
 
     /// True when `expr` is a `Vec`.
@@ -990,12 +975,6 @@ impl<'a> MirLowerer<'a> {
 
             StmtKind::Assign { target, value, .. } => {
                 let reuses_old = self.ctx.field_reuses.contains(&stmt.id) || self.take_writes.contains(&stmt.id);
-                // mem.owned/OW3: `*p = v` writes through a borrow of a
-                // transparent `Owned`, so it names the same place as `p = v`.
-                // Left as a Deref target it matched no arm below and the store
-                // was dropped on the floor — native printed the old value back
-                // with no error at all (#737).
-                let target = self.peel_owned_deref(target);
                 self.note_lent_replacement(target, stmt.span);
                 // `c = if cond { c } else { new }`: on one way in the new value
                 // is the old one, on the other the old one is garbage. Which
@@ -1657,6 +1636,18 @@ impl<'a> MirLowerer<'a> {
                                 }
                             }
                         }
+                    }
+                    // `*b = v` on a `Heap` writes the payload: the value in
+                    // the block goes back first (a no-op on one moved out,
+                    // whose slot the take zeroed), and the box keeps the
+                    // block. Read as `b = v` it overwrote the box (#2637).
+                    ExprKind::Unary { op: UnaryOp::Deref, .. } if self.heap_deref_operand(target).is_some() => {
+                        let Some((MirOperand::Local(base), payload)) = self.place_addr(target)? else {
+                            return Err(LoweringError::InvalidConstruct("`*b = v` on a box with no block to write".into()));
+                        };
+                        let size = rask_layout::size_of(&payload, self.ctx.target());
+                        let val_op = self.as_slot_value(val_op, &payload);
+                        return self.store_into_place(base, 0, payload, size, None, val_op, val_ty, target, reuses_old, None);
                     }
                     // Deref assignment: *ptr = value → Store through pointer
                     ExprKind::Unary { op: UnaryOp::Deref, operand } => {
@@ -2324,9 +2315,10 @@ impl<'a> MirLowerer<'a> {
             self.emit_pointer_check(&addr, true, rask_layout::size_of(&ty, self.ctx.target()) as i64);
             return Ok(Some((addr, ty)));
         }
-        let peeled = self.peel_owned_deref(expr);
-        if !std::ptr::eq(peeled, expr) {
-            return self.place_addr(peeled);
+        // A `Heap` local already names its payload as a place (below), so
+        // `*b` is the same place as `b` here.
+        if let Some(boxed) = self.heap_deref_operand(expr) {
+            return self.place_addr(boxed);
         }
         match &expr.kind {
             ExprKind::Ident(name) => {

@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `*hb = v` writes a new payload into the box: the old payload goes back and
+// the box keeps its block. It is held to the rules of any write over a
+// place: not while a view reads the old payload, and not over a resource
+// still in the box. A box refilled after its resource moved out holds one
+// again (#2637).
+import memory.Heap
+
+struct Big { v: Vec<i64>, n: i64 }
+
+@resource
+struct Tok { id: i64 }
+
+extend Tok {
+    func done(take self) -> i64 {
+        return self.id
+    }
+}
+
+func written_under_view() {
+    mut hb: Heap<Big> = Heap(Big(v: Vec.new(), n: 2))
+    ensure drop(hb)
+    let r = *hb
+    *hb = Big(v: Vec.new(), n: 5)       // ERROR: `r` still reads the old payload [E0958]
+    println("{r.n}")
+}
+
+func resource_written_over() {
+    mut ht: Heap<Tok> = Heap(Tok(id: 3))
+    ensure drop(ht)
+    *ht = Tok(id: 4)                    // ERROR: the old `Tok` is never consumed [E0948]
+    mut t = *ht
+    println("{t.done()}")
+}
+
+func refilled_then_dropped() {
+    mut ht: Heap<Tok> = Heap(Tok(id: 3))
+    ensure drop(ht)                     // ERROR: the box holds the refill [E0823]
+    mut t = *ht
+    println("{t.done()}")
+    *ht = Tok(id: 4)
+}
+
+func main() {
+    written_under_view()
+    resource_written_over()
+    refilled_then_dropped()
+}

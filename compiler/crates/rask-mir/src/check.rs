@@ -326,7 +326,7 @@ pub enum Finding {
     /// A value that has to be consumed written over while still held.
     /// `through` is the link or element the place is reached through, which
     /// nothing can move the old value out of.
-    Overwritten { name: String, at: Span, consume: Vec<String>, through: Option<crate::Through> },
+    Overwritten { name: String, at: Span, consume: Vec<String>, through: Option<crate::Through>, payload: bool },
     /// A field written over, or emptied, at `at` while a view of it is
     /// still read afterwards.
     ViewReplaced { view: crate::View, at: Span, given: Option<views::Gone> },
@@ -913,7 +913,7 @@ impl Frame<'_> {
         // reports it there.
         let unnamed = self.func.linear_locals.get(&l).is_some_and(|o| o.discarded.is_some());
         if !unnamed && owes(state.get(&l).copied()) != Owes::No {
-            report(Finding::Overwritten { name: self.name_of(l), at, consume: self.consume_of(l), through: None });
+            report(Finding::Overwritten { name: self.name_of(l), at, consume: self.consume_of(l), through: None, payload: false });
         }
     }
 

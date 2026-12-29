@@ -3877,7 +3877,7 @@ impl<'a> MirLowerer<'a> {
         };
         let payload = *payload;
         let (root, path, kind) = match named {
-            Some(root) => (root, Self::place_text(operand), crate::ViewKind::Field),
+            Some(root) => (root, Self::place_text(operand), crate::ViewKind::Payload),
             None => {
                 let lent = match &block {
                     MirOperand::Local(b) => self.builder.view(*b).cloned(),

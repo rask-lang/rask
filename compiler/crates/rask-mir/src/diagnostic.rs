@@ -970,7 +970,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     ))
             }
 
-            ViewOutlivedReplace { name, path, viewed_at, element: true, given: None } => {
+            ViewOutlivedReplace { name, path, viewed_at, element: true, given: None, .. } => {
                 Diagnostic::error(format!("`{}` written while `{}` views one of its elements", path, name))
                     .with_code("E0958")
                     .with_primary(self.span, format!("this writes an element of `{}`, which may be the one `{}` reads", path, name))
@@ -982,7 +982,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_why("a binding of an element that isn't Copy is a view: it reads the element where the collection keeps it. The checker doesn't tell one index from another, so a write to any element of the collection while the view lives could be a write under it [mem.borrowing/E4, S5]".to_string())
             }
 
-            ViewOutlivedReplace { name, path, viewed_at, element, given: Some(gone) } => {
+            ViewOutlivedReplace { name, path, viewed_at, element, given: Some(gone), .. } => {
                 let owner = &gone.what;
                 let (verb, does) = if gone.freed { ("freed", "frees") } else { ("given away", "gives away") };
                 let (viewed, what_goes, reads) = if *element {
@@ -1005,7 +1005,19 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     })
             }
 
-            ViewOutlivedReplace { name, path, viewed_at, element: false, given: None } => {
+            ViewOutlivedReplace { name, path, viewed_at, payload: true, given: None, .. } => {
+                Diagnostic::error(format!("`{}` written over while `{}` views it", path, name))
+                    .with_code("E0958")
+                    .with_primary(self.span, format!("this replaces `{}`, freeing what `{}` reads", path, name))
+                    .with_secondary(*viewed_at, format!("`{}` views `{}` until its block ends", name, path))
+                    .with_fix(format!(
+                        "bind it with `mut {n} = {p}` to move the payload out before refilling the box, or use `({p}).clone()` to keep a copy",
+                        p = path, n = name
+                    ))
+                    .with_why("`let c = *h` is a view of the payload the box still holds, valid until its block ends, and the payload can't be replaced while it's held: that frees what the view reads. `mut c = *h` moves it out instead and leaves the box empty [mem.heap/HP3, mem.borrowing/S5]".to_string())
+            }
+
+            ViewOutlivedReplace { name, path, viewed_at, element: false, given: None, .. } => {
                 Diagnostic::error(format!("`{}` written over while `{}` views it", path, name))
                     .with_code("E0958")
                     .with_primary(self.span, format!("this replaces `{}`, freeing what `{}` reads", path, name))
@@ -1510,7 +1522,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_why("resource types must be explicitly consumed — this prevents resource leaks")
             }
 
-            LinearOverwritten { name, consume, through } => {
+            LinearOverwritten { name, consume, through, payload } => {
                 let d = Diagnostic::error(format!("`{}` still holds a value that has to be consumed", name))
                     .with_code("E0948")
                     .with_primary(self.span, "assigning here drops the old value without consuming it")
@@ -1540,6 +1552,10 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                             name, elem
                         ))
                         .with_fix("swap the whole element out with `vec.replace(i, new)` and consume the old one"),
+                    None if *payload => d.with_fix(format!(
+                        "move the old value out first, `mut old = {}`, consume `old`, then assign",
+                        name
+                    )),
                     None => d.with_fix(match consume.first() {
                         Some(call) => format!("consume it first: `{}`, then assign", call),
                         None => format!(
