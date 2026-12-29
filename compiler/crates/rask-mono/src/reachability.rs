@@ -205,6 +205,11 @@ pub struct Monomorphizer<'a> {
 
 use crate::symbols::MethodOwner;
 
+/// The length a stand-in binds a `comptime N` to. Any number lays the body
+/// out, and the move check doesn't read it; one, not zero, so no array in the
+/// body is empty.
+const STAND_IN_LEN: usize = 1;
+
 /// The owner an `extend` header writes: `extend One<A, B>` gives `One` with
 /// `["A", "B"]`, and `extend Wrap<Wrap<U>>` gives `Wrap` with `["U"]`, the
 /// names a call binds. `None` when the header binds nothing.
@@ -223,7 +228,7 @@ fn header_owner(target: &TypeExpr, header_params: Option<&[String]>) -> Option<M
     if params.is_empty() || target.name().is_none() {
         return None;
     }
-    Some(MethodOwner { params, template: target.clone(), bounds: Vec::new(), has_comptime_param: false })
+    Some(MethodOwner { params, template: target.clone(), bounds: Vec::new(), comptime_params: Vec::new() })
 }
 
 /// Methods declared directly by a type declaration or an `extend` block.
@@ -278,9 +283,10 @@ fn operator_filed_name(decl: &Decl, method: &FnDecl, conformance_interfaces: &Ha
 /// the fallback such a method had no parameters to bind and never got a
 /// per-receiver copy, so one `Wrapper_get` returning a word served
 /// `Wrapper<f64>` and `Wrapper<string>` alike (#916).
-/// `has_comptime_param` comes from the owning type's declaration, by
-/// identity: a program `Wide<comptime N>` shares its name with the stdlib's
-/// `Wide<T>` (#2540).
+/// `comptime` names the owning type's `comptime` parameters, taken from its
+/// declaration by identity: a program `Wide<comptime N>` shares its name with
+/// the stdlib's `Wide<T>` (#2540). A header that renames one (`extend
+/// Wide<M>`) has it by position.
 ///
 /// `types`, once the checker has run, gives an `extend` block the bounds its
 /// type's declaration puts on the header's parameters as well as its `where`
@@ -291,7 +297,7 @@ fn method_owner(
     target: &TypeExpr,
     parent_decl: &Decl,
     type_params: Option<&[String]>,
-    has_comptime_param: bool,
+    comptime: &[String],
     types: Option<&rask_check::TypeTable>,
 ) -> Option<MethodOwner> {
     let type_name = target.name()?;
@@ -304,10 +310,22 @@ fn method_owner(
             template: TypeExpr::generic(type_name.clone(), params.iter().map(TypeExpr::named).collect()),
             params: params.to_vec(),
             bounds: Vec::new(),
-            has_comptime_param: false,
+            comptime_params: Vec::new(),
         })
     })?;
-    owner.has_comptime_param = has_comptime_param;
+    let declared = type_params.unwrap_or_default();
+    owner.comptime_params = if target.args().is_empty() {
+        comptime.to_vec()
+    } else {
+        target
+            .args()
+            .iter()
+            .zip(declared)
+            .filter(|(_, d)| comptime.contains(d))
+            .filter_map(|(arg, _)| arg.bare_name().map(str::to_string))
+            .filter(|n| owner.params.contains(n))
+            .collect()
+    };
     owner.bounds = match &parent_decl.kind {
         DeclKind::Impl(i) => match types {
             Some(types) => rask_check::block_type_param_bounds(i, types),
@@ -334,12 +352,12 @@ fn register_method(
     let qualified = format!("{}_{}", type_name, method.name);
     let method = with_self_type(method, &TypeExpr::named(type_name.as_str()));
     let fallback = owner_params.get(&type_name).map(Vec::as_slice);
-    let has_comptime_param = match &parent_decl.kind {
-        DeclKind::Struct(s) => s.type_params.iter().any(|tp| tp.is_comptime),
-        DeclKind::Enum(e) => e.type_params.iter().any(|tp| tp.is_comptime),
-        _ => false,
+    let comptime: Vec<String> = match &parent_decl.kind {
+        DeclKind::Struct(s) => s.type_params.iter().filter(|tp| tp.is_comptime).map(|tp| tp.name.clone()).collect(),
+        DeclKind::Enum(e) => e.type_params.iter().filter(|tp| tp.is_comptime).map(|tp| tp.name.clone()).collect(),
+        _ => Vec::new(),
     };
-    if let Some(owner) = method_owner(target, parent_decl, fallback, has_comptime_param, None) {
+    if let Some(owner) = method_owner(target, parent_decl, fallback, &comptime, None) {
         method_owners.insert(qualified.clone(), owner);
     }
     let wrapped = Decl {
@@ -582,7 +600,7 @@ impl<'a> Monomorphizer<'a> {
             let type_name = typed.types.type_name(type_id);
             let self_owner = TypeExpr::named(type_name.as_str());
             let type_params = typed.types.get(type_id).map(|def| def.type_params());
-            let has_comptime_param = typed.types.get(type_id).is_some_and(|def| !def.comptime_params().is_empty());
+            let comptime = typed.types.get(type_id).map(|def| def.comptime_params().to_vec()).unwrap_or_default();
 
             for decl_id in decl_ids {
                 let Some(decl) = by_id.get(&decl_id) else { continue };
@@ -615,7 +633,7 @@ impl<'a> Monomorphizer<'a> {
                     // `Staged<f64>` finds the parameters to copy the body at.
                     // The owning type's parameters come from the checker: by
                     // name, a program `Staged<T>` and the stdlib's are one.
-                    match method_owner(&target, decl, type_params, has_comptime_param, Some(&typed.types)) {
+                    match method_owner(&target, decl, type_params, &comptime, Some(&typed.types)) {
                         Some(owner) => self.symbols.owners.insert(qualified.clone(), owner),
                         None => self.symbols.owners.remove(&qualified),
                     };
@@ -818,58 +836,59 @@ impl<'a> Monomorphizer<'a> {
     /// is checked once as written, whatever its callers pick and whether or
     /// not anything calls it. Code generation skips stand-ins
     /// (`MonoFunction::stand_in`).
+    ///
+    /// A `comptime N` is a number, not a type: an array's length must be one
+    /// to lay it out, so the stand-in binds it to `STAND_IN_LEN`. Skipping
+    /// such a function left a use-after-move in its body unreported until
+    /// something called it (#2621).
     pub fn add_generic_stand_ins(&mut self) {
         for decl in self.decls {
             let DeclKind::Fn(f) = &decl.kind else { continue };
             let params = rask_ast::type_params::signature_type_param_names(f);
-            // A `comptime N` has no abstract stand-in: an array's length must
-            // be a number to lay it out.
-            if f.body_lives_elsewhere()
-                || params.is_empty()
-                || f.type_params.iter().any(|tp| tp.is_comptime)
-                || rask_stdlib::is_stdlib_span(decl.span)
-            {
+            if f.body_lives_elsewhere() || params.is_empty() || rask_stdlib::is_stdlib_span(decl.span) {
                 continue;
             }
-            self.enqueue_stand_in(self.fn_symbol(f), &params);
+            let comptime: Vec<String> =
+                f.type_params.iter().filter(|tp| tp.is_comptime).map(|tp| tp.name.clone()).collect();
+            self.enqueue_stand_in(self.fn_symbol(f), &params, &comptime);
         }
         // A method binds its owner's parameters first (`Box<T>` in
-        // `extend Box<T>`), then its own, the order `method_call` uses. A
-        // `comptime N` on either side rules it out, as for functions.
-        let mut methods: Vec<(String, Vec<String>)> = self
+        // `extend Box<T>`), then its own, the order `method_call` uses.
+        let mut methods: Vec<(String, Vec<String>, Vec<String>)> = self
             .method_table
             .iter()
             .filter_map(|(name, d)| {
                 let DeclKind::Fn(f) = &d.kind else { return None };
-                if f.body_lives_elsewhere()
-                    || f.type_params.iter().any(|tp| tp.is_comptime)
-                    || rask_stdlib::is_stdlib_span(d.span)
-                {
+                if f.body_lives_elsewhere() || rask_stdlib::is_stdlib_span(d.span) {
                     return None;
                 }
                 let owner = self.symbols.owners.get(name);
-                if owner.is_some_and(|o| o.has_comptime_param) {
-                    return None;
-                }
+                let mut comptime = owner.map(|o| o.comptime_params.clone()).unwrap_or_default();
+                comptime.extend(f.type_params.iter().filter(|tp| tp.is_comptime).map(|tp| tp.name.clone()));
                 let owner = owner.map(|o| o.params.clone()).unwrap_or_default();
                 let own = rask_ast::type_params::signature_type_param_names(f);
                 let params: Vec<String> =
                     owner.iter().cloned().chain(own.into_iter().filter(|p| !owner.contains(p))).collect();
-                (!params.is_empty()).then(|| (name.clone(), params))
+                (!params.is_empty()).then(|| (name.clone(), params, comptime))
             })
             .collect();
         methods.sort();
-        for (name, params) in methods {
-            self.enqueue_stand_in(name, &params);
+        for (name, params, comptime) in methods {
+            self.enqueue_stand_in(name, &params, &comptime);
         }
     }
 
     /// The stand-in's symbol carries a suffix of its own: its arguments are
     /// parameter names, and `Duo<Output>` at a parameter called `Output`
     /// mangles the same as `Duo` at the stdlib's `Output` struct.
-    fn enqueue_stand_in(&mut self, name: String, params: &[String]) {
-        let type_args: Vec<TypeBinding> =
-            params.iter().map(|p| TypeBinding::new(p.clone(), Type::UnresolvedNamed(p.clone()))).collect();
+    fn enqueue_stand_in(&mut self, name: String, params: &[String], comptime: &[String]) {
+        let type_args: Vec<TypeBinding> = params
+            .iter()
+            .map(|p| {
+                let ty = if comptime.contains(p) { Type::Len(STAND_IN_LEN) } else { Type::UnresolvedNamed(p.clone()) };
+                TypeBinding::new(p.clone(), ty)
+            })
+            .collect();
         let key = format!("{}{}", mangle_name(&name, &type_args, self.typed.map(|t| &t.types)), crate::STAND_IN_SUFFIX);
         if self.seen.contains_key(&key) {
             return;
