@@ -145,6 +145,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
@@ -217,6 +218,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
@@ -302,6 +304,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
@@ -392,6 +395,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let main_fn = MirFunction {
@@ -459,6 +463,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
@@ -531,6 +536,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let main_fn = MirFunction {
@@ -596,6 +602,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
@@ -695,6 +702,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
@@ -812,6 +820,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
@@ -904,6 +913,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let run_fn = MirFunction {
@@ -995,6 +1005,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
@@ -1072,6 +1083,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
@@ -1164,6 +1176,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
@@ -1242,6 +1255,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
@@ -1320,6 +1334,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
@@ -1393,6 +1408,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
@@ -1483,6 +1499,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mono = mono_with_point_struct();
@@ -1571,6 +1588,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mono = mono_with_point_struct();
@@ -1658,6 +1676,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mono = mono_with_result_enum();
@@ -1759,6 +1778,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mono = mono_with_result_enum();
@@ -1846,6 +1866,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mono = mono_with_point_struct();
@@ -1928,6 +1949,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
@@ -2012,6 +2034,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
@@ -2092,6 +2115,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
@@ -2173,6 +2197,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
@@ -2254,6 +2279,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
@@ -2343,6 +2369,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mono = mono_with_point_struct();
@@ -2430,6 +2457,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mono = mono_with_result_enum();
@@ -2526,6 +2554,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
@@ -2608,6 +2637,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
@@ -2687,6 +2717,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
@@ -2768,6 +2799,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
@@ -2851,6 +2883,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = gen_with_stdlib();
@@ -2930,6 +2963,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = gen_with_stdlib();
@@ -2999,6 +3033,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let caller_fn = MirFunction {
@@ -3064,6 +3099,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = gen_with_stdlib();
@@ -3182,6 +3218,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let main_fn = MirFunction {
@@ -3263,6 +3300,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
@@ -3361,6 +3399,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let main_fn = MirFunction {
@@ -3454,6 +3493,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
@@ -3555,6 +3595,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let make_fn = MirFunction {
@@ -3633,6 +3674,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let main_fn = MirFunction {
@@ -3707,6 +3749,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
@@ -3798,6 +3841,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let main_fn = MirFunction {
@@ -3880,6 +3924,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
@@ -3981,6 +4026,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let outer_fn = MirFunction {
@@ -4067,6 +4113,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let main_fn = MirFunction {
@@ -4152,6 +4199,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let all_fns = [inner_fn.clone(), outer_fn.clone(), main_fn.clone()];
@@ -4246,6 +4294,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let main_fn = MirFunction {
@@ -4349,6 +4398,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let all_fns = [closure_fn.clone(), main_fn.clone()];
@@ -4446,6 +4496,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let sub_fn = MirFunction {
@@ -4522,6 +4573,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let main_fn = MirFunction {
@@ -4621,6 +4673,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let all_fns = [add_fn.clone(), sub_fn.clone(), main_fn.clone()];

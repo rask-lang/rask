@@ -115,6 +115,7 @@ fn flags_of(command: &str) -> Option<&'static [Flag]> {
         "fmt" => &[("--check", SWITCH), ("-w", SWITCH), ("--write", SWITCH)],
         "claims" => &[("--since", VALUE), ("--mutate", SWITCH)],
         "api" => &[("--all", SWITCH)],
+        "annotate" => &[("--diff", VALUE), ("--all", SWITCH)],
         "lint" => &[("--rule", VALUE), ("--exclude", VALUE)],
         "bindc" => &[("-o", VALUE), ("--check", VALUE), ("--hiding", VALUE)],
         "help" => &[("--snippet", SWITCH)],

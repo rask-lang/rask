@@ -54,6 +54,7 @@ pub fn print_usage() {
             ("benchmark", "<file>", "Run the benchmarks in a file"),
             ("api", "[file | dir]", "A module's public API"),
             ("claims", "[dir]", "A package's claims and their verdicts"),
+            ("annotate", "<file | dir>", "Show what the compiler inferred beside the source or a diff"),
             ("unsafe", "<file | dir>", "Report unsafe operations by category"),
             ("mcp", "", "Serve these commands to a coding agent (MCP)"),
             ("test-specs", "[dir]", "Run spec documentation tests"),
@@ -689,6 +690,25 @@ pub fn print_typecheck_help() {
     println!("{}", output::section_header("Options:"));
     println!("  {}  Output type information as structured JSON", output::arg("--json"));
     println!("  {}  Print the type table and expression types", output::arg("--verbose, -v"));
+}
+
+pub fn print_annotate_help() {
+    println!("{}", output::section_header("Annotate"));
+    println!();
+    println!("Show what the compiler knows and the source doesn't say: values moved");
+    println!("into calls, what escaping closures carry, the copies an untyped function");
+    println!("was checked at, and effects. Read-only; the code must check first.");
+    println!();
+    println!("{}: {} {} {}", "Usage".yellow(),
+        output::command("rask"),
+        output::command("annotate"),
+        output::arg("<file.rk | dir> [--diff <rev>] [--all] [--json]"));
+    println!();
+    println!("{}", output::section_header("Options:"));
+    println!("  {}  Annotate the change against a git revision, with a drift", output::arg("--diff <rev>"));
+    println!("                section for unchanged lines whose meaning changed");
+    println!("  {}         Also show reading aids such as [pure]", output::arg("--all"));
+    println!("  {}        Output annotations as structured JSON", output::arg("--json"));
 }
 
 pub fn print_unsafe_help() {

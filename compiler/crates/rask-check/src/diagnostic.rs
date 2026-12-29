@@ -3049,7 +3049,7 @@ impl ToDiagnostic for crate::TypeError {
 
             ResourceInterfaceWithoutTake { name, span } => {
                 Diagnostic::error(format!("`@resource interface {name}` has no `take self` method a box can call"))
-                    .with_code("E1017")
+                    .with_code("E1018")
                     .with_primary(*span, format!("an `any {name}` has to be consumed, and nothing here consumes it"))
                     .with_fix(format!("declare the method that ends a value's life, e.g. `func close(take self) -> void or IoError`, or drop `@resource` if `any {name}` needn't be consumed"))
                     .with_why("the box of a `@resource` interface is linear: it's consumed by calling one of the interface's `take self` methods through it. With none, every box would be an error the moment it was made. A method that mentions `Self` or has type parameters of its own can't be called through a box, so it doesn't count [type.interfaces/TR20]")
@@ -3764,6 +3764,17 @@ impl ToDiagnostic for crate::TypeError {
                     .with_primary(*span, label)
                     .with_fix("move it, or borrow it where a copy was wanted")
                     .with_why("a clone copies the handle's pointer, and then both copies would free the same block")
+            }
+            CloneMissing { ty, field, span } => {
+                let label = match field {
+                    Some((name, fty)) => format!("`{}` has no `clone` because `{}` is a `{}`, which can't be cloned", ty, name, fty),
+                    None => format!("`{}` has no `clone`", ty),
+                };
+                Diagnostic::error(format!("`{}` can't be cloned", ty))
+                    .with_code("E1016")
+                    .with_primary(*span, label)
+                    .with_fix(format!("write `func clone(self) -> {}` in an `extend {}` block, or move the value instead", ty, ty))
+                    .with_why("a struct or enum derives `clone` only when every field can be cloned; without one, a copy would share the original's heap memory")
             }
             TakeFromSharedBox { payload, span } => {
                 Diagnostic::error(format!("`take` on a `Shared<{}>`", payload))

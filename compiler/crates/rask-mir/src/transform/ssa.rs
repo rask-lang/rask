@@ -421,6 +421,14 @@ fn rename_stmt(
             rename_operand(index, version_stack, num_orig_locals);
             rename_operand(value, version_stack, num_orig_locals);
         }
+        // Writes through `dst`'s address, like `ArrayStore`: a use, not a def.
+        MirStmtKind::LaneOp { dst, left, right, .. } => {
+            *dst = current_version(*dst, version_stack, num_orig_locals);
+            rename_operand(left, version_stack, num_orig_locals);
+            if let Some(crate::LaneRight::Vector(r) | crate::LaneRight::Scalar(r)) = right {
+                rename_operand(r, version_stack, num_orig_locals);
+            }
+        }
         MirStmtKind::GlobalRef { dst, .. } => {
             let orig = dst.0 as usize;
             if orig < num_orig_locals {
@@ -937,6 +945,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         }
     }
 
@@ -1174,6 +1183,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
         construct(&mut func);
 

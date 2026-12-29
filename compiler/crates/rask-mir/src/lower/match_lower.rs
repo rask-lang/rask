@@ -1958,6 +1958,7 @@ impl<'a> MirLowerer<'a> {
                 bound: None,
                 mutable: false,
                 kind: crate::ViewKind::Field,
+                bound_out_of: None,
                 by_instance: false,
             })
         });
@@ -1980,9 +1981,10 @@ impl<'a> MirLowerer<'a> {
             if field.is_none() && !payloads {
                 continue;
             }
+            let bound_out_of = field.is_none().then(|| held.path.clone());
             let path = field.unwrap_or_else(|| name.clone());
             let ty = self.ctx.type_defs.display_type_names(&t).to_string();
-            self.builder.note_view(local, crate::View { path, ty, bound: Some((name, pattern.span)), ..held.clone() });
+            self.builder.note_view(local, crate::View { path, ty, bound: Some((name, pattern.span)), bound_out_of, ..held.clone() });
         }
     }
 
@@ -2383,6 +2385,10 @@ impl<'a> MirLowerer<'a> {
         loop {
             match &base.kind {
                 ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => base = object,
+                // `o!!`, `o!.bag`, `(o ?? x).bag`: the payload is still `o`'s
+                // (#2561). A `??` may yield its owned fallback instead, but
+                // not knowing which, the read is `o`'s.
+                ExprKind::Unwrap { expr, .. } | ExprKind::NullCoalesce { value: expr, .. } => base = expr,
                 // `*h` on a `Heap` borrows the block (HP3): what a pattern
                 // binds out of it is still `h`'s, as with `match h`.
                 ExprKind::Unary { op: rask_ast::expr::UnaryOp::Deref, operand }

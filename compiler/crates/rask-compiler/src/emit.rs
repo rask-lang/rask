@@ -923,6 +923,24 @@ fn self_travels_by_value(ty: &rask_mir::MirType) -> bool {
     !matches!(ty, rask_mir::MirType::Ptr) && !ty.passed_by_address()
 }
 
+/// The fields, `physics.steps`, that bytes `off..off + len` of a struct laid
+/// out by `layouts[layout]` sit in: as deep as one field still holds them all.
+fn field_path(layouts: &[rask_layout::StructLayout], layout: usize, off: u32, len: u32) -> Option<String> {
+    let field = layouts
+        .get(layout)?
+        .fields
+        .iter()
+        .find(|f| f.offset <= off && off.saturating_add(len) <= f.offset + f.size)?;
+    let deeper = (field.offset != off || field.size != len)
+        .then(|| rask_layout::struct_index_for(&field.ty, layouts))
+        .flatten()
+        .and_then(|inner| field_path(layouts, inner, off - field.offset, len));
+    Some(match deeper {
+        Some(rest) => format!("{}.{}", field.name, rest),
+        None => field.name.clone(),
+    })
+}
+
 /// What the ownership check on MIR finds (v0.8 part B, #2123). A generic
 /// body lowered at several instances reports each mistake once.
 pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> {
@@ -1208,20 +1226,23 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 }
                 Finding::Discarded { ty, at } => (K::ResourceDiscardedAsStatement { type_name: ty }, at),
                 Finding::NotConsumed { name, at, heap: true, .. } => (K::OwnedNotConsumed { name }, at),
-                Finding::NotConsumed { name, at, on_try: Some(acquired_at), consume, .. } => {
-                    (K::ResourceLeaksOnTry { name, acquired_at, consume }, at)
+                Finding::NotConsumed { name, at, on_try: Some(acquired_at), consume, borrows, .. } => {
+                    (K::ResourceLeaksOnTry { name, acquired_at, consume, borrows }, at)
                 }
                 Finding::NotConsumed { name, at, opaque: Some(where_), .. } => (K::ResourceNotConsumedOpaque { name, where_ }, at),
                 Finding::NotConsumed { name, at, consume, maybe, .. } => (K::ResourceNotConsumed { name, consume, maybe }, at),
-                Finding::ViewReplaced { view, at, given } => (
+                Finding::ViewReplaced { view, at, read, given } => (
                     K::ViewOutlivedReplace {
                         given,
+                        read_at: read,
                         name: view.bound.as_ref().map(|(n, _)| n.clone()).unwrap_or_else(|| view.path.clone()),
                         viewed_at: view.bound.as_ref().map(|(_, s)| *s).unwrap_or(view.at),
                         element: matches!(view.kind, ViewKind::Element { .. }),
-                        path: match view.kind {
-                            ViewKind::Element { holder, .. } => holder,
-                            ViewKind::Field | ViewKind::Box { .. } => view.path,
+                        payload: view.bound_out_of.is_some(),
+                        path: match (view.kind, view.bound_out_of) {
+                            (ViewKind::Element { holder, .. }, _) => holder,
+                            (_, Some(place)) => place,
+                            (ViewKind::Field | ViewKind::Box { .. }, None) => view.path,
                         },
                     },
                     at,
@@ -1469,7 +1490,11 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 Finding::SideBound { name, at, other, other_at, function_value } => {
                     (K::SideTaskBound { name, other, other_span: other_at, function_value }, at)
                 }
-                Finding::CaptureHeld { name, holder, captured_at, second_closure, lent_by_call, at } => {
+                Finding::CaptureHeld { name, part, holder, captured_at, second_closure, lent_by_call, at } => {
+                    let name = match part.and_then(|(sid, off, len)| field_path(layouts, sid.id as usize, off, len)) {
+                        Some(fields) => format!("{name}.{fields}"),
+                        None => name,
+                    };
                     (K::MutableCaptureConflict { name, holder, captured_at, second_closure, lent_by_call }, at)
                 }
                 Finding::SideConflict { name, at, other_writes, other_at } => {
@@ -1551,8 +1576,16 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
     // Each error with the unit that found it: a function, or a caller's
     // blame of an instance it calls.
     let mut errors: Vec<(rask_mir::check::error::OwnershipErrorKind, Span, (usize, Option<usize>))> = Vec::new();
+    // One E0878 per closure: each instance of a generic body finds the same
+    // clash, at a statement whose span can differ with the type.
+    let mut held_by = HashSet::new();
     for (i, found) in findings.iter().enumerate() {
         for f in found.iter().filter(|f| !blamed_on_caller(&functions[i], f)) {
+            if let rask_mir::check::Finding::CaptureHeld { holder, captured_at, .. } = f {
+                if !held_by.insert((holder.clone(), *captured_at)) {
+                    continue;
+                }
+            }
             if seen.insert(f.clone()) {
                 let (kind, span) = convert(f.clone());
                 errors.push((kind, span, (i, None)));

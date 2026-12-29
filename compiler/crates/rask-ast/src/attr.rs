@@ -176,6 +176,14 @@ pub const COMPILER_ATTRS: &[(&str, ArgForm, Writer, &[Site])] = &[
     ("native", ArgForm::Exprs, Writer::Stdlib, FUNCS),
     ("builtin", ArgForm::Exprs, Writer::Stdlib, FUNCS),
     ("unimplemented", ArgForm::Exprs, Writer::Stdlib, FUNCS),
+    // A function of one type parameter `T`, every parameter and the result
+    // a `T`, that also takes `Lanes<T, N>` arguments and runs once per lane
+    // (`min`, `max`: type.simd/MM1)
+    ("lanewise", ArgForm::Exprs, Writer::Stdlib, FUNCS),
+    // `@broadcast("else")`: the parameter named takes a scalar where it is
+    // declared a vector, and the scalar fills every lane (`Lanes.where`:
+    // type.simd/A3)
+    ("broadcast", ArgForm::Exprs, Writer::Stdlib, FUNCS),
     // Stdlib declarations: effects a body can't show (comp.advanced/EF1,
     // comp.effects/FX1)
     ("grows", ArgForm::Exprs, Writer::Stdlib, FUNCS),

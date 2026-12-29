@@ -51,11 +51,8 @@ pub enum Expectation {
 /// Where a `compile-fail` block is expected to be rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailStage {
-    Lex,
-    Parse,
-    Resolve,
-    Typecheck,
-    Ownership,
+    /// The pass that has to raise the first error, named as the driver tags it.
+    At(rask_diagnostics::Stage),
     /// The rule is specified and not implemented: the block compiles today and
     /// shouldn't. Expected to "fail" by being accepted, and flips loudly when
     /// the check lands — the `pending_features.txt` idea, for a spec block.
@@ -64,24 +61,15 @@ pub enum FailStage {
 
 impl FailStage {
     pub fn parse(s: &str) -> Option<FailStage> {
-        Some(match s {
-            "lex" => FailStage::Lex,
-            "parse" => FailStage::Parse,
-            "resolve" => FailStage::Resolve,
-            "typecheck" => FailStage::Typecheck,
-            "ownership" => FailStage::Ownership,
-            "unbuilt" => FailStage::Unbuilt,
-            _ => return None,
-        })
+        if s == "unbuilt" {
+            return Some(FailStage::Unbuilt);
+        }
+        rask_diagnostics::Stage::from_name(s).map(FailStage::At)
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            FailStage::Lex => "lex",
-            FailStage::Parse => "parse",
-            FailStage::Resolve => "resolve",
-            FailStage::Typecheck => "typecheck",
-            FailStage::Ownership => "ownership",
+            FailStage::At(stage) => stage.name(),
             FailStage::Unbuilt => "unbuilt",
         }
     }
@@ -319,7 +307,7 @@ mod tests {
         );
         assert_eq!(
             parse_single("<!-- test: compile-fail: typecheck -->"),
-            Some(Expectation::CompileFail(FailStage::Typecheck)),
+            Some(Expectation::CompileFail(FailStage::At(rask_diagnostics::Stage::Typecheck))),
         );
         assert_eq!(
             parse_single("<!-- test: compile-fail: unbuilt -->"),
@@ -386,7 +374,7 @@ let x: i32 = "bad"
         assert_eq!(tests.len(), 2);
         assert_eq!(tests[0].expectation, Expectation::Compile);
         assert!(tests[0].code.contains("func add"));
-        assert_eq!(tests[1].expectation, Expectation::CompileFail(FailStage::Typecheck));
+        assert_eq!(tests[1].expectation, Expectation::CompileFail(FailStage::At(rask_diagnostics::Stage::Typecheck)));
     }
 
     #[test]

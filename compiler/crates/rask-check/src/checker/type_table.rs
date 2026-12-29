@@ -4592,6 +4592,17 @@ impl TypeTable {
         (self.stdlib_mode && name == LANES).then_some(self.lanes_id).flatten()
     }
 
+    /// The parameters a type is declared with: its own, or `T` and `N` for
+    /// the `Lanes` stand-in, which has no declaration to carry them. An
+    /// `extend Lanes<bool, N>` header is read against these, so it binds `N`
+    /// and pins the lane type (type.simd/K2).
+    pub fn declared_type_params(&self, id: TypeId) -> Vec<String> {
+        if Some(id) == self.lanes_id {
+            return vec!["T".to_string(), "N".to_string()];
+        }
+        self.get(id).map(|d| d.type_params().to_vec()).unwrap_or_default()
+    }
+
     /// The methods the stdlib declares for every `Lanes<T, N>`.
     pub fn lanes_methods(&self) -> &[MethodSig] {
         match self.lanes_id.and_then(|id| self.get(id)) {

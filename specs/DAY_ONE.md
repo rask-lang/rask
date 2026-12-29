@@ -16,13 +16,13 @@ This page is a budget. If it stops fitting on a page, the language got bigger �
 
 3. **`func` and `extend`.** Functions; methods live in `extend Type` blocks. `public` is the only export marker.
 
-4. **Parameter modes.** Read-only by default. `mutate` marks mutable access at both ends — `func f(mutate x: T)` and `f(mutate x)`. `take` consumes; callers may write `own x` for emphasis. Receivers are never marked.
+4. **Parameter modes.** Read-only by default. `mutate` marks mutable access at both ends — `func f(mutate x: T)` and `f(mutate x)`. `take` consumes, and nothing marks it at the call: `rask annotate` shows `moves x` there. Receivers are never marked.
 
 5. **Errors are values.** `T or E` in the return type. `try x` propagates the error to the caller. `catch` handles it here, binder mandatory — a value (`x catch e => f(e)`, or `x catch _ => v` when the error is dropped), or an exit written where it happens (`x catch _ => return E`). `!` panics with the error's message. No exceptions.
 
 6. **Optionals.** `T?` is "value or absent." `if x? as v` tests and binds; `x ?? v` supplies a value instead; `try x` propagates the absence. `try` is shared with errors; the fallback word is not — `?` marks something missing, `catch` something failed.
 
-7. **Collections.** `Vec<T>` and `Map<K, V>`. Read an element inline (`v[i].field`) or through a view (`let r = v[i]`, read-only until the block ends). Write inline or with `with v[i] as x { ... }` for several statements.
+7. **Collections.** `Vec<T>` and `Map<K, V>`. Read an element inline (`v[i].field`) or through a view (`let r = v[i]`, read-only until its last use). Write inline or with `with v[i] as x { ... }` for several statements.
 
 8. **Strings.** `string` is immutable and copies freely. Interpolation: `"hi {name}"`.
 

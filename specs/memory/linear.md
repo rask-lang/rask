@@ -217,7 +217,7 @@ WHY: Linear values can be consumed exactly once. A second consumption
 | `take` parameter | L7 | Arrives owed; the body's first statement commits it |
 | `take self` method of the linear type | — | The method is the consumption, so L7 doesn't apply to `self` |
 | Closure captures a linear value | L2 | A closure may run any number of times, so its body can't consume a capture (`mem.closures/CM4`, E0891), and one that outlives its frame can't carry a linear value at all (E0913). The value comes in as a `take` parameter instead |
-| Converting a linear value to `any I` | L1 | Compile error unless `I` is a `@resource interface`: the box's release calls nothing on it, so it would go unconsumed (`type.interfaces/TR19`, E1016). A `T: I` type parameter keeps the obligation. An `any I` of a `@resource interface` is linear itself, consumed by one of `I`'s `take self` methods (`type.interfaces/TR20`) |
+| Converting a linear value to `any I` | L1 | Compile error unless `I` is a `@resource interface`: the box's release calls nothing on it, so it would go unconsumed (`type.interfaces/TR19`, E1017). A `T: I` type parameter keeps the obligation. An `any I` of a `@resource interface` is linear itself, consumed by one of `I`'s `take self` methods (`type.interfaces/TR20`) |
 | Handing a linear value to a task | L5 | `spawn { … file.close() … }` — the task block captures it and, running once, consumes it on every path (`conc.async/S6`) |
 
 ## See Also

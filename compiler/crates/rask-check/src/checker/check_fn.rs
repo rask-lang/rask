@@ -867,6 +867,7 @@ impl TypeChecker {
             // control never reaches past it. One a `break` leaves falls
             // through, and a function ending there has no value to give.
             StmtKind::Loop { label, body } => !Self::loop_can_break(label.as_deref(), body),
+            StmtKind::ComptimeIf(_) => self.blanked_branches.contains(&stmt.id),
             _ => false,
         }
     }

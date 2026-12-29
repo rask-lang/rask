@@ -45,6 +45,59 @@ func freed(take o: Circle?) -> usize {
     return t!.len()
 }
 
+func defaulted_whole(take w: Circle?) -> usize {
+    mut w2 = w
+    let t = (w2 ?? Circle(r: 0.0, tags: Vec.new())).tags
+    // ERROR: writing over `w2` frees the tags `t` may view (#2599) [E0958]
+    w2 = none
+    return t.len()
+}
+
+func field_unwrapped() -> usize {
+    mut h = Holder(name: "h", o: Circle(r: 1.0, tags: ["a"]))
+    let t = h.o!.tags
+    // ERROR: writing over `h.o` frees the tags `t` views (#2638) [E0958]
+    h.o = none
+    return t.len()
+}
+
+func field_defaulted() -> usize {
+    mut h = Holder(name: "h", o: Circle(r: 1.0, tags: ["a"]))
+    let t = (h.o ?? Circle(r: 0.0, tags: Vec.new())).tags
+    // ERROR: writing over `h.o` frees the tags `t` may view (#2638) [E0958]
+    h.o = none
+    return t.len()
+}
+
+func tuple_defaulted() -> usize {
+    mut pair: (Circle?, i64) = (Circle(r: 1.0, tags: ["a"]), 1)
+    let t = (pair.0 ?? Circle(r: 0.0, tags: Vec.new())).tags
+    // ERROR: writing over `pair.0` frees the tags `t` may view (#2638) [E0958]
+    pair.0 = none
+    return t.len()
+}
+
+func of_element() -> usize {
+    mut hs: Vec<Holder> = Vec.new()
+    hs.push(Holder(name: "h", o: Circle(r: 1.0, tags: ["a"])))
+    let t = hs[0].o?.tags
+    // ERROR: writing over `hs[0].o` frees the tags `t` views (#2664) [E0958]
+    hs[0].o = none
+    return t!.len()
+}
+
+struct Outer {
+    inner: Holder?
+}
+
+func two_levels() -> usize {
+    mut o = Outer(inner: Holder(name: "h", o: Circle(r: 1.0, tags: ["a"])))
+    let t = o.inner?.o?.tags
+    // ERROR: writing over `o.inner` frees the tags `t` views (#2665) [E0958]
+    o.inner = none
+    return t!.len()
+}
+
 // Fine: the view's last use comes before the write.
 func view_ended() -> usize {
     mut h = Holder(name: "h", o: Circle(r: 1.0, tags: ["a"]))
