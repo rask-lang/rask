@@ -93,7 +93,7 @@ The `as any Interface` cast marks the allocation site (TR5).
 | **TR14: Scope cleanup** | When `any Interface` goes out of scope: call the vtable's `drop_fn(data_ptr)` if non-null, then free the heap allocation |
 | **TR15: discard** | `discard` on `any Interface` triggers the same cleanup as scope exit |
 | **TR16: Collection cleanup** | Dropping a collection of `any Interface` values drops each element individually through its vtable before freeing the collection |
-| **TR19: No linear value in a box** | A box's release (TR14) calls nothing on what it holds, so a value that has to be consumed (`mem.linear`), a `@resource` struct or anything holding one, can't become an `any I`. Converting one is a compile error (E1017), wherever the conversion is: an `as`, a coercion, the box a `try` makes into `any Error`. A lent box for a borrowing `any I` parameter releases nothing and is fine. Generic code keeps the type, so a `T: I` parameter given a `Conn` is still a `Conn` the caller has to close. In a generic body the conversion is judged per call, with the concrete type |
+| **TR19: No linear value in a box** | A box's release (TR14) calls nothing on what it holds, so a value that has to be consumed (`mem.linear`), a `@resource` struct or anything holding one, can't become an `any I`. Converting one is a compile error (E1020), wherever the conversion is: an `as`, a coercion, the box a `try` makes into `any Error`. A lent box for a borrowing `any I` parameter releases nothing and is fine. Generic code keeps the type, so a `T: I` parameter given a `Conn` is still a `Conn` the caller has to close. In a generic body the conversion is judged per call, with the concrete type |
 
 ## Crossing Tasks
 
