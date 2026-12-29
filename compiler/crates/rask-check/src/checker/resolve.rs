@@ -2625,7 +2625,7 @@ impl TypeChecker {
         };
         if let Err(e) = self
             .reject_int_float_mix(method, ty, &elem, span)
-            .and_then(|()| self.unify_lane_scalar(&elem, ty, span).map(drop))
+            .and_then(|()| self.unify(&elem, ty, span).map(drop))
         {
             let _ = self.unify(ret, &answer, span);
             return Some(Err(e));
@@ -2933,7 +2933,8 @@ impl TypeChecker {
         // lowering stopped seeing the constructor and sent on a null handle.
         match (type_name, method) {
             ("Channel", "buffered") if args.len() == 1 => {
-                self.unify(&args[0], &Type::U64, span)?;
+                let capacity = self.method_arg(call_node, 0);
+                self.coerce_arg(&Type::U64, &args[0], capacity, span)?;
                 let ends = self.channel_ends(&inner_args);
                 self.unify(ret, &ends, span)
             }
@@ -3919,21 +3920,10 @@ impl TypeChecker {
         let arg = self.resolve_named(&self.ctx.apply(arg));
         match arg {
             Type::SimdVector { .. } => self.unify(ty, &arg, span),
-            _ => self.unify_lane_scalar(elem, &arg, span),
+            // A scalar broadcast to every lane has the lane type itself
+            // (type.simd/A2).
+            _ => self.unify(elem, &arg, span),
         }
-    }
-
-    /// A scalar broadcast to every lane has the lane type itself
-    /// (type.simd/A2). `unify` lets integers of one signedness meet at
-    /// different widths, which here put an `i64` into `i32` lanes and kept
-    /// the low bits.
-    fn unify_lane_scalar(&mut self, elem: &Type, scalar: &Type, span: Span) -> Result<bool, TypeError> {
-        let progress = self.unify(elem, scalar, span)?;
-        let (want, got) = (self.ctx.apply(elem), self.ctx.apply(scalar));
-        if want != got && Self::integer_is_signed(&want).is_some() && Self::integer_is_signed(&got).is_some() {
-            return Err(TypeError::Mismatch { expected: want, found: got, span, convert: Default::default() });
-        }
-        Ok(progress)
     }
 
     pub(super) fn resolve_float_method(

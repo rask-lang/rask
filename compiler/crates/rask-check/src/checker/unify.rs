@@ -1020,18 +1020,14 @@ impl TypeChecker {
             return Ok(false);
         }
         match self.container_elem_type(&resolved) {
-            // Directional: the source's element fills the item. Plain unify
-            // accepts integer narrowing either way round, so a body that pinned
-            // the item to `i32` before an `i64` source settled went unreported
-            // and native truncated the value.
-            ContainerElem::Known(found) => match self
-                .check_fits(&found, &elem, span)
-                .and_then(|_| self.unify(&elem, &found, span))
-            {
+            // The item is the element itself, so the two match exactly: a body
+            // that pinned the item to `i32` before an `i64` source settled
+            // would read each element at the wrong width.
+            ContainerElem::Known(found) => match self.unify(&elem, &found, span) {
                 Ok(_) => Ok(true),
                 // The body pinned the item before the source settled, so a plain
                 // mismatch would name the use's type as what the loop expects.
-                Err(TypeError::Mismatch { .. } | TypeError::NarrowingNeedsPolicy { .. }) => Err(TypeError::LoopItemMismatch {
+                Err(TypeError::Mismatch { .. }) => Err(TypeError::LoopItemMismatch {
                     yields: self.ctx.apply(&found),
                     used_as: self.ctx.apply(&elem),
                     span,
@@ -1760,6 +1756,14 @@ impl TypeChecker {
         }
     }
 
+    /// Two different integer types: the value widens into the slot, or is
+    /// refused as a narrowing, by `check_fits` on the inner layer. Wrapped
+    /// first, `i64? = big_u32` met `u32?` against `i64?`, where nothing
+    /// knows which side is the value.
+    fn other_integer(value: &Type, slot: &Type) -> bool {
+        value != slot && Self::int_shape(value).is_some() && Self::int_shape(slot).is_some()
+    }
+
     /// A slot whose coercion changes the value at its node: a `*func` takes a
     /// function's code address (CB1) and a `Sequence<T>` a collection's
     /// `as_sequence()` (SEQ48). An optional around one has to look inside
@@ -1888,6 +1892,25 @@ impl TypeChecker {
         // reached with the two types in either order, so it tests widening both
         // ways round and accepts narrowing as a result (#649).
         self.check_fits(&ret_ty, &resolved_expected, span)?;
+
+        // An integer widens into a wider slot of its sign here, where the
+        // direction is known and MIR converts the value at this site. Only a
+        // whole value: inside a type (`Vec<i32>` passed as `Vec<i64>`, a
+        // function's parameter or return) the bytes are laid out for one width
+        // and nothing converts them, so those have to match (#2641).
+        let value_now = self.ctx.apply(&ret_ty);
+        if value_now != resolved_expected && Self::is_integer_widening(&value_now, &resolved_expected) {
+            return Ok(true);
+        }
+        // An optional widens with its payload, `i32?` into `i64?`: MIR
+        // converts the present value (#1981).
+        if let (Some(from), Some(to)) = (value_now.as_option(), resolved_expected.as_option()) {
+            let (from, to) = (self.ctx.apply(from), self.ctx.apply(to));
+            if Self::other_integer(&from, &to) {
+                self.check_fits(&from, &to, span)?;
+                return Ok(true);
+            }
+        }
 
         if let Type::Result { ok, err } = &resolved_expected {
             let resolved_ret = self.ctx.apply(&ret_ty);
@@ -2087,7 +2110,10 @@ impl TypeChecker {
                             ok: ok.clone(),
                             err: Box::new(resolved_err),
                         }
-                    } else if matches!(resolved_ok, Type::InterfaceObject { .. }) || self.converts_at_node(&resolved_ok) {
+                    } else if matches!(resolved_ok, Type::InterfaceObject { .. })
+                        || self.converts_at_node(&resolved_ok)
+                        || Self::other_integer(&resolved_ret, &resolved_ok)
+                    {
                         // The success side boxes the value, a coercion of
                         // its own (TR5); so does one that becomes a code
                         // address or a sequence (#2429).
@@ -2129,7 +2155,9 @@ impl TypeChecker {
                     Some(inner @ Type::InterfaceObject { .. }) => {
                         self.resolve_coercion(ret_ty, inner, site, value_node, span)
                     }
-                    Some(inner) if self.converts_at_node(&inner) => {
+                    Some(inner) if self.converts_at_node(&inner)
+                        || Self::other_integer(&self.ctx.apply(&ret_ty), &inner) =>
+                    {
                         self.resolve_coercion(ret_ty, inner, site, value_node, span)
                     }
                     _ => {
@@ -2501,10 +2529,23 @@ impl TypeChecker {
                     taken_late[i] = !found.is_empty();
                     self.closure_params_taken.extend(found);
                 }
+                // A part that differs is reported as the two function types:
+                // "expected `i32`, found `i64`" under a closure, with a fix to
+                // change the closure to `i32`, pointed nowhere useful (#2641).
+                let whole = |e: TypeError, this: &mut Self| match e {
+                    TypeError::Mismatch { span, .. } => TypeError::Mismatch {
+                        expected: this.ctx.apply(&t1),
+                        found: this.ctx.apply(&t2),
+                        span,
+                        convert: Default::default(),
+                    },
+                    e => e,
+                };
                 let mut progress = false;
                 for (param1, param2) in p1.iter().zip(p2.iter()) {
-                    if self.unify(&param1.ty, &param2.ty, span)? {
-                        progress = true;
+                    match self.unify(&param1.ty, &param2.ty, span) {
+                        Ok(p) => progress |= p,
+                        Err(e) => return Err(whole(e, self)),
                     }
                 }
                 for (index, (a, b)) in p1.iter().zip(p2.iter()).enumerate() {
@@ -2520,8 +2561,9 @@ impl TypeChecker {
                         return Err(TypeError::FnParamModeMismatch { expected: t1, found: t2, index, span });
                     }
                 }
-                if self.unify(r1, r2, span)? {
-                    progress = true;
+                match self.unify(r1, r2, span) {
+                    Ok(p) => progress |= p,
+                    Err(e) => return Err(whole(e, self)),
                 }
                 Ok(progress)
             }
@@ -2774,12 +2816,6 @@ impl TypeChecker {
             (Type::UnresolvedGeneric { .. }, _) | (_, Type::UnresolvedGeneric { .. }) => {
                 self.ctx
                     .add_constraint(TypeConstraint::Equal(t1, t2, span));
-                Ok(false)
-            }
-
-            // Integer widening coercion: narrower signed → wider signed,
-            // narrower unsigned → wider unsigned. No cross-sign coercion.
-            (a, b) if Self::is_integer_widening(a, b) || Self::is_integer_widening(b, a) => {
                 Ok(false)
             }
 
