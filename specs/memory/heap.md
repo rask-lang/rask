@@ -83,11 +83,11 @@ process(ptr)                  // Consumed by move
 
 ## Dereferencing and Borrowing
 
-Dereferencing borrows the inner value without consuming the `Heap<T>`. Borrow rules follow standard borrowing (`mem.borrowing/S5`).
+Dereferencing borrows the inner value without consuming the `Heap<T>`. Borrow rules follow standard borrowing (`mem.borrowing/S5`). The payload belongs to the binding the way a field does: writing it, directly (`*ptr = …`, `(*ptr).x = …`) or by handing `*ptr` to a `mutate` parameter, needs a `mut` binding or a `mutate` parameter, as `ptr.x = …` does.
 
 <!-- test: parse -->
 ```rask
-let ptr = Heap(Point(x: 1, y: 2))
+mut ptr = Heap(Point(x: 1, y: 2))
 
 let x = (*ptr).x               // Borrow for read
 (*ptr).x = 10                    // Borrow for mutate

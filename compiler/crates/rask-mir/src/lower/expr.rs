@@ -1657,7 +1657,9 @@ impl<'a> MirLowerer<'a> {
                     // container header. That was benign only while it landed on
                     // a zero field; real field widths moved it onto something
                     // else and `examples/game_loop` segfaulted (#1083).
-                    if matches!(&arg.kind, ExprKind::Field { .. } | ExprKind::Index { .. }) {
+                    // `*hb` names the block the same way; lowered as a value,
+                    // a `Heap<i64?>` payload was read into a copy (#2522).
+                    if matches!(&arg.kind, ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::Unary { op: UnaryOp::Deref, .. }) {
                         let field_ty = self
                             .ctx
                             .lookup_raw_type(arg.id)
@@ -1718,11 +1720,30 @@ impl<'a> MirLowerer<'a> {
         if let Some(borrowed) = self.lower_elem_for_mutate_scalar(arg) {
             return Ok(borrowed);
         }
+        // A `Heap` or link in a field, an element or another box (`*hh`):
+        // lend the word that holds it, so the callee's `h = Heap(..)` replaces the caller's box and its
+        // `h.n += 10` reaches the block through it. The place itself is the
+        // block, and handing that over made the callee read the payload's
+        // first word as the box (#2522).
+        if matches!(sty, MirType::Heap(_) | MirType::Link(_))
+            && matches!(
+                &arg.kind,
+                ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::Unary { op: UnaryOp::Deref, .. }
+            )
+            && lowered.is_none()
+            && !self.through_pointer(arg)
+        {
+            if let Some((slot, _)) = self.place_slot(arg)? {
+                return Ok((MirOperand::Local(slot), MirType::Ptr));
+            }
+        }
         // Field/index projection: pass the address of the place so the callee's
-        // store lands in the caller's storage.
+        // store lands in the caller's storage. `*hb` and `*p` name the block
+        // or the pointee, which is where the callee's store has to land too;
+        // lowered as a value, `bump(mutate *hb)` edited a copy (#2522).
         // A receiver lowered already is only re-pointed where that emits
         // nothing that runs twice: a field chain off a local.
-        if matches!(&arg.kind, ExprKind::Field { .. } | ExprKind::Index { .. }) {
+        if matches!(&arg.kind, ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::Unary { op: UnaryOp::Deref, .. }) {
             if lowered.is_none() {
                 if let Some((addr, _)) = self.place_addr(arg)? {
                     return Ok((addr, MirType::Ptr));
