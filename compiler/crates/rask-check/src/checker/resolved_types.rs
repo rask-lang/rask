@@ -78,10 +78,11 @@ impl TypeChecker {
             .filter_map(|(_, init)| init.as_ref())
             .flat_map(super::resolve::open_vars)
             .collect();
-        let dropped: Vec<Span> = std::mem::take(&mut self.unsettled_instance_vars)
-            .into_iter()
+        let instances = std::mem::take(&mut self.unsettled_instance_vars);
+        let dropped: Vec<Span> = instances
+            .iter()
             .filter(|(_, vars)| vars.iter().any(|v| binding_vars.contains(v)))
-            .map(|(span, _)| span)
+            .map(|(span, _)| *span)
             .collect();
         if !dropped.is_empty() {
             self.errors.retain(|e| !matches!(e, TypeError::UnsettledInstance { span, .. } if dropped.contains(span)));
@@ -89,8 +90,58 @@ impl TypeChecker {
         for (err, _) in found {
             self.errors.push(err);
         }
+        // A value nothing names: an open variable that neither a binding nor
+        // an instance error has accounted for gets reported at the smallest
+        // expression holding it, which is where the type went missing.
+        let mut covered: Vec<rask_types::TypeVarId> = binding_vars;
+        covered.extend(instances.into_iter().flat_map(|(_, vars)| vars));
+        let mut values = OpenValues { node_types, stdlib: self.stdlib_typed_nodes.as_ref(), found: Vec::new() };
+        for decl in decls {
+            rask_ast::visit::visit_decl(decl, &mut values);
+        }
+        let mut values = values.found;
+        values.sort_by_key(|(span, _)| (span.end - span.start, span.start));
+        for (span, ty) in values {
+            let vars = super::resolve::open_vars(&ty);
+            if vars.iter().any(|v| covered.contains(v)) {
+                continue;
+            }
+            covered.extend(vars);
+            self.errors.push(TypeError::UnresolvedValue {
+                ty: self.types.display_type(&ty),
+                hint: suggest(&ty, &names),
+                span,
+            });
+        }
         // type.temporary/TM2: nothing keeps a temporary value.
         self.check_temporaries(decls, node_types);
+    }
+}
+
+/// Every program expression whose type is open with a known outer shape
+/// (`Vec<?>`, `Two<string, ?>`). A bare open variable is left out: those are
+/// expressions whose value nothing reads (a block ending in a statement, the
+/// callee name of a call), and the census of valid programs finds only them.
+struct OpenValues<'t> {
+    node_types: &'t HashMap<NodeId, Type>,
+    stdlib: Option<&'t std::collections::HashSet<NodeId>>,
+    found: Vec<(Span, Type)>,
+}
+
+impl<'a> rask_ast::visit::Visit<'a> for OpenValues<'_> {
+    fn expr(&mut self, expr: &'a Expr) -> bool {
+        if self.stdlib.is_some_and(|s| s.contains(&expr.id)) {
+            return true;
+        }
+        if let Some(t) = self.node_types.get(&expr.id) {
+            if !matches!(t, Type::Var(_))
+                && t.has_unsolved_var()
+                && !t.contains(&|t| matches!(t, Type::Error))
+            {
+                self.found.push((expr.span, t.clone()));
+            }
+        }
+        true
     }
 }
 

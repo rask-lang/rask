@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A value nothing names whose type is still open: there is no binding to
+// annotate, so the binding check never saw it, and MIR lowering stopped with
+// "no type for type argument 0" or read garbage (#2569).
+
+struct Pair<T> { a: T }
+
+extend Pair<T> {
+    public func to_string(self) -> string {
+        return "pair"
+    }
+}
+
+enum Two<A, B> {
+    L(A)
+    R(B)
+}
+
+extend Two<A, B> {
+    public func greet(self) -> string {
+        return match self {
+            Two.L(s) => "left {s}",
+            Two.R => "right",
+        }
+    }
+}
+
+func main() {
+    println(Vec.new().len())  // ERROR E0361
+    println("{Pair(a: Vec.new())}")  // ERROR E0361
+    println(Two.L("x").greet())  // ERROR E0361
+    let t = Two.L("y")  // ERROR E0361
+    println(t.greet())
+}

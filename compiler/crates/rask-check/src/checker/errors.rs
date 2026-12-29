@@ -120,6 +120,18 @@ pub enum TypeError {
         hint: Option<String>,
         span: Span,
     },
+    /// Inference finished and a value nothing names still has an open type:
+    /// `Vec.new().len()`, `Pair(a: Vec.new())` in an interpolation. The
+    /// binding check can't see it, and without a type there's nothing to
+    /// compile it as (#2569).
+    #[error("couldn't work out the type of this value")]
+    UnresolvedValue {
+        /// The type as far as it's known, `_` for the open part.
+        ty: String,
+        /// A concrete type worth suggesting, as `UnresolvedType`'s.
+        hint: Option<String>,
+        span: Span,
+    },
     /// Inference finished with a value's type argument still open, and
     /// which body runs depends on it: the method (or the interface's
     /// methods) comes from blocks written for particular instances
@@ -2602,6 +2614,7 @@ impl TypeError {
             | SerializationOptedOut { .. }
             | UnresolvedType { .. }
             | UnsettledInstance { .. }
+            | UnresolvedValue { .. }
             | ArityMismatch { .. }
             | ArgPlacement { .. }
             | StructPatternByPosition { .. }
