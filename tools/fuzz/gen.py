@@ -857,15 +857,21 @@ class Gen:
         n = self.rng.randint(1, 3)
         kind = self.pick(["new", "mutex"])
         lines = [f"{pad}let {sv} = Shared.{kind}(Vec.from([{self.int_expr(scope, 1)}]))"]
-        hds = []
+        # Each task captures only its clone and a precomputed i64, so it moves
+        # nothing the rest of the program still uses; spawns sit back to back
+        # because a handle can't outlive a later statement unjoined (E0882).
+        tasks = []
         for _ in range(n):
-            c, hd = self.fresh("sc"), self.fresh("hd")
-            x = self.int_expr(scope, 2)
+            c, hd, xv = self.fresh("sc"), self.fresh("hd"), self.fresh("xv")
+            lines.append(f"{pad}let {xv}: i64 = {self.int_expr(scope, 2)}")
             lines.append(f"{pad}let {c} = {sv}.clone()")
+            tasks.append((c, hd, xv))
+        hds = []
+        for c, hd, xv in tasks:
             if self.r(0.5):
-                lines.append(f"{pad}let {hd} = Thread.spawn {{ {c}.write().push({x}) }}")
+                lines.append(f"{pad}let {hd} = Thread.spawn {{ {c}.write().push({xv}) }}")
             else:
-                lines.append(f"{pad}let {hd} = Thread.spawn {{ with {c}.write() as w {{ w.push({x}); w.push(1) }} }}")
+                lines.append(f"{pad}let {hd} = Thread.spawn {{ with {c}.write() as w {{ w.push({xv}); w.push(1) }} }}")
             hds.append(hd)
         for hd in hds:
             lines.append(f"{pad}{hd}.join()!")
