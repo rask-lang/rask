@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // Compile Error: `.clone()` on a type parameter its bounds don't make Cloneable
-// Rejects: `p.clone()` on an unbounded `T`, in a function and in a method of a generic type
+// Rejects: `p.clone()` on an unbounded `T`, in a function, a closure and a method of a generic type
 //
 // A body has only what its bounds give it. `clone` used to answer on every
 // `T`, so `dup(conn)` with a `@resource` copied the handle and the same
@@ -22,6 +22,13 @@ extend Conn {
 func dup<T>(p: T) -> T {
 // ERROR: `T` has no bounds, so nothing gives it `clone` [E0301]
     return p.clone()
+}
+
+// A closure parameter inferred as `T` has only `T`'s bounds too.
+func via_closure<T>(p: T) -> T {
+// ERROR: the same through a closure's inferred parameter [E0301]
+    let g = |x| x.clone()
+    return g(p)
 }
 
 struct Holder<T> {
