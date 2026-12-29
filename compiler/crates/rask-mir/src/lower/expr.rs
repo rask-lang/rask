@@ -3643,7 +3643,8 @@ impl<'a> MirLowerer<'a> {
                             .and_then(|t| t.heap_payload())
                             .filter(|p| defs.release_loses(p))
                             .map(|p| defs.display_type_names(p).to_string());
-                        self.builder.note_hand_drop(crate::HandDrop { block, path, ty, loses, at: e.span });
+                        let loses_param = loses.as_ref().and(raw.as_ref()).and_then(|t| self.linear_param_in(t));
+                        self.builder.note_hand_drop(crate::HandDrop { block, path, ty, loses, loses_param, at: e.span });
                     }
                     // One handle in the block — a vector, a map, a closure,
                     // a box — is freed by name; `rask_mono::drop_names` is
@@ -7111,6 +7112,7 @@ impl<'a> MirLowerer<'a> {
                 method: method.to_string(),
                 kind: rask_ast::decl::ElementLoss::Drops,
                 holder,
+                param: self.linear_param_in(ty),
                 at,
             });
         }
@@ -7123,7 +7125,7 @@ impl<'a> MirLowerer<'a> {
         let Some(typed) = self.ctx.typed else { return };
         let Some(kind) = typed.declared_effects(expr.id).loses_elements() else { return };
         let Some(callee) = self.ctx.call_targets.get(&expr.id) else { return };
-        let rask_check::Callee::Method { recv: rask_types::Type::Generic { base, args }, .. } = &*callee else { return };
+        let rask_check::Callee::Method { recv: callee_ty @ rask_types::Type::Generic { base, args }, .. } = &*callee else { return };
         if !rask_check::TypeTable::is_obligation_container(&self.ctx.type_defs.type_name(*base)) {
             return;
         }
@@ -7133,6 +7135,7 @@ impl<'a> MirLowerer<'a> {
                 method: method.to_string(),
                 kind,
                 holder: crate::LossHolder::Container,
+                param: self.linear_param_in(callee_ty),
                 at: expr.span,
             });
         }

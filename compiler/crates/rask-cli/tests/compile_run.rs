@@ -1206,6 +1206,18 @@ fn a_field_default_that_does_io_is_rejected() {
     assert!(!out.contains("__decode_default"), "the generated name leaked into the message: {out}");
 }
 
+/// #2801: a generic copy with two resource parameters blames each lost value
+/// on the parameter that put it there, not on the first linear one.
+#[test]
+fn a_lost_resource_names_the_type_parameter_it_came_from() {
+    let (failed, out) = compile_error_output("generic_frees_resource.rk");
+    assert!(failed, "{out}");
+    assert!(out.contains("`pair_kill` frees a `Heap`, and this call puts `B` = `Tok` in it"), "{out}");
+    assert!(out.contains("`pair_kill` frees a `Heap`, and this call puts `A` = `Tik` in it"), "{out}");
+    assert!(out.contains("`pair_toss` drops elements with `discard`, and this call gives it `B` = `Tok`"), "{out}");
+    assert!(out.contains("`pair_toss` drops elements with `discard`, and this call gives it `A` = `Tik`"), "{out}");
+}
+
 /// A compile-time call reading a run-time variable names it. It used to say
 /// the code "can't be built to run on its own", with no hint which name.
 #[test]

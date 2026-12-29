@@ -1409,7 +1409,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     (kind, at)
                 }
                 Finding::BoxTakenFromPart { path, root, at } => (K::BoxTakenFromPart { path, root }, at),
-                Finding::HeapDropLoses { ty, at } => (K::HeapDropLoses { ty }, at),
+                Finding::HeapDropLoses { ty, at, .. } => (K::HeapDropLoses { ty }, at),
                 Finding::ViewStored { view, into, at, kept } => {
                     let into = sink_of(into);
                     (
@@ -1623,8 +1623,8 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 let kind = match blamed {
                     Blamed::Element(loss) => K::ElementLostInGenericInstance {
                         chain,
-                        param: inst.linear_param.as_ref().map(|p| p.0.clone()).unwrap_or_default(),
-                        type_arg: inst.linear_param.as_ref().map(|p| p.1.clone()).unwrap_or_default(),
+                        param: loss.param.as_ref().map(|p| p.0.clone()).unwrap_or_default(),
+                        type_arg: loss.param.as_ref().map(|p| p.1.clone()).unwrap_or_default(),
                         method: loss.method.clone(),
                         kind: loss.kind,
                         holder: loss.holder,
@@ -1665,10 +1665,10 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     }
                     // `drop(h)` of a `Heap<T>` still holding the `T` this
                     // call made a resource.
-                    Blamed::Finding(Finding::HeapDropLoses { at, .. }) if inst.linear => K::ElementLostInGenericInstance {
+                    Blamed::Finding(Finding::HeapDropLoses { param, at, .. }) if inst.linear => K::ElementLostInGenericInstance {
                         chain,
-                        param: inst.linear_param.as_ref().map(|p| p.0.clone()).unwrap_or_default(),
-                        type_arg: inst.linear_param.as_ref().map(|p| p.1.clone()).unwrap_or_default(),
+                        param: param.as_ref().map(|p| p.0.clone()).unwrap_or_default(),
+                        type_arg: param.as_ref().map(|p| p.1.clone()).unwrap_or_default(),
                         method: "drop".to_string(),
                         kind: rask_ast::decl::ElementLoss::Drops,
                         holder: rask_mir::LossHolder::Heap,

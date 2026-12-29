@@ -3130,6 +3130,23 @@ impl<'a> MirLowerer<'a> {
         self.instance.as_ref().is_some_and(|i| i.linear)
     }
 
+    /// The type parameter whose argument put a value that must be consumed
+    /// into `ty`: the one bound to `ty` itself, else the first `ty` holds.
+    /// `drop(b)` of a `Heap<B>` at `B = Tok` blames `B`, not another linear
+    /// parameter of the same copy.
+    pub(crate) fn linear_param_in(&self, ty: &Type) -> Option<(String, String)> {
+        self.instance.as_ref()?;
+        let defs = self.ctx.type_defs;
+        let mut bindings: Vec<&rask_types::TypeBinding> = self.ctx.instance_args?.0.iter().filter(|b| defs.holds_linear_value(&b.ty)).collect();
+        bindings.sort_by(|a, b| a.param.cmp(&b.param));
+        let held = ty.peel_heap();
+        bindings
+            .iter()
+            .find(|b| b.ty == *held)
+            .or_else(|| bindings.iter().find(|b| ty.contains(&|t| *t == b.ty)))
+            .map(|b| (b.param.clone(), defs.display_type_names(&b.ty).to_string()))
+    }
+
     pub(crate) fn note_element_loss_record(&mut self, loss: crate::ElementLoss) {
         if let Some(instance) = self.instance.as_mut() {
             instance.element_losses.push(loss);
@@ -5941,15 +5958,10 @@ impl<'a> MirLowerer<'a> {
             let mut args: Vec<&rask_types::TypeBinding> = mono.type_args.iter().collect();
             args.sort_by(|a, b| a.param.cmp(&b.param));
             let shown = |t: &Type| ctx.type_defs.display_type_names(t).to_string();
-            let linear_param = args
-                .iter()
-                .find(|b| ctx.type_defs.holds_linear_value(&b.ty))
-                .map(|b| (b.param.clone(), shown(&b.ty)));
             lowerer.instance = Some(crate::InstanceOf {
                 generic: fn_decl.name.clone(),
                 type_args: args.iter().map(|b| format!("{} = {}", b.param, shown(&b.ty))).collect::<Vec<_>>().join(", "),
-                linear: linear_param.is_some(),
-                linear_param,
+                linear: args.iter().any(|b| ctx.type_defs.holds_linear_value(&b.ty)),
                 element_losses: Vec::new(),
                 plain_params: args
                     .iter()

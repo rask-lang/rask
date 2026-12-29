@@ -70,8 +70,6 @@ pub struct InstanceOf {
     /// Some type argument holds a value that must be consumed. The body
     /// was checked for ordinary types; this copy can break it.
     pub linear: bool,
-    /// The type parameter (with what it is here) holding that value.
-    pub linear_param: Option<(String, String)>,
     /// Calls that drop or copy an element of a container whose elements
     /// must be consumed here (mem.resources/RC5). The checker allows them in
     /// the generic body, where `T` is no resource.
@@ -139,6 +137,8 @@ pub struct ElementLoss {
     pub kind: rask_ast::decl::ElementLoss,
     /// What holds the lost value.
     pub holder: LossHolder,
+    /// The type parameter, with what it is here, that put the lost value in.
+    pub param: Option<(String, String)>,
     pub at: rask_ast::Span,
 }
 
@@ -247,6 +247,9 @@ pub struct HandDrop {
     /// The payload, when freeing it would lose a value that must be
     /// consumed: the box has to be emptied (`mut c = *h`) before the drop.
     pub loses: Option<String>,
+    /// In a generic copy, the type parameter, with what it is here, that
+    /// made the payload a value that must be consumed.
+    pub loses_param: Option<(String, String)>,
     pub at: rask_ast::Span,
 }
 

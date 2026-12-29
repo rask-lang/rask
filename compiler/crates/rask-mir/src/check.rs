@@ -370,7 +370,7 @@ pub enum Finding {
     BoxTakenFromPart { path: String, root: String, at: Span },
     /// `drop(h)` with `h` still holding `ty`, a value that must be
     /// consumed, on some path (mem.heap/HP3).
-    HeapDropLoses { ty: String, at: Span },
+    HeapDropLoses { ty: String, param: Option<(String, String)>, at: Span },
     /// A view into a parameter the caller still owns, returned.
     /// An element a container lends, handed to the caller.
     LentReturned { view: crate::View, at: Span },

@@ -1816,7 +1816,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
     if takes.is_empty() {
         let mut found = walks_astray;
         found.extend(func.hand_drops.iter().filter_map(|d| {
-            Some(Finding::HeapDropLoses { ty: d.loses.clone()?, at: d.at })
+            Some(Finding::HeapDropLoses { ty: d.loses.clone()?, param: d.loses_param.clone(), at: d.at })
         }));
         return found;
     }
@@ -2084,7 +2084,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
     found.extend(walks_astray);
     found.extend(lost_at.into_iter().filter_map(|d| {
         let d = &func.hand_drops[d];
-        Some(Finding::HeapDropLoses { ty: d.loses.clone()?, at: d.at })
+        Some(Finding::HeapDropLoses { ty: d.loses.clone()?, param: d.loses_param.clone(), at: d.at })
     }));
     found
 }
