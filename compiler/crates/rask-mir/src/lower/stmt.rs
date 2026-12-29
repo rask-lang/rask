@@ -134,7 +134,13 @@ impl<'a> MirLowerer<'a> {
     fn note_linear_write(&mut self, target: &Expr, value: &MirOperand, holds_nothing: bool) {
         let tracked = match &target.kind {
             ExprKind::Field { .. } => true,
-            ExprKind::Ident(name) => self.meta(name).is_some_and(|m| m.assigns_through),
+            // A binding placed over storage it doesn't own (`with m.write()
+            // as c`, `with v[i] as c`) writes over that storage, as a
+            // `mutate` parameter does.
+            ExprKind::Ident(name) => {
+                self.meta(name).is_some_and(|m| m.assigns_through)
+                    || self.locals.get(name).is_some_and(|(l, _)| self.placed_locals.contains_key(l))
+            }
             _ => self.heap_deref_operand(target).is_some(),
         };
         if !tracked {
@@ -174,7 +180,8 @@ impl<'a> MirLowerer<'a> {
         // A part of a `mutate` parameter can be moved out (`let old = h.c`)
         // but not consumed in place: `h.c.close()` gives away part of a
         // borrow. Offer only the move-out form there.
-        let borrowed_root = matches!(&cur.kind, ExprKind::Ident(root) if self.meta(root).is_some_and(|m| m.assigns_through));
+        let borrowed_root = matches!(&cur.kind, ExprKind::Ident(root) if self.meta(root).is_some_and(|m| m.assigns_through)
+            || self.locals.get(root).is_some_and(|(l, _)| self.placed_locals.contains_key(l)));
         let consume = if borrowed_root { Vec::new() } else { self.ctx.type_defs.consume_calls(&ty, &shown) };
         let value = match value {
             MirOperand::Local(l) => Some(*l),
