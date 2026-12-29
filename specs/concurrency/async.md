@@ -97,7 +97,7 @@ func total(tree: Tree) -> i64 {
 
 | Rule | Description |
 |------|-------------|
-| **B1: Joined here, borrowed** | `let h = <spawn> { … }` followed, later in the same block, by `h.join()` as the handle's only use: the task points at what its block names, as a closure that stays does. Nothing is copied or moved in. The join has to run whenever its statement does: not after `&&`, `\|\|` or `??`, not in a branch, a loop or a closure. The value a `match` or `if` tests runs first, so `match h.join() { … }` counts. A block that consumes something it names (hands it to a `take` parameter, calls a `take self` method on it, returns it, moves it into a binding) carries instead, since a task may use up what it carried in (S6). So does anything else done with the handle (stored, passed, detached) ([S5](#spawn-constructs)) |
+| **B1: Joined here, borrowed** | `let h = <spawn> { … }` followed, later in the same block, by `h.join()` as the handle's only use: the task points at what its block names, as a closure that stays does. Nothing is copied or moved in. The join has to run whenever its statement does: not after `&&`, `\|\|` or `??`, not in a branch, a loop or a closure. Nothing between the spawn and the join may leave the block with the task still running: a `try` there is an error (E0881). Either keep the fallible result in a variable, join, then `try` it, or catch the error and end the task before returning: `h.cancel()` followed, in the same block, by nothing that names `h` and then a `return`. Such a cancel is the one other use the handle may have, since that path never reaches the join. `ensure h.join()` doesn't cover it: an `ensure` runs on every path, the join's included, so it's a second use of the handle and the task carries instead ([S5](#spawn-constructs)). The value a `match` or `if` tests runs first, so `match h.join() { … }` counts. A block that consumes something it names (hands it to a `take` parameter, calls a `take self` method on it, returns it, moves it into a binding) carries instead, since a task may use up what it carried in (S6). So does anything else done with the handle (stored, passed, detached) ([S5](#spawn-constructs)) |
 | **B2: No conflicts** | If the task writes a place, the code before its join may not read or write it, and the other way round. Giving a value away counts as writing it, and so does calling, or handing on, a closure that writes. Places are compared by path, so `p.x` and `p.y` are separate and `p` overlaps both. Two ranges of one source are separate when `type.arrays/AR8` can show it at compile time (`v[..h]` and `v[h..]`), and two `with` bindings always are (`type.arrays/AR9`). Both may read the same thing (E0960). In the statement holding the join, what's written to the join's left runs before it |
 | **B3: One side for what stays on one thread** | A `Local` box, a `@local` value (`mem.resources/RL3`), or a value holding either, may be named by the task or the code beside it, not both (E0961). So may a function value taken from a field, a container or a call: two of those can be the same closure lent twice, or a closure and its `.clone()`, which points at the same captures (`mem.closures/CV2`), and nothing says whether it writes what it captured. Racks and links are the exception (`mem.racks/RK16`) |
 | **B4: Function values are checked where they're passed** | A task may call a function-typed parameter. Whoever calls the function is checked instead: the same closure passed where the function may run it twice at once, when it writes what it captured, or two arguments where one writes what the other touches, is an error at the call (E0964). A declared function captures nothing and always passes. A call through a function-typed parameter is followed to what each caller passes: a declared function or a closure literal by what its body runs at once, anything else as though it may run every function argument beside every argument. An argument local to the function making the call is checked there in that cautious way. A name bound more than once is followed by none of its bindings. A closure's `.clone()` counts as the closure itself, since it points at the same captures |
@@ -346,8 +346,9 @@ that sees `cancelled()` returns like any other; if the caller needs to tell
 |------|-------------|
 | **CH1: Non-linear** | `Sender<T>` and `Receiver<T>` can go out of scope without explicit close |
 | **CH2: Buffered/unbuffered** | `Channel<T>.unbuffered()` (sync) or `Channel<T>.buffered(n)` (async buffer) |
-| **CH3: Close on scope exit** | Sender/receiver going out of scope implicitly closes; errors silently ignored |
-| **CH4: Explicit close** | `tx.close()` / `rx.close()` return `Result` for error handling |
+| **CH3: Close on scope exit** | When the last sender goes out of scope the channel closes for receiving once drained; when the last receiver does, sends fail. Errors are silently ignored |
+| **CH4: Explicit close** | `tx.close()` / `rx.close()` return `Result` for error handling. Closing one clone ends that end only; the channel closes when its last clone on that side is gone |
+| **CH5: A clone competes** | Both ends clone. Every clone of a `Receiver` takes from the same stream: each value goes to exactly one receiver, whichever asks first. A clone never broadcasts. Values leave in the order they were sent; which receiver takes each one is unspecified |
 
 <!-- test: skip -->
 ```rask
@@ -361,8 +362,8 @@ let producer = spawn {
 
 let consumer = spawn {
     loop {
-        let r = rx.receive()
-        if r? as msg { process(msg) } else { break }
+        let msg = rx.receive() catch _ => break    // closed and drained
+        process(msg)
     }
 }
 
@@ -387,8 +388,44 @@ try consumer.join()
 |----------|----------|
 | Sender closed, buffer has items | Items remain — receivers can drain |
 | All senders closed | Channel closed for writing, readable until empty |
-| Receiver closed, buffer has items | Items discarded (lost) |
+| One receiver closed, others remain | The others keep draining |
+| Last receiver closed, buffer has items | Items discarded (lost) |
 | All receivers closed | Senders get a `Closed` error on next send |
+
+**CH5 (a pool of workers on one channel):** Go's most common pool, N workers draining one jobs
+channel, is a clone per worker.
+
+<!-- test: run | 5050 -->
+```rask
+import async.{Channel, Receiver}
+
+func worker(take jobs: Receiver<i64>) -> i64 {
+    mut sum = 0
+    loop {
+        let j = jobs.receive() catch _ => break
+        sum += j
+    }
+    return sum
+}
+
+func main() {
+    using Multitasking {
+        let (tx, rx) = Channel<i64>.buffered(16)
+        let r2 = rx.clone()
+        let a = spawn { return worker(rx) }
+        ensure a.cancel()
+        let b = spawn { return worker(r2) }
+        ensure b.cancel()
+        for i in 1..=100 { tx.send(i)! }
+        tx.close()!
+        println("{a.join()! + b.join()!}")
+    }
+}
+```
+
+A clone is another consumer of the same stream, not a copy of it. That matters for a receiver that
+fires once: cloning `Timer.after(…)` or `os.signals(…)` into N workers wakes one of them. To tell
+every worker to stop, close the jobs channel or cancel the tasks.
 
 ## Error Messages
 

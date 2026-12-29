@@ -1751,6 +1751,7 @@ int64_t rask_channel_try_recv(RaskRecver *rx, void *data_out);
 
 // Clone a sender (increment refcount). Multiple producers supported.
 RaskSender *rask_sender_clone(RaskSender *tx);
+RaskRecver *rask_recver_clone(RaskRecver *rx);
 
 // Drop sender/receiver. Closes the channel half when refcount hits zero.
 void rask_sender_drop(RaskSender *tx);
@@ -1766,6 +1767,7 @@ int64_t rask_channel_get_rx(int64_t chan);
 void    rask_sender_drop_i64(int64_t tx);
 void    rask_recver_drop_i64(int64_t rx);
 int64_t rask_sender_clone_i64(int64_t tx);
+int64_t rask_recver_clone_i64(int64_t rx);
 int64_t rask_channel_try_recv_into(int64_t rx, int64_t out_ptr);
 int64_t rask_channel_recv_into(int64_t rx, int64_t out_ptr);
 int64_t rask_sender_close_i64(int64_t tx);

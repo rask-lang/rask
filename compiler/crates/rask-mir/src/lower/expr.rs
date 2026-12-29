@@ -4117,6 +4117,7 @@ impl<'a> MirLowerer<'a> {
             bound: None,
             mutable: false,
             kind,
+            bound_out_of: None,
             by_instance: self.ctx.moves_by_instance(expr.id),
         };
         self.builder.note_view(dst, view);
@@ -4143,6 +4144,7 @@ impl<'a> MirLowerer<'a> {
             bound: None,
             mutable: false,
             kind: crate::ViewKind::Pointee,
+            bound_out_of: None,
             by_instance: self.ctx.moves_by_instance(expr.id),
         };
         self.builder.note_view(dst, view);
@@ -4298,6 +4300,7 @@ impl<'a> MirLowerer<'a> {
             bound: None,
             mutable: false,
             kind: crate::ViewKind::Field,
+            bound_out_of: None,
             by_instance,
         };
         self.builder.note_view(*t, view);
@@ -4417,6 +4420,7 @@ impl<'a> MirLowerer<'a> {
             bound: None,
             mutable: false,
             kind: crate::ViewKind::Element { holder, lender },
+            bound_out_of: None,
             by_instance: self.ctx.moves_by_instance(expr.id),
         };
         self.builder.note_view(*t, view);
@@ -5391,6 +5395,7 @@ impl<'a> MirLowerer<'a> {
                                     bound: None,
                                     mutable: false,
                                     kind: crate::ViewKind::Field,
+                                    bound_out_of: None,
                                     by_instance: false,
                                 };
                                 self.builder.note_view(tmp, view);
@@ -10083,6 +10088,33 @@ impl<'a> MirLowerer<'a> {
         let vec_ty = MirType::SimdVector { elem: Box::new(out_elem.clone()), lanes };
         let result = self.builder.alloc_temp(vec_ty.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: result }));
+        // An operation whose vector instruction gives each lane the scalar
+        // instruction's bits stays whole, for codegen to emit as vector
+        // instructions (type.simd/DT1). The rest are one scalar operation
+        // per lane, below.
+        let whole = match &op {
+            Op::Binary(bin, rhs, rhs_is_vector) => Some((
+                crate::LaneOp::Binary(*bin),
+                Some(if *rhs_is_vector {
+                    crate::LaneRight::Vector(rhs.clone())
+                } else {
+                    crate::LaneRight::Scalar(rhs.clone())
+                }),
+            )),
+            Op::Unary(un) => Some((crate::LaneOp::Unary(*un), None)),
+            Op::Copy => None,
+        };
+        if let Some((lane_op, right)) = whole.filter(|(o, _)| o.takes_whole_vectors(elem)) {
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::LaneOp {
+                dst: result,
+                op: lane_op,
+                left: obj_op.clone(),
+                right,
+                elem: elem.clone(),
+                lanes,
+            }));
+            return Ok(Some((MirOperand::Local(result), vec_ty)));
+        }
         let lane_of = |this: &mut Self, base: &MirOperand, i: u32| -> MirOperand {
             let lane = this.builder.alloc_temp(elem.clone());
             this.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {

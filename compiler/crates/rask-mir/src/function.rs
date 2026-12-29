@@ -267,6 +267,9 @@ pub struct View {
     /// Bound with `mut`.
     pub mutable: bool,
     pub kind: ViewKind,
+    /// A payload a pattern bound (`Running(job)`): the place it was bound
+    /// out of, `m.state`, which is what a write has to name to free it.
+    pub bound_out_of: Option<String>,
     /// The generic body as written copies this value; only this copy of it,
     /// at the caller's type, lends it (type.generics/G1b).
     pub by_instance: bool,

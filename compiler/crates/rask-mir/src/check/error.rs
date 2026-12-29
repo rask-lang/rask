@@ -302,17 +302,22 @@ pub enum OwnershipErrorKind {
         early: Option<Span>,
     },
 
-    /// S5: `p.f` written over while `name`, a view of it, is still in scope.
+    /// S1, S5: `p.f` written over while `name`, a view of it, is read again
+    /// afterwards.
     ViewOutlivedReplace {
         name: String,
         path: String,
         /// Where the view was bound.
         viewed_at: Span,
+        /// The read of the view after the write: what makes the write wrong.
+        read_at: Span,
+        /// The view is a payload: one a pattern bound out of `path`
+        /// (`Running(job)`), or a box's (`let c = *hb`). There's no field of
+        /// its own to read out and refill.
+        payload: bool,
         /// The view is of an element (`rows[i]`, `rows.get(i)!`, a pick),
         /// and the write reaches some element of the same collection.
         element: bool,
-        /// The view is of a box's payload (`let c = *hb`).
-        payload: bool,
         /// The variable holding `path` freed or given away whole
         /// (`discard b`, `keep.push(b)`) rather than `path` written over.
         given: Option<crate::check::views::Gone>,
@@ -506,6 +511,9 @@ pub enum OwnershipErrorKind {
         /// Where the resource was acquired.
         acquired_at: Span,
         consume: Vec<String>,
+        /// A borrowing task's handle: `ensure` would make the task carry
+        /// what it borrows, so the fix is to join before anything can exit.
+        borrows: bool,
     },
 
     /// mem.linear/L7: a statement stands between acquiring a linear value and
