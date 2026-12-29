@@ -2221,9 +2221,15 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
             _ => None,
         }
     };
-    // A temporary copy of a value is that value.
+    // A temporary copy of a value is that value, unless it was built as a
+    // copy: `let c = *v[0]` on a `@copies` payload reads the box and leaves
+    // it in `v`.
     let copied_from = |l: LocalId| match def_of(l) {
-        Some(MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(b)), .. }) if !frame.keeps(l) => Some(*b),
+        Some(MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(b)), .. })
+            if !frame.keeps(l) && !func.copies_in.contains(&l) =>
+        {
+            Some(*b)
+        }
         _ => None,
     };
     let blocks = blocks::Blocks::new(func, &def_of, &copied_from);
@@ -2249,7 +2255,7 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
             let join = frame.joins.contains(&l);
             // A pattern's binding of a part (`Conn as c`) is that part.
             let bound = func.parts.iter().any(|p| p.local == l) && lender(func, l, false).is_none();
-            if !seen.insert(l) || (frame.keeps(l) && !join && !bound) {
+            if !seen.insert(l) || (frame.keeps(l) && !join && !bound) || func.copies_in.contains(&l) {
                 continue;
             }
             for d in defs.get(&l).into_iter().flatten() {
