@@ -35,7 +35,6 @@ struct Entity {
     velocity: Velocity
     health: Health
     collider: Collider
-    active: bool
     entity_type: EntityType
 }
 
@@ -75,7 +74,6 @@ extend GameState {
             velocity: Velocity(dx: 0.0f32, dy: 0.0f32)
             health: Health(current: 100, max: 100)
             collider: Collider(radius: 16.0f32)
-            active: true
             entity_type: EntityType.Player
         ))
 
@@ -91,7 +89,6 @@ extend GameState {
             velocity: Velocity(dx: (toward.x - x) / d * speed, dy: (toward.y - y) / d * speed)
             health: Health(current: 20, max: 20)
             collider: Collider(radius: 12.0f32)
-            active: true
             entity_type: EntityType.Enemy
         ))
     }
@@ -102,7 +99,6 @@ extend GameState {
             velocity: Velocity(dx, dy)
             health: Health(current: 1, max: 1)
             collider: Collider(radius: 4.0f32)
-            active: true
             entity_type: EntityType.Projectile
         ))
     }
@@ -110,96 +106,58 @@ extend GameState {
 
 // System: Update positions based on velocities
 // Takes the Rack directly — decoupled from GameState, works with any entity rack
-func movement_system(mutate entities: Rack<Entity>, dt: f32) {
+func movement_system(deleting entities: Rack<Entity>, dt: f32) {
     for e in entities.nodes() {
-        if !e.active { continue }
-
         e.position.x += e.velocity.dx * dt
         e.position.y += e.velocity.dy * dt
 
         // A shot that missed is gone once it leaves the screen.
         let p = e.position
         if e.entity_type == EntityType.Projectile && (p.x < 0.0f32 || p.x > 800.0f32 || p.y < 0.0f32 || p.y > 600.0f32) {
-            e.active = false
+            entities.delete(e)
         }
     }
 }
 
-// System: Check collisions between entities
-func collision_system(mutate state: GameState) {
-    mut to_check = state.entities.nodes()
-
-    for i in 0..to_check.len() {
-        for j in i + 1..to_check.len() {
-            let e1 = to_check[i]
-            let e2 = to_check[j]
-
-            if !e1.active || !e2.active { continue }
-
-            // Take the components the check needs, not the whole entity:
-            // `Position` is `@copies`, an `Entity` isn't.
-            let p1 = e1.position
-            let p2 = e2.position
-
-            // Calculate distance
-            let dx = p1.x - p2.x
-            let dy = p1.y - p2.y
-            let dist = (dx * dx + dy * dy).sqrt()
-            let min_dist = e1.collider.radius + e2.collider.radius
-
-            if dist < min_dist {
-                resolve_collision(mutate state, mutate e1, mutate e2)
+// System: Check collisions. Each enemy looks for the first thing it touches,
+// and whatever the hit destroys is deleted on the spot. A delete nulls every
+// `Link<T>?` to that node, so `state.player` reads `none` once the player is
+// gone.
+func collision_system(deleting state: GameState) {
+    for enemy in state.entities.nodes() {
+        if enemy.entity_type != EntityType.Enemy { continue }
+        mut hit: Link<Entity>? = none
+        for other in state.entities.nodes() {
+            if other.entity_type == EntityType.Enemy { continue }
+            let reach = enemy.collider.radius + other.collider.radius
+            if distance(enemy.position, other.position) < reach {
+                hit = other
+                break
             }
         }
-    }
-}
+        let other = hit ?? continue
 
-func resolve_collision(mutate state: GameState, mutate e1: Link<Entity>, mutate e2: Link<Entity>) {
-    let type1 = e1.entity_type
-    let type2 = e2.entity_type
-
-    // Player vs Enemy
-    if type1 == EntityType.Player && type2 == EntityType.Enemy || type1 == EntityType.Enemy && type2 == EntityType.Player {
-        let player = if type1 == EntityType.Player { e1 } else { e2 }
-        let enemy = if type1 == EntityType.Enemy { e1 } else { e2 }
-
-        player.health.current -= 10
-        enemy.active = false
-
-        if player.health.current <= 0 {
-            state.game_over = true
+        if other.entity_type == EntityType.Player {
+            // An enemy that reaches the player hurts it and is gone.
+            other.health.current -= 10
+            if other.health.current <= 0 { state.game_over = true }
+            state.entities.delete(enemy)
+            continue
         }
-    }
 
-    // Projectile vs Enemy
-    if type1 == EntityType.Projectile && type2 == EntityType.Enemy || type1 == EntityType.Enemy && type2 == EntityType.Projectile {
-        let enemy = if type1 == EntityType.Enemy { e1 } else { e2 }
-        let proj = if type1 == EntityType.Projectile { e1 } else { e2 }
-
+        // A shot is spent on the enemy it hits. Workaround (#2730): deleting
+        // `other` then `enemy` is refused, since the checker can't tell them
+        // apart, so both go through a vector the rack keeps up to date.
         enemy.health.current -= 25
-        proj.active = false
-
+        mut gone: Vec<Link<Entity>> = Vec.new()
+        gone.push(other)
         if enemy.health.current <= 0 {
-            enemy.active = false
+            gone.push(enemy)
             state.score += 100
         }
-    }
-}
-
-// System: Remove inactive entities
-//
-// `delete` nulls every `Link<Entity>?` field pointing at the node before it
-// returns — so `state.player` becomes `none` on its own if the player dies,
-// with nothing here to remember.
-func cleanup_system(deleting state: GameState) {
-    mut to_remove: Vec<Link<Entity>> = Vec.new()
-
-    for e in state.entities.nodes() {
-        if !e.active { to_remove.push(e) }
-    }
-
-    for e in to_remove {
-        state.entities.delete(e)
+        for g in gone {
+            state.entities.delete(g)
+        }
     }
 }
 
@@ -213,7 +171,7 @@ func fire_at_nearest(mutate state: GameState) {
     mut target: Link<Entity>? = none
     mut best = 0.0f32
     for e in state.entities.nodes() {
-        if !e.active || e.entity_type != EntityType.Enemy { continue }
+        if e.entity_type != EntityType.Enemy { continue }
         let dist = distance(from, e.position)
         if target == none || dist < best {
             target = e
@@ -288,12 +246,11 @@ func main() -> void or Error {
                 fire_at_nearest(mutate state)
             }
 
-            movement_system(mutate state.entities, dt)
-            collision_system(mutate state)
+            movement_system(deleting state.entities, dt)
+            collision_system(deleting state)
 
             // Game logic on main thread
             spawn_timer = spawn_system(mutate state, spawn_timer + dt)
-            cleanup_system(deleting state)
 
             accumulator -= dt
         }

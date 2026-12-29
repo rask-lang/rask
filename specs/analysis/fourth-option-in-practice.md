@@ -182,12 +182,14 @@ is deliberately deferred; see A16.)
 
 ### What's absent, measured against game_loop.rk
 
-Today's game_loop carries: `active: bool` flags (deferred-death workaround),
-a `cleanup_system` (sweep the flags), `to_remove` staging Vecs, `world[h]`
-access noise on every touch, `using Pool<Entity>` plumbing on every helper,
-and the stale-`get` else-branches on every stored-handle follow. None of
-those constructs exist in the edge version. They aren't shorter — they're
-not there.
+The Pool-era game_loop carried `active: bool` flags (deferred-death
+workaround), a `cleanup_system` to sweep them, `to_remove` staging Vecs,
+`world[h]` access noise on every touch, `using Pool<Entity>` plumbing on every
+helper, and stale-`get` else-branches on every stored-handle follow. The
+Rack version deletes an entity where it dies, and none of those constructs
+are left. One staging Vec came back in a different shape: deleting two held
+nodes in a row is refused, because the checker can't tell the two links apart
+(#2730).
 
 ## The cost model, consolidated (lazy default)
 

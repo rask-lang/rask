@@ -4,6 +4,8 @@
 
 For each common operation, there should be one idiomatic way to do it. When every project follows the same patterns, developers read unfamiliar code faster, tools can pattern-match on idioms, and newcomers learn one approach instead of five.
 
+A pattern here uses a feature; none of them routes around one. Every entry was checked for that in the #1188 audit. A pattern that tells you to avoid something the language offers belongs in an issue, not in this file.
+
 ---
 
 ## Why These Patterns Matter
@@ -489,7 +491,7 @@ let result = try ch.receiver.receive()
 
 **Anti-patterns:**
 - Global mutable state — use `Shared<T>` with explicit `.read()`/`.write()` scopes.
-- Holding locks across await points — `Shared` `with` blocks prevent this by design.
+- Holding a lock past where it's needed — a `with` block on a `Shared` ends the access at its closing brace.
 
 See [concurrency/sync.md](concurrency/sync.md).
 
@@ -714,7 +716,7 @@ why: a `take` parameter transfers ownership — the caller can no longer access 
 | Convert | `as_*` (free), `to_*` (allocates), `into_*` (consumes) |
 | Handle errors | `try` (propagate), `catch e => return f(e)` (exit with something else), `catch e => f(e)` (handle here), `catch _ => v` (drop, acknowledged), `match` |
 | Clean up resources | `ensure` |
-| Handle optionals | `if x?`, `?? v`, `try` (propagate `none`), `match` |
+| Handle optionals | `if x?`, `?? v`, `try` (propagate `none`) |
 | Access collections | `get` (safe), `[i]` (panic), `for` (iterate) |
 | Build strings | `format()`, `StringBuilder` |
 | Share state | `Shared<T>`, channels |
