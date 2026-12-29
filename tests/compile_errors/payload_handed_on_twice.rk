@@ -52,6 +52,23 @@ func heap_payload_twice() {
     eat_item(o!)
 }
 
+// A field of `o ?? p!` is that field of `o` or of `p`, so handing it on
+// moves it out of whichever was read (#2691).
+struct Circle {
+    r: f64
+    tags: Vec<string>
+}
+
+func take_tags(take v: Vec<string>) -> usize {
+    return v.len()
+}
+
+func coalesced_field(take o: Circle?, take p: Circle?) -> usize {
+    let n = take_tags((o ?? p!).tags)
+    // ERROR: the field may have gone to `take_tags` [E0959]
+    return n + o!.tags.len()
+}
+
 func coalesced_from_mutate(mutate o: Bag?) {
     // ERROR: the caller gets `o` back empty [E0899]
     eat(o ?? Bag(items: []))

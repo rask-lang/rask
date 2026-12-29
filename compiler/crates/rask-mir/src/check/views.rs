@@ -1402,10 +1402,30 @@ fn bound_takes(frame: &Frame) -> Vec<Finding> {
 /// A field view whose hand-off moves the field out of a value this frame
 /// owns, leaving the rest of the value where it is (mem.ownership/O12).
 fn moves_a_part(frame: &Frame, v: LocalId) -> bool {
-    matches!(frame.func.views[&v].kind, ViewKind::Field)
-        && !frame.containers.contains_key(&v)
-        && !frame.place(v).through
-        && frame.region(v).is_some_and(|r| owns_parts(frame, r.root))
+    !moved_parts(frame, v).is_empty()
+}
+
+/// What handing on the field view `v` moves out of values the frame owns:
+/// nothing when it reads something that can't lose a part.
+fn moved_parts(frame: &Frame, v: LocalId) -> Vec<Region> {
+    if !matches!(frame.func.views[&v].kind, ViewKind::Field) || frame.containers.contains_key(&v) || frame.place(v).through {
+        return Vec::new();
+    }
+    if let Some(r) = frame.region(v).filter(|r| owns_parts(frame, r.root)) {
+        return vec![r];
+    }
+    // `(o ?? p!).tags` reads a temporary that joins `o`'s payload and
+    // `p`'s: it moves that field out of whichever went in, so both must
+    // be the frame's to lose (#2691).
+    let parts: Vec<Region> = handed_parts(frame, v)
+        .into_iter()
+        .filter(|(_, r, through)| !through && owns_parts(frame, r.root))
+        .map(|(_, r, _)| r)
+        .collect();
+    if parts.is_empty() || parts.len() != handed_parts(frame, v).len() {
+        return Vec::new();
+    }
+    parts
 }
 
 /// `s.chain = Link(v, Heap(s.chain))`: the value built out of the read
@@ -1577,6 +1597,25 @@ fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<Lo
             _ => None,
         })
         .collect();
+    // `(o ?? p!).tags`: a field of a temporary that joins parts is that
+    // field of each of them. Without this the take was of a temporary, and
+    // `o!.tags` read what had been handed on (#2691).
+    if let [MirRValue::Field { base: MirOperand::Local(b), byte_offset, access, .. }] = defs[..] {
+        let before = out.len();
+        collect_handed_parts(frame, *b, seen, out);
+        let len = match access {
+            FieldAccess::Word => 8,
+            FieldAccess::Sized(n) | FieldAccess::InPlace(n) | FieldAccess::InRegister(n) => *n,
+        };
+        // A part of unknown size stays whole: the field is somewhere in it.
+        if let Some(o) = byte_offset {
+            for (_, r, _) in out[before..].iter_mut().filter(|(_, r, _)| r.len != u32::MAX) {
+                r.off = r.off.saturating_add(*o);
+                r.len = len;
+            }
+        }
+        return;
+    }
     if defs.len() < 2 {
         return;
     }
@@ -1640,16 +1679,18 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
                 // `o.bag.finish()` with `finish(take self)`: the call takes
                 // the field.
                 let receiver = args.first().and_then(|a| frame.view_op(a));
-                if let Some(v) = receiver.filter(|&v| program.consumes_receiver(callee) && keeps_arg(modes, callee, 0) && moves_a_part(frame, v)) {
+                if let Some(v) = receiver.filter(|&v| program.consumes_receiver(callee) && keeps_arg(modes, callee, 0)) {
                     let written = modes.written(callee);
-                    here.push(Take {
-                        region: frame.region(v).expect("moves_a_part has a region"),
-                        path: func.views[&v].path.clone(),
-                        at: stmt.span,
-                        into: Some(Owner::TakeArg(written)),
-                        named: None,
-                        by_instance: func.views[&v].by_instance,
-                    });
+                    for region in moved_parts(frame, v) {
+                        here.push(Take {
+                            region,
+                            path: func.views[&v].path.clone(),
+                            at: stmt.span,
+                            into: Some(Owner::TakeArg(written.clone())),
+                            named: None,
+                            by_instance: func.views[&v].by_instance,
+                        });
+                    }
                 }
             }
             // `if o? as t { keep.push(t) }`: a name a pattern bound out of
@@ -1667,8 +1708,11 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
                 }
             }
             for (v, into) in frame.stored(stmt, modes, program) {
-                if moves_a_part(frame, v) && !refilled_by_its_statement(frame, replaces, v) {
-                    here.push(Take { region: frame.region(v).expect("moves_a_part has a region"), path: func.views[&v].path.clone(), at: stmt.span, into: Some(into), named: None, by_instance: func.views[&v].by_instance });
+                if refilled_by_its_statement(frame, replaces, v) {
+                    continue;
+                }
+                for region in moved_parts(frame, v) {
+                    here.push(Take { region, path: func.views[&v].path.clone(), at: stmt.span, into: Some(into.clone()), named: None, by_instance: func.views[&v].by_instance });
                 }
             }
             if !here.is_empty() {

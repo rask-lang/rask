@@ -3934,6 +3934,7 @@ impl<'a> MirLowerer<'a> {
             ExprKind::Field { object, field, .. } => format!("{}.{field}", Self::place_text(object)),
             ExprKind::OptionalField { object, field } => format!("{}?.{field}", Self::place_text(object)),
             ExprKind::Unwrap { expr: inner, .. } => format!("{}!", Self::place_text(inner)),
+            ExprKind::NullCoalesce { value, .. } => format!("({} ?? …)", Self::place_text(value)),
             ExprKind::Unary { op: UnaryOp::Deref, operand } => format!("(*{})", Self::place_text(operand)),
             ExprKind::Index { object, index } => {
                 let i = match &index.kind {
@@ -3990,6 +3991,13 @@ impl<'a> MirLowerer<'a> {
                 ExprKind::Unwrap { expr: inner, .. } if self.viewing_local(base).is_none() => {
                     forced = true;
                     base = inner;
+                }
+                // `(o ?? p!).tags` reads `o`'s storage on the path where `o`
+                // is present, as `o!.tags` does (#2691). On the other path
+                // it reads the fallback's; blaming `o` there too errs safe.
+                ExprKind::NullCoalesce { value, .. } if self.viewing_local(base).is_none() => {
+                    forced = true;
+                    base = value;
                 }
                 // `(*hb).v` reads the storage of the block `hb` owns
                 // (mem.heap/HP3): a view of `hb`, which can't lose it.
@@ -5857,8 +5865,8 @@ impl<'a> MirLowerer<'a> {
                 // (`return o ?? fresh()` freed the caller's value at its
                 // second release, #2547).
                 if let Some(inner) = inner.filter(|t| !self.ctx.is_copy(t)) {
-                    // In parentheses, so a fix that appends `.clone()` reads right.
-                    let shown = format!("({} ?? …)", Self::place_text(value));
+                    // In parentheses (see `place_text`), so a fix that appends `.clone()` reads right.
+                    let shown = Self::place_text(expr);
                     self.note_forced_part(value, payload, Some(&inner), expr.span, shown);
                 }
                 payload

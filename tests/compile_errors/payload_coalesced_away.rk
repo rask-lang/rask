@@ -17,6 +17,15 @@ func borrowed(o: Bag?) {
     eat(o ?? Bag(items: []))
 }
 
+func eat_items(take v: Vec<i64>) {
+    println("ate {v.len()}")
+}
+
+func borrowed_field(o: Bag?, take p: Bag?) {
+    // ERROR: the field is the caller's when `o` is present (#2691) [E0909]
+    eat_items((o ?? p!).items)
+}
+
 func in_closure() {
     let o: Bag? = Bag(items: [1])
     // ERROR: each call would hand on the same `Bag` [E0891]
@@ -72,6 +81,7 @@ func returned() -> func() -> Bag {
 
 func main() {
     borrowed(Bag(items: [3]))
+    borrowed_field(Bag(items: [6]), none)
     in_closure()
     bound_then_given()
     writable_name()
