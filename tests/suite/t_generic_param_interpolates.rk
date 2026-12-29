@@ -46,6 +46,33 @@ extend Labelled<T> {
     }
 }
 
+// `extend Tagged` names no arguments and means the declaration's own, so its
+// methods get the declared bound too. They got none: `{self.value}` was
+// refused, and so was a call to the bound's own method.
+interface Named { func name(self) -> string }
+Spot implements Named { public func name(self) -> string { return "spot" } }
+
+struct Tagged<T: Displayable> { value: T }
+
+extend Tagged {
+    public func line(self) -> string {
+        return "v={self.value}"
+    }
+}
+
+struct Called<T: Named> { v: T }
+
+extend Called {
+    public func who(self) -> string {
+        return self.v.name()
+    }
+}
+
+test "a bare extend block gets the declaration's bounds" {
+    assert Tagged(value: 3).line() == "v=3"
+    assert Called(v: Spot(x: 0, y: 0)).who() == "spot"
+}
+
 test "a Displayable bound renders through to_string" {
     assert shown(5) == "[5]"
     assert shown("hi") == "[hi]"

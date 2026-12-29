@@ -717,7 +717,14 @@ impl TypeChecker {
                 self.current_type_param_bounds.get(p).is_some_and(|bounds| {
                     bounds.iter().any(|b| {
                         checker.interface_methods_written(b).iter().any(|m| {
-                            (m.name == "to_string" || m.name == "message") && m.params.is_empty()
+                            // The renderer's call is `x.to_string()` read
+                            // through `self`, and its result is spliced in as
+                            // text: a static, a consuming one, or one that
+                            // returns anything but `string` doesn't render.
+                            (m.name == "to_string" || m.name == "message")
+                                && m.params.is_empty()
+                                && m.self_param == SelfParam::Value
+                                && m.ret == Type::String
                         })
                     })
                 })

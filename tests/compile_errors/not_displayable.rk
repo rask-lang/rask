@@ -33,6 +33,25 @@ extend Holder<T> {
     }
 }
 
+// A bound renders only with the renderer's own shape, `to_string(self) ->
+// string` (or `message(self) -> string`). One returning an `i64` passed and
+// then broke lowering; a static one printed nothing of the value.
+interface Coded { func message(self) -> i64 }
+struct Code { c: i64 }
+Code implements Coded { func message(self) -> i64 { return self.c } }
+
+func coded<T: Coded>(x: T) -> string {
+    // ERROR: `T` does not implement `Displayable` [E0826]
+    return "<{x}>"
+}
+
+interface Made { func to_string() -> string }
+
+func made<T: Made>(x: T) -> string {
+    // ERROR: `T` does not implement `Displayable` [E0826]
+    return "<{x}>"
+}
+
 func main() {
     let p = Point(x: 1, y: 2)
     // ERROR: `Point` does not implement `Displayable` [E0826]
@@ -53,4 +72,5 @@ func main() {
     println(show(5))
     let held = Holder(h: 5)
     println(held.show())
+    println(coded(Code(c: 42)))
 }
