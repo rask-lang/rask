@@ -173,7 +173,7 @@ func fire_at_nearest(mutate state: GameState) {
     for e in state.entities.nodes() {
         if e.entity_type != EntityType.Enemy { continue }
         let dist = distance(from, e.position)
-        if target == none || dist < best {
+        if target is none || dist < best {
             target = e
             best = dist
         }
