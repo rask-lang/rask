@@ -2656,6 +2656,11 @@ impl TypeChecker {
             // RC1/RC3: `alias Files = Vec<File>` is itself a rejected type.
             if self.types.alias_target(&a.name).is_some() {
                 if let Ok(target) = resolve_type_expr(&a.target, &self.types) {
+                    // A Map key or a bounded argument: checked here when the
+                    // alias names no parameters, at each use when it does.
+                    if a.type_params.is_empty() {
+                        self.note_type_bounds(&target, span);
+                    }
                     self.note_container_site(span, target);
                 }
             }
@@ -2666,6 +2671,9 @@ impl TypeChecker {
             self.pending_result_validations.push((underlying.clone(), span));
             // RC1/RC3: a nominal alias to a `Vec`/`Map` of linear values.
             self.note_container_site(span, underlying.clone());
+            if a.type_params.is_empty() {
+                self.note_type_bounds(&underlying, span);
+            }
             self.types.register_type(TypeDef::NominalAlias {
                 name: a.name.clone(),
                 type_params: a.type_params.iter().map(|p| p.name.clone()).collect(),

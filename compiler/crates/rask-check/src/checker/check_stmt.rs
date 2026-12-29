@@ -178,6 +178,7 @@ impl TypeChecker {
                     declared
                 } else {
                     self.define_local(name.clone(), init_ty.clone());
+                    self.note_inferred_type_bounds(&init_ty, *name_span, init.span);
                     init_ty
                 };
                 self.span_types.insert((name_span.start, name_span.end, name_span.file_id), binding_ty.clone());
@@ -232,6 +233,7 @@ impl TypeChecker {
                     declared
                 } else {
                     self.define_local_const(name.clone(), init_ty.clone());
+                    self.note_inferred_type_bounds(&init_ty, *name_span, init.span);
                     init_ty
                 };
                 self.span_types.insert((name_span.start, name_span.end, name_span.file_id), binding_ty.clone());

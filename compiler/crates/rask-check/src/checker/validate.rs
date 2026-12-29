@@ -40,6 +40,33 @@ pub(super) struct BoundObligation {
     /// The bounds those parameters were declared with, for an obligation that
     /// lands on one of them.
     pub param_bounds: std::collections::HashMap<String, Vec<rask_ast::ty::TypeExpr>>,
+    /// The parameters are a struct's or enum's, whose bounds can only be
+    /// written inline (`struct Cache<K: Hashable>`), not in a `where`.
+    pub in_type_decl: bool,
+    /// An inferred binding's type, made by the expression at this span. A
+    /// bound that already failed inside it is the same mistake, reported
+    /// where it was made: `let m = v.to_map()` on float keys fails
+    /// `to_map`'s `where K: Hashable`, and the binding's `Map<f64, i64>`
+    /// would say so again.
+    pub within: Option<Span>,
+}
+
+/// A binding whose type was inferred, checked against the bounds its types
+/// declare once inference has settled it (`note_inferred_type_bounds`).
+pub(super) struct InferredBinding {
+    pub ty: Type,
+    pub span: Span,
+    pub within: Span,
+    pub scope: Vec<super::type_table::ScopedTypeParam>,
+    pub param_bounds: std::collections::HashMap<String, Vec<rask_ast::ty::TypeExpr>>,
+}
+
+/// Why a type that names type parameters misses a bound.
+enum Culprit {
+    /// This parameter's declared bounds don't give it the interface.
+    Param(String),
+    /// This type, with no parameter to blame, doesn't implement it.
+    Type(Type),
 }
 
 /// Gather every `T or E` node in a type as an `(ok, err)` pair.
@@ -98,6 +125,16 @@ impl TypeChecker {
     /// param forwarded to another generic call) or unresolved are skipped —
     /// they're checked at the outermost concrete call site.
     pub(super) fn validate_pending_bound_checks(&mut self) {
+        for b in std::mem::take(&mut self.pending_inferred_bounds) {
+            let ty = self.resolve_named(&self.ctx.apply(&b.ty));
+            let from = self.pending_bound_checks.len();
+            self.note_type_bounds(&ty, b.span);
+            for ob in &mut self.pending_bound_checks[from..] {
+                ob.scope = b.scope.clone();
+                ob.param_bounds = b.param_bounds.clone();
+                ob.within = Some(b.within);
+            }
+        }
         let pending = std::mem::take(&mut self.pending_bound_checks);
         // Dedup identical (type, interface, span) reports.
         let mut reported: Vec<(String, String, Span)> = Vec::new();
@@ -142,7 +179,18 @@ impl TypeChecker {
     }
 
     fn check_bound_obligation(&mut self, ob: BoundObligation, reported: &mut Vec<(String, String, Span)>) {
-        let BoundObligation { ty: var, bounds, args, on_type, span, scope: _, param_bounds } = ob;
+        let BoundObligation { ty: var, bounds, args, on_type, span, scope: _, param_bounds, in_type_decl, within } = ob;
+        if let Some(w) = within {
+            let inside = |at: &Span| at.file_id == w.file_id && w.start <= at.start && at.end <= w.end;
+            if self.errors.iter().any(|e| match e {
+                TypeError::InterfaceNotSatisfied { span, .. }
+                | TypeError::UnhashableKey { span, .. }
+                | TypeError::EqCancelled { span, .. } => inside(span),
+                _ => false,
+            }) {
+                return;
+            }
+        }
         // Resolve `UnresolvedNamed("Foo")` to `Named(id)` so `check_satisfies`
         // can find the type's methods (an unresolved name reports none).
         let ty = self.resolve_named(&self.ctx.apply(&var));
@@ -154,9 +202,45 @@ impl TypeChecker {
         // in codegen or compared two closures.
         if let Type::UnresolvedNamed(name) = &ty {
             if let Some(declared) = param_bounds.get(name) {
-                self.check_param_meets(name, declared, &bounds, &args, span, reported);
+                self.check_param_meets(name, declared, &bounds, &args, in_type_decl, span, reported);
                 return;
             }
+        }
+        // A type built from them meets a bound the way its parts do:
+        // `(K, i64)` and `Wrap<K>` are Hashable exactly when `K` is. Read
+        // as concrete, a tuple holding `K` was never Hashable (a `K:
+        // Hashable` body was refused its own key) and `Wrap<K>`'s derived
+        // `hash` always was (an unbounded body hashed an `f64`).
+        let names_param = |t: &Type| t.contains(&|l| matches!(l, Type::UnresolvedNamed(n) if param_bounds.contains_key(n)));
+        if names_param(&ty) {
+            for bound in &bounds {
+                if args.iter().any(|(p, t)| t.has_unsolved_var() && bound.mentions(&|n| n == p)) {
+                    continue;
+                }
+                let bound = bound.substitute(&|n| args.iter().find(|(p, _)| p == n).map(|(_, t)| self.types.written(t)));
+                match self.param_culprit(&ty, &bound, &param_bounds) {
+                    None => {}
+                    Some(Culprit::Param(p)) => {
+                        let declared = param_bounds.get(&p).cloned().unwrap_or_default();
+                        self.check_param_meets(&p, &declared, std::slice::from_ref(&bound), &[], in_type_decl, span, reported);
+                    }
+                    Some(Culprit::Type(t)) => self.check_bound_obligation(
+                        BoundObligation {
+                            ty: t,
+                            bounds: vec![bound],
+                            args: Vec::new(),
+                            on_type: on_type.clone(),
+                            span,
+                            scope: Vec::new(),
+                            param_bounds: Default::default(),
+                            in_type_decl,
+                            within: None,
+                        },
+                        reported,
+                    ),
+                }
+            }
+            return;
         }
         // Only check concrete, registered types — skip vars, errors, and
         // bare type parameters (unresolved names with no registered type).
@@ -287,6 +371,79 @@ impl TypeChecker {
         }
     }
 
+    /// What keeps `ty`, which names type parameters of `params`, from
+    /// meeting `bound`; `None` when nothing does or nothing can be said yet.
+    /// A parameter meets it through its declared bounds; a tuple, optional,
+    /// result or builtin collection through its parts; a struct or enum
+    /// through the `where` on its method (a derived `hash` on `Wrap<T>` asks
+    /// `T: Hashable`). A part naming no parameter is checked as it stands.
+    fn param_culprit(
+        &self,
+        ty: &Type,
+        bound: &rask_ast::ty::TypeExpr,
+        params: &std::collections::HashMap<String, Vec<rask_ast::ty::TypeExpr>>,
+    ) -> Option<Culprit> {
+        let mut checker = crate::interfaces::InterfaceChecker::new(&self.types);
+        let names_param = |t: &Type| t.contains(&|l| matches!(l, Type::UnresolvedNamed(n) if params.contains_key(n)));
+        if !names_param(ty) {
+            let ty = self.resolve_named(ty);
+            if ty.has_unsolved_var() || ty.contains(&|l| matches!(l, Type::Error | Type::UnresolvedNamed(_))) {
+                return None;
+            }
+            return checker.check_satisfies(&ty, bound, Span::new(0, 0)).is_err().then_some(Culprit::Type(ty));
+        }
+        if let Type::UnresolvedNamed(p) = ty {
+            let has: Vec<String> = params[p]
+                .iter()
+                .flat_map(|b| checker.interface_methods_written(b))
+                .map(|m| m.name)
+                .collect();
+            let meets = checker.interface_methods_written(bound).iter().all(|m| has.contains(&m.name));
+            return (!meets).then(|| Culprit::Param(p.clone()));
+        }
+        let iface = self.types.interface_name(bound);
+        let through = |parts: &[Type]| parts.iter().find_map(|t| self.param_culprit(t, bound, params));
+        if let Some(c) = crate::interfaces::Collection::of(&self.types, ty) {
+            if let Some(through_parts) = c.contract(&iface) {
+                return if through_parts { through(&c.parts) } else { Some(Culprit::Type(ty.clone())) };
+            }
+        }
+        if let Some(shape) = crate::interfaces::shape_of(&self.types, ty) {
+            return if shape.conformances.contains(&iface.as_str()) {
+                through(&shape.parts)
+            } else {
+                Some(Culprit::Type(ty.clone()))
+            };
+        }
+        let Type::Generic { base, args } = ty else { return None };
+        let methods = match self.types.get(*base) {
+            Some(TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. }) => methods,
+            _ => return None,
+        };
+        // Whether the type conforms at all is the conformance check's answer:
+        // `Pair<string> implements Marker` leaves `Pair<T>` out. It counts a
+        // parameter argument as meeting whatever its methods ask of it, so
+        // what they ask is read below.
+        if checker.check_satisfies(ty, bound, Span::new(0, 0)).is_err() {
+            return Some(Culprit::Type(ty.clone()));
+        }
+        for required in checker.interface_methods_written(bound) {
+            let found = methods.iter().find(|m| {
+                self.types.written_method_name(*base, &m.name) == required.name
+                    && self.types.header_fit(m, *base, args) != super::Fit::No
+            });
+            let Some(m) = found else { continue };
+            let names = self.types.header_names(&m.owner_patterns, &m.header_params, *base, args);
+            for (param, wanted) in &m.owner_bounds {
+                let Some(t) = names.get(param) else { continue };
+                if let Some(c) = wanted.iter().find_map(|b| self.param_culprit(t, b, params)) {
+                    return Some(c);
+                }
+            }
+        }
+        None
+    }
+
     /// Every method `bounds` require of `param`, the parameters they name
     /// read through `args`, is one some bound in `declared` gives it.
     fn check_param_meets(
@@ -295,6 +452,7 @@ impl TypeChecker {
         declared: &[rask_ast::ty::TypeExpr],
         bounds: &[rask_ast::ty::TypeExpr],
         args: &[(String, Type)],
+        in_type_decl: bool,
         span: Span,
         reported: &mut Vec<(String, String, Span)>,
     ) {
@@ -322,7 +480,7 @@ impl TypeChecker {
             let mut err = self.bound_error(&ty, param.to_string(), interface_name, span);
             if let TypeError::InterfaceNotSatisfied { context, .. } = &mut err {
                 if !matches!(context, super::InterfaceBoundContext::NumericBound | super::InterfaceBoundContext::CopyBound) {
-                    *context = super::InterfaceBoundContext::ParamLacksBound;
+                    *context = super::InterfaceBoundContext::ParamLacksBound { where_ok: !in_type_decl };
                 }
             }
             self.errors.push(err);
@@ -410,8 +568,8 @@ impl TypeChecker {
     }
 
     /// Record a site whose type is checked once its element types are
-    /// settled: a rack's node must be a struct (mem.racks/RK14) and a map's
-    /// key hashable. `ty` may still contain type vars here.
+    /// settled: a rack's node must be a struct (mem.racks/RK14). `ty` may
+    /// still contain type vars here.
     pub(super) fn note_container_site(&mut self, span: Span, ty: Type) {
         self.pending_container_sites.push((span, ty));
     }
@@ -531,12 +689,6 @@ impl TypeChecker {
         }
     }
 
-    /// RK14, HA1/HA4 and TR2's box with nothing to call at every recorded
-    /// site, one error per span. Deferred
-    /// because a `Rack.new()` node type or a `Map.new()` key type isn't known
-    /// until the inserts have been seen. `Map<f64, V>` was accepted once, and
-    /// a NaN key found its own entry natively and missed on the interpreter
-    /// (#306).
     /// `key` can't be hashed, as the key of `container`: the eq that
     /// cancelled its `hash` if one did, else which kind of key it is. `None`
     /// when `key` is Hashable or not settled.
@@ -569,9 +721,12 @@ impl TypeChecker {
         })
     }
 
+    /// RK14 and TR2's box with nothing to call at every recorded site, one
+    /// error per span. Deferred because a `Rack.new()` node type isn't known
+    /// until the inserts have been seen. A Map key is a bound like any other
+    /// (`Map<K: Hashable, V>`), checked with the rest.
     pub(super) fn validate_pending_container_sites(&mut self) {
         let pending = std::mem::take(&mut self.pending_container_sites);
-        let mut bad_key_reported: Vec<Span> = Vec::new();
         let mut rack_reported: Vec<Span> = Vec::new();
         let mut box_reported: Vec<String> = Vec::new();
         for (span, ty) in pending {
@@ -589,19 +744,6 @@ impl TypeChecker {
                 if !box_reported.contains(&interface) {
                     box_reported.push(interface.clone());
                     self.errors.push(TypeError::MethodlessBox { interface, span });
-                }
-            }
-            if let Some((container, key, _)) = self.types.find_unhashable_key(&ty) {
-                if !bad_key_reported.contains(&span) {
-                    bad_key_reported.push(span);
-                    // The type's `Hashable` bound failed at the same place
-                    // and was reported the same way (`check_bound_obligation`).
-                    self.errors.retain(|e| !match e {
-                        TypeError::EqCancelled { method, span: at, .. } => *method == "hash" && *at == span,
-                        TypeError::UnhashableKey { span: at, .. } => *at == span,
-                        _ => false,
-                    });
-                    self.errors.extend(self.unhashable_key_error(&key, container, span));
                 }
             }
         }

@@ -2453,7 +2453,9 @@ pub enum InterfaceBoundContext {
     /// The type that falls short is a type parameter of the body itself:
     /// `func fill<K>(…)` building a `Map<K, i64>`. Nothing can be passed or
     /// declared; the parameter needs the bound written where it is declared.
-    ParamLacksBound,
+    /// `where_ok` is false for a struct's or enum's parameter, whose bound
+    /// is only written inline.
+    ParamLacksBound { where_ok: bool },
 }
 
 /// Why an `as` cast is rejected — drives the diagnostic and suggested fix.

@@ -408,15 +408,9 @@ impl TypeChecker {
                 on_type: on_type.clone(),
                 span,
                 scope: self.types.type_param_scope.clone(),
-                param_bounds: self
-                    .types
-                    .type_params_in_scope()
-                    .into_iter()
-                    .map(|p| {
-                        let declared = self.current_type_param_bounds.get(&p).cloned().unwrap_or_default();
-                        (p, declared)
-                    })
-                    .collect(),
+                param_bounds: self.scope_param_bounds(),
+                in_type_decl: false,
+                within: None,
             });
         }
     }
@@ -438,13 +432,58 @@ impl TypeChecker {
         let from = self.pending_bound_checks.len();
         self.note_type_bounds(ty, span);
         for ob in &mut self.pending_bound_checks[from..] {
+            ob.in_type_decl = true;
             for (p, b) in own {
                 ob.param_bounds.entry(p.clone()).or_default().extend(b.iter().cloned());
             }
         }
     }
 
+    /// The type parameters in scope here, each with the bounds it was
+    /// declared with.
+    fn scope_param_bounds(&self) -> HashMap<String, Vec<TypeExpr>> {
+        self.types
+            .type_params_in_scope()
+            .into_iter()
+            .map(|p| {
+                let declared = self.current_type_param_bounds.get(&p).cloned().unwrap_or_default();
+                (p, declared)
+            })
+            .collect()
+    }
+
+    /// An inferred binding's type meets the bounds its types declare, as a
+    /// written one does: `mut m = Map.new()` in a `func fill<K>` holding `K`
+    /// keys needs `K: Hashable` as much as `let m: Map<K, i64>` does. Made
+    /// by the expression at `within`; a bound it already failed isn't
+    /// reported twice. Read once inference is done, since `Map.new()`'s
+    /// arguments are only known from the inserts that follow.
+    pub(super) fn note_inferred_type_bounds(&mut self, ty: &Type, span: rask_ast::Span, within: rask_ast::Span) {
+        let ty = match &self.current_self_type {
+            Some(self_ty) => crate::substitute_type(ty, &HashMap::from([("Self".to_string(), self_ty.clone())])),
+            None => ty.clone(),
+        };
+        self.pending_inferred_bounds.push(super::validate::InferredBinding {
+            ty,
+            span,
+            within,
+            scope: self.types.type_param_scope.clone(),
+            param_bounds: self.scope_param_bounds(),
+        });
+    }
+
     pub(super) fn note_type_bounds(&mut self, ty: &Type, span: rask_ast::Span) {
+        // `Set<Self>` in a method is a set of the receiver type: in
+        // `extend Wrap<T>` that's `Wrap<T>`, whose hash needs `T: Hashable`.
+        // A written annotation reaches here with `Self` still a name, and the
+        // bound check runs after the block, when nothing says what it meant.
+        if let Some(self_ty) = &self.current_self_type {
+            if ty.contains(&|t: &Type| matches!(t, Type::UnresolvedNamed(n) if n == "Self")) {
+                let map = HashMap::from([("Self".to_string(), self_ty.clone())]);
+                let ty = crate::substitute_type(ty, &map);
+                return self.note_type_bounds(&ty, span);
+            }
+        }
         let walk_args = |this: &mut Self, args: &[GenericArg]| {
             for a in args {
                 if let GenericArg::Type(t) = a {

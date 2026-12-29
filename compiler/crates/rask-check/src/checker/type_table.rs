@@ -4189,52 +4189,6 @@ impl TypeTable {
         }
     }
 
-    /// The first argument inside `ty` that a `Hashable` bound asks for and
-    /// that isn't Hashable, with the type that asks. `Map` and `Set` declare
-    /// the bound on their key, and so does any type that holds one by key
-    /// (`OrderedMap`, a program's own `Cache<K: Hashable>`). Checked where
-    /// the type is written, inferred or not; the generic body that hashes
-    /// the key was checked once against the bound.
-    pub fn find_unhashable_key(&self, ty: &Type) -> Option<(String, Type, KeyFix)> {
-        let args = match ty {
-            Type::Generic { base, args } => {
-                let hashed = self.param_bounds(*base).iter().enumerate().filter(|(_, (_, bounds))| {
-                    bounds.iter().any(|b| self.interface_name(b) == "Hashable")
-                });
-                for (i, _) in hashed {
-                    if let Some(GenericArg::Type(k)) = args.get(i) {
-                        if let Some((key, fix)) = self.unhashable_key(k) {
-                            return Some((self.type_name(*base), key, fix));
-                        }
-                    }
-                }
-                Some(args)
-            }
-            Type::UnresolvedGeneric { args, .. } => Some(args),
-            _ => None,
-        };
-        // Nested: a Vec of Maps, a Map whose value is a Map, a tuple of them.
-        let mut nested: Vec<&Type> = Vec::new();
-        if let Some(args) = args {
-            for a in args {
-                if let GenericArg::Type(t) = a {
-                    nested.push(t);
-                }
-            }
-        }
-        match ty {
-            Type::Tuple(elems) | Type::Union(elems) => nested.extend(elems.iter()),
-            Type::RawPtr(inner) => nested.push(inner),
-            Type::Array { elem, .. } => nested.push(elem),
-            Type::Result { ok, err } => {
-                nested.push(ok);
-                nested.push(err);
-            }
-            _ => {}
-        }
-        nested.into_iter().find_map(|t| self.find_unhashable_key(t))
-    }
-
     /// type.interfaces/TR2: an `any I` inside `ty` whose interface declares
     /// methods and none a box can call. Every one takes or returns `Self`, or
     /// has type parameters of its own (`any Equal`, `any Comparable`), so the
