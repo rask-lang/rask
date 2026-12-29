@@ -1,25 +1,24 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-//! Every binding must end up with a type.
+//! Every binding and every value must end up with a type.
 //!
 //! Inference can finish with a variable still open — nothing in scope
 //! constrained it, or inference has a gap. Either way there's no type to
 //! compile against, and the alternative to saying so is guessing a size, which
 //! silently corrupts a float, a string or a struct rather than failing. So this
-//! reports instead, naming the binding the programmer can annotate.
+//! reports instead: at the unannotated `let`/`mut` the value went into, since
+//! that's where an annotation goes, or, for a value nothing names
+//! (`Vec.new().len()`), at the expression where it first appears (#2569).
 //!
-//! Scoped to `let`/`mut` bindings in program code on purpose. That's the place
-//! an annotation actually goes, so the message can show the fix; and stdlib
-//! signatures carry their own open variables for generic parameters, which are
-//! abstract-but-known rather than unresolved.
+//! Program code only: stdlib signatures carry their own open variables for
+//! generic parameters, which are abstract-but-known rather than unresolved.
 
-use rask_ast::decl::{Decl, DeclKind};
+use rask_ast::decl::Decl;
 use rask_ast::stmt::{Stmt, StmtKind};
-use rask_ast::expr::{Expr, ExprKind};
+use rask_ast::expr::Expr;
 use rask_ast::{NodeId, Span};
 use std::collections::HashMap;
 
 use super::errors::TypeError;
-use super::type_table::TypeTable;
 use super::TypeChecker;
 use rask_types::Type;
 
@@ -68,16 +67,59 @@ impl TypeChecker {
             .iter()
             .map(|(n, i)| (*i, n.clone()))
             .collect();
-        let mut found = Vec::new();
+        let mut open = OpenTypes {
+            node_types,
+            stdlib: self.stdlib_typed_nodes.as_ref(),
+            bindings: Vec::new(),
+            values: Vec::new(),
+            stmts: Vec::new(),
+        };
         for decl in decls {
-            walk_decl(decl, node_types, &names, &self.types, &mut found);
+            rask_ast::visit::visit_decl(decl, &mut open);
         }
+
+        // An open type in a statement that already has an error is almost
+        // always that error's fallout: a call to a missing method leaves its
+        // receiver `Vec<_>`, an unknown annotation leaves the value it covers
+        // open. Saying "couldn't work out the type" next to it adds nothing,
+        // and so do later uses of the same variable.
+        use rask_diagnostics::ToDiagnostic;
+        let error_spans: Vec<Span> = self
+            .errors
+            .iter()
+            .filter_map(|e| e.to_diagnostic().primary_span())
+            .collect();
+        let stmts = std::mem::take(&mut open.stmts);
+        let after_error = |span: Span| -> bool {
+            stmts
+                .iter()
+                .filter(|s| s.start <= span.start && span.end <= s.end)
+                .min_by_key(|s| s.end - s.start)
+                .is_some_and(|s| error_spans.iter().any(|e| s.start <= e.start && e.end <= s.end))
+        };
+        let mut covered: Vec<rask_types::TypeVarId> = Vec::new();
+        let mut bindings = Vec::new();
+        for (name, span, ty) in open.bindings {
+            if after_error(span) {
+                covered.extend(super::resolve::open_vars(&ty));
+            } else {
+                bindings.push((name, span, ty));
+            }
+        }
+        let mut values = Vec::new();
+        for (span, ty) in open.values {
+            if after_error(span) {
+                covered.extend(super::resolve::open_vars(&ty));
+            } else {
+                values.push((span, ty));
+            }
+        }
+
         // A binding reported here is the place to say what it is; an
         // `UnsettledInstance` at a use of it (`o.greet()`) says the same twice.
-        let binding_vars: Vec<rask_types::TypeVarId> = found
+        let binding_vars: Vec<rask_types::TypeVarId> = bindings
             .iter()
-            .filter_map(|(_, init)| init.as_ref())
-            .flat_map(super::resolve::open_vars)
+            .flat_map(|(_, _, t)| super::resolve::open_vars(t))
             .collect();
         let instances = std::mem::take(&mut self.unsettled_instance_vars);
         let dropped: Vec<Span> = instances
@@ -88,21 +130,22 @@ impl TypeChecker {
         if !dropped.is_empty() {
             self.errors.retain(|e| !matches!(e, TypeError::UnsettledInstance { span, .. } if dropped.contains(span)));
         }
-        for (err, _) in found {
-            self.errors.push(err);
+        for (name, span, ty) in bindings {
+            self.errors.push(TypeError::UnresolvedType {
+                name: Some(name),
+                ty: self.types.display_type(&ty),
+                hint: suggest(&ty, &names),
+                span,
+            });
         }
+
         // A value nothing names: an open variable that neither a binding nor
-        // an instance error has accounted for gets reported at the smallest
-        // expression holding it, which is where the type went missing.
-        let mut covered: Vec<rask_types::TypeVarId> = binding_vars;
+        // an instance error has accounted for gets reported once, at the first
+        // expression in the source to finish with it open (the innermost of
+        // the first use), which is where the type went missing.
+        covered.extend(binding_vars);
         covered.extend(instances.into_iter().flat_map(|(_, vars)| vars));
-        let mut values = OpenValues { node_types, stdlib: self.stdlib_typed_nodes.as_ref(), found: Vec::new(), annotated: Vec::new() };
-        for decl in decls {
-            rask_ast::visit::visit_decl(decl, &mut values);
-        }
-        covered.extend(values.annotated.iter().flat_map(super::resolve::open_vars));
-        let mut values = values.found;
-        values.sort_by_key(|(span, _)| (span.end - span.start, span.start));
+        values.sort_by_key(|(span, _)| (span.end, span.end - span.start));
         for (span, ty) in values {
             let vars = super::resolve::open_vars(&ty);
             if vars.iter().any(|v| covered.contains(v)) {
@@ -121,26 +164,43 @@ impl TypeChecker {
     }
 }
 
-/// Every program expression whose type is open with a known outer shape
-/// (`Vec<?>`, `Two<string, ?>`). A bare open variable is left out: those are
-/// expressions whose value nothing reads (a block ending in a statement, the
-/// callee name of a call), and the census of valid programs finds only them.
-struct OpenValues<'t> {
-    node_types: &'t HashMap<NodeId, Type>,
-    stdlib: Option<&'t std::collections::HashSet<NodeId>>,
-    found: Vec<(Span, Type)>,
-    /// Open types under an annotated binding. The annotation says what the
-    /// value is; when inference still disagrees, or the annotation itself
-    /// didn't resolve, that was reported where it went wrong.
-    annotated: Vec<Type>,
+/// Is this type open with nothing broken inside it? A type with an error in it
+/// was reported where the error is.
+fn open_and_whole(t: &Type) -> bool {
+    t.has_unsolved_var() && !t.contains(&|t| matches!(t, Type::Error))
 }
 
-impl<'a> rask_ast::visit::Visit<'a> for OpenValues<'_> {
+/// Everything in program code whose type is still open.
+struct OpenTypes<'t> {
+    node_types: &'t HashMap<NodeId, Type>,
+    stdlib: Option<&'t std::collections::HashSet<NodeId>>,
+    /// Unannotated `let`/`mut` bindings, anywhere: function bodies, closures,
+    /// match arms. That's where an annotation goes, so the message can show it.
+    bindings: Vec<(String, Span, Type)>,
+    /// Expressions open with a known outer shape (`Vec<_>`, `Two<string, _>`).
+    /// A bare open variable is left out: those are expressions whose value
+    /// nothing reads (a block ending in a statement, the callee name of a
+    /// call), and the census of valid programs finds only them.
+    values: Vec<(Span, Type)>,
+    /// Every statement's span, to tell which statement a report belongs to.
+    stmts: Vec<Span>,
+}
+
+impl<'a> rask_ast::visit::Visit<'a> for OpenTypes<'_> {
     fn stmt(&mut self, stmt: &'a Stmt) -> bool {
-        if let StmtKind::Let { ty: Some(_), init, .. } = &stmt.kind {
-            if let Some(t) = self.node_types.get(&init.id) {
-                self.annotated.push(t.clone());
+        self.stmts.push(stmt.span);
+        match &stmt.kind {
+            // `let _ = f()` throws the value away: nothing to annotate, and
+            // the value itself is still checked below.
+            StmtKind::Let { name, name_span, ty: None, init }
+            | StmtKind::Mut { name, name_span, ty: None, init }
+                if !name.starts_with('_') =>
+            {
+                if let Some(t) = self.node_types.get(&init.id).filter(|t| open_and_whole(t)) {
+                    self.bindings.push((name.clone(), *name_span, t.clone()));
+                }
             }
+            _ => {}
         }
         true
     }
@@ -150,114 +210,10 @@ impl<'a> rask_ast::visit::Visit<'a> for OpenValues<'_> {
             return true;
         }
         if let Some(t) = self.node_types.get(&expr.id) {
-            if !matches!(t, Type::Var(_))
-                && t.has_unsolved_var()
-                && !t.contains(&|t| matches!(t, Type::Error))
-            {
-                self.found.push((expr.span, t.clone()));
+            if !matches!(t, Type::Var(_)) && open_and_whole(t) {
+                self.values.push((expr.span, t.clone()));
             }
         }
         true
-    }
-}
-
-fn walk_decl(
-    decl: &Decl,
-    node_types: &HashMap<NodeId, Type>,
-    names: &HashMap<crate::TypeId, String>,
-    types: &TypeTable,
-    out: &mut Vec<(TypeError, Option<Type>)>,
-) {
-    match &decl.kind {
-        DeclKind::Fn(f) => walk_body(&f.body, node_types, names, types, out),
-        DeclKind::Impl(i) => {
-            for m in &i.methods {
-                walk_body(&m.body, node_types, names, types, out);
-            }
-        }
-        DeclKind::Test(t) => walk_body(&t.body, node_types, names, types, out),
-        _ => {}
-    }
-}
-
-fn walk_body(
-    body: &[Stmt],
-    node_types: &HashMap<NodeId, Type>,
-    names: &HashMap<crate::TypeId, String>,
-    types: &TypeTable,
-    out: &mut Vec<(TypeError, Option<Type>)>,
-) {
-    for stmt in body {
-        walk_stmt(stmt, node_types, names, types, out);
-    }
-}
-
-fn walk_stmt(
-    stmt: &Stmt,
-    node_types: &HashMap<NodeId, Type>,
-    names: &HashMap<crate::TypeId, String>,
-    types: &TypeTable,
-    out: &mut Vec<(TypeError, Option<Type>)>,
-) {
-    match &stmt.kind {
-        // An annotated binding already said what it is; if inference still
-        // disagrees that's a mismatch, reported elsewhere.
-        // `let _ = f()` throws the value away — there's nothing to annotate and
-        // nothing downstream that could care what it was.
-        StmtKind::Let { name, .. } if name == "_" || name.starts_with('_') => {}
-        StmtKind::Let { name, name_span, ty: None, init } => {
-            if let Some(t) = node_types.get(&init.id) {
-                // A type with an error in it was reported where the error is.
-                if t.has_unsolved_var() && !t.contains(&|t| matches!(t, Type::Error)) {
-                    out.push((
-                        TypeError::UnresolvedType {
-                            name: Some(name.clone()),
-                            ty: types.display_type(t),
-                            hint: suggest(t, names),
-                            span: *name_span,
-                        },
-                        Some(t.clone()),
-                    ));
-                }
-            }
-            walk_expr(init, node_types, names, types, out);
-        }
-        StmtKind::Let { init, .. } => walk_expr(init, node_types, names, types, out),
-        StmtKind::Expr(e) | StmtKind::ComptimeIf(e) | StmtKind::Return(Some(e)) => walk_expr(e, node_types, names, types, out),
-        StmtKind::While { body, .. }
-        | StmtKind::WhileLet { body, .. }
-        | StmtKind::Loop { body, .. }
-        | StmtKind::For { body, .. }
-        | StmtKind::Comptime(body) => walk_body(body, node_types, names, types, out),
-        StmtKind::Ensure { body, else_handler } => {
-            walk_body(body, node_types, names, types, out);
-            if let Some((_, handler)) = else_handler {
-                walk_body(handler, node_types, names, types, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Recurse into the block-bearing expressions, so a binding inside an `if` or a
-/// loop body is checked too.
-fn walk_expr(
-    expr: &Expr,
-    node_types: &HashMap<NodeId, Type>,
-    names: &HashMap<crate::TypeId, String>,
-    types: &TypeTable,
-    out: &mut Vec<(TypeError, Option<Type>)>,
-) {
-    match &expr.kind {
-        ExprKind::Block(body) | ExprKind::Loop { body, .. } => {
-            walk_body(body, node_types, names, types, out)
-        }
-        ExprKind::If { then_branch, else_branch, .. } => {
-            walk_expr(then_branch, node_types, names, types, out);
-            if let Some(e) = else_branch {
-                walk_expr(e, node_types, names, types, out);
-            }
-        }
-        _ => {}
     }
 }
