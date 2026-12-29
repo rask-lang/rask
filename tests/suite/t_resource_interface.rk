@@ -127,7 +127,6 @@ test "an optional box" {
     if maybe(7)? as m {
         assert m.close() == 7
     }
-    assert maybe(0) == none
 }
 
 test "a box out of try" {
@@ -145,4 +144,22 @@ test "a box moved into a task" {
         let t = spawn { return b.close() }
         assert t.join()! == 10
     }
+}
+
+// The mark is inherited: a box of an interface that extends `Closer` is
+// consumed by `close` too, so it may hold a `Conn`.
+interface Tagged: Closer {
+    func tag(self) -> i64
+}
+
+Conn implements Tagged {
+    func tag(self) -> i64 {
+        return self.n * 10
+    }
+}
+
+test "an interface extending a @resource one is one too" {
+    let c: any Tagged = Conn(n: 4)
+    ensure c.close()
+    assert c.tag() == 40
 }

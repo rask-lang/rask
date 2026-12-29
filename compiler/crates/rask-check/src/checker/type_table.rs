@@ -3128,8 +3128,21 @@ impl TypeTable {
 
     /// Is `any I` of this interface linear: declared `@resource`
     /// (type.interfaces/TR20)?
+    /// TR20: declared `@resource`, or extends an interface that is.
     pub fn interface_is_resource(&self, id: TypeId) -> bool {
-        matches!(self.get(id), Some(TypeDef::Interface { resource: true, .. }))
+        let mut seen = std::collections::HashSet::new();
+        let mut work = vec![id];
+        while let Some(at) = work.pop() {
+            if !seen.insert(at) {
+                continue;
+            }
+            let Some(TypeDef::Interface { resource, super_interfaces, .. }) = self.get(at) else { continue };
+            if *resource {
+                return true;
+            }
+            work.extend(super_interfaces.iter().filter_map(|p| self.parent_interface(at, p)));
+        }
+        false
     }
 
     /// Is a value of this type *itself* a linear obligation — something the

@@ -595,16 +595,10 @@ impl TypeChecker {
                         span: decl.span,
                     });
                 }
-                // TR20: something has to be able to consume the box.
-                if rask_ast::attr::has(&t.attrs, "resource")
-                    && !t.methods.iter().any(|m| m.params.iter().any(|p| p.name == "self" && p.is_take))
-                {
-                    self.errors.push(TypeError::ResourceInterfaceWithoutTake {
-                        name: t.name.clone(),
-                        span: decl.span,
-                    });
+                let id = self.register_interface(t);
+                if rask_ast::attr::has(&t.attrs, "resource") {
+                    self.pending_resource_interfaces.push((id, decl.span));
                 }
-                self.register_interface(t);
             }
             DeclKind::Union(u) => {
                 self.check_declared_type_name(&u.name, "union", decl.span, false);
@@ -2627,7 +2621,7 @@ impl TypeChecker {
         sigs
     }
 
-    pub(super) fn register_interface(&mut self, t: &InterfaceDecl) {
+    pub(super) fn register_interface(&mut self, t: &InterfaceDecl) -> rask_types::TypeId {
         let methods = self.interface_method_signatures(t);
         let generic_methods = t.methods.iter()
             .filter(|m| !m.type_params.is_empty())
@@ -2667,6 +2661,18 @@ impl TypeChecker {
         });
         if !defaults.is_empty() {
             self.types.interface_defaults.insert(id, defaults);
+        }
+        id
+    }
+
+    /// TR20: something has to be able to consume a `@resource` interface's
+    /// box. Runs once every interface is registered, so inherited methods count.
+    pub(super) fn check_resource_interfaces(&mut self) {
+        for (id, span) in std::mem::take(&mut self.pending_resource_interfaces) {
+            if crate::interfaces::box_consumers(&self.types, id).is_empty() {
+                let name = self.types.type_name(id);
+                self.errors.push(TypeError::ResourceInterfaceWithoutTake { name, span });
+            }
         }
     }
 
