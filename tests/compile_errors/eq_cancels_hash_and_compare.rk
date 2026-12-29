@@ -39,32 +39,32 @@ func least<T: Comparable>(a: T, b: T) -> bool {
 func main() {
     let a = Pt(x: 1, tag: "a")
     let b = Pt(x: 1, tag: "b")
-// ERROR: the derived hash is gone [E1008]
+// ERROR: the derived hash is gone [E1010]
     let h = a.hash()
-// ERROR: so is compare [E1008]
+// ERROR: so is compare [E1010]
     let c = a.compare(b)
-// ERROR: and the operators that read it [E1008]
+// ERROR: and the operators that read it [E1010]
     let lt = a < b
-// ERROR: a Map key is hashed [E1008]
+// ERROR: a Map key is hashed [E1010]
     mut m: Map<Pt, i64> = Map.new()
-// ERROR: a bound that needs Hashable [E1008]
+// ERROR: a bound that needs Hashable [E1010]
     let k = key_of(a)
-// ERROR: a bound that needs Comparable [E1008]
+// ERROR: a bound that needs Comparable [E1010]
     let l = least(a, b)
-// ERROR: a key that holds a `Pt` lost its hash too [E1008]
+// ERROR: a key that holds a `Pt` lost its hash too [E1010]
     let s: Set<Labelled> = Set.new()
     mut v: Vec<Pt> = Vec.new()
-// ERROR: and sort, which needs the order [E1008]
+// ERROR: and sort, which needs the order [E1010]
     v.sort()
     let la = Labelled(p: a, n: 1)
     let lb = Labelled(p: b, n: 1)
-// ERROR: an operator on a type that holds a `Pt` [E1008]
+// ERROR: an operator on a type that holds a `Pt` [E1010]
     let llt = la < lb
-// ERROR: a tuple key holding a `Pt` [E1008]
+// ERROR: a tuple key holding a `Pt` [E1010]
     let t: Map<(Pt, i64), i64> = Map.new()
-// ERROR: an optional key [E1008]
+// ERROR: an optional key [E1010]
     let o: Map<Pt?, i64> = Map.new()
-// ERROR: a generic instance holding a `Pt` [E1008]
+// ERROR: a generic instance holding a `Pt` [E1010]
     let w: Map<Bx<Pt>, i64> = Map.new()
     println("{h} {c} {lt} {m.len()} {s.len()} {k} {l} {llt} {t.len()} {o.len()} {w.len()}")
 }

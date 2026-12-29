@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `o ?? fallback` on a borrowed optional, handed on as owned (E0872, E0899, #2547).
+//
+// When `o` is present, `o ?? x` is `o`'s own payload, the same storage `o!`
+// gives. Out of a borrowed `o` that storage is the caller's. Returning it gave
+// the value two owners: natively, `coal` below freed the caller's circle and
+// the caller freed it again. `o!` was already rejected; `??` wasn't, because a
+// payload that isn't Copy was never recorded as a part of `o`.
+
+interface Shape {
+    func area(self) -> f64
+}
+
+struct Circle {
+    r: f64
+    tags: Vec<string>
+}
+
+extend Circle {
+    func area(self) -> f64 {
+        return 3.0 * self.r * self.r
+    }
+}
+
+Circle implements Shape {}
+
+func fresh() -> Circle {
+    return Circle(r: 1.0, tags: Vec.new())
+}
+
+func unwrap_lent(o: Circle?) -> Circle {
+    // ERROR: E0872
+    return o!
+}
+
+func coalesce_lent(o: Circle?) -> Circle {
+    // ERROR: E0872
+    return o ?? fresh()
+}
+
+func coalesce_lent_bound(o: Circle?) -> Circle {
+    // ERROR: E0899
+    let x = o ?? fresh()
+    return x
+}
+
+// The program from #2547: boxing it is giving it away too.
+func coal(o: Circle?) -> any Shape {
+    // ERROR: E0899
+    let s: any Shape = o ?? fresh()
+    return s
+}
+
+// Fine: owned, so the payload is ours to hand on.
+func coalesce_owned(take o: Circle?) -> Circle {
+    return o ?? fresh()
+}
+
+// Fine: a Copy payload is copied out.
+func coalesce_copy(o: f64?) -> f64 {
+    return o ?? 0.0
+}
+
+// Fine: reading through it gives nothing away.
+func coalesce_read(o: Circle?) -> f64 {
+    return (o ?? fresh()).area()
+}
+
+func main() {
+    println("{coalesce_owned(none).area()}")
+    println("{coalesce_copy(none)}")
+    println("{coalesce_read(none)}")
+}

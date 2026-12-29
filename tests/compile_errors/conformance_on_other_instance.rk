@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `Pair<string> implements Marker` doesn't make `Pair<i64>` a `Marker`, and
+// `Wrap<i64> implements Shout` doesn't let a `Wrap<string>` through a
+// `Shout` bound to run its own `shout` (#2545).
+
+interface Marker {}
+
+interface Shout {
+    func shout(self) -> string
+}
+
+struct Pair<T> {
+    a: T
+}
+
+Pair<string> implements Marker {}
+
+struct Wrap<T> {
+    v: T
+}
+
+extend Wrap<i64> {
+    public func shout(self) -> string {
+        return "i64 {self.v + 1}"
+    }
+}
+
+extend Wrap<string> {
+    public func shout(self) -> string {
+        return "str {self.v.len()}"
+    }
+}
+
+Wrap<i64> implements Shout {}
+
+struct Holder<T> {
+    h: T
+}
+
+Holder<Vec<T>> implements Marker {}
+
+struct Opt<T> {
+    a: T
+}
+
+Opt<T?> implements Marker {}
+
+struct Arr<T> {
+    a: T
+}
+
+Arr<[T; 2]> implements Marker {}
+
+struct Two<A, B> {
+    a: A
+    b: B
+}
+
+extend Two<A, A> {
+    public func shout(self) -> string {
+        return "same"
+    }
+}
+
+Two<A, A> implements Shout {}
+
+struct Tag<T> {
+    n: i64
+}
+
+Tag<string> implements FromLiteral<i64> {
+    public comptime func from_literal(n: i64) -> Self {
+        return Tag(n: n * 1000)
+    }
+}
+
+Tag<string> implements Add<i64> {
+    public func add(self, other: i64) -> Self {
+        return Tag(n: self.n + other)
+    }
+}
+
+func marked<M: Marker>(m: M) -> i64 {
+    return 1
+}
+
+func loud<S: Shout>(s: S) -> string {
+    return s.shout()
+}
+
+func generic<T>(p: Pair<T>) -> i64 {
+    return marked(p)  // ERROR E0333
+}
+
+func main() {
+    println(marked(Pair(a: 5i64)))  // ERROR E0333
+    println(loud(Wrap(v: "abc")))  // ERROR E0333
+    let s: any Shout = Wrap(v: "x")  // ERROR E0333
+    println(marked(Holder(h: 3)))  // ERROR E0333
+    println(generic(Pair(a: "s")))
+    println(marked(Opt(a: 1.5f64)))  // ERROR E0333
+    println(marked(Arr(a: true)))  // ERROR E0333
+    println(loud(Two(a: 1, b: "s")))  // ERROR E0333
+    let b: Tag<bool> = 7  // ERROR E0308
+    let c: Tag<bool> = Tag(n: 2)
+    let d = c + 7  // ERROR E0894
+}

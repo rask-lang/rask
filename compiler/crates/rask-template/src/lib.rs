@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 use rask_ast::attr::AttrValue;
 use rask_ast::decl::{Decl, DeclKind, FnDecl};
 use rask_ast::expr::{Expr, ExprKind, Pattern};
-use rask_ast::rewrite::{self, Rewrite};
+use rask_ast::rewrite::{self, FreshIds, Rewrite};
 use rask_ast::stmt::{ForBinding, Stmt, StmtKind};
 use rask_ast::token::IntSuffix;
 use rask_ast::ty::TypeExpr;
@@ -93,7 +93,7 @@ pub fn field_facts(typed: &TypedProgram, mono: &MonoProgram, ty: &Type) -> Optio
 /// A generic function whose body has comptime control to expand per instance.
 /// Generic counts a type parameter written without `<T>` (type.gradual/PC1).
 pub fn is_template(f: &FnDecl) -> bool {
-    is_generic(f) && (has_comptime_for(&f.body) || rask_ast::comptime_if::asks_about_codecs(&f.body))
+    is_generic(f) && (has_comptime_for(&f.body) || rask_ast::comptime_if::is_instance_checked(f))
 }
 
 fn is_generic(f: &FnDecl) -> bool {
@@ -274,7 +274,8 @@ fn method_sites(d: &Decl) -> Vec<(TypeExpr, &FnDecl)> {
 /// A method with comptime control that is written out per instance: it, or
 /// the type its block is for, has type parameters.
 fn is_method_template(target: &TypeExpr, m: &FnDecl) -> bool {
-    (is_generic(m) || !target.args().is_empty()) && has_comptime_for(&m.body)
+    (is_generic(m) || !target.args().is_empty())
+        && (has_comptime_for(&m.body) || rask_ast::comptime_if::decides_on_comptime_param(m))
 }
 
 fn is_struct(types: &rask_check::TypeTable, ty: &Type) -> bool {
@@ -528,7 +529,7 @@ impl Expander<'_> {
         };
         for body in bodies {
             rewrite::rewrite_body(body, &mut Unroll { ex: self, concrete: &concrete, lenient: true });
-            rewrite::rewrite_body(body, &mut Fresh { next: self.next_id, copied_from: &mut self.copied_from });
+            rewrite::rewrite_body(body, &mut FreshIds { next: self.next_id, copied_from: &mut self.copied_from });
         }
         decl
     }
@@ -584,10 +585,11 @@ impl Expander<'_> {
                 header_params: Some(Vec::new()),
             }),
         };
-        rewrite::rewrite_decl(&mut decl, &mut TypeParams { written: &written, types: &self.typed.types });
+        let values = comptime_values(&method.type_params, type_args);
+        rewrite::rewrite_decl(&mut decl, &mut TypeParams { written: &written, values: &values, typed: self.typed });
         rewrite::rewrite_decl(&mut decl, &mut Unroll { ex: self, concrete: &concrete, lenient: false });
         decide_instance(&mut decl, self.known);
-        let mut fresh = Fresh { next: self.next_id, copied_from: &mut self.copied_from };
+        let mut fresh = FreshIds { next: self.next_id, copied_from: &mut self.copied_from };
         rewrite::rewrite_decl(&mut decl, &mut fresh);
         decl.id = fresh.fresh(decl.id);
         decl
@@ -598,23 +600,65 @@ impl Expander<'_> {
         let DeclKind::Fn(f) = &mut decl.kind else { unreachable!("templates are functions") };
         let written = self.written(type_args);
         let concrete: HashMap<String, Type> = type_args.iter().map(|b| (b.param.clone(), b.ty.clone())).collect();
+        let values = comptime_values(&f.type_params, type_args);
         f.name = name.to_string();
         f.type_params.clear();
-        rewrite::rewrite_decl(&mut decl, &mut TypeParams { written: &written, types: &self.typed.types });
+        rewrite::rewrite_decl(&mut decl, &mut TypeParams { written: &written, values: &values, typed: self.typed });
         rewrite::rewrite_decl(&mut decl, &mut Unroll { ex: self, concrete: &concrete, lenient: false });
         decide_instance(&mut decl, self.known);
-        let mut fresh = Fresh { next: self.next_id, copied_from: &mut self.copied_from };
+        let mut fresh = FreshIds { next: self.next_id, copied_from: &mut self.copied_from };
         rewrite::rewrite_decl(&mut decl, &mut fresh);
         decl.id = fresh.fresh(decl.id);
         decl
     }
 }
 
+/// Each `comptime` value parameter's number in this instance, as the literal
+/// it reads as: `N` in `get<comptime N: usize>` at four lanes is `4usize`.
+fn comptime_values(params: &[rask_ast::decl::TypeParam], type_args: &[TypeBinding]) -> HashMap<String, ExprKind> {
+    params
+        .iter()
+        .filter(|p| p.is_comptime)
+        .filter_map(|p| {
+            let Some(Type::Len(n)) = type_args.iter().find(|b| b.param == p.name).map(|b| &b.ty) else { return None };
+            let suffix = match p.comptime_type.as_ref().and_then(|t| t.bare_name()) {
+                Some("u8") => IntSuffix::U8,
+                Some("u16") => IntSuffix::U16,
+                Some("u32") => IntSuffix::U32,
+                Some("u64") => IntSuffix::U64,
+                Some("i8") => IntSuffix::I8,
+                Some("i16") => IntSuffix::I16,
+                Some("i32") => IntSuffix::I32,
+                Some("i64") => IntSuffix::I64,
+                Some("isize") => IntSuffix::Isize,
+                _ => IntSuffix::Usize,
+            };
+            Some((p.name.clone(), ExprKind::Int(*n as i128, Some(suffix))))
+        })
+        .collect()
+}
+
 /// The instance's types where the template names its parameters: in written
 /// types, as a call's receiver (`T.zero()`) and as a literal's name (`T(…)`).
+/// A `comptime` value parameter read as a value becomes its number, so a
+/// `comptime if N >= 8` is a condition on literals the instance decides.
+/// Only a read the resolver bound to the parameter does: a local, loop
+/// variable or closure parameter also called `N` is left alone.
 struct TypeParams<'a> {
     written: &'a HashMap<String, TypeExpr>,
-    types: &'a rask_check::TypeTable,
+    values: &'a HashMap<String, ExprKind>,
+    typed: &'a TypedProgram,
+}
+
+impl TypeParams<'_> {
+    /// Whether this name resolved to something other than a `comptime`
+    /// parameter: for an `N`, a local of the same name.
+    fn shadowed(&self, e: &Expr) -> bool {
+        self.typed
+            .resolutions
+            .get(&e.id)
+            .is_some_and(|sym| !self.typed.comptime_params.contains(sym))
+    }
 }
 
 impl Rewrite for TypeParams<'_> {
@@ -628,9 +672,10 @@ impl Rewrite for TypeParams<'_> {
                 _ => return None,
             };
             let [arg] = args else { return None };
-            let ty = rask_check::resolve_type_expr(arg, self.types).ok()?;
-            let wire = rask_check::reflect::wire_step(self.types, &ty, decode);
-            Some(self.types.written(&wire))
+            let types = &self.typed.types;
+            let ty = rask_check::resolve_type_expr(arg, types).ok()?;
+            let wire = rask_check::reflect::wire_step(types, &ty, decode);
+            Some(types.written(&wire))
         });
     }
 
@@ -638,9 +683,13 @@ impl Rewrite for TypeParams<'_> {
     /// it has one, so a program type and a stdlib type of the same name
     /// stay apart.
     fn expr(&mut self, e: &mut Expr) {
+        let shadowed = self.shadowed(e);
         match &mut e.kind {
+            ExprKind::Ident(n) if shadowed && self.values.contains_key(n.as_str()) => {}
             ExprKind::Ident(n) => {
-                if let Some(t) = self.written.get(n.as_str()) {
+                if let Some(v) = self.values.get(n.as_str()) {
+                    e.kind = v.clone();
+                } else if let Some(t) = self.written.get(n.as_str()) {
                     e.kind = name_expr(t);
                 }
             }
@@ -781,7 +830,7 @@ impl Rewrite for Unroll<'_, '_> {
             let span = default.span;
             let block = Stmt { id: NodeId(0), kind: StmtKind::Expr(default.clone()), span };
             let mut value = Expr { id: NodeId(0), kind: ExprKind::Comptime { body: vec![block] }, span };
-            let mut fresh = Fresh { next: &mut *self.ex.next_id, copied_from: &mut self.ex.copied_from };
+            let mut fresh = FreshIds { next: &mut *self.ex.next_id, copied_from: &mut self.ex.copied_from };
             rewrite::rewrite_expr(&mut value, &mut fresh);
             fields.push(rask_ast::expr::FieldInit { name: f.name.clone(), value });
             reflected.push(f.name.clone());
@@ -1361,38 +1410,3 @@ impl Rewrite for DecideValue<'_, '_> {
     }
 }
 
-/// Fresh ids for every node of the copy, each remembered against the one it
-/// was copied from.
-struct Fresh<'a> {
-    next: &'a mut u32,
-    copied_from: &'a mut Vec<(NodeId, NodeId)>,
-}
-
-impl Fresh<'_> {
-    fn fresh(&mut self, old: NodeId) -> NodeId {
-        let new = NodeId(*self.next);
-        *self.next += 1;
-        self.copied_from.push((old, new));
-        new
-    }
-}
-
-impl Rewrite for Fresh<'_> {
-    fn expr(&mut self, e: &mut Expr) {
-        e.id = self.fresh(e.id);
-    }
-
-    fn pattern(&mut self, p: &mut Pattern) {
-        p.id = self.fresh(p.id);
-    }
-
-    fn body(&mut self, b: &mut Vec<Stmt>) {
-        for stmt in b.iter_mut() {
-            stmt.id = self.fresh(stmt.id);
-        }
-    }
-
-    fn func(&mut self, f: &mut FnDecl) {
-        f.id = self.fresh(f.id);
-    }
-}

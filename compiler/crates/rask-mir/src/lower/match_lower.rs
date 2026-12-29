@@ -2357,14 +2357,21 @@ impl<'a> MirLowerer<'a> {
     /// a loop item or a borrowed parameter that is a part of something only
     /// lent, so handing it to a `take` makes two owners: `parts.push(r!)` in
     /// `for r in results` freed the vector twice (#2152). An owned `forced`
-    /// gives the payload away, which lowering already does.
-    pub(super) fn note_forced_part(&mut self, forced: &Expr, local: crate::LocalId, payload: Option<&Type>, at: rask_ast::Span) {
+    /// gives the payload away, which lowering already does. `shown` is how
+    /// a diagnostic names the read (`r!`, `o ?? …`).
+    pub(super) fn note_forced_part(
+        &mut self,
+        forced: &Expr,
+        local: crate::LocalId,
+        payload: Option<&Type>,
+        at: rask_ast::Span,
+        shown: String,
+    ) {
         let Some((_, root, from)) = self.part_root(forced) else { return };
         if let Some(ty) = payload.filter(|t| !self.ctx.is_copy(t)) {
             let cause = self.ctx.move_cause_of(ty);
             self.builder.note_moving(local, cause);
         }
-        let shown = format!("{}!", Self::held_name(forced));
         self.builder.note_part(crate::Part { local, root, from, at, shown: Some(shown), whole: false });
     }
 

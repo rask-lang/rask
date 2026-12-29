@@ -697,6 +697,11 @@ pub struct TypedProgram {
     /// a program function whose name a method or C function already links
     /// under (`Vec_len#fn`).
     pub link_symbols: HashMap<NodeId, String>,
+    /// GC1/GC18: the copies of functions checked per call, and the functions
+    /// they replace. `typecheck` swaps them into the program.
+    pub gradual: super::gradual::GradualCopies,
+    /// See `rask_resolve::ResolvedProgram::comptime_params`.
+    pub comptime_params: std::collections::HashSet<SymbolId>,
     /// See `ResolvedProgram::entry`.
     pub entry: Option<NodeId>,
     /// XC5: `extend` blocks whose methods need the declaring package in their
