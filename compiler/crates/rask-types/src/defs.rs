@@ -183,6 +183,10 @@ pub enum TypeDef {
         /// Declared `@local` (type.interfaces/TR17): `any I` of it may hold a
         /// task-bound value, and stays on its task itself.
         local: bool,
+        /// Declared `@resource` (type.interfaces/TR20): `any I` of it is
+        /// linear, consumed by one of its `take self` methods, and may hold a
+        /// linear value.
+        resource: bool,
     },
     Union {
         name: String,

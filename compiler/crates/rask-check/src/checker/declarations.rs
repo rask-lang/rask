@@ -595,6 +595,15 @@ impl TypeChecker {
                         span: decl.span,
                     });
                 }
+                // TR20: something has to be able to consume the box.
+                if rask_ast::attr::has(&t.attrs, "resource")
+                    && !t.methods.iter().any(|m| m.params.iter().any(|p| p.name == "self" && p.is_take))
+                {
+                    self.errors.push(TypeError::ResourceInterfaceWithoutTake {
+                        name: t.name.clone(),
+                        span: decl.span,
+                    });
+                }
                 self.register_interface(t);
             }
             DeclKind::Union(u) => {
@@ -2654,6 +2663,7 @@ impl TypeChecker {
             is_duck: t.is_duck,
             by_shape: rask_ast::attr::has(&t.attrs, "by_shape"),
             local: rask_ast::attr::has(&t.attrs, "local"),
+            resource: rask_ast::attr::has(&t.attrs, "resource"),
         });
         if !defaults.is_empty() {
             self.types.interface_defaults.insert(id, defaults);

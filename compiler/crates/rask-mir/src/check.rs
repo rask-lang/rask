@@ -1082,14 +1082,22 @@ impl Frame<'_> {
         mode == ParamMode::Take && !self.is_address(arg)
     }
 
-    /// The linear variables a call hands a part of on: `w.conn.close()`.
+    /// The linear variables a call hands a part of on: `w.conn.close()`,
+    /// or `w.inner.close()` through an `any Closer` part.
     fn parts_given(&self, kind: &MirStmtKind) -> Vec<LocalId> {
-        let MirStmtKind::Call { func, args, .. } = kind else { return Vec::new() };
-        args.iter()
-            .enumerate()
-            .filter(|(i, a)| self.gives(func, *i, a))
-            .filter_map(|(_, a)| uses::operand_local(a).and_then(|l| self.part_of.get(&l).copied()))
-            .collect()
+        let part = |l: LocalId| self.part_of.get(&l).copied();
+        match kind {
+            MirStmtKind::Call { func, args, .. } => args
+                .iter()
+                .enumerate()
+                .filter(|(i, a)| self.gives(func, *i, a))
+                .filter_map(|(_, a)| uses::operand_local(a).and_then(part))
+                .collect(),
+            MirStmtKind::InterfaceCall { interface_object, takes_receiver: true, .. } => {
+                part(*interface_object).into_iter().collect()
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// The operands one statement hands to a new owner: arguments a call
@@ -2984,6 +2992,9 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
                 }
             }
             MirStmtKind::Store { value, .. } => frame.settle_part(value, state),
+            MirStmtKind::InterfaceCall { interface_object, takes_receiver: true, .. } => {
+                frame.settle_part(&MirOperand::Local(*interface_object), state)
+            }
             _ => {}
         }
         if let Some(d) = uses::stmt_def(stmt) {

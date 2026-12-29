@@ -2779,7 +2779,8 @@ impl TypeTable {
         }
     }
 
-    /// `ty` is a `@resource` struct itself, not something holding one. Its own
+    /// `ty` is a `@resource` struct itself (or the box of a `@resource`
+    /// interface), not something holding one. Its own
     /// `take self` methods are what consume it, so their bodies owe nothing.
     /// By id rather than by `Named`: a stdlib call's `File` can arrive as
     /// `UnresolvedNamed("File")`.
@@ -2787,6 +2788,7 @@ impl TypeTable {
         let id = match ty {
             Type::Named(id) | Type::Generic { base: id, .. } => Some(*id),
             Type::UnresolvedNamed(name) => self.get_type_id(name.trim()),
+            Type::InterfaceObject { decl: Some(id), .. } => return self.interface_is_resource(*id),
             _ => None,
         };
         id.is_some_and(|id| self.is_resource_type_by_id(id))
@@ -2823,6 +2825,16 @@ impl TypeTable {
                 return Vec::new();
             }
             return vec![format!("drop({})", name)];
+        }
+        // TR20: a box of a `@resource` interface is consumed by the
+        // interface's own `take self` methods.
+        if let Type::InterfaceObject { decl: Some(id), .. } = ty {
+            let Some(TypeDef::Interface { methods, .. }) = self.get(*id) else { return Vec::new() };
+            return methods
+                .iter()
+                .filter(|m| m.self_param == SelfParam::Take)
+                .map(|m| format!("{}.{}({})", name, m.name, if m.params.is_empty() { "" } else { "…" }))
+                .collect();
         }
         let (id, args) = match ty {
             Type::Named(id) => (Some(*id), Vec::new()),
@@ -3064,7 +3076,7 @@ impl TypeTable {
     /// ER42/L1: A `Type` value is transitively linear. Walks through tuples,
     /// arrays, slices, Result, and Generic args so containers of linear values
     /// inherit the obligation. Interface objects and unresolved/error types are
-    /// conservatively non-linear.
+    /// non-linear, except `any I` of a `@resource` interface (TR20).
     pub fn type_is_transitive_resource(&self, ty: &Type) -> bool {
         match ty {
             Type::Named(id) => self.is_transitive_resource_by_id(*id),
@@ -3109,8 +3121,15 @@ impl TypeTable {
                     rask_types::GenericArg::Type(t) => self.type_is_transitive_resource(t),
                 })
             }
+            Type::InterfaceObject { decl: Some(id), .. } => self.interface_is_resource(*id),
             _ => false,
         }
+    }
+
+    /// Is `any I` of this interface linear: declared `@resource`
+    /// (type.interfaces/TR20)?
+    pub fn interface_is_resource(&self, id: TypeId) -> bool {
+        matches!(self.get(id), Some(TypeDef::Interface { resource: true, .. }))
     }
 
     /// Is a value of this type *itself* a linear obligation — something the
@@ -3185,6 +3204,9 @@ impl TypeTable {
             Type::Result { ok, err } => self.is_linear_value(ok) || self.is_linear_value(err),
             Type::Tuple(elems) => elems.iter().any(|t| self.slot_owes(t)),
             Type::Array { elem, .. } => self.slot_owes(elem),
+            // TR20: the box of a `@resource` interface is consumed like the
+            // resource it may hold.
+            Type::InterfaceObject { decl: Some(id), .. } => self.interface_is_resource(*id),
             _ => false,
         }
     }
