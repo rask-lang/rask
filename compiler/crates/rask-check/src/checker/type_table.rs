@@ -176,6 +176,19 @@ pub struct Alias {
     pub target: TypeExpr,
 }
 
+/// What `TypeTable::inherited_clone` found: the box's interface `own`, its
+/// box as declared (`any Sub<U>`), the `parent` that declares the `clone`,
+/// and what that `clone` returns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InheritedClone {
+    pub own: String,
+    pub own_box: String,
+    pub parent: String,
+    pub returns: String,
+    /// The inherited `clone` returns `Self`, which a box has erased (TR2).
+    pub returns_self: bool,
+}
+
 /// Central registry of all types in the program.
 #[derive(Debug, Default, Clone)]
 pub struct TypeTable {
@@ -3352,6 +3365,64 @@ impl TypeTable {
         methods.iter().find(|m| m.name == "clone" && m.params.is_empty())
     }
 
+    /// The `clone` an `any I` box's interface inherits, when `I` declares none
+    /// itself. That `clone` gives the parent's box or `Self`, never `any I`,
+    /// so it can't clone this box (TR11); `I` has to declare its own.
+    ///
+    /// Everything is spelled the way `I`'s declaration reads, since that is
+    /// where the fix goes: for `interface Sub<U>: Boxed<U>` the parent is
+    /// `Boxed<U>` and its clone returns `any Boxed<U>`, whatever `U` the box
+    /// at hand was made with.
+    pub fn inherited_clone(&self, ty: &Type) -> Option<InheritedClone> {
+        let Type::InterfaceObject { decl: Some(id), .. } = ty else { return None };
+        if self.boxed_clone(ty).is_some() {
+            return None;
+        }
+        let Some(TypeDef::Interface { type_params, .. }) = self.get(*id) else { return None };
+        let own_args = type_params.iter().map(|p| Type::UnresolvedNamed(p.name.clone())).collect();
+        let own = self.shown_name(*id);
+        let own_box = self.display_type(&Type::InterfaceObject { interface_name: own.clone(), decl: Some(*id), args: own_args });
+        // Each interface reached, with its parameters in `I`'s terms.
+        let mut seen = vec![*id];
+        let mut work = vec![(*id, HashMap::new())];
+        while let Some((at, at_args)) = work.pop() {
+            let Some(TypeDef::Interface { super_interfaces, .. }) = self.get(at) else { continue };
+            for p in super_interfaces {
+                let Some(pid) = self.parent_interface(at, p) else { continue };
+                if seen.contains(&pid) {
+                    continue;
+                }
+                seen.push(pid);
+                let written: &[TypeExpr] = match p {
+                    TypeExpr::Named { args, .. } => args,
+                    _ => &[],
+                };
+                let args: Vec<Type> = written
+                    .iter()
+                    .map(|a| {
+                        let t = super::parse_type::resolve_type_expr(a, self).unwrap_or_else(|_| Type::UnresolvedNamed(a.to_string()));
+                        crate::interfaces::substitute_type(&t, &at_args)
+                    })
+                    .collect();
+                let parent_args = self.interface_arg_map(pid, &args);
+                let Some(TypeDef::Interface { methods, .. }) = self.get(pid) else { continue };
+                if let Some(m) = methods.iter().find(|m| m.name == "clone" && m.params.is_empty()) {
+                    let parent_box = Type::InterfaceObject { interface_name: self.shown_name(pid), decl: Some(pid), args };
+                    let parent = self.display_type(&parent_box);
+                    return Some(InheritedClone {
+                        own,
+                        own_box,
+                        parent: parent.strip_prefix("any ").unwrap_or(&parent).to_string(),
+                        returns: self.display_type(&crate::interfaces::substitute_type(&m.ret, &parent_args)),
+                        returns_self: m.ret.contains(&|t: &Type| matches!(t, Type::UnresolvedNamed(n) if n == "Self")),
+                    });
+                }
+                work.push((pid, parent_args));
+            }
+        }
+        None
+    }
+
     /// A `clone` the type wrote itself, shaped the way a holder's clone calls
     /// it: `func clone(self) -> Self`. One that takes or mutates `self`,
     /// wants more arguments or returns something else isn't the copy a
@@ -4635,7 +4706,16 @@ impl TypeTable {
                 name: name.clone(),
             },
             Type::RawPtr(inner) => Type::RawPtr(Box::new(self.named(inner, spelling))),
-            t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| self.named(a, spelling)),
+            Type::InterfaceObject { interface_name, decl, args } => Type::InterfaceObject {
+                // A message names the interface as declared, never by the
+                // `Name#id` symbol a same-named one from another package gets.
+                interface_name: match decl {
+                    Some(id) if spelling != Spelling::Symbol => self.name_of(*id, spelling),
+                    _ => interface_name.clone(),
+                },
+                decl: *decl,
+                args: args.iter().map(|a| self.named(a, spelling)).collect(),
+            },
             Type::SimdVector { elem, lanes } => Type::SimdVector {
                 elem: Box::new(self.named(elem, spelling)),
                 lanes: lanes.map(|t| self.named(t, spelling)),
