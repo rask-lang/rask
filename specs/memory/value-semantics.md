@@ -60,7 +60,7 @@ Reading, passing and comparing a struct never run into this. A parameter borrows
 | **CP2: Every field is plain data** | Each field, and each payload of each variant, must be plain data (VS5d): a type that copies, or a tuple, fixed array or optional of such. A field of an unannotated struct type doesn't qualify, however small it is |
 | **CP3: 16 bytes at most** | The type's size is ≤16 bytes (VS6), padding and tags included (`compiler.layout`): a `u8` and an `i64` make 16. `@copies` can't lift the cap: a larger type moves and duplicates by `.clone()` |
 | **CP4: Fails at the definition** | A `@copies` type that breaks CP2 or CP3 is an error on the declaration, naming the field and the sizes. Use sites never see it |
-| **CP5: Generic types copy where the instantiation qualifies** | A `@copies` generic type copies at an instantiation whose fields are all plain data within 16 bytes, and moves at one that doesn't. No instantiation is an error. CP4 still rejects a declaration that can't qualify at any type argument: a field of a fixed type that moves, or fixed fields that are already over 16 bytes |
+| **CP5: Generic types copy where the instantiation qualifies** | A `@copies` generic type copies at an instantiation whose fields are all plain data within 16 bytes, and moves at one that doesn't. No instantiation is an error. A body that copies one is checked per call (`type.generics/G1b`), so an instantiation that moves can still be refused at a call into such a body. CP4 still rejects a declaration that can't qualify at any type argument: a field of a fixed type that moves, or fixed fields that are already over 16 bytes |
 | **CP6: Not with `@resource`** | A `@resource` type is never copied (`mem.linear/L1`), so the pair is an error |
 
 <!-- test: parse -->
@@ -106,7 +106,7 @@ let t3 = t2.clone()            // OK: explicit clone
 | A one-field wrapper that should act like what it wraps | Anything that might grow past 16 bytes |
 | A two-word value an interpreter passes around everywhere | Types that are only built, passed and read |
 
-**`@copies` on a public type is API.** Adding it breaks no caller. Removing it, or growing the type past the cap, breaks every caller that relied on the copy, and CP4 makes the author meet that error first, on the declaration.
+**`@copies` on a public type is API.** Adding it breaks no caller. Removing it, or growing the type past the cap, breaks every caller that relied on the copy, and CP4 makes the author meet that error first, on the declaration. For a generic `@copies` type, a public body (or method, `type.generics/G6a`) that copies a value of it serves only the instantiations that copy. Callers at one that moves meet the error first, so test the body at one that moves.
 
 ## The 16-Byte Cap
 
@@ -260,6 +260,8 @@ FIX: remove @copies, or take the field out.
 | `@copies` struct with all copying fields but >16 bytes | CP3 | Error at the declaration |
 | `@copies` struct with a field of an unannotated struct type | CP2 | Error at the declaration, naming the field's type |
 | `@copies` on a generic type, one instantiation over 16 bytes | CP5 | That instantiation moves. The move error names its size |
+| `Pair<T>` (`@copies`) used twice in a body generic over `T` | CP5, `type.generics/G1b` | The body copies it. A call at `T = i128` makes it 32 bytes, so it moves there: the error is at that call, names `Pair<i128>`, and points at the second use in the body |
+| Method of a `@copies` generic type copies `self`, called on `Vec3<f64>` | `type.generics/G1b`, G6a | E1014 at the method call |
 | `@copies @resource` | CP6 | Error |
 | Payload-free enum, no annotation | VS5a | Copies |
 | Payload-free enum gains its first payload | VS5 | It now moves. Uses that stored a second copy get a move error whose note says the enum carries data and has no `@copies` |
@@ -309,7 +311,7 @@ So the cost is real and small: Go needs no line where Rask now needs one, on a t
 
 **`min`, `max` and `clamp` take their arguments (`std.math/G1`).** They used to borrow two values and return one of them, which only works for a type that copies. Under this rule that would have failed for every struct without `@copies`, with the error inside the standard library. Taking the arguments is what "give me the larger of these" means for a value that moves.
 
-**CP5 (generic types copy where they qualify).** I first wrote `@copies` on a generic type as a promise about every instantiation, with an error for one that didn't fit. That put an error about a library's annotation in the code of whoever wrote `Vec2<i128>`, and it meant a generic math type could never be `@copies` at all, since no bound says "fits in 16 bytes". An instantiation that moves is the smaller cost, and its type arguments are written at the use.
+**CP5 (generic types copy where they qualify).** I first wrote `@copies` on a generic type as a promise about every instantiation, with an error for one that didn't fit. That put an error about a library's annotation in the code of whoever wrote `Vec2<i128>`, and it meant a generic math type could never be `@copies` at all, since no bound says "fits in 16 bytes". An instantiation that moves is the smaller cost, and its type arguments are written at the use. The same goes for a generic body that uses one twice: the body is checked per call (`type.generics/G1b`), so `dup(Pair<i32>)` compiles and `dup(Pair<i128>)` is an error at that call. Treating `Pair<T>` as moving in every generic body would have made the small case pay: a `Pair<T>` couldn't meet a `Copy` bound or be read twice in any generic body. The price is that `Vec3<f64>` is refused at calls into bodies that reuse one.
 
 **Nominal types follow what they wrap.** `type UserId = u64` copies and `struct UserId { id: u64 }` moves. The two spellings now differ on purpose. A nominal type says "a `u64` under another name", with the `u64` on the same line. A struct is a new thing, and new things move. A token that must not be duplicated is a struct.
 

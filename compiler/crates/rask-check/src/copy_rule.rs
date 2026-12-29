@@ -34,6 +34,17 @@ impl CopyVerdict {
     fn within(self, size: usize) -> CopyVerdict {
         if self == CopyVerdict::Copy && size > 16 { CopyVerdict::Move } else { self }
     }
+
+    /// `within`, for a type whose size may hang on a parameter of the body
+    /// it is written in. There it leaves the size alone: `Pair<T>` fits at
+    /// `Pair<i32>` and not at `Pair<i128>`, so only an instance knows, and
+    /// the body is checked again once per type it's called with
+    /// (mem.value/CP5). A `@copies` declaration too big at every argument
+    /// was refused where it was declared (CP3), so nothing that copies here
+    /// moves at every instance.
+    fn within_unless_param(self, size: impl FnOnce() -> usize, sized_by_param: bool) -> CopyVerdict {
+        if sized_by_param { self } else { self.within(size()) }
+    }
 }
 
 impl TypeTable {
@@ -206,6 +217,7 @@ impl TypeTable {
         let verdict = |t: &Type| self.copy_verdict_for(t, is_param, param_is_copy, params_move);
         let plain = |t: &Type| self.plain_verdict_for(t, is_param, param_is_copy, params_move);
         let size = || self.copy_size(ty, is_param);
+        let sized_by_param = ty.mentions_type_param(is_param);
         match ty {
             Type::Unit | Type::None | Type::Bool | Type::Char => Copy,
             Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128 | Type::Isize => Copy,
@@ -297,7 +309,7 @@ impl TypeTable {
                         }
                         let subst = Self::generic_field_subst(type_params, args);
                         CopyVerdict::all(fields.iter().map(|(_, t)| plain(&Self::substitute_generic_field(t, &subst))))
-                            .within(size())
+                            .within_unless_param(size, sized_by_param)
                     }
                     Some(rask_types::TypeDef::Enum { type_params, variants, copies, .. }) => {
                         if variants.iter().all(|(_, data)| data.is_empty()) {
@@ -310,7 +322,7 @@ impl TypeTable {
                         CopyVerdict::all(variants.iter().flat_map(|(_, data)| {
                             data.iter().map(|t| plain(&Self::substitute_generic_field(t, &subst)))
                         }))
-                        .within(size())
+                        .within_unless_param(size, sized_by_param)
                     }
                     Some(rask_types::TypeDef::Primitive { .. }) => Copy,
                     Some(rask_types::TypeDef::Interface { .. }) => Move,
@@ -339,14 +351,10 @@ impl TypeTable {
             // Raw pointers are always Copy (just an address)
             Type::RawPtr(_) => Copy,
 
-            // A `Lanes<T, N>` copies at 16 bytes or less (type.simd/T6).
-            // A lane type or count that is a parameter of the generic body
-            // has no size there, so the body treats it as moving; each
-            // instance knows its own size.
-            Type::SimdVector { elem, lanes: rask_types::ArrayLen::Known(_) } if !elem.mentions_type_param(is_param) => {
-                Copy.within(size())
-            }
-            Type::SimdVector { .. } => Move,
+            // A `Lanes<T, N>` copies at 16 bytes or less (type.simd/T6). A
+            // lane type or count that is a parameter of the generic body is
+            // each instance's to size, as for a `@copies` generic.
+            Type::SimdVector { .. } => Copy.within_unless_param(size, sized_by_param),
 
             // An unresolved `Link` is still a `Link`, however it was spelled.
             // The channel ends stay unresolved by name (`Sender<T>`), and each
@@ -483,9 +491,11 @@ pub enum MoveCause {
     /// that can't be `@copies`, a `@copies` generic at a big argument, a
     /// wide `Lanes`.
     SizeExceedsThreshold { type_name: String, size: usize },
-    /// A `Lanes<T, N>` inside a body generic over `T` or `N`: its size, and so
-    /// whether it copies, depends on the call.
-    GenericVectorSize { type_name: String },
+    /// The move a generic body makes of a value only at this instance: the
+    /// body as written copies it (`Pair<T>`, `Lanes<T, N>`), and the type the
+    /// call supplies doesn't fit 16 bytes (mem.value/CP5). The ownership
+    /// check reports it at that call. Holds the instance's own reason.
+    AtInstance(Box<MoveCause>),
     /// A tuple always moves (VS5c). `fits` says a `@copies` struct with
     /// these field types would copy; `parts` names them for the suggestion.
     Tuple { type_name: String, parts: Vec<String>, fits: bool },
@@ -541,10 +551,7 @@ impl TypeTable {
             }
             Type::Array { elem, .. } => return MoveCause::Array { type_name, fits: plain(elem) && size() <= 16 },
             ty if ty.is_option() => return self.move_cause(ty.as_option().unwrap(), is_param, param_is_copy),
-            Type::SimdVector { elem, lanes: rask_types::ArrayLen::Known(_) } if !elem.mentions_type_param(is_param) => {
-                return MoveCause::SizeExceedsThreshold { type_name, size: size() }
-            }
-            Type::SimdVector { .. } => return MoveCause::GenericVectorSize { type_name },
+            Type::SimdVector { .. } => return MoveCause::SizeExceedsThreshold { type_name, size: size() },
             _ => return MoveCause::Unknown,
         };
         // The compiler-provided generics have no fields to blame.
@@ -590,6 +597,7 @@ impl MoveCause {
     pub fn note_and_help(&self, name: &str) -> Option<(String, String)> {
         let clone = format!("add `{name}.clone()` if you need an independent copy");
         Some(match self {
+            MoveCause::AtInstance(cause) => return cause.note_and_help(name),
             MoveCause::NotDeclaredCopies { type_name, fits: Some(size) } => (
                 format!("`{type_name}` moves: its declaration has no `@copies`"),
                 format!(
@@ -602,12 +610,6 @@ impl MoveCause {
             MoveCause::SizeExceedsThreshold { type_name, size } => (
                 format!(
                     "`{type_name}` moves: it is {size} bytes, and only a type of 16 bytes or less can be `@copies`"
-                ),
-                clone,
-            ),
-            MoveCause::GenericVectorSize { type_name } => (
-                format!(
-                    "`{type_name}` moves here: its lane type or lane count is a parameter of this body, so the body can't know it fits in 16 bytes"
                 ),
                 clone,
             ),
