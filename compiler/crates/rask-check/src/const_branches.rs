@@ -42,11 +42,10 @@ pub struct CallConditions {
     pub blank_rest: bool,
     /// With `blank_rest`: where an earlier first check failed. Each function,
     /// test or benchmark holding one of these is cut down to the
-    /// `comptime if`s it holds. `mut v = Vec.new()` whose element type only
-    /// the emptied branch's `v.push(1)` gave fails that check, and so does a
-    /// mistake anywhere; the conditions read neither (`settleable`). A cut
-    /// body ends in `loop {}`, so a condition that runs one stops at the
-    /// fold's quota and stays unsettled, not settled on a wrong answer.
+    /// `comptime if`s it holds (`Cut`). `mut v = Vec.new()` whose element
+    /// type only the emptied branch's `v.push(1)` gave fails that check, and
+    /// so does a mistake anywhere; the conditions read neither
+    /// (`settleable`).
     pub failed_at: Vec<Span>,
 }
 
@@ -207,18 +206,6 @@ pub(crate) fn decide(decls: &mut [Decl], resolved: &ResolvedProgram, calls: &Cal
     if facts.is_empty() && calls.settled.is_empty() && !calls.blank_rest {
         return Decided::default();
     }
-    if calls.blank_rest {
-        for d in decls.iter_mut() {
-            if !calls.failed_in(d.span) {
-                continue;
-            }
-            match &mut d.kind {
-                DeclKind::Test(t) => hollow(&mut t.body, resolved),
-                DeclKind::Benchmark(b) => hollow(&mut b.body, resolved),
-                _ => {}
-            }
-        }
-    }
     let mut fold = Fold {
         fact: &mut |e: &Expr| match &e.kind {
             ExprKind::Ident(_) => facts.get(key_at(e.id)?).cloned(),
@@ -229,7 +216,71 @@ pub(crate) fn decide(decls: &mut [Decl], resolved: &ResolvedProgram, calls: &Cal
         decided: Decided::default(),
     };
     rask_ast::rewrite::rewrite_decls(decls, &mut fold);
-    fold.decided
+    let decided = fold.decided;
+    if calls.blank_rest {
+        let mut cut = Cut { calls, resolved, blanked: &decided.blanked, next_id: TRAP_ID_BASE };
+        for d in decls.iter_mut() {
+            let span = d.span;
+            match &mut d.kind {
+                DeclKind::Test(t) => cut.body_of(span, &mut t.body),
+                DeclKind::Benchmark(b) => cut.body_of(span, &mut b.body),
+                _ => {}
+            }
+        }
+        rask_ast::rewrite::rewrite_decls(decls, &mut cut);
+    }
+    decided
+}
+
+/// Ids for the traps `hollow` adds. Above every range parsing, desugaring
+/// and templates hand out, so the first check's copy of the program never
+/// holds one twice.
+const TRAP_ID_BASE: u32 = 70_000_000;
+
+/// The first check's bodies that can't be trusted to run: one holding an
+/// emptied `comptime if` would take neither branch, and one the earlier
+/// first check failed in may not mean what it says. Each is cut down by
+/// `hollow`, so a condition calling it stays unsettled this round instead
+/// of being settled on a wrong answer (`g()` whose emptied
+/// `comptime if a() { r = 1 }` leaves `r` at 0). Once that `comptime if`
+/// settles, the next round runs the body whole.
+struct Cut<'c> {
+    calls: &'c CallConditions,
+    resolved: &'c ResolvedProgram,
+    blanked: &'c HashSet<NodeId>,
+    next_id: u32,
+}
+
+impl Cut<'_> {
+    fn body_of(&mut self, span: Span, body: &mut Vec<Stmt>) {
+        if self.calls.failed_in(span) || holds_any(body, self.blanked) {
+            hollow(body, span, self.resolved, &mut self.next_id);
+        }
+    }
+}
+
+impl rask_ast::rewrite::Rewrite for Cut<'_> {
+    fn func(&mut self, f: &mut FnDecl) {
+        let span = f.span;
+        self.body_of(span, &mut f.body);
+    }
+}
+
+/// Does `body` hold, anywhere, a statement whose id is in `ids`?
+fn holds_any(body: &[Stmt], ids: &HashSet<NodeId>) -> bool {
+    struct Find<'i>(bool, &'i HashSet<NodeId>);
+    impl<'a> rask_ast::visit::Visit<'a> for Find<'_> {
+        fn expr(&mut self, _: &'a Expr) -> bool {
+            !self.0
+        }
+        fn stmt(&mut self, s: &'a Stmt) -> bool {
+            self.0 |= self.1.contains(&s.id);
+            !self.0
+        }
+    }
+    let mut find = Find(false, ids);
+    rask_ast::visit::visit_body(body, &mut find);
+    find.0
 }
 
 struct Fold<'f> {
@@ -249,12 +300,6 @@ impl Fold<'_> {
 }
 
 impl rask_ast::rewrite::Rewrite for Fold<'_> {
-    fn func(&mut self, f: &mut FnDecl) {
-        if self.calls.blank_rest && self.calls.failed_in(f.span) {
-            hollow(&mut f.body, self.resolved);
-        }
-    }
-
     fn body(&mut self, stmts: &mut Vec<Stmt>) {
         for stmt in stmts {
             let StmtKind::ComptimeIf(if_expr) = &stmt.kind else { continue };
@@ -294,9 +339,10 @@ impl rask_ast::rewrite::Rewrite for Fold<'_> {
 }
 
 /// Cut a body down to the settleable `comptime if`s anywhere in it, nested
-/// ones included, side by side and emptied, then `loop {}`: it type-checks
-/// as never falling off the end, and running it never returns a value.
-fn hollow(body: &mut Vec<Stmt>, resolved: &ResolvedProgram) {
+/// ones included, side by side and emptied, then `assert false` and
+/// `loop {}`. Running it stops at once, and it type-checks as never falling
+/// off the end.
+fn hollow(body: &mut Vec<Stmt>, span: Span, resolved: &ResolvedProgram, next_id: &mut u32) {
     struct Collect<'r> {
         resolved: &'r ResolvedProgram,
         found: Vec<Stmt>,
@@ -325,11 +371,14 @@ fn hollow(body: &mut Vec<Stmt>, resolved: &ResolvedProgram) {
     let mut collect = Collect { resolved, found: Vec::new() };
     rask_ast::visit::visit_body(body, &mut collect);
     let mut kept = collect.found;
-    // The trap takes the id of a statement that's gone, so no two nodes
-    // share one.
-    if let Some(gone) = body.iter().find(|s| !kept.iter().any(|k| k.id == s.id)) {
-        kept.push(Stmt { id: gone.id, kind: StmtKind::Loop { label: None, body: Vec::new() }, span: gone.span });
-    }
+    let mut fresh = || {
+        *next_id += 1;
+        NodeId(*next_id - 1)
+    };
+    let no = Expr { id: fresh(), kind: ExprKind::Bool(false), span };
+    let assert = Expr { id: fresh(), kind: ExprKind::Assert { condition: Box::new(no), message: None }, span };
+    kept.push(Stmt { id: fresh(), kind: StmtKind::Expr(assert), span });
+    kept.push(Stmt { id: fresh(), kind: StmtKind::Loop { label: None, body: Vec::new() }, span });
     *body = kept;
 }
 

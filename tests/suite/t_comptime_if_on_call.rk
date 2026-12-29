@@ -134,3 +134,29 @@ test "the kept branch can decide a local's type" {
     }
     assert w.len() == 1
 }
+
+func set_by_branch() -> i64 {
+    mut r = 0
+    comptime if small() {
+        r = 1
+    } else {
+        r = 2
+    }
+    return r
+}
+
+// Runs `set_by_branch`, whose own `comptime if` has to settle first: run
+// before that, it would take neither branch and return 0.
+comptime func still_zero() -> bool {
+    return set_by_branch() == 0
+}
+
+test "a condition runs a function only once its comptime ifs are settled" {
+    mut got = 0
+    comptime if still_zero() {
+        got = -1
+    } else {
+        got = set_by_branch()
+    }
+    assert got == 1
+}
