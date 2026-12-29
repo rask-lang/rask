@@ -94,3 +94,23 @@ test "a cast boxes a struct whose argument is still being inferred" {
     let boxed = Holder(h: words) as any Render<string>
     assert boxed.render("z") == "n=2 x=z"
 }
+
+func boxed_by_closure<T: Show>(take x: T) -> string {
+    // `a` is an open variable when the cast is read and becomes `T` only at
+    // the call below; the check still knows `T: Show`.
+    let g = |take a| a as any Show
+    let s = g(x)
+    return s.show()
+}
+
+func pushed_by_closure<T: Show>(take x: T) -> string {
+    mut v = Vec.new()
+    let g = |take a| { v.push(a as any Show) }
+    g(x)
+    return v[0].show()
+}
+
+test "a closure inside a generic function boxes a bounded type parameter" {
+    assert boxed_by_closure(Item(n: 3)) == "item 3"
+    assert pushed_by_closure(Item(n: 4)) == "item 4"
+}

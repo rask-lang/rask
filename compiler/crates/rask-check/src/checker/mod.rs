@@ -463,7 +463,6 @@ pub struct TypeChecker {
     /// A value boxed into `any I` while its type arguments were still open
     /// (`Wrap(v: 7)`): (value, interface, decl, interface args, span). Checked
     /// again once literals take their defaults.
-    pub(super) pending_box_checks: Vec<(Type, String, Option<rask_types::TypeId>, Vec<Type>, rask_ast::Span)>,
     /// The open variables behind each `UnsettledInstance` reported, by its
     /// span. A `let` binding left open is reported at the binding instead,
     /// so the uses it reaches drop theirs (`report_unsettled_instance`).
@@ -953,7 +952,6 @@ impl TypeChecker {
             lanewise_calls: HashSet::new(),
             pending_bound_checks: Vec::new(),
             pending_inferred_bounds: Vec::new(),
-            pending_box_checks: Vec::new(),
             unsettled_instance_vars: Vec::new(),
             pending_disjointness: Vec::new(),
             in_unsafe: false,
@@ -1237,7 +1235,6 @@ impl TypeChecker {
         // literal defaults, so `Holder { item: 5 }` is checked as the `i64` it
         // became rather than skipped as an open variable (#1462).
         self.validate_pending_bound_checks();
-        self.validate_pending_box_checks();
 
         // Every callee is known now, so every label has something to name.
         self.validate_arg_labels();

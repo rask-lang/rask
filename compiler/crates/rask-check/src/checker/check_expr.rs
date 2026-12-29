@@ -684,7 +684,7 @@ impl TypeChecker {
 
     /// `boxes_as`, with the bounds of `ty` (when it is a type parameter)
     /// given rather than read from the scope being checked now.
-    fn boxes_as_bounded(
+    pub(super) fn boxes_as_bounded(
         &self,
         ty: &Type,
         param_bounds: Option<Vec<TypeExpr>>,
@@ -3053,15 +3053,8 @@ impl TypeChecker {
                 // solved, and checking it now refused a conformance that
                 // `Holder<string>` has (#2623). So it is checked once every
                 // type is settled, with the bounds in scope at the cast.
-                let bounds = self.param_bounds_of(&inner_ty);
-                self.pending_boxings.push(PendingBoxing {
-                    source: inner_ty,
-                    interface_name: interface_name.clone(),
-                    decl,
-                    args: args.clone(),
-                    param_bounds: bounds,
-                    span: expr.span,
-                });
+                let boxing = self.pending_boxing(inner_ty, interface_name.clone(), decl, args.clone(), expr.span);
+                self.pending_boxings.push(boxing);
             } else if is_scalar_ty(&target) || matches!(self.ctx.apply(&inner_ty), Type::Var(_)) {
                 // CV1–CV4, CH5, BL3: `as` is lossless widening only. Defer the
                 // check until literal defaults resolve `inner_ty` — for a
@@ -8760,17 +8753,19 @@ impl TypeChecker {
         }
     }
 
-    /// `as any I` casts, checked once the values' types are solved.
-    pub(super) fn validate_pending_boxings(&mut self) {
-        for pb in std::mem::take(&mut self.pending_boxings) {
-            let src = self.ctx.apply(&pb.source);
-            if matches!(src, Type::Error) || src.has_unsolved_var() {
-                continue;
-            }
-            if !self.boxes_as_bounded(&src, pb.param_bounds, &pb.interface_name, pb.decl, &pb.args) {
-                self.errors.push(self.not_boxable(&src, &pb.interface_name, &pb.args, pb.span));
-            }
-        }
+    /// A boxing into `any I` to check once inference is done, with the
+    /// bounds of every type parameter in scope here: the value may turn out
+    /// to be one of them only later (`|take a| a as any Show` inside `func
+    /// f<T: Show>`, where `a` becomes `T` after the cast is read).
+    pub(super) fn pending_boxing(
+        &self,
+        source: Type,
+        interface_name: String,
+        decl: Option<rask_types::TypeId>,
+        args: Vec<Type>,
+        span: Span,
+    ) -> PendingBoxing {
+        PendingBoxing { source, interface_name, decl, args, scope_bounds: self.current_type_param_bounds.clone(), span }
     }
 
     pub(super) fn validate_pending_casts(&mut self) {
@@ -9629,19 +9624,20 @@ enum Integerness {
     Unknown,
 }
 
-/// A cast/convert site validated after inference finalizes (mod.rs).
-/// An `as any I` cast whose value is checked to conform to `I` once its
-/// type is solved.
+/// A value boxed into `any I` (an `as any I` cast, or a value whose type
+/// was still open where it met an `any I`), checked to conform once its type
+/// is solved.
 pub(super) struct PendingBoxing {
     pub source: Type,
     pub interface_name: String,
     pub decl: Option<rask_types::TypeId>,
     pub args: Vec<Type>,
-    /// The source's bounds when it is a type parameter, taken at the cast.
-    pub param_bounds: Option<Vec<TypeExpr>>,
+    /// The bounds of the type parameters in scope where it was boxed.
+    pub scope_bounds: std::collections::HashMap<String, Vec<TypeExpr>>,
     pub span: Span,
 }
 
+/// A cast/convert site validated after inference finalizes (mod.rs).
 pub(super) struct PendingCast {
     pub source: Type,
     pub target: Type,
