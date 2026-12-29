@@ -33,6 +33,27 @@ func hash_bound(a: Bx<f64>) -> u64 {
     return hash_of(a)
 }
 
+// A comptime length beside `T` asks nothing, but `T` still has to have the
+// method, also when the instance sits inside another type (#2571).
+struct Tg<T, comptime N: usize> {
+    tag: T
+    data: [i64; N]
+}
+
+struct HoldsTg {
+    t: Tg<Sock, 2>
+}
+
+func eq_nested_comptime(a: HoldsTg, b: HoldsTg) -> bool {
+    // ERROR: so what holds a closure beside a length has no `eq` [E0313]
+    return a == b
+}
+
+func hash_comptime(a: Tg<f64, 2>) -> u64 {
+    // ERROR: a float beside a length is still not Hashable [E0333]
+    return hash_of(a)
+}
+
 // Inside a generic body `T` has no bound, so `Bx<T>` has no `eq` there.
 // This compiled, and a `Bx<Sock>` reached a comparison of closures through
 // it (#2471 review).
