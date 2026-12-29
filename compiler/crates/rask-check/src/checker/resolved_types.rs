@@ -19,6 +19,7 @@ use rask_ast::{NodeId, Span};
 use std::collections::HashMap;
 
 use super::errors::TypeError;
+use super::type_table::TypeTable;
 use super::TypeChecker;
 use rask_types::Type;
 
@@ -69,7 +70,7 @@ impl TypeChecker {
             .collect();
         let mut found = Vec::new();
         for decl in decls {
-            walk_decl(decl, node_types, &names, &mut found);
+            walk_decl(decl, node_types, &names, &self.types, &mut found);
         }
         // A binding reported here is the place to say what it is; an
         // `UnsettledInstance` at a use of it (`o.greet()`) says the same twice.
@@ -95,10 +96,11 @@ impl TypeChecker {
         // expression holding it, which is where the type went missing.
         let mut covered: Vec<rask_types::TypeVarId> = binding_vars;
         covered.extend(instances.into_iter().flat_map(|(_, vars)| vars));
-        let mut values = OpenValues { node_types, stdlib: self.stdlib_typed_nodes.as_ref(), found: Vec::new() };
+        let mut values = OpenValues { node_types, stdlib: self.stdlib_typed_nodes.as_ref(), found: Vec::new(), annotated: Vec::new() };
         for decl in decls {
             rask_ast::visit::visit_decl(decl, &mut values);
         }
+        covered.extend(values.annotated.iter().flat_map(super::resolve::open_vars));
         let mut values = values.found;
         values.sort_by_key(|(span, _)| (span.end - span.start, span.start));
         for (span, ty) in values {
@@ -107,7 +109,8 @@ impl TypeChecker {
                 continue;
             }
             covered.extend(vars);
-            self.errors.push(TypeError::UnresolvedValue {
+            self.errors.push(TypeError::UnresolvedType {
+                name: None,
                 ty: self.types.display_type(&ty),
                 hint: suggest(&ty, &names),
                 span,
@@ -126,9 +129,22 @@ struct OpenValues<'t> {
     node_types: &'t HashMap<NodeId, Type>,
     stdlib: Option<&'t std::collections::HashSet<NodeId>>,
     found: Vec<(Span, Type)>,
+    /// Open types under an annotated binding. The annotation says what the
+    /// value is; when inference still disagrees, or the annotation itself
+    /// didn't resolve, that was reported where it went wrong.
+    annotated: Vec<Type>,
 }
 
 impl<'a> rask_ast::visit::Visit<'a> for OpenValues<'_> {
+    fn stmt(&mut self, stmt: &'a Stmt) -> bool {
+        if let StmtKind::Let { ty: Some(_), init, .. } = &stmt.kind {
+            if let Some(t) = self.node_types.get(&init.id) {
+                self.annotated.push(t.clone());
+            }
+        }
+        true
+    }
+
     fn expr(&mut self, expr: &'a Expr) -> bool {
         if self.stdlib.is_some_and(|s| s.contains(&expr.id)) {
             return true;
@@ -149,16 +165,17 @@ fn walk_decl(
     decl: &Decl,
     node_types: &HashMap<NodeId, Type>,
     names: &HashMap<crate::TypeId, String>,
+    types: &TypeTable,
     out: &mut Vec<(TypeError, Option<Type>)>,
 ) {
     match &decl.kind {
-        DeclKind::Fn(f) => walk_body(&f.body, node_types, names, out),
+        DeclKind::Fn(f) => walk_body(&f.body, node_types, names, types, out),
         DeclKind::Impl(i) => {
             for m in &i.methods {
-                walk_body(&m.body, node_types, names, out);
+                walk_body(&m.body, node_types, names, types, out);
             }
         }
-        DeclKind::Test(t) => walk_body(&t.body, node_types, names, out),
+        DeclKind::Test(t) => walk_body(&t.body, node_types, names, types, out),
         _ => {}
     }
 }
@@ -167,10 +184,11 @@ fn walk_body(
     body: &[Stmt],
     node_types: &HashMap<NodeId, Type>,
     names: &HashMap<crate::TypeId, String>,
+    types: &TypeTable,
     out: &mut Vec<(TypeError, Option<Type>)>,
 ) {
     for stmt in body {
-        walk_stmt(stmt, node_types, names, out);
+        walk_stmt(stmt, node_types, names, types, out);
     }
 }
 
@@ -178,6 +196,7 @@ fn walk_stmt(
     stmt: &Stmt,
     node_types: &HashMap<NodeId, Type>,
     names: &HashMap<crate::TypeId, String>,
+    types: &TypeTable,
     out: &mut Vec<(TypeError, Option<Type>)>,
 ) {
     match &stmt.kind {
@@ -192,7 +211,8 @@ fn walk_stmt(
                 if t.has_unsolved_var() && !t.contains(&|t| matches!(t, Type::Error)) {
                     out.push((
                         TypeError::UnresolvedType {
-                            name: name.clone(),
+                            name: Some(name.clone()),
+                            ty: types.display_type(t),
                             hint: suggest(t, names),
                             span: *name_span,
                         },
@@ -200,19 +220,19 @@ fn walk_stmt(
                     ));
                 }
             }
-            walk_expr(init, node_types, names, out);
+            walk_expr(init, node_types, names, types, out);
         }
-        StmtKind::Let { init, .. } => walk_expr(init, node_types, names, out),
-        StmtKind::Expr(e) | StmtKind::ComptimeIf(e) | StmtKind::Return(Some(e)) => walk_expr(e, node_types, names, out),
+        StmtKind::Let { init, .. } => walk_expr(init, node_types, names, types, out),
+        StmtKind::Expr(e) | StmtKind::ComptimeIf(e) | StmtKind::Return(Some(e)) => walk_expr(e, node_types, names, types, out),
         StmtKind::While { body, .. }
         | StmtKind::WhileLet { body, .. }
         | StmtKind::Loop { body, .. }
         | StmtKind::For { body, .. }
-        | StmtKind::Comptime(body) => walk_body(body, node_types, names, out),
+        | StmtKind::Comptime(body) => walk_body(body, node_types, names, types, out),
         StmtKind::Ensure { body, else_handler } => {
-            walk_body(body, node_types, names, out);
+            walk_body(body, node_types, names, types, out);
             if let Some((_, handler)) = else_handler {
-                walk_body(handler, node_types, names, out);
+                walk_body(handler, node_types, names, types, out);
             }
         }
         _ => {}
@@ -225,16 +245,17 @@ fn walk_expr(
     expr: &Expr,
     node_types: &HashMap<NodeId, Type>,
     names: &HashMap<crate::TypeId, String>,
+    types: &TypeTable,
     out: &mut Vec<(TypeError, Option<Type>)>,
 ) {
     match &expr.kind {
         ExprKind::Block(body) | ExprKind::Loop { body, .. } => {
-            walk_body(body, node_types, names, out)
+            walk_body(body, node_types, names, types, out)
         }
         ExprKind::If { then_branch, else_branch, .. } => {
-            walk_expr(then_branch, node_types, names, out);
+            walk_expr(then_branch, node_types, names, types, out);
             if let Some(e) = else_branch {
-                walk_expr(e, node_types, names, out);
+                walk_expr(e, node_types, names, types, out);
             }
         }
         _ => {}
