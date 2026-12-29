@@ -2395,7 +2395,13 @@ impl ToDiagnostic for crate::TypeError {
                     format!("`{}` can't be called through `any {}`", method, interface_name)
                 })
                 .with_code("E0332");
-                if *returns {
+                if *returns && method == "clone" {
+                    // TR11: a box clones through an interface clone that
+                    // returns the box itself.
+                    d.with_primary(*span, "returns `Self`, which `any` has erased")
+                        .with_why("the box has forgotten its concrete type, so there is no type to give the copy")
+                        .with_fix(format!("declare it in `{}` as `func clone(self) -> any {}`, so the copy comes back boxed", interface_name, interface_name))
+                } else if *returns {
                     d.with_primary(*span, "returns `Self`, which `any` has erased")
                         .with_why("the box has forgotten its concrete type, so there is no type to give the result")
                         .with_fix(format!("call `{}` on the concrete value before boxing it, or take a generic `T: {}` instead of `any {}`", method, interface_name, interface_name))

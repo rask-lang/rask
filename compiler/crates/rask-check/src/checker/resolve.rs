@@ -905,7 +905,11 @@ impl TypeChecker {
             }
         }
 
-        if method == "clone" && args.is_empty() {
+        // A box whose interface declares `clone` runs that one, through the
+        // vtable, so the interface's signature decides; one returning `Self`
+        // is refused there (TR2).
+        let boxed_clone = method == "clone" && args.is_empty() && self.types.boxed_clone(&self.ctx.apply(&ty)).is_some();
+        if method == "clone" && args.is_empty() && !boxed_clone {
             let progress = self.unify(&ty, &ret, span)?;
             let settled = self.ctx.apply(&ty);
             let handle = self.types.clone_call_handle(&settled);
