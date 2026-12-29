@@ -3604,7 +3604,9 @@ impl TypeChecker {
             ),
             _ => return None,
         };
-        if methods.iter().any(|m| m.name == "clone") || self.derive_assumed.contains(&(id, "clone")) {
+        // `extend Gx<i64> { func clone }` is that instance's own.
+        let instance_clone = crate::reflect::instance_method(&self.types, ty, "clone").is_some();
+        if instance_clone || methods.iter().any(|m| m.name == "clone") || self.derive_assumed.contains(&(id, "clone")) {
             return None;
         }
         Some(
@@ -3732,6 +3734,13 @@ impl TypeChecker {
             // holding a link derived no `clone`, and native copied it in place:
             // the copy shared the source's vectors and read them after the
             // source was freed (#1972).
+            // A `Shared` clones as another handle to the same value, so its
+            // payload needn't clone and its state marker has nothing to clone.
+            // A box holding something consumed exactly once has one owner
+            // and no `clone` (conc.sync/SH9).
+            t if method == "clone" && self.types.shared_payload(t).is_some() => {
+                !self.types.is_linear_value(t)
+            }
             Type::Generic { base, args } if method == "clone" =>
             {
                 self.type_has_method_in(&Type::Named(*base), method, params)

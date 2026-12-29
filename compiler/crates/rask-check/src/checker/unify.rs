@@ -1937,6 +1937,16 @@ impl TypeChecker {
                     // `none` up against `E` (#383).
                     let ok_is_option = self.ctx.apply(ok).is_option();
                     let ret_is_option = matches!(self.ctx.apply(ret_err), Type::None);
+                    // A `T or E` fills a `(T or E)?` slot as its present
+                    // side. Paired branch by branch, `T` met `T or E` and the
+                    // value was refused, so no `(T or E)?` could be built from
+                    // one: not by `let`, not by `return`, and not by the clone
+                    // a struct holding one derives (#2616). Only this way
+                    // round: a `(T or E)?` is not a `T or E`.
+                    let has_error = |t: &Type| matches!(t, Type::Result { err, .. } if !matches!(self.ctx.apply(err), Type::None | Type::Var(_)));
+                    if err_is_none && has_error(&resolved_ret) && has_error(&self.ctx.apply(ok)) {
+                        return self.resolve_coercion(ret_ty, *ok.clone(), site, value_node, span);
+                    }
                     //
                     // The success side is itself an optional slot, so the
                     // value widens into it like into any other: `return a`
@@ -1948,6 +1958,21 @@ impl TypeChecker {
                         && !resolved_expected.is_option()
                     {
                         return self.resolve_coercion(ret_ty, *ok.clone(), site, value_node, span);
+                    }
+                    // A `(T or E)?` where a `T or E` goes: paired branch by
+                    // branch the mismatch named `T` against `T or E` and
+                    // offered `try`. Name the whole types, so the message
+                    // offers what an absent value should do.
+                    if ret_is_option && !err_is_none {
+                        return self.unify(&expected, &ret_ty, span).map_err(|e| match e {
+                            TypeError::Mismatch { .. } => TypeError::Mismatch {
+                                expected: resolved_expected.clone(),
+                                found: self.ctx.apply(&ret_ty),
+                                span,
+                                convert: Default::default(),
+                            },
+                            other => other,
+                        });
                     }
                     self.unify(&expected, &ret_ty, span)
                 }
@@ -2204,16 +2229,6 @@ impl TypeChecker {
         }
     }
 
-    /// The `T or E` inside `slot` when `slot` is `(T or E)?` and `value` is
-    /// a result with an error side: `value` fills it as the present side.
-    fn present_result(value: &Type, slot: &Type) -> Option<Type> {
-        let Type::Result { err: value_err, .. } = value else { return None };
-        let Type::Result { ok, err } = slot else { return None };
-        let inner_is_error_result = matches!(&**ok, Type::Result { err, .. } if !matches!(**err, Type::None | Type::Var(_)));
-        let value_is_error_result = !matches!(**value_err, Type::None | Type::Var(_));
-        (**err == Type::None && inner_is_error_result && value_is_error_result).then(|| (**ok).clone())
-    }
-
     pub(super) fn unify(&mut self, t1: &Type, t2: &Type, span: Span) -> Result<bool, TypeError> {
         let t1 = self.ctx.apply(t1);
         let t2 = self.ctx.apply(t2);
@@ -2273,15 +2288,6 @@ impl TypeChecker {
                 self.ctx.add_constraint(TypeConstraint::Equal(t1, t2, span));
                 return Ok(false);
             }
-        }
-
-        // `T or E` fills a `(T or E)?` slot as its present side. Paired
-        // branch by branch, `T` met `T or E` and the value was refused, so no
-        // `(T or E)?` could be built from one: not by `let`, not by `return`,
-        // and not by the clone a struct holding one derives (#2616).
-        if let Some(present) = Self::present_result(&t1, &t2).or_else(|| Self::present_result(&t2, &t1)) {
-            let value = if Self::present_result(&t1, &t2).is_some() { &t1 } else { &t2 };
-            return self.unify(value, &present, span);
         }
 
         match (&t1, &t2) {

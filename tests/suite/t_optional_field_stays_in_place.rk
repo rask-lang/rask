@@ -234,3 +234,18 @@ test "a field of a defaulted owned optional handed on" {
     let u = q?.tags ?? Vec.new()
     assert eat(u) == 1
 }
+
+func eat_chained(a: bool, b: bool) -> usize {
+    let o: Circle? = if a { Circle(r: 1.0, tags: ["a"]) } else { none }
+    let p: Circle? = if b { Circle(r: 1.0, tags: ["a", "b"]) } else { none }
+    return eat((o ?? p ?? fresh()).tags)
+}
+
+test "a field of a chained default handed on" {
+    // `(o ?? p) ?? fresh()` is `o`'s or `p`'s: no one view, so the hand-off
+    // is not refused as a field of either.
+    assert eat_chained(true, true) == 1
+    assert eat_chained(false, true) == 2
+    assert eat_chained(false, false) == 1
+    assert eat_chained(true, false) == 1
+}
