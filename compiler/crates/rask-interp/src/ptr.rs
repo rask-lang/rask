@@ -281,7 +281,7 @@ impl RawPtr {
         Ok((self.index.wrapping_mul(width as i64), width as usize, ew))
     }
 
-    /// `p.write(v)`. Writes land in the buffer the pointer came from, so a
+    /// `p.init(v)`. Writes land in the buffer the pointer came from, so a
     /// `Vec` written through `as_mut_ptr()` is changed for every name that
     /// holds it — the same aliasing native has.
     pub fn write(&self, val: Value) -> Result<(), RuntimeError> {
@@ -436,13 +436,23 @@ pub(crate) fn call_ptr_method(
 
     match spec.sig {
         PtrSig::Read => p.read(),
-        PtrSig::Write => {
+        PtrSig::Init => {
             let val = args.into_iter().next().ok_or(RuntimeError::ArityMismatch {
                 expected: 1,
                 got: 0,
             })?;
             p.write(val)?;
             Ok(Value::Unit)
+        }
+        // The old value goes back to the caller, who owns it from here.
+        PtrSig::Replace => {
+            let val = args.into_iter().next().ok_or(RuntimeError::ArityMismatch {
+                expected: 1,
+                got: 0,
+            })?;
+            let old = p.read()?;
+            p.write(val)?;
+            Ok(old)
         }
         // `add` and `offset` step forward, `sub` steps back. The step is in
         // elements, which is why nothing here mentions a byte size.

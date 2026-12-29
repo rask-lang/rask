@@ -190,7 +190,7 @@ test "mem.unsafe — the `<U>` on a cast is what the read is wide as" {
     }
 }
 
-test "mem.unsafe — a Vec pointer reads elements, and write() lands in the Vec" {
+test "mem.unsafe — a Vec pointer reads elements, and replace() lands in the Vec" {
     mut v: Vec<i64> = Vec.new()
     v.push(10)
     v.push(20)
@@ -201,7 +201,7 @@ test "mem.unsafe — a Vec pointer reads elements, and write() lands in the Vec"
         assert *p.offset(1) == 20
         assert p.add(2).read() == 30
         // The pointer aliases the Vec, so this is visible through `v`.
-        v.as_mut_ptr().offset(1).write(99)
+        assert v.as_mut_ptr().offset(1).replace(99) == 20
     }
     assert v.get(1) ?? 0 == 99
 }

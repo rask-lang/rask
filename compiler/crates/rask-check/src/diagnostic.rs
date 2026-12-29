@@ -2112,6 +2112,14 @@ impl ToDiagnostic for crate::TypeError {
             .with_fix(format!("write `{fix}`: a C function pointer, which an `extern \"C\" func` or a closure that captures nothing fills"))
             .with_why("a Rask closure is a pointer to a block holding its code and its captures, which C would call as if it were code [struct.c-interop/TM2]"),
 
+            OwningStoreThroughPointer { ty, span } => {
+                Diagnostic::error(format!("a plain store through a pointer can't write a `{ty}`"))
+                    .with_code("E1012")
+                    .with_primary(*span, format!("`{ty}` holds something a store over it would lose"))
+                    .with_fix("say which memory it is:\n    p.init(v)              // nothing lives there yet (malloc, a C buffer)\n    let old = p.replace(v) // a live value: it comes back and drops normally\nfor a field or element, point at it first: `let f = &p.items`, then `f.replace(v)`")
+                    .with_why("`=` through a pointer writes the bytes and drops nothing, so the value it writes over would never be freed or consumed. A plain store is only for a type that holds nothing: numbers, pointers, and structs, enums, tuples and arrays made only of those [mem.unsafe/PT9]")
+            }
+
             RepeatNotCopy { ty, cause, span } => {
                 use crate::MoveCause;
                 let because = match cause {

@@ -18,6 +18,7 @@ pub mod field_reuses;
 mod writes;
 pub mod moving_reads;
 mod repeat_copy;
+mod pointer_stores;
 mod c_callbacks;
 
 // The data this crate produces and reads, by the names the checker's modules

@@ -2011,6 +2011,7 @@ pub fn typecheck(
     errors.extend(crate::copies_decls::check(decls, &typed));
     errors.extend(crate::lent_items::check(decls, &typed));
     errors.extend(crate::repeat_copy::check(decls, &typed));
+    errors.extend(crate::pointer_stores::check(decls, &typed));
     errors.extend(crate::c_callbacks::check(decls, &typed));
     typed.attach_derived(decls);
     // After the rewrite: placed arguments are in parameter order there. The

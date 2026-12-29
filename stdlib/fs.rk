@@ -133,7 +133,7 @@ extend fs {
         let buf = unsafe rask_alloc(if n > 0 { n.wrap<i64>() } else { 1 })
         mut i: usize = 0
         for b in data {
-            unsafe buf.add(i).write(b)
+            unsafe buf.add(i).init(b)
             i = i + 1
         }
         let result = write_all_then_close(f, buf, n)
