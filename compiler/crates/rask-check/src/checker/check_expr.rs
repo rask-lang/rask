@@ -5294,7 +5294,15 @@ impl TypeChecker {
             // so `let fs = Vec.new()` used to land here and answer "no method
             // `len` found for type `fs`".
             let shadowed = type_args.is_empty() && self.local_shadows_namespace(spelled);
+            // A program type of a stdlib type's name is the program's: the
+            // stub registry answers by spelling, so `Wide<4>.Full(…)` on a
+            // program `enum Wide<comptime N>` was checked as a call on the
+            // stdlib's `Wide<T>` and its payload never seen (#2650).
+            let program_type = aliased.is_none()
+                && module.is_none()
+                && self.types.get_type_id(spelled).is_some_and(|id| !self.types.declared_in_stdlib(id));
             if !shadowed
+                && !program_type
                 // `Heap` is in this list rather than in the stub registry
                 // because it has no `extend Heap` block to be in: allocation is
                 // the `Heap(expr)` operator and reading is `*ptr`, so it
@@ -5387,11 +5395,28 @@ impl TypeChecker {
                 // bare `Named(type_id)` dropped them, so the value never matched
                 // a declared `void or GrowError<Item>` — the error branch of a
                 // generic error type was unwritable (#666).
+                // Written ones (`Shape<4>.Full(…)`) fill the parameters
+                // instead, so the payload slot is known before the argument
+                // is checked: an array literal then fills a `Lanes<f32, N>`
+                // payload as it does with the type annotated (#2650).
                 let params = self.enum_type_params(type_id);
+                let written = object.written_type_args().to_vec();
                 let (instantiated, result_ty) = if params.is_empty() {
                     (self.instantiate_type_vars(&field_types), Type::Named(type_id))
                 } else {
-                    let fresh: Vec<Type> = params.iter().map(|_| self.ctx.fresh_var()).collect();
+                    let fresh: Vec<Type> = match (written.is_empty(), object.name()) {
+                        (false, Some(name)) => {
+                            let name = name.to_string();
+                            match self.static_receiver(type_id, &name, &written, object.span) {
+                                Some(Type::Generic { args, .. }) if args.len() == params.len() => args
+                                    .into_iter()
+                                    .map(|GenericArg::Type(t)| *t)
+                                    .collect(),
+                                _ => params.iter().map(|_| Type::Error).collect(),
+                            }
+                        }
+                        _ => params.iter().map(|_| self.ctx.fresh_var()).collect(),
+                    };
                     let subst: std::collections::HashMap<&str, Type> = params
                         .iter()
                         .map(|p| p.as_str())
@@ -6730,6 +6755,7 @@ impl TypeChecker {
     fn path_type_id(&self, e: &Expr) -> Option<rask_types::TypeId> {
         match &e.kind {
             ExprKind::Ident(n) => self.types.get_type_id(n),
+            ExprKind::GenericName { name, .. } if self.lookup_local(name).is_none() => self.types.get_type_id(name),
             ExprKind::Type(TypeExpr::Declared { id, .. }) => Some(rask_types::TypeId(*id)),
             ExprKind::Field { object, field, .. } => {
                 if let Some(id) = self.module_member_type(object, field) {

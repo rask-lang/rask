@@ -816,7 +816,7 @@ impl TypeTable {
 
     /// Was this type declared by the stdlib? A program type of the same name
     /// shadows it in `type_names`, never in `stdlib_type_names`.
-    fn declared_in_stdlib(&self, id: TypeId) -> bool {
+    pub(crate) fn declared_in_stdlib(&self, id: TypeId) -> bool {
         self.get(id)
             .is_some_and(|def| self.stdlib_type_names.get(def.name()) == Some(&id))
     }
