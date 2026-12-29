@@ -745,7 +745,13 @@ impl<'a> Monomorphizer<'a> {
         for decl in self.decls {
             let DeclKind::Fn(f) = &decl.kind else { continue };
             // Generic counts a parameter written without `<T>` (`value: T`).
+            // One with untyped parameters that no call reached has nothing
+            // to lower at: its parameters have no types (type.gradual/GC17).
+            // The ownership check runs on MIR, so it skips the whole body
+            // for now, not only what depends on a parameter (#2675).
+            let waiting = self.typed.is_some_and(|t| t.waiting_for_a_call.contains(&decl.id));
             if !f.body_lives_elsewhere()
+                && !waiting
                 && rask_ast::type_params::signature_type_param_names(f).is_empty()
                 && !rask_stdlib::is_stdlib_span(decl.span)
             {

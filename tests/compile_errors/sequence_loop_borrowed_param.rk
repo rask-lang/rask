@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: giving away a borrowed parameter inside a `for` over a sequence
+// Rejects: a parameter without `take` handed out from the body of a loop over `s.chars()`, `m.keys()` or a `Sequence<T>`,
+// directly, through a closure or to a spawned task
+//
+// The body is lowered as the callback the sequence calls, so the parameter
+// reaches it as a capture, and that capture wasn't marked as lent. The
+// program compiled, handed the caller's value out once per pass and freed
+// it each time (#2549). A loop over a `Vec` already said E0835.
+
+import sequence.Sequence
+
+@resource
+struct Conn {
+    id: i32
+}
+
+extend Conn {
+    public func close(take self) {
+        print("close {self.id}\n")
+    }
+}
+
+struct Pet {
+    name: string
+    tags: Vec<i64>
+}
+
+func count(n: i64) -> Sequence<i64> {
+    return |yield| {
+        mut i = 0
+        while i < n {
+            if !yield(i) { return }
+            i += 1
+        }
+    }
+}
+
+func chars(p: Pet, s: string) -> Vec<Pet> {
+    mut out: Vec<Pet> = Vec.new()
+    for c in s.chars() {
+// ERROR: `p` is the caller's, and this runs once per character [E0835]
+        out.push(p)
+    }
+    return out
+}
+
+func shut(c: Conn) {
+    for i in count(5) {
+// ERROR: a borrowed `@resource` closed on every pass [E0835]
+        c.close()
+    }
+}
+
+func keys(p: Pet, m: Map<string, i64>) -> Vec<Pet> {
+    mut out: Vec<Pet> = Vec.new()
+    for k in m.keys() {
+// ERROR: the same over a map's keys [E0835]
+        out.push(p)
+    }
+    return out
+}
+
+func nested(p: Pet, s: string) -> Vec<Pet> {
+    mut out: Vec<Pet> = Vec.new()
+    for c in s.chars() {
+        for d in s.chars() {
+// ERROR: and from a loop nested inside one [E0835]
+            out.push(p)
+        }
+    }
+    return out
+}
+
+// A closure between the function and the loop: the parameter reaches the
+// loop body as a capture of a capture.
+func through_closure(p: Pet, s: string) -> usize {
+    mut out: Vec<Pet> = Vec.new()
+    let g = || {
+        for d in s.chars() {
+// ERROR: still the caller's [E0835]
+            out.push(p)
+        }
+    }
+    g()
+    return out.len()
+}
+
+func eat(take p: Pet) -> usize {
+    return p.tags.len()
+}
+
+// A task spawned in the body can't carry the parameter off either.
+func spawned(p: Pet, s: string) -> usize {
+    mut t: usize = 0
+    using Multitasking {
+        for c in s.chars() {
+// ERROR: the task would outlive the loan [E0982]
+            let h = spawn { eat(p) }
+            t += h.join()!
+        }
+    }
+    return t
+}
+
+// Legal: reading the parameter, a Copy parameter, a copy of it.
+func reads(p: Pet, n: i64, s: string) -> usize {
+    mut total: usize = 0
+    mut out: Vec<Pet> = Vec.new()
+    mut ns: Vec<i64> = Vec.new()
+    for c in s.chars() {
+        total += p.tags.len()
+        ns.push(n)
+        out.push(p.clone())
+    }
+    return total + out.len() + ns.len()
+}
+
+func main() {
+    let p = Pet(name: "a", tags: Vec.new())
+    println("{reads(p, 1, "ab")}")
+}

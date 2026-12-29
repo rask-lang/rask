@@ -25,6 +25,15 @@ func fill<T>(x: T) -> [T; 2] {
     return [x; 2]
 }
 
+// Nothing calls this, so nothing of it is compiled, but what doesn't depend
+// on `x` is still checked (type.gradual/GC17, #2586).
+func uncalled(x) {
+    let tags: Vec<i64> = Vec.new()
+    // ERROR: a function no call reached is still checked [E0979]
+    let rows = [tags; 3]
+    return x
+}
+
 func fill_copy<T: Copy>(x: T) -> [T; 2] {
     return [x; 2]
 }
