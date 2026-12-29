@@ -1282,6 +1282,23 @@ impl<'a> InterfaceChecker<'a> {
             .map(|ms| ms.into_iter().map(|m| m.name).collect())
     }
 
+    /// Whether `found`, a method a type declares as `name` where `interface`
+    /// declares one too, has that declaration's shape, reading the declaration's
+    /// `Self` as `owner`. `None` when the interface declares no such method
+    /// or isn't known.
+    pub fn fits_declared(&self, interface: &str, name: &str, found: &MethodSig, owner: rask_types::TypeId) -> Option<bool> {
+        let declared = self.get_interface_methods(interface).ok()?.into_iter().find(|m| m.name == name)?;
+        let params = declared.self_param == found.self_param
+            && declared.params.len() == found.params.len()
+            && declared.params.iter().zip(&found.params).all(|((a, am), (b, bm))| am == bm && self.types_equivalent(a, b));
+        let ret = if is_self_placeholder(&declared.ret) {
+            self.types.names_type(&found.ret, owner)
+        } else {
+            self.types_equivalent(&declared.ret, &found.ret)
+        };
+        Some(params && ret)
+    }
+
     /// MN2: could one implementation serve both of these?
     pub fn signatures_agree(&self, a: &MethodSig, b: &MethodSig) -> bool {
         self.signatures_match(a, b)

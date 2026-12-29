@@ -2207,7 +2207,7 @@ impl TypeTable {
 
     /// Is `ty` the type `id`, instantiated or not, under whichever spelling the
     /// signature kept?
-    pub(super) fn names_type(&self, ty: &Type, id: TypeId) -> bool {
+    pub(crate) fn names_type(&self, ty: &Type, id: TypeId) -> bool {
         match ty {
             Type::Named(n) => *n == id,
             Type::Generic { base, .. } => *base == id,
@@ -2967,14 +2967,7 @@ impl TypeTable {
     /// call, and the one that fills an interface's `func clone(self) -> any I`.
     /// Another shape is refused where it is written (E1009).
     pub fn clone_shaped(&self, m: &rask_types::MethodSig, owner: TypeId) -> bool {
-        let returns_self = match &m.ret {
-            Type::Named(r) | Type::Generic { base: r, .. } => *r == owner,
-            Type::UnresolvedNamed(name) | Type::UnresolvedGeneric { name, .. } => {
-                self.get_type_id(name) == Some(owner)
-            }
-            _ => false,
-        };
-        m.self_param == rask_types::SelfParam::Value && m.params.is_empty() && returns_self
+        m.self_param == rask_types::SelfParam::Value && m.params.is_empty() && self.names_type(&m.ret, owner)
     }
 
     /// `depth` counts the generic instances between `ty` and the one the walk
