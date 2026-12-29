@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // A `Heap` field of an element of a fixed array stays the array's: the
 // array frees its elements whole. `v.push(c[0].h)` compiled and freed the
-// box twice, once by the vector and once with the array (#2527).
+// box twice, once by the vector and once with the array (#2527). So did
+// the same through `with c[0] as s` and `for mutate s in c`.
 import memory.Heap
 
 struct Item { tag: string, n: i64 }
@@ -28,6 +29,37 @@ func drop_field() {
     let c: [Wr; 1] = [Wr(h: Heap(Item(tag: "one", n: 1)))]
     // ERROR: `drop` takes `c[0].h`, which `c` still holds [E0906]
     drop(c[0].h)
+}
+
+func with_binding() {
+    let c: [Wr; 1] = [Wr(h: Heap(Item(tag: "one", n: 1)))]
+    mut v: Vec<Heap<Item>> = Vec.new()
+    ensure v.consume(|take h| drop(h))
+    with c[0] as s {
+        // ERROR: cannot give away `s.h` — it's still in `c` [E0994]
+        v.push(s.h)
+    }
+}
+
+struct Holder { c: [Wr; 1] }
+
+func with_binding_of_field(take hd: Holder) {
+    mut v: Vec<Heap<Item>> = Vec.new()
+    ensure v.consume(|take h| drop(h))
+    with hd.c[0] as s {
+        // ERROR: cannot give away `s.h` — it's still in `hd.c` [E0994]
+        v.push(s.h)
+    }
+}
+
+func mutate_walk() {
+    mut c: [Wr; 1] = [Wr(h: Heap(Item(tag: "one", n: 1)))]
+    mut v: Vec<Heap<Item>> = Vec.new()
+    ensure v.consume(|take h| drop(h))
+    for mutate s in c {
+        // ERROR: cannot give away `s.h` — it's still in `c` [E0994]
+        v.push(s.h)
+    }
 }
 
 func main() {}

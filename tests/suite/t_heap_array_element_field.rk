@@ -29,3 +29,19 @@ test "a heap field of an owned struct moves out" {
     keep.push(w.h)
     assert keep[0].n == 4
 }
+
+test "a with block or mutate walk reads and replaces an array element's heap field" {
+    mut c: [Wr; 2] = [Wr(h: Heap(Item(tag: "one", n: 1))), Wr(h: Heap(Item(tag: "two", n: 2)))]
+    with c[0] as s {
+        assert s.h.n == 1
+        s.h = Heap(Item(tag: "five", n: 5))
+    }
+    assert c[0].h.n == 5
+    mut total = 0
+    for mutate s in c {
+        total += s.h.n
+        s.h = Heap(Item(tag: "six", n: 6))
+    }
+    assert total == 7
+    assert c[1].h.n == 6
+}

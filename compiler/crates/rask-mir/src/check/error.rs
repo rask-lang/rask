@@ -883,6 +883,8 @@ pub enum Holds {
     Map,
     Rack,
     Shared,
+    /// A fixed array, which frees each element whole and can't give one up.
+    Array,
     /// Not known from the container's type.
     Other,
 }
@@ -897,6 +899,7 @@ impl Holds {
             Some(crate::MirType::Container(K::Handle(r))) if rask_stdlib::handles::SHARED_RELEASES.contains(r) => {
                 Holds::Shared
             }
+            Some(crate::MirType::Array { .. }) => Holds::Array,
             _ => Holds::Other,
         }
     }
