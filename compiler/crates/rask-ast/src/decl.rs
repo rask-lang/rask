@@ -208,6 +208,23 @@ pub struct FnDecl {
     /// else `span.start`. Only the formatter needs it — the blank line and the
     /// comments before a method belong before its `@attr` or `public`.
     pub decl_start: usize,
+    /// Where the written signature's parts are, for tools that edit it
+    /// (`rask lint --fix`). `None` for a function the compiler made.
+    pub header: Option<FnHeader>,
+}
+
+/// The source positions of a written function signature.
+#[derive(Debug, Clone, Copy)]
+pub struct FnHeader {
+    /// The function's name.
+    pub name: Span,
+    /// Just past the `)` closing the parameter list.
+    pub params_end: usize,
+    /// The return type after `->`, when one is written.
+    pub ret: Option<Span>,
+    /// How many type parameters are written in `<…>`. A copy made inside a
+    /// generic (type.gradual/GC23) has its caller's in `type_params`.
+    pub type_params: usize,
 }
 
 impl ExternDecl {

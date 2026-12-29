@@ -466,7 +466,7 @@ impl<'a> Desugarer<'a> {
             attrs: vec![],
             doc: None,
             span: sp,
-            decl_start: sp.start,
+            decl_start: sp.start, header: None,
         }
     }
 
@@ -579,7 +579,7 @@ impl<'a> Desugarer<'a> {
             attrs: vec![],
             doc: None,
             span: sp,
-            decl_start: sp.start,
+            decl_start: sp.start, header: None,
         })
     }
 

@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+//! `rask lint`'s inferred-signature rule end to end (tool.lint/I4, FX1–FX4,
+//! RS3): the warning, `--fix` for one copy and for several, a bound that
+//! has to be the more demanding one, the import a written type needs, what
+//! is left for a person, `@allow`, and `--strict`.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+fn scratch() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("rask_lint_sig_{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+struct Run {
+    code: i32,
+    out: String,
+}
+
+fn rask(dir: &Path, args: &[&str]) -> Run {
+    let out = Command::new(env!("CARGO_BIN_EXE_rask"))
+        .args(args)
+        .current_dir(dir)
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    Run {
+        code: out.status.code().unwrap_or(-1),
+        out: format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
+    }
+}
+
+const SPDX: &str = "// SPDX-License-Identifier: (MIT OR Apache-2.0)\n";
+const RULE: &str = "idiom/inferred-signature";
+
+fn file(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, format!("{SPDX}{body}")).unwrap();
+    path
+}
+
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap()
+}
+
+#[test]
+fn an_inferred_signature_is_a_warning_that_strict_fails_on() {
+    let dir = scratch();
+    file(&dir, "a.rk", "func greet(name) {\n    println(\"hi {name}\")\n}\n\nfunc main() {\n    greet(\"ada\")\n}\n");
+    let r = rask(&dir, &["lint", "a.rk", "--rule", RULE]);
+    assert_eq!(r.code, 0, "{}", r.out);
+    assert!(r.out.contains("`greet` relies on an inferred signature"), "{}", r.out);
+    assert!(r.out.contains("write `func greet(name: string)`"), "{}", r.out);
+    let r = rask(&dir, &["lint", "a.rk", "--rule", RULE, "--strict"]);
+    assert_eq!(r.code, 1, "{}", r.out);
+}
+
+#[test]
+fn fix_writes_one_copy_and_the_self_mode() {
+    let dir = scratch();
+    let path = file(&dir, "a.rk", r#"struct Counter {
+    n: i32
+}
+
+extend Counter {
+    func bump(self, by: i32) {
+        self.n = self.n + by
+    }
+}
+
+func label(x) {
+    return "n={x}"
+}
+
+func main() {
+    mut c = Counter(n: 0)
+    c.bump(2)
+    println(label(c.n))
+}
+"#);
+    let r = rask(&dir, &["lint", "a.rk", "--rule", RULE, "--fix"]);
+    assert!(r.out.contains("2 fixed, 0 need a decision"), "{}", r.out);
+    let text = read(&path);
+    assert!(text.contains("func bump(mutate self, by: i32) {"), "{text}");
+    assert!(text.contains("func label(x: i32) -> string {"), "{text}");
+    let r = rask(&dir, &["check", "a.rk"]);
+    assert_eq!(r.code, 0, "{}", r.out);
+}
+
+#[test]
+fn several_copies_become_a_generic_with_the_least_bound_that_checks() {
+    let dir = scratch();
+    let path = file(&dir, "a.rk", r#"func total(a, b) {
+    return a + b
+}
+
+func double(x) {
+    return x * 2
+}
+
+func main() {
+    println("{total(1, 2)} {total(1.5, 2.5)}")
+    println("{double(3)} {double(1.5)}")
+}
+"#);
+    let r = rask(&dir, &["lint", "a.rk", "--rule", RULE, "--fix"]);
+    assert!(r.out.contains("2 fixed"), "{}", r.out);
+    let text = read(&path);
+    // `a + b` needs nothing past Add; `x * 2` needs a literal Add can't build.
+    assert!(text.contains("func total<T: Add>(a: T, b: T) -> T {"), "{text}");
+    assert!(text.contains("func double<T: Numeric>(x: T) -> T {"), "{text}");
+    assert_eq!(rask(&dir, &["check", "a.rk"]).code, 0);
+}
+
+#[test]
+fn parts_get_separate_parameters_copy_when_returned_and_callee_bounds_carry() {
+    let dir = scratch();
+    let path = file(&dir, "a.rk", r#"func show_pair(label, value) {
+    println("{label}: {value}")
+}
+
+func largest(a, b) {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+func add(x, y) {
+    return x + y
+}
+
+func sum_pair(a, b) {
+    return add(a, b)
+}
+
+func main() {
+    show_pair("a", "b")
+    show_pair(1, 2)
+    println("{largest(1, 2)} {largest(1.5, 2.5)}")
+    println("{sum_pair(1, 2)} {sum_pair(1.5, 2.5)}")
+}
+"#);
+    let r = rask(&dir, &["lint", "a.rk", "--rule", RULE, "--fix"]);
+    assert!(r.out.contains("4 fixed, 0 need"), "{}", r.out);
+    let text = read(&path);
+    // Two parameters that vary together in today's callers aren't one type.
+    assert!(text.contains("func show_pair<T: Displayable, U: Displayable>(label: T, value: U) {"), "{text}");
+    // Returning a parameter it also compared needs the value to copy.
+    assert!(text.contains("func largest<T: Comparable + Copy>(a: T, b: T) -> T {"), "{text}");
+    // `add` became generic in the same run; its bound is what `sum_pair` needs.
+    assert!(text.contains("func sum_pair<T: Add>(a: T, b: T) -> T {"), "{text}");
+    assert_eq!(rask(&dir, &["check", "a.rk"]).code, 0);
+}
+
+#[test]
+fn a_copy_made_at_a_generic_callers_type_keeps_its_bound() {
+    let dir = scratch();
+    let path = file(&dir, "a.rk", r#"func sum(xs) {
+    mut t = xs[0]
+    for x in xs {
+        t = t + x
+    }
+    return t
+}
+
+func report<T: Numeric>(xs: Vec<T>) -> T {
+    return sum(xs)
+}
+
+func main() {
+    println("{report([1, 2, 3])}")
+}
+"#);
+    let r = rask(&dir, &["lint", "a.rk", "--rule", RULE, "--fix"]);
+    assert!(r.out.contains("1 fixed"), "{}", r.out);
+    let text = read(&path);
+    assert!(text.contains("func sum<T: Numeric>(xs: Vec<T>) -> T {"), "{text}");
+    assert_eq!(rask(&dir, &["check", "a.rk"]).code, 0);
+}
+
+#[test]
+fn fix_adds_the_import_a_written_type_needs() {
+    let dir = scratch();
+    std::fs::write(dir.join("rask.toml"), "schema = \"rask-package@1\"\n\n[package]\nname = \"pk\"\nversion = \"0.1.0\"\n").unwrap();
+    file(&dir, "main.rk", r#"import memory.Rack
+
+struct Player {
+    hp: i32
+}
+
+func main() {
+    let r = Rack<Player>.new()
+    count_them(r)
+}
+"#);
+    let util = file(&dir, "util.rk", "// Helpers.\n\nfunc count_them(r) {\n    println(\"{r.len()}\")\n}\n");
+    let r = rask(&dir, &["lint", ".", "--rule", RULE, "--fix"]);
+    assert!(r.out.contains("1 fixed"), "{}", r.out);
+    let text = read(&util);
+    assert!(text.contains("// Helpers.\n\nimport memory.Rack\n\nfunc count_them(r: Rack<Player>) {"), "{text}");
+    assert_eq!(rask(&dir, &["check", "main.rk"]).code, 0);
+}
+
+#[test]
+fn what_needs_a_person_is_listed_and_allow_silences_it() {
+    let dir = scratch();
+    let path = file(&dir, "a.rk", r#"func unused(x) {
+    return x
+}
+
+@allow(idiom/inferred-signature)
+func quiet(x) {
+    return x
+}
+
+func main() {
+    println("{quiet(1)}")
+}
+"#);
+    let before = read(&path);
+    let r = rask(&dir, &["lint", "a.rk", "--rule", RULE, "--fix"]);
+    assert!(r.out.contains("`unused` needs a decision: nothing calls it"), "{}", r.out);
+    assert!(!r.out.contains("`quiet`"), "{}", r.out);
+    assert!(r.out.contains("0 fixed, 1 needs a decision"), "{}", r.out);
+    assert_eq!(read(&path), before);
+}
