@@ -889,10 +889,32 @@ impl TypeChecker {
                 .find(|s| !called.contains(s) && !self.gradual.kept.contains(s));
             let Some(sym) = uncalled else { break };
             self.gradual.kept.insert(sym);
-            let decl = self.gradual.fns[&sym].clone();
-            self.check_gradual_body(sym, None, &decl);
+            self.check_uncalled(sym);
         }
         self.report_copy_errors();
+    }
+
+    /// GC17: a function nothing calls is checked as written, with an error
+    /// type for each untyped parameter. The error type takes part in nothing,
+    /// so what depends on one waits for a call: `let n = x.len()` was "couldn't
+    /// work out the type of `n`" (#2675). What doesn't depend on one is checked
+    /// as usual. Like a probe, it makes no copies of what it calls: a call
+    /// passing `x` has nothing to make one at, and nothing lowers this body.
+    fn check_uncalled(&mut self, sym: SymbolId) {
+        let decl = self.gradual.fns[&sym].clone();
+        let DeclKind::Fn(f) = &decl.kind else { unreachable!("functions only") };
+        if let Some((params, _)) = self.inferred_fn_types.get_mut(&f.id) {
+            let untyped: HashSet<&str> =
+                f.params.iter().filter(|p| p.ty.is_none()).map(|p| p.name.as_str()).collect();
+            for (name, ty) in params.iter_mut() {
+                if untyped.contains(name.as_str()) {
+                    *ty = Type::Error;
+                }
+            }
+        }
+        let was_probing = std::mem::replace(&mut self.gradual.probing, true);
+        self.check_gradual_body(sym, None, &decl);
+        self.gradual.probing = was_probing;
     }
 
     /// GC4: a body that contradicts a written type is wrong at the function,

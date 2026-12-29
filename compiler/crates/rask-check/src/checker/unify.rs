@@ -2316,9 +2316,17 @@ impl TypeChecker {
 
         // Poison propagation: if either side is already an error, unify
         // silently to Error. No new diagnostic — the root cause was
-        // already reported when the Error was created.
-        if matches!((&t1, &t2), (Type::Error, _) | (_, Type::Error)) {
-            return Ok(false);
+        // already reported when the Error was created, or is an untyped
+        // parameter nothing has called with a type yet (type.gradual/GC17).
+        // A variable it meets becomes the error too: left open, it read as
+        // a type nothing settled, and `v.push(x)` reported `v` (#2675).
+        match (&t1, &t2) {
+            (Type::Var(id), Type::Error) | (Type::Error, Type::Var(id)) => {
+                self.ctx.bind_var(*id, Type::Error);
+                return Ok(true);
+            }
+            (Type::Error, _) | (_, Type::Error) => return Ok(false),
+            _ => {}
         }
 
         // type.sequence/SEQ36: a closure literal fills a Sequence-typed slot with

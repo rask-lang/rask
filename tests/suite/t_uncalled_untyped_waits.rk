@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// type.gradual/GC17: in a function nothing calls, what depends on an untyped
+// parameter waits for a call. Each of these was "couldn't work out the type"
+// (E0361) at the local or the call tied to `x` (#2675).
+
+func length_of(x) {
+    let n = x.len()
+    return n
+}
+
+func kept(x) {
+    let y = x
+    mut v = Vec.new()
+    v.push(x)
+    return y
+}
+
+func outer(x) {
+    return inner(x)
+}
+
+func inner(x) {
+    return x.len()
+}
+
+test "a program with uncalled untyped functions builds" {
+    assert 1 + 1 == 2
+}
