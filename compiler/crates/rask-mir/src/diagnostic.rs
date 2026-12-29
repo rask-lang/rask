@@ -714,6 +714,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     }
                     UseAfterMove { name, .. }
                     | UseAfterMaybeMove { name, .. } => format!("uses `{}` after giving it away", name),
+                    LinearBoxed { interface, .. } => format!("boxes it as `any {}`", interface),
                     _ => "does something to it a linear value can't take".to_string(),
                 };
                 let inner_message =
@@ -1253,6 +1254,18 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                          happens here, where the type is still known [type.interfaces/TR17]",
                     )
             }
+            LinearBoxed { interface, ty } => Diagnostic::error(format!("a `{ty}` can't become an `any {interface}`"))
+                .with_code("E1016")
+                .with_primary(self.span, format!("a `{ty}` has to be consumed, and an `any` drops what it holds"))
+                .with_fix(format!(
+                    "take a type parameter instead (`<T: {interface}>`): it keeps the `{ty}` one the \
+                     caller has to consume"
+                ))
+                .with_why(
+                    "an `any` releases what it holds when it goes out of scope, without calling \
+                     anything on it. So whatever closes the value would never run, and nothing \
+                     would say so [type.interfaces/TR19]",
+                ),
             ParallelArgsConflict { what, other_span } => {
                 let d = Diagnostic::error("these arguments may run at the same time, and they race".to_string())
                     .with_code("E0964")

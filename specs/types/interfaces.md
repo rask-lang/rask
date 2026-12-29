@@ -93,6 +93,7 @@ The `as any Interface` cast marks the allocation site (TR5).
 | **TR14: Scope cleanup** | When `any Interface` goes out of scope: call the vtable's `drop_fn(data_ptr)` if non-null, then free the heap allocation |
 | **TR15: discard** | `discard` on `any Interface` triggers the same cleanup as scope exit |
 | **TR16: Collection cleanup** | Dropping a collection of `any Interface` values drops each element individually through its vtable before freeing the collection |
+| **TR19: No linear value in a box** | A box's release (TR14) calls nothing on what it holds, so a value that has to be consumed (`mem.linear`): a `@resource` struct, a `Heap`, anything holding one, can't become an `any I`. Converting one is a compile error (E1016), wherever the conversion is: an `as`, a coercion, the box a `try` makes into `any Error`. A lent box for a borrowing `any I` parameter releases nothing and is fine. Generic code keeps the type, so a `T: I` parameter given a `Conn` is still a `Conn` the caller has to close. In a generic body the conversion is judged per call, with the concrete type |
 
 ## Crossing Tasks
 
@@ -162,6 +163,7 @@ Overhead is one pointer indirection per call plus a heap allocation per value. N
 | Clone of `any` value | TR11 | Only if the interface declares `clone(self) -> any I`; the type's own `clone(self) -> Self` fills it |
 | Assignment | TR11 | Moves (never copies) |
 | `s = v` on `mutate s: any I` | TR18 | Compile error; return the new value instead |
+| `@resource` value converted to `any I` | TR19 | Compile error; take a `T: I` parameter instead |
 | Concurrency | TR17 | A plain `any I` crosses tasks; a task-bound value can't be converted to one. `any I` of a `@local` interface stays on its task |
 | Pool element | — | Not supported; use `Vec<any Interface>` for heterogeneous collections |
 
@@ -279,6 +281,8 @@ extend Container {
 **TR18 (a lent `any I` stays the caller's):** `read_two(mutate file)` with a `File` going into `mutate r: any Reader` hands the callee the file itself, behind a vtable. If the callee could write `r = Buffer.new()`, the caller's `File` slot would have to hold a `Buffer`. It can't, so the old design boxed a copy, let the callee do what it liked, and copied back after the call, which went wrong on a panic and on `mutate v[0]`. Refusing the rebind lets the callee work on the caller's value in place, with no copy and nothing to undo. A function that produces a different value says so in its signature by returning it, where the caller sees it.
 
 **TR17 (crossing tasks):** An `any I` hides its value's type, and every check that keeps a value on its task reads that type. I could look inside at run time, through the vtable, and panic at the spawn; I'd rather refuse at the conversion, where the type is still in plain sight. That makes a plain `any I` something any task may hold, which is what a handler or a plugin wants. The price is UI-shaped code: a widget that holds a link into its tree can't become a plain `any Widget`. Marking the interface `@local` says the whole family stays home, the same answer `@local` gives a struct. I kept the mark on the interface, not on the `any`, so there is no second kind of `any` to spell in types.
+
+**TR19 (no linear value in a box):** A `Conn` boxed as `any Closer` used to compile, and the box's release freed the block with the connection still open: a leak the linearity check exists to stop, behind a cast nobody reads twice. The box can't make the call for you, because a consuming method may take arguments or fail, and the release has nowhere to put either. So the conversion is refused. A generic `T: Closer` does what the box was for, without hiding the type.
 
 **TR12 (vtable dispatch):** The cost is explicit. You write `any Interface`, you get indirection. No hidden polymorphism, no surprise performance cliffs. Specialized code generation remains the default for zero-overhead generics.
 

@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// type.interfaces/TR19: an `any I` releases what it holds without calling
+// anything on it, so a value that has to be consumed can't become one
+// (E1016, #2747). Boxed, a `Conn` was freed with nothing closing it. In a
+// generic body the conversion is judged per call (E0904). Lending a value to
+// a borrowing `any I` parameter, and a generic `T: Closer`, must compile.
+
+interface Closer {
+    func close(take self)
+}
+
+interface Named {
+    func name(self) -> string
+}
+
+@resource
+struct Conn {
+    id: i64
+}
+
+Conn implements Closer {
+    func close(take self) {
+        println("closed {self.id}")
+    }
+}
+
+Conn implements Named {
+    func name(self) -> string {
+        return "conn {self.id}"
+    }
+}
+
+struct Pool {
+    c: Conn
+}
+
+Pool implements Named {
+    func name(self) -> string {
+        return "pool"
+    }
+}
+
+func box_it<T: Closer>(take t: T) -> any Closer {
+    return t
+}
+
+func finish<T: Closer>(take t: T) {
+    t.close()
+}
+
+func show(n: any Named) -> string {
+    return n.name()
+}
+
+func boxed_by_name() {
+    let c = Conn(id: 1)
+    let _b: any Closer = c        // ERROR: a `Conn` can't become an `any Closer` [E1016]
+}
+
+func boxed_by_cast() -> any Closer {
+    return Conn(id: 2) as any Closer   // ERROR: a `Conn` can't become an `any Closer` [E1016]
+}
+
+func boxed_holder(take p: Pool) -> any Named {
+    return p as any Named         // ERROR: a `Pool` can't become an `any Named` [E1016]
+}
+
+func boxed_in_generic() {
+    let _b = box_it(Conn(id: 3))   // ERROR: `box_it` boxes it as `any Closer` [E0904]
+}
+
+func fine() {
+    let c = Conn(id: 4)
+    ensure c.close()
+    println(show(c))
+    finish(Conn(id: 5))
+}
+
+func main() {
+    fine()
+}
