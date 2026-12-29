@@ -30,6 +30,7 @@ import random
 struct Conn { fd: i64 }
 
 struct Pool { n: i64, racks: Vec<Rack<Conn>>, spare: Vec<Rack<Conn>> }
+struct Outer { k: i64, inner: Pool }
 
 extend Pool {
     func grow(mutate self) {
@@ -559,9 +560,60 @@ func struct_replaced() {
     println("{a.fd} {p.n}")
 }
 
+// Using the struct some other way after the replace doesn't hide it:
+// reading another field, lending it to a function, pushing to a sibling
+// field first, or the vector sitting one struct deeper.
+func field_replaced_then_read() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    p.racks = Vec.new()
+    // ERROR: `a` points into a rack that was freed [E0328]
+    println("{a.fd}")
+    println("{p.n}")
+}
+
+func show(p: Pool) {
+    println("{p.n}")
+}
+
+func field_replaced_then_lent() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    p.racks = Vec.new()
+    // ERROR: `a` points into a rack that was freed [E0328]
+    println("{a.fd}")
+    show(p)
+}
+
+func sibling_pushed() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    p.spare.push(Rack.new())
+    p.racks = Vec.new()
+    // ERROR: `a` points into a rack that was freed [E0328]
+    println("{a.fd}")
+}
+
+func nested_replaced() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut o = Outer(k: 0, inner: Pool(n: 0, racks: Vec.new(), spare: Vec.new()))
+    o.inner.racks.push(r)
+    o = Outer(k: 0, inner: Pool(n: 0, racks: Vec.new(), spare: Vec.new()))
+    // ERROR: `a` points into a rack that was freed [E0328]
+    println("{a.fd} {o.k}")
+}
+
 // Taken back out before the struct is replaced; kept in a map that
 // outlives the block; taken from another element; moved on after the
-// other rack, which `remove(0)` took.
+// other rack, which `remove(0)` took; popped out and kept while the
+// other one is moved on and dropped.
 func taken_back_first() {
     mut r: Rack<Conn> = Rack.new()
     let a = r.insert(Conn(fd: 1))
@@ -606,6 +658,17 @@ func taken_back_first() {
         w.push(first)
     }
     println("{d.fd} {u.len()}")
+
+    mut r5: Rack<Conn> = Rack.new()
+    let e = r5.insert(Conn(fd: 5))
+    mut u2: Vec<Rack<Conn>> = Vec.new()
+    u2.push(Rack.new())
+    u2.push(r5)
+    let mine = u2.pop()!
+    mut w2: Vec<Rack<Conn>> = Vec.new()
+    w2.push(u2.pop()!)
+    discard w2
+    println("{e.fd} {mine.len()}")
 }
 
 func main() {

@@ -111,16 +111,28 @@ struct Overwrites {
 fn overwrites(frame: &Frame, known: &Links, modes: &Modes, edges: &Edges, tracked: &dyn Fn(LocalId) -> bool) -> Overwrites {
     let func = frame.func;
     let rack_free = |l: LocalId| func.local_ty(l).is_some_and(|t| edges.rack_free(t));
-    // A field read only as the receiver of container calls (`p.racks.push(r)`)
-    // is lent, not moved out: `p` still holds it.
-    let only_lent = |d: LocalId| {
-        func.blocks.iter().flat_map(|b| &b.statements).all(|s| {
-            !uses::stmt_uses(s).contains(&d)
-                || matches!(&s.kind, MirStmtKind::Call { func: f, args, .. }
-                    if f.shape.is_some() && f.borrows_receiver()
-                        && args.iter().enumerate().all(|(i, a)| (i == 0) == (uses::operand_local(a) == Some(d))))
-        })
-    };
+    // A field read only as the receiver of container calls (`p.racks.push(r)`),
+    // or only to read a field of it in turn (`o.inner.racks.push(r)`), is
+    // lent, not moved out: `p` still holds it.
+    fn only_lent(func: &crate::MirFunction, d: LocalId, depth: u32) -> bool {
+        depth < 8
+            && func.blocks.iter().flat_map(|b| &b.statements).all(|s| {
+                !uses::stmt_uses(s).contains(&d)
+                    || match &s.kind {
+                        MirStmtKind::Call { func: f, args, .. } => {
+                            f.shape.is_some()
+                                && f.borrows_receiver()
+                                && args.iter().enumerate().all(|(i, a)| (i == 0) == (uses::operand_local(a) == Some(d)))
+                        }
+                        MirStmtKind::Assign { dst, rvalue: MirRValue::Field { .. } } => {
+                            func.local_ty(*dst).is_some_and(|t| t.is_plain_scalar() || t.as_link().is_some())
+                                || only_lent(func, *dst, depth + 1)
+                        }
+                        _ => false,
+                    }
+            })
+    }
+    let only_lent = |d: LocalId| only_lent(func, d, 0);
     let stays = |stmt: &MirStmt, l: LocalId| match &stmt.kind {
         MirStmtKind::Assign { rvalue: MirRValue::Ref(_), .. } => true,
         MirStmtKind::Assign { dst, rvalue: MirRValue::Field { .. } } => {
@@ -342,6 +354,11 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         return Vec::new();
     }
     let known = Links::of(frame, modes, &program.edges, &program.capture_writes, &program.rack_flow);
+    // Argument `i` of a call to `f` is lent for reading only.
+    let lent = |f: &crate::FunctionRef, i: usize| match f.shape {
+        Some(_) => i == 0 && f.borrows_receiver() && !f.moves_out() && !f.returns_a_view(),
+        None => modes.of(f).and_then(|m| m.get(i)) == Some(&ParamMode::Borrow),
+    };
     // A holder built here dies with the links stored into it. One whose
     // links came some other way (a call's result, a parameter, a holder
     // stored inside it) is a link this body can't vouch for.
@@ -595,11 +612,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 MirStmtKind::Call { func: f, args, .. } => {
                     for (i, a) in args.iter().enumerate() {
                         let Some(u) = uses::operand_local(a) else { continue };
-                        let borrowed = match f.shape {
-                            Some(_) => i == 0 && f.borrows_receiver() && !f.moves_out() && !f.returns_a_view(),
-                            None => modes.of(f).and_then(|m| m.get(i)) == Some(&ParamMode::Borrow),
-                        };
-                        if !borrowed && !func.local_ty(u).is_some_and(|t| program.edges.rack_free(t)) {
+                        if !lent(f, i) && !func.local_ty(u).is_some_and(|t| program.edges.rack_free(t)) {
                             feed(u, &mut handed, &mut todo);
                         }
                     }
@@ -895,6 +908,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // Anything else that names the vector, or an address of it, means
     // where a rack sits in it isn't known. Only a vector: a map's keys
     // stay put whatever reaches it.
+    let rack_free = |l: LocalId| func.local_ty(l).is_some_and(|t| program.edges.rack_free(t));
     let escaped = |on: Spot| -> bool {
         let rooted = |l: LocalId| spot(l).at.overlaps(on.at);
         let is_vec = vec_calls.iter().any(|&(c, _, _)| c.same(on));
@@ -915,12 +929,24 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                         {
                             false
                         }
+                        // Reading another field of the struct (`p.n`, `p.spare`):
+                        // the value read is placed at that field, or can't hold
+                        // a rack at all. A field read that may be this vector
+                        // is placed on it, and took the arm above.
+                        MirStmtKind::Assign { dst, rvalue: MirRValue::Field { .. } } => {
+                            frame.place(*dst).root == *dst && !rack_free(*dst)
+                        }
                         // A vector stored into the field (`Pool(v: Vec.new())`)
                         // replaces it; storing it elsewhere moves it.
                         MirStmtKind::Store { value, .. } => uses::operand_local(value).is_some_and(rooted),
-                        MirStmtKind::Call { args, .. } => {
-                            !vec_calls.iter().any(|&(c, p, _)| c.same(on) && p == (bi, si))
-                                || args.iter().skip(1).filter_map(uses::operand_local).any(rooted)
+                        MirStmtKind::Call { func: f, args, .. } => {
+                            if vec_calls.iter().any(|&(c, p, _)| c.same(on) && p == (bi, si)) {
+                                args.iter().skip(1).filter_map(uses::operand_local).any(rooted)
+                            } else {
+                                // Lent for reading (`show(p)`), nothing can
+                                // take the rack out.
+                                args.iter().enumerate().any(|(i, a)| uses::operand_local(a).is_some_and(rooted) && !lent(f, i))
+                            }
                         }
                         _ => true,
                     }
@@ -931,12 +957,40 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // alone until the take: `v.push(unwrap(back))` puts it back in.
     let kept_out = |at: (usize, usize), taken: (usize, usize)| -> bool {
         let MirStmtKind::Call { dst: Some(d), .. } = &func.blocks[at.0].statements[at.1].kind else { return false };
+        let between = |p: (usize, usize)| p != at && p != taken && !comes_before(p, at) && !comes_before(taken, p);
+        // The names it goes by: what took it, and what that is copied or
+        // unwrapped into (`let mine = v.pop()!` reads the payload out).
+        let mut names: HashSet<LocalId> = HashSet::from([known.root(*d)]);
+        loop {
+            let before = names.len();
+            for b in &func.blocks {
+                for st in &b.statements {
+                    if let MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(u)) | MirRValue::Field { base: MirOperand::Local(u), .. } } = &st.kind {
+                        if names.contains(&known.root(*u)) && !rack_free(*dst) {
+                            names.insert(known.root(*dst));
+                        }
+                    }
+                }
+            }
+            if names.len() == before {
+                break;
+            }
+        }
+        let held = |l: LocalId| names.contains(&known.root(l));
         !func.blocks.iter().enumerate().any(|(bi, b)| {
             b.statements.iter().enumerate().any(|(si, st)| {
-                let p = (bi, si);
-                let held = |l: LocalId| known.root(l) == known.root(*d);
-                let rename = matches!(&st.kind, MirStmtKind::Assign { dst, rvalue: MirRValue::Use(_) } if held(*dst));
-                p != at && p != taken && !comes_before(p, at) && !comes_before(taken, p) && !rename && uses::stmt_uses(st).into_iter().any(held)
+                // Uses that can't put it back: another of its names, a read
+                // into something that can't hold a rack (`tag`), a call lent
+                // it for reading. Anything else may hand it back.
+                let harmless = match &st.kind {
+                    MirStmtKind::Assign { dst, rvalue: MirRValue::Use(_) | MirRValue::Field { .. } } if held(*dst) => true,
+                    MirStmtKind::Assign { dst, .. } => rack_free(*dst),
+                    MirStmtKind::Call { func: f, args, .. } => {
+                        args.iter().enumerate().all(|(i, a)| !uses::operand_local(a).is_some_and(held) || lent(f, i))
+                    }
+                    _ => false,
+                };
+                between((bi, si)) && !harmless && uses::stmt_uses(st).into_iter().any(held)
             })
         })
     };
