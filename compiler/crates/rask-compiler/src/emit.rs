@@ -1207,6 +1207,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     (K::EnsureMaybeConsumed { name, ensure_at, consumed_at }, ensure_at)
                 }
                 Finding::Discarded { ty, at } => (K::ResourceDiscardedAsStatement { type_name: ty }, at),
+                Finding::UnnamedLeaksOnTry { ty, made, at } => (K::UnnamedLeaksOnTry { type_name: ty, made_at: made }, at),
                 Finding::NotConsumed { name, at, heap: true, .. } => (K::OwnedNotConsumed { name }, at),
                 Finding::NotConsumed { name, at, on_try: Some(acquired_at), consume, .. } => {
                     (K::ResourceLeaksOnTry { name, acquired_at, consume }, at)

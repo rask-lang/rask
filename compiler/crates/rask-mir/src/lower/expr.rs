@@ -1562,10 +1562,17 @@ impl<'a> MirLowerer<'a> {
             .and_then(|s| s.param_tys.get(param))
             .and_then(|o| o.as_ref())
             .map(|t| self.ctx.type_to_mir(t));
-        Ok(match declared {
+        let passed = match declared {
             Some(dst_ty) => self.coerce_arg(op, mir_ty, &dst_ty, borrowed),
             None => (op, mir_ty),
-        })
+        };
+        // A fresh resource passed by value owes a consume from here: the
+        // arguments after it still run before the call takes it, and a
+        // `try` among them that fails leaves it open (#2710).
+        if smut.is_none() && !agg_mut {
+            self.note_unnamed_linear(arg, &passed.0);
+        }
+        Ok(passed)
     }
 
     /// `read_two(mutate src)` where the parameter is `any Reader` and `src`
@@ -4965,6 +4972,10 @@ impl<'a> MirLowerer<'a> {
             // Each field is stored as soon as it is evaluated, so the next
             // field's expression runs with the value half built.
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: result_local }));
+            // A literal that holds a resource owes a consume from here, while
+            // it is still half built: a field after it that fails a `try`
+            // leaves the resources already stored in it open (#2710).
+            self.note_unnamed_linear(expr, &MirOperand::Local(result_local));
 
             // For enum variants, store the tag first
             if let Some(((tag_offset, tag_bytes), tag, payload_offset, ref variant_fields)) = enum_variant_info {

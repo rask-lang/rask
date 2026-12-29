@@ -308,6 +308,10 @@ pub enum Finding {
     /// `opaque` says where the resource sits when no field path reached it.
     /// A bare statement made a linear value and nothing named it.
     Discarded { ty: String, at: Span },
+    /// A fresh linear value nothing names yet — an argument waiting for its
+    /// call, a literal half built — still open where a failed `try` leaves
+    /// the function: made at `made`, the `try` at `at`.
+    UnnamedLeaksOnTry { ty: String, made: Span, at: Span },
     NotConsumed { name: String, at: Span, maybe: bool, heap: bool, on_try: Option<Span>, consume: Vec<String>, opaque: Option<String> },
     /// A statement that runs while `name` owes a consumption with no
     /// cleanup committed for it, and commits nothing itself: a panic in it
@@ -936,7 +940,11 @@ impl Frame<'_> {
             };
             if let Some(ty) = self.func.linear_locals.get(&l).and_then(|o| o.discarded.clone()) {
                 if let Some(made) = self.acquired_at(l) {
-                    report(Finding::Discarded { ty, at: made });
+                    report(if on_try {
+                        Finding::UnnamedLeaksOnTry { ty, made, at }
+                    } else {
+                        Finding::Discarded { ty, at: made }
+                    });
                 }
                 continue;
             }
@@ -2575,6 +2583,7 @@ fn check_moves(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> V
         | Finding::CommitDeferred { at, .. }
         | Finding::NotConsumed { at, .. }
         | Finding::Discarded { at, .. }
+        | Finding::UnnamedLeaksOnTry { at, .. }
         | Finding::Overwritten { at, .. }
         | Finding::CarriesLinear { at, .. }
         | Finding::CarriesUncloneable { at, .. }

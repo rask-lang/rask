@@ -1601,6 +1601,20 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 )
             }
 
+            UnnamedLeaksOnTry { type_name, made_at } => {
+                Diagnostic::error(format!("this `{}` would leak if this fails", type_name))
+                    .with_code("E0881")
+                    .with_primary(
+                        self.span,
+                        format!("the error leaves the function here, before anything takes the `{}`", type_name),
+                    )
+                    .with_secondary(*made_at, format!("the `{}` is made here", type_name))
+                    .with_fix("run the `try` first: bind its result with `let`, then build the value or make the call")
+                    .with_why(
+                        "a resource has to be consumed on every way out of the scope, and `try` is one of them",
+                    )
+            }
+
             ResourceCommitDeferred { name, acquired_at, consume } => {
                 Diagnostic::error(format!("`{}` has no cleanup committed yet", name))
                     .with_code("E0882")

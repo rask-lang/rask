@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a resource already handed to a struct literal or a call that is
+// still being built when a later field or argument's `try` fails.
+//
+// Spec: mem.linear (L1)
+//
+// Fields and arguments run left to right. `Holds(c: c, n: try get(n))` has
+// moved `c` into the half-built `Holds` before `get` runs; if `get` fails the
+// error leaves the function and nothing closes the `Conn` (#2710). The same
+// holds for a resource argument made before a later argument's `try`.
+//
+// One marker per rejection, on the line the compiler points at.
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+}
+
+struct Holds {
+    c: Conn
+    n: i64
+}
+
+struct BadError {
+    why: string
+}
+
+extend BadError {
+    public func message(self) -> string {
+        return self.why
+    }
+}
+
+func get(n: i64) -> i64 or BadError {
+    if n > 0 {
+        return n
+    }
+    return BadError(why: "bad")
+}
+
+func eat2(take c: Conn, n: i64) -> i64 {
+    return c.close() + n
+}
+
+func moved_into_literal(n: i64) -> i64 or BadError {
+    let c = Conn(id: 1)
+    // ERROR: this `Holds` would leak if this fails [E0881]
+    let h = Holds(c: c, n: try get(n))
+    return h.c.close()
+}
+
+func made_in_literal(n: i64) -> i64 or BadError {
+    // ERROR: this `Holds` would leak if this fails [E0881]
+    let h = Holds(c: Conn(id: 2), n: try get(n))
+    return h.c.close()
+}
+
+func made_as_argument(n: i64) -> i64 or BadError {
+    // ERROR: this `Conn` would leak if this fails [E0881]
+    return eat2(Conn(id: 3), try get(n))
+}
+
+func named_argument(n: i64) -> i64 or BadError {
+    let c = Conn(id: 4)
+    // ERROR: `c` would leak if this fails [E0881]
+    return eat2(c, try get(n))
+}
+
+// Fine: the `try` runs before any resource exists.
+func try_first(n: i64) -> i64 or BadError {
+    let v = try get(n)
+    let h = Holds(c: Conn(id: 5), n: v)
+    return eat2(h.c, v)
+}
+
+func main() {
+    let a = try_first(1) catch _ => 0
+    println("{a}")
+}

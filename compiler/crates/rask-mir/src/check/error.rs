@@ -485,6 +485,15 @@ pub enum OwnershipErrorKind {
         consume: Vec<String>,
     },
 
+    /// mem.linear/L1 on the error path for a value nothing names yet: a
+    /// resource argument made before a later argument's `try`, or a literal
+    /// holding a resource with a `try` in a field after it.
+    UnnamedLeaksOnTry {
+        type_name: String,
+        /// Where the value was made.
+        made_at: Span,
+    },
+
     /// mem.linear/L7: a statement stands between acquiring a linear value and
     /// committing its cleanup. Every `try` in that window was already an error
     /// (ResourceLeaksOnTry); a panic is the exit nothing in the source marks,
