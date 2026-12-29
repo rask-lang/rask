@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+// libpkg has no `inner`. The app's sub-package is the app's, not libpkg's.
+import inner
+
+public func go() -> string { return inner.who() }

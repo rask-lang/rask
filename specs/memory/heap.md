@@ -96,6 +96,20 @@ let x = (*ptr).x               // Borrow for read
 drop(ptr)                         // Now consumed
 ```
 
+`let c = *ptr` names the payload where the block keeps it, as `let c = s.f` names a field (`mem.borrowing/S1`), and `(*ptr).f` is a view the same way. `ptr` still owns it: while `c` is in use, `ptr` can't be dropped or given away, the payload can't be written, and `c` can't be handed to a new owner or returned. A payload that copies is copied instead.
+
+`mut c = *ptr`, or `c = *ptr` into an existing binding, moves the payload out (`mem.ownership/O12`), when the function owns `ptr` outright. The box stays `ptr`'s, empty: reading `*ptr` is an error until a new payload goes in, and `drop(ptr)` frees the empty block. This is how a list is walked apart, `rest = *next`. A box the function was lent, or reached through a field or an element, goes back whole (`mem.ownership/O14`), so its payload can't be moved out; copy it with `(*ptr).clone()`. The one exception is a write over the place that holds the box: `rest = *next` with `next` inside `rest`, or `h.t = *n` with `n` inside `h.t`, replaces the holder along with the hole. `h.u = *n` would leave `h.t` holding an empty box, so it is refused. A box popped off a collection is the function's own: after `while v.pop()? as hb`, `mut c = *hb` moves. A box a call just made, `*make()`, gives its payload up and is freed.
+
+<!-- test: skip -->
+```rask
+let hb = Heap(Big(v: items, n: 2))
+ensure drop(hb)
+let c = *hb                       // borrows
+println("{c.n} {(*hb).v.len()}")  // both read the same payload
+mut d = *hb                       // moves the payload out
+(*hb).n                           // ERROR [E0959]: `*hb` was moved out
+```
+
 ## Type Checking
 
 | Rule | Description |

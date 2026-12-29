@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// The package under test calls C itself. Nobody has to allow that: only a
+// dependency needs the project's `allow`.
+
+extern "C" func labs(x: i64) -> i64
+
+public func mag(x: i64) -> i64 {
+    return unsafe { labs(x) }
+}

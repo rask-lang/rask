@@ -116,6 +116,13 @@ pub enum OwnershipErrorKind {
         kept: Option<KeptWhole>,
     },
 
+    /// mem.heap/HP3: `h.u = *n`, with `n` a box `h` holds: the payload
+    /// leaves the box only to a write over the place holding it.
+    BoxTakenFromPart {
+        path: String,
+        root: String,
+    },
+
     /// mem.borrowing/S1, S3: a non-Copy field read handed to something that
     /// owns what it holds: `out.items = src.items`, `Bag(items: src.items)`,
     /// `v.push(src.items)`. The read is a view, so the two would be one value

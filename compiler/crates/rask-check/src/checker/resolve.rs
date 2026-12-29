@@ -2776,8 +2776,8 @@ impl TypeChecker {
             let (inner, strategy) = (self.ctx.fresh_var(), self.ctx.fresh_var());
             return self.resolve_shared_method(inner, strategy, method, args, ret, call_node, span);
         }
-        let declared = match self.types.lookup(type_name) {
-            Some(Type::Named(id) | Type::Generic { base: id, .. }) => match self.types.get(id) {
+        let declared = match self.stdlib_ty(type_name, Vec::new()) {
+            Type::Named(id) => match self.types.get(id) {
                 Some(TypeDef::Struct { methods, type_params, .. } | TypeDef::Enum { methods, type_params, .. }) => {
                     methods.iter().find(|m| m.name == method).map(|m| (m.clone(), type_params.clone()))
                 }
@@ -2786,9 +2786,10 @@ impl TypeChecker {
             _ => None,
         };
         if let Some((sig, type_params)) = declared {
-            let ty = Type::UnresolvedNamed(type_name.to_string());
+            let vars: Vec<Type> = type_params.iter().map(|_| self.ctx.fresh_var()).collect();
+            let ty = self.stdlib_ty(type_name, vars.clone());
             let subst: std::collections::HashMap<&str, Type> =
-                type_params.iter().map(|p| (p.as_str(), self.ctx.fresh_var())).collect();
+                type_params.iter().map(String::as_str).zip(vars).collect();
             return self.apply_method_sig(&ty, method, &sig, subst, args.to_vec(), ret, call_node, span);
         }
         match (type_name, method) {
@@ -2913,13 +2914,7 @@ impl TypeChecker {
             }
             _ => {}
         }
-        let self_ty = Type::UnresolvedGeneric {
-            name: "Shared".to_string(),
-            args: vec![
-                GenericArg::Type(Box::new(inner_type.clone())),
-                GenericArg::Type(Box::new(strategy.clone())),
-            ],
-        };
+        let self_ty = self.stdlib_ty("Shared", vec![inner_type.clone(), strategy.clone()]);
         let Some(sig) = self.types.shared_methods.iter().find(|m| m.name == method).cloned() else {
             return Err(TypeError::NoSuchMethod { ty: self_ty, method: method.to_string(), span });
         };
@@ -2946,10 +2941,7 @@ impl TypeChecker {
             Some(GenericArg::Type(t)) => (**t).clone(),
             _ => self.ctx.fresh_var(),
         };
-        let self_ty = Type::UnresolvedGeneric {
-            name: "Rack".to_string(),
-            args: vec![GenericArg::Type(Box::new(node_type.clone()))],
-        };
+        let self_ty = self.stdlib_ty("Rack", vec![node_type.clone()]);
         self.resolve_declared_stdlib_method("Rack", &self_ty, &[node_type], method, args, ret, call_node, span)
             .unwrap_or_else(|| Err(TypeError::NoSuchMethod { ty: self_ty, method: method.to_string(), span }))
     }
@@ -2969,7 +2961,7 @@ impl TypeChecker {
         call_node: Option<NodeId>,
         span: Span,
     ) -> Option<Result<bool, TypeError>> {
-        let (Type::Named(id) | Type::Generic { base: id, .. }) = self.types.lookup(type_name)? else {
+        let (Type::Named(id) | Type::Generic { base: id, .. }) = self.stdlib_ty(type_name, Vec::new()) else {
             return None;
         };
         let (sig, type_params) = match self.types.get(id)? {
@@ -2984,6 +2976,23 @@ impl TypeChecker {
             .map(|(p, t)| (p.as_str(), t.clone()))
             .collect();
         Some(self.apply_method_sig(self_ty, method, &sig, subst, args.to_vec(), ret, call_node, span))
+    }
+
+    /// The stdlib's type `name` at `args`: its declaration, never a program
+    /// type of the same name. The method resolvers below are reached for the
+    /// stdlib's `Atomic`, and naming it by its spelling found the program's
+    /// own `Atomic` instead (#2502). Without the stdlib loaded, the spelling.
+    fn stdlib_ty(&self, name: &str, args: Vec<Type>) -> Type {
+        let args: Vec<GenericArg> = args.into_iter().map(|t| GenericArg::Type(Box::new(t))).collect();
+        match self.types.stdlib_type(name).or_else(|| match self.types.lookup(name) {
+            Some(Type::Named(id) | Type::Generic { base: id, .. }) => Some(id),
+            _ => None,
+        }) {
+            Some(id) if args.is_empty() => Type::Named(id),
+            Some(base) => Type::Generic { base, args },
+            None if args.is_empty() => Type::UnresolvedNamed(name.to_string()),
+            None => Type::UnresolvedGeneric { name: name.to_string(), args },
+        }
     }
 
     /// A method on a `Vec<T>` the checker reaches by name: what `Vec`
@@ -3010,20 +3019,14 @@ impl TypeChecker {
         } else {
             self.ctx.fresh_var()
         };
-        let self_ty = Type::UnresolvedGeneric {
-            name: "Vec".to_string(),
-            args: vec![GenericArg::Type(Box::new(inner_type.clone()))],
-        };
+        let self_ty = self.stdlib_ty("Vec", vec![inner_type.clone()]);
         if let Some(answer) =
             self.resolve_declared_stdlib_method("Vec", &self_ty, &[inner_type.clone()], method, args, ret, call_node, span)
         {
             return answer;
         }
         if rask_stdlib::lookup_method("Sequence", method).is_some() {
-            let sequence = Type::UnresolvedGeneric {
-                name: "Sequence".to_string(),
-                args: vec![GenericArg::Type(Box::new(inner_type))],
-            };
+            let sequence = self.stdlib_ty("Sequence", vec![inner_type]);
             return self.resolve_method(sequence, method.to_string(), args.to_vec(), ret.clone(), span, None);
         }
         Err(TypeError::NoSuchMethod { ty: self_ty, method: method.to_string(), span })
@@ -3059,13 +3062,7 @@ impl TypeChecker {
             _ => self.ctx.fresh_var(),
         };
         let (key, value) = (arg(0), arg(1));
-        let self_ty = Type::UnresolvedGeneric {
-            name: "Map".to_string(),
-            args: vec![
-                GenericArg::Type(Box::new(key.clone())),
-                GenericArg::Type(Box::new(value.clone())),
-            ],
-        };
+        let self_ty = self.stdlib_ty("Map", vec![key.clone(), value.clone()]);
         self.resolve_declared_stdlib_method("Map", &self_ty, &[key, value], method, args, ret, call_node, span)
             .unwrap_or_else(|| Err(TypeError::NoSuchMethod { ty: self_ty, method: method.to_string(), span }))
     }
@@ -3136,7 +3133,7 @@ impl TypeChecker {
         call_node: Option<NodeId>,
         span: Span,
     ) -> Result<bool, TypeError> {
-        let ty = Type::UnresolvedNamed(type_name.to_string());
+        let ty = self.stdlib_ty(type_name, Vec::new());
         self.resolve_declared_stdlib_method(type_name, &ty, &[], method, args, ret, call_node, span)
             .unwrap_or_else(|| {
                 Err(TypeError::NoSuchMethod { ty, method: method.to_string(), span })
@@ -3284,10 +3281,7 @@ impl TypeChecker {
         call_node: Option<NodeId>,
         span: Span,
     ) -> Result<bool, TypeError> {
-        let self_ty = Type::UnresolvedGeneric {
-            name: "Atomic".to_string(),
-            args: vec![GenericArg::Type(Box::new(val_ty.clone()))],
-        };
+        let self_ty = self.stdlib_ty("Atomic", vec![val_ty.clone()]);
         if let Some(reason) = self.atomic_payload_problem(&val_ty) {
             return Err(TypeError::AtomicPayload { ty: val_ty, reason, span });
         }

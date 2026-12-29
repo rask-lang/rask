@@ -140,7 +140,7 @@ fn clone_expr_kind(
         ExprKind::Field { object, field, .. } => ExprKind::Field {
             object: Box::new(clone_expr_with_fresh_ids(object, fresh_id)),
             field: field.clone(),
-            reflected: false,
+            reflected: false, type_args: Vec::new(),
         },
         ExprKind::Unary { op, operand } => ExprKind::Unary {
             op: *op,
@@ -488,7 +488,7 @@ mod tests {
                     span: sp(),
                 }),
                 field: "Red".to_string(),
-                reflected: false,
+                reflected: false, type_args: Vec::new(),
             },
             span: sp(),
         }));

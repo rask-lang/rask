@@ -10,13 +10,21 @@ use rask_ast::Span;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ScopeId(pub u32);
 
+impl ScopeId {
+    /// Builtins and the stdlib.
+    pub const GLOBAL: ScopeId = ScopeId(0);
+    /// The package being built: its declarations and its imports.
+    pub const ROOT: ScopeId = ScopeId(1);
+}
+
 /// The kind of scope.
 #[derive(Debug, Clone)]
 pub enum ScopeKind {
-    /// Global scope: builtins, the stdlib and the root package.
+    /// Global scope: builtins and the stdlib.
     Global,
-    /// A dependency package's own top-level names. Its parent is the global
-    /// scope, so the package still sees builtins and the stdlib.
+    /// One package's own top-level names and imports, the root's included.
+    /// Its parent is the global scope, so every package sees builtins and the
+    /// stdlib, and no package sees another's names.
     Package,
     /// Function scope.
     Function(SymbolId),
@@ -45,12 +53,11 @@ pub struct Scope {
 pub struct ScopeTree {
     scopes: Vec<Scope>,
     current: ScopeId,
-    /// Top-level names that answer differently while the stdlib's bodies
-    /// resolve: those the program redeclared over a stdlib or builtin one.
-    stdlib_view: HashMap<String, SymbolId>,
-    /// Top-level names the code resolving now can't see: the root package's
-    /// own, while a dependency's declarations resolve.
-    hidden: std::collections::HashSet<String>,
+    /// A stdlib template's copy resolves as stdlib code, from the global
+    /// scope, and also names the program's types it was written out for
+    /// (`csv_shape<Row>`). While set, a name the chain doesn't have is looked
+    /// up in the root scope last, so the stdlib's own names still win.
+    see_root: bool,
     /// Top-level symbols the code resolving now can't see: the stdlib's
     /// private declarations, while program code resolves. By symbol, not
     /// name, so a program's own `hex_digit` still answers.
@@ -58,19 +65,24 @@ pub struct ScopeTree {
 }
 
 impl ScopeTree {
-    /// Create a new scope tree with a global scope.
+    /// A global scope and the root package's scope below it.
     pub fn new() -> Self {
         let global = Scope {
-            id: ScopeId(0),
+            id: ScopeId::GLOBAL,
             parent: None,
             kind: ScopeKind::Global,
             bindings: HashMap::new(),
         };
+        let root = Scope {
+            id: ScopeId::ROOT,
+            parent: Some(ScopeId::GLOBAL),
+            kind: ScopeKind::Package,
+            bindings: HashMap::new(),
+        };
         Self {
-            scopes: vec![global],
-            current: ScopeId(0),
-            stdlib_view: HashMap::new(),
-            hidden: std::collections::HashSet::new(),
+            scopes: vec![global, root],
+            current: ScopeId::GLOBAL,
+            see_root: false,
             hidden_symbols: std::collections::HashSet::new(),
         }
     }
@@ -89,11 +101,11 @@ impl ScopeTree {
         id
     }
 
-    /// A new top-level scope for a package, below the global one. Doesn't
+    /// A new top-level scope for a dependency, below the global one. Doesn't
     /// enter it.
     pub fn package_scope(&mut self) -> ScopeId {
         let id = ScopeId(self.scopes.len() as u32);
-        self.scopes.push(Scope { id, parent: Some(ScopeId(0)), kind: ScopeKind::Package, bindings: HashMap::new() });
+        self.scopes.push(Scope { id, parent: Some(ScopeId::GLOBAL), kind: ScopeKind::Package, bindings: HashMap::new() });
         id
     }
 
@@ -117,63 +129,61 @@ impl ScopeTree {
         self.current
     }
 
+    /// The top-level scope the current one sits in: a package's, or the
+    /// global scope for stdlib code.
+    pub fn top_level(&self) -> ScopeId {
+        let mut id = self.current;
+        while let Some(scope) = self.scopes.get(id.0 as usize) {
+            match (&scope.kind, scope.parent) {
+                (ScopeKind::Package, _) | (_, None) => return id,
+                (_, Some(parent)) => id = parent,
+            }
+        }
+        id
+    }
+
     /// Get a scope by ID.
-    #[allow(dead_code)]
     pub fn get(&self, id: ScopeId) -> Option<&Scope> {
         self.scopes.get(id.0 as usize)
     }
 
+    /// The scopes a lookup from here searches, innermost first.
+    fn chain(&self) -> impl Iterator<Item = &Scope> {
+        let mut scope_id = Some(self.current);
+        let mut root_seen = false;
+        std::iter::from_fn(move || {
+            let id = match scope_id {
+                Some(id) => id,
+                None if self.see_root && !root_seen => {
+                    root_seen = true;
+                    ScopeId::ROOT
+                }
+                None => return None,
+            };
+            let scope = self.scopes.get(id.0 as usize)?;
+            root_seen |= id == ScopeId::ROOT;
+            scope_id = scope.parent;
+            Some(scope)
+        })
+    }
+
     /// Look up a name in the current scope chain.
     pub fn lookup(&self, name: &str) -> Option<SymbolId> {
-        let mut scope_id = Some(self.current);
-        while let Some(id) = scope_id {
-            if let Some(scope) = self.scopes.get(id.0 as usize) {
-                if scope.parent.is_none() {
-                    if let Some(&symbol) = self.stdlib_view.get(name) {
-                        return Some(symbol);
-                    }
+        for scope in self.chain() {
+            if let Some(&symbol) = scope.bindings.get(name) {
+                if scope.parent.is_none() && self.hidden_symbols.contains(&symbol) {
+                    return None;
                 }
-                if let Some(&symbol) = scope.bindings.get(name) {
-                    if scope.parent.is_none()
-                        && (self.hidden.contains(name) || self.hidden_symbols.contains(&symbol))
-                    {
-                        return None;
-                    }
-                    return Some(symbol);
-                }
-                scope_id = scope.parent;
-            } else {
-                break;
+                return Some(symbol);
             }
         }
         None
     }
 
-    /// The top-level bindings as they stand now.
-    pub fn globals(&self) -> HashMap<String, SymbolId> {
-        self.scopes[0].bindings.clone()
-    }
-
-    /// Resolve as the stdlib sees the top level: each name in `before` that
-    /// has since been rebound answers with its old symbol. The stdlib can't
-    /// know the program, so a program's own `skip` mustn't capture the
-    /// stdlib's call to the builtin. Names the program added stay visible:
-    /// a stdlib template's copy names the program's types. `None` ends it.
-    pub fn set_stdlib_view(&mut self, before: Option<&HashMap<String, SymbolId>>) {
-        self.stdlib_view = match before {
-            Some(before) => before
-                .iter()
-                .filter(|(name, sym)| self.scopes[0].bindings.get(*name) != Some(*sym))
-                .map(|(name, sym)| (name.clone(), *sym))
-                .collect(),
-            None => HashMap::new(),
-        };
-    }
-
-    /// Hide these top-level names until the next call; an empty set shows
-    /// them all again.
-    pub fn set_hidden(&mut self, names: std::collections::HashSet<String>) -> std::collections::HashSet<String> {
-        std::mem::replace(&mut self.hidden, names)
+    /// Resolve the way a stdlib template's copy does: see `see_root`.
+    /// Returns the previous setting.
+    pub fn set_see_root(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.see_root, on)
     }
 
     /// Hide these top-level symbols until the next call.
@@ -186,22 +196,15 @@ impl ScopeTree {
 
     /// Every name visible from the current scope, innermost first.
     pub fn visible_names(&self) -> impl Iterator<Item = &str> {
-        let mut scope_id = Some(self.current);
-        std::iter::from_fn(move || {
-            let scope = self.scopes.get(scope_id?.0 as usize)?;
-            let global = scope.parent.is_none();
-            scope_id = scope.parent;
-            Some(
+        self.chain()
+            .flat_map(move |scope| {
+                let global = scope.parent.is_none();
                 scope
                     .bindings
                     .iter()
-                    .filter(move |(n, sym)| {
-                        !(global && (self.hidden.contains(*n) || self.hidden_symbols.contains(*sym)))
-                    })
-                    .map(|(n, _)| n.as_str()),
-            )
-        })
-        .flatten()
+                    .filter(move |(_, sym)| !(global && self.hidden_symbols.contains(*sym)))
+                    .map(|(n, _)| n.as_str())
+            })
     }
 
     /// Define a name in the current scope.

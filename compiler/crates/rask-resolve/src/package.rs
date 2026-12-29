@@ -87,6 +87,10 @@ pub struct PackageRegistry {
     /// Root deps this build skipped, and the scope that would have linked
     /// them. An import of one gets to say *why* the package isn't here.
     unlinked_scopes: HashMap<String, String>,
+    /// Files holding a translated C header (`import c`). They belong to no
+    /// package: their names are qualified apart already, and any package
+    /// that imports the header reaches them.
+    translated_headers: HashSet<u16>,
 }
 
 /// Error that can occur during package discovery.
@@ -465,6 +469,16 @@ impl PackageRegistry {
         }
     }
 
+    /// File `file_id` holds a translated C header.
+    pub fn record_translated_header(&mut self, file_id: u16) {
+        self.translated_headers.insert(file_id);
+    }
+
+    /// The files holding translated C headers.
+    pub fn translated_headers(&self) -> &HashSet<u16> {
+        &self.translated_headers
+    }
+
     /// Root deps this build didn't link, and the scope that would have.
     pub fn unlinked_scopes(&self) -> &HashMap<String, String> {
         &self.unlinked_scopes
@@ -484,7 +498,7 @@ impl PackageRegistry {
     ///
     /// Recursively discovers nested sub-packages and path dependencies.
     pub fn discover(&mut self, root: &Path) -> Result<PackageId, PackageError> {
-        self.discover_with_path(root, vec![])
+        self.discover_with_path(root, vec![], false)
     }
 
     /// Discover a workspace root, returning IDs for all member packages (WS1-WS3).
@@ -535,9 +549,12 @@ impl PackageRegistry {
         let id = PackageId(self.packages.len() as u32);
         package.id = id;
         let name = package.name.clone();
+        // A dependency's sub-package is reached through the dependency, never
+        // by its own name: liba's `inner` is no answer to a dependency `inner`.
+        let by_name = !(package.is_external && pkg_path.len() > 1);
         self.packages.push(package);
         self.path_to_id.insert(pkg_path, id);
-        if !self.name_to_id.contains_key(&name) {
+        if by_name && !self.name_to_id.contains_key(&name) {
             self.name_to_id.insert(name, id);
         }
         id
@@ -565,10 +582,13 @@ impl PackageRegistry {
     }
 
     /// Discover a local package with a given package path prefix.
+    /// `external` for a sub-package of a dependency, which is part of that
+    /// dependency.
     fn discover_with_path(
         &mut self,
         dir: &Path,
         path_prefix: Vec<String>,
+        external: bool,
     ) -> Result<PackageId, PackageError> {
         let dir_name = dir
             .file_name()
@@ -597,7 +617,8 @@ impl PackageRegistry {
         let source_files =
             parse_rk_files(&mut self.next_node_id, &mut self.next_file_id, files)?;
         let mut skipped = HashMap::new();
-        let deps = path_deps(&manifest, &self.root_scopes, &mut skipped);
+        let scopes = if external { Vec::new() } else { self.root_scopes.clone() };
+        let deps = path_deps(&manifest, &scopes, &mut skipped);
         self.unlinked_scopes.extend(skipped);
 
         let package = Package {
@@ -609,15 +630,14 @@ impl PackageRegistry {
             imports: Vec::new(),
             manifest,
             build_decls,
-            is_external: false,
+            is_external: external,
             registry_source: None,
         };
 
         let id = self.register_package(package, pkg_path.clone());
 
-        // Recurse into sub-packages
         for subdir in subdirs {
-            self.discover_with_path(&subdir, pkg_path.clone())?;
+            self.discover_with_path(&subdir, pkg_path.clone(), external)?;
         }
 
         // Discover path dependencies (struct.build/D2)
@@ -662,7 +682,7 @@ impl PackageRegistry {
             }
         }
 
-        let (files, _subdirs) = collect_rk_files(&canonical)?;
+        let (files, subdirs) = collect_rk_files(&canonical)?;
         let source_files =
             parse_rk_files(&mut self.next_node_id, &mut self.next_file_id, files)?;
         let deps = path_deps(&manifest, &[], &mut HashMap::new());
@@ -681,7 +701,12 @@ impl PackageRegistry {
             registry_source: None,
         };
 
-        let id = self.register_package(package, pkg_path);
+        let id = self.register_package(package, pkg_path.clone());
+        // Its sub-packages, `liba.inner`, which liba imports as `inner`
+        // (struct.modules/PO3).
+        for subdir in subdirs {
+            self.discover_with_path(&subdir, pkg_path.clone(), true)?;
+        }
         self.resolve_path_deps(id, deps, &canonical)?;
         self.discovering.remove(&canonical);
 
@@ -721,6 +746,26 @@ impl PackageRegistry {
     /// Get a mutable package by ID.
     pub fn get_mut(&mut self, id: PackageId) -> Option<&mut Package> {
         self.packages.get_mut(id.0 as usize)
+    }
+
+    /// The dependency package `id` is part of, by the name its manifest
+    /// gives it: its own for a dependency, the enclosing one's for a
+    /// dependency's sub-package. `None` for the project's own packages. What
+    /// imports, the manifest's `allow` and the lock know it by. The name, not
+    /// the directory: a root that `--claims` opens up as a dependency keeps
+    /// the path of the directory it sits in.
+    pub fn dependency(&self, id: PackageId) -> Option<&str> {
+        self.dependency_root(id).and_then(|top| self.get(top)).map(|top| top.name.as_str())
+    }
+
+    /// The top-level package of the dependency package `id` is part of:
+    /// itself for a dependency, the enclosing one for a sub-package.
+    pub fn dependency_root(&self, id: PackageId) -> Option<PackageId> {
+        let pkg = self.get(id)?;
+        if !pkg.is_external {
+            return None;
+        }
+        Some(pkg.path.first().and_then(|first| self.lookup_path(std::slice::from_ref(first))).unwrap_or(id))
     }
 
     /// Look up package by full path (e.g., ["http", "client"]).
@@ -1010,10 +1055,16 @@ mod tests {
 /// (`pa.sub`); any other, a dependency, by its name. An import may write that
 /// key as is, with the root package's name in front (`import myapp.pa`), or
 /// relative to the importing package (`import sub` inside `pa`).
+///
+/// Inside a dependency, a path names the dependency's own sub-packages
+/// first, then other dependencies, and never the program's packages: liba's
+/// `import inner` is liba's `inner`, whatever the program has by that name.
 #[derive(Debug, Clone, Default)]
 pub struct ImportIndex {
     by_key: HashMap<String, PackageId>,
     key_of: HashMap<PackageId, String>,
+    /// The dependency each dependency package belongs to, by name.
+    dependency_of: HashMap<PackageId, String>,
     root: Option<PackageId>,
     root_name: String,
 }
@@ -1027,11 +1078,17 @@ impl ImportIndex {
             if pkg.id == root {
                 continue;
             }
+            // A dependency by its name, a sub-package under it: `liba`, `liba.inner`.
             let key = if !pkg.is_external && pkg.path.len() > root_path.len() && pkg.path.starts_with(&root_path) {
                 pkg.path[root_path.len()..].join(".")
+            } else if let Some(dep) = registry.dependency(pkg.id) {
+                std::iter::once(dep).chain(pkg.path.iter().skip(1).map(String::as_str)).collect::<Vec<_>>().join(".")
             } else {
                 pkg.name.clone()
             };
+            if let Some(dep) = registry.dependency(pkg.id) {
+                index.dependency_of.insert(pkg.id, dep.to_string());
+            }
             index.by_key.insert(key.clone(), pkg.id);
             index.key_of.insert(pkg.id, key);
         }
@@ -1049,9 +1106,18 @@ impl ImportIndex {
     /// `pa.sub` and two segments, then the member `f`.
     pub fn package(&self, path: &[String], importer: Option<PackageId>) -> Option<(PackageId, usize)> {
         let importer_key = importer.filter(|i| Some(*i) != self.root).and_then(|i| self.key(i));
+        let importer_dep = importer.and_then(|i| self.dependency_of.get(&i));
         (1..=path.len()).rev().find_map(|n| {
             let segments = &path[..n];
             let written = segments.join(".");
+            if let Some(dep) = importer_dep {
+                let own = [format!("{dep}.{written}"), format!("{}.{written}", importer_key.unwrap_or(dep))];
+                return own
+                    .into_iter()
+                    .chain(std::iter::once(written))
+                    .find_map(|k| self.by_key.get(&k).filter(|id| self.dependency_of.contains_key(id)))
+                    .map(|id| (*id, n));
+            }
             let mut candidates = vec![written.clone()];
             if n > 1 && segments[0] == self.root_name {
                 candidates.push(segments[1..].join("."));

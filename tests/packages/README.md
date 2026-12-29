@@ -22,6 +22,7 @@ links and then prints the wrong number.
 | `basic/` | a scalar function, a struct the *caller* constructs, functions that *take* one | green |
 | `constructor/` | a function that constructs the library's own struct and hands it back | #1112 |
 | `const-export/` | reading an exported `const` | #1123 — builds, prints `0` |
+| `const-same-name-in-two-packages/` | `app`, `liba` and `libb` each declare `LIMIT` with a different type and `N` with a different value; each package reads its own, as a value and as an array length | green (#2672) |
 | `method-export/` | calling a method on an exported struct | #1124 |
 | `vec-return/` | a function returning `Vec<T>` | #1125 |
 | `enum-export/` | `import libpkg.SomeEnum` | #1126 |
@@ -39,6 +40,12 @@ links and then prints the wrong number.
 | `reflected-construction/` | a library's `T(comptime for …)` building the app's type: package-visible fields written from outside the package, `private` and `@no_serialize` ones left to their defaults; then a library generic reading them back with `v.(f.name)`, package-visible ones included | green |
 | `embed-file/` | `@embed_file` in the app and in a dependency, each relative to its own package root | green (#1890) |
 | `namesakes-desugar/` | the app and the library each declare `Oops` and a `@binary struct Header`: the library's derived `message()` delegates to its own `Oops`, and `Header.SIZE` / `libpkg.Header.SIZE` read the right struct | green (#2282) |
+| `unallowed-capability/` | a dependency declares `extern "C"` and the app's entry for it has no `allow = ["ffi"]`: refused with E0230. The check lives in the compiler, so `rask run --interp`, `rask test` and `rask check` refuse it too | green (#2452) |
+| `same-name-from-two-imports/` | `import liba.MAX` and `import libb.MAX` in one file: refused with E0231 naming both imports, where the second used to replace the first silently | green (#2447) |
+| `dependency-import-meets-program-name/` | `liba` imports `libb.common`; the program declares its own `common`. Each package sees its own `common` | green (#2449) |
+| `dependency-cant-import-program-sub-package/` | libpkg writes `import inner`, has no `inner` of its own, and the app has one: refused with "unknown package", since the app's sub-packages are the app's | green (#2451) |
+| `sub-package-in-two-deps/` | `liba` and `libb` each have a sub-package `inner/` and `import inner`; each gets its own (`liba.inner`, `libb.inner`), though the app has an `inner` too | green (#2450) |
+| `program-import-stays-in-program/` | the program imports `thread.Thread`; `liba` uses `Thread` without importing it and is refused with E0210 | green (#2451) |
 
 Five of the six are the same root: `check_package` flattens a dependency's public
 declarations into the root's and renames each through `prefix_decl`, which renames

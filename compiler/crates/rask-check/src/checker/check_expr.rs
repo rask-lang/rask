@@ -888,7 +888,7 @@ impl TypeChecker {
 
             ExprKind::MethodCall { .. } => return self.infer_method_call_expr(expr),
 
-            ExprKind::Field { object, field, reflected } => {
+            ExprKind::Field { object, field, reflected, .. } => {
                 if *reflected {
                     self.reflected_reads.insert(expr.span);
                 }
@@ -1403,7 +1403,9 @@ impl TypeChecker {
             if let Some(ty) = self.spelled_out_enum(name, expr.written_type_args(), expr.span) {
                 return ty;
             }
-            if let Some(ty) = self.lookup_local(name).filter(|_| self.local_is_meant(expr.id, name)) {
+            if let Some(ty) = self.module_const_type(expr.id, name) {
+                ty
+            } else if let Some(ty) = self.lookup_local(name).filter(|_| self.local_is_meant(expr.id, name)) {
                 ty
             } else if let Some(type_id) = self
                 .types
@@ -3419,7 +3421,11 @@ impl TypeChecker {
                 ExprKind::Ident(name) if self.current_comptime_params.contains(name) => {
                     ArrayLen::Of(Box::new(Type::UnresolvedNamed(name.clone())))
                 }
-                ExprKind::Ident(name) if self.names_module_const(name) => match self.types.const_length(name) {
+                ExprKind::Ident(name) if self.names_module_const(name) => match self
+                    .module_const_decl(count.id)
+                    .and_then(|d| self.types.const_int_of(d))
+                    .and_then(|n| usize::try_from(n).ok())
+                {
                     Some(n) => ArrayLen::Known(n),
                     None => {
                         self.errors.push(TypeError::ArrayRepeatCount { span: count.span });
@@ -5332,15 +5338,27 @@ impl TypeChecker {
         // receiver was a bare `Named(id)` with no type arguments and the call
         // recorded no target, so a generic type's instance was never made
         // (#2472). An enum variant (`net.Shutdown.Read`) is the branch below.
-        if let ExprKind::Field { object: head, field, .. } = &object.kind {
+        if let ExprKind::Field { object: head, field, type_args, .. } = &object.kind {
+            // `sync.Shared.new(10)`: a compiler-provided type the module
+            // brings into scope. It has no stdlib declaration to pin, so it
+            // takes the same path as the imported spelling `Shared.new(10)`,
+            // answered from the table `import sync.Shared` reads (#2497).
+            if let Some(module) = self.module_named_by(head) {
+                if rask_resolve::module_builtin_type(module, field).is_some()
+                    && self.types.module_type_id(module, field).is_none()
+                {
+                    let (field, type_args) = (field.clone(), type_args.clone());
+                    return Some(self.static_call_on_stdlib_type(call_id, None, &field, &type_args, object.span, method, args, span));
+                }
+            }
             if let Some(id) = self.module_member_type(head, field) {
                 let is_variant = matches!(
                     self.types.get(id),
                     Some(TypeDef::Enum { variants, .. }) if variants.iter().any(|(v, _)| v == method)
                 );
                 if !is_variant {
-                    let field = field.clone();
-                    return Some(self.static_call_on_stdlib_type(call_id, Some(id), &field, &[], object.span, method, args, span));
+                    let (field, type_args) = (field.clone(), type_args.clone());
+                    return Some(self.static_call_on_stdlib_type(call_id, Some(id), &field, &type_args, object.span, method, args, span));
                 }
             }
         }
@@ -9386,7 +9404,7 @@ impl TypeChecker {
         use rask_ast::comptime_if::{self, Fact};
         let mut fact = |e: &Expr| match &e.kind {
             ExprKind::Ident(name) if !self.current_comptime_params.contains(name) && self.names_module_const(name) => {
-                self.types.const_int(name).map(Fact::int)
+                self.module_const_decl(e.id).and_then(|d| self.types.const_int_of(d)).map(Fact::int)
             }
             _ => None,
         };

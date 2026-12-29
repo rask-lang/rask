@@ -1130,8 +1130,8 @@ impl Rewrite for PayloadLoops<'_, '_, '_> {
 fn wire_kind_expr(kind: rask_check::reflect::WireKind, at: &Expr) -> ExprKind {
     let node = |kind: ExprKind| Box::new(Expr { id: at.id, kind, span: at.span });
     let module = node(ExprKind::Ident("reflect".to_string()));
-    let ty = node(ExprKind::Field { object: module, field: "WireKind".to_string(), reflected: false });
-    ExprKind::Field { object: ty, field: kind.variant().to_string(), reflected: false }
+    let ty = node(ExprKind::Field { object: module, field: "WireKind".to_string(), reflected: false, type_args: Vec::new() });
+    ExprKind::Field { object: ty, field: kind.variant().to_string(), reflected: false, type_args: Vec::new() }
 }
 
 /// A payload field as a field of the variant: it has no visibility or wire
@@ -1309,7 +1309,7 @@ impl Rewrite for ItemFacts<'_> {
             // `v.(f.name)` is `v.p`.
             ExprKind::DynamicField { object, field_expr } => match (&field_expr.kind, self.it) {
                 (ExprKind::Field { object: item, field, .. }, Item::Field(fact, _)) if self.is_item(item) && field == "name" => {
-                    Some(ExprKind::Field { object: object.clone(), field: fact.name.clone(), reflected: true })
+                    Some(ExprKind::Field { object: object.clone(), field: fact.name.clone(), reflected: true, type_args: Vec::new() })
                 }
                 _ => None,
             },

@@ -688,6 +688,10 @@ impl TypeChecker {
                         self.types.package = outer_pkg;
                         self.current_self_type = outer;
                         name_self(&mut imp);
+                        // Filed with its type, so mono reads the owner by
+                        // identity: by name, a program `Wide<comptime N>`'s
+                        // `clone` was taken for the stdlib `Wide<T>`'s (#2540).
+                        self.types.record_method_decl(id, decl.id);
                         Decl { id: decl.id, kind: DeclKind::Impl(imp), span: decl.span }
                     }
                     (_, kind) => {
@@ -1547,7 +1551,7 @@ impl TypeChecker {
     }
 
     fn field(&mut self, object: Expr, name: &str) -> Expr {
-        self.expr(ExprKind::Field { object: Box::new(object), field: name.to_string(), reflected: false })
+        self.expr(ExprKind::Field { object: Box::new(object), field: name.to_string(), reflected: false, type_args: Vec::new() })
     }
 
     /// An operator in its desugared form, marked as one.
