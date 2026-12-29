@@ -6,6 +6,7 @@
 // refused with E0329 pointing at a line inside stdlib/collections.rk.
 // (`deleting` is needed only when the vector came through a parameter.)
 import memory.Rack
+import collections.OrderedMap
 
 struct Node {
     id: i32
@@ -44,4 +45,33 @@ test "a deleting parameter may drop racks the caller handed over" {
     let gone = prune(deleting v)
     assert gone == 2
     assert v.len() == 1
+}
+
+test "remove_adjacent_duplicates drops the repeated empty slots" {
+    mut v: Vec<Rack<Node>?> = Vec.new()
+    v.push(none)
+    v.push(none)
+    mut r: Rack<Node> = Rack.new()
+    let kept = r.insert(Node(id: 5))
+    discard kept
+    v.push(r)
+    v.remove_adjacent_duplicates()
+    assert v.len() == 2
+}
+
+test "an OrderedMap of racks the caller owns may remove and clear" {
+    mut m: OrderedMap<i64, Rack<Node>> = OrderedMap.new()
+    mut i = 0
+    while i < 40 {
+        m.insert(i, Rack.new())
+        i = i + 1
+    }
+    i = 0
+    while i < 30 {
+        m.remove(i)
+        i = i + 1
+    }
+    assert m.len() == 10
+    m.clear()
+    assert m.len() == 0
 }

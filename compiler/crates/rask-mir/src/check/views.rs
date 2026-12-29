@@ -169,8 +169,9 @@ pub struct Program {
     /// Per function, which parameters are declared `deleting`.
     pub deleting: HashMap<FuncId, Vec<bool>>,
     /// Stdlib methods with a Rask body whose declaration says they drop
-    /// elements (`remove_where`). Each call carries that, so the caller
-    /// answers for the racks dropped and the body doesn't (#2667).
+    /// elements (`remove_where`), and the helpers only they call. Each call
+    /// carries that, so the caller answers for the racks dropped and the
+    /// body doesn't (#2667).
     pub declared_drops: HashSet<FuncId>,
     /// What calling each closure body deletes of what its caller holds.
     pub link_kills: HashMap<FuncId, dead_links::Kill>,
@@ -212,7 +213,7 @@ impl Program {
                 (f.id, f.params.iter().map(|p| declared(p.id)).collect())
             })
             .collect();
-        let declared_drops: HashSet<FuncId> = fns
+        let mut declared_drops: HashSet<FuncId> = fns
             .iter()
             .flat_map(|f| f.blocks.iter().flat_map(|b| &b.statements))
             .filter_map(|s| match &s.kind {
@@ -220,6 +221,30 @@ impl Program {
                 _ => None,
             })
             .collect();
+        // A helper only those bodies call (`OrderedMap.remove` calls
+        // `pack`) is part of them: what it drops, the declaration already
+        // said.
+        let mut callers: HashMap<FuncId, HashSet<FuncId>> = HashMap::new();
+        for f in fns {
+            for s in f.blocks.iter().flat_map(|b| &b.statements) {
+                if let MirStmtKind::Call { func: g, .. } = &s.kind {
+                    if let Some(g) = g.func_id().filter(|&g| g != f.id) {
+                        callers.entry(g).or_default().insert(f.id);
+                    }
+                }
+            }
+        }
+        loop {
+            let more: Vec<FuncId> = callers
+                .iter()
+                .filter(|(g, from)| !declared_drops.contains(g) && from.iter().all(|c| declared_drops.contains(c)))
+                .map(|(g, _)| *g)
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            declared_drops.extend(more);
+        }
         let rack_flow = rack_flow::rack_flow_of(fns, &rack_params, &deleting, modes);
         let racks = dead_links::Racks { params: &rack_params, flow: &rack_flow };
         let capture_writes: deleting::CaptureWrites = fns

@@ -3,8 +3,13 @@
 // them. A link into one of them is dead afterwards, and a method that
 // clears racks it was handed has to say `deleting` (#2160). The same goes
 // for stdlib methods with a Rask body that drop elements (`remove_where`,
-// `take_where`): the error is at the call, not inside the stdlib (#2667).
+// `take_where`, `OrderedMap.remove`): the error is at the call, not
+// inside the stdlib (#2667). A vector reached through an element of the
+// parameter (`outer[0]`) is the parameter's too. `take_where` counts as
+// dropping what it takes out: the racks it hands back aren't followed
+// into the vector it returns, so dropping that vector would go unseen.
 import memory.Rack
+import collections.OrderedMap
 
 struct Node { id: i32, name: string }
 struct Hoard { spares: Vec<Rack<Node>> }
@@ -19,10 +24,20 @@ extend Hoard {
     }
 
     func sift(mutate self) -> usize {
-        // ERROR: `take_where` hands the racks out to be freed [E0329]
+        // ERROR: `take_where` counts as dropping what it takes [E0329]
         let gone = self.spares.take_where(|r| r.len() == 0)
         return gone.len()
     }
+}
+
+func prune_nested(mutate outer: Vec<Vec<Rack<Node>>>) {
+    // ERROR: dropping racks inside an element of `outer` [E0329]
+    outer[0].remove_where(|r| r.len() > 0)
+}
+
+func drop_key(mutate m: OrderedMap<i64, Rack<Node>>) {
+    // ERROR: `OrderedMap.remove` drops the rack under that key [E0329]
+    m.remove(1)
 }
 
 func main() {
@@ -43,4 +58,9 @@ func main() {
     h.prune()
     let n = h.sift()
     println("{n}")
+    mut outer: Vec<Vec<Rack<Node>>> = Vec.new()
+    outer.push(Vec.new())
+    prune_nested(mutate outer)
+    mut m: OrderedMap<i64, Rack<Node>> = OrderedMap.new()
+    drop_key(mutate m)
 }
