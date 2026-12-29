@@ -643,6 +643,7 @@ impl TypeChecker {
                         method,
                         handle: self.types.display_type(&handle),
                         boxed: matches!(handle, Type::InterfaceObject { .. }),
+                        inherited: None,
                         span,
                     });
                     continue;

@@ -4576,16 +4576,11 @@ impl TypeChecker {
     /// the binding at its root, and the field and index steps on the way.
     fn mutate_target_of(&self, arg: &Expr) -> Option<super::PendingMutation> {
         let root = Self::root_ident_name(arg)?;
-        if !matches!(arg.kind, ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Index { .. }) {
+        if !matches!(arg.kind, ExprKind::Ident(_)) && Self::place_object(arg).is_none() {
             return None;
         }
         let kind = self.lookup_binding_kind(&root)?;
-        let mut steps = Vec::new();
-        let mut place: &Expr = arg;
-        while let ExprKind::Field { object, .. } | ExprKind::Index { object, .. } = &place.kind {
-            steps.push(object.id);
-            place = object;
-        }
+        let steps = Self::place_steps(arg);
         Some(super::PendingMutation {
             ty: self.lookup_local(&root).unwrap_or(Type::Error),
             root,
@@ -4648,15 +4643,10 @@ impl TypeChecker {
     /// a field assignment, because whether a link or a pointer sits on the way
     /// depends on types that aren't settled yet.
     fn check_mutate_target(&mut self, arg: &Expr, arg_is_link: bool) {
-        if matches!(arg.kind, ExprKind::Field { .. } | ExprKind::Index { .. }) {
+        if Self::place_object(arg).is_some() {
             let Some(root) = Self::root_ident_name(arg) else { return };
             let Some(kind) = self.lookup_binding_kind(&root) else { return };
-            let mut steps = Vec::new();
-            let mut place: &Expr = arg;
-            while let ExprKind::Field { object, .. } | ExprKind::Index { object, .. } = &place.kind {
-                steps.push(object.id);
-                place = object;
-            }
+            let steps = Self::place_steps(arg);
             self.pending_mutations.push(super::PendingMutation {
                 root: root.clone(),
                 ty: self.lookup_local(&root).unwrap_or(Type::Error),

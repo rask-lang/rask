@@ -286,6 +286,9 @@ fn resolve_named_expr(
     // this, `struct Holder<Output>` resolved `Output` to the stdlib's
     // `os.Output` and every use of the field mismatched against a type nobody
     // wrote (#915).
+    if let Some(ty) = types.bound_type_param(&name) {
+        return Ok(ty.clone());
+    }
     if types.is_type_param_in_scope(&name) {
         return Ok(Type::UnresolvedNamed(name));
     }
