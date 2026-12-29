@@ -1403,7 +1403,9 @@ impl TypeChecker {
             if let Some(ty) = self.spelled_out_enum(name, expr.written_type_args(), expr.span) {
                 return ty;
             }
-            if let Some(ty) = self.lookup_local(name).filter(|_| self.local_is_meant(expr.id, name)) {
+            if let Some(ty) = self.module_const_type(expr.id, name) {
+                ty
+            } else if let Some(ty) = self.lookup_local(name).filter(|_| self.local_is_meant(expr.id, name)) {
                 ty
             } else if let Some(type_id) = self
                 .types
@@ -3413,7 +3415,11 @@ impl TypeChecker {
                 ExprKind::Ident(name) if self.current_comptime_params.contains(name) => {
                     ArrayLen::Of(Box::new(Type::UnresolvedNamed(name.clone())))
                 }
-                ExprKind::Ident(name) if self.names_module_const(name) => match self.types.const_length(name) {
+                ExprKind::Ident(name) if self.names_module_const(name) => match self
+                    .module_const_decl(count.id)
+                    .and_then(|d| self.types.const_int_of(d))
+                    .and_then(|n| usize::try_from(n).ok())
+                {
                     Some(n) => ArrayLen::Known(n),
                     None => {
                         self.errors.push(TypeError::ArrayRepeatCount { span: count.span });
@@ -9392,7 +9398,7 @@ impl TypeChecker {
         use rask_ast::comptime_if::{self, Fact};
         let mut fact = |e: &Expr| match &e.kind {
             ExprKind::Ident(name) if !self.current_comptime_params.contains(name) && self.names_module_const(name) => {
-                self.types.const_int(name).map(Fact::int)
+                self.module_const_decl(e.id).and_then(|d| self.types.const_int_of(d)).map(Fact::int)
             }
             _ => None,
         };

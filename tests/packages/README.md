@@ -22,6 +22,7 @@ links and then prints the wrong number.
 | `basic/` | a scalar function, a struct the *caller* constructs, functions that *take* one | green |
 | `constructor/` | a function that constructs the library's own struct and hands it back | #1112 |
 | `const-export/` | reading an exported `const` | #1123 — builds, prints `0` |
+| `const-same-name-in-two-packages/` | `app`, `liba` and `libb` each declare `LIMIT` with a different type and `N` with a different value; each package reads its own, as a value and as an array length | green (#2672) |
 | `method-export/` | calling a method on an exported struct | #1124 |
 | `vec-return/` | a function returning `Vec<T>` | #1125 |
 | `enum-export/` | `import libpkg.SomeEnum` | #1126 |

@@ -139,15 +139,38 @@ impl TypeChecker {
     /// Whether the binding `name` has in the checker's scopes is the one the
     /// resolver resolved `node` to. Module consts share one outermost scope,
     /// but a dependency's own function shadows the root's const there, and
-    /// only the resolver has package scopes to tell.
+    /// only the resolver has package scopes to tell. A const whose
+    /// declaration the resolver names is read by `module_const_type`; the
+    /// scope's binding may be another package's const of that name.
     pub(super) fn local_is_meant(&self, node: rask_ast::NodeId, name: &str) -> bool {
         if !matches!(self.lookup_binding_kind(name), Some(super::BindingKind::ModuleConst)) {
             return true;
         }
         match self.resolved.resolutions.get(&node).and_then(|s| self.resolved.symbols.get(*s)) {
-            Some(sym) => matches!(sym.kind, rask_resolve::SymbolKind::Constant { .. }),
+            Some(sym) => matches!(sym.kind, rask_resolve::SymbolKind::Constant { decl: None }),
             None => true,
         }
+    }
+
+    /// The module `const` the resolver resolved `node` to. Two packages may
+    /// each declare a `LIMIT`; only this says which one the code reads.
+    pub(super) fn module_const_decl(&self, node: rask_ast::NodeId) -> Option<rask_ast::NodeId> {
+        let sym = self.resolved.resolutions.get(&node).and_then(|s| self.resolved.symbols.get(*s))?;
+        match sym.kind {
+            rask_resolve::SymbolKind::Constant { decl } => decl,
+            _ => None,
+        }
+    }
+
+    /// The type of the module `const` `name` reads at `node`, by its
+    /// declaration: module consts share one scope keyed by name, so its
+    /// binding there may be another package's const of that name. `None`
+    /// when a local shadows it or the const isn't checked yet.
+    pub(super) fn module_const_type(&self, node: rask_ast::NodeId, name: &str) -> Option<Type> {
+        if !matches!(self.lookup_binding_kind(name), Some(super::BindingKind::ModuleConst)) {
+            return None;
+        }
+        self.const_types.get(&self.module_const_decl(node)?).cloned()
     }
 
     /// Does `name` here mean a module const: no local shadows it?
