@@ -117,7 +117,20 @@ impl TypeChecker {
         for (found, interface_name, decl, args, span) in std::mem::take(&mut self.pending_box_checks) {
             let found = self.resolve_named(&self.ctx.apply(&found));
             let args: Vec<Type> = args.iter().map(|a| self.ctx.apply(a)).collect();
-            if found.has_unsolved_var() || matches!(found, Type::Error) {
+            if found.has_unsolved_var() {
+                // Inference has had its say. A value nothing settled (`let s:
+                // any Shout = Opt.Nothing`) where the interface's methods come
+                // from per-instance blocks has no one body to box (#2568).
+                let required: Vec<String> = crate::interfaces::InterfaceChecker::new(&self.types)
+                    .interface_object_methods(&interface_name, decl)
+                    .into_iter()
+                    .map(|m| m.name)
+                    .collect();
+                let used_as = format!("`any {interface_name}`'s methods have a body");
+                self.report_unsettled_instance(&found, &required, used_as, span);
+                continue;
+            }
+            if matches!(found, Type::Error) {
                 continue;
             }
             if !self.boxes_as(&found, &interface_name, decl, &args) {
@@ -167,6 +180,23 @@ impl TypeChecker {
             Type::UnresolvedGeneric { .. } if written_collection.is_some() || copy_only => {}
             Type::UnresolvedNamed(_) | Type::UnresolvedGeneric { .. } => return,
             _ => {}
+        }
+        // A value nothing settled, passed where a bound needs an interface
+        // whose methods come from per-instance blocks: `gen(Pk(a: none))`
+        // with only `Pk<string> implements Shout`. No one body satisfies it
+        // (#2568); the conformance check below admits open arguments.
+        if ty.has_unsolved_var() {
+            for bound in &bounds {
+                let required: Vec<String> = crate::interfaces::InterfaceChecker::new(&self.types)
+                    .interface_methods_written(bound)
+                    .into_iter()
+                    .map(|m| m.name)
+                    .collect();
+                let used_as = format!("`{}`'s methods have a body", self.types.interface_name(bound));
+                if self.report_unsettled_instance(&ty, &required, used_as, span) {
+                    return;
+                }
+            }
         }
         // The bound as this instantiation reads it: every type parameter it
         // names replaced by that parameter's argument. One still unsolved

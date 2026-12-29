@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A temporary whose type argument nothing settles, used where the body comes
+// from a block written for one instance: which body runs isn't known, so it's
+// an error rather than a pick of the only block (#2568). A named binding is
+// reported once, at the binding, not again at each use.
+
+interface Shout {
+    func shout(self) -> string
+}
+
+enum Opt<T> {
+    Some(T)
+    Nothing
+}
+
+extend Opt<string> {
+    public func greet(self) -> string {
+        return "block"
+    }
+}
+
+Opt<string> implements Shout {
+    public func shout(self) -> string {
+        return "str"
+    }
+}
+
+func loud<S: Shout>(x: S) -> string {
+    return x.shout()
+}
+
+func main() {
+    println(Opt.Nothing.greet())  // ERROR E0432
+    let s: any Shout = Opt.Nothing  // ERROR E0432
+    println(s.shout())
+    println(loud(Opt.Nothing))  // ERROR E0432
+    let n = Opt.Nothing  // ERROR E0361
+    println(n.greet())
+    let o: Opt<string> = Opt.Nothing
+    println(o.greet())
+    println(Opt.Some("x").greet())
+}

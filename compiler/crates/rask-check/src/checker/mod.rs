@@ -42,7 +42,7 @@ pub use derive::WrapperFns;
 pub(crate) mod resolved_types;
 
 pub use type_defs::{CContext, Callee, CallModes, ConformanceCall, LiteralConversion, LiteralValue, TypedProgram, WrapperMethod, PlacedArg, receiver_name, ErasedError, BoxedAs};
-pub use type_table::{primitive_spelling, CustomDecode, CustomEncode, TaskBound, TypeTable, WireHook};
+pub use type_table::{primitive_spelling, Fit, CustomDecode, CustomEncode, TaskBound, TypeTable, WireHook};
 pub use operators::{operator_interface, OperatorTarget};
 pub use inference::{TypeConstraint, InferenceContext};
 pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSite, KeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, TwoBranch, FreeConversion};
@@ -455,6 +455,10 @@ pub struct TypeChecker {
     /// (`Wrap(v: 7)`): (value, interface, decl, interface args, span). Checked
     /// again once literals take their defaults.
     pub(super) pending_box_checks: Vec<(Type, String, Option<rask_types::TypeId>, Vec<Type>, rask_ast::Span)>,
+    /// The open variables behind each `UnsettledInstance` reported, by its
+    /// span. A `let` binding left open is reported at the binding instead,
+    /// so the uses it reaches drop theirs (`report_unsettled_instance`).
+    pub(super) unsettled_instance_vars: Vec<(rask_ast::Span, Vec<rask_types::TypeVarId>)>,
     /// ER3a: call-site disjointness obligations read off the callee's signature.
     /// Verified after constraint solving resolves the type-arg vars.
     pub(super) pending_disjointness: Vec<validate::DisjointObligation>,
@@ -923,6 +927,7 @@ impl TypeChecker {
             annotation_types: std::collections::HashSet::new(),
             pending_bound_checks: Vec::new(),
             pending_box_checks: Vec::new(),
+            unsettled_instance_vars: Vec::new(),
             pending_disjointness: Vec::new(),
             in_unsafe: false,
             unsafe_ops: Vec::new(),
