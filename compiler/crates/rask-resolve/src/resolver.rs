@@ -88,6 +88,10 @@ pub struct Resolver {
     /// What an import path names, and from which package each file imports.
     import_index: crate::ImportIndex,
     file_package_ids: HashMap<u16, PackageId>,
+    /// Files holding a translated C header: no package's, so their names go
+    /// in the global scope, where every package that imports the header
+    /// reaches them (`PackageRegistry::translated_headers`).
+    translated_headers: HashSet<u16>,
     /// Each dependency's top-level scope, where its functions, externs and
     /// imports are bound. Two packages may each declare `helper`.
     package_scopes: HashMap<PackageId, ScopeId>,
@@ -229,6 +233,7 @@ impl Resolver {
             import_index: crate::ImportIndex::default(),
             extern_symbols: HashMap::new(),
             file_package_ids: HashMap::new(),
+            translated_headers: HashSet::new(),
             package_scopes: HashMap::new(),
             symbol_prefixes: HashMap::new(),
             external_packages: HashSet::new(),
@@ -804,6 +809,7 @@ impl Resolver {
 
         self.import_index = crate::ImportIndex::new(registry, current_package);
         self.package_imports = registry.scopes(&self.import_index).imports;
+        self.translated_headers = registry.translated_headers().clone();
         let mut prefixes_taken = HashSet::new();
         for pkg in registry.packages() {
             for file in &pkg.files {
@@ -2405,14 +2411,17 @@ impl Resolver {
     }
 
     /// The top-level scope `decl` is declared in: the global one for the
-    /// stdlib, else its package's own. A template's copy belongs to the
-    /// program that reached it.
+    /// stdlib and translated C headers, else its package's own. A template's
+    /// copy belongs to the program that reached it.
     fn top_level_scope(&mut self, decl: &Decl) -> ScopeId {
         if self.stdlib_mode {
             return ScopeId::GLOBAL;
         }
         if self.instances.contains(&decl.id) {
             return ScopeId::ROOT;
+        }
+        if self.translated_headers.contains(&decl.span.file_id) {
+            return ScopeId::GLOBAL;
         }
         match self.package_of(decl.span).filter(|p| Some(*p) != self.current_package) {
             Some(pkg) => *self.package_scopes.entry(pkg).or_insert_with(|| self.scopes.package_scope()),

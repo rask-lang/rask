@@ -1216,6 +1216,9 @@ fn check_package_scoped(
             pkg_ctx.registry.next_node_id_mut(),
             &c_import::Context { source_dirs: &source_dirs, arch: &config.cfg.arch, os: &config.cfg.os },
         );
+        for file_id in c.headers {
+            pkg_ctx.registry.record_translated_header(file_id);
+        }
         exports.extend(c.exports);
         diags.extend(c.diagnostics);
     }
@@ -1776,7 +1779,7 @@ fn private_declaration_named(
     )
 }
 
-/// modules/IM8: an unqualified import and a local declaration want one name.
+/// A dependency uses a capability the package depending on it doesn't allow.
 fn unallowed_capability_diagnostic(u: &rask_resolve::capabilities::Unallowed) -> Diagnostic {
     Diagnostic::error(format!(
         "dependency `{}` uses {} but isn't allowed to",
@@ -1789,6 +1792,7 @@ fn unallowed_capability_diagnostic(u: &rask_resolve::capabilities::Unallowed) ->
     .with_why("a dependency gets a capability only when the package depending on it allows it [struct.build/PM3]")
 }
 
+/// modules/IM8: an unqualified import and a local declaration want one name.
 fn shadowed_import_diagnostic(s: &package_scope::ShadowedImport) -> Diagnostic {
     let qualified = format!("{}.{}", s.package, s.original);
     // `libpkg` + `Cat` → `LibpkgCat`, so the alias reads as the type it is.

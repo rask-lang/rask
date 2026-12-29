@@ -87,6 +87,10 @@ pub struct PackageRegistry {
     /// Root deps this build skipped, and the scope that would have linked
     /// them. An import of one gets to say *why* the package isn't here.
     unlinked_scopes: HashMap<String, String>,
+    /// Files holding a translated C header (`import c`). They belong to no
+    /// package: their names are qualified apart already, and any package
+    /// that imports the header reaches them.
+    translated_headers: HashSet<u16>,
 }
 
 /// Error that can occur during package discovery.
@@ -463,6 +467,16 @@ impl PackageRegistry {
                 });
             }
         }
+    }
+
+    /// File `file_id` holds a translated C header.
+    pub fn record_translated_header(&mut self, file_id: u16) {
+        self.translated_headers.insert(file_id);
+    }
+
+    /// The files holding translated C headers.
+    pub fn translated_headers(&self) -> &HashSet<u16> {
+        &self.translated_headers
     }
 
     /// Root deps this build didn't link, and the scope that would have.
