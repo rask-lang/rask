@@ -3810,10 +3810,9 @@ impl<'a> MirLowerer<'a> {
         let MirType::Heap(payload) = block_ty else {
             return self.lower_expr(expr);
         };
+        // A one-word payload (a `Heap`, a `Vec`) is taken out the same way:
+        // copied as a plain read, the box and the new owner both freed it.
         let payload = *payload;
-        if !payload.passed_by_address() {
-            return self.lower_expr(expr);
-        }
         let size = rask_layout::size_of(&payload, self.ctx.target());
         let dst = self.builder.alloc_temp(payload.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
@@ -3864,7 +3863,10 @@ impl<'a> MirLowerer<'a> {
         if named.is_none() && !matches!(base.kind, ExprKind::Index { .. }) {
             return self.lower_expr(expr);
         }
-        if self.ctx.is_copy(&ty) || self.ctx.type_defs.is_linear_value(&ty) {
+        // A payload the box's release would lose (`@resource`) isn't lent:
+        // it can only leave the box by a move.
+        let defs = &self.ctx.type_defs;
+        if self.ctx.is_copy(&ty) || (defs.is_linear_value(&ty) && defs.release_loses(&ty)) {
             return self.lower_expr(expr);
         }
         let (block, block_ty) = self.lower_expr(operand)?;
@@ -3872,9 +3874,6 @@ impl<'a> MirLowerer<'a> {
             return self.lower_expr(expr);
         };
         let payload = *payload;
-        if !payload.passed_by_address() {
-            return self.lower_expr(expr);
-        }
         let (root, path, kind) = match named {
             Some(root) => (root, Self::place_text(operand), crate::ViewKind::Field),
             None => {
@@ -3892,7 +3891,7 @@ impl<'a> MirLowerer<'a> {
         let dst = self.builder.alloc_temp(payload.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
             dst,
-            rvalue: MirRValue::Field { base: block, field_index: 0, byte_offset: Some(0), access: FieldAccess::InPlace(size) },
+            rvalue: MirRValue::Field { base: block, field_index: 0, byte_offset: Some(0), access: FieldAccess::for_field(&payload, size as u32) },
         }));
         let view = crate::View {
             path: format!("*{path}"),

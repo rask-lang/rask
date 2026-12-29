@@ -83,7 +83,17 @@ func moved_beside_its_box() {
     println(s.b.label)
 }
 
+// A box inside a box is lent the same way: `ho`'s drop frees `hi` too,
+// so a second drop of it freed the inner block twice (#2657).
+func inner_box_dropped_twice() {
+    let ho = Heap(make())
+    ensure drop(ho)
+    let hi = *ho
+    drop(hi)                            // ERROR: `ho` still holds `hi` [E0909]
+}
+
 func main() {
+    inner_box_dropped_twice()
     moved_beside_its_box()
     dropped_under_view()
     written_under_view()

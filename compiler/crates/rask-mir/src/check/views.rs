@@ -1761,7 +1761,25 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
             }
         };
         for (si, stmt) in block.statements.iter().enumerate() {
-            check(reads_of(stmt), site(stmt), &readers_of(stmt), live, false);
+            // `drop(hv)` of a box holding a handle reads the handle out only
+            // to free it (`_h = *hv; rask_vec_free(_h)`). That pair is the
+            // box's `ReleaseSlot`: it reads nothing and leaves the slot
+            // empty, which after a move out it already was.
+            let frees_slot = match (&stmt.kind, block.statements.get(si + 1).map(|n| &n.kind)) {
+                (
+                    MirStmtKind::Assign { dst, rvalue: MirRValue::Deref(MirOperand::Local(b)) },
+                    Some(MirStmtKind::Call { dst: None, func: f, args }),
+                ) if f.consumes_receiver() && matches!(args.as_slice(), [MirOperand::Local(h)] if h == dst) => {
+                    func.local_ty(*b).filter(|t| matches!(t, MirType::Heap(_))).map(|t| frame.written(*b, 0, rask_layout::size_of(t, frame.target)))
+                }
+                _ => None,
+            };
+            if let Some(slot) = frees_slot {
+                live.may.retain(|t| !slot.covers(takes[*t].region));
+                live.must.retain(|t| !slot.covers(takes[*t].region));
+            } else {
+                check(reads_of(stmt), site(stmt), &readers_of(stmt), live, false);
+            }
             let is_take = matches!(&stmt.kind, MirStmtKind::Call { func: f, .. } if f.is_native(crate::runtime_ops::FIELD_TAKE));
             if !is_take {
                 let refills = frame.refills(stmt, replaces);

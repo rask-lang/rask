@@ -2834,10 +2834,12 @@ impl<'a> MirLowerer<'a> {
         // of a `[Heap<T>; N]`) is a view: the container's release pays for
         // it, so the name owes nothing (mem.borrowing/E4). So is one that
         // wraps it (`let o: Heap<T>? = boxes[0]`).
+        // A name for a box's payload (`let hi = *ho` of a `Heap<Heap<T>>`)
+        // is lent the same way: `ho`'s drop frees what it holds.
         let element_view = self
             .viewing_local(init)
             .and_then(|v| self.builder.view(v))
-            .is_some_and(|v| matches!(v.kind, crate::ViewKind::Element { .. }));
+            .is_some_and(|v| matches!(v.kind, crate::ViewKind::Element { .. }) || v.path.starts_with('*'));
         let linear = !element_view && binding_checked.as_ref().is_some_and(|t| self.ctx.type_defs.is_linear_value(t));
         let local_box = binding_checked.as_ref().is_some_and(|t| self.ctx.type_defs.holds_local_box(t));
         let debts = binding_checked.as_ref().filter(|_| linear).map(|t| self.field_debts(t, 0)).unwrap_or_default();
