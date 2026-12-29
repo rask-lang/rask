@@ -60,23 +60,28 @@ func marked<M: Marker>(m: M) -> string {
     return m.mark()
 }
 
-func main() {
+func main() {}
+
+test "header Holder<Vec<T>> binds T to the element" {
     mut v: Vec<i64> = Vec.new()
     v.push(7)
     let holder = Holder(h: v)
-    println(r(holder))
-    println(holder.render(4))
+    assert r(holder) == "n=1 x=3"
+    assert holder.render(4) == "n=1 x=4"
+}
 
+test "header Pair<Vec<T>> checks where T: Show on the element" {
     mut items: Vec<Item> = Vec.new()
     items.push(Item(n: 1))
     items.push(Item(n: 2))
-    println(marked(Pair(a: items)))
+    assert marked(Pair(a: items)) == "marked 2: item 1 item 2"
+}
 
-    // Boxed: the vtable's `render` takes the element type too. The
-    // annotation works around #2623 (an inferred struct boxes as `Holder<_>`).
+test "boxed conformance takes the element type" {
+    // The annotation works around #2623 (an inferred struct boxes as `Holder<_>`).
     mut words: Vec<string> = Vec.new()
     words.push("a")
     let named: Holder<Vec<string>> = Holder(h: words)
     let boxed = named as any Render<string>
-    println(boxed.render("z"))
+    assert boxed.render("z") == "n=1 x=z"
 }

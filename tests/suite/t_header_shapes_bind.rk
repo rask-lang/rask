@@ -106,30 +106,43 @@ func c<P: Conv<string>>(p: P) -> string {
     return p.conv("d")
 }
 
-func main() {
+func main() {}
+
+test "header T? takes the optional apart" {
     let o: i64? = 7
     let h: Holder<i64?> = Holder(h: o)
-    println(r(h))
+    assert r(h) == "some x=3"
     let e: i64? = none
     let he: Holder<i64?> = Holder(h: e)
-    println(he.render(4))
+    assert he.render(4) == "none x=4"
+}
 
+test "header [T; 2] takes the array apart" {
     let ar: Arr<[i64; 2]> = Arr(a: [10, 20])
-    println(r(ar))
+    assert r(ar) == "a0=10 x=3"
+}
 
+test "header binds a user struct element, direct and boxed" {
     mut items: Vec<Item> = Vec.new()
     items.push(Item(n: 1))
     let bag: Bag<Vec<Item>> = Bag(items: items)
-    println(ri(bag))
+    assert ri(bag) == "n=1 x=item 5"
     let boxed = bag as any Render<Item>
-    println(boxed.render(Item(n: 6)))
+    assert boxed.render(Item(n: 6)) == "n=1 x=item 6"
+}
 
+test "header Two<B, A> binds by position" {
     let t: Two<i64, string> = Two(a: 1, b: "bee")
-    println(c(t))
+    assert c(t) == "b=bee x=d"
+}
 
+test "extend Box2<T?> binds T inside the optional" {
+    let o: i64? = 7
     let b: Box2<i64?> = Box2(a: o)
-    println(b.shout())
+    assert b.shout() == "some"
+}
 
+test "extend Same<T, T> binds one T" {
     let s: Same<i64, i64> = Same(a: 2, b: 3)
-    println(s.both())
+    assert s.both() == "2/3"
 }
