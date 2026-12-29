@@ -564,7 +564,8 @@ impl TypeChecker {
             _ => return,
         };
         let span = self.gradual.fns[&of].span;
-        let probe = self.new_copy(of, params, ret, span, None);
+        // Made at no caller's `T`: generic over nothing (GC23).
+        let probe = self.new_copy(of, params, ret, span, None, Vec::new());
         self.gradual.copies[probe].checked = true;
         let decl = self.gradual.copies[probe].decl.clone();
         let outer = self.gradual.current.replace(probe);
