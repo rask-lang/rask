@@ -93,7 +93,7 @@ pub fn field_facts(typed: &TypedProgram, mono: &MonoProgram, ty: &Type) -> Optio
 /// A generic function whose body has comptime control to expand per instance.
 /// Generic counts a type parameter written without `<T>` (type.gradual/PC1).
 pub fn is_template(f: &FnDecl) -> bool {
-    is_generic(f) && (has_comptime_for(&f.body) || rask_ast::comptime_if::is_instance_checked(f))
+    is_generic(f) && (has_comptime_for(&f.body) || rask_ast::comptime_if::is_instance_checked(f, &[]))
 }
 
 fn is_generic(f: &FnDecl) -> bool {
@@ -275,21 +275,9 @@ fn method_sites(d: &Decl) -> Vec<(TypeExpr, &FnDecl)> {
 /// the type its block is for, has type parameters.
 fn is_method_template(target: &TypeExpr, m: &FnDecl) -> bool {
     (is_generic(m) || !target.args().is_empty())
-        && (has_comptime_for(&m.body) || rask_ast::comptime_if::decides_per_instance(m, &owner_param_names(target)))
+        && (has_comptime_for(&m.body) || rask_ast::comptime_if::decides_per_instance(m, &rask_ast::type_params::owner_type_param_names(target)))
 }
 
-/// The type parameters a method's block is written for: `T` in
-/// `extend Box<T>`.
-fn owner_param_names(target: &TypeExpr) -> Vec<String> {
-    target
-        .args()
-        .iter()
-        .filter_map(|a| match a {
-            TypeExpr::Named { path, args } if path.len() == 1 && args.is_empty() => Some(path[0].clone()),
-            _ => None,
-        })
-        .collect()
-}
 
 fn is_struct(types: &rask_check::TypeTable, ty: &Type) -> bool {
     match ty {

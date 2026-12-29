@@ -82,6 +82,46 @@ func kind<T>(v: T) -> string {
     return out
 }
 
+struct Bag<T> {
+    v: T
+
+    func show(self) -> string {
+        comptime if reflect.is_struct<T>() {
+            return "struct {self.v.x}"
+        }
+        return "other"
+    }
+}
+
+extend Bag<T> {
+    func names(self) -> string {
+        comptime if reflect.is_struct<T>() {
+            return field_names<T>()
+        }
+        return "none"
+    }
+}
+
+enum Maybe<T> {
+    Has(T)
+    Empty
+
+    func show(self) -> string {
+        comptime if reflect.is_struct<T>() {
+            return "struct"
+        }
+        return "other"
+    }
+}
+
+func field_names<T>() -> string {
+    mut s = ""
+    comptime for f in reflect.fields<T>() {
+        s = "{s}{f.name};"
+    }
+    return s
+}
+
 test "an else-if chain keeps the arm of the first condition that holds" {
     assert chain_second() == 2
     assert chain_else() == 3
@@ -96,4 +136,13 @@ test "a comptime if inside a comptime func is an if" {
 test "a generic comptime if is decided for each instance" {
     assert kind(Pt(x: 1)) == "struct"
     assert kind(5) == "other"
+}
+
+test "a comptime if on the type's own parameter is decided for each instance of a method" {
+    assert Bag(v: Pt(x: 9)).show() == "struct 9"
+    assert Bag(v: 5).show() == "other"
+    assert Bag(v: Pt(x: 1)).names() == "x;"
+    assert Bag(v: 5).names() == "none"
+    assert Maybe.Has(Pt(x: 1)).show() == "struct"
+    assert Maybe.Has(5).show() == "other"
 }

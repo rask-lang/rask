@@ -78,11 +78,12 @@ pub fn asks_about_codecs(body: &[Stmt]) -> bool {
 }
 
 /// A generic function whose body asks about codecs, or decides a `comptime
-/// if` on one of its own type parameters: checked, and its `comptime`
+/// if` on one of its own type parameters or on one of `owner` (the type
+/// parameters of the type a method is for): checked, and its `comptime`
 /// questions answered, for each instance and not as written.
-pub fn is_instance_checked(f: &crate::decl::FnDecl) -> bool {
-    !crate::type_params::signature_type_param_names(f).is_empty()
-        && (asks_about_codecs(&f.body) || decides_per_instance(f, &[]))
+pub fn is_instance_checked(f: &crate::decl::FnDecl, owner: &[String]) -> bool {
+    (!crate::type_params::signature_type_param_names(f).is_empty() && asks_about_codecs(&f.body))
+        || decides_per_instance(f, owner)
 }
 
 /// Does a `comptime if` in the body read one of the function's type
