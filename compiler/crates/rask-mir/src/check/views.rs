@@ -376,6 +376,8 @@ impl<'a> Frame<'a> {
         let named = |l: LocalId| func.locals.iter().any(|x| x.id == l && x.name.is_some());
         let wraps = |l: LocalId| matches!(func.local_ty(l), Some(MirType::Option(_) | MirType::Result { .. }));
         let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new(), wraps_field: HashMap::new() };
+        // Locals read out of a struct field, as opposed to an element.
+        let mut field_reads: HashSet<LocalId> = HashSet::new();
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
             match &stmt.kind {
                 MirStmtKind::InterfaceLend { dst, addr: MirOperand::Local(a), concrete_size, .. } => {
@@ -463,6 +465,9 @@ impl<'a> Frame<'a> {
                         if let Some(p) = frame.place_of_rvalue(rvalue, named(*dst) && !func.views.contains_key(dst)) {
                             frame.places.insert(*dst, p);
                         }
+                        if matches!(rvalue, MirRValue::Field { .. }) {
+                            field_reads.insert(*dst);
+                        }
                         if let MirRValue::Use(MirOperand::Local(s)) = rvalue {
                             if let Some(p) = frame.wraps_field.get(s).copied().filter(|_| func.views.contains_key(dst)) {
                                 frame.wraps_field.insert(*dst, p);
@@ -511,7 +516,10 @@ impl<'a> Frame<'a> {
                         // As a view it reads the field's bytes: `let t =
                         // h.o?.tags; h.o = none` writes over what `t`
                         // still reads, as with `h.o!.tags`.
-                        if func.views.contains_key(addr) {
+                        // Only a field read: an element a pick answers
+                        // (`arr.find(…)? as b`) is no field, and its
+                        // optional's own writes aren't writes to `arr`.
+                        if func.views.contains_key(addr) && field_reads.contains(s) {
                             if let Some(p) = frame.places.get(s).copied() {
                                 frame.wraps_field.entry(*addr).or_insert(p);
                             }
