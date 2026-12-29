@@ -231,3 +231,109 @@ func main() {
     assert!(r.out.contains("0 fixed, 1 needs a decision"), "{}", r.out);
     assert_eq!(read(&path), before);
 }
+
+#[test]
+fn an_added_import_goes_under_the_last_one_and_an_aliased_one_counts() {
+    let dir = scratch();
+    // `memory.Link as Link` already names Link; Rack is new and goes under
+    // the imports, not into the doc comment or the `"""` string below them.
+    let path = file(&dir, "a.rk", r#"import memory
+import memory.Link as Link
+
+/// The banner.
+const BANNER = """
+== players ==
+"""
+
+struct Player {
+    hp: i32
+}
+
+func count_them(r) {
+    println("{r.len()}")
+}
+
+func heal(p) {
+    println("{p.hp}")
+}
+
+func main() {
+    mut r = memory.Rack<Player>.new()
+    let a = r.insert(Player(hp: 3))
+    count_them(r)
+    heal(a)
+    println(BANNER)
+}
+"#);
+    let r = rask(&dir, &["lint", "a.rk", "--rule", RULE, "--fix"]);
+    assert_eq!(r.code, 0, "{}", r.out);
+    let text = read(&path);
+    assert!(text.contains("import memory.Link as Link\nimport memory.Rack\n\n/// The banner.\n"), "{text}");
+    assert!(!text.contains("import memory.Link\n"), "{text}");
+    assert!(text.contains("func count_them(r: Rack<Player>)"), "{text}");
+    assert!(text.contains("func heal(p: Link<Player>)"), "{text}");
+    // The reported line is where the function is now, under the import.
+    assert!(r.out.contains("a.rk:15  func count_them"), "{}", r.out);
+    assert_eq!(rask(&dir, &["check", "a.rk"]).code, 0);
+}
+
+#[test]
+fn a_method_in_a_generic_block_writes_the_blocks_parameter() {
+    let dir = scratch();
+    let path = file(&dir, "a.rk", r#"struct Stack<T> {
+    items: Vec<T>
+}
+
+extend Stack<T> {
+    func swap_in(mutate self, i, take x) {
+        self.items[i] = x
+    }
+}
+
+func main() {
+    mut t = Stack<i64>(items: Vec.new())
+    t.items.push(1)
+    t.swap_in(0, 5)
+    println("{t.items[0]}")
+}
+"#);
+    let r = rask(&dir, &["lint", "a.rk", "--rule", RULE, "--fix"]);
+    assert_eq!(r.code, 0, "{}", r.out);
+    // `i` was i64 like T happened to be; only `x` has to be T. No new `<…>`.
+    assert!(read(&path).contains("func swap_in(mutate self, i: i64, take x: T)"), "{}", read(&path));
+    assert_eq!(rask(&dir, &["check", "a.rk"]).code, 0);
+}
+
+#[test]
+fn fix_with_json_keeps_stdout_to_the_report() {
+    let dir = scratch();
+    file(&dir, "a.rk", "func greet(name) {\n    println(\"hi {name}\")\n}\n\nfunc main() {\n    greet(\"ada\")\n}\n");
+    let out = Command::new(env!("CARGO_BIN_EXE_rask"))
+        .args(["lint", "a.rk", "--rule", RULE, "--fix", "--format", "json"])
+        .current_dir(&dir)
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.trim_start().starts_with('{'), "{stdout}");
+    assert!(!stdout.contains("fixed"), "{stdout}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("fixed"));
+}
+
+#[test]
+fn a_module_with_a_test_file_is_reported_once() {
+    let dir = scratch();
+    file(&dir, "calc.rk", "func twice(x) {\n    return x + x\n}\n\nfunc main() {\n    println(\"{twice(2)}\")\n}\n");
+    file(&dir, "calc_test.rk", "test \"twice\" {\n    assert twice(3) == 6\n}\n");
+    let r = rask(&dir, &["lint", ".", "--rule", RULE]);
+    assert_eq!(r.out.matches("`twice` relies on an inferred signature").count(), 1, "{}", r.out);
+}
+
+#[test]
+fn a_unit_that_doesnt_check_fails_strict() {
+    let dir = scratch();
+    file(&dir, "a.rk", "func main() {\n    let x: i32 = \"no\"\n}\n");
+    let r = rask(&dir, &["lint", "a.rk", "--rule", RULE]);
+    assert!(!r.out.contains("No lint issues"), "{}", r.out);
+    assert_eq!(rask(&dir, &["lint", "a.rk", "--rule", RULE, "--strict"]).code, 1);
+}

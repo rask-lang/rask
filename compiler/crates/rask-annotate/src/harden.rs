@@ -99,18 +99,98 @@ fn plan(sig: &InferredSignature, fns: &HashMap<NodeId, &FnDecl>, decls: &[Decl],
         })
         .collect();
     taken.extend(own.iter().cloned());
+    let block = block_params(sig, f, decls);
+    taken.extend(block.iter().map(|(n, _)| n.clone()));
 
-    // Separate parameters first; one shared where copies agree only when
-    // separate ones can't be written or don't check.
-    let cx = Context { sig, copies: &copies, header, taken: &taken, own: &own, callers: &callers, decls, fns, typed };
-    let shared = ways(false, &cx)?;
-    let split = ways(true, &cx)
+    let cx = Context { sig, copies: &copies, header, taken: &taken, own: &own, callers: &callers, block: &block, decls, fns, typed };
+    // A part every copy has at the receiver's type argument may be the
+    // block's parameter or the type it happened to be. The copies can't
+    // tell, so each pick is tried, fewest block parameters first.
+    let mut optional = 0;
+    let first = written_ways(&cx, &HashSet::new(), &mut optional);
+    let mut results = vec![first];
+    for mask in masks(optional).into_iter().skip(1) {
+        results.push(written_ways(&cx, &mask, &mut 0));
+    }
+    let mut tiers = Vec::new();
+    let mut generic = false;
+    let mut why = None;
+    for r in results {
+        match r {
+            Ok((t, g)) => {
+                tiers.extend(t);
+                generic |= g;
+            }
+            Err(e) => {
+                why.get_or_insert(e);
+            }
+        }
+    }
+    match why {
+        Some(why) if tiers.is_empty() => Err(why),
+        _ => Ok(Plan::Write { tiers, generic }),
+    }
+}
+
+/// The tiers for one pick of block parameters, and whether they declare
+/// any type parameter. Separate parameters first; one shared where copies
+/// agree only when separate ones can't be written or don't check.
+fn written_ways(cx: &Context, substitute: &HashSet<usize>, optional: &mut usize) -> Result<(Vec<Vec<Written>>, bool), String> {
+    let shared = ways(false, cx, substitute, optional)?;
+    let split = ways(true, cx, substitute, &mut 0)
         .ok()
         .filter(|split| split.params > shared.params);
     let generic = shared.params > 0;
     let mut tiers = split.map(|s| s.tiers).unwrap_or_default();
     tiers.extend(shared.tiers);
-    Ok(Plan::Write { tiers, generic })
+    Ok((tiers, generic))
+}
+
+/// Every subset of `0..n`, smallest first. Past four, only none and all:
+/// the checks multiply.
+fn masks(n: usize) -> Vec<HashSet<usize>> {
+    if n > 4 {
+        return vec![HashSet::new(), (0..n).collect()];
+    }
+    let mut out: Vec<HashSet<usize>> = (0..1usize << n)
+        .map(|bits| (0..n).filter(|i| bits & (1 << i) != 0).collect())
+        .collect();
+    out.sort_by_key(|m| {
+        let mut v: Vec<usize> = m.iter().copied().collect();
+        v.sort();
+        (m.len(), v)
+    });
+    out
+}
+
+/// The type parameters of the struct, enum or `extend` block a method is
+/// in, each with its type in every copy, read off the copy's `self`.
+fn block_params(sig: &InferredSignature, f: &FnDecl, decls: &[Decl]) -> Vec<(String, Vec<Type>)> {
+    let holds = |methods: &[FnDecl]| methods.iter().any(|m| m.span == f.span);
+    let by_position = |tps: &[rask_ast::decl::TypeParam]| tps.iter().enumerate().map(|(i, tp)| (tp.name.clone(), i)).collect::<Vec<_>>();
+    let positions: Vec<(String, usize)> = decls.iter().find_map(|d| match &d.kind {
+        DeclKind::Struct(s) if holds(&s.methods) => Some(by_position(&s.type_params)),
+        DeclKind::Enum(e) if holds(&e.methods) => Some(by_position(&e.type_params)),
+        DeclKind::Impl(i) if holds(&i.methods) => {
+            // `extend Pair<K, i64>`: K is the block's, at position 0.
+            let names = i.header_params.as_deref().unwrap_or_default();
+            let rask_ast::ty::TypeExpr::Named { args, .. } = &i.target_ty else { return Some(Vec::new()) };
+            Some(args.iter().enumerate().filter_map(|(k, a)| match a {
+                rask_ast::ty::TypeExpr::Named { path, args } if args.is_empty() && path.len() == 1 && names.contains(&path[0]) => Some((path[0].clone(), k)),
+                _ => None,
+            }).collect())
+        }
+        _ => None,
+    }).unwrap_or_default();
+    positions.into_iter().filter_map(|(name, k)| {
+        let bindings: Option<Vec<Type>> = sig.copies.iter().map(|c| {
+            match c.sig.params.iter().find(|(n, _)| n == "self").map(|(_, t)| t) {
+                Some(Type::Generic { args, .. }) => args.get(k).map(|GenericArg::Type(t)| (**t).clone()),
+                _ => None,
+            }
+        }).collect();
+        bindings.map(|b| (name, b))
+    }).collect()
 }
 
 /// The ways of writing one function's signature, by tier.
@@ -131,16 +211,31 @@ struct Context<'a> {
     own: &'a HashSet<String>,
     /// A generic caller's type parameters the copies carry, with bounds.
     callers: &'a HashMap<String, Option<String>>,
+    /// The enclosing block's type parameters, with each copy's binding.
+    block: &'a [(String, Vec<Type>)],
     decls: &'a [Decl],
     fns: &'a HashMap<NodeId, &'a FnDecl>,
     typed: &'a TypedProgram,
 }
 
-fn ways(split: bool, cx: &Context) -> Result<Ways, String> {
-    let Context { sig, copies, header, taken, own, callers, decls, fns, typed } = *cx;
+/// `substitute` picks which optional block-parameter parts (in the order
+/// they're met) are written as the block's parameter; `optional` gets how
+/// many there were.
+fn ways(split: bool, cx: &Context, substitute: &HashSet<usize>, optional: &mut usize) -> Result<Ways, String> {
+    let Context { sig, copies, header, taken, own, callers, block, decls, fns, typed } = *cx;
     let f = copies[0];
     let written = header.type_params.min(f.type_params.len());
-    let mut gen = Generalize { params: Vec::new(), split, taken: taken.clone(), own: own.clone(), frozen: false, failed: None };
+    let mut gen = Generalize {
+        params: Vec::new(),
+        split,
+        taken: taken.clone(),
+        own: own.clone(),
+        block,
+        substitute,
+        optional: 0,
+        frozen: false,
+        failed: None,
+    };
 
     // Each parameter, lined up across the copies by name.
     let mut param_types: Vec<Option<Type>> = Vec::new();
@@ -158,6 +253,7 @@ fn ways(split: bool, cx: &Context) -> Result<Ways, String> {
     gen.frozen = true;
     let rets: Vec<&Type> = sig.copies.iter().map(|c| &c.sig.ret).collect();
     let ret = gen.of(&rets);
+    *optional = gen.optional;
     if let Some(why) = gen.failed.take() {
         return Err(why);
     }
@@ -320,7 +416,7 @@ fn imports_needed(names: &BTreeSet<String>, file_id: u16, decls: &[Decl]) -> Vec
     }).collect();
     let imported = |module: &str, name: &str| decls.iter().any(|d| {
         d.span.file_id == file_id && matches!(&d.kind, DeclKind::Import(i) if i.path.first().is_some_and(|m| m == module)
-            && (i.is_glob || i.path.len() == 2 && i.path[1] == name && i.alias.is_none()))
+            && (i.is_glob || i.path.len() == 2 && i.path[1] == name && i.alias.as_deref().is_none_or(|a| a == name)))
     });
     names.iter()
         .filter(|n| !declared.contains(n.as_str()))
@@ -340,11 +436,25 @@ pub fn import_edit(imports: &BTreeSet<String>, file_id: u16, decls: &[Decl], sou
     let lines: String = imports.iter().map(|i| format!("import {i}\n")).collect();
     let last_import = decls.iter()
         .filter(|d| d.span.file_id == file_id && matches!(d.kind, DeclKind::Import(_)) && d.span.end > d.span.start)
-        .map(|d| d.span.end)
+        // A declaration's span runs on to the next declaration, over blank
+        // lines and the next one's doc comment; the import itself ends
+        // with its last line that is neither.
+        .map(|d| {
+            let (start, end) = (d.span.start.min(source.len()), d.span.end.min(source.len()));
+            let mut end = start + source[start..end].trim_end().len();
+            while let Some(nl) = source[start..end].rfind('\n') {
+                let last = source[start + nl + 1..end].trim_start();
+                if !last.is_empty() && !last.starts_with("//") {
+                    break;
+                }
+                end = start + source[start..start + nl].trim_end().len();
+            }
+            end
+        })
         .max();
     let line_end = |at: usize| source[at..].find('\n').map_or(source.len(), |i| at + i + 1);
     if let Some(end) = last_import {
-        return Some(Edit { file_id, start: line_end(end.min(source.len())), old: String::new(), new: lines });
+        return Some(Edit { file_id, start: line_end(end), old: String::new(), new: lines });
     }
     let mut at = 0;
     while at < source.len() {
@@ -379,7 +489,7 @@ fn type_names(t: &Type, typed: &TypedProgram, out: &mut BTreeSet<String>) {
 /// kept; where they differ it becomes a type parameter, shared by every part
 /// that differs the same way. Frozen, it only reuses parameters: the return
 /// type may differ only where a parameter does (FX3).
-struct Generalize {
+struct Generalize<'a> {
     params: Vec<(String, Vec<Type>)>,
     /// Give every part that differs its own parameter, even where two
     /// differ the same way. Copies that happen to agree don't make a claim
@@ -388,14 +498,34 @@ struct Generalize {
     taken: HashSet<String>,
     /// The function's own type parameters; any other name is a caller's.
     own: HashSet<String>,
+    /// The enclosing block's type parameters and each copy's binding. A
+    /// part that differs exactly as one does is that parameter.
+    block: &'a [(String, Vec<Type>)],
+    /// Which of the parts every copy has at a block parameter's binding are
+    /// written as the parameter, by the order they're met.
+    substitute: &'a HashSet<usize>,
+    optional: usize,
     frozen: bool,
     failed: Option<String>,
 }
 
-impl Generalize {
+impl Generalize<'_> {
     fn of(&mut self, tys: &[&Type]) -> Type {
         let first = tys[0];
         let same = tys.iter().all(|t| *t == first);
+        let block = self.block.iter()
+            .find(|(_, b)| b.len() == tys.len() && b.iter().zip(tys).all(|(b, t)| b == *t))
+            .map(|(n, _)| n.clone());
+        if let Some(name) = block {
+            if !same {
+                return Type::UnresolvedNamed(name);
+            }
+            let i = self.optional;
+            self.optional += 1;
+            if self.substitute.contains(&i) {
+                return Type::UnresolvedNamed(name);
+            }
+        }
         if same && contains_unsettled(first) {
             self.fail("a copy has a type that never settled (compiler bug)".to_string());
             return first.clone();

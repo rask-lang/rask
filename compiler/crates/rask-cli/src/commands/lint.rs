@@ -44,6 +44,7 @@ pub fn cmd_lint(args: LintArgs) {
 
     let mut found: HashMap<PathBuf, Vec<rask_lint::LintDiagnostic>> = HashMap::new();
     let mut fixed = 0;
+    let mut unchecked = 0;
     if semantic_on {
         let units = units(&files);
         let mut why_not: HashMap<(PathBuf, usize), String> = HashMap::new();
@@ -68,6 +69,7 @@ pub fn cmd_lint(args: LintArgs) {
         for (unit, result) in units.iter().zip(findings_all(&units, &files, &why_not)) {
             let Some(result) = result else {
                 skipped(unit, human);
+                unchecked += 1;
                 continue;
             };
             for (file, d) in result {
@@ -106,13 +108,17 @@ pub fn cmd_lint(args: LintArgs) {
         if args.fix {
             eprintln!("{fixed} fixed, {undecided} need{} a decision", if undecided == 1 { "s" } else { "" });
         }
-        if total_errors == 0 && total_warnings == 0 {
+        if unchecked > 0 {
+            eprintln!("{} {unchecked} unit(s) didn't check, so `{RULE}` didn't run on them", output::status_fail());
+        } else if total_errors == 0 && total_warnings == 0 {
             println!("{} No lint issues found", output::status_pass());
         } else {
             eprintln!("{} {} error(s), {} warning(s)", output::status_fail(), total_errors, total_warnings);
         }
     }
-    if total_errors > 0 || args.strict && total_warnings > 0 {
+    // Under --strict a unit the rule couldn't see fails the run: its
+    // sketches weren't looked at.
+    if total_errors > 0 || args.strict && (total_warnings > 0 || unchecked > 0) {
         process::exit(1);
     }
 }
@@ -142,16 +148,30 @@ fn skipped(unit: &Path, human: bool) {
 }
 
 /// What one check sees: a package root for files in a package, else the
-/// file itself (with its companion test file, as `rask check` takes it).
+/// loose file with its companion test file. A module with a `_test.rk`
+/// beside it is checked through the test file, which takes the module in
+/// too, so each finding comes from one check.
 fn units(files: &[String]) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     for f in files {
-        let unit = rask_compiler::find_project_root_from(f).unwrap_or_else(|| PathBuf::from(f));
+        let unit = rask_compiler::find_project_root_from(f).unwrap_or_else(|| companion_test(Path::new(f)));
         if !out.contains(&unit) {
             out.push(unit);
         }
     }
     out
+}
+
+/// `foo_test.rk` for `foo.rk` when it exists, else the file itself.
+fn companion_test(file: &Path) -> PathBuf {
+    let test = file.file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.ends_with("_test"))
+        .map(|s| file.with_file_name(format!("{s}_test.rk")));
+    match test {
+        Some(t) if t.is_file() => t,
+        _ => file.to_path_buf(),
+    }
 }
 
 /// Each unit's findings, in order; None for a unit that doesn't check.
@@ -184,13 +204,14 @@ fn findings_all(
 }
 
 fn check(unit: &Path) -> Option<CheckResult> {
-    check_reporting(unit).ok()
+    check_reporting(unit, &HashMap::new()).ok()
 }
 
-/// The unit's check result, or the first error it stops on.
-fn check_reporting(unit: &Path) -> Result<CheckResult, String> {
+/// The unit's check result, or the first error it stops on. `overlay`
+/// holds text to read in place of files on disk, by canonical path.
+fn check_reporting(unit: &Path, overlay: &HashMap<PathBuf, String>) -> Result<CheckResult, String> {
     let config = crate::compiler_config(rask_compiler::CfgConfig::from_host("debug", vec![]));
-    let out = rask_compiler::check_file(&unit.to_string_lossy(), &config);
+    let out = rask_compiler::check_file_with_sources(&unit.to_string_lossy(), &config, overlay);
     let first_error = out.diagnostics.iter()
         .find(|d| matches!(d.severity, rask_diagnostics::Severity::Error))
         .map(|d| d.message.clone());
@@ -288,33 +309,19 @@ struct Rewritten {
     growth: Vec<(usize, isize)>,
 }
 
-/// The files `--fix` touches, as they were. Each check writes a candidate
-/// and puts the originals back, on every path out, a panic included.
+/// The files `--fix` touches, as they were. A candidate is checked from
+/// memory; nothing on disk changes until the final write.
 struct Originals {
     files: HashMap<u16, (PathBuf, String)>,
 }
 
 impl Originals {
     fn try_check(&self, unit: &Path, chosen: &[Chosen], result: &CheckResult) -> Result<(), String> {
-        let texts = rewrite(chosen, result, &self.files)?;
-        // Every file this fix touches, so an earlier trial's edits don't stay.
-        for (id, (path, original)) in &self.files {
-            let text = texts.get(id).map_or(original, |r| &r.text);
-            fs::write(path, text).map_err(|e| format!("writing {}: {e}", path.display()))?;
-        }
-        check_reporting(unit).map(|_| ())
-    }
-
-    fn put_back(&self) {
-        for (path, text) in self.files.values() {
-            let _ = fs::write(path, text);
-        }
-    }
-}
-
-impl Drop for Originals {
-    fn drop(&mut self) {
-        self.put_back();
+        let overlay = rewrite(chosen, result, &self.files)?
+            .into_values()
+            .map(|r| (r.path, r.text))
+            .collect();
+        check_reporting(unit, &overlay).map(|_| ())
     }
 }
 
@@ -397,7 +404,6 @@ fn fix_unit(unit: &Path, result: &CheckResult, files: &[String]) -> FixOutcome {
             }
         }
     }
-    originals.put_back();
 
     // Write what was kept, and say so.
     let texts = match rewrite(&kept, result, &originals.files) {
@@ -407,26 +413,26 @@ fn fix_unit(unit: &Path, result: &CheckResult, files: &[String]) -> FixOutcome {
             return outcome;
         }
     };
-    let mut written = HashMap::new();
-    for (id, r) in &texts {
-        match fs::write(&r.path, &r.text) {
-            Ok(()) => {
-                written.insert(*id, r.text.clone());
-            }
-            Err(e) => eprintln!("{}: writing {}: {}", output::error_label(), r.path.display(), e),
+    for r in texts.values() {
+        if let Err(e) = fs::write(&r.path, &r.text) {
+            eprintln!("{}: writing {}: {}", output::error_label(), r.path.display(), e);
         }
     }
-    // The originals are restored on drop; what was written is the new original.
-    let mut originals = originals;
-    for (id, text) in written {
-        if let Some(entry) = originals.files.get_mut(&id) {
-            entry.1 = text;
-        }
-    }
+    // On stderr, so `--json` keeps stdout to the report. The line is in the
+    // written text, past any import added above it.
     for c in &kept {
-        let Some((path, source)) = result.source_files.get(c.h.sig.span.file_id as usize) else { continue };
-        let line = source[..c.h.sig.span.start.min(source.len())].matches('\n').count() + 1;
-        println!("{} {}:{}  {}", "fixed".green(), path.display(), line, c.way.header);
+        let id = c.h.sig.span.file_id;
+        let Some((path, source)) = result.source_files.get(id as usize) else { continue };
+        let at = c.h.sig.span.start.min(source.len());
+        let line = match texts.get(&id) {
+            Some(r) => {
+                let moved: isize = r.growth.iter().filter(|(s, _)| *s < at).map(|(_, g)| g).sum();
+                let at = ((at as isize + moved) as usize).min(r.text.len());
+                r.text[..at].matches('\n').count() + 1
+            }
+            None => source[..at].matches('\n').count() + 1,
+        };
+        eprintln!("{} {}:{}  {}", "fixed".green(), path.display(), line, c.way.header);
         outcome.fixed += 1;
     }
     for (h, why) in left {

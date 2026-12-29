@@ -253,6 +253,13 @@ pub fn source_map(source_files: &[(PathBuf, String)]) -> rask_ast::SourceMap {
 /// the directory as a file and said "Is a directory", and handed a file
 /// inside the package it checked that file alone.
 pub fn detect_package(file_path: &str) -> Result<Option<PackageContext>, rask_resolve::PackageError> {
+    detect_package_with(file_path, &HashMap::new())
+}
+
+fn detect_package_with(
+    file_path: &str,
+    sources: &HashMap<PathBuf, String>,
+) -> Result<Option<PackageContext>, rask_resolve::PackageError> {
     let path = Path::new(file_path);
     // A directory is the package itself, not a file inside one. Taking
     // `parent()` of `app/` looked one level too far up and found whatever
@@ -266,7 +273,7 @@ pub fn detect_package(file_path: &str) -> Result<Option<PackageContext>, rask_re
         // sub-packages.
         let root = find_project_root(path)
             .unwrap_or_else(|| path.canonicalize().unwrap_or_else(|_| path.to_path_buf()));
-        return discover_package(&root);
+        return discover_package(&root, sources);
     }
     let Some(dir) = path.parent() else { return Ok(None) };
     let file_dir = if dir.as_os_str().is_empty() {
@@ -277,7 +284,7 @@ pub fn detect_package(file_path: &str) -> Result<Option<PackageContext>, rask_re
     };
 
     let Some(project_root) = find_project_root(&file_dir) else { return Ok(None) };
-    discover_package(&project_root)
+    discover_package(&project_root, sources)
 }
 
 /// Find the project root from a file path (public for output directory logic).
@@ -308,8 +315,12 @@ fn find_project_root(start_dir: &Path) -> Option<PathBuf> {
     }
 }
 
-fn discover_package(root: &Path) -> Result<Option<PackageContext>, rask_resolve::PackageError> {
+fn discover_package(
+    root: &Path,
+    sources: &HashMap<PathBuf, String>,
+) -> Result<Option<PackageContext>, rask_resolve::PackageError> {
     let mut registry = PackageRegistry::new();
+    registry.use_sources(sources.clone());
     // The check path keeps every `test` block — it never strips them, the way a
     // release build does — so it needs the same dev dependencies compiling them
     // requires (struct.build/D4). Without this, `rask check` and
@@ -407,9 +418,20 @@ pub fn program_decls(decls: &[Decl], typed: Option<&TypedProgram>) -> Vec<Decl> 
 /// Auto-detects package context. Accumulates errors from all stages that run,
 /// so callers see everything at once instead of one error category at a time.
 pub fn check_file(path: &str, config: &CompilerConfig) -> PipelineOutput<CheckResult> {
-    match detect_package(path) {
+    check_file_with_sources(path, config, &HashMap::new())
+}
+
+/// `check_file`, reading the files `sources` holds (by canonical path) from
+/// there rather than from disk: what a candidate edit would give, checked
+/// without writing it.
+pub fn check_file_with_sources(
+    path: &str,
+    config: &CompilerConfig,
+    sources: &HashMap<PathBuf, String>,
+) -> PipelineOutput<CheckResult> {
+    match detect_package_with(path, sources) {
         Ok(Some(mut pkg_ctx)) => check_package(&mut pkg_ctx, config),
-        Ok(None) => check_single(path, config),
+        Ok(None) => check_sources(&companion_group(Path::new(path)), config, sources),
         Err(e) => package_error_output(&e),
     }
 }
@@ -439,15 +461,18 @@ fn companion_group(path: &Path) -> Vec<PathBuf> {
     }
 }
 
-/// Check one .rk file, plus its `_test.rk` companion if it has one.
-fn check_single(path: &str, config: &CompilerConfig) -> PipelineOutput<CheckResult> {
-    check_sources(&companion_group(Path::new(path)), config)
-}
-
 /// Check a set of .rk files as one compilation unit (no package context).
-fn check_sources(paths: &[PathBuf], config: &CompilerConfig) -> PipelineOutput<CheckResult> {
+fn check_sources(
+    paths: &[PathBuf],
+    config: &CompilerConfig,
+    in_hand: &HashMap<PathBuf, String>,
+) -> PipelineOutput<CheckResult> {
     let mut loaded: Vec<(PathBuf, String)> = Vec::new();
     for path in paths {
+        if let Some(text) = path.canonicalize().ok().and_then(|c| in_hand.get(&c)) {
+            loaded.push((path.clone(), text.clone()));
+            continue;
+        }
         match std::fs::read_to_string(path) {
             Ok(s) => loaded.push((path.clone(), s)),
             Err(e) => {
@@ -1491,7 +1516,7 @@ fn compile_file_rooted(
 ) -> PipelineOutput<CompileResult> {
     match detect_package(path) {
         Ok(Some(mut pkg_ctx)) => compile_package_rooted(&mut pkg_ctx, config, transform, roots),
-        Ok(None) => finalize_compile(check_single(path, config), HashSet::new(), transform, roots),
+        Ok(None) => finalize_compile(check_sources(&companion_group(Path::new(path)), config, &HashMap::new()), HashSet::new(), transform, roots),
         Err(e) => package_error_output(&e),
     }
 }
