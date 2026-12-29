@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A pattern qualified by a module names a type that module exports. `io` has
+// no `Mood`, so `io.Mood.Sad` is an error, not a match on the program's own
+// `Mood`.
+
+import io
+
+enum Mood {
+    Happy
+    Sad
+}
+
+func main() {
+    let m = Mood.Sad
+    match m {
+        Mood.Happy => println("happy"),
+        io.Mood.Sad => println("sad"),   // ERROR: `io` has no member `Mood` [E0427]
+    }
+}
