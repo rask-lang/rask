@@ -864,7 +864,8 @@ impl Frame<'_> {
 
     /// Hand `v` on at `at`. A parameter the caller only lent can't be; that
     /// is reported, and the value is taken as still there so its later reads
-    /// aren't reported too.
+    /// aren't reported too, and as owing nothing, so the leak checks don't
+    /// ask for the hand-on that was just refused.
     /// `bi` is the block it happens in.
     fn give(&self, v: LocalId, at: Span, to: Option<&str>, bi: usize, state: &mut State, report: &mut impl FnMut(Finding)) {
         if let Some(owner) = self.lender(v, true) {
@@ -877,6 +878,7 @@ impl Frame<'_> {
                 again,
                 by_instance: self.by_instance(v),
             });
+            self.settle(v, state);
             return;
         }
         state.insert(v, Gone::Moved(at));

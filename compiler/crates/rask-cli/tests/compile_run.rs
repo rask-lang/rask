@@ -957,6 +957,16 @@ fn a_bad_escape_is_the_only_error() {
     assert!(out.contains("error[E0003]"), "{out}");
 }
 
+/// A refused hand-on of a borrowed part is one error: the value went on,
+/// wrongly, so the leak checks don't also ask for the drop (#2542).
+#[test]
+fn a_refused_hand_on_is_not_also_a_leak() {
+    let (failed, out) = compile_error_output("refused_hand_on_not_leaked.rk");
+    assert!(failed, "{out}");
+    assert_eq!(out.matches("error[").count(), 2, "{out}");
+    assert!(out.contains("error[E0899]") && out.contains("error[E0835]"), "{out}");
+}
+
 /// A keyword where a name goes says so, spelled as written (#1582).
 #[test]
 fn a_keyword_as_a_name_says_it_is_a_keyword() {
