@@ -1170,6 +1170,16 @@ impl<'a> Frame<'a> {
             },
             MirStmtKind::Store { value, .. } => locals(std::slice::from_ref(value)),
             MirStmtKind::Assign { dst, .. } if self.places.contains_key(dst) => Vec::new(),
+            // Asking whether `h.o` is present reads its tag, not the
+            // payload: after `size(h.o!.bag)`, `h.o!.extra` was refused as
+            // reading the moved `bag`. A niche option's tag is its payload.
+            MirStmtKind::Assign { rvalue: MirRValue::EnumTag { value: MirOperand::Local(b) }, .. }
+                if self.ty_of(*b).is_some_and(|t| rask_layout::payload_offset_of(t, self.target) > 0) =>
+            {
+                let r = whole(*b);
+                let tag = rask_layout::payload_offset_of(self.ty_of(*b).expect("checked above"), self.target);
+                vec![Region { root: r.root, off: r.off, len: tag.min(r.len) }]
+            }
             // Copying a field out reads that field, not its neighbours:
             // `p.x += 1` beside `p.y += 1` touch separate bytes.
             MirStmtKind::Assign { rvalue: rv @ MirRValue::Field { base: MirOperand::Local(b), .. }, .. }

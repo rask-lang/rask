@@ -3870,11 +3870,15 @@ impl<'a> MirLowerer<'a> {
                     forced = true;
                     base = inner;
                 }
-                // `(o ?? x).tags` reads `o`'s storage on the path where `o`
-                // is present, as `o!.tags` does (#2599). Of `(o ?? p) ?? x`
-                // it reads `o`'s or `p`'s, which one view can't say: no view.
-                ExprKind::NullCoalesce { value: inner, .. }
-                    if !self.views_an_element(base) && !matches!(inner.kind, ExprKind::NullCoalesce { .. }) =>
+                // `(o ?? fresh()).tags` reads `o`'s storage on the path
+                // where `o` is present, as `o!.tags` does (#2599). Where the
+                // other side reads storage too (`(o ?? p!).tags`, `(o ?? p)
+                // ?? x`) it reads `o`'s or `p`'s, which one view can't say:
+                // no view.
+                ExprKind::NullCoalesce { value: inner, default }
+                    if !self.views_an_element(base)
+                        && !matches!(inner.kind, ExprKind::NullCoalesce { .. })
+                        && !Self::reads_storage(default) =>
                 {
                     forced = true;
                     base = inner;
@@ -3930,6 +3934,20 @@ impl<'a> MirLowerer<'a> {
         };
         self.builder.note_view(*t, view);
         self.expr_views.insert(expr.id, *t);
+    }
+
+    /// `expr` reads a value that already sits somewhere (a name, a field,
+    /// an unwrap or an index of one), rather than making a new one.
+    fn reads_storage(expr: &Expr) -> bool {
+        matches!(
+            expr.kind,
+            ExprKind::Ident(_)
+                | ExprKind::Field { .. }
+                | ExprKind::OptionalField { .. }
+                | ExprKind::Unwrap { .. }
+                | ExprKind::NullCoalesce { .. }
+                | ExprKind::Index { .. }
+        )
     }
 
     /// `expr` reads an element a container lends (`rows.get(i)!`), not a
