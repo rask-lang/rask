@@ -5,7 +5,8 @@
 // puts the new box in the array and releases the old one. `with` used to bind
 // the payload, so `e = mk(5)` wrote a box over the payload and leaked; and a
 // `mutate e` call made the array's drop land on a stale copy of it, which
-// freed the old box twice and leaked the new one (#2771).
+// freed the old box twice and leaked the new one (#2771). A closure that
+// replaces the element went the same way.
 //
 // Spec: specs/memory/heap.md, Drop Behavior.
 import memory.Heap
@@ -18,6 +19,10 @@ func mk(n: i64) -> Heap<Item> {
 
 func reset(mutate h: Heap<Item>, n: i64) {
     h = mk(n)
+}
+
+func apply(f: func()) {
+    f()
 }
 
 test "with replaces a box element by assignment" {
@@ -62,4 +67,26 @@ test "a one-element array" {
         reset(mutate e, 3)
     }
     check (*c[0]).n == 3
+}
+
+test "a closure replaces a box element bound by with" {
+    mut c: [Heap<Item>; 2] = [mk(1), mk(2)]
+    with c[1] as e {
+        apply(|| { reset(mutate e, 9) })
+    }
+    check (*c[0]).n == 1
+    check (*c[1]).n == 9
+    with c[0] as e {
+        apply(|| { e = mk(8) })
+    }
+    check (*c[0]).n == 8
+}
+
+test "a closure replaces box elements in a for mutate loop" {
+    mut c: [Heap<Item>; 2] = [mk(1), mk(2)]
+    for mutate e in c {
+        apply(|| { reset(mutate e, 9) })
+    }
+    check (*c[0]).n == 9
+    check (*c[1]).n == 9
 }

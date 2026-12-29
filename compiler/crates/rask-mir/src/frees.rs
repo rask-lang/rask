@@ -570,13 +570,17 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
     }
 
     // `&s` itself, not an address inside it: a call writing through one
-    // writes the whole value.
+    // writes the whole value. `&e` of a name bound by address is inside the
+    // array it was bound from: the array holds what the call stores, so
+    // counting it `e`'s too released a replaced string element twice.
     let mut whole_ref: HashMap<LocalId, LocalId> = func
         .blocks
         .iter()
         .flat_map(|b| b.statements.iter())
         .filter_map(|s| match &s.kind {
-            MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(src) } if frame.named(src) => Some((*dst, *src)),
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(src) } if frame.named(src) && !placed.contains(src) => {
+                Some((*dst, *src))
+            }
             _ => None,
         })
         .collect();
@@ -1239,6 +1243,26 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 lent_cells.sort_by_key(|l| l.0);
                 lent_cells.dedup();
                 ev.extend(lent_cells.into_iter().map(Event::WriteThrough));
+                // A closure reaching a name bound by address (`with c[i] as
+                // e`) writes into the array it names an element of, as
+                // `reset(mutate e)` does. Missed, the array's drop landed on
+                // a stale copy and freed the replaced box twice.
+                let mut into_arrays: Vec<LocalId> = reaches
+                    .iter()
+                    .filter(|(c, _)| uses::stmt_reads(stmt, **c))
+                    .flat_map(|(_, cs)| cs.iter())
+                    .filter(|c| placed.contains(c))
+                    .filter_map(|c| ref_of.get(c).copied())
+                    .filter(|r| frame.tracked(r))
+                    .collect();
+                into_arrays.sort_by_key(|l| l.0);
+                into_arrays.dedup();
+                for root in into_arrays {
+                    ev.push(Event::Rewrite(root));
+                    if frame.by_address(&root) {
+                        ev.push(Event::WriteThrough(root));
+                    }
+                }
             }
             for s in before {
                 stmts.push(s);
