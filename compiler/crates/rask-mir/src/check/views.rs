@@ -355,6 +355,10 @@ struct Frame<'a> {
     /// to the field's bytes: what its view reads. Kept apart from `places`
     /// because filling the optional writes its own bytes, not the field's.
     wraps_field: HashMap<LocalId, Place>,
+    /// A join temporary also built in place (`o.inner?.o`, whose absent
+    /// path stores its own `none`), mapped to the storage its other path
+    /// read. Only reads through it use this: its own writes stay its own.
+    in_place_read: HashMap<LocalId, Place>,
 }
 
 impl<'a> Frame<'a> {
@@ -375,7 +379,7 @@ impl<'a> Frame<'a> {
         let once = |l: LocalId| defs.get(&l) == Some(&1);
         let named = |l: LocalId| func.locals.iter().any(|x| x.id == l && x.name.is_some());
         let wraps = |l: LocalId| matches!(func.local_ty(l), Some(MirType::Option(_) | MirType::Result { .. }));
-        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new(), wraps_field: HashMap::new() };
+        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new(), wraps_field: HashMap::new(), in_place_read: HashMap::new() };
         // Locals read out of a struct field, as opposed to an element.
         let mut field_reads: HashSet<LocalId> = HashSet::new();
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
@@ -413,10 +417,41 @@ impl<'a> Frame<'a> {
                 }
             }
         }
+        // What each unnamed temporary assigned on several paths is given.
+        // One also built in place (`o?.inner` storing its `none`) has a path
+        // that writes its own bytes, which mustn't count as writing the
+        // storage another path read.
+        let built_in_place: HashSet<LocalId> = func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .filter_map(|s| match &s.kind {
+                MirStmtKind::ZeroAggregate { local } => Some(*local),
+                MirStmtKind::Store { addr, .. } => Some(*addr),
+                _ => None,
+            })
+            .collect();
+        let mut arms: HashMap<LocalId, Vec<&MirStmtKind>> = HashMap::new();
+        let mut in_place_arms: HashMap<LocalId, Vec<&MirStmtKind>> = HashMap::new();
+        for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+            if let Some(d) = uses::stmt_def(stmt).filter(|d| !once(*d) && !named(*d)) {
+                if built_in_place.contains(&d) {
+                    if matches!(stmt.kind, MirStmtKind::Assign { .. }) {
+                        in_place_arms.entry(d).or_default().push(&stmt.kind);
+                    }
+                } else {
+                    arms.entry(d).or_default().push(&stmt.kind);
+                }
+            }
+        }
         // Statements come in program order within a block, and a temporary
         // is defined before it's used, so one sweep in block order settles
         // nearly everything; a second picks up blocks laid out out of order.
-        for _ in 0..2 {
+        // A join is placed from the second sweep on, once every arm's
+        // source is: placed at the first arm, `o ?? p!` saw only `o`'s
+        // read (`p!` sits in a later block) and called the result `o`'s,
+        // so handing it on hid the move out of `p`.
+        for sweep in 0..3 {
             for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
                 match &stmt.kind {
                     // A temporary assigned on several paths joins them:
@@ -424,6 +459,26 @@ impl<'a> Frame<'a> {
                     // `o.h?.v`. On the path that reads storage, it is
                     // that storage, and it views what that path viewed.
                     MirStmtKind::Assign { dst, rvalue } if !once(*dst) && !named(*dst) => {
+                        // `(w ?? fresh()).tags`: where one path reads
+                        // storage and every other makes a new value, the
+                        // result sits where that path read, so its field is
+                        // that storage's field. Rooted at the temporary,
+                        // `eat((w ?? fresh()).tags)` was refused as taking
+                        // from a value nobody owns, and a later `w!.tags`
+                        // read the moved field (#2599).
+                        if sweep > 0 && !frame.places.contains_key(dst) {
+                            if let Some(p) = arms.get(dst).and_then(|a| frame.join_place(a, &named)) {
+                                frame.places.insert(*dst, p);
+                            }
+                        }
+                        // `o.inner?.o?.tags`: the payload of `o.inner?.o` is
+                        // `o`'s storage on the path that read it, so the
+                        // second `?.` reads `o` too (#2665).
+                        if !frame.in_place_read.contains_key(dst) {
+                            if let Some(p) = in_place_arms.get(dst).and_then(|a| frame.join_place(a, &named)) {
+                                frame.in_place_read.insert(*dst, p);
+                            }
+                        }
                         let from = match rvalue {
                             MirRValue::Use(MirOperand::Local(s)) | MirRValue::Field { base: MirOperand::Local(s), .. } => Some(*s),
                             _ => None,
@@ -595,6 +650,20 @@ impl<'a> Frame<'a> {
                         Some(r) => (*dst, *r),
                         None => continue,
                     },
+                    // `hs[0].o?.tags` stores the element's field into the
+                    // optional's payload: the optional reads the same
+                    // container (#2664).
+                    MirStmtKind::Store { addr, offset, value: MirOperand::Local(u), .. }
+                        if func.views.contains_key(addr)
+                            && func.local_ty(*addr).is_some_and(|t| {
+                                matches!(t, MirType::Option(_)) && rask_layout::payload_offset_of(t, target) == *offset
+                            }) =>
+                    {
+                        match frame.containers.get(u) {
+                            Some(r) => (*addr, *r),
+                            None => continue,
+                        }
+                    }
                     _ => continue,
                 };
                 frame.containers.entry(dst).or_insert(from);
@@ -621,10 +690,35 @@ impl<'a> Frame<'a> {
             || (p.loaded && matches!(self.ty_of(b), Some(MirType::Ptr)))
     }
 
+    /// The storage a join temporary sits in: the one arm that reads
+    /// storage (a payload or field of a variable), when every other arm
+    /// makes a new value.
+    fn join_place(&self, arms: &[&MirStmtKind], named: &impl Fn(LocalId) -> bool) -> Option<Place> {
+        let mut found = None;
+        for arm in arms {
+            let read = match arm {
+                MirStmtKind::Assign { rvalue: rv @ MirRValue::Field { base: MirOperand::Local(b), .. }, .. }
+                    if self.places.contains_key(b) || named(*b) || self.func.params.iter().any(|p| p.id == *b) =>
+                {
+                    self.place_of_rvalue(rv, false)
+                }
+                MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(s)), .. } => self.places.get(s).copied(),
+                _ => None,
+            };
+            if let Some(p) = read {
+                if found.replace(p).is_some() {
+                    return None;
+                }
+            }
+        }
+        found
+    }
+
     fn place_of_rvalue(&self, rvalue: &MirRValue, fresh: bool) -> Option<Place> {
         match rvalue {
             MirRValue::Field { base: MirOperand::Local(b), byte_offset, access, .. } => {
-                let p = Place { through: self.derefs(*b), ..self.place(*b) };
+                let base = self.places.get(b).or_else(|| self.in_place_read.get(b)).copied();
+                let p = Place { through: self.derefs(*b), ..base.unwrap_or_else(|| self.place(*b)) };
                 let len = match access {
                     FieldAccess::Word => 8,
                     FieldAccess::Sized(n) | FieldAccess::InPlace(n) | FieldAccess::InRegister(n) => *n,
@@ -1078,6 +1172,16 @@ impl<'a> Frame<'a> {
             },
             MirStmtKind::Store { value, .. } => locals(std::slice::from_ref(value)),
             MirStmtKind::Assign { dst, .. } if self.places.contains_key(dst) => Vec::new(),
+            // Asking whether `h.o` is present reads its tag, not the
+            // payload: after `size(h.o!.bag)`, `h.o!.extra` was refused as
+            // reading the moved `bag`. A niche option's tag is its payload.
+            MirStmtKind::Assign { rvalue: MirRValue::EnumTag { value: MirOperand::Local(b) }, .. }
+                if self.ty_of(*b).is_some_and(|t| rask_layout::payload_offset_of(t, self.target) > 0) =>
+            {
+                let r = whole(*b);
+                let tag = rask_layout::payload_offset_of(self.ty_of(*b).expect("checked above"), self.target);
+                vec![Region { root: r.root, off: r.off, len: tag.min(r.len) }]
+            }
             // Copying a field out reads that field, not its neighbours:
             // `p.x += 1` beside `p.y += 1` touch separate bytes.
             MirStmtKind::Assign { rvalue: rv @ MirRValue::Field { base: MirOperand::Local(b), .. }, .. }

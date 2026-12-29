@@ -781,16 +781,32 @@ impl<'a> Desugarer<'a> {
         }
     }
 
+    // `desugar_expr` → `desugar_children` → `desugar_expr` is the recursion
+    // every nested expression goes through, and a debug build gives each
+    // local of a function its own slot. So the work before and after the
+    // children lives in frames of its own, off that path: all in one, a
+    // level of a method chain cost 13 KB of stack (#2725).
     fn desugar_expr(&mut self, expr: &mut Expr) {
         if self.renumber {
             expr.id = self.fresh_id();
         }
+        if self.desugar_whole(expr) {
+            return;
+        }
+        if self.desugar_children(expr) {
+            self.rewrite_operators(expr);
+        }
+    }
 
+    /// A form rewritten from what it is before its children are walked.
+    /// True when that was done and nothing is left to do.
+    #[inline(never)]
+    fn desugar_whole(&mut self, expr: &mut Expr) -> bool {
         // `format(template, args…)` is rewritten from its template before
         // anything walks into it — the template is compile-time input, and the
         // rewrite desugars the argument expressions itself (std.fmt/CM2, CM5).
         if self.desugar_format_call(expr) {
-            return;
+            return true;
         }
 
         // G4: `T.SIZE` and `T.SIZE_BITS` on a `@binary` struct are numbers the
@@ -809,11 +825,16 @@ impl<'a> Desugarer<'a> {
             };
             if let Some(value) = value {
                 expr.kind = ExprKind::Int(value as i128, Some(rask_ast::token::IntSuffix::Usize));
-                return;
+                return true;
             }
         }
+        false
 
-        // First, recursively desugar child expressions
+    }
+
+    /// Desugar the children first. False when the expression was rewritten
+    /// whole on the way and the operator rewrite doesn't apply.
+    fn desugar_children(&mut self, expr: &mut Expr) -> bool {
         match &mut expr.kind {
             ExprKind::Binary { left, right, .. } => {
                 self.desugar_expr(left);
@@ -843,24 +864,10 @@ impl<'a> Desugarer<'a> {
                 // call, with the message interpolation already produces.
                 if matches!(func.kind, ExprKind::OptionalField { .. }) {
                     self.desugar_optional_method_call(expr);
-                    return;
+                    return false;
                 }
                 if Self::is_render_builtin(func) {
-                    for arg in args.iter_mut() {
-                        if Self::already_a_string_literal(&arg.expr) {
-                            continue;
-                        }
-                        let arg_span = arg.expr.span;
-                        let inner = std::mem::replace(
-                            &mut arg.expr,
-                            Expr {
-                                id: rask_ast::NodeId::DUMMY,
-                                kind: ExprKind::String(String::new()),
-                                span: arg_span,
-                            },
-                        );
-                        arg.expr = self.render_expr(inner, None);
-                    }
+                    self.render_print_args(args);
                 }
             }
             ExprKind::MethodCall { object, args, .. } => {
@@ -1037,8 +1044,33 @@ impl<'a> Desugarer<'a> {
                 // String interpolation desugaring handled below
             }
         }
+        true
+    }
 
-        // Then, transform operators if applicable
+    /// std.fmt/D3/D4: each argument of `print(x)` is rendered, as `{x}` is.
+    #[inline(never)]
+    fn render_print_args(&mut self, args: &mut [CallArg]) {
+        for arg in args.iter_mut() {
+            if Self::already_a_string_literal(&arg.expr) {
+                continue;
+            }
+            let arg_span = arg.expr.span;
+            let inner = std::mem::replace(
+                &mut arg.expr,
+                Expr {
+                    id: rask_ast::NodeId::DUMMY,
+                    kind: ExprKind::String(String::new()),
+                    span: arg_span,
+                },
+            );
+            arg.expr = self.render_expr(inner, None);
+        }
+    }
+
+    /// Operators to method calls, range indexing to `slice`, and string
+    /// interpolation to `concat` chains, once the children are desugared.
+    #[inline(never)]
+    fn rewrite_operators(&mut self, expr: &mut Expr) {
         let span = expr.span;
 
         if matches!(&expr.kind, ExprKind::Binary { op, .. } if binary_op_method(*op).is_some()) {

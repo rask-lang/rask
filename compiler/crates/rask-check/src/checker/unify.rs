@@ -87,6 +87,7 @@ impl TypeChecker {
                 constraint,
                 TypeConstraint::Coalesce { .. }
                     | TypeConstraint::Projection { .. }
+                    | TypeConstraint::Lanewise { .. }
                     | TypeConstraint::Unwrap { .. }
                     | TypeConstraint::Deref { .. }
                     | TypeConstraint::Not { .. }
@@ -238,6 +239,7 @@ impl TypeChecker {
                 | TypeConstraint::ErrorBranch { .. }
                 | TypeConstraint::OptionalChain { .. }
                 | TypeConstraint::TakePlace { .. }
+                | TypeConstraint::Lanewise { .. }
                 | TypeConstraint::Projection { .. }) => {
                     if Self::shape_waits_on(&c).is_some_and(|t| matches!(self.ctx.apply(t), Type::Var(_))) {
                         self.deferred_shapes.push(c);
@@ -404,6 +406,7 @@ impl TypeChecker {
             TypeConstraint::OptionalChain { field, .. } => Some(field),
             TypeConstraint::TakePlace { place, .. } => Some(place),
             TypeConstraint::Projection { base, .. } => Some(base),
+            TypeConstraint::Lanewise { arg, .. } => Some(arg),
             _ => None,
         }
     }
@@ -590,7 +593,16 @@ impl TypeChecker {
                 break;
             }
         }
-        self.deferred_shapes.clear();
+        // A lane-wise call whose arguments nothing ever settled: a vector
+        // never comes from a default, so the type argument is the argument
+        // type itself.
+        for c in std::mem::take(&mut self.deferred_shapes) {
+            if let TypeConstraint::Lanewise { param, arg, span, .. } = c {
+                if let Err(e) = self.unify(&param, &arg, span) {
+                    self.errors.push(e);
+                }
+            }
+        }
         // GT7: a call still unsure which conformance it reaches has nothing
         // left to tell it. Dropping it would leave the plain name, which no
         // longer names any body once the methods are filed.
@@ -731,6 +743,23 @@ impl TypeChecker {
     pub(super) fn solve_constraint(&mut self, constraint: TypeConstraint) -> Result<bool, TypeError> {
         match constraint {
             TypeConstraint::Equal(t1, t2, span) => self.unify(&t1, &t2, span),
+            TypeConstraint::Lanewise { param, arg, call, span } => match self.ctx.apply(&arg) {
+                Type::SimdVector { elem, .. } => {
+                    self.lanewise_calls.insert(call);
+                    self.unify(&param, &elem, span)
+                }
+                // Still open: wait, even in the final pass. The arguments may be
+                // an element (`min(vs[0], vs[1])`) or closure parameters that
+                // settle only in the retry after literal defaults, and deciding
+                // now made `T` the vector, which has no `Comparable`. What is
+                // still open when the retries end is settled in
+                // `retry_deferred_methods`.
+                Type::Var(_) => {
+                    self.ctx.add_constraint(TypeConstraint::Lanewise { param, arg, call, span });
+                    Ok(false)
+                }
+                _ => self.unify(&param, &arg, span),
+            },
             TypeConstraint::Projection { base, bound, args, assoc, result, span } => {
                 let base_ty = self.resolve_named(&self.ctx.apply(&base));
                 let arg_tys: Vec<(String, Type)> = args
@@ -1937,6 +1966,16 @@ impl TypeChecker {
                     // `none` up against `E` (#383).
                     let ok_is_option = self.ctx.apply(ok).is_option();
                     let ret_is_option = matches!(self.ctx.apply(ret_err), Type::None);
+                    // A `T or E` fills a `(T or E)?` slot as its present
+                    // side. Paired branch by branch, `T` met `T or E` and the
+                    // value was refused, so no `(T or E)?` could be built from
+                    // one: not by `let`, not by `return`, and not by the clone
+                    // a struct holding one derives (#2616). Only this way
+                    // round: a `(T or E)?` is not a `T or E`.
+                    let has_error = |t: &Type| matches!(t, Type::Result { err, .. } if !matches!(self.ctx.apply(err), Type::None | Type::Var(_)));
+                    if err_is_none && has_error(&resolved_ret) && has_error(&self.ctx.apply(ok)) {
+                        return self.resolve_coercion(ret_ty, *ok.clone(), site, value_node, span);
+                    }
                     //
                     // The success side is itself an optional slot, so the
                     // value widens into it like into any other: `return a`
@@ -1948,6 +1987,21 @@ impl TypeChecker {
                         && !resolved_expected.is_option()
                     {
                         return self.resolve_coercion(ret_ty, *ok.clone(), site, value_node, span);
+                    }
+                    // A `(T or E)?` where a `T or E` goes: paired branch by
+                    // branch the mismatch named `T` against `T or E` and
+                    // offered `try`. Name the whole types, so the message
+                    // offers what an absent value should do.
+                    if ret_is_option && !err_is_none {
+                        return self.unify(&expected, &ret_ty, span).map_err(|e| match e {
+                            TypeError::Mismatch { .. } => TypeError::Mismatch {
+                                expected: resolved_expected.clone(),
+                                found: self.ctx.apply(&ret_ty),
+                                span,
+                                convert: Default::default(),
+                            },
+                            other => other,
+                        });
                     }
                     self.unify(&expected, &ret_ty, span)
                 }

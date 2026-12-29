@@ -9,6 +9,8 @@
 
 import net
 import io.IoError
+import time.Duration
+import time.Instant
 
 // ─── Types ───────────────────────────────────────────────────────
 
@@ -447,7 +449,7 @@ extend ReadFailure {
     // wrong is an invalid response.
     func http_error(take self) -> HttpError {
         match self {
-            ReadFailure.Io(e) => return HttpError.Io(e)
+            ReadFailure.Io(e) => return http_io_error(e)
             ReadFailure.Malformed(m) => return HttpError.InvalidResponse(m)
         }
     }
@@ -469,7 +471,10 @@ extend ReadFailure {
 //
 // Bytes past the message belong to a next one, which a `Connection: close`
 // exchange never sends.
-func read_message(conn: TcpConnection, max_bytes: i64, is_response: bool) -> string or ReadFailure {
+//
+// With a `deadline`, every read waits only as long as it has left, and one
+// that runs out fails with `IoError.TimedOut`.
+func read_message(conn: TcpConnection, max_bytes: i64, is_response: bool, deadline: Deadline?) -> string or ReadFailure {
     mut buf: Vec<u8> = Vec.new()
 
     // The headers: everything up to the blank line that ends them.
@@ -477,7 +482,7 @@ func read_message(conn: TcpConnection, max_bytes: i64, is_response: bool) -> str
     while head_end < 0 {
         let have = buf.len().wrap<i64>()
         let from = if have >= 3 { have - 3 } else { 0 }
-        if !(try read_more(conn, mutate buf, max_bytes)) {
+        if !(try read_more(conn, mutate buf, max_bytes, deadline)) {
             return ReadFailure.Io(IoError.Other("the connection ended before the whole message arrived"))
         }
         head_end = find_head_end(buf, from) ?? -1
@@ -504,7 +509,7 @@ func read_message(conn: TcpConnection, max_bytes: i64, is_response: bool) -> str
         to_close = true
     }
     while to_close || buf.len().wrap<i64>() < want {
-        if !(try read_more(conn, mutate buf, max_bytes)) {
+        if !(try read_more(conn, mutate buf, max_bytes, deadline)) {
             if to_close {
                 want = buf.len().wrap<i64>()
                 break
@@ -519,12 +524,19 @@ func read_message(conn: TcpConnection, max_bytes: i64, is_response: bool) -> str
 }
 
 // One read onto the end of `buf`: false at the end of the stream.
-func read_more(conn: TcpConnection, mutate buf: Vec<u8>, max_bytes: i64) -> bool or ReadFailure {
+func read_more(conn: TcpConnection, mutate buf: Vec<u8>, max_bytes: i64, deadline: Deadline?) -> bool or ReadFailure {
     let have = buf.len().wrap<i64>()
     if have >= max_bytes {
         return ReadFailure.Malformed("message larger than {max_bytes} bytes")
     }
-    let chunk = conn.read_some_raw(max_bytes - have) ?? {
+    mut limit_ns: i64 = 0
+    if deadline? as d {
+        limit_ns = d.left_ns()
+        if limit_ns == 0 {
+            return ReadFailure.Io(IoError.TimedOut)
+        }
+    }
+    let chunk = conn.read_some_raw(max_bytes - have, limit_ns) ?? {
         return ReadFailure.Io(IoError.last_os_error())
     }
     if chunk.is_empty() {
@@ -740,12 +752,48 @@ func parse_http_response(raw: string) -> Response or HttpError {
     )
 }
 
+// When a request with a time limit has to be done by (std.http/C5): the
+// limit runs from the first connect, across every redirect, to the last byte
+// of the last response.
+@copies
+struct Deadline {
+    started: Instant
+    limit_ns: u64
+}
+
+extend Deadline {
+    func start(limit: Duration) -> Deadline {
+        return Deadline(started: Instant.now(), limit_ns: limit.as_nanos())
+    }
+
+    // Nanoseconds left, 0 once it has passed.
+    func left_ns(self) -> i64 {
+        let used = self.started.elapsed().as_nanos()
+        if used >= self.limit_ns {
+            return 0
+        }
+        let left = self.limit_ns - used
+        if left > 9223372036854775807 {
+            return 9223372036854775807
+        }
+        return left.wrap<i64>()
+    }
+}
+
+// A socket that ran out of time is the request's timeout, not an I/O fault.
+func http_io_error(take e: IoError) -> HttpError {
+    if e is IoError.TimedOut {
+        return HttpError.Timeout
+    }
+    return HttpError.Io(e)
+}
+
 // Connect, send request, read response, close connection.
 // Internal helper — called from extend http {} and extend HttpClient {}.
 // Leading underscore says "not part of the surface", which is the whole
 // reason it isn't plain snake_case.
 @allow(style/snake-case-func)
-func _send_request_impl(method: Method, url: string, body: string, extra_headers: Headers) -> Response or HttpError {
+func _send_request_impl(method: Method, url: string, body: string, extra_headers: Headers, deadline: Deadline?) -> Response or HttpError {
     let (host, port, path) = try parse_url(url)
     let addr = "{host}:{port}"
 
@@ -758,21 +806,50 @@ func _send_request_impl(method: Method, url: string, body: string, extra_headers
     }
     let text = format_http_request(req, host)
 
-    mut conn = net.tcp_connect(addr) catch e => {
+    mut conn = connect_by(addr, deadline) catch e => {
+        if e is IoError.TimedOut {
+            return HttpError.Timeout
+        }
         return HttpError.ConnectionFailed("cannot connect to {addr}: {e.message()}")
     }
     ensure conn.close()
+    if deadline? as d {
+        let left = d.left_ns()
+        if left == 0 {
+            return HttpError.Timeout
+        }
+        conn.set_timeout(Duration.nanos(left.wrap<u64>())) catch e => {
+            return http_io_error(e)
+        }
+    }
     conn.write_text(text) catch e => {
+        if e is IoError.TimedOut {
+            return HttpError.Timeout
+        }
         return HttpError.ConnectionFailed("could not send the request to {addr}: {e.message()}")
     }
-    let raw_resp = read_message(conn, 1048576, true) catch e => {
+    let raw_resp = read_message(conn, 1048576, true, deadline) catch e => {
         return e.http_error()
     }
     return parse_http_response(raw_resp)
 }
 
+// `net.tcp_connect`, within what's left of `deadline` when there is one.
+func connect_by(addr: string, deadline: Deadline?) -> TcpConnection or IoError {
+    if deadline? as d {
+        let left = d.left_ns()
+        if left == 0 {
+            return IoError.TimedOut
+        }
+        return net.tcp_connect(addr, within: Duration.nanos(left.wrap<u64>()))
+    }
+    return net.tcp_connect(addr)
+}
+
 /// How many redirects the module functions follow (std.http edge cases).
 const DEFAULT_MAX_REDIRECTS: u32 = 10
+// Requests give up after this long unless the client says otherwise (C5).
+const DEFAULT_TIMEOUT_SECS: u64 = 30
 
 /// Send a request and follow the redirects it answers with.
 ///
@@ -781,13 +858,14 @@ const DEFAULT_MAX_REDIRECTS: u32 = 10
 /// into a GET with no body, and so does a 301 or 302 answering a POST, the
 /// way browsers and curl behave; 307 and 308 resend the same method and body.
 @allow(style/snake-case-func)
-func _send_following(method: Method, url: string, body: string, headers: Headers, max_redirects: u32) -> Response or HttpError {
+func _send_following(method: Method, url: string, body: string, headers: Headers, max_redirects: u32, timeout: Duration?) -> Response or HttpError {
+    let deadline: Deadline? = if timeout? as t { Deadline.start(t) } else { none }
     mut m = method
     mut u = url
     mut b = body
     mut hops: u32 = 0
     loop {
-        let resp = try _send_request_impl(m, u, b, headers)
+        let resp = try _send_request_impl(m, u, b, headers, deadline)
         let s = resp.status
         if s != 301 && s != 302 && s != 303 && s != 307 && s != 308 {
             return resp
@@ -844,7 +922,7 @@ extend TcpConnection {
     /// request arrived with an empty url, and a failed or cut-off read came
     /// back as a blank `GET /` instead of an error (#1377).
     public func read_http_request(self) -> Request or IoError {
-        let raw = read_message(self, 65536, false) catch e => {
+        let raw = read_message(self, 65536, false, none) catch e => {
             return e.io_error()
         }
         let request = parse_http_request(raw) catch e => {
@@ -887,7 +965,7 @@ extend HttpServer {
         // Closes it on the failure paths, where no responder is handed out;
         // handing one out cancels it.
         ensure conn.close()
-        let raw = read_message(conn, 65536, false) catch e => {
+        let raw = read_message(conn, 65536, false, none) catch e => {
             return e.http_error()
         }
         let request = parse_http_request(raw) catch e => {
@@ -985,19 +1063,19 @@ extend http {
         return server.serve(handler)
     }
     public func get(url: string) -> Response or HttpError {
-        return _send_following(Method.Get, url, "", Headers.new(), DEFAULT_MAX_REDIRECTS)
+        return _send_following(Method.Get, url, "", Headers.new(), DEFAULT_MAX_REDIRECTS, Duration.seconds(DEFAULT_TIMEOUT_SECS))
     }
     public func post(url: string, body: string) -> Response or HttpError {
-        return _send_following(Method.Post, url, body, Headers.new(), DEFAULT_MAX_REDIRECTS)
+        return _send_following(Method.Post, url, body, Headers.new(), DEFAULT_MAX_REDIRECTS, Duration.seconds(DEFAULT_TIMEOUT_SECS))
     }
     public func put(url: string, body: string) -> Response or HttpError {
-        return _send_following(Method.Put, url, body, Headers.new(), DEFAULT_MAX_REDIRECTS)
+        return _send_following(Method.Put, url, body, Headers.new(), DEFAULT_MAX_REDIRECTS, Duration.seconds(DEFAULT_TIMEOUT_SECS))
     }
     public func delete(url: string) -> Response or HttpError {
-        return _send_following(Method.Delete, url, "", Headers.new(), DEFAULT_MAX_REDIRECTS)
+        return _send_following(Method.Delete, url, "", Headers.new(), DEFAULT_MAX_REDIRECTS, Duration.seconds(DEFAULT_TIMEOUT_SECS))
     }
     public func request(request: Request) -> Response or HttpError {
-        return _send_following(request.method, request.url, request.body, request.headers, DEFAULT_MAX_REDIRECTS)
+        return _send_following(request.method, request.url, request.body, request.headers, DEFAULT_MAX_REDIRECTS, Duration.seconds(DEFAULT_TIMEOUT_SECS))
     }
 }
 
@@ -1006,18 +1084,21 @@ extend http {
 public struct HttpClient {
     default_headers: Headers
     max_redirects: u32
+    timeout: Duration?
 }
 
 extend HttpClient {
     public func new() -> HttpClient {
-        return HttpClient(default_headers: Headers.new(), max_redirects: DEFAULT_MAX_REDIRECTS)
+        return HttpClient(default_headers: Headers.new(), max_redirects: DEFAULT_MAX_REDIRECTS, timeout: Duration.seconds(DEFAULT_TIMEOUT_SECS))
     }
-    /// A socket wait with a deadline needs the reactor, which isn't built
-    /// (see `Timer.after` in time.rk). This used to return the client
-    /// unchanged, so a program that set a timeout waited as long as the
-    /// server liked (#1608).
-    @unimplemented
-    public func with_timeout(take self, timeout: Duration) -> HttpClient {}
+    /// Give each request at most `timeout`, start to finish: connecting,
+    /// sending, every redirect and the whole response (C5). Past it the
+    /// request fails with `HttpError.Timeout`. `none` waits as long as the
+    /// server takes.
+    public func with_timeout(take self, timeout: Duration?) -> HttpClient {
+        self.timeout = timeout
+        return self
+    }
     public func with_header(take self, name: string, value: string) -> HttpClient {
         self.default_headers.set(name, value)
         return self
@@ -1027,16 +1108,16 @@ extend HttpClient {
         return self
     }
     public func get(self, url: string) -> Response or HttpError {
-        return _send_following(Method.Get, url, "", self.default_headers, self.max_redirects)
+        return _send_following(Method.Get, url, "", self.default_headers, self.max_redirects, self.timeout)
     }
     public func post(self, url: string, body: string) -> Response or HttpError {
-        return _send_following(Method.Post, url, body, self.default_headers, self.max_redirects)
+        return _send_following(Method.Post, url, body, self.default_headers, self.max_redirects, self.timeout)
     }
     public func put(self, url: string, body: string) -> Response or HttpError {
-        return _send_following(Method.Put, url, body, self.default_headers, self.max_redirects)
+        return _send_following(Method.Put, url, body, self.default_headers, self.max_redirects, self.timeout)
     }
     public func delete(self, url: string) -> Response or HttpError {
-        return _send_following(Method.Delete, url, "", self.default_headers, self.max_redirects)
+        return _send_following(Method.Delete, url, "", self.default_headers, self.max_redirects, self.timeout)
     }
     public func request(self, request: Request) -> Response or HttpError {
         // The client's headers, then the request's own on top: a header the
@@ -1048,6 +1129,6 @@ extend HttpClient {
         for (name, value) in request.headers.entries {
             headers.set(name, value)
         }
-        return _send_following(request.method, request.url, request.body, headers, self.max_redirects)
+        return _send_following(request.method, request.url, request.body, headers, self.max_redirects, self.timeout)
     }
 }
