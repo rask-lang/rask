@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `comptime if` on module consts drops the branch the consts rule out, and
+// that branch is only syntax-checked, like one for another target's `cfg.os`
+// (#2565). The checker used to type-check both, so `const DEBUG = false`
+// with a debug-only line that didn't compile stopped the build.
+const DEBUG = false
+const LEVEL: u8 = 3
+const MODE = "fast"
+
+func debug_only() -> i64 {
+    comptime if DEBUG {
+        let wrong: string = 5
+        return wrong
+    }
+    return 1
+}
+
+// A taken branch that returns doesn't make the line after it dead: the
+// source holds the other branch too.
+func leveled() -> i64 {
+    comptime if LEVEL > 2 {
+        return 7
+    }
+    return 1
+}
+
+func chain() -> string {
+    comptime if LEVEL == 1 {
+        let wrong: string = 1
+        return wrong
+    } else if MODE == "fast" {
+        return "fast"
+    } else {
+        let _worse: i64 = "slow"
+        return "slow"
+    }
+}
+
+func as_value() -> i64 {
+    let v = comptime if DEBUG { "debug" } else { 42 }
+    return v + 1
+}
+
+// The taken branch keeps its own scope: `inner` here is not the one after.
+func scoped() -> i64 {
+    let inner = 1
+    comptime if !DEBUG {
+        let inner = 100
+        assert inner == 100
+    }
+    return inner
+}
+
+test "the dropped branch is not type-checked" {
+    assert debug_only() == 1
+    assert leveled() == 7
+    assert chain() == "fast"
+    assert as_value() == 43
+}
+
+test "the taken branch is a block of its own" {
+    assert scoped() == 1
+}
