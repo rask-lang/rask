@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A function or type passes its own `comptime N` on to another type that
+// takes one (#2556). `Buf<N>` in a signature was refused as "`N` is a
+// `comptime` length, not a type", and a struct holding a `Buf<N>` field
+// warned that it had no layout.
+
+struct Buf<comptime N: usize> {
+    v: [i64; N]
+}
+
+enum Shape<comptime N: usize> {
+    Pts([i64; N])
+    Empty
+}
+
+struct Holder<comptime N: usize> {
+    s: Shape<N>
+    b: Buf<N>
+}
+
+func total<comptime N: usize>(b: Buf<N>) -> i64 {
+    mut t = 0
+    for i in 0..N {
+        t += b.v[i]
+    }
+    return t
+}
+
+func first<comptime N: usize>(s: Shape<N>) -> i64 {
+    match s {
+        Shape.Pts(p) => return p[0]
+        Shape.Empty => return 0
+    }
+}
+
+func held<comptime N: usize>(h: Holder<N>) -> i64 {
+    return total(h.b) + first(h.s)
+}
+
+test "a function passes its comptime length on to a struct" {
+    let b: Buf<3> = Buf(v: [1, 2, 3])
+    assert total(b) == 6
+}
+
+test "a function passes its comptime length on to an enum" {
+    assert first(Shape<2>.Pts([5, 6])) == 5
+    assert first(Shape<2>.Empty) == 0
+}
+
+test "a struct holds another length-generic type at its own length" {
+    let h = Holder<2>(s: Shape<2>.Pts([7, 8]), b: Buf<2>(v: [4, 5]))
+    assert held(h) == 16
+}

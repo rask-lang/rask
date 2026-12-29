@@ -1250,6 +1250,19 @@ impl TypeTable {
         self.types.get(id.0 as usize)
     }
 
+    /// Is the `i`th generic argument of `base` a length rather than a type?
+    /// It is where `base` declares that parameter `comptime N: usize`, so
+    /// the `N` in `Buf<N>` is a length when `Buf` is `Buf<comptime N: usize>`.
+    pub fn arg_is_length(&self, base: TypeId, i: usize) -> bool {
+        match self.get(base) {
+            Some(TypeDef::Struct { type_params, comptime_params, .. })
+            | Some(TypeDef::Enum { type_params, comptime_params, .. }) => {
+                type_params.get(i).is_some_and(|p| comptime_params.contains(p))
+            }
+            _ => false,
+        }
+    }
+
     /// Get a mutable type definition by ID.
     pub fn get_mut(&mut self, id: TypeId) -> Option<&mut TypeDef> {
         self.types.get_mut(id.0 as usize)

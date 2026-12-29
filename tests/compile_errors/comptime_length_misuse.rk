@@ -19,6 +19,16 @@ func as_type<comptime N: usize>(x: N) -> usize { // ERROR: `N` is a `comptime` l
     return 0
 }
 
+// A type's own `comptime` parameter is a length too, so a type parameter
+// can't stand there.
+struct Buf<comptime N: usize> {
+    v: [i64; N]
+}
+
+func by_type_arg<T>(b: Buf<T>) -> usize { // ERROR: `T` is a type parameter [E0319]
+    return 0
+}
+
 func main() {
     // ERROR: `M` isn't an array length [E0319]
     let a: [i64; M] = [1, 2, 3]
