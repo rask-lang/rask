@@ -2418,8 +2418,8 @@ impl<'a> MirLowerer<'a> {
                 .unwrap_or_else(|| crate::fallback::unknown_type("lower/expr:2073"));
             let result_local = self.emit_option_payload(val, payload_ty.clone(), is_niche);
             let checked_payload = self.ctx.lookup_raw_type(expr.id);
-            let shown = format!("{}!", Self::held_name(inner));
-            self.note_payload_part(inner, result_local, checked_payload.as_deref(), expr.span, shown);
+            let shown = format!("{}!", Self::place_text(inner));
+            self.note_forced_part(inner, result_local, checked_payload.as_deref(), expr.span, shown);
             Ok((MirOperand::Local(result_local), payload_ty))
         }
 
@@ -5684,17 +5684,23 @@ impl<'a> MirLowerer<'a> {
                 // whichever side it came from. So each side that copies takes
                 // its references here, and the result owns what it holds on
                 // both paths.
+                let inner = self.ctx.lookup_raw_type(value.id).and_then(|t| t.as_option().cloned());
                 if self.reads_borrowed_storage(value) {
-                    let inner = self.ctx.lookup_raw_type(value.id).and_then(|t| t.as_option().cloned());
-                    if let Some(inner) = inner {
-                        self.retain_bound_copy(payload, &inner);
+                    if let Some(inner) = &inner {
+                        self.retain_bound_copy(payload, inner);
                     }
                 }
-                // The payload is part of `value`, as with `value!`: a closure
-                // or a borrowed parameter can't hand it on (#2489).
-                let checked = self.ctx.lookup_raw_type(expr.id);
-                let shown = format!("{} ?? …", Self::held_name(value));
-                self.note_payload_part(value, payload, checked.as_deref(), expr.span, shown);
+                // A payload that isn't Copy has no copy to take: on the
+                // present path the result is the left side's own storage,
+                // as `o!` is. Out of a borrowed `o` that is the caller's,
+                // so returning it or giving it to a `take` is two owners
+                // (`return o ?? fresh()` freed the caller's value at its
+                // second release, #2547).
+                if let Some(inner) = inner.filter(|t| !self.ctx.is_copy(t)) {
+                    // In parentheses, so a fix that appends `.clone()` reads right.
+                    let shown = format!("({} ?? …)", Self::place_text(value));
+                    self.note_forced_part(value, payload, Some(&inner), expr.span, shown);
+                }
                 payload
             };
             self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));

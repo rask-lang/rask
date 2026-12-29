@@ -2353,22 +2353,21 @@ impl<'a> MirLowerer<'a> {
         }
     }
 
-    /// `local` holds the payload of `wrapped` (`wrapped!`, `wrapped ?? x`),
-    /// read where `wrapped` keeps it; `shown` is how the read is written.
-    /// For a loop item or a borrowed parameter that is a part of something
-    /// only lent, so handing it to a `take` makes two owners:
-    /// `parts.push(r!)` in `for r in results` freed the vector twice
-    /// (#2152). An owned `wrapped` gives the payload away, which lowering
-    /// already does.
-    pub(super) fn note_payload_part(
+    /// `local` holds `forced!`'s payload, read where `forced` keeps it. For
+    /// a loop item or a borrowed parameter that is a part of something only
+    /// lent, so handing it to a `take` makes two owners: `parts.push(r!)` in
+    /// `for r in results` freed the vector twice (#2152). An owned `forced`
+    /// gives the payload away, which lowering already does. `shown` is how
+    /// a diagnostic names the read (`r!`, `o ?? …`).
+    pub(super) fn note_forced_part(
         &mut self,
-        wrapped: &Expr,
+        forced: &Expr,
         local: crate::LocalId,
         payload: Option<&Type>,
         at: rask_ast::Span,
         shown: String,
     ) {
-        let Some((_, root, from)) = self.part_root(wrapped) else { return };
+        let Some((_, root, from)) = self.part_root(forced) else { return };
         if let Some(ty) = payload.filter(|t| !self.ctx.is_copy(t)) {
             let cause = self.ctx.move_cause_of(ty);
             self.builder.note_moving(local, cause);

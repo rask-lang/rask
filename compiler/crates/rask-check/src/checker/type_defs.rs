@@ -699,6 +699,8 @@ pub struct TypedProgram {
     /// a program function whose name a method or C function already links
     /// under (`Vec_len#fn`).
     pub link_symbols: HashMap<NodeId, String>,
+    /// See `rask_resolve::ResolvedProgram::comptime_params`.
+    pub comptime_params: std::collections::HashSet<SymbolId>,
     /// See `ResolvedProgram::entry`.
     pub entry: Option<NodeId>,
     /// XC5: `extend` blocks whose methods need the declaring package in their

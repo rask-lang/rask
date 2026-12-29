@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An unsuffixed literal argument picks the block its default type fits, when
+// boxed, bound or rendered (#2544). The check waits for the literal's type.
+
+interface Shout {
+    func shout(self) -> string
+}
+
+struct Wrap<T> {
+    v: T
+}
+
+Wrap<i64> implements Shout {
+    public func shout(self) -> string {
+        return "int {self.v + 1}"
+    }
+}
+
+struct Pair<T> {
+    a: T
+}
+
+extend Pair<i64> {
+    public func to_string(self) -> string {
+        return "int-pair {self.a * 2}"
+    }
+}
+
+extend Pair<f64> {
+    public func to_string(self) -> string {
+        return "float-pair {self.a}"
+    }
+}
+
+func loud<S: Shout>(s: S) -> string {
+    return s.shout()
+}
+
+test "a literal argument boxes, binds and renders as its default type" {
+    let s: any Shout = Wrap(v: 7)
+    assert s.shout() == "int 8"
+    assert loud(Wrap(v: 41)) == "int 42"
+    assert "{Pair(a: 3)}" == "int-pair 6"
+    assert "{Pair(a: 1.5)}" == "float-pair 1.5"
+    let d: any Displayable = Pair(a: 4)
+    assert "{d}" == "int-pair 8"
+}
+
+enum Box2<T> {
+    Full(T),
+    Empty,
+}
+
+extend Box2<string> {
+    public func to_string(self) -> string {
+        return "string box"
+    }
+}
+
+struct Tag<T> {
+    a: T
+}
+
+extend Tag<string> {
+    public func debug(self) -> string {
+        return "dbg-str len {self.a.len()}"
+    }
+}
+
+test "an instance no block fits renders the derived way" {
+    let b: Box2<bool> = Box2.Full(true)
+    assert "{b}" == "full: true"
+    assert "{Box2.Full(3)}" == "full: 3"
+    assert "{Box2.Full("s")}" == "string box"
+    let t: Tag<i64> = Tag(a: 3)
+    assert "{t:debug}" == "Tag(a: 3)"
+    assert "{Tag(a: 5):debug}" == "Tag(a: 5)"
+    assert "{Tag(a: "xy"):debug}" == "dbg-str len 2"
+}

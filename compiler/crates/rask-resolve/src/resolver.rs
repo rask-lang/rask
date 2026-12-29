@@ -102,6 +102,8 @@ pub struct Resolver {
     root_has_entry: bool,
     /// See `ResolvedProgram::link_symbols`.
     link_symbols: HashMap<NodeId, String>,
+    /// See `ResolvedProgram::comptime_params`.
+    comptime_params: HashSet<SymbolId>,
     /// See `ResolvedProgram::entry`.
     entry: Option<NodeId>,
     /// The root package's own top-level declarations, by name. A dependency
@@ -229,6 +231,7 @@ impl Resolver {
             external_packages: HashSet::new(),
             root_has_entry: false,
             link_symbols: HashMap::new(),
+            comptime_params: HashSet::new(),
             entry: None,
             root_globals: HashSet::new(),
             imported_symbols: HashSet::new(),
@@ -738,6 +741,7 @@ impl Resolver {
                 package_deps,
                 package_imports: resolver.package_imports,
                 link_symbols: resolver.link_symbols,
+                comptime_params: resolver.comptime_params,
                 entry: resolver.entry,
                 field_type_pattern_names: resolver.field_type_pattern_names,
                 patterns_hiding_constants: resolver.patterns_hiding_constants,
@@ -2171,6 +2175,7 @@ impl Resolver {
                     Span::new(0, 0),
                     false,
                 );
+                self.comptime_params.insert(sym_id);
                 let _ = self.scopes.define(tp.name.clone(), sym_id, Span::new(0, 0));
             }
         }
@@ -2185,6 +2190,7 @@ impl Resolver {
                     Span::new(0, 0),
                     false,
                 );
+                self.comptime_params.insert(sym_id);
                 let _ = self.scopes.define(tp.name.clone(), sym_id, Span::new(0, 0));
             }
         }
