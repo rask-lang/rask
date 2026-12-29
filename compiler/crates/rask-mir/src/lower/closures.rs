@@ -1311,10 +1311,18 @@ impl<'a> MirLowerer<'a> {
                     break;
                 }
             }
+            // Fell off the end of the body: the pass's `ensure`s run, as at
+            // the end of any loop turn (EN7). The stack holds only this
+            // body's, since the enclosing frame's were set aside above.
+            // Without this, `ensure c.close()` on a resource made in the body
+            // never ran and the check reported `c` unconsumed (#2756).
+            if self.builder.current_block_unterminated() {
+                self.emit_scope_cleanup(0);
+            }
             if let Some(h) = hold {
                 self.builder.close_hold(h);
             }
-            // Fell off the end of the body: another item, please (SEQ3).
+            // Another item, please (SEQ3).
             if self.builder.current_block_unterminated() {
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                     target: continue_block,

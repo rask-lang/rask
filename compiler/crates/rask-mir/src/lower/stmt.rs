@@ -973,6 +973,12 @@ impl<'a> MirLowerer<'a> {
                         }));
                     }
                     if seq_ret.is_some() {
+                        // Leaving the body for the enclosing function's
+                        // return: the body's own `ensure`s run first, as on
+                        // any other way out of a loop turn (EN7). The stack
+                        // holds only this body's; the enclosing frame's run
+                        // when that frame returns (#2756).
+                        self.emit_scope_cleanup(0);
                         self.raise_seq_exit();
                     }
                     self.inline_return_taken =

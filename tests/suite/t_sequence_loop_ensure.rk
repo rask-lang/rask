@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// An `ensure` inside a `for` over a sequence runs at the end of each turn,
+// as in any other loop.
+//
+//     for ch in s.chars() {
+//         let c = Conn(id: n)
+//         ensure c.close(mutate log)
+//         ...
+//     }
+//
+// The body of such a loop is lowered as a closure the sequence calls once per
+// item. Falling off the end of it, and a `return` out of it, skipped the
+// body's ensures, so the check said `c` was never consumed (E0805). Both run
+// them now, as `continue` and `break` already did.
+
+import memory.Heap
+
+@resource
+struct Conn {
+    id: i64,
+}
+
+extend Conn {
+    func close(take self, mutate log: Vec<i64>) {
+        log.push(self.id)
+    }
+}
+
+func per_pass(s: string, mutate log: Vec<i64>) -> i64 {
+    mut n = 0
+    for ch in s.chars() {
+        let c = Conn(id: n)
+        ensure c.close(mutate log)
+        n = n + 1
+        if ch == 'b' {
+            continue
+        }
+        if ch == 'd' {
+            break
+        }
+        if ch == 'z' {
+            return 99
+        }
+    }
+    return n
+}
+
+func heaps(s: string) -> i64 {
+    mut sum = 0
+    for ch in s.chars() {
+        let h = Heap(sum + 1)
+        ensure drop(h)
+        sum = sum + *h
+    }
+    return sum
+}
+
+test "each turn closes its own resource, whichever way it ends" {
+    mut log = Vec.new()
+    assert per_pass("abcde", mutate log) == 4
+    assert log.len() == 4
+    assert log[0] == 0
+    assert log[3] == 3
+}
+
+test "a return out of the body closes the turn's resource first" {
+    mut log = Vec.new()
+    assert per_pass("az", mutate log) == 99
+    assert log.len() == 2
+    assert log[1] == 1
+}
+
+test "an ensure that frees a box runs every turn" {
+    assert heaps("abc") == 7
+}

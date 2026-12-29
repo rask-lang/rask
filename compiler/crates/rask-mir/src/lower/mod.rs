@@ -3758,6 +3758,8 @@ impl<'a> MirLowerer<'a> {
                     rvalue: MirRValue::Use(val),
                 }));
             }
+            // The body's own `ensure`s run on the way out (#2756).
+            self.emit_scope_cleanup(0);
             self.raise_seq_exit();
             self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: cont }));
             return;
