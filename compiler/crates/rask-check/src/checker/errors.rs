@@ -86,6 +86,34 @@ impl Conversions {
     }
 }
 
+/// Why an `expect_text` call can't be what the test runner rewrites.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpectTextMisuse {
+    /// The expected text isn't a plain string literal (T24).
+    NotLiteral,
+    /// Named without being called (T24).
+    AsValue,
+    /// Outside a runtime `test` block: a function, a benchmark, a
+    /// `comptime test` (T25).
+    OutsideTest,
+    /// In a loop, where it would run more than once (T25).
+    InLoop,
+    /// In a closure or a task, which may run any number of times (T25).
+    InClosure,
+}
+
+impl ExpectTextMisuse {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::NotLiteral => "`expect_text`'s expected text has to be a string literal",
+            Self::AsValue => "`expect_text` can only be called, not used as a value",
+            Self::OutsideTest => "`expect_text` only works directly in a `test` block",
+            Self::InLoop => "`expect_text` can't run in a loop",
+            Self::InClosure => "`expect_text` can't run in a closure or a task",
+        }
+    }
+}
+
 /// A type error.
 #[derive(Debug, thiserror::Error)]
 pub enum TypeError {
@@ -982,6 +1010,14 @@ pub enum TypeError {
     #[error("`Error` is an interface, not an enum — `{member}` is not one of its variants")]
     ErrorInterfaceMember {
         member: String,
+        span: Span,
+    },
+    /// `expect_text` written where the test runner couldn't rewrite it, or
+    /// where one call would have to hold several texts (std.testing/T24,
+    /// T25).
+    #[error("{}", why.message())]
+    ExpectTextMisuse {
+        why: ExpectTextMisuse,
         span: Span,
     },
     /// `Named("x")` with `Named` an interface. An interface has no fields
@@ -2809,6 +2845,7 @@ impl TypeError {
             | InterfaceObjectGenericMethod { .. }
             | ErrorInterfaceMember { .. }
             | InterfaceCalled { .. }
+            | ExpectTextMisuse { .. }
             | MatchNeedsWildcard { .. }
             | BreakValueFromStatementLoop { .. }
             | ComptimeFieldNameNotString { .. }

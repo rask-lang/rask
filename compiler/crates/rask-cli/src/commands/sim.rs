@@ -188,7 +188,8 @@ fn run_one(bin: &Path, index: usize, seed: u64, max_steps: Option<u64>, trace: O
         if rec.is_none() || !printed.is_empty() {
             output.push(printed.to_string());
         }
-        if let Some(rec) = rec {
+        // A kept `expect_text` text follows the result it belongs to.
+        if let Some(rec) = rec.filter(|r| !super::expect_text::is_text_record(r)) {
             record = Some(rec.to_string());
         }
     }

@@ -7,6 +7,7 @@ pub mod annotate;
 pub mod codegen;
 pub mod compile;
 pub mod run;
+pub mod expect_text;
 pub mod sim;
 pub mod agents;
 pub mod claims;
