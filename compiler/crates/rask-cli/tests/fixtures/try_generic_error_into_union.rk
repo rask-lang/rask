@@ -14,7 +14,7 @@ extend Afail {
     }
 }
 
-struct Gen<T> {
+struct Gen<T: Displayable> {
     v: T
 }
 
@@ -24,7 +24,7 @@ extend Gen<T> {
     }
 }
 
-func give<T>(take x: T) -> T or Gen<T> {
+func give<T: Displayable>(take x: T) -> T or Gen<T> {
     return Gen<T>(v: x)
 }
 

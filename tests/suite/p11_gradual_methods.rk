@@ -102,7 +102,7 @@ func fill<T>(mutate s: Stack<T>, take x: T) {
     s.push(x)
 }
 
-func labelled<U>(a: Acc, x: U) -> string {
+func labelled<U: Displayable>(a: Acc, x: U) -> string {
     return a.label(x)
 }
 
