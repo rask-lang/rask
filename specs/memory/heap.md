@@ -87,13 +87,15 @@ Dereferencing borrows the inner value without consuming the `Heap<T>`. Borrow ru
 
 <!-- test: parse -->
 ```rask
-mut ptr = Heap(Point(x: 1, y: 2))
+func example() {
+    mut ptr = Heap(Point(x: 1, y: 2))
 
-let x = (*ptr).x               // Borrow for read
-(*ptr).x = 10                    // Borrow for mutate
+    let x = (*ptr).x               // Borrow for read
+    (*ptr).x = 10                  // Borrow for mutate
 
-// Still valid, not consumed
-drop(ptr)                         // Now consumed
+    // Still valid, not consumed
+    drop(ptr)                      // Now consumed
+}
 ```
 
 `let c = *ptr` names the payload where the block keeps it, as `let c = s.f` names a field (`mem.borrowing/S1`), and `(*ptr).f` is a view the same way. `ptr` still owns it: while `c` is in use, `ptr` can't be dropped or given away, the payload can't be written, and `c` can't be handed to a new owner or returned. A payload that copies is copied instead.
