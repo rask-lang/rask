@@ -1031,7 +1031,14 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     Wrapper::Err => "Err".to_string(),
                     Wrapper::Variant { layout, tag } => {
                         let e = input.mono.enum_layouts.get(layout as usize);
-                        let name = e.map(|e| e.name.clone()).unwrap_or_default();
+                        // `Gg.Two` as the program writes a variant, not the
+                        // instance's mangled `Gg$arr8$i64` (#2557).
+                        let name = e
+                            .map(|e| match &e.key {
+                                Some(k) => input.typed.types.resolve_type_names(&rask_types::Type::Named(k.id)).to_string(),
+                                None => e.name.clone(),
+                            })
+                            .unwrap_or_default();
                         match e.zip(tag).and_then(|(e, t)| e.variants.iter().find(|v| v.tag == t)) {
                             Some(v) => format!("{name}.{}", v.name),
                             None => name,
