@@ -828,8 +828,9 @@ impl<'a> Frame<'a> {
                 vec![op]
             }
             // Moved into a struct, tuple or optional being built, or into a
-            // field: the new value owns it, and frees it when it goes.
-            MirStmtKind::Store { value, .. } => vec![value],
+            // field or an array element: the new value owns it, and frees it
+            // when it goes.
+            MirStmtKind::Store { value, .. } | MirStmtKind::ArrayStore { value, .. } => vec![value],
             _ => Vec::new(),
         };
         ops.into_iter().filter_map(uses::operand_local).filter_map(|l| self.whole(l)).collect()
@@ -1197,6 +1198,18 @@ impl<'a> Frame<'a> {
                         },
                     },
                 ));
+            }
+            // `d[0] = c[0]` gives `d` what `c` still holds, as `push(c[0])`
+            // would (#2478). An element store takes no part of a value
+            // apart, so unlike a field store nothing read can be the slot
+            // being replaced: `c[1] = c[0]` leaves `c` holding it twice.
+            MirStmtKind::ArrayStore { base, value, .. } => {
+                let Some(v) = self.view_op(value) else { return out };
+                let root = self.place(*base).root;
+                if self.answer_slots.contains(&root) || self.func.views.contains_key(&root) {
+                    return out;
+                }
+                out.push((v, Owner::Element));
             }
             MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) } => {
                 if let (Some(v), Some(name)) = (self.view_op(op), self.name_of(*dst)) {

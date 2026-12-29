@@ -1096,7 +1096,7 @@ impl Frame<'_> {
     fn handed_on<'k>(&self, kind: &'k MirStmtKind) -> Vec<&'k MirOperand> {
         let ops = self.handed_on_any(kind);
         match kind {
-            MirStmtKind::Assign { .. } | MirStmtKind::Store { .. } => {
+            MirStmtKind::Assign { .. } | MirStmtKind::Store { .. } | MirStmtKind::ArrayStore { .. } => {
                 ops.into_iter().filter(|op| !self.is_address(op)).collect()
             }
             _ => ops,
@@ -1129,7 +1129,10 @@ impl Frame<'_> {
                 Vec::new()
             }
             MirStmtKind::Assign { rvalue: MirRValue::WrapSome(op), .. } => vec![op],
-            MirStmtKind::Store { value, .. } => vec![value],
+            // An array element is another owner, as a field is: `a[0] = s`
+            // hands `s` to `a`. Left out, `s` read on as if it were still
+            // there, and a `Heap` stored that way was still owed (#2478).
+            MirStmtKind::Store { value, .. } | MirStmtKind::ArrayStore { value, .. } => vec![value],
             // A box that owns its value took it; one that lends it (a
             // borrowing `any` argument) left it with its name.
             MirStmtKind::InterfaceBox { value, owns_value: true, .. } => vec![value],
@@ -2979,7 +2982,7 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
                     }
                 }
             }
-            MirStmtKind::Store { value, .. } => frame.settle_part(value, state),
+            MirStmtKind::Store { value, .. } | MirStmtKind::ArrayStore { value, .. } => frame.settle_part(value, state),
             _ => {}
         }
         if let Some(d) = uses::stmt_def(stmt) {
