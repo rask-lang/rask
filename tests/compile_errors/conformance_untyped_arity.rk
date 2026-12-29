@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// type.gradual/GC24: an untyped method whose shape differs from the
-// interface's keeps its parameters unwritten, and E0888 shows them as `_`,
-// never `<error>` (#2698).
+// type.gradual/GC24: the interface fills unwritten types only for a method
+// written in the `implements` block, and only when its shape matches. An
+// untyped method whose shape differs, or one in the type's body that an
+// empty block claims, keeps its parameters unwritten, and E0888 shows them
+// as `_`, never `<error>` (#2698).
 
 interface Scaler {
     func scale(self, k: i64) -> i64
@@ -17,6 +19,17 @@ Quad implements Scaler {
         return self.m * k * j
     }
 }
+
+struct Line {
+    m: i64
+
+    func scale(self, k) -> i64 {
+        return self.m * k
+    }
+}
+
+// ERROR: this is `func scale(self, _) -> i64` [E0888]
+Line implements Scaler {}
 
 func main() {
     println(Quad(m: 2).scale(3, 4))

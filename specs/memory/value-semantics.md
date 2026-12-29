@@ -28,7 +28,7 @@ All types are values with single ownership. Builtin values copy: numbers, `bool`
 | **VS5a: A payload-free enum copies** | An enum none of whose variants carries data is a set of named numbers, and copies like one. No annotation |
 | **VS5b: An optional follows its inside** | `T?` copies exactly when `T` does, whatever its size: `i32?` and `string?` copy, `Vec<i32>?` and `(i32, i32)?` move. Each `?` adds its tag to the copy |
 | **VS5c: Tuples and fixed arrays move** | `(i32, i32)` and `[u8; 4]` move, like a struct with no `@copies`. They have no declaration to say otherwise. A pair or a small array that should copy gets a name: a `@copies` struct holding it |
-| **VS5d: Plain data** | A type is plain data if it copies, or is a tuple, fixed array or optional whose parts are plain data, or a `Lanes<T, N>` of any width. It is what a `@copies` type may hold (CP2) and what `[x; n]` may repeat (VS11) |
+| **VS5d: Plain data** | A type is plain data if it copies, or is a tuple, fixed array or optional whose parts are plain data, or a `Lanes<T, N>` of any width. It is what a `@copies` type may hold (CP2) and what `[x; n]` may repeat, where a `@copies` type over the size cap also counts (VS11) |
 
 <!-- test: skip -->
 ```rask
