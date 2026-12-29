@@ -12227,6 +12227,49 @@ fn a_generic_variant_is_named_as_written() {
     assert!(!out.contains('$') && !out.contains('#'), "{out}");
 }
 
+/// A match binding's E0958 names the place it was bound out of (#2164).
+#[test]
+fn a_payload_view_names_its_place() {
+    let (failed, out) = compile_error_output("payload_view_outlives_replace.rk");
+    assert!(failed, "{out}");
+    assert!(out.contains("`m.state` written over while `job`"), "{out}");
+    assert!(!out.contains("let job = job"), "{out}");
+}
+
+/// A closure that writes one field holds that field, and E0878 names it (#583).
+#[test]
+fn a_field_capture_names_its_field() {
+    let (failed, out) = compile_error_output("mutable_capture_is_exclusive.rk");
+    assert!(failed, "{out}");
+    assert!(out.contains("`w.physics` is already captured for writing by `a`"), "{out}");
+    assert_eq!(out.matches("error[E0878]").count(), 4, "{out}");
+}
+
+#[test]
+fn cloned_channel_ends_free_once() {
+    for mode in ["--native", "--interp"] {
+        let (out, err, code) = run_capture(mode, "cloned_channel_ends.rk");
+        assert_eq!((out.as_str(), code), ("a1 b1\n", 0), "{mode}: {err}");
+    }
+}
+
+#[test]
+fn a_field_capture_leaves_sibling_fields_free() {
+    let (out, err, code) = run_capture("--native", "field_capture_beside_writes.rk");
+    assert_eq!((out.as_str(), code), ("2\n2 3\n", 0), "{err}");
+}
+
+/// A `try` before a borrowing task's join suggests keeping the result, not
+/// `ensure`, which would make the task carry what it borrows (#2295).
+#[test]
+fn a_try_before_a_borrowing_join_suggests_joining_first() {
+    let (failed, out) = compile_error_output("try_before_borrowing_join.rk");
+    assert!(failed, "{out}");
+    assert!(out.contains("error[E0881]"), "{out}");
+    assert!(out.contains("keep this call's result and `try` it after the join"), "{out}");
+    assert!(!out.contains("ensure t.join()"), "{out}");
+}
+
 /// type.simd/DT1: float arithmetic and integer bit operations on whole
 /// vectors stay one `LaneOp` for codegen to emit as vector instructions;
 /// a checked integer `+` stays one scalar op per lane. Every SIMD result

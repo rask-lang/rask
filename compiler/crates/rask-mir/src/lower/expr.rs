@@ -4013,6 +4013,7 @@ impl<'a> MirLowerer<'a> {
             bound: None,
             mutable: false,
             kind,
+            bound_out_of: None,
             by_instance: self.ctx.moves_by_instance(expr.id),
         };
         self.builder.note_view(dst, view);
@@ -4169,6 +4170,7 @@ impl<'a> MirLowerer<'a> {
             bound: None,
             mutable: false,
             kind: crate::ViewKind::Field,
+            bound_out_of: None,
             by_instance,
         };
         self.builder.note_view(*t, view);
@@ -4288,6 +4290,7 @@ impl<'a> MirLowerer<'a> {
             bound: None,
             mutable: false,
             kind: crate::ViewKind::Element { holder, lender },
+            bound_out_of: None,
             by_instance: self.ctx.moves_by_instance(expr.id),
         };
         self.builder.note_view(*t, view);
@@ -5246,6 +5249,7 @@ impl<'a> MirLowerer<'a> {
                                     bound: None,
                                     mutable: false,
                                     kind: crate::ViewKind::Field,
+                                    bound_out_of: None,
                                     by_instance: false,
                                 };
                                 self.builder.note_view(tmp, view);
