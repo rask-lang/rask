@@ -967,6 +967,19 @@ fn a_refused_hand_on_is_not_also_a_leak() {
     assert!(out.contains("error[E0899]") && out.contains("error[E0835]"), "{out}");
 }
 
+/// The capture clash names the holder the code goes on to use, the same one
+/// every run: it was picked in hash order, so `run` and `s2` alternated
+/// (#2606). Hash order changes per process, so check several runs.
+#[test]
+fn a_capture_clash_names_the_holder_used_later() {
+    for _ in 0..6 {
+        let (failed, out) = compile_error_output("sequence_holds_mutate_receiver.rk");
+        assert!(failed, "{out}");
+        assert!(out.contains("captured for writing by `run`"), "{out}");
+        assert!(!out.contains("captured for writing by `s2`"), "{out}");
+    }
+}
+
 /// A keyword where a name goes says so, spelled as written (#1582).
 #[test]
 fn a_keyword_as_a_name_says_it_is_a_keyword() {
