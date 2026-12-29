@@ -80,7 +80,8 @@ fn items(modules: &[ModuleDescription]) -> Vec<Item> {
         }
         for e in &m.enums {
             let item = type_item(&mut types, &e.name);
-            item.head = Some(format!("{}enum {}{}", attrs(&e.attrs), e.name, type_params(&e.type_params)));
+            let backing = e.backing.as_ref().map(|t| format!(": {t}")).unwrap_or_default();
+            item.head = Some(format!("{}enum {}{}{backing}", attrs(&e.attrs), e.name, type_params(&e.type_params)));
             item.ordered.extend(e.variants.iter().map(|v| variant(&e.name, v)));
             members(item, &e.name, &e.implements, &e.methods);
         }
@@ -151,34 +152,35 @@ fn members(item: &mut Item, owner: &str, implements: &Option<Vec<String>>, metho
     item.methods.extend(methods.iter().map(|f| signature(f, Some(owner))));
 }
 
-/// Attributes that change what a type is (`@copies`, `@resource`), written
-/// before it; lint switches aren't API.
+/// Attributes that change what an item is (`@copies`, `@resource`,
+/// `@rename("id")`), written before it in name order, since their order
+/// means nothing. Lint switches aren't API.
 fn attrs(attrs: &Option<Vec<String>>) -> String {
-    let mut out = String::new();
-    for a in attrs.iter().flatten() {
-        let name = a.split('(').next().unwrap_or(a);
-        if !matches!(name, "allow" | "deny" | "warn") {
-            out.push_str(&format!("@{a} "));
-        }
-    }
-    out
+    let mut kept: Vec<&String> = attrs
+        .iter()
+        .flatten()
+        .filter(|a| !matches!(a.split('(').next().unwrap_or(a), "allow" | "deny" | "warn"))
+        .collect();
+    kept.sort();
+    kept.iter().map(|a| format!("@{a} ")).collect()
 }
 
 fn field(owner: &str, f: &FieldDesc) -> String {
     let default = f.default.as_ref().map(|d| format!(" = {d}")).unwrap_or_default();
-    format!("{owner}.{}: {}{default}", f.name, f.type_str)
+    format!("{}{owner}.{}: {}{default}", attrs(&f.attrs), f.name, f.type_str)
 }
 
 fn variant(owner: &str, v: &VariantDesc) -> String {
+    let value = v.value.map(|n| format!(" = {n}")).unwrap_or_default();
     if v.fields.is_empty() {
-        return format!("{owner}.{}", v.name);
+        return format!("{owner}.{}{value}", v.name);
     }
     let fields: Vec<String> = v
         .fields
         .iter()
-        .map(|f| if rask_ast::decl::is_positional_field_name(&f.name) { f.type_str.clone() } else { format!("{}: {}", f.name, f.type_str) })
+        .map(|f| if rask_ast::decl::is_positional_field_name(&f.name) { f.type_str.clone() } else { format!("{}{}: {}", attrs(&f.attrs), f.name, f.type_str) })
         .collect();
-    format!("{owner}.{}({})", v.name, fields.join(", "))
+    format!("{owner}.{}({}){value}", v.name, fields.join(", "))
 }
 
 /// The lines that differ between two API files, in order: `('-', line)` for

@@ -11,6 +11,7 @@ use std::process;
 use rask_check::TypeTable;
 use rask_compiler::CheckResult;
 use rask_describe::api_file::{self, PackageApi, FILE_NAME};
+use rask_ast::decl::DeclKind;
 use rask_diagnostics::Diagnostic;
 use rask_types::{GenericArg, Type, TypeDef, TypeId};
 
@@ -32,24 +33,27 @@ pub fn expected(result: &CheckResult) -> Option<(PathBuf, String)> {
             let modules: Vec<_> = pkg
                 .file_ids
                 .iter()
-                .filter_map(|&id| result.source_files.get(id as usize))
-                .map(|(path, source)| {
-                    rask_describe::describe(source, &path.to_string_lossy(), rask_describe::DescribeOpts { show_all: false })
+                .filter_map(|&id| result.source_files.get(id as usize).map(|file| (id, file)))
+                .map(|(id, (path, source))| {
+                    let mut m = rask_describe::describe(source, &path.to_string_lossy(), rask_describe::DescribeOpts { show_all: false });
+                    for c in m.constants.iter_mut().filter(|c| c.type_str.is_none()) {
+                        c.type_str = const_type(result, id, c.init_span);
+                    }
+                    m
                 })
                 .collect();
             let mut facts = BTreeMap::new();
             for m in &modules {
-                let named = m.types.iter().filter(|s| s.extended != Some(true)).map(|s| (&s.name, &s.implements));
-                let named = named.chain(m.enums.iter().map(|e| (&e.name, &e.implements)));
-                let named = named.chain(m.aliases.iter().filter(|a| !a.transparent).map(|a| (&a.name, &a.implements)));
-                for (name, implements) in named {
+                let named = m.types.iter().filter(|s| s.extended != Some(true)).map(|s| &s.name);
+                let named = named.chain(m.enums.iter().map(|e| &e.name));
+                let named = named.chain(m.aliases.iter().filter(|a| !a.transparent).map(|a| &a.name));
+                for name in named {
                     let Some(id) = types.package_type(pkg.id, name) else { continue };
-                    let declared = implements.iter().flatten().map(|i| i.split(['<', ' ']).next().unwrap_or(i));
-                    facts.insert(name.clone(), type_facts(types, id, name, &declared.collect::<Vec<_>>()));
+                    facts.insert(name.clone(), type_facts(types, id, name));
                 }
                 for u in &m.unions {
                     if let Some(id) = types.package_type(pkg.id, &u.name) {
-                        facts.insert(u.name.clone(), type_facts(types, id, &u.name, &[]));
+                        facts.insert(u.name.clone(), type_facts(types, id, &u.name));
                     }
                 }
             }
@@ -59,11 +63,24 @@ pub fn expected(result: &CheckResult) -> Option<(PathBuf, String)> {
     Some((root.root_dir.join(FILE_NAME), api_file::api_file(&packages)))
 }
 
+/// The checked type of an unannotated constant in file `file_id` whose value
+/// sits at `init`: `const C = 1 + 1` is `const C: i64`, so a change to
+/// `1.5 + 1.0` shows.
+fn const_type(result: &CheckResult, file_id: u16, init: (usize, usize)) -> Option<String> {
+    let c = result.decls.iter().find_map(|d| match &d.kind {
+        DeclKind::Const(c) if c.init.span.file_id == file_id && (c.init.span.start, c.init.span.end) == init => Some(c),
+        _ => None,
+    })?;
+    let ty = result.typed.node_types.get(&c.init.id)?;
+    Some(result.typed.types.display_type(ty))
+}
+
 /// What the checker concluded about a type that its declaration doesn't say:
 /// whether it copies, is linear, is held to its task, and which interfaces
-/// it gets by derivation. A generic type is asked about at `i64` for each
-/// parameter, and the line names that instance.
-fn type_facts(types: &TypeTable, id: TypeId, name: &str, declared: &[&str]) -> Vec<String> {
+/// it gets by derivation, as opposed to a conformance the source wrote. A
+/// generic type is asked about at `i64` for each parameter, and the line
+/// names that instance.
+fn type_facts(types: &TypeTable, id: TypeId, name: &str) -> Vec<String> {
     let params = match types.get(id) {
         Some(TypeDef::Struct { type_params, comptime_params, .. } | TypeDef::Enum { type_params, comptime_params, .. }) => {
             // A length parameter has no stand-in that says anything general.
@@ -90,8 +107,10 @@ fn type_facts(types: &TypeTable, id: TypeId, name: &str, declared: &[&str]) -> V
     if types.task_bound(&ty).is_some() {
         facts.push(format!("{subject} is local"));
     }
+    let written: Vec<_> = types.written_conformances(id).iter().map(|w| types.written_interface_ident(w)).collect();
     for iface in DERIVED {
-        if !declared.contains(&iface) && rask_check::implements_interface(types, &ty, iface) {
+        let derived = !written.contains(&types.stdlib_interface_ident(iface));
+        if derived && rask_check::implements_interface(types, &ty, iface) {
             facts.push(format!("{subject} derives {iface}"));
         }
     }

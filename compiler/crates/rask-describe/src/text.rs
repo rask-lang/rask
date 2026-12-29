@@ -216,7 +216,14 @@ fn format_function(out: &mut String, f: &FunctionDesc) {
 /// `func Owner.name<T>(self, x: T = 1) -> R or E`: a function's header as
 /// written, without its visibility. `owner` qualifies a method.
 pub(crate) fn signature(f: &FunctionDesc, owner: Option<&str>) -> String {
-    let mut out = String::from("func ");
+    let mut out = String::new();
+    if f.comptime == Some(true) {
+        out.push_str("comptime ");
+    }
+    if f.r#unsafe == Some(true) {
+        out.push_str("unsafe ");
+    }
+    out.push_str("func ");
     if let Some(owner) = owner {
         out.push_str(owner);
         out.push('.');

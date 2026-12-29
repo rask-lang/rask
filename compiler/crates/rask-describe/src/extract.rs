@@ -83,6 +83,7 @@ pub fn extract(decls: &[Decl], source: &str, file: &str, opts: &DescribeOpts) ->
                     type_str: c.ty.as_ref().map(|t| t.to_string()),
                     public: c.is_pub,
                     value: literal(&c.init).then(|| cx.text(&c.init)).flatten(),
+                    init_span: (c.init.span.start, c.init.span.end),
                 });
             }
             DeclKind::Import(i) => {
@@ -201,11 +202,10 @@ struct Cx<'a> {
 }
 
 impl Cx<'_> {
-    /// The source text an expression was written as.
+    /// An expression as `rask fmt` writes it, on one line, so reformatting
+    /// the file doesn't change an API line.
     fn text(&self, e: &rask_ast::expr::Expr) -> Option<String> {
-        // One line however the source wraps it, so an API line stays a line.
-        let t = self.source.get(e.span.start..e.span.end)?;
-        Some(t.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" "))
+        Some(rask_fmt::format_expr(self.source, e))
     }
 }
 
@@ -248,6 +248,7 @@ fn extract_field(f: &Field, cx: &Cx) -> FieldDesc {
         public: f.visibility.is_pub(),
         doc: f.doc.clone(),
         default: f.default.as_ref().and_then(|d| cx.text(d)),
+        attrs: non_empty(f.attrs.iter().map(|a| a.to_string()).collect()),
     }
 }
 
@@ -309,11 +310,13 @@ fn extract_enum(e: &EnumDecl, cx: &Cx) -> EnumDesc {
                     public: true,
                     doc: f.doc.clone(),
                     default: None,
+                    attrs: non_empty(f.attrs.iter().map(|a| a.to_string()).collect()),
                 })
                 .collect();
             VariantDesc {
                 name: v.name.clone(),
                 fields,
+                value: v.discriminant.as_ref().map(|d| d.value),
             }
         })
         .collect();
@@ -334,6 +337,7 @@ fn extract_enum(e: &EnumDecl, cx: &Cx) -> EnumDesc {
         type_params,
         attrs: non_empty(e.attrs.iter().map(|a| a.to_string()).collect()),
         implements: None,
+        backing: e.backing_type.as_ref().map(|t| t.to_string()),
         variants,
         methods,
     }
