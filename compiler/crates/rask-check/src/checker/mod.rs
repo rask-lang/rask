@@ -2018,9 +2018,7 @@ pub fn typecheck(
     let (mut typed, mut errors) = checker.check_lenient_with_stdlib(&bodies, decls);
     // Functions checked per call are compiled as their copies. Which copy
     // came from which function stays on `typed` for the tools that show it.
-    let copies = std::mem::take(&mut typed.gradual.copies);
-    decls.retain(|d| !typed.gradual.replaced.contains(&d.id));
-    decls.extend(copies);
+    typed.gradual.place(decls);
     errors.extend(crate::unused_results::unused_results(decls, &typed));
     errors.extend(crate::unused_results::unused_results(&bodies, &typed));
     typed.item_terminals = crate::lent_items::item_terminals(&[stdlib_decls, decls]);
@@ -2080,4 +2078,4 @@ pub(super) enum BindingReach {
     Nowhere(DeadBinding),
 }
 
-pub use errors::DeadBinding;
+pub use errors::{DeadBinding, Growing};

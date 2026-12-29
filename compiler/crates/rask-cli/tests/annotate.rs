@@ -361,3 +361,17 @@ fn a_diff_of_a_subdirectory_checks_the_whole_package() {
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stdout.contains("wrap — [pure] → [blocks]  (via go)"), "{}", run.stdout);
 }
+
+/// An untyped private method is checked per call like a function; each
+/// copy after the first is filed under a name of its own, and the label
+/// still shows the method's name with every copy.
+#[test]
+fn an_untyped_method_shows_its_copies() {
+    let dir = scratch();
+    let src = "struct Box {\n    v: i32\n}\n\nextend Box {\n    func label(self, x) {\n        return \"{x}\"\n    }\n\n    func unused(self, y) {\n        return y\n    }\n}\n\nfunc main() {\n    let b = Box(v: 2)\n    let n = b.label(1)\n    let s = b.label(\"a\")\n    println(\"{n} {s}\")\n}\n";
+    std::fs::write(dir.join("m.rk"), format!("{SPDX}{src}")).unwrap();
+    let run = rask(&dir, &["annotate", "m.rk"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(labels_on(&run.stdout, "func label("), "label: (i64) -> string, (string) -> string");
+    assert_eq!(labels_on(&run.stdout, "func unused("), "unused: no callers");
+}

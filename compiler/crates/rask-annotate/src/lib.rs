@@ -7,7 +7,7 @@
 //! the inferred signatures to flag and write them out (AN3). Nothing here
 //! decides anything: each label is a fact an earlier pass recorded.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rask_ast::decl::{Decl, DeclKind, FnDecl};
 use rask_ast::expr::{Expr, ExprKind};
@@ -147,43 +147,20 @@ pub fn annotate(decls: &[Decl], typed: &TypedProgram, effects: &EffectMap) -> Ve
 /// return type or its receiver's mode out, once each, with the signatures
 /// its copies were checked at.
 pub fn inferred_signatures(decls: &[Decl], typed: &TypedProgram) -> Vec<InferredSignature> {
-    let copy_of: HashMap<NodeId, NodeId> = typed.gradual.copy_of.iter().copied().collect();
-    let mut by_original: BTreeMap<(u16, usize), InferredSignature> = BTreeMap::new();
-    // Copies first, in the order they were made.
-    let mut order: HashMap<NodeId, usize> = HashMap::new();
-    for (i, (copy, _)) in typed.gradual.copy_of.iter().enumerate() {
-        order.insert(*copy, i);
-    }
-    let mut fns: Vec<&Decl> = decls.iter().filter(|d| matches!(d.kind, DeclKind::Fn(_))).collect();
-    fns.sort_by_key(|d| order.get(&d.id).copied().unwrap_or(usize::MAX));
-    for decl in fns {
-        let DeclKind::Fn(f) = &decl.kind else { continue };
-        if f.is_pub || !leaves_types_out(f) || !has_source(f) {
-            continue;
-        }
-        let entry = by_original.entry((f.span.file_id, f.span.start)).or_insert_with(|| InferredSignature {
-            name: f.name.clone(),
-            key: f.name.clone(),
-            span: f.span,
-            copies: Vec::new(),
-            untyped: false,
-            mutate_self: false,
-            infers_errors: infers_errors(f),
-        });
-        // A function nothing calls is kept as written, with nothing settled.
-        let is_copy = copy_of.contains_key(&decl.id);
-        let untyped = f.params.iter().any(|p| p.name != "self" && p.ty.is_none());
-        entry.untyped |= untyped;
-        if untyped && !is_copy {
-            continue;
-        }
-        if let Some(sig) = typed.fn_sigs.get(&f.id) {
-            entry.copies.push(sig.clone());
+    // Copies keep their original's span, so they group under it. A method
+    // copy after the first is filed under a name of its own; the group
+    // takes its name from the original, or else from its first copy.
+    let mut first_copy: HashSet<NodeId> = HashSet::new();
+    let mut copied: HashSet<NodeId> = HashSet::new();
+    for (copy, original) in &typed.gradual.copy_of {
+        if copied.insert(*original) {
+            first_copy.insert(*copy);
         }
     }
-    // Methods are checked once, at their written types. A conformance
-    // method takes the interface's types (type.gradual/GC24): not a sketch.
-    let conforming: std::collections::HashSet<NodeId> = decls
+    let is_copy: HashSet<NodeId> = typed.gradual.copy_of.iter().map(|(c, _)| *c).collect();
+    // A conformance method takes the interface's types (type.gradual/GC24):
+    // not a sketch.
+    let conforming: HashSet<NodeId> = decls
         .iter()
         .filter_map(|d| match &d.kind {
             DeclKind::Impl(i) if i.interface.is_some() => Some(i.methods.iter().map(|m| m.id)),
@@ -191,27 +168,38 @@ pub fn inferred_signatures(decls: &[Decl], typed: &TypedProgram) -> Vec<Inferred
         })
         .flatten()
         .collect();
-    for (key, m) in functions(decls) {
-        if !key.contains('.') || m.is_pub || !has_source(m) || conforming.contains(&m.id) {
+    let mut by_original: BTreeMap<(u16, usize), InferredSignature> = BTreeMap::new();
+    for (key, f) in functions(decls) {
+        if f.is_pub || !has_source(f) || conforming.contains(&f.id) {
             continue;
         }
-        let mutate_self = infers_mutate_self(m, typed);
-        if !leaves_types_out(m) && !mutate_self {
+        let mutate_self = infers_mutate_self(f, typed);
+        if !leaves_types_out(f) && !mutate_self {
             continue;
         }
-        let Some(sig) = typed.fn_sigs.get(&m.id) else { continue };
-        by_original.insert(
-            (m.span.file_id, m.span.start),
-            InferredSignature {
-                name: m.name.clone(),
-                key,
-                span: m.span,
-                copies: vec![sig.clone()],
-                untyped: m.params.iter().any(|p| p.name != "self" && p.ty.is_none()),
-                mutate_self,
-                infers_errors: infers_errors(m),
-            },
-        );
+        let untyped = f.params.iter().any(|p| p.name != "self" && p.ty.is_none());
+        let entry = by_original.entry((f.span.file_id, f.span.start)).or_insert_with(|| InferredSignature {
+            name: f.name.clone(),
+            key: key.clone(),
+            span: f.span,
+            copies: Vec::new(),
+            untyped,
+            mutate_self: false,
+            infers_errors: infers_errors(f),
+        });
+        entry.mutate_self |= mutate_self;
+        if !is_copy.contains(&f.id) || first_copy.contains(&f.id) {
+            entry.name = f.name.clone();
+            entry.key = key;
+        }
+        // An untyped function nothing calls is kept as written, with
+        // nothing settled: it has no copies.
+        if untyped && !is_copy.contains(&f.id) {
+            continue;
+        }
+        if let Some(sig) = typed.fn_sigs.get(&f.id) {
+            entry.copies.push(sig.clone());
+        }
     }
     // `func main() { … }` returning nothing is how a unit function is
     // written, not a sketch: only a value it returns is inferred.
