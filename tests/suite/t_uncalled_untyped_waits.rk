@@ -23,6 +23,17 @@ func inner(x) {
     return x.len()
 }
 
+// What an untyped function returns isn't known until a call makes its copy.
+func via_inner(y) {
+    let z = inner(y)
+    return z
+}
+
+func first_of(x) {
+    let f = x[0]
+    return f
+}
+
 test "a program with uncalled untyped functions builds" {
     assert 1 + 1 == 2
 }

@@ -1641,6 +1641,10 @@ impl TypeChecker {
             // operator.
             // Resolve type variables so Generic{} is visible
             let obj_ty = self.ctx.apply(&raw_obj_ty);
+            // GC17: indexing what is waiting on a call waits too.
+            if matches!(obj_ty, Type::Error) {
+                return self.settle_expr_kind(expr, Type::Error);
+            }
             // `p[i]` is `*p.add(i)`: C's indexing, and as unchecked, so it
             // needs `unsafe`. A container still open records the flag for
             // the solver.

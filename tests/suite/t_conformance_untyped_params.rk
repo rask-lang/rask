@@ -66,3 +66,46 @@ test "each dispatches through any Scaler" {
     xs.push(Cube(m: 1))
     assert total(xs, 2) == 8 + 4 + 8
 }
+
+// A generic interface's parameter is filled with the argument the block
+// names, and an associated type with the block's own `type` line. Both were
+// left out: the first read the interface's `T` as the method's own generic,
+// the second ran before the block's `type Item` was filed.
+interface Conv<T> {
+    func conv(self, x: T) -> T
+}
+
+struct Doubler {
+    k: i64
+}
+
+Doubler implements Conv<i64> {
+    func conv(self, x) -> i64 {
+        return x * self.k
+    }
+}
+
+interface Bag {
+    type Item
+    func get(self, i: i64) -> Self.Item
+}
+
+struct Names {
+    n: string
+}
+
+Names implements Bag {
+    type Item = string
+    func get(self, i) {
+        return "{self.n}{i}"
+    }
+}
+
+test "a generic interface's argument fills the parameter" {
+    let c: any Conv<i64> = Doubler(k: 2)
+    assert c.conv(4) == 8
+}
+
+test "the block's associated type fills the return" {
+    assert Names(n: "x").get(3) == "x3"
+}

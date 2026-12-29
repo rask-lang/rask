@@ -313,9 +313,33 @@ impl TypeChecker {
                     let Some(self_ty) = this.resolve_impl_self_type(&i.target_ty) else { return };
                     let required =
                         crate::interfaces::InterfaceChecker::new(&this.types).required_signatures(&self_ty, interface);
+                    // The interface's own parameters ride along in each
+                    // method's `type_params`; only what's left is the method's.
+                    let iface_params: Vec<String> = match this
+                        .types
+                        .interface_decl(interface)
+                        .and_then(|id| this.types.get(id))
+                    {
+                        Some(rask_types::TypeDef::Interface { type_params, .. }) => {
+                            type_params.iter().map(|p| p.name.clone()).collect()
+                        }
+                        _ => Vec::new(),
+                    };
+                    // The block's `type Item = ...` lines aren't filed until its
+                    // methods are registered, which needs these types first, so
+                    // read them off the block itself.
+                    let block_assoc: std::collections::HashMap<String, Type> = i
+                        .assoc_bindings
+                        .iter()
+                        .filter_map(|b| {
+                            let ty = super::parse_type::resolve_type_expr(&b.ty, &this.types).ok()?;
+                            Some((format!("Self.{}", b.name), ty))
+                        })
+                        .collect();
                     for req in required {
                         if let Some(m) = i.methods.iter().find(|m| m.name == req.name) {
-                            this.type_from_interface(m, &req);
+                            let req = crate::interfaces::substitute_signature(&req, &block_assoc);
+                            this.type_from_interface(m, &req, &iface_params);
                         }
                     }
                 });
@@ -323,7 +347,7 @@ impl TypeChecker {
         }
     }
 
-    fn type_from_interface(&mut self, m: &FnDecl, req: &rask_types::MethodSig) {
+    fn type_from_interface(&mut self, m: &FnDecl, req: &rask_types::MethodSig, iface_params: &[String]) {
         let params: Vec<_> = m.params.iter().filter(|p| p.name != "self").collect();
         let untyped = params.iter().any(|p| p.ty.is_none());
         if !untyped && m.ret_ty.is_some() {
@@ -335,7 +359,7 @@ impl TypeChecker {
         let req_has_self = req.self_param != rask_types::SelfParam::None;
         if params.len() != req.params.len()
             || has_self != req_has_self
-            || !req.type_params.is_empty()
+            || req.type_params.iter().any(|(n, _)| !iface_params.contains(n))
             || !m.type_params.is_empty()
         {
             return;
@@ -490,6 +514,13 @@ impl TypeChecker {
         span: Span,
     ) {
         if self.gradual.probing {
+            // A probe makes no copy, so what an untyped callee returns
+            // isn't known here: it waits like an untyped parameter does.
+            if let Type::Fn { ret, .. } = &instance {
+                if matches!(self.ctx.apply(ret), Type::Var(_)) {
+                    let _ = self.unify(ret, &Type::Error, span);
+                }
+            }
             return;
         }
         let within = self.gradual.current;
