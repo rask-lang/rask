@@ -827,6 +827,14 @@ impl TypeChecker {
                     }
                     d.methods.iter().for_each(|m| self.check_fn_bound_names(m));
                 }
+                // `type Id = i64 implements Bogus`: nothing else reads the
+                // list's names, so an unknown one compiled silently (#2717).
+                DeclKind::TypeAlias(a) => {
+                    self.check_param_bound_names(&a.type_params);
+                    for interface in &a.with_interfaces {
+                        self.check_interface_named(interface, decl.span);
+                    }
+                }
                 _ => {}
             }
         }
