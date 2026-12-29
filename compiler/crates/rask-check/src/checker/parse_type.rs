@@ -370,7 +370,7 @@ fn resolve_generic(
             Ok(generic_named(name, pinned, args, types))
         }
         // type.simd/T1: `Lanes<T, N>`, compiler-provided like `Heap`.
-        "Lanes" if pinned.is_none() && types.get_type_id(name).is_none() => lanes(args, types),
+        super::type_table::LANES if pinned.is_none() && types.get_type_id(name).is_none() => lanes(args, types),
         "Option" if args.len() == 1 => match args.into_iter().next() {
             Some(GenericArg::Type(ty)) => Ok(Type::option(*ty)),
             _ => Err(TypeError::GenericError(

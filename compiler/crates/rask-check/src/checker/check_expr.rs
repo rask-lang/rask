@@ -1542,24 +1542,11 @@ impl TypeChecker {
                     }
                 }
                 rask_ast::expr::UnaryOp::Not => {
-                    // `!` negates a bool. `T?` doesn't coerce to `T` (OPT5), so a
-                    // `bool?` operand must be rejected here rather than lifted through —
-                    // there's no way to tell "negate the payload" from "test for absence".
-                    let resolved = self.ctx.apply(&operand_ty);
-                    if resolved.is_option() {
-                        self.errors.push(TypeError::NotOnOptional {
-                            found: resolved,
-                            span: expr.span,
-                        });
-                        Type::Bool
-                    } else {
-                        self.ctx.add_constraint(TypeConstraint::Equal(
-                            Type::Bool,
-                            operand_ty,
-                            expr.span,
-                        ));
-                        Type::Bool
+                    let result = self.ctx.fresh_var();
+                    if let Err(e) = self.resolve_not(operand_ty, result.clone(), expr.span) {
+                        self.errors.push(e);
                     }
+                    self.ctx.apply(&result)
                 }
                 // `Heap(x)` is a block holding an `x`. The type used to be
                 // the payload's, which said nothing about the block —
@@ -8128,7 +8115,7 @@ impl TypeChecker {
         let (id, type_args): (_, &[GenericArg]) = match &applied {
             // type.simd/A2: a lane-wise operator's operand is the vector
             // itself, so `v + [1.0, 2.0, 3.0, 4.0]` is a lane literal.
-            Type::SimdVector { .. } if matches!(method, "add" | "sub" | "mul" | "div" | "rem") => return Some(vec![applied]),
+            Type::SimdVector { .. } if matches!(method, "add" | "sub" | "mul" | "div" | "rem" | "eq" | "ne" | "lt" | "le" | "gt" | "ge") => return Some(vec![applied]),
             Type::Named(id) => (*id, &[]),
             Type::Generic { base, args } => (*base, args.as_slice()),
             _ => return None,

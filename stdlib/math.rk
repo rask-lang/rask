@@ -47,3 +47,35 @@ extend math {
         return [x; N]
     }
 }
+
+// A vector's reductions (type.simd/R1): each collapses the lanes into one
+// value of the lane type. The compiler lowers them, in the pairwise order R3
+// fixes, so they have no body here.
+
+extend Lanes<T, N> where T: Numeric {
+    /// The lanes added, low half to high half (R3). Integer lanes panic only
+    /// when the exact total doesn't fit (R4).
+    @builtin
+    public func sum(self) -> T {}
+
+    /// The lanes multiplied, in the same order as `sum`.
+    @builtin
+    public func product(self) -> T {}
+}
+
+extend Lanes<T, N> where T: Comparable {
+    /// The least lane, by `compare`: `-0.0` is below `0.0` and a NaN is above
+    /// every number (R5).
+    @builtin
+    public func min(self) -> T {}
+
+    /// The greatest lane, by `compare` (R5).
+    @builtin
+    public func max(self) -> T {}
+}
+
+extend Lanes<T, N> {
+    /// The lanes folded pairwise with `op`, in the order `sum` uses (R3).
+    @builtin
+    public func reduce(self, op: func(take T, take T) -> T) -> T {}
+}

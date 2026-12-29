@@ -14,7 +14,7 @@ use super::errors::TypeError;
 use super::inference::TypeConstraint;
 use super::TypeChecker;
 
-use rask_types::{GenericArg, Type, TypeId, TypeVarId};
+use rask_types::{ArrayLen, GenericArg, Type, TypeId, TypeVarId};
 
 /// Which parameters of a stdlib sequence method are positions or counts
 /// (`std.collections/V8`, `V9`): every integer parameter its declaration has.
@@ -1273,7 +1273,7 @@ impl TypeChecker {
                         let arg_ty = self.ctx.apply(arg);
                         // `2.0 * v`: the literal is a lane's value (type.simd/A3).
                         if let Type::SimdVector { elem, .. } = &arg_ty {
-                            if Self::is_homogeneous_arithmetic(&method) {
+                            if Self::is_homogeneous_operator(&method) {
                                 let elem = self.ctx.apply(elem);
                                 self.unify(&ty, &elem, span)?;
                                 return self.resolve_method(elem, method, args, ret, span, call_node);
@@ -1576,7 +1576,7 @@ impl TypeChecker {
                     Err(Self::removed_string_method(&method, &args, span)
                         .unwrap_or(TypeError::NoSuchMethod { ty: Type::String, method, span }))
                 }),
-            Type::SimdVector { .. } => self.resolve_simd_method(&ty, &method, &args, &ret, span),
+            Type::SimdVector { .. } => self.resolve_simd_method(&ty, &method, &args, &ret, call_node, span),
             Type::Array { .. } => {
                 self.resolve_array_method(&ty, &method, &args, &ret, span, call_node)
             }
@@ -1932,6 +1932,7 @@ impl TypeChecker {
             // (type.operators, support table), Hashable and Displayable.
             Type::Bool => self
                 .resolve_declared_primitive_method("bool", &ty, &method, &args, &ret, call_node, span)
+                .or_else(|| self.resolve_scalar_left_of_vector(&ty, &method, &args, &ret, span))
                 .or_else(|| self.resolve_provided_method(&ty, &method, &args, &ret, span))
                 .unwrap_or_else(|| Err(TypeError::NoSuchMethod { ty, method, span })),
             // Raw pointers. The eager path in check_expr catches these when the
@@ -2400,6 +2401,44 @@ impl TypeChecker {
         Some(self.unify(ret, &want_ret, span))
     }
 
+    /// type.simd/A3: `k * v` fills every lane with the scalar on the left,
+    /// as `v * k` does on the right. The answer is the vector, or for a
+    /// comparison its mask (CMP2). A number takes arithmetic and comparison;
+    /// a `bool` takes `==` and `!=` against a mask, as `m == true` does.
+    /// None when the operand isn't a vector, so the scalar rules apply.
+    fn resolve_scalar_left_of_vector(
+        &mut self,
+        ty: &Type,
+        method: &str,
+        args: &[Type],
+        ret: &Type,
+        span: Span,
+    ) -> Option<Result<bool, TypeError>> {
+        let [operand] = args else { return None };
+        let allowed = match ty {
+            Type::Bool => matches!(method, "eq" | "ne"),
+            _ => matches!(method, "add" | "sub" | "mul" | "div" | "rem" | "eq" | "ne" | "lt" | "le" | "gt" | "ge"),
+        };
+        if !allowed {
+            return None;
+        }
+        let Type::SimdVector { elem, lanes } = self.ctx.apply(operand) else { return None };
+        let elem = self.ctx.apply(&elem);
+        let answer = if Self::is_homogeneous_comparison(method) {
+            Type::SimdVector { elem: Box::new(Type::Bool), lanes }
+        } else {
+            self.ctx.apply(operand)
+        };
+        if let Err(e) = self
+            .reject_int_float_mix(method, ty, &elem, span)
+            .and_then(|()| self.unify_lane_scalar(&elem, ty, span).map(drop))
+        {
+            let _ = self.unify(ret, &answer, span);
+            return Some(Err(e));
+        }
+        Some(self.unify(ret, &answer, span))
+    }
+
     /// A provided method on an integer or a float. The operand isn't held to
     /// the receiver's exact type: comparison crosses widths and signedness
     /// (type.operators/ORD4), so the unify below only pins a literal and its
@@ -2415,20 +2454,8 @@ impl TypeChecker {
         span: Span,
     ) -> Option<Result<bool, TypeError>> {
         let (params, want_ret) = self.provided_signature(ty, method).filter(|(p, _)| p.len() == args.len())?;
-        // type.simd/A3: `k * v` fills every lane with the scalar on the left,
-        // as `v * k` does on the right. The answer is the vector.
-        if let ([operand], "add" | "sub" | "mul" | "div" | "rem") = (args, method) {
-            if let Type::SimdVector { elem, .. } = self.ctx.apply(operand) {
-                let elem = self.ctx.apply(&elem);
-                if let Err(e) = self
-                    .reject_int_float_mix(method, ty, &elem, span)
-                    .and_then(|()| self.unify_lane_scalar(&elem, ty, span).map(drop))
-                {
-                    let _ = self.unify(ret, operand, span);
-                    return Some(Err(e));
-                }
-                return Some(self.unify(ret, operand, span));
-            }
+        if let Some(answer) = self.resolve_scalar_left_of_vector(ty, method, args, ret, span) {
+            return Some(answer);
         }
         if let [operand] = args {
             let arithmetic = rask_stdlib::operators::operator_interface(method).is_some();
@@ -3621,19 +3648,25 @@ impl TypeChecker {
     /// Lane-wise operators on a `Lanes<T, N>` (type.simd/A1–A3). The other
     /// operand is the same vector type or a scalar `T`, which fills every
     /// lane; the result is the vector type. An unsettled operand is a literal,
-    /// so it is the scalar.
+    /// so it is the scalar. A named method is the stdlib's (stdlib/math.rk).
     pub(super) fn resolve_simd_method(
         &mut self,
         ty: &Type,
         method: &str,
         args: &[Type],
         ret: &Type,
+        call_node: Option<NodeId>,
         span: Span,
     ) -> Result<bool, TypeError> {
-        let Type::SimdVector { elem, .. } = ty else { unreachable!("dispatched on this variant") };
+        let Type::SimdVector { elem, lanes } = ty else { unreachable!("dispatched on this variant") };
         let no_such = || TypeError::NoSuchMethod { ty: ty.clone(), method: method.to_string(), span };
+        if !rask_ast::expr::is_operator_method(method) {
+            return self.resolve_declared_simd_method(ty, elem, lanes, method, args, ret, call_node, span)
+                .unwrap_or_else(|| Err(no_such()));
+        }
         // A type-parameter element (`Lanes<T, N>` with `T: Numeric`) has the
-        // lane-wise operators its bounds give `T` itself.
+        // lane-wise operators its bounds give `T` itself; a mask's lanes have
+        // only `==` and `!=`.
         let elem_param_has = |name: &str| match self.ctx.apply(elem) {
             Type::UnresolvedNamed(p) => {
                 let checker = crate::interfaces::InterfaceChecker::new(&self.types);
@@ -3644,20 +3677,61 @@ impl TypeChecker {
             _ => false,
         };
         let concrete = matches!(**elem, Type::F32 | Type::F64) || Self::integer_is_signed(elem).is_some();
-        if !concrete && !elem_param_has(method) {
+        let mask_eq = matches!(**elem, Type::Bool) && matches!(method, "eq" | "ne");
+        if !concrete && !mask_eq && !elem_param_has(method) {
             return Err(no_such());
         }
         match (method, args) {
             ("neg", []) if !matches!(Self::integer_is_signed(elem), Some(false)) => self.unify(ret, ty, span),
             ("add" | "sub" | "mul" | "div" | "rem", [arg]) => {
-                let arg = self.resolve_named(&self.ctx.apply(arg));
-                let progress = match arg {
-                    Type::SimdVector { .. } => self.unify(ty, &arg, span)?,
-                    _ => self.unify_lane_scalar(elem, &arg, span)?,
-                };
+                let progress = self.unify_lane_operand(ty, elem, arg, span)?;
                 Ok(self.unify(ret, ty, span)? || progress)
             }
+            // type.simd/CMP1, CMP2: lane by lane, into a mask.
+            ("eq" | "ne" | "lt" | "le" | "gt" | "ge", [arg]) => {
+                let progress = self.unify_lane_operand(ty, elem, arg, span)?;
+                let mask = Type::SimdVector { elem: Box::new(Type::Bool), lanes: lanes.clone() };
+                Ok(self.unify(ret, &mask, span)? || progress)
+            }
             _ => Err(no_such()),
+        }
+    }
+
+    /// A method the stdlib declares in an `extend Lanes<T, N>` block, with
+    /// the block's `T` as the lane type and `N` as the lane count, and its
+    /// `where` clause checked against them (`sum` needs `T: Numeric`).
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_declared_simd_method(
+        &mut self,
+        ty: &Type,
+        elem: &Type,
+        lanes: &ArrayLen,
+        method: &str,
+        args: &[Type],
+        ret: &Type,
+        call_node: Option<NodeId>,
+        span: Span,
+    ) -> Option<Result<bool, TypeError>> {
+        let sig = self.types.lanes_methods().iter().find(|m| m.name == method)?.clone();
+        let count = match lanes {
+            ArrayLen::Known(n) => Type::Len(*n),
+            ArrayLen::Of(t) => (**t).clone(),
+        };
+        let receiver = [GenericArg::Type(Box::new(elem.clone())), GenericArg::Type(Box::new(count))];
+        let bound = self.build_owner_pattern_subst(&sig.owner_patterns, &sig.header_params, &receiver);
+        let pairs: Vec<(String, Type)> = bound.into_iter().collect();
+        self.note_bound_obligations(&pairs, sig.owner_bounds.iter().map(|(n, b)| (n, b)), span);
+        let subst = pairs.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        Some(self.apply_method_sig(ty, method, &sig, subst, args.to_vec(), ret, call_node, span))
+    }
+
+    /// The right operand of a lane-wise operator: another vector of the same
+    /// type, or a scalar every lane meets (type.simd/A2).
+    fn unify_lane_operand(&mut self, ty: &Type, elem: &Type, arg: &Type, span: Span) -> Result<bool, TypeError> {
+        let arg = self.resolve_named(&self.ctx.apply(arg));
+        match arg {
+            Type::SimdVector { .. } => self.unify(ty, &arg, span),
+            _ => self.unify_lane_scalar(elem, &arg, span),
         }
     }
 
