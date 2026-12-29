@@ -33,6 +33,14 @@ public func skip(reason: string) {}
 @native
 public func expect_fail() {}
 
+/// Fail this test when `text` isn't exactly `expected`, carrying on like a
+/// failed `check`. `expected` is a string literal the test runner writes:
+/// leave it out and `rask test --update` fills it in (std.testing/T21–T25).
+/// The compiler lowers the call, since the runner needs to know which
+/// literal it came from.
+@builtin
+public func expect_text(text: string, expected: string) {}
+
 /// Mark code that should never be reached. Panics if executed.
 @native
 @noreturn

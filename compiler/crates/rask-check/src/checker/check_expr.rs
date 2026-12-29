@@ -3957,6 +3957,10 @@ impl TypeChecker {
                 // std.fmt/D3/D4 on `print(x)` comes from the desugar pass, which
                 // rewrites each argument to `x.to_string()` — the same shape
                 // `{x}` becomes. Nothing to check here (#772).
+                if name == "expect_text" {
+                    self.check_expect_text_call(args, span);
+                    return Type::Unit;
+                }
                 for arg in args {
                     let ty = self.infer_expr(&arg.expr);
                     if name == "drop" {
@@ -4463,10 +4467,36 @@ impl TypeChecker {
         }
     }
 
+    /// `expect_text(text)` or `expect_text(text, "…")` (std.testing/T21,
+    /// T24): a string, then a literal the test runner can rewrite.
+    fn check_expect_text_call(&mut self, args: &[rask_ast::expr::CallArg], span: Span) {
+        if args.is_empty() || args.len() > 2 {
+            self.errors.push(TypeError::ArityMismatch { expected: 2, found: args.len(), span });
+        }
+        if let Some(text) = args.first() {
+            let ty = self.infer_expr(&text.expr);
+            if let Err(e) = self.unify(&Type::String, &ty, text.expr.span) {
+                self.errors.push(e);
+            }
+        }
+        if let Some(expected) = args.get(1) {
+            if !matches!(expected.expr.kind, ExprKind::String(_)) {
+                self.errors.push(TypeError::ExpectTextMisuse {
+                    why: super::errors::ExpectTextMisuse::NotLiteral,
+                    span: expected.expr.span,
+                });
+            }
+            self.infer_expr(&expected.expr);
+        }
+        for extra in args.iter().skip(2) {
+            self.infer_expr(&extra.expr);
+        }
+    }
+
     pub(super) fn is_builtin_function(&self, name: &str) -> bool {
         matches!(name, "println" | "print" | "panic" | "todo" | "unreachable"
             | "assert" | "debug" | "format"
-            | "skip" | "expect_fail" | "drop")
+            | "skip" | "expect_fail" | "expect_text" | "drop")
     }
 
 

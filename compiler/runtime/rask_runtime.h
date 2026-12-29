@@ -1461,6 +1461,10 @@ int  rask_test_run(void (*fn)(void), const char *name);
 void rask_test_skip(const char *reason);
 void rask_test_skip_flag(void);
 void rask_test_expect_fail(void);
+// `expect_text(actual, "…")` (std.testing/T21): `written` is 0 when the call
+// left the literal out. `site` names the call for the runner.
+void rask_test_expect_text(const RaskStr *actual, const RaskStr *expected,
+                           int64_t written, int64_t site);
 void rask_bench_run(void (*fn)(void), const char *name);
 void rask_test_json_escaped(const char *s);
 

@@ -57,6 +57,13 @@ pub mod own_names;
 pub mod parse_runtime;
 
 pub use builder::BlockBuilder;
+
+/// What an `expect_text` call passes the runtime as its site, so the test
+/// runner can map a reported text back to the call it rewrites: the call's
+/// file id and start offset.
+pub fn expect_text_site(call: rask_ast::Span) -> i64 {
+    ((call.file_id as i64) << 32) | call.start as i64
+}
 pub use closures::optimize_all_closures;
 pub use const_free::{add_const_free, CONST_FREE_FN};
 
