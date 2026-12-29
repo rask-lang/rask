@@ -19,6 +19,8 @@ pub enum TaskBound {
     Link,
     /// Only ever answered by `side_bound` and `holds_rack`.
     Rack,
+    /// Only ever answered by `holds_view`.
+    View,
     /// A struct, enum or interface declared `@local` (mem.resources/RL1,
     /// type.interfaces/TR17).
     Marked(TypeId),
@@ -39,6 +41,8 @@ enum BoundMode {
     Cut,
     /// Does it hold a `Local` box.
     LocalBoxes,
+    /// Does it hold a `[T]`.
+    Views,
 }
 
 /// MN3/XC3: an `T implements Interface` block, as the conformance table remembers
@@ -3708,6 +3712,12 @@ impl TypeTable {
         self.task_bound_inner(ty, &mut Vec::new(), BoundMode::Racks).is_some()
     }
 
+    /// Whether a value of this type is or holds a `[T]`, however deep: in a
+    /// field, a `Vec`'s elements or a type argument.
+    pub fn holds_view(&self, ty: &Type) -> bool {
+        self.task_bound_inner(ty, &mut Vec::new(), BoundMode::Views).is_some()
+    }
+
     /// Whether a value of this type has to be walked as it leaves for another
     /// task: for racks to cut (mem.racks/RK24), or for a closure that captured
     /// a link, a `Local` box or a `@local` value (conc.sync/SH7). It holds a
@@ -3906,7 +3916,7 @@ impl TypeTable {
             }
         }
         let generic = |base: &str, args: &[GenericArg], seen: &mut Vec<TypeId>| match base {
-            "Link" => (!matches!(mode, BoundMode::Racks | BoundMode::Cut | BoundMode::LocalBoxes))
+            "Link" => (!matches!(mode, BoundMode::Racks | BoundMode::Cut | BoundMode::LocalBoxes | BoundMode::Views))
                 .then_some(TaskBound::Link),
             "Rack" => match mode {
                 BoundMode::Side | BoundMode::Racks | BoundMode::Cut => Some(TaskBound::Rack),
@@ -3916,7 +3926,7 @@ impl TypeTable {
                 BoundMode::Task => args.iter().find_map(|a| match a {
                     GenericArg::Type(t) => self.task_bound_inner(t, &mut Vec::new(), BoundMode::LocalBoxes),
                 }),
-                BoundMode::LocalBoxes => args.iter().find_map(|a| match a {
+                BoundMode::LocalBoxes | BoundMode::Views => args.iter().find_map(|a| match a {
                     GenericArg::Type(t) => self.task_bound_inner(t, seen, mode),
                 }),
             },
@@ -3928,6 +3938,7 @@ impl TypeTable {
             }),
         };
         match ty {
+            Type::ArrayView(_) if mode == BoundMode::Views => Some(TaskBound::View),
             Type::Named(id) => self.def_task_bound(*id, seen, mode),
             Type::UnresolvedNamed(name) => {
                 self.type_names.get(name).and_then(|&id| self.def_task_bound(id, seen, mode))

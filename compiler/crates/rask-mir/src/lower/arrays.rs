@@ -189,7 +189,15 @@ impl<'a> MirLowerer<'a> {
                 let (op, _) = self.lower_expr(&end.expr)?;
                 let op = self.as_i64(op);
                 match through.expr.kind {
-                    ExprKind::Bool(true) => self.binop(BinOp::Add, op, MirOperand::Constant(MirConst::Int(1)), MirType::I64),
+                    // `..=m` names element `m` as the last one, so `m` must be
+                    // an index. Checked before the `+ 1`, which wraps for `usize.MAX`.
+                    ExprKind::Bool(true) => {
+                        let below = self.cast_u64(op.clone());
+                        let limit = self.cast_u64(len.clone());
+                        let inside = self.binop(BinOp::Lt, below, limit, MirType::Bool);
+                        self.guard(inside, "rask_panic_index", vec![op.clone(), len.clone()]);
+                        self.binop(BinOp::Add, op, MirOperand::Constant(MirConst::Int(1)), MirType::I64)
+                    }
                     _ => op,
                 }
             }

@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a `[T]` cut from a local that reaches somewhere the local
+// doesn't (E1018, type.arrays/AR4).
+//
+// A `[T]` owns none of its elements. Handing one through a function that
+// returns it, storing it in a caller's collection, sending it down a channel
+// or giving it to a detached thread all let it outlive the array it reads.
+import thread.Thread
+
+func pass(s: [i64]) -> [i64] {
+    return s[..1]
+}
+
+func through_a_call() -> [i64] {
+    let v = Vec.from([1, 2, 3])
+    // ERROR: this returns a `[T]` cut from `v` [E1018]
+    return pass(v)
+}
+
+func into_callers_vec(mutate out: Vec<[i64]>) {
+    let v = Vec.from([1, 2, 3])
+    // ERROR: `out` outlives `v`, so it can't hold a `[T]` cut from it [E1018]
+    out.push(v[..2])
+}
+
+func into_callers_map(mutate m: Map<i64, [i64]>) {
+    let v = Vec.from([1, 2, 3])
+    // ERROR: `m` outlives `v`, so it can't hold a `[T]` cut from it [E1018]
+    m.insert(1, v[..])
+}
+
+func down_a_channel() {
+    mut (tx, rx) = Channel<[i64]>.buffered(4)
+    {
+        let v = Vec.from([1, 2, 3])
+        // ERROR: this sends a `[T]` cut from `v` to another task [E1018]
+        tx.send(v[..2])!
+    }
+    println(rx.receive()![0])
+}
+
+func to_a_detached_thread(s: [i64]) {
+    Thread.spawn {
+        // ERROR: `s` views the caller's array, which may be gone before the task runs [E1018]
+        println(s[0])
+    }.detach()
+}
+
+// THE FIX: hand over the array itself.
+func the_fix(mutate out: Vec<Vec<i64>>) {
+    let v = Vec.from([1, 2, 3])
+    out.push(v)
+}
+
+func main() {
+    println(through_a_call()[0])
+    mut out: Vec<[i64]> = Vec.new()
+    into_callers_vec(mutate out)
+    mut m: Map<i64, [i64]> = Map.new()
+    into_callers_map(mutate m)
+    down_a_channel()
+    to_a_detached_thread(Vec.from([1, 2]))
+    mut owned: Vec<Vec<i64>> = Vec.new()
+    the_fix(mutate owned)
+}

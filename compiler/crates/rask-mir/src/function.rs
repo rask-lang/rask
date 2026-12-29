@@ -817,6 +817,9 @@ pub struct DeclaredParam {
     /// `Vec`'s elements or a type argument. MIR's `Vec` doesn't say what it
     /// holds, so the checker's answer rides here.
     pub holds_rack: bool,
+    /// Its declared type is or holds a `[T]`, however deep: what the caller
+    /// handed in points into the caller's variables (type.arrays/AR4).
+    pub holds_view: bool,
     /// What a `mutate` parameter passed by pointer points at: its local is
     /// a `Ptr`, and this is the type the program wrote (`mutate s: Rack<T>`).
     pub pointee: Option<MirType>,

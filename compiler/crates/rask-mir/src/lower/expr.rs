@@ -1891,7 +1891,9 @@ impl<'a> MirLowerer<'a> {
             }
         }
         if let MirOperand::Local(id) = &op {
-            if matches!(self.ctx.lookup_raw_type(expr.id).as_deref(), Some(rask_types::Type::ArrayView(_))) {
+            // A value holding one (`Vec<[T]>`, a struct with a `[T]` field)
+            // counts too: what it points into dies the same way.
+            if self.ctx.lookup_raw_type(expr.id).is_some_and(|t| self.ctx.type_defs.holds_view(&t)) {
                 self.builder.note_array_view(*id);
             }
         }
@@ -7424,7 +7426,7 @@ impl<'a> MirLowerer<'a> {
         if let Some(array) = write_back {
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: None,
-                func: FunctionRef::reading("rask_vec_copy_back"),
+                func: FunctionRef::reading("rask_vec_copy_back").writing_into(1),
                 args: vec![view, array],
             }));
         }

@@ -481,6 +481,17 @@ impl FunctionRef {
         Self { shape: Some(shape), ..self }
     }
 
+    /// This call, overwriting argument `i`'s storage in place.
+    pub fn writing_into(self, i: u8) -> Self {
+        let shape = self.shape.unwrap_or_else(CallShape::no_receiver).writing_into(i);
+        Self { shape: Some(shape), ..self }
+    }
+
+    /// The argument whose storage this call overwrites in place, if any.
+    pub fn writes_into(&self) -> Option<usize> {
+        self.shape.and_then(|s| s.writes_into())
+    }
+
     /// Does this call write through the raw pointer it is handed first?
     pub fn writes_pointee(&self) -> bool {
         self.shape.is_some_and(|s| s.writes_pointee())

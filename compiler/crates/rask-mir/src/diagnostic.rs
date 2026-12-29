@@ -2387,9 +2387,18 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         format!("`{}` outlives `{}`, so it can't hold a `[T]` cut from it", place, pointee),
                         format!("store `{}` itself", pointee),
                     ),
+                    // A `[T]` parameter: what it views is the caller's.
+                    PointerSink::Task(capture) if capture == pointee => (
+                        format!("`{}` views the caller's array, which may be gone before the task runs", capture),
+                        "take the array itself (`take v: Vec<T>`) and cut the `[T]` inside the task".to_string(),
+                    ),
                     PointerSink::Task(capture) => (
                         format!("`{}` views part of `{}` and can't cross into a task", capture, pointee),
                         format!("move `{}` into the task and cut the `[T]` there", pointee),
+                    ),
+                    PointerSink::Sent => (
+                        format!("this sends a `[T]` cut from `{}` to another task", pointee),
+                        format!("send the elements in a `Vec`, or `{}` itself", pointee),
                     ),
                 };
                 Diagnostic::error(headline)
@@ -2397,9 +2406,9 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_primary(self.span, format!("views part of `{}`", pointee))
                     .with_fix(fix)
                     .with_why(
-                        "a `[T]` doesn't own its elements, so it can't outlive the array it was cut from. \
-                         One cut from a parameter can be returned; the caller still has the array \
-                         [type.arrays/AR4]",
+                        "a `[T]` doesn't own its elements, so it can't outlive the array it was cut from, \
+                         and another task can't hold one. One cut from a parameter can be returned; the \
+                         caller still has the array [type.arrays/AR4]",
                     )
             }
 
@@ -2420,6 +2429,11 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         format!("`{}` points into `{}` and can't cross into a task", capture, pointee),
                         format!("the task may still run after `{}` is gone", pointee),
                         format!("move `{}` into the task instead, or share it through a `Shared`", pointee),
+                    ),
+                    PointerSink::Sent => (
+                        format!("this sends a pointer into `{}` to another task", pointee),
+                        format!("the receiving task may still run after `{}` is gone", pointee),
+                        format!("send `{}` itself, or share it through a `Shared`", pointee),
                     ),
                 };
                 Diagnostic::error(headline)

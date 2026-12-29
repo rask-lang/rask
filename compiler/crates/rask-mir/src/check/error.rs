@@ -1022,6 +1022,8 @@ pub enum PointerSink {
     Place(String),
     /// Into a task, as this capture.
     Task(String),
+    /// To another task, through a channel.
+    Sent,
 }
 
 /// How a link escapes its rack's scope. Drives the E0379 copy.

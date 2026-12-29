@@ -28,6 +28,25 @@ func eat(take s: [i64]) {
     println(s.len())
 }
 
+struct Cell {
+    n: i64
+}
+
+// A `mut` binding of a view can be rebound, but still not written through.
+func rebound_still_read_only(v: Vec<Vec<i64>>) {
+    mut vs = v[..]
+    // ERROR: this writes through a `[T]`, which is read-only [E1019]
+    vs[0].push(9)
+}
+
+func with_over_view(c: Vec<Cell>) {
+    mut cs = c[..]
+    // ERROR: `with` over an element of a `[T]`, which is read-only [E1019]
+    with cs[0] as e {
+        e.n = 7
+    }
+}
+
 // THE FIX: write through the Vec.
 func the_fix(mutate v: Vec<i64>) {
     v[0] = 7
@@ -42,5 +61,7 @@ func main() {
     bump_all(v)
     clear(mutate v)
     eat(v)
+    rebound_still_read_only(Vec.from([Vec.from([1])]))
+    with_over_view(Vec.from([Cell(n: 1)]))
     the_fix(mutate v)
 }

@@ -166,6 +166,8 @@ pub struct Program {
     pub pointer_returns: pointers::PointerReturns,
     /// The parameters whose raw pointer each function writes a new one over.
     pub pointer_stores: pointers::PointerStores,
+    /// The `[T]` parameters each function stores into another parameter.
+    pub pointer_keeps: pointers::PointerKeeps,
     /// Per function, which parameters are declared `deleting`.
     pub deleting: HashMap<FuncId, Vec<bool>>,
     /// What calling each closure body deletes of what its caller holds.
@@ -187,12 +189,20 @@ impl Program {
         let edges = Edges::new(fields);
         let frames: Vec<Frame> = fns.iter().filter(|f| !f.blocks.is_empty()).map(|f| Frame::new(f, target)).collect();
         let replaces = replaces_of(fns, target);
-        let (pointer_stores, pointer_returns) = {
-            let none = (pointers::PointerStores::new(), pointers::PointerReturns::new());
-            let known = pointers::Known { replaces: &replaces, stores: &none.0, bodies: &bodies, returns: &none.1, modes, fields: edges.fields() };
+        let (pointer_stores, pointer_returns, pointer_keeps) = {
+            let none = (pointers::PointerStores::new(), pointers::PointerReturns::new(), pointers::PointerKeeps::new());
+            let known = pointers::Known {
+                replaces: &replaces,
+                stores: &none.0,
+                bodies: &bodies,
+                returns: &none.1,
+                keeps: &none.2,
+                modes,
+                fields: edges.fields(),
+            };
             let stores = pointers::stores_of(&frames, &known);
-            let returns = pointers::returns_of(&frames, &pointers::Known { stores: &stores, ..known });
-            (stores, returns)
+            let (returns, keeps) = pointers::returns_of(&frames, &pointers::Known { stores: &stores, ..known });
+            (stores, returns, keeps)
         };
         let rack_params: HashMap<FuncId, Vec<bool>> = fns
             .iter()
@@ -230,6 +240,7 @@ impl Program {
             capture_writes,
             pointer_returns,
             pointer_stores,
+            pointer_keeps,
             replaces,
             reads: reads_of(fns, target, &bodies),
             bodies,
@@ -2343,6 +2354,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
         stores: &program.pointer_stores,
         bodies: &program.bodies,
         returns: &program.pointer_returns,
+        keeps: &program.pointer_keeps,
         modes,
         fields: program.edges.fields(),
     };

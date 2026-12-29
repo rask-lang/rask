@@ -1420,6 +1420,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         S::Return => rask_mir::check::error::PointerSink::Return,
                         S::Place(p) => rask_mir::check::error::PointerSink::Place(p),
                         S::Task(t) => rask_mir::check::error::PointerSink::Task(t),
+                        S::Sent => rask_mir::check::error::PointerSink::Sent,
                     };
                     (K::PointerEscapes { pointee, into, view }, at)
                 }

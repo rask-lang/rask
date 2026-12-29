@@ -34,7 +34,34 @@ use crate::{BlockId, LocalId, MirOperand, MirRValue, MirStmt, MirStmtKind, MirTe
 
 /// For each function with a body, the parameters (by position, the
 /// receiver first) that what it returns can point into.
-pub type PointerReturns = HashMap<FuncId, BTreeSet<usize>>;
+pub type PointerReturns = HashMap<FuncId, Returns>;
+
+/// What a function's result can point into, by parameter position.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Returns {
+    /// The parameter's own storage: `v[1..]` of `v: Vec<T>`.
+    pub storage: BTreeSet<usize>,
+    /// What a `[T]` the parameter holds points into: `s` itself of
+    /// `s: [T]`, or a cut of it.
+    pub held: BTreeSet<usize>,
+}
+
+/// For each function with a body, the `[T]` parameters whose pointers it
+/// stores into another parameter, as (from, into): `out.push(s)` of
+/// `func keep(s: [T], mutate out: Vec<[T]>)` is (0, 1).
+pub type PointerKeeps = HashMap<FuncId, BTreeSet<(usize, usize)>>;
+
+/// The stand-in for what the `[T]`s parameter `i` holds point into: the
+/// caller's variables, which have no name here.
+fn lent(i: usize) -> LocalId {
+    LocalId(u32::MAX - i as u32)
+}
+
+/// The parameter a stand-in from `lent` stands for.
+fn lent_by(l: LocalId) -> Option<usize> {
+    let i = (u32::MAX - l.0) as usize;
+    (i < 1024).then_some(i)
+}
 
 /// For each function with a body, the parameters whose raw pointer it
 /// stores a new one over (`self.base = realloc(…)`).
@@ -47,6 +74,7 @@ pub(super) struct Known<'a> {
     pub stores: &'a PointerStores,
     pub bodies: &'a HashSet<FuncId>,
     pub returns: &'a PointerReturns,
+    pub keeps: &'a PointerKeeps,
     pub modes: &'a Modes,
     pub fields: &'a crate::FieldTypes,
 }
@@ -112,6 +140,8 @@ enum Event {
     Write { into: BTreeSet<LocalId>, at: (BlockId, usize), span: Span },
     InitOverLive { pointee: LocalId, at: Span },
     Stored { param: LocalId, into: BTreeSet<LocalId>, value: Option<LocalId>, at: Span },
+    /// Handed to a call that sends it to another task (`tx.send(x)`).
+    Sent { into: BTreeSet<LocalId>, value: Option<LocalId>, at: Span },
     Returned { into: BTreeSet<LocalId>, value: Option<LocalId>, at: Span },
 }
 
@@ -125,9 +155,12 @@ struct Walk<'f, 'a> {
     scope_ends: HashMap<(BlockId, usize), Vec<LocalId>>,
     /// Which statements hand a variable on, as the move check sees them.
     moves: crate::check::Frame<'f>,
-    /// The locals holding a `[T]`, whose pointer also dies when the
-    /// elements under it are written (type.arrays/AR5).
+    /// The locals that are or hold a `[T]`, whose pointer also dies when
+    /// the elements under it are written (type.arrays/AR5).
     arrays: HashSet<LocalId>,
+    /// Where pointers stand at entry: each parameter holding a `[T]`
+    /// points into what the caller lent it.
+    entry: State,
 }
 
 impl<'f, 'a> Walk<'f, 'a> {
@@ -164,7 +197,14 @@ impl<'f, 'a> Walk<'f, 'a> {
                 scope_ends.entry(end).or_default().extend(ending);
             }
         }
-        Walk { frame, known, lenders, scope_ends, moves: crate::check::move_frame(func, known.modes), arrays: array_locals(func) }
+        let mut entry = State::default();
+        for (i, p) in func.params.iter().enumerate() {
+            if func.declared_params.iter().any(|d| d.local == p.id && d.holds_view) {
+                entry.into.insert(p.id, BTreeSet::from([lent(i)]));
+            }
+        }
+        let arrays = array_locals(func, entry.into.keys().copied());
+        Walk { frame, known, lenders, scope_ends, moves: crate::check::move_frame(func, known.modes), arrays, entry }
     }
 
     fn ty(&self, l: LocalId) -> Option<&MirType> {
@@ -245,7 +285,18 @@ impl<'f, 'a> Walk<'f, 'a> {
         let locals = args.iter().enumerate().filter_map(|(j, a)| Some((j, uses::operand_local(a)?)));
         if callee.func_id().is_some_and(|id| self.known.bodies.contains(&id)) {
             let Some(from) = callee.func_id().and_then(|id| self.known.returns.get(&id)) else { return BTreeSet::new() };
-            return locals.filter(|(j, _)| from.contains(j)).flat_map(|(_, a)| self.through_arg(state, a)).collect();
+            return locals
+                .flat_map(|(j, a)| {
+                    let mut s = BTreeSet::new();
+                    if from.storage.contains(&j) {
+                        s.extend(self.through_arg(state, a));
+                    }
+                    if from.held.contains(&j) {
+                        s.extend(self.of(state, a));
+                    }
+                    s
+                })
+                .collect();
         }
         if callee.is_extern() || !callee.points_into_args {
             return BTreeSet::new();
@@ -305,8 +356,11 @@ impl<'f, 'a> Walk<'f, 'a> {
         }
 
         // What changes or ends a variable a pointer points into.
+        // `vv[0].push(x)` resizes a temporary holding the element; what
+        // points into the element points into `vv`, so that is what dies.
         for (r, word, via) in frame.resizes(stmt, self.known.replaces) {
-            self.kill(state, r.root, PointerLoss::Resized { operation: word, via: via.map(|v| v.name(self.known.modes)) }, stmt.span);
+            let r = self.root(r.root).unwrap_or(r.root);
+            self.kill(state, r, PointerLoss::Resized { operation: word, via: via.map(|v| v.name(self.known.modes)) }, stmt.span);
         }
         // A resource handed a new block (`a.grow()` reallocating `a.base`)
         // freed or moved the old one.
@@ -331,6 +385,20 @@ impl<'f, 'a> Walk<'f, 'a> {
             };
             if let Some(r) = into_array {
                 self.kill_arrays(state, r, stmt.span);
+            }
+            // A `mutate` argument may have its elements written by the callee,
+            // and `a.sort()` on a fixed array copies the sorted view back.
+            if let MirStmtKind::Call { func: callee, args, .. } = &stmt.kind {
+                let modes = self.known.modes.of(callee);
+                let written = args.iter().enumerate().filter(|(j, _)| {
+                    callee.writes_into() == Some(*j)
+                        || modes.and_then(|m| m.get(*j)).is_some_and(|m| *m == rask_ast::ty::ParamMode::Mutate)
+                });
+                for (_, a) in written {
+                    if let Some(a) = uses::operand_local(a) {
+                        self.kill_arrays(state, self.root(a).unwrap_or(a), stmt.span);
+                    }
+                }
             }
         }
         for v in self.moves.moves(&stmt.kind) {
@@ -469,11 +537,37 @@ impl<'f, 'a> Walk<'f, 'a> {
                     .filter(|(j, _)| *j > 0 && keeps_arg(self.known.modes, callee, *j))
                     .flat_map(|(_, a)| self.op_of(state, a))
                     .collect();
+                // A task on the other end may outlive anything here.
+                if callee.effects().crosses_task {
+                    for (_, a) in args.iter().enumerate().filter(|(j, _)| *j > 0 && keeps_arg(self.known.modes, callee, *j)) {
+                        let into = self.op_of(state, a);
+                        if !into.is_empty() {
+                            report(Event::Sent { into, value: uses::operand_local(a), at: stmt.span });
+                        }
+                    }
+                }
+                let mut stored: Vec<(LocalId, BTreeSet<LocalId>, Option<LocalId>)> = Vec::new();
                 if let (Some(MirOperand::Local(recv)), false) = (args.first(), kept.is_empty()) {
                     if !keeps_arg(self.known.modes, callee, 0) {
-                        let to = self.root(*recv).unwrap_or(*recv);
-                        state.into.entry(to).or_default().extend(kept);
+                        let value = args.iter().enumerate().skip(1).find(|(j, _)| keeps_arg(self.known.modes, callee, *j));
+                        stored.push((*recv, kept, value.and_then(|(_, a)| uses::operand_local(a))));
                     }
+                }
+                // `keep(s, out)` whose body stores `s` into `out`.
+                let keeps = callee.func_id().and_then(|id| self.known.keeps.get(&id));
+                for &(from, into) in keeps.into_iter().flatten() {
+                    let (Some(a), Some(MirOperand::Local(to))) = (args.get(from), args.get(into)) else { continue };
+                    stored.push((*to, self.op_of(state, a), uses::operand_local(a)));
+                }
+                for (to, from, value) in stored {
+                    if from.is_empty() {
+                        continue;
+                    }
+                    let to = self.root(to).unwrap_or(to);
+                    if func.params.iter().any(|p| p.id == to) {
+                        report(Event::Stored { param: to, into: from.clone(), value, at: stmt.span });
+                    }
+                    state.into.entry(to).or_default().extend(from);
                 }
             }
             _ => {}
@@ -485,7 +579,7 @@ impl<'f, 'a> Walk<'f, 'a> {
         let func = self.frame.func;
         let index: HashMap<BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
         let mut entry: Vec<Option<State>> = vec![None; func.blocks.len()];
-        entry[index[&func.entry_block]] = Some(State::default());
+        entry[index[&func.entry_block]] = Some(self.entry.clone());
         let mut work = vec![func.entry_block];
         let through = |bi: usize, state: &mut State, report: &mut dyn FnMut(Event)| {
             let block = &func.blocks[bi];
@@ -552,46 +646,57 @@ pub(super) fn stores_of(frames: &[Frame], known: &Known) -> PointerStores {
     }
 }
 
-/// Which parameters each function's returned pointers can point into,
-/// worked out over the calls between bodies from "none", so recursion
-/// settles on what some path actually returns.
-pub(super) fn returns_of(frames: &[Frame], known: &Known) -> PointerReturns {
+/// Which parameters each function's returned pointers can point into, and
+/// which `[T]` parameters it stores into another, worked out over the calls
+/// between bodies from "none", so recursion settles on what some path
+/// actually does.
+pub(super) fn returns_of(frames: &[Frame], known: &Known) -> (PointerReturns, PointerKeeps) {
     let mut returns = PointerReturns::new();
-    let frames: Vec<&Frame> = frames.iter().filter(|f| may_hold(Some(&f.func.ret_ty))).collect();
+    let mut keeps = PointerKeeps::new();
     loop {
         let mut changed = false;
-        for frame in &frames {
-            let known = Known { returns: &returns, ..*known };
+        for frame in frames {
+            let func = frame.func;
+            let returning = may_hold(Some(&func.ret_ty));
+            let viewing = func.declared_params.iter().any(|d| d.holds_view);
+            if !returning && !viewing {
+                continue;
+            }
+            let known = Known { returns: &returns, keeps: &keeps, ..*known };
             let walk = Walk::new(frame, &known);
             let mut from = BTreeSet::new();
-            walk.run(&mut |e| {
-                if let Event::Returned { into, .. } = e {
-                    from.extend(into);
+            let mut kept = BTreeSet::new();
+            walk.run(&mut |e| match e {
+                Event::Returned { into, .. } if returning => from.extend(into),
+                Event::Stored { param, into, .. } => {
+                    let Some(j) = func.params.iter().position(|p| p.id == param) else { return };
+                    kept.extend(into.into_iter().filter_map(lent_by).filter(|i| *i != j).map(|i| (i, j)));
                 }
+                _ => {}
             });
-            let params: BTreeSet<usize> = frame
-                .func
-                .params
-                .iter()
-                .enumerate()
-                .filter(|(_, p)| from.contains(&p.id))
-                .map(|(i, _)| i)
-                .collect();
-            if !params.is_empty() && returns.get(&frame.func.id) != Some(&params) {
-                returns.insert(frame.func.id, params);
+            let ret = Returns {
+                storage: func.params.iter().enumerate().filter(|(_, p)| from.contains(&p.id)).map(|(i, _)| i).collect(),
+                held: from.iter().filter_map(|l| lent_by(*l)).collect(),
+            };
+            if ret != Returns::default() && returns.get(&func.id) != Some(&ret) {
+                returns.insert(func.id, ret);
+                changed = true;
+            }
+            if !kept.is_empty() && keeps.get(&func.id) != Some(&kept) {
+                keeps.insert(func.id, kept);
                 changed = true;
             }
         }
         if !changed {
-            return returns;
+            return (returns, keeps);
         }
     }
 }
 
-/// The locals holding a `[T]`: those lowering marked, and the variables
-/// they are copied into (`let s = v[..2]`).
-fn array_locals(func: &crate::MirFunction) -> HashSet<LocalId> {
-    let mut out: HashSet<LocalId> = func.array_views.iter().copied().collect();
+/// The locals that are or hold a `[T]`: those lowering marked, the
+/// parameters given, and the variables they are copied into (`let s = v[..2]`).
+fn array_locals(func: &crate::MirFunction, params: impl Iterator<Item = LocalId>) -> HashSet<LocalId> {
+    let mut out: HashSet<LocalId> = func.array_views.iter().copied().chain(params).collect();
     loop {
         let before = out.len();
         for s in func.blocks.iter().flat_map(|b| &b.statements) {
@@ -631,7 +736,12 @@ pub(super) fn check(frame: &Frame, known: &Known, capture_uses: &HashMap<FuncId,
             None => walk.named(l),
         }
     };
-    let name = |l: LocalId| frame.name_of(l).unwrap_or_else(|| "a value".to_string());
+    // What a `[T]` parameter was cut from is the caller's; the message
+    // names the parameter.
+    let name = |l: LocalId| {
+        let l = lent_by(l).and_then(|i| func.params.get(i)).map_or(l, |p| p.id);
+        frame.name_of(l).unwrap_or_else(|| "a value".to_string())
+    };
     // The binding a temporary was read out of names it in a message.
     let shown = |l: LocalId| frame.name_of(l).or_else(|| walk.root(l).and_then(|r| frame.name_of(r)));
     let held: Vec<(&crate::Hold, LocalId, HashSet<(BlockId, usize)>)> = func
@@ -644,7 +754,6 @@ pub(super) fn check(frame: &Frame, known: &Known, capture_uses: &HashMap<FuncId,
     let arrays = &walk.arrays;
     let mut found = Vec::new();
     let mut seen: HashSet<(Option<String>, LocalId)> = HashSet::new();
-    let mut states: HashMap<LocalId, (LocalId, PointerLoss, Span)> = HashMap::new();
     // The deaths are read from the state at the use; collect them in the
     // reporting pass.
     let mut dead_at_use = Vec::new();
@@ -668,8 +777,14 @@ pub(super) fn check(frame: &Frame, known: &Known, capture_uses: &HashMap<FuncId,
             let i = func.params.iter().position(|p| p.id == param);
             let taken = i.is_some_and(|i| func.param_modes.get(i) == Some(&ParamMode::Take));
             if let (false, Some(p)) = (taken, into.into_iter().find(|p| dies(*p))) {
-                let view = value.is_some_and(|v| arrays.contains(&v));
+                let view = value.is_some_and(|v| arrays.contains(&v)) || arrays.contains(&param);
                 found.push(Finding::PointerEscapes { pointee: name(p), into: PointerSink::Place(name(param)), view, at });
+            }
+        }
+        Event::Sent { into, value, at } => {
+            if let Some(p) = into.into_iter().next() {
+                let view = value.is_some_and(|v| arrays.contains(&v));
+                found.push(Finding::PointerEscapes { pointee: name(p), into: PointerSink::Sent, view, at });
             }
         }
         Event::Returned { into, value, at } => {
@@ -679,7 +794,6 @@ pub(super) fn check(frame: &Frame, known: &Known, capture_uses: &HashMap<FuncId,
             }
         }
     });
-    let _ = &mut states;
     // A use reports the death the reporting pass saw; run it again keeping
     // the state, since the event carries only the local.
     if !dead_at_use.is_empty() {
@@ -770,7 +884,7 @@ impl<'f, 'a> Walk<'f, 'a> {
         let func = self.frame.func;
         let index: HashMap<BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
         let mut entry: Vec<Option<State>> = vec![None; func.blocks.len()];
-        entry[index[&func.entry_block]] = Some(State::default());
+        entry[index[&func.entry_block]] = Some(self.entry.clone());
         let mut work = vec![func.entry_block];
         while let Some(b) = work.pop() {
             let bi = index[&b];

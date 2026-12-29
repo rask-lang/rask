@@ -3330,6 +3330,12 @@ impl TypeChecker {
                         if method == "read" && self.expr_is_shared(object)
                 );
                 guard_elem_types.insert(binding.name.clone(), elem_ty.clone());
+                if indexes && self.place_through_view(&binding.source) {
+                    self.errors.push(TypeError::ArrayViewWrite {
+                        how: super::errors::ArrayViewWriteKind::With,
+                        span: binding.source.span,
+                    });
+                }
                 // An element of a read-only binding is read-only too: the
                 // block writes it back into the source. `with m[1] as p
                 // { p.x = 9 }` on a `let m` changed `m`.
@@ -9325,14 +9331,12 @@ impl TypeChecker {
         let pending = std::mem::take(&mut self.pending_mutations);
         for pm in pending {
             // type.arrays/AR6: a `[T]` on the way reads only, whatever the
-            // root binding allows.
-            let through_view = pm.call.is_none()
-                && pm.steps.iter().any(|id| {
-                    self.node_types
-                        .get(id)
-                        .is_some_and(|t| matches!(self.resolve_named(&self.ctx.apply(t)), Type::ArrayView(_)))
-                });
-            if through_view {
+            // root binding allows, so this comes before the `mut` exemption:
+            // `mut vs = v[..]; vs[0].clear()` emptied an element of `v`. Steps
+            // run from the write outward, and a pointer or link met before the
+            // view means the write lands in what that points at.
+            let through_view = self.steps_through_view(pm.steps.iter().copied());
+            if through_view && pm.call.as_ref().is_none_or(|call| self.call_mutates_receiver(call)) {
                 self.errors.push(TypeError::ArrayViewWrite { how: super::errors::ArrayViewWriteKind::Assign, span: pm.span });
                 continue;
             }
@@ -9356,13 +9360,10 @@ impl TypeChecker {
             // A method call writes only if the method does, and a link on the
             // way means it writes the node, not this binding.
             if let Some(call) = &pm.call {
-                let recv = self.resolve_named(&self.ctx.apply(&call.recv));
-                if matches!(recv, Type::Var(_) | Type::Error)
-                    || !self.method_mutates_self_ty_under(&recv, &call.method, &call.bounds)
-                    || self.link_node_type(&recv).is_some()
-                {
+                if !self.call_mutates_receiver(call) {
                     continue;
                 }
+                let recv = self.resolve_named(&self.ctx.apply(&call.recv));
                 let through_link = pm.steps.iter().any(|id| {
                     self.node_types
                         .get(id)
@@ -9401,6 +9402,37 @@ impl TypeChecker {
                 super::BindingKind::Mut | super::BindingKind::MutateParam => {}
             }
         }
+    }
+
+    /// Whether a place reaches its root through a `[T]`, with no pointer or
+    /// link in between to take the write elsewhere.
+    fn place_through_view(&self, place: &Expr) -> bool {
+        let steps = std::iter::successors(Self::place_object(place), |e| Self::place_object(e)).map(|e| e.id);
+        self.steps_through_view(steps)
+    }
+
+    /// The same, over a place's steps from the write outward.
+    fn steps_through_view(&self, steps: impl Iterator<Item = NodeId>) -> bool {
+        for id in steps {
+            let Some(t) = self.node_types.get(&id) else { continue };
+            let t = self.resolve_named(&self.ctx.apply(t));
+            match t {
+                Type::ArrayView(_) => return true,
+                Type::RawPtr(_) => return false,
+                _ if self.link_node_type(&t).is_some() => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Whether a deferred method call writes its receiver. A link receiver
+    /// writes the node it names, not the place holding the link.
+    fn call_mutates_receiver(&mut self, call: &super::PendingCall) -> bool {
+        let recv = self.resolve_named(&self.ctx.apply(&call.recv));
+        !matches!(recv, Type::Var(_) | Type::Error)
+            && self.method_mutates_self_ty_under(&recv, &call.method, &call.bounds)
+            && self.link_node_type(&recv).is_none()
     }
 
     /// A write to a name bound out of another value. The receiver of a

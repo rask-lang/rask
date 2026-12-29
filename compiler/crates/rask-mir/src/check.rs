@@ -523,6 +523,8 @@ pub enum PointerSink {
     Place(String),
     /// A task, as this capture.
     Task(String),
+    /// Another task, through a channel.
+    Sent,
 }
 
 /// What keeps a container entry in place while a delete could remove it.

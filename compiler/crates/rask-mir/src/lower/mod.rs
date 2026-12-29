@@ -6042,6 +6042,7 @@ impl<'a> MirLowerer<'a> {
                 cloneable: declared_ty.is_some_and(|t| ctx.declared_cloneable(t)),
                 deleting: param.is_deleting,
                 holds_rack: checked_param.as_ref().is_some_and(|t| ctx.type_defs.holds_rack(t)),
+                holds_view: checked_param.as_ref().is_some_and(|t| ctx.type_defs.holds_view(t)),
                 pointee: scalar_mutate.then(|| param_ty.clone()),
                 lent_by: None,
                 moves_here,

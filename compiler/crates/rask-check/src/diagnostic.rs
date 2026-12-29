@@ -3315,6 +3315,14 @@ impl ToDiagnostic for crate::TypeError {
             ArrayViewWrite { how, span } => {
                 use crate::checker::ArrayViewWriteKind as W;
                 match how {
+                    W::With => Diagnostic::error("`with` over an element of a `[T]`, which is read-only")
+                        .with_code("E1019")
+                        .with_primary(*span, "the block writes this element back when it ends")
+                        .with_fix("index the element to read it, or use `with` on the array it was cut from")
+                        .with_why(
+                            "a `with` binding is written back into its source, and a `[T]` only \
+                             reads. Many of them can view one array at once [type.arrays/AR4, AR6]",
+                        ),
                     W::Assign | W::ForMutate => Diagnostic::error(if *how == W::Assign {
                         "this writes through a `[T]`, which is read-only"
                     } else {
