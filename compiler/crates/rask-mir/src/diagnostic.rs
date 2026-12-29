@@ -2527,10 +2527,11 @@ fn local_label(ty: &str, marked: &str) -> String {
 }
 
 /// The label on the read that makes a write under a view wrong. A read that
-/// sits above the write is reached again by the loop around both.
+/// sits above the write runs after it anyway: on a loop's next pass, or in an
+/// `ensure` at block exit.
 fn read_again(name: &str, read: Span, write: Span) -> String {
     if read.start < write.start {
-        format!("`{name}` is read here again on the loop's next pass, after the write")
+        format!("`{name}` is read here, and this runs again after the write")
     } else {
         format!("`{name}` is still read here, after the write")
     }
