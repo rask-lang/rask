@@ -356,6 +356,9 @@ pub enum Finding {
         write: bool,
         at: Span,
     },
+    /// `h.u = *n`: the payload taken out of a box `root` holds, into
+    /// something other than the place holding the box (mem.heap/HP3).
+    BoxTakenFromPart { path: String, root: String, at: Span },
     /// A view into a parameter the caller still owns, returned.
     /// An element a container lends, handed to the caller.
     LentReturned { view: crate::View, at: Span },
@@ -2076,6 +2079,13 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
             // A temporary copy of a part (`_3 = _2` ahead of `return _3`) is
             // that part still; a named one settles where it's bound.
             let (dst, b) = match &stmt.kind {
+                // What a box holds is read in place (mem.heap/HP3): naming
+                // it (`let c = *hb`) leaves the box owing its `drop`.
+                MirStmtKind::Assign { rvalue: MirRValue::Field { base: MirOperand::Local(b), .. }, .. }
+                    if func.locals.iter().any(|x| x.id == *b && matches!(x.ty, MirType::Heap(_))) =>
+                {
+                    continue;
+                }
                 MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base: MirOperand::Local(b), .. } } => (dst, b),
                 MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(b)) }
                     if frame.part_of.contains_key(b) && !frame.keeps(*dst) =>
@@ -2531,6 +2541,7 @@ fn check_moves(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> V
         | Finding::ViewStored { at, .. }
         | Finding::BoxHolderChanged { at, .. }
         | Finding::PartMissing { at, .. }
+        | Finding::BoxTakenFromPart { at, .. }
         | Finding::EnsureNeedsMoved { at, .. }
         | Finding::ViewReturned { at, .. }
         | Finding::LentReturned { at, .. }

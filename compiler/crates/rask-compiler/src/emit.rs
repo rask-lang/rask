@@ -984,6 +984,33 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     if matches!(view.kind, rask_mir::ViewKind::Element { .. })
                         && parts.iter().any(|(a, p)| a == at && *p == view.path))
             });
+            // `xs[0] = *n` with `n` the box at `xs[1].next` is one mistake:
+            // replacing what holds the box `n` reads. The payload handed to
+            // the write as a view is the same line said again.
+            let replaced: Vec<(String, rask_ast::Span)> = found
+                .iter()
+                .filter_map(|x| match x {
+                    Finding::BoxHolderChanged { view, at, .. } => {
+                        Some((format!("*{}", view.bound.as_ref().map_or(&view.path, |(name, _)| name)), *at))
+                    }
+                    _ => None,
+                })
+                .collect();
+            found.retain(|x| {
+                !matches!(x, Finding::ViewStored { view, at, .. }
+                    if replaced.iter().any(|(p, w)| *p == view.path && w.start <= at.start && at.end <= w.end))
+            });
+            // `mut taken = *next` is refused as a writable view: the binding
+            // is the mistake. What the rest of the body then does with
+            // `taken`, read as a holder of `next`'s box, is that line again.
+            let refused: Vec<String> = found
+                .iter()
+                .filter_map(|x| match x {
+                    Finding::ViewMutable { view, .. } => view.bound.as_ref().map(|(name, _)| name.clone()),
+                    _ => None,
+                })
+                .collect();
+            found.retain(|x| !matches!(x, Finding::BoxHolderChanged { holder, .. } if refused.contains(holder)));
             found
         })
         .collect();
@@ -1336,6 +1363,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (kind, at)
                 }
+                Finding::BoxTakenFromPart { path, root, at } => (K::BoxTakenFromPart { path, root }, at),
                 Finding::ViewStored { view, into, at, kept } => {
                     let into = sink_of(into);
                     (

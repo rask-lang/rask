@@ -19,6 +19,10 @@ pub struct FieldMove {
     /// way; a refill pairing (`let old = p.f`, then `p.f = …`) leaves this
     /// `None`.
     pub bound: Option<crate::View>,
+    /// `rest = *next`, `h.t = *n`: a box this frame doesn't own outright
+    /// gives its payload up only to the assignment that writes over the
+    /// box, which the ownership check confirms.
+    pub walk: bool,
 }
 
 /// A linear part a pattern matched without naming it.

@@ -547,9 +547,27 @@ impl BlockBuilder {
         defs.iter().any(|d| match d {
             None => true,
             Some(crate::MirRValue::Use(crate::MirOperand::Local(src))) => self.reads_elsewhere_within(*src, depth - 1),
+            // The payload of a value a call just made (`work.pop()? as hb`,
+            // `maybe(3)!`) is this frame's: nothing else holds the temporary.
+            Some(crate::MirRValue::Field { base: crate::MirOperand::Local(b), .. }) => !self.made_by_call(*b),
             Some(crate::MirRValue::Field { .. } | crate::MirRValue::Deref(_)) => true,
             _ => false,
         })
+    }
+
+    /// `t` is an unnamed temporary whose only definition is a call that
+    /// hands back a value of its own, not a view.
+    fn made_by_call(&self, t: LocalId) -> bool {
+        let f = &self.function;
+        if f.locals.iter().any(|l| l.id == t && l.name.is_some()) || f.views.contains_key(&t) {
+            return false;
+        }
+        let mut defs = f.blocks.iter().flat_map(|b| &b.statements).filter(|s| crate::analysis::uses::stmt_def(s) == Some(t));
+        let first = defs.next();
+        defs.next().is_none()
+            && first.is_some_and(|s| {
+                matches!(&s.kind, crate::MirStmtKind::Call { dst: Some(d), func, .. } if *d == t && !func.returns_a_view())
+            })
     }
 
     pub fn borrow_capture(&mut self, capture: crate::BorrowedCapture) {

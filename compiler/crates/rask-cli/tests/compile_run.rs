@@ -8540,7 +8540,7 @@ fn error_field_view_stored_says_why_it_stays() {
         "swap a replacement in: `let items = src.items`, then `src.items = …`",
         "`src` is borrowed: the caller still owns it",
         "A `take src` parameter could give `src.items` away",
-        "`h` is a `Heap`: it hands out what it holds only whole",
+        "`h` is a `Heap`: what it holds is read in place, and leaves the box only by `mut x = *h`",
         "`c` is a `@resource` `Conn`: it moves whole",
         "`push` takes `src.items`, which `src` still holds",
         "`push` takes `t.0`, which `t` still holds",

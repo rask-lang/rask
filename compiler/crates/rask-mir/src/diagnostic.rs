@@ -242,6 +242,25 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 )
             }
 
+            BoxTakenFromPart { path, root } => {
+                let copy = if path.starts_with('*') { format!("({path}).clone()") } else { format!("{path}.clone()") };
+                Diagnostic::error(format!("`{path}` can't move out: the box belongs to `{root}`"))
+                    .with_code("E0873")
+                    .with_primary(self.span, format!("this takes what's in a box `{root}` holds, and leaves the box empty"))
+                    .with_note(format!(
+                        "a box inside `{root}` gives its payload up only to a write over the place that \
+                         holds it, as `cur = *next` does walking a list"
+                    ))
+                    .with_fix(format!("copy the payload with `{copy}`"))
+                    .with_why(
+                        "the box stays in the value that holds it, and that value frees it, and what it \
+                         holds, with itself. Writing over the place that holds the box takes the empty \
+                         box away in the same step; anything else leaves a hole in the value \
+                         [mem.heap/HP3, mem.ownership/O12, O14]"
+                            .to_string(),
+                    )
+            }
+
             MutableFieldView { binding, path, field_ty, root, kept: Some(kept) } => {
                 use crate::check::error::KeptWhole;
                 // `mut body = req.body` takes the field; `req` was lent.
@@ -279,6 +298,8 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
             }
 
             MutableFieldView { binding, path, field_ty, .. } => {
+                // `*n.push(…)` would push to `n` and read the result.
+                let place = if path.starts_with('*') { format!("({path})") } else { path.clone() };
                 Diagnostic::error(format!(
                     "`{}` and `{}` would be the same `{}`, both writable",
                     binding, path, field_ty
@@ -289,7 +310,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     "work through the field — `{}.push(…)` reaches the same storage \
                      without a second name — or ask for a separate value with \
                      `mut {} = {}.clone()`",
-                    path, binding, path
+                    place, binding, place
                 ))
                 .with_why(
                     "reading a field gives a view that lives until the block ends, \
@@ -364,18 +385,14 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         format!("swap a replacement in: `let {name} = {path}`, then `{path} = …`, and hand on `{name}`")
                     }
                 });
+                // `*hb.clone()` clones the box, not what it holds.
+                let copy = if path.starts_with('*') { format!("({path}).clone()") } else { format!("{path}.clone()") };
                 let fix = kept_fix.unwrap_or_else(|| match bound {
                     Some((name, _)) if name == path => format!("hand on a copy: `{name}.clone()`"),
-                    Some((name, _)) => format!(
-                        "bind a separate value: `let {} = {}.clone()`",
-                        name, path
-                    ),
+                    Some((name, _)) => format!("bind a separate value: `let {name} = {copy}`"),
                     None => match into {
-                        Sink::Place { place: target, .. } => format!(
-                            "store a separate value: `{} = {}.clone()`",
-                            target, path
-                        ),
-                        _ => format!("use a separate value: `{}.clone()`", path),
+                        Sink::Place { place: target, .. } => format!("store a separate value: `{target} = {copy}`"),
+                        _ => format!("use a separate value: `{copy}`"),
                     },
                 });
                 let mut d = Diagnostic::error(headline)
@@ -756,7 +773,11 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 // `if o? as t { keep.push(t) }`: the part was named through a
                 // binding of `o`'s value, and that name is gone where `o` is
                 // read again, so the read side talks about `o`.
-                let bound = path.split('.').next().filter(|first| first != root);
+                // `*hb`, a box's payload, is a part of `hb` written out.
+                let bound = path
+                    .split('.')
+                    .next()
+                    .filter(|first| first.strip_prefix('*').unwrap_or(first) != root);
                 let part = match bound {
                     Some(_) => format!("part of `{root}`"),
                     None => format!("`{path}`"),
@@ -2385,7 +2406,7 @@ fn kept_whole_note(kept: &crate::check::error::KeptWhole, root: &str, path: &str
             "`{root}` is a `@resource` `{ty}`: it moves whole, and only `{ty}`'s own \
              `take self` methods take it apart"
         ),
-        KeptWhole::Heap => format!("`{root}` is a `Heap`: it hands out what it holds only whole"),
+        KeptWhole::Heap => format!("`{root}` is a `Heap`: what it holds is read in place, and leaves the box only by `mut x = *{root}`"),
         KeptWhole::Other => return None,
     })
 }
