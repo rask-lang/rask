@@ -804,7 +804,51 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             let step_at = |at: (usize, usize)| {
                 vec_calls.iter().find(|&&(c, p, _)| c == recv && p == at).map_or(VecStep::Unknown, |&(_, _, s)| s)
             };
+            // The vector can change only through the calls followed here
+            // while nothing else reaches it: not `grow(5, mutate v)`, not a
+            // closure holding `&v`, not a move of `v`. Anything else that
+            // names the vector, or an address of it, means where the rack
+            // sits isn't known.
+            let rooted = |l: LocalId| known.root(frame.place(l).root) == recv;
+            // Only a vector: a map's keys stay put whatever reaches it.
+            let is_vec = vec_calls.iter().any(|&(c, _, _)| c == recv);
+            let escaped = is_vec && func.blocks.iter().enumerate().any(|(bi, b)| {
+                b.statements.iter().enumerate().any(|(si, st)| {
+                    if !uses::stmt_uses(st).into_iter().any(rooted) {
+                        return false;
+                    }
+                    match &st.kind {
+                        MirStmtKind::Assign { rvalue: MirRValue::Ref(_), .. } | MirStmtKind::Drop { .. } => false,
+                        // A copy into another name for the same vector
+                        // (`v` bound from `Vec.new()`'s temporary).
+                        MirStmtKind::Assign { dst, rvalue: MirRValue::Use(_) } if rooted(*dst) => false,
+                        MirStmtKind::Call { args, .. } => {
+                            !vec_calls.iter().any(|&(c, p, _)| c == recv && p == (bi, si))
+                                || args.iter().skip(1).filter_map(uses::operand_local).any(rooted)
+                        }
+                        _ => true,
+                    }
+                })
+            });
+            // A rack taken back out stays out only while what took it is
+            // left alone until the take: `v.push(unwrap(back))` puts it
+            // back in.
+            let kept_out = |at: (usize, usize)| -> bool {
+                let MirStmtKind::Call { dst: Some(d), .. } = &func.blocks[at.0].statements[at.1].kind else { return false };
+                !func.blocks.iter().enumerate().any(|(bi, b)| {
+                    b.statements.iter().enumerate().any(|(si, st)| {
+                        let p = (bi, si);
+                        let held = |l: LocalId| known.root(l) == known.root(*d);
+                        let rename = matches!(&st.kind, MirStmtKind::Assign { dst, rvalue: MirRValue::Use(_) } if held(*dst));
+                        p != at && p != taken && !comes_before(p, at) && !comes_before(taken, p) && !rename
+                            && uses::stmt_uses(st).into_iter().any(held)
+                    })
+                })
+            };
             let followed = |put: (usize, usize)| -> Option<LinkLoss> {
+                if escaped {
+                    return Some(LinkLoss::ElementFreed);
+                }
                 let between: Vec<(usize, usize)> = vec_calls
                     .iter()
                     .filter(|&&(c, p, _)| c == recv && p != put && p != taken && !comes_before(p, put) && !comes_before(taken, p))
@@ -816,6 +860,12 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 steps.sort_unstable();
                 for si in steps {
                     pos = pos.after(step_at((put.0, si)), &constant);
+                    if pos == Slot::Out {
+                        if !kept_out((put.0, si)) {
+                            pos = Slot::Lost;
+                        }
+                        break;
+                    }
                 }
                 pos.taken_by(step_at(taken), &constant)
             };
@@ -828,7 +878,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                     });
                     match (index, at) {
                         (Some(i), Some(at)) if alone && same_index(i, at) => Some(LinkLoss::RackFreed),
-                        (Some(i), Some(at)) if alone && differs(i, at) => None,
+                        (Some(i), Some(at)) if alone && !escaped && differs(i, at) => None,
                         _ => followed(put),
                     }
                 })

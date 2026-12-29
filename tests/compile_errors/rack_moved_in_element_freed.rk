@@ -12,11 +12,27 @@
 // order right after the put: a push or pop moves the end, an insert or
 // remove at a constant index moves the indexes past it (#2520). Past any
 // other call (`swap`, an index known only at run time), writing over any
-// element may free the rack. A key that is provably another leaves the
+// element may free the rack. So too when the vector is handed on with
+// `mutate` (to a function or a closure), or when what a pop took out is
+// used before the write: it may have gone back in. A key that is provably another leaves the
 // link good, as does a write before the rack went in.
 import memory.Rack
 
 struct Conn { fd: i64 }
+
+func grow(n: i64, mutate v: Vec<Rack<Conn>>) {
+    mut x: Rack<Conn> = Rack.new()
+    let _ = x.insert(Conn(fd: n))
+    v.push(x)
+}
+
+func shove(mutate v: Vec<Rack<Conn>>) {
+    v.insert(0, Rack.new())
+}
+
+func back_in(take x: Rack<Conn>?) -> Rack<Conn> {
+    return x ?? Rack.new()
+}
 
 func pushed() {
     mut r: Rack<Conn> = Rack.new()
@@ -150,6 +166,70 @@ func try_pushed() {
     println("{a.fd}")
 }
 
+// `grow` pushes behind the checker's back, so the pop takes that rack,
+// not `r`, and `v[0]` is `r`.
+func grown_elsewhere() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    grow(5, mutate v)
+    let back = v.pop()
+    if v.len() > 0 {
+        v[0] = Rack.new()
+    }
+    // ERROR: `a` may point into a rack that was freed [E0328]
+    println("{a.fd} {back != none}")
+}
+
+// The same through a closure.
+func grown_by_closure() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    let more = |mutate w: Vec<Rack<Conn>>| {
+        w.push(Rack.new())
+    }
+    v.push(r)
+    more(mutate v)
+    let back = v.pop()
+    if v.len() > 0 {
+        v[0] = Rack.new()
+    }
+    // ERROR: `a` may point into a rack that was freed [E0328]
+    println("{a.fd} {back != none}")
+}
+
+// `shove` inserts in front, so `r` moves to index 1.
+func shoved_elsewhere() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(Rack.new())
+    v[0] = r
+    shove(mutate v)
+    if v.len() > 1 {
+        v[1] = Rack.new()
+    }
+    // ERROR: `a` may point into a rack that was freed [E0328]
+    println("{a.fd}")
+}
+
+// Popped out, then pushed straight back in.
+func put_back() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    let back = v.pop()
+    v.push(back_in(back))
+    if v.len() > 0 {
+        v[0] = Rack.new()
+    }
+    // ERROR: `a` may point into a rack that was freed [E0328]
+    println("{a.fd}")
+}
+
 func left_alone() {
     mut r: Rack<Conn> = Rack.new()
     let a = r.insert(Conn(fd: 1))
@@ -219,5 +299,9 @@ func main() {
     shifted_up()
     removed_unordered()
     try_pushed()
+    grown_elsewhere()
+    grown_by_closure()
+    shoved_elsewhere()
+    put_back()
     left_alone()
 }
