@@ -702,6 +702,11 @@ pub struct TypedProgram {
     /// GC1/GC18: the copies of functions checked per call, and the functions
     /// they replace. `typecheck` swaps them into the program.
     pub gradual: super::gradual::GradualCopies,
+    /// GC17: the functions with untyped parameters that no call reached.
+    /// Checked as written and kept in the program, so every check that reads
+    /// the program sees them, but never lowered: what depends on an untyped
+    /// parameter has no type until a call gives it one.
+    pub waiting_for_a_call: std::collections::HashSet<NodeId>,
     /// See `rask_resolve::ResolvedProgram::comptime_params`.
     pub comptime_params: std::collections::HashSet<SymbolId>,
     /// See `ResolvedProgram::entry`.

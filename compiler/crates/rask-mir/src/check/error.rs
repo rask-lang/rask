@@ -868,6 +868,20 @@ pub enum OwnershipErrorKind {
         inner: Box<OwnershipErrorKind>,
         inner_span: Span,
     },
+
+    /// mem.value/CP5 per instantiation (#2518): a generic body uses a value
+    /// again after handing it on, fine where its type copies (`Pair<T>` at
+    /// `T = i32`), and this call makes it one over 16 bytes, which moves.
+    /// Reported at the call, since the call is what made it wrong.
+    MovesInGenericInstance {
+        /// Generic functions from the call down to the one with the problem.
+        chain: Vec<String>,
+        /// `T = i128`.
+        type_args: String,
+        /// What re-checking the body found, and where in the body.
+        inner: Box<OwnershipErrorKind>,
+        inner_span: Span,
+    },
 }
 
 /// Where a resource handed on by `ConsumeLentPart` still lives.

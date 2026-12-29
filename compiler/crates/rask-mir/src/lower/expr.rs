@@ -3899,6 +3899,7 @@ impl<'a> MirLowerer<'a> {
             bound: None,
             mutable: false,
             kind,
+            by_instance: self.ctx.moves_by_instance(expr.id),
         };
         self.builder.note_view(dst, view);
         self.expr_views.insert(expr.id, dst);
@@ -3956,8 +3957,11 @@ impl<'a> MirLowerer<'a> {
             _ => &ty,
         };
         // A link copies. A field of type `T` is judged by the generic body,
-        // which can't tell.
-        if !self.ctx.declared_moves(expr.id) || self.ctx.is_copy(read) || self.ctx.is_link_type(&ty) {
+        // which can't tell. One the body copies and this instance moves (a
+        // `Pair<T>` field at `T = i128`) is a view here, blamed on the call
+        // (type.generics/G1b).
+        let by_instance = self.ctx.moves_by_instance(expr.id);
+        if !(self.ctx.declared_moves(expr.id) || by_instance) || self.ctx.is_copy(read) || self.ctx.is_link_type(&ty) {
             return;
         }
         // The receiver of a `.clone()` that is a byte copy stands in for the
@@ -4036,6 +4040,7 @@ impl<'a> MirLowerer<'a> {
             bound: None,
             mutable: false,
             kind: crate::ViewKind::Field,
+            by_instance,
         };
         self.builder.note_view(*t, view);
         self.expr_views.insert(expr.id, *t);
@@ -4136,6 +4141,7 @@ impl<'a> MirLowerer<'a> {
             bound: None,
             mutable: false,
             kind: crate::ViewKind::Element { holder, lender },
+            by_instance: self.ctx.moves_by_instance(expr.id),
         };
         self.builder.note_view(*t, view);
         self.expr_views.insert(expr.id, *t);
@@ -5075,6 +5081,7 @@ impl<'a> MirLowerer<'a> {
                                     bound: None,
                                     mutable: false,
                                     kind: crate::ViewKind::Field,
+                                    by_instance: false,
                                 };
                                 self.builder.note_view(tmp, view);
                             }

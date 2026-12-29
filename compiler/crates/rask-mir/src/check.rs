@@ -185,8 +185,11 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
     }
     // A borrowed param whose type isn't known to be Copy (a `T` with no Copy
     // bound counts, type.generics/G1a) can't be returned or handed to a
-    // `take`: that would make a second owner (#2154).
-    if !handing_on && d.declared == rask_check::CopyVerdict::Copy {
+    // `take`: that would make a second owner (#2154). One the body declares
+    // Copy still can't when this instance's type moves: a `Pair<T>` at
+    // `T = i128` (type.generics/G1b).
+    let moves_here = matches!(func.moving_locals.get(&l), Some(rask_check::MoveCause::AtInstance(_)));
+    if !handing_on && d.declared == rask_check::CopyVerdict::Copy && !moves_here {
         return None;
     }
     let i = func.params.iter().position(|p| p.id == l)?;
@@ -279,8 +282,10 @@ pub enum Finding {
     BoundMidChain { name: String, ty: String, at: Span, next_test: Span },
     /// A value the frame doesn't own handed on: a parameter without
     /// `take`, or a closure's capture.
-    /// `to` is the callee's symbol when a call took it.
-    GaveAwayBorrowed { name: String, at: Span, owner: Lender, to: Option<String>, again: bool },
+    /// `to` is the callee's symbol when a call took it. `by_instance`: it
+    /// moves only at this generic instance's type, which copies in the body
+    /// as written (`MoveCause::AtInstance`).
+    GaveAwayBorrowed { name: String, at: Span, owner: Lender, to: Option<String>, again: bool, by_instance: bool },
     /// A resource read out of a place the frame doesn't own (a field of a
     /// borrowed parameter, a container's element, a rack node's field)
     /// handed on: closed, given away or returned, while the owner still
@@ -288,13 +293,13 @@ pub enum Finding {
     /// call took it, `returned` when a return did.
     GaveAwayPart { path: String, at: Span, holder: Holder, to: Option<String>, returned: bool },
     /// A value the frame doesn't own returned: its owner and the caller
-    /// would both hold it.
-    ReturnedBorrowed { name: String, at: Span, owner: Lender },
+    /// would both hold it. `by_instance` as for `GaveAwayBorrowed`.
+    ReturnedBorrowed { name: String, at: Span, owner: Lender, by_instance: bool },
     /// A `mutate` parameter handed on and not given a new value before a
     /// return, so the caller gets its variable back empty.
     /// `early`: the `try` whose early return leaves it empty, when that's
-    /// the exit at fault.
-    MutateLeftEmpty { name: String, consumed_at: Span, declared_at: Span, maybe: bool, early: Option<Span> },
+    /// the exit at fault. `by_instance` as for `GaveAwayBorrowed`.
+    MutateLeftEmpty { name: String, consumed_at: Span, declared_at: Span, maybe: bool, early: Option<Span>, by_instance: bool },
     /// A value that has to be consumed still held where the function ends,
     /// along every path (`maybe` false) or some. `heap` when it is a
     /// `Heap`, whose fix is `drop` rather than a consuming method.
@@ -355,6 +360,8 @@ pub enum Finding {
         /// The statement writes into the part, not reads it: `o.a.n = 5`.
         write: bool,
         at: Span,
+        /// The part moves only at this generic instance's type.
+        by_instance: bool,
     },
     /// `h.u = *n`: the payload taken out of a box `root` holds, into
     /// something other than the place holding the box (mem.heap/HP3).
@@ -831,6 +838,11 @@ impl Frame<'_> {
         self.func.moving_locals.get(&l).cloned().unwrap_or(rask_check::MoveCause::Unknown)
     }
 
+    /// Does `l` move only because of this generic instance's type?
+    fn by_instance(&self, l: LocalId) -> bool {
+        matches!(self.func.moving_locals.get(&l), Some(rask_check::MoveCause::AtInstance(_)))
+    }
+
     /// A temporary that is built, handed to closure calls and dropped, never
     /// kept: what it holds is passed on, not given away.
     fn only_passed_on(&self, t: LocalId) -> bool {
@@ -857,7 +869,14 @@ impl Frame<'_> {
     fn give(&self, v: LocalId, at: Span, to: Option<&str>, bi: usize, state: &mut State, report: &mut impl FnMut(Finding)) {
         if let Some(owner) = self.lender(v, true) {
             let again = runs_again(self.func, self.func.blocks[bi].id);
-            report(Finding::GaveAwayBorrowed { name: self.name_of(v), at, owner, to: to.map(str::to_string), again });
+            report(Finding::GaveAwayBorrowed {
+                name: self.name_of(v),
+                at,
+                owner,
+                to: to.map(str::to_string),
+                again,
+                by_instance: self.by_instance(v),
+            });
             return;
         }
         state.insert(v, Gone::Moved(at));
@@ -878,7 +897,7 @@ impl Frame<'_> {
     /// Return `v`. A parameter the caller still owns can't be returned.
     fn give_back(&self, v: LocalId, at: Span, state: &mut State, report: &mut impl FnMut(Finding)) {
         if let Some(owner) = self.lender(v, false) {
-            report(Finding::ReturnedBorrowed { name: self.name_of(v), at, owner });
+            report(Finding::ReturnedBorrowed { name: self.name_of(v), at, owner, by_instance: self.by_instance(v) });
             return;
         }
         state.insert(v, Gone::Moved(at));
@@ -946,6 +965,7 @@ impl Frame<'_> {
                     declared_at: d.at,
                     maybe: g.maybe_moved(),
                     early,
+                    by_instance: self.by_instance(d.local),
                 });
             }
         }
