@@ -2100,9 +2100,15 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
             // that part still; a named one settles where it's bound.
             let (dst, b) = match &stmt.kind {
                 // What a box holds is read in place (mem.heap/HP3): naming
-                // it (`let c = *hb`) leaves the box owing its `drop`.
+                // it (`let c = *hb`) leaves the box owing its `drop`. So does
+                // reading through a temporary that is another name for the
+                // box: `(*he)? as e` on a `Heap<Ev?>` reads the optional
+                // through one, and `match e` then paid `he`'s drop (#2524).
                 MirStmtKind::Assign { rvalue: MirRValue::Field { base: MirOperand::Local(b), .. }, .. }
-                    if func.locals.iter().any(|x| x.id == *b && matches!(x.ty, MirType::Heap(_))) =>
+                    if {
+                        let r = frame.root.get(b).copied().unwrap_or(*b);
+                        func.locals.iter().any(|x| x.id == r && matches!(x.ty, MirType::Heap(_)))
+                    } =>
                 {
                     continue;
                 }
