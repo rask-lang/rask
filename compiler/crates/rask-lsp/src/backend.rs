@@ -63,6 +63,9 @@ pub struct CompilationResult {
     pub diagnostics: Vec<rask_diagnostics::Diagnostic>,
     pub position_index: PositionIndex,
     pub sibling_decl_names: HashMap<String, SiblingFile>,
+    /// What `rask annotate` shows for the current file's functions, review
+    /// tier, empty unless the program typechecks (tool.annotate/AN3, AN5).
+    pub annotations: Vec<rask_annotate::Annotation>,
 }
 
 pub struct Backend {
@@ -165,7 +168,7 @@ impl Backend {
 }
 
 /// All outputs of one analysis pass.
-struct PipelineOutput {
+pub(crate) struct PipelineOutput {
     version: i32,
     source: String,
     line_index: LineIndex,
@@ -173,7 +176,7 @@ struct PipelineOutput {
     /// Full CompilationResult when every stage succeeded far enough to produce
     /// one. None means resolve failed — we still report diagnostics but leave
     /// the last good cache in place.
-    result: Option<CompilationResult>,
+    pub(crate) result: Option<CompilationResult>,
 }
 
 impl PipelineOutput {
@@ -197,7 +200,7 @@ impl PipelineOutput {
 ///
 /// Never panics on its own input as long as the compiler doesn't; the caller
 /// wraps this in `catch_unwind` as a backstop.
-fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOutput {
+pub(crate) fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOutput {
     let line_index = LineIndex::new(source);
     let mut diags = Vec::new();
 
@@ -347,9 +350,9 @@ fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOutput {
     }
 
     // --- Effects (CW1/CW2) ---
-    let (_effects, effect_warnings) =
+    let effect_report =
         rask_effects::infer_effects(&parse_result.decls, &stdlib_decls, &typed.call_targets(), &typed.c_macro_bodies, &[]);
-    for w in &effect_warnings {
+    for w in &effect_report.warnings {
         let d = rask_diagnostics::Diagnostic::warning(&w.message)
             .with_code(w.code)
             .with_primary(w.span, w.label.clone());
@@ -366,6 +369,17 @@ fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOutput {
     // in LSP context (parsed fresh by Parser::new which defaults to file_id 0).
     typed.span_types.retain(|&(_, _, file_id), _| file_id == 0);
 
+    let annotations = if type_errors.is_empty() {
+        // The whole program, not the leading slice: the checker swaps an
+        // untyped function for its copies at the end of `decls`. The
+        // current file is file 0 (`is_current_file_diagnostic`).
+        rask_annotate::annotate(&parse_result.decls, &typed, &effect_report.effects)
+            .into_iter()
+            .filter(|a| a.tier == rask_annotate::Tier::Review && a.span.file_id == 0)
+            .collect()
+    } else {
+        Vec::new()
+    };
     let result = CompilationResult {
         source: source.to_string(),
         line_index: line_index.clone(),
@@ -376,6 +390,7 @@ fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOutput {
         diagnostics: diags.clone(),
         position_index,
         sibling_decl_names,
+        annotations,
     };
 
     PipelineOutput {

@@ -376,6 +376,22 @@ fn main() {
                 process::exit(1);
             }
         }
+        "annotate" => {
+            if cmd_args.contains(&"--help") || cmd_args.contains(&"-h") {
+                help::print_annotate_help();
+                return;
+            }
+            let Some(path) = find_positional_arg(&cmd_args, 2, &["--diff"]) else {
+                eprintln!("{}: missing file or directory argument", output::error_label());
+                eprintln!("{}: {} {} {}", "Usage".yellow(), output::command("rask"), output::command("annotate"), output::arg("<file.rk | dir> [--diff <rev>] [--all] [--json]"));
+                process::exit(1);
+            };
+            let opts = commands::annotate::Options {
+                diff: extract_flag_value(&cmd_args, "--diff"),
+                all: cmd_args.contains(&"--all"),
+            };
+            commands::annotate::cmd_annotate(path, opts, format);
+        }
         "unsafe" => {
             if cmd_args.contains(&"--help") || cmd_args.contains(&"-h") {
                 help::print_unsafe_help();

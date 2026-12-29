@@ -1,5 +1,5 @@
 <!-- id: tool.annotate -->
-<!-- status: proposed -->
+<!-- status: in-progress -->
 <!-- summary: rask annotate — ghost text materialized as a read-only report for diffs, review, and terminals -->
 <!-- depends: compiler/effects.md, memory/parameters.md, memory/closures.md, concurrency/io-context.md, types/gradual-constraints.md, tooling/describe-schema.md -->
 
@@ -17,26 +17,25 @@ Annotations are computed when displayed and stored nowhere — the same lifecycl
 |------|-------------|
 | **AN1: View, not state** | Output goes to stdout, computed at display time. `rask annotate` never writes files, and its output is never an input to anything but eyes and the `--json` consumers |
 | **AN2: Report, not source** | Output is a line-numbered report (diagnostics-formatter style) with annotations in a right-hand gutter. It is deliberately **not** valid Rask — it cannot be committed, hand-edited, or left to go stale, and no comment form is reserved for it |
-| **AN3: One renderer** | Label text is shared with the IDE ghost layer, verbatim: `[blocks]` from `comp.effects`, `⟨pauses⟩` from `conc.io-context`, `[moves: x (T)]` from `mem.closures`, `mutate x` from `mem.parameters`. Annotate introduces no vocabulary of its |
-| **AN4: Deterministic** | Same source + same compiler → byte-identical output. Multiple annotations on one line render in fixed order — call-site modes, captures, match modes, inferred signature/context, effects, pause — joined with ` · ` |
+| **AN3: One renderer** | Label text is shared with the IDE ghost layer, verbatim, from one layer both read: `[blocks]` from `comp.effects`, `[moves: x (T)]` from `mem.closures`, `moves x` from `mem.parameters`, the copies from `type.gradual/IS3`. Annotate introduces no vocabulary of its own |
+| **AN4: Deterministic** | Same source + same compiler → byte-identical output. Multiple annotations on one line render in fixed order — call-site modes, captures, match modes, inferred signature/context, effects, pause — joined with ` · `. Labels on different expressions of one line go in source order |
 | **AN5: Clean check required** | Annotation data comes from the type-check, ownership, and effect passes. A file that doesn't check prints diagnostics instead |
 
 ```
 $ rask annotate src/round.rk
 
 src/round.rk
-   1 | func damage(p, amount) {                     « func damage(p: Link<Player>, amount: i32)
+   1 | func damage(p, amount) {                     « damage: (Link<Player>, i32)
    2 |     p.hp -= amount
    3 | }
    4 |
-   5 | func run_round(seed: i32) {                  « func run_round(seed: i32) -> void or Error · [blocks]
+   5 | func run_round(seed: i32) -> void or Error { « [blocks]
    6 |     mut player = Player.new(seed)
    7 |     apply_damage(mutate player, 10)
    8 |     let report = try http.post(STATS_URL, player.encode())
-     |                                              « ⟨pauses⟩
-   9 |     spawn { archive(report) }.detach()
-     |                                              « [moves: report (Response)]
-  10 | }
+   9 |     finish(report)                           « moves report
+  10 |     spawn { archive(player) }.detach()       « [moves: player (Player)]
+  11 | }
 ```
 
 ## What Gets Annotated
@@ -45,18 +44,20 @@ Not every ghost earns a place in a diff. The cut:
 
 | Rule | Description |
 |------|-------------|
-| **TR1: Review tier (default)** | Information where a wrong assumption changes what the code does to data or when it runs: mutation, consumption, suspension, I/O, hidden dependencies |
+| **TR1: Review tier (default)** | Information where a wrong assumption changes what the code does to data or to the outside world: consumption, I/O, what a closure carries off, hidden dependencies |
 | **TR2: Full tier (`--all`)** | Everything the IDE ghosts, including pure comprehension aids — types, scopes, optimizer decisions |
 | **TR3: Proved only** | Annotate shows what the compiler proved, never what it guessed. `type.gradual/IS3` applies verbatim: an untyped function renders as the copies that exist, never as an interface name guessed from shape |
 
 | Information | Rendering (source spec) | Tier |
 |-------------|------------------------|------|
 | a move at a take call site | `moves user` (`mem.parameters`; `mutate` is in source per PM4 — never annotated) | review |
-| Pause points | `⟨pauses⟩` (`conc.io-context`) | review |
-| Effects on function definitions | `[pure]`, `[blocks]`, `[blocks, async]`, … (`comp.effects` Ghost Text Format) | review |
+| Effects on function definitions | `[blocks]`, `[blocks, async]`, … (`comp.effects` Ghost Text Format) | review |
 | Carrying closure captures | `[moves: name (T)]`, `[copies: name (T)]` (`mem.closures`) | review |
 | Consuming match arms | `[takes]`, `[consumes]` (`type.enums`) | review |
-| Inferred private signatures | full signature on the `func` line (`type.gradual`) | review |
+| Inferred private signatures | the copies on the `func` line: `count: (Vec<i32>) -> usize, (string) -> usize` (`type.gradual/IS3`), sorted by their text so reordering calls changes nothing. An untyped function nobody calls has no copies (`type.gradual/GC17`) and shows `count: no callers`. A method whose bare `self` was inferred as `mutate self` or `take self` (`type.gradual/GC9`) shows it first: `damage: (mutate self, i32)`. A function whose parameters are all typed, whose `self` (if any) is written or only read, and whose inferred return type is exactly `void` isn't a sketch (`func main()`), so it gets no label; nor does a conformance method, which takes the interface's types (`type.gradual/GC24`). `-> T or _` leaves the error type out (`type.errors/ER39`), so it is labelled | review |
+| `[pure]` | (`comp.effects`) — on every function it is noise; a function that stops being pure shows in a diff as `[pure] → [blocks]` | full |
+| Pause points while a lock is held | `⟨pauses⟩` on a call that can pause inside a `with` block on a `Shared` (`conc.io-context`) | review |
+| Other pause points | `⟨pauses⟩` (`conc.io-context`) | full |
 | Inferred binding types | `: Vec<string>` | full |
 | Pointing closure captures | `[borrows: …]`, `[inline]` (`mem.closures`) | full |
 | Borrowing match arms | `[borrows]`, `[mutates]`, `[reads]` (`type.enums`) | full |
@@ -64,7 +65,7 @@ Not every ghost earns a place in a diff. The cut:
 | Optimizer decisions | `[clone elided → move]`, `[rc elided]`, `[fused loop]` | full |
 | Parameter names at positional calls | `name:` ghosts (`SYNTAX.md`) | full |
 
-The tier line is the same rule that keeps CORE_DESIGN's visibility bands honest: anything that mutates, consumes, suspends, or does I/O must be recoverable without an IDE — so it's review tier here.
+The tier line is the same rule that keeps CORE_DESIGN's visibility bands honest: anything that mutates, consumes or does I/O must be recoverable without an IDE, and so must a pause with a lock held — so it's review tier here. A mutated argument needs no label: `mutate` is written at the call. A mutated receiver isn't marked at the call (PM4 marks arguments), so an inferred `mutate self` is labelled on the method.
 
 ## Diff Mode
 
@@ -72,24 +73,24 @@ The PR-review case. `rask annotate --diff <rev>` takes a git revision and annota
 
 | Rule | Description |
 |------|-------------|
-| **DF1: Changed lines** | Output renders the diff hunks against `<rev>` with review-tier annotations in the gutter on added and context lines |
-| **DF2: Drift** | After the diff, a `drift:` section lists review-tier annotations that *changed* on lines the diff does **not** touch — a caller whose effect set, pause behavior, or inferred signature moved because a callee changed |
+| **DF1: Changed lines** | Output renders the diff hunks against `<rev>` with review-tier annotations in the gutter on added and context lines. A function whose effects or copies differ from `<rev>` shows `before → after` on its `func` line, or on the hunk's header when the hunk edits the body without showing the `func` line |
+| **DF2: Drift** | After the diff, a `drift:` section lists functions whose effects or copies *changed* though no hunk touches their body: a caller whose effects moved because a callee changed, or a function with a new copy because a caller passes a new type. `via` names the functions it calls directly whose effects changed too; a copy's cause is a caller, so it has none |
+| **DF4: Both sides check** | The code at `<rev>` is checked as well. If it doesn't check, the hunks still print and the drift section says it wasn't computed. A file new since `<rev>` has nothing to drift from |
 | **DF3: Diffable elaboration** | Because output is deterministic (AN4), CI can also diff two full `rask annotate --all` runs directly — the "elaborated view" is this command's output, not a separate artifact |
 
 ```
 $ rask annotate --diff main src/
 
 src/config.rk @@ -12,4 +12,5 @@
- -12 | func load_defaults() -> Config {
- +12 | func load_defaults() -> Config or Error {   « [pure] → [blocks]
- -13 |     return Config.builtin()
- +13 |     let data = try fs.read_text(DEFAULTS)  « ⟨pauses⟩
- +14 |     return try Config.parse(data)
-  15 | }
+ -12  | func load_defaults() -> Config {
+ +12  | func load_defaults() -> Config or Error {    « [pure] → [blocks]
+ -13  |     return Config.builtin()
+ +13  |     let data = try fs.read_text(DEFAULTS)
+ +14  |     return try Config.parse(data)
+  15  | }
 
 drift: unchanged lines whose meaning changed
-  src/server.rk:41   handle_request — [pure] → [blocks]      (via load_defaults)
-  src/server.rk:41   handle_request — now ⟨pauses⟩       (I/O reachable under Multitasking)
+  src/server.rk:41  handle_request — [pure] → [blocks]  (via load_defaults)
 ```
 
 DF2 is the piece even an IDE reviewer doesn't get: the IDE ghosts the buffer you have open, not the callers three files away whose behavior your change just altered.
@@ -98,17 +99,21 @@ DF2 is the piece even an IDE reviewer doesn't get: the IDE ghosts the buffer you
 
 | Rule | Description |
 |------|-------------|
-| **JS1: Versioned schema** | `--json` emits `{version, file, annotations: [...]}` following `tool.describe` conventions (version field, empty arrays over null) |
+| **JS1: Versioned schema** | `--json` emits `{version, files: [{file, annotations: [...]}]}` following `tool.describe` conventions (version field, empty arrays over null). A directory has many files. Diagnostics go to stderr, so stdout is the one document |
 | **JS2: Annotation record** | `{line, span: [start, end], kind, text, tier}`. Kinds: `param_mode`, `pause`, `effects`, `captures`, `match_mode`, `inferred_signature`, `binding_type`, `borrow_scope`, `optimization`, `param_name` |
-| **JS3: Drift record** | With `--diff`, adds `drift: [{file, line, function, kind, before, after, via}]` |
+| **JS3: Drift record** | `drift: [{file, line, function, kind, before, after, via: [...]}]` beside `files`. Empty without `--diff` |
 
 ```json
 {
   "version": 1,
-  "file": "src/game.rk",
-  "annotations": [
-    {"line": 8, "span": [214, 226], "kind": "pause", "text": "⟨pauses⟩", "tier": "review"},
-    {"line": 3, "span": [40, 46], "kind": "param_mode", "text": "own user", "tier": "review"}
+  "files": [
+    {
+      "file": "src/game.rk",
+      "annotations": [
+        {"line": 3, "span": [40, 44], "kind": "param_mode", "text": "moves user", "tier": "review"},
+        {"line": 8, "span": [190, 260], "kind": "effects", "text": "[blocks]", "tier": "review"}
+      ]
+    }
   ]
 }
 ```
@@ -129,12 +134,9 @@ The sidecar is the CI integration point: a PR bot consumes it to decorate the di
 ## Error Messages
 
 ```
-ERROR [tool.annotate/AN5]: cannot annotate — file does not typecheck
-   |
-   = annotations are computed from type, ownership, and effect analysis
-   = fix the errors below, then re-run
+<normal rask check diagnostics>
 
-<normal rask check diagnostics follow>
+error: can't annotate src/game.rk: 2 errors above. Annotations come from the type, ownership and effect passes, so the code has to check first
 ```
 
 ---
@@ -151,17 +153,27 @@ ERROR [tool.annotate/AN5]: cannot annotate — file does not typecheck
 
 **Why fold the "elaborated view" in?** An elaborated module view that reviewers diff instead of raw source was a candidate direction. But a canonical elaboration is exactly what `annotate --all` on a full file already is, given determinism (AN4). A second artifact with its own format would drift from the first.
 
-**The tier cut (TR1).** The review tier is derived from what a reviewer must not be wrong about: does this call change my data (`mutate`), destroy it (`[consumes]`), suspend mid-lock (`⟨pauses⟩`), touch the outside world (`[blocks]`), or depend on something not in the parameter list (`using`)? Types and scopes help you read faster; getting them wrong doesn't ship a bug past review the same way "didn't know that call was I/O" does.
+**The tier cut (TR1).** The review tier is derived from what a reviewer must not be wrong about: does this call destroy my data (`moves`, `[consumes]`), touch the outside world (`[blocks]`), or depend on something not in the parameter list (`using`)? Types and scopes help you read faster; getting them wrong doesn't ship a bug past review the same way "didn't know that call was I/O" does.
 
-**Drift (DF2) is the feature.** Annotated changed lines are convenience — the reviewer could have chased signatures by hand. Effect and pause drift on *untouched* lines is information no reading of the diff can produce, with any tooling, because the affected lines aren't in the diff. It's also cheap: effect inference is already transitive with fixed-point propagation (`comp.effects/FX2`), so "which functions' summaries changed between two revisions" falls out of comparing two effect maps.
+**Why most pause points are full tier.** A first draft put every `⟨pauses⟩` beside mutation. But a task can be preempted at any safe point (`conc.runtime/P1`), and cancelling a task asks it to stop rather than killing it at a pause (`conc.async/H4`), so a pause marker says nothing about atomicity or cleanup that a reviewer could act on; `[blocks]` on the function already says it does I/O. The one case where it matters is a pause with a lock held: `with` exists to make how long a lock is held visible, and an added `audit(k)` inside it stretches that across I/O with nothing on the line. So that case stays in the review tier until a warning covers it (#528).
+
+**Drift (DF2) is the feature.** Annotated changed lines are convenience — the reviewer could have chased signatures by hand. Effect and signature drift on *untouched* lines is information no reading of the diff can produce, with any tooling, because the affected lines aren't in the diff. It's also cheap: effect inference is already transitive with fixed-point propagation (`comp.effects/FX2`), so "which functions' summaries changed between two revisions" falls out of comparing two effect maps.
 
 **Explicit capture lists on cross-task closures** (the "surface it in source instead" direction): deferred, door open. the escape decision is the compiler's and a carried capture is consumed at its name, `mutate x` captures are already explicit — what's invisible is only capture *membership* and per-variable copy-vs-move, which the review tier covers. Adding explicit capture-list syntax stays possible without breaking anything (it would be optional annotation on existing syntax, same shape as the call-site-marker door in `mem.parameters`).
 
 ### Implementation Notes
 
-Cheapest first slice: effect labels. `rask-effects` already computes the map and `Effects::label()` already renders the exact ghost strings — it's unit-tested and has no callers. Precedent for the command shape: `rask unsafe` (`cmd_unsafe_report`), which dumps compiler-classified unsafe operations as grouped text or `--json` — the same "information without enforcement" surface this spec generalizes.
+The span→label layer is the `rask-annotate` crate. `rask annotate` (`rask-cli/src/commands/annotate.rs`) lays its labels out as a report, a diff or JSON; the LSP's `inlay_hints.rs` places the same labels in the editor. Diff mode checks `<rev>` from `git archive` in a temporary directory and compares the two label sets per function.
 
-The LSP inlay-hint provider and annotate should share one span→label layer (AN3 is a rule, not an aspiration): today `inlay_hints.rs` is hard-coded to inferred binding types, and every other ghost in this table is unimplemented on both surfaces. Building the shared layer once serves both.
+### Implementation Status
+
+| Label | Status |
+|-------|--------|
+| Effects, `[pure]` under `--all` | Implemented, report, diff, drift, JSON, editor |
+| Inferred private signatures and receiver modes | Implemented, including drift when a copy is added, removed or retyped |
+| `moves x` at `take` calls and `take self` receivers | Implemented |
+| Carrying closure captures | Implemented |
+| Consuming match arms (#2726), pauses while a lock is held (#2729), the full-tier rows other than `[pure]` | Not implemented |
 
 ### See Also
 
