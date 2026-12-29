@@ -955,10 +955,20 @@ impl ToDiagnostic for crate::TypeError {
             }
             NotDisplayableInInstance { ty, chain, at, call } => {
                 let made = chain.last().map(String::as_str).unwrap_or("?");
-                let generic = made.split('<').next().unwrap_or(made);
+                // `Pair<i64>.show` is the generic `Pair.show` at `i64`.
+                let mut depth = 0;
+                let generic: String = made
+                    .chars()
+                    .filter(|&c| {
+                        depth += (c == '<') as i32;
+                        let keep = depth == 0;
+                        depth -= (c == '>') as i32;
+                        keep
+                    })
+                    .collect();
                 let reached = match chain.first() {
-                    Some(outer) if chain.len() > 1 => format!("this call makes `{outer}`, which needs `{made}`"),
-                    _ => format!("this call makes `{made}`"),
+                    Some(outer) if chain.len() > 1 => format!("this makes `{outer}`, which needs `{made}`"),
+                    _ => format!("this makes `{made}`"),
                 };
                 let diag = Diagnostic::error(format!("`{ty}` does not implement `Displayable`"));
                 let diag = match call {
@@ -967,7 +977,7 @@ impl ToDiagnostic for crate::TypeError {
                         .with_secondary(*at, format!("`{ty}` has no `to_string()` for this to run")),
                     None => diag.with_primary(*at, format!("`{made}` renders a `{ty}`, which has no `to_string()`")),
                 };
-                diag.with_code("E0826")
+                diag.with_code("E1015")
                     .with_help(format!(
                         "`{generic}` renders this value at whatever types its call gives it, \
                          and the blocks that write `to_string` don't cover `{ty}`"

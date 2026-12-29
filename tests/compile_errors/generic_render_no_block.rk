@@ -24,6 +24,6 @@ func twice<T>(p: Pair<T>) -> string {
 
 func main() {
     println(show(Pair(a: "s")))
-    // ERROR: `Pair<i64>` does not implement `Displayable` [E0826]
+    // ERROR: `Pair<i64>` does not implement `Displayable` [E1015]
     println(show(Pair(a: 3i64)))
 }

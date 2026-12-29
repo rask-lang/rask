@@ -119,13 +119,16 @@ pub struct Monomorphizer<'a> {
     /// in it as a person reads them, outermost first. Reachability stops
     /// there.
     pub too_deep: Option<Vec<String>>,
-    /// The call being visited in a body that isn't an instance, the one an
-    /// instance it queues is reached through.
-    call_span: Option<rask_ast::Span>,
-    /// For each generic instance, by symbol, the call outside every
-    /// instance that the chain demanding it starts at: `show(Pair(a: 3))`
-    /// in `main` for `show<i64>` and for each instance `show<i64>` needs.
-    /// A mistake only the instance makes is the caller's (type.generics/G1b).
+    /// The innermost expression being visited: its span, and the nodes
+    /// whose recorded types say what it queues (`Site`).
+    site: Option<Site>,
+    /// For each generic instance, by symbol, the expression the chain
+    /// demanding it starts at: `show(Pair(a: 3))` in `main` for `show<i64>`,
+    /// and for each instance `show<i64>` needs at `show`'s own `T`. A mistake
+    /// only the instance makes is the caller's (type.generics/G1b). An
+    /// instance a generic body asks for at the same types whatever its `T`
+    /// (`show(Pair(a: 3i64))` inside `outer<T>`) starts a chain of its own,
+    /// at that call: no caller of `outer` chose those types.
     entered_at: HashMap<String, rask_ast::Span>,
     /// The first value an instance renders that no block renders (#2567).
     pub unrendered: Option<crate::Unrendered>,
@@ -322,6 +325,13 @@ fn register_method(
     method_table.insert(qualified, wrapped);
 }
 
+/// An expression being visited, for `Monomorphizer::entered_at`.
+struct Site {
+    span: rask_ast::Span,
+    /// The expression and, for a call, its receiver and arguments.
+    typed_by: Vec<NodeId>,
+}
+
 impl<'a> Monomorphizer<'a> {
     /// `conformance_interfaces` is the checker's: each `implements` block's
     /// interface by its own name, which decides how an operator conformance's
@@ -455,7 +465,7 @@ impl<'a> Monomorphizer<'a> {
             demanded_by: HashMap::new(),
             shown: HashMap::new(),
             too_deep: None,
-            call_span: None,
+            site: None,
             entered_at: HashMap::new(),
             unrendered: None,
             results: Vec::new(),
@@ -949,7 +959,7 @@ impl<'a> Monomorphizer<'a> {
                 key.push_str(crate::STAND_IN_SUFFIX);
             }
             self.current = Some((key.clone(), item.depth));
-            self.call_span = None;
+            self.site = None;
             self.records = crate::InstanceCalls::default();
             self.in_instance = !item.type_args.is_empty();
             self.instance_args = item.type_args.clone();
@@ -1800,10 +1810,13 @@ impl<'a> Monomorphizer<'a> {
             .into_iter()
             .find_map(|(id, span)| inst.render_without_body(id).map(|ty| (ty, span)))?;
         let mut chain = Vec::new();
+        // Up to where the chain was entered: an instance asked for at the
+        // same types whatever its parent's are started its own.
+        let entered = self.entered_at.get(key);
         let mut k = Some(key.to_string());
         while let Some(at) = k {
             chain.extend(self.shown.get(&at).cloned());
-            k = self.demanded_by.get(&at).cloned();
+            k = self.demanded_by.get(&at).filter(|p| self.entered_at.get(*p) == entered).cloned();
         }
         chain.reverse();
         let ty = self.typed.map_or_else(|| ty.to_string(), |t| t.types.display_type_names(&ty).to_string());
@@ -1874,10 +1887,15 @@ impl<'a> Monomorphizer<'a> {
                     None => b.ty.to_string(),
                 })
                 .collect();
-            self.shown.insert(key.clone(), format!("{}<{}>", name, args.join(", ")));
-            let entered = match &self.current {
+            let shown = self.shown_name(&name, &type_args, &args);
+            self.shown.insert(key.clone(), shown);
+            let from_parent = || match &self.current {
                 Some((parent, _)) if self.in_instance => self.entered_at.get(parent).copied(),
-                _ => self.call_span,
+                _ => None,
+            };
+            let entered = match &self.site {
+                Some(site) if !self.in_instance || !self.follows_instance(site) => Some(site.span),
+                _ => from_parent(),
             };
             if let Some(at) = entered {
                 self.entered_at.insert(key.clone(), at);
@@ -2000,7 +2018,67 @@ impl<'a> Monomorphizer<'a> {
         }
     }
 
+    /// An instance as a person reads it: `show<i64>`, and for a method the
+    /// type it is called on, `Pair<i64>.show`, not the symbol `Pair_show`.
+    /// `args` are `type_args` spelled out.
+    fn shown_name(&self, name: &str, type_args: &[TypeBinding], args: &[String]) -> String {
+        let method = self.method_table.get(name).and_then(|d| match &d.kind {
+            DeclKind::Fn(f) => Some(f.name.as_str()),
+            _ => None,
+        });
+        let (Some(owner), Some(method)) = (self.symbols.owners.get(name), method) else {
+            return format!("{}<{}>", name, args.join(", "));
+        };
+        let spelled = |param: &str| type_args.iter().position(|b| b.param == param).map(|i| args[i].clone());
+        let recv = owner.template.substitute(&|n| spelled(n).map(|s| TypeExpr::named(s.as_str())));
+        let own: Vec<&str> = type_args
+            .iter()
+            .zip(args)
+            .filter(|(b, _)| !owner.params.contains(&b.param))
+            .map(|(_, a)| a.as_str())
+            .collect();
+        match own.is_empty() {
+            true => format!("{recv}.{method}"),
+            false => format!("{recv}.{method}<{}>", own.join(", ")),
+        }
+    }
+
+    /// Visit `expr` as the innermost expression: what it queues is reached
+    /// through it.
     fn visit_expr(&mut self, expr: &Expr) {
+        let mut typed_by = vec![expr.id];
+        match &expr.kind {
+            // Not the callee: its recorded type is the generic function's
+            // own signature, whose `T` is not the body's. What the call
+            // picks for it is in the call's type arguments.
+            ExprKind::Call { args, .. } => {
+                typed_by.extend(args.iter().map(|a| a.expr.id));
+            }
+            ExprKind::MethodCall { object, args, .. } => {
+                typed_by.push(object.id);
+                typed_by.extend(args.iter().map(|a| a.expr.id));
+            }
+            _ => {}
+        }
+        let outer = self.site.replace(Site { span: expr.span, typed_by });
+        self.visit_expr_within(expr);
+        self.site = outer;
+    }
+
+    /// Whether what `site` queues depends on the instance being walked:
+    /// some type recorded for it names one of the body's own parameters.
+    /// A type the instance can't fill counts too, so a doubt keeps the
+    /// caller's blame.
+    fn follows_instance(&self, site: &Site) -> bool {
+        let (Some(inst), Some(typed)) = (self.instance(), self.typed) else { return false };
+        let moves = |t: &Type| inst.ty(t).as_ref() != Some(t);
+        site.typed_by.iter().any(|id| {
+            typed.node_types.get(id).is_some_and(moves)
+                || typed.call_type_args.get(id).is_some_and(|args| args.iter().any(|b| moves(&b.ty)))
+        })
+    }
+
+    fn visit_expr_within(&mut self, expr: &Expr) {
         // TR5: implicit coercion to `any Interface` (function arg, field, element)
         // with no written-out cast — the checker flags these by NodeId.
         if let Some(boxed) = self.interface_coercions.get(&expr.id).cloned() {
@@ -2020,9 +2098,6 @@ impl<'a> Monomorphizer<'a> {
 
         match &expr.kind {
             ExprKind::Call { func, args } => {
-                if !self.in_instance {
-                    self.call_span = Some(expr.span);
-                }
                 // The checker said what the call runs: a function by its
                 // symbol, or for `sleep(d)` after `import time.sleep` the
                 // module's function (#1359). `make<i32>(2)`'s written
@@ -2049,9 +2124,6 @@ impl<'a> Monomorphizer<'a> {
                 }
             }
             ExprKind::MethodCall { object, method, args, .. } => {
-                if !self.in_instance {
-                    self.call_span = Some(expr.span);
-                }
                 let type_args = self.type_args_at(expr.id);
                 if let [arg] = args.as_slice() {
                     self.note_json_encode(expr.id, arg.expr.id);
