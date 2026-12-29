@@ -131,7 +131,7 @@ impl TypeChecker {
     pub(super) fn settle_operator_literals(&mut self) {
         let pending: Vec<TypeConstraint> = self.deferred_methods.clone();
         for constraint in pending {
-            let TypeConstraint::HasMethod { ty, method, args, span, .. } = constraint else {
+            let TypeConstraint::HasMethod { ty, method, args, span, call_node, .. } = constraint else {
                 continue;
             };
             if !Self::is_homogeneous_operator(&method) {
@@ -143,9 +143,16 @@ impl TypeChecker {
             let bare_literal = |t: &Type, this: &Self| {
                 matches!(t, Type::Var(id) if this.ctx.literal_vars.contains_key(id))
             };
-            let (open, settled) = if bare_literal(&arg_ty, self) && Self::is_numeric_primitive(&recv) {
+            // A type parameter settles it too: `0 - s` with `s: T` is a `T`
+            // minus a `T`, and `T`'s bounds then say whether it has `sub`.
+            let settled_here = |t: &Type, this: &mut Self| {
+                Self::is_numeric_primitive(t)
+                    || matches!(t, Type::UnresolvedNamed(n)
+                        if this.in_written_scope(call_node, |this| this.types.is_type_param_in_scope(n)))
+            };
+            let (open, settled) = if bare_literal(&arg_ty, self) && settled_here(&recv, self) {
                 (arg_ty.clone(), recv.clone())
-            } else if bare_literal(&recv, self) && Self::is_numeric_primitive(&arg_ty) {
+            } else if bare_literal(&recv, self) && settled_here(&arg_ty, self) {
                 (recv.clone(), arg_ty.clone())
             } else {
                 continue;
@@ -733,7 +740,50 @@ impl TypeChecker {
             .any(|m| m.name == method && m.self_param == rask_types::SelfParam::Take)
     }
 
+    /// Put a method call off until its receiver settles, remembering the
+    /// generic scope it was written in (`deferred_method_scopes`).
+    pub(super) fn defer_method(&mut self, constraint: TypeConstraint) {
+        if let TypeConstraint::HasMethod { call_node: Some(node), .. } = &constraint {
+            if !self.types.type_param_scope.is_empty() && !self.deferred_method_scopes.contains_key(node) {
+                let scope = GenericScope {
+                    params: self.types.type_param_scope.clone(),
+                    bounds: self.current_type_param_bounds.clone(),
+                };
+                self.deferred_method_scopes.insert(*node, std::rc::Rc::new(scope));
+            }
+        }
+        self.deferred_methods.push(constraint);
+    }
+
+    /// Resolve a method call in the generic scope it was written in: a
+    /// retried call can run after the checker has left that function.
     pub(super) fn resolve_method(
+        &mut self,
+        ty: Type,
+        method: String,
+        args: Vec<Type>,
+        ret: Type,
+        span: Span,
+        call_node: Option<NodeId>,
+    ) -> Result<bool, TypeError> {
+        self.in_written_scope(call_node, |this| this.resolve_method_here(ty, method, args, ret, span, call_node))
+    }
+
+    /// Run `f` with the type parameters and bounds in scope where the call
+    /// was written, if it was put off and the checker has left that scope.
+    fn in_written_scope<R>(&mut self, call_node: Option<NodeId>, f: impl FnOnce(&mut Self) -> R) -> R {
+        let Some(scope) = call_node.and_then(|n| self.deferred_method_scopes.get(&n)).cloned() else {
+            return f(self);
+        };
+        let params = std::mem::replace(&mut self.types.type_param_scope, scope.params.clone());
+        let bounds = std::mem::replace(&mut self.current_type_param_bounds, scope.bounds.clone());
+        let out = f(self);
+        self.types.type_param_scope = params;
+        self.current_type_param_bounds = bounds;
+        out
+    }
+
+    fn resolve_method_here(
         &mut self,
         ty: Type,
         method: String,
@@ -936,7 +986,7 @@ impl TypeChecker {
             if matches!(ty, Type::Var(_)) {
                 let settled = self.ctx.apply(&ty);
                 if matches!(settled, Type::Var(_) | Type::Error) {
-                    self.deferred_methods.push(TypeConstraint::HasMethod {
+                    self.defer_method(TypeConstraint::HasMethod {
                         ty,
                         method,
                         args,
@@ -992,7 +1042,7 @@ impl TypeChecker {
                 _ => false,
             };
             if matches!(ty, Type::Var(_)) || open_instance {
-                self.deferred_methods.push(TypeConstraint::HasMethod {
+                self.defer_method(TypeConstraint::HasMethod {
                     ty, method, args, ret, span, call_node,
                 });
                 return Ok(progress);
@@ -1196,7 +1246,7 @@ impl TypeChecker {
                     // to the post-defaulting retry, which has one — otherwise
                     // `n.abs()` type-checks and MIR still has to guess its
                     // receiver (#425).
-                    self.deferred_methods.push(TypeConstraint::HasMethod {
+                    self.defer_method(TypeConstraint::HasMethod {
                         ty, method, args, ret, span, call_node,
                     });
                     return Ok(progress);
@@ -1221,7 +1271,7 @@ impl TypeChecker {
                             self.unify(arg, &ty, span)?;
                         }
                     }
-                    self.deferred_methods.push(TypeConstraint::HasMethod {
+                    self.defer_method(TypeConstraint::HasMethod {
                         ty, method, args, ret, span, call_node,
                     });
                     return Ok(progress);
@@ -1321,7 +1371,7 @@ impl TypeChecker {
                             // `eq` in the program for `1 == 2`, and a program
                             // importing SDL generated 161 struct comparisons
                             // nobody made.
-                            self.deferred_methods.push(TypeConstraint::HasMethod {
+                            self.defer_method(TypeConstraint::HasMethod {
                                 ty, method, args, ret, span, call_node,
                             });
                             return Ok(progress);
@@ -1388,7 +1438,7 @@ impl TypeChecker {
                             (span.file_id, span.start, span.end),
                             (self.render_type(&ty), method.clone(), candidates, span),
                         );
-                        self.deferred_methods.push(TypeConstraint::HasMethod {
+                        self.defer_method(TypeConstraint::HasMethod {
                             ty: ty.clone(),
                             method,
                             args,
@@ -1673,7 +1723,7 @@ impl TypeChecker {
                             (span.file_id, span.start, span.end),
                             (self.render_type(&ty), method.clone(), candidates, span),
                         );
-                        self.deferred_methods.push(TypeConstraint::HasMethod {
+                        self.defer_method(TypeConstraint::HasMethod {
                             ty: ty.clone(),
                             method,
                             args,
@@ -1743,7 +1793,7 @@ impl TypeChecker {
                     // What's known already can decide it: `Two<string, ?>`
                     // fits `extend Two<string, B>` whatever `?` becomes.
                     if fits.iter().any(|(_, fit)| *fit == Fit::Open) {
-                        self.deferred_methods.push(TypeConstraint::HasMethod {
+                        self.defer_method(TypeConstraint::HasMethod {
                             ty: ty.clone(),
                             method,
                             args,
@@ -4252,4 +4302,12 @@ pub(super) fn open_vars(ty: &Type) -> Vec<TypeVarId> {
         false
     });
     found.into_inner()
+}
+
+/// The type parameters and their bounds in scope at one point of a generic
+/// body.
+#[derive(Debug)]
+pub(super) struct GenericScope {
+    params: Vec<super::type_table::ScopedTypeParam>,
+    bounds: HashMap<String, Vec<rask_ast::ty::TypeExpr>>,
 }
