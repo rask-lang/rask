@@ -666,6 +666,9 @@ impl TypeChecker {
         // A pattern's errors point at the pattern; the caller's span (the
         // whole `match`) only stands in for one the compiler wrote.
         let span = if pattern.span.end > pattern.span.start { pattern.span } else { span };
+        if self.reject_unexported_pattern_type(pattern, span) {
+            return vec![];
+        }
         match &pattern.kind {
             PatternKind::Wildcard => vec![],
 
@@ -1309,6 +1312,33 @@ impl TypeChecker {
         self.named_enum(name, None)
     }
 
+    /// `io.Mood.Happy` where `io` exports no `Mood`. Without this the module
+    /// was taken as a spelling the variant lookup could skip, so the pattern
+    /// matched the program's own `Mood`, and `json.IoError.BrokenPipe` matched
+    /// `io`'s.
+    fn reject_unexported_pattern_type(&mut self, pattern: &Pattern, span: Span) -> bool {
+        let (PatternKind::Ident(name) | PatternKind::Constructor { name, .. } | PatternKind::Struct { name, .. }) =
+            &pattern.kind
+        else {
+            return false;
+        };
+        let mut segments = name.split('.');
+        let (Some(head), Some(ty), Some(_)) = (segments.next(), segments.next(), segments.next()) else {
+            return false;
+        };
+        let Some(module) = self.types.imported_module(head) else { return false };
+        if rask_stdlib::modules::exports_type(module, ty) {
+            return false;
+        }
+        self.errors.push(TypeError::NoSuchModuleMember {
+            module: head.to_string(),
+            member: ty.to_string(),
+            available: super::check_expr::module_members(module),
+            span,
+        });
+        true
+    }
+
     /// The enum a qualified pattern names: `known` when the checker wrote the
     /// qualifier itself from the scrutinee's type, otherwise the written
     /// qualifier looked up where the pattern was written. A qualifier the
@@ -1673,6 +1703,17 @@ impl TypeChecker {
                         ),
                         _ => None,
                     });
+                    // No branch is this enum, and none is still open to
+                    // become it, so the arm can never match. Unreported, it
+                    // reached lowering as an internal error.
+                    if args.is_none() && !leaves.iter().any(|l| matches!(l, Type::Var(_))) {
+                        self.errors.push(TypeError::TypePatternNotResult {
+                            ty_name: self.types.shown_name(id),
+                            found: resolved_scrutinee.clone(),
+                            span,
+                        });
+                        return vec![];
+                    }
                     let args = args.unwrap_or_else(|| params.iter().map(|_| self.ctx.fresh_var()).collect());
                     (Some(id), args)
                 }

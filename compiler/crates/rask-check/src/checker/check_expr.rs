@@ -1692,7 +1692,9 @@ impl TypeChecker {
             let mut reach = ArmReach::default();
             for arm in arms {
                 self.push_scope();
+                let errors_before = self.errors.len();
                 let bindings = self.check_pattern(&arm.pattern, &scrutinee_ty, expr.span);
+                let pattern_failed = self.errors.len() > errors_before;
                 // One name bound twice by an arm's pattern: `(a, a)`. Asked
                 // here and not in the resolver, because only the checker
                 // knows that `Red` in `(Red, Red)` tests a variant and
@@ -1708,7 +1710,11 @@ impl TypeChecker {
                     }
                     seen.push(name);
                 }
-                self.note_arm_reach(&mut reach, arm, &bindings);
+                // A pattern already reported reads as a binding that takes
+                // everything, and would make each later arm "unreachable".
+                if !pattern_failed {
+                    self.note_arm_reach(&mut reach, arm, &bindings);
+                }
                 self.reject_pattern_hiding_constant(&arm.pattern);
                 for (name, ty) in bindings {
                     self.define_local_bound(name, ty, super::BoundFrom::Payload);
@@ -6773,22 +6779,10 @@ impl TypeChecker {
         if rask_stdlib::modules::is_compiler_module(module) {
             return None;
         }
-        let reg = rask_stdlib::StubRegistry::load();
-        let exports = rask_stdlib::modules::exports(module);
-        let mut available: Vec<String> = exports
-            .types
-            .iter()
-            .cloned()
-            .chain(exports.enums.iter().map(|(n, _)| n.clone()))
-            .chain(exports.functions.iter().cloned())
-            .chain(reg.methods(module).iter().filter(|m| m.is_pub && !m.unimplemented).map(|m| m.name.clone()))
-            .collect();
-        available.sort();
-        available.dedup();
         self.errors.push(TypeError::NoSuchModuleMember {
             module: module.to_string(),
             member: member.to_string(),
-            available,
+            available: module_members(module),
             span,
         });
         Some(Type::Error)
@@ -10224,4 +10218,21 @@ impl TypeChecker {
             Type::Result { .. } | Type::Var(_) | Type::Never | Type::Error
         )
     }
+}
+
+/// What a stdlib module has, sorted: its types and its public functions.
+pub(super) fn module_members(module: &str) -> Vec<String> {
+    let reg = rask_stdlib::StubRegistry::load();
+    let exports = rask_stdlib::modules::exports(module);
+    let mut available: Vec<String> = exports
+        .types
+        .iter()
+        .cloned()
+        .chain(exports.enums.iter().map(|(n, _)| n.clone()))
+        .chain(exports.functions.iter().cloned())
+        .chain(reg.methods(module).iter().filter(|m| m.is_pub && !m.unimplemented).map(|m| m.name.clone()))
+        .collect();
+    available.sort();
+    available.dedup();
+    available
 }

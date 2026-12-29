@@ -768,6 +768,11 @@ impl TypeTable {
         self.module_imports.get(spelled).map(String::as_str)
     }
 
+    /// The stdlib module the program imported under `bound`.
+    pub fn imported_module(&self, bound: &str) -> Option<&str> {
+        self.module_imports.get(bound).map(String::as_str)
+    }
+
     /// Record `import m`, or `import m as alias`.
     pub(super) fn register_module_import(&mut self, bound: String, module: String) {
         self.module_imports.insert(bound, module);
@@ -776,7 +781,7 @@ impl TypeTable {
     /// `io.IoError` where the program imports `io`. A module it doesn't
     /// import names nothing here, even one the stdlib has.
     fn imported_module_type_id(&self, bound: &str, name: &str) -> Option<TypeId> {
-        let module = self.module_imports.get(bound)?;
+        let module = self.imported_module(bound)?;
         if !rask_stdlib::modules::exports_type(module, name) {
             return None;
         }

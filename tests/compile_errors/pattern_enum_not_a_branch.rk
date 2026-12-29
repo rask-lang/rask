@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A variant arm on a `T or E` names an enum that is one of its branches.
+// `Other` isn't, so the arm can never match. It used to pass the checker and
+// fail in lowering as an internal compiler error.
+
+import fs
+
+enum Other {
+    X(string)
+}
+
+func main() {
+    match fs.read_text("/nonexistent") {
+        string as s => println("ok"),
+        Other.X(m) => println("other {m}"),   // ERROR: `Other` isn't a branch [E0398]
+        _ => println("rest"),
+    }
+}
