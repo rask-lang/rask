@@ -870,15 +870,15 @@ impl PackageRegistry {
         Ok(self.register_package(package, pkg_path))
     }
 
-    /// Add a package manually (for testing).
     /// Register a package whose sources the caller holds in memory, importing
-    /// `imports` (packages already registered). How the toolchain checks Rask
-    /// it ships inside its own binary, like the manifest loader and the
-    /// schema library under it. An external package gets its declarations
-    /// qualified, as a fetched dependency does.
+    /// `imports` (packages already registered), with `root_dir` as its folder.
+    /// How the toolchain checks Rask it ships inside its own binary, like the
+    /// manifest loader and the schema library under it, and how loose files
+    /// are compiled. An external package is checked as a fetched dependency is.
     pub fn add_source_package(
         &mut self,
         name: &str,
+        root_dir: PathBuf,
         sources: Vec<(PathBuf, String)>,
         imports: Vec<PackageId>,
         is_external: bool,
@@ -888,7 +888,7 @@ impl PackageRegistry {
             id: PackageId(0),
             name: name.to_string(),
             path: vec![name.to_string()],
-            root_dir: PathBuf::from(format!("<{name}>")),
+            root_dir,
             files,
             imports,
             manifest: None,
