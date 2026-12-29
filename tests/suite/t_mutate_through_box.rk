@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `mutate` parameter handed a box's payload (`*h`), a box held in a field
+// (`w.h`) or a box in a Vec slot (`v[0]`) writes the caller's value, not a
+// copy of it. Before #2522 the write landed in a temporary: the caller saw
+// the old value, and `bump(mutate w.h)` crashed natively.
+import memory.Heap
+
+struct Item {
+    tag: string
+    n: i64
+}
+
+struct Holder {
+    h: Heap<Item>
+}
+
+func add100(mutate x: i64) {
+    x = x + 100
+}
+
+func set_seven(mutate x: i64?) {
+    x = 7
+}
+
+func grow(mutate s: string) {
+    s = "{s}-grown-long-enough-to-allocate"
+}
+
+func bump(mutate it: Item) {
+    it.n += 1
+}
+
+func bump_box(mutate h: Heap<Item>) {
+    h.n += 10
+}
+
+func renew(mutate h: Heap<Item>) {
+    h = Heap(Item(tag: "fresh-and-long-enough-to-allocate", n: 50))
+}
+
+test "mutate *h writes the payload of a scalar box" {
+    mut h: Heap<i64> = Heap(3)
+    ensure drop(h)
+    add100(mutate *h)
+    assert *h == 103
+}
+
+test "mutate *h writes an optional payload" {
+    mut h: Heap<i64?> = Heap(none)
+    ensure drop(h)
+    set_seven(mutate *h)
+    assert (*h ?? 0) == 7
+}
+
+test "mutate *h writes a string payload" {
+    mut h: Heap<string> = Heap("start")
+    ensure drop(h)
+    grow(mutate *h)
+    assert *h == "start-grown-long-enough-to-allocate"
+}
+
+test "mutate *h writes a struct payload" {
+    mut h: Heap<Item> = Heap(Item(tag: "boxed-long-enough-to-allocate", n: 9))
+    ensure drop(h)
+    bump(mutate *h)
+    assert h.n == 10
+}
+
+test "mutate w.h lends the box held in a field" {
+    mut w = Holder(h: Heap(Item(tag: "one-long-enough-to-allocate", n: 1)))
+    bump_box(mutate w.h)
+    assert w.h.n == 11
+    bump(mutate *w.h)
+    assert w.h.n == 12
+}
+
+test "mutate w.h can replace the box" {
+    mut w = Holder(h: Heap(Item(tag: "old-one-long-enough-to-allocate", n: 1)))
+    renew(mutate w.h)
+    assert w.h.tag == "fresh-and-long-enough-to-allocate"
+    assert w.h.n == 50
+}
+
+test "mutate v[0] can replace a box in a Vec" {
+    mut v: Vec<Heap<Item>> = Vec.new()
+    ensure v.consume(|take x| drop(x))
+    v.push(Heap(Item(tag: "elem-long-enough-to-allocate", n: 3)))
+    renew(mutate v[0])
+    assert v[0].n == 50
+}
+
+test "mutate **hh writes through a box held in a box" {
+    mut hi: Heap<Heap<i64>> = Heap(Heap(5))
+    ensure drop(hi)
+    add100(mutate **hi)
+    assert **hi == 105
+    mut hh: Heap<Heap<Item>> = Heap(Heap(Item(tag: "inner-long-enough-to-allocate", n: 1)))
+    ensure drop(hh)
+    bump(mutate **hh)
+    assert (**hh).n == 2
+}
+
+test "mutate *hh lends the inner box, so it can be replaced" {
+    mut hh: Heap<Heap<Item>> = Heap(Heap(Item(tag: "inner-long-enough-to-allocate", n: 1)))
+    ensure drop(hh)
+    renew(mutate *hh)
+    assert (**hh).n == 50
+    bump_box(mutate *hh)
+    assert (**hh).n == 60
+}

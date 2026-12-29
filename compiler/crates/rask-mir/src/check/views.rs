@@ -441,8 +441,10 @@ impl<'a> Frame<'a> {
                         // b.items`. Taken as a move out of an owned variable,
                         // `keep.push(if c { b.items } else { … })` twice
                         // freed the field twice (#2249).
+                        // A copy (`let c = *v[0]` on a `@copies` payload) is
+                        // its own value, not a view of what it was read from.
                         if let MirRValue::Use(MirOperand::Local(s)) = rvalue {
-                            if let Some(v) = frame.view_in(*s) {
+                            if let Some(v) = frame.view_in(*s).filter(|_| !func.copies_in.contains(dst)) {
                                 match frame.copy_of.get(dst) {
                                     Some(first) if *first != v => {
                                         let more = frame.other_views.entry(*dst).or_default();
@@ -479,7 +481,7 @@ impl<'a> Frame<'a> {
                         // on one path (`let x = if c { h.v } else { … }`)
                         // the way `let x = h.v` does.
                         if let MirRValue::Use(MirOperand::Local(s)) = rvalue {
-                            if let Some(v) = frame.view_in(*s) {
+                            if let Some(v) = frame.view_in(*s).filter(|_| !func.copies_in.contains(dst)) {
                                 // So does a name given a borrowed value's part
                                 // (`let x = match b { Bag(items, n) => items }`):
                                 // nothing can move out of `b` (#2314).
