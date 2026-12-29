@@ -314,12 +314,20 @@ pub(crate) fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOut
 
     // --- Typecheck (lenient so ownership/effects still run) ---
     let stdlib_decls = rask_stdlib::StubRegistry::typecheck_decls();
+    let calls = rask_compiler::settle_call_conditions(
+        &resolved,
+        &parse_result.decls,
+        &desugared.operator_calls,
+        cfg.target(),
+        &[],
+    );
     let (mut typed, type_errors) =
         rask_check::typecheck(
             resolved,
             &mut parse_result.decls,
             &desugared.operator_calls,
             cfg.target(),
+            &calls,
         );
     for error in &type_errors {
         let diag = error.to_diagnostic();

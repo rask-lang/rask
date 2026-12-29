@@ -28,6 +28,7 @@
 #include <poll.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 
 // ─── Internal declarations from panic.c ────────────────────
 
@@ -81,8 +82,10 @@ struct RaskTask {
 
     // How to wake the body out of the wait it is in, so a cancel reaches a
     // task parked in a receive, a sleep or a socket (conc.async/CN3). Set and
-    // cleared by the body around the wait; `waking` is the canceller using
-    // it, and the body doesn't leave the wait until it's done.
+    // cleared by the body around the wait; `waking` counts the cancellers
+    // using it, and the body doesn't leave the wait until they're done. Two
+    // can overlap when this task is being joined: its joiner's canceller
+    // hands the cancel on while the joiner, finding itself cancelled, does too.
     pthread_mutex_t   wait_lock;
     pthread_cond_t    wait_idle;
     RaskCancelWake   *wake;
@@ -581,10 +584,23 @@ static RaskTask *handle_task(void *h, const char *op) {
 }
 
 static void run_inline(RaskTask *t, RaskTaskFn func, void *env);
+static void request_cancel(RaskTask *t);
+
+// A cancelled task's join hands the cancel on to the task it joins
+// (conc.async/CN6): what it waits for is part of its work. `request_cancel`
+// knows this wake by its function and walks on to `w->a` itself, so a chain
+// of joins doesn't cost the canceller a stack frame per task.
+static void cancel_joined(RaskCancelWake *w) {
+    request_cancel((RaskTask *)w->a);
+}
 
 // Wait for the body to finish. A green joiner parks rather than holding its
 // worker; `rask_task_cond_wait` knows which it is.
 static void wait_done(RaskTask *t) {
+    // The join is a wait a cancel reaches, but it doesn't end it: the cancel
+    // goes to the joined task, and the join waits on for that task to end.
+    RaskCancelWake hand_on = { .wake = cancel_joined, .a = t };
+    if (rask_cancel_wait_begin(&hand_on)) request_cancel(t);
     // A pool worker joining a pooled job nobody has started runs it here
     // rather than wait: a worker then only ever waits for a job another
     // thread is already running, which is what keeps a task that spawns and
@@ -613,6 +629,7 @@ static void wait_done(RaskTask *t) {
 #endif
         pthread_join(t->thread, NULL);
     }
+    rask_cancel_wait_end();
 }
 
 // ─── Running a task in place ───────────────────────────────
@@ -699,22 +716,39 @@ int64_t rask_handle_join(void *h, int64_t *value_out, RaskStr *msg_out) {
     return outcome;
 }
 
-// Raise the cancel flag and wake the task if it's parked (CN3).
+// Raise the cancel flag and wake the task if it's parked (CN3). If it is
+// parked in a join, do the same for the task it joins, and on down (CN6).
 static void request_cancel(RaskTask *t) {
-    atomic_store_explicit(&t->cancel_flag, 1, memory_order_seq_cst);
-    // Wake it if it's parked. The body registers its wake before it last
-    // reads the flag, and this reads the wake after raising the flag, so one
-    // of the two always sees the other.
-    pthread_mutex_lock(&t->wait_lock);
-    RaskCancelWake *w = t->wake;
-    if (w) t->waking = 1;
-    pthread_mutex_unlock(&t->wait_lock);
-    if (w) {
-        w->wake(w);
+    // The task reached through a join, kept alive by a ref of our own once
+    // its joiner's wake is let go.
+    RaskTask *held = NULL;
+    while (t) {
+        atomic_store_explicit(&t->cancel_flag, 1, memory_order_seq_cst);
+        // Wake it if it's parked. The body registers its wake before it last
+        // reads the flag, and this reads the wake after raising the flag, so
+        // one of the two always sees the other.
+        RaskTask *next = NULL;
         pthread_mutex_lock(&t->wait_lock);
-        t->waking = 0;
-        rask_task_cond_broadcast(&t->wait_idle);
+        RaskCancelWake *w = t->wake;
+        if (w && w->wake == cancel_joined) {
+            // The joiner holds the joined task until its join ends, which it
+            // can't while its wake is registered, so it is live here.
+            next = (RaskTask *)w->a;
+            atomic_fetch_add_explicit(&next->refcount, 1, memory_order_relaxed);
+            w = NULL;
+        } else if (w) {
+            t->waking++;
+        }
         pthread_mutex_unlock(&t->wait_lock);
+        if (w) {
+            w->wake(w);
+            pthread_mutex_lock(&t->wait_lock);
+            if (--t->waking == 0) rask_task_cond_broadcast(&t->wait_idle);
+            pthread_mutex_unlock(&t->wait_lock);
+        }
+        if (held) rask_task_release(held);
+        held = next;
+        t = next;
     }
 }
 
@@ -819,16 +853,45 @@ static void wake_pipe_write(RaskCancelWake *w) {
     (void)ignored;
 }
 
-// Block until `fd` is ready or the task is cancelled; 1 means cancelled. The
-// thread polls the task's wake pipe beside the socket, since a condvar can't
-// interrupt poll.
-int rask_thread_io_wait(int64_t fd, int64_t want_write) {
+int64_t rask_io_clock_ns(void) {
+#ifdef RASK_SIM
+    if (rask_sim_active()) return rask_sim_time_ns();
+#endif
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+int64_t rask_io_deadline_after(int64_t limit_ns) {
+    int64_t now = rask_io_clock_ns();
+    return limit_ns > INT64_MAX - now ? 0 : now + limit_ns;
+}
+
+// How long poll may sleep before `deadline_ns`: -1 for ever, else whole
+// milliseconds rounded up, so a wake never comes before the deadline and
+// then waits again for a sliver.
+static int poll_ms_until(int64_t deadline_ns) {
+    if (deadline_ns == 0) return -1;
+    int64_t left = deadline_ns - rask_io_clock_ns();
+    if (left <= 0) return 0;
+    int64_t ms = (left + 999999) / 1000000;
+    return ms > INT_MAX ? INT_MAX : (int)ms;
+}
+
+// Block until `fd` is ready, the task is cancelled or the deadline passes
+// (`rask_io_wait`'s answers). The thread polls the task's wake pipe beside
+// the socket, since a condvar can't interrupt poll.
+int rask_thread_io_wait(int64_t fd, int64_t want_write, int64_t deadline_ns) {
     short events = want_write ? POLLOUT : POLLIN;
     RaskTask *t = current_task;
     if (!t) {
         struct pollfd p = { .fd = (int)fd, .events = events };
-        while (poll(&p, 1, -1) < 0 && errno == EINTR) {}
-        return 0;
+        for (;;) {
+            int n = poll(&p, 1, poll_ms_until(deadline_ns));
+            if (n < 0 && errno == EINTR) continue;
+            if (n == 0) return RASK_IO_TIMED_OUT;
+            return RASK_IO_READY;
+        }
     }
     if (t->wake_pipe[0] < 0) {
         if (pipe(t->wake_pipe) < 0) {
@@ -840,6 +903,7 @@ int rask_thread_io_wait(int64_t fd, int64_t want_write) {
     }
     RaskCancelWake w = { .wake = wake_pipe_write, .a = (void *)(intptr_t)t->wake_pipe[1] };
     int cancelled = rask_cancel_wait_begin(&w);
+    int timed_out = 0;
     struct pollfd p[2] = {
         { .fd = (int)fd, .events = events },
         { .fd = t->wake_pipe[0], .events = POLLIN },
@@ -847,8 +911,12 @@ int rask_thread_io_wait(int64_t fd, int64_t want_write) {
     rask_thread_wait_begin(want_write ? "a socket to take a write" : "a socket to be readable");
     int released = rask_task_slot_release();
     while (!cancelled) {
-        int n = poll(p, 2, -1);
+        int n = poll(p, 2, poll_ms_until(deadline_ns));
         if (n < 0 && errno == EINTR) continue;
+        if (n == 0) {
+            timed_out = 1;
+            break;
+        }
         if (p[1].revents) {
             char buf[16];
             while (read(t->wake_pipe[0], buf, sizeof(buf)) == sizeof(buf)) {}
@@ -859,7 +927,8 @@ int rask_thread_io_wait(int64_t fd, int64_t want_write) {
     rask_thread_wait_end();
     rask_cancel_wait_end();
     rask_task_slot_retake(released);
-    return cancelled;
+    if (cancelled) return RASK_IO_CANCELLED;
+    return timed_out ? RASK_IO_TIMED_OUT : RASK_IO_READY;
 }
 
 #ifdef RASK_SIM

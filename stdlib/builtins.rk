@@ -79,6 +79,9 @@ public func format(template: string) -> string {}
 /// It orders by `compare()`, the total order, and not by `<`: for floats `<`
 /// is IEEE, so a NaN made the answer depend on argument order and `-0.0`
 /// against `0.0` gave `0.0` (type.generics/CO4, type.operators/ORD3).
+///
+/// On two vectors it works lane by lane, by the same order (type.simd/MM1).
+@lanewise
 public func min<T: Comparable>(take a: T, take b: T) -> T {
     if a.compare(b) == Ordering.Less {
         return a
@@ -86,7 +89,9 @@ public func min<T: Comparable>(take a: T, take b: T) -> T {
     return b
 }
 
-/// The larger of two values (std.math/G2).
+/// The larger of two values (std.math/G2). Lane by lane on two vectors,
+/// as `min` is.
+@lanewise
 public func max<T: Comparable>(take a: T, take b: T) -> T {
     if a.compare(b) == Ordering.Greater {
         return a

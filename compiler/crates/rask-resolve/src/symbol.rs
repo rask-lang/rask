@@ -418,7 +418,7 @@ pub struct Symbol {
 }
 
 /// Table of all symbols in a program.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct SymbolTable {
     symbols: Vec<Symbol>,
 }

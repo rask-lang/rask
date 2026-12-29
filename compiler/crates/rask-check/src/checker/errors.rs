@@ -1687,6 +1687,15 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// `clone` on a struct or enum that derived none and wrote none.
+    #[error("`{ty}` has no `clone`")]
+    CloneMissing {
+        ty: String,
+        /// The field (or variant) and its type that has no `clone`.
+        field: Option<(String, String)>,
+        span: Span,
+    },
+
     /// conc.sync/SH9: `take` on a `Shared` whose payload isn't linear.
     #[error("`take` is for a `Shared` holding a value consumed exactly once")]
     TakeFromSharedBox {
@@ -2896,6 +2905,7 @@ impl TypeError {
             | NotAPlace { .. }
             | CloneLinear { .. }
             | CloneHandle { .. }
+            | CloneMissing { .. }
             | TakeFromSharedBox { .. }
             | MultipleSyncAccesses { .. }
             | BadFieldAnnotation { .. }

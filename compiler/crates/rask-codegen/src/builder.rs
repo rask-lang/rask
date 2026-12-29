@@ -284,6 +284,8 @@ struct CodegenCtx<'a> {
     is_extern_c: bool,
     /// A debug build: raw-pointer null checks are on (mem.unsafe).
     debug_checks: bool,
+    /// 128-bit vector instructions are there to use (`FunctionBuilder`).
+    vector_lanes: bool,
     adapt_table: &'a HashMap<String, (ArgAdapt, RetAdapt)>,
     /// How a call to a C function crosses the C ABI, for the ones with a
     /// struct parameter or result. Absent means a plain scalar signature (#948).
@@ -463,6 +465,10 @@ pub struct FunctionBuilder<'a> {
     stack_limit: Option<GlobalValue>,
     /// A debug build: `ptr_check` is emitted (mem.unsafe).
     debug_checks: bool,
+    /// The target has 128-bit vector registers every build of it can use
+    /// (SSE2 on x86_64, NEON on aarch64), so a `LaneOp` becomes vector
+    /// instructions there (type.simd/DT1).
+    vector_lanes: bool,
 }
 
 /// No C function in this program takes or returns a struct by value.
@@ -558,6 +564,7 @@ impl<'a> FunctionBuilder<'a> {
             preempt_flag: None,
             stack_limit: None,
             debug_checks: false,
+            vector_lanes: false,
         })
     }
 
@@ -569,6 +576,11 @@ impl<'a> FunctionBuilder<'a> {
     /// Check for preemption at function entry and on loop back-edges.
     pub fn set_debug_checks(&mut self, on: bool) {
         self.debug_checks = on;
+    }
+
+    /// See the `vector_lanes` field.
+    pub fn set_vector_lanes(&mut self, on: bool) {
+        self.vector_lanes = on;
     }
 
     pub fn set_preempt_flag(&mut self, flag: GlobalValue) {
@@ -895,6 +907,7 @@ impl<'a> FunctionBuilder<'a> {
             is_entry: self.mir_fn.is_entry,
             is_extern_c: self.mir_fn.is_extern_c,
             debug_checks: self.debug_checks,
+            vector_lanes: self.vector_lanes,
             adapt_table: &self.adapt_table,
             c_abi_plans: self.c_abi_plans,
             field_types: self.field_types,
@@ -1203,6 +1216,10 @@ impl<'a> FunctionBuilder<'a> {
                     let flags = MemFlags::new();
                     builder.ins().store(flags, val, addr, 0);
                 }
+            }
+
+            MirStmtKind::LaneOp { dst, op, left, right, elem, lanes } => {
+                Self::lower_lane_op(builder, *dst, *op, left, right.as_ref(), elem, *lanes, ctx)?;
             }
 
             MirStmtKind::Call { dst, func, args } => {
@@ -3370,6 +3387,108 @@ impl<'a> FunctionBuilder<'a> {
             } else {
                 builder.def_var(*var, result);
             }
+        }
+        Ok(())
+    }
+
+    /// A lane-wise operation on whole vectors (type.simd/DT1). Each 16-byte
+    /// piece of the lanes is one vector instruction where the target has
+    /// them and the instruction exists for the lane type; the lanes past the
+    /// last whole piece, and every lane otherwise, are one scalar
+    /// instruction each. MIR only sends the operations whose vector form
+    /// gives every lane the scalar form's bits
+    /// (`LaneOp::takes_whole_vectors`), so the two paths agree.
+    #[allow(clippy::too_many_arguments)]
+    fn lower_lane_op(
+        builder: &mut ClifFunctionBuilder,
+        dst: LocalId,
+        op: rask_mir::LaneOp,
+        left: &MirOperand,
+        right: Option<&rask_mir::LaneRight>,
+        elem: &MirType,
+        lanes: u32,
+        ctx: &CodegenCtx,
+    ) -> CodegenResult<()> {
+        let lane_ty = mir_to_cranelift_type(elem)?;
+        let size = lane_ty.bytes();
+        let float = lane_ty.is_float();
+        let dst_addr = Self::lower_operand(builder, &MirOperand::Local(dst), ctx)?;
+        let left_addr = Self::lower_operand(builder, left, ctx)?;
+        enum Right {
+            None,
+            Vector(Value),
+            Scalar(Value),
+        }
+        let right = match right {
+            None => Right::None,
+            Some(rask_mir::LaneRight::Vector(v)) => Right::Vector(Self::lower_operand(builder, v, ctx)?),
+            Some(rask_mir::LaneRight::Scalar(s)) => {
+                let v = Self::lower_operand_typed(builder, s, Some(lane_ty), ctx)?;
+                let got = builder.func.dfg.value_type(v);
+                Right::Scalar(if got == lane_ty { v } else { Self::convert_value(builder, v, got, lane_ty, None) })
+            }
+        };
+        let apply = |builder: &mut ClifFunctionBuilder, a: Value, b: Option<Value>| -> CodegenResult<Value> {
+            use rask_mir::LaneOp as L;
+            let b = || b.ok_or_else(|| CodegenError::UnsupportedFeature("lane op: binary op with no right operand".into()));
+            Ok(match op {
+                L::Binary(BinOp::Add) if float => builder.ins().fadd(a, b()?),
+                L::Binary(BinOp::Sub) if float => builder.ins().fsub(a, b()?),
+                L::Binary(BinOp::Mul) if float => builder.ins().fmul(a, b()?),
+                L::Binary(BinOp::Div) if float => builder.ins().fdiv(a, b()?),
+                L::Unary(UnaryOp::Neg) if float => builder.ins().fneg(a),
+                L::Binary(BinOp::BitAnd) if !float => builder.ins().band(a, b()?),
+                L::Binary(BinOp::BitOr) if !float => builder.ins().bor(a, b()?),
+                L::Binary(BinOp::BitXor) if !float => builder.ins().bxor(a, b()?),
+                L::Binary(BinOp::WrappingAdd) if !float => builder.ins().iadd(a, b()?),
+                L::Binary(BinOp::WrappingSub) if !float => builder.ins().isub(a, b()?),
+                L::Binary(BinOp::WrappingMul) if !float => builder.ins().imul(a, b()?),
+                L::Unary(UnaryOp::BitNot) if !float => builder.ins().bnot(a),
+                _ => {
+                    return Err(CodegenError::UnsupportedFeature(format!(
+                        "internal compiler error: `{op:?}` on `{elem:?}` lanes isn't a whole-vector operation"
+                    )))
+                }
+            })
+        };
+        let flags = MemFlags::new();
+        let per_piece = 16 / size;
+        // Neither x86_64 nor aarch64 has every vector form: x86_64 has no
+        // 8-bit lane multiply. Those stay scalar.
+        let has_form = !matches!(op, rask_mir::LaneOp::Binary(BinOp::WrappingMul) if size == 1);
+        let mut i = 0;
+        if ctx.vector_lanes && has_form && per_piece >= 2 {
+            let vec_ty = lane_ty.by(per_piece).ok_or_else(|| {
+                CodegenError::UnsupportedFeature(format!("no {per_piece}-lane vector of {lane_ty}"))
+            })?;
+            let splat = match right {
+                Right::Scalar(s) => Some(builder.ins().splat(vec_ty, s)),
+                _ => None,
+            };
+            while i + per_piece <= lanes {
+                let off = (i * size) as i32;
+                let a = builder.ins().load(vec_ty, flags, left_addr, off);
+                let b = match right {
+                    Right::None => None,
+                    Right::Vector(addr) => Some(builder.ins().load(vec_ty, flags, addr, off)),
+                    Right::Scalar(_) => splat,
+                };
+                let r = apply(builder, a, b)?;
+                builder.ins().store(flags, r, dst_addr, off);
+                i += per_piece;
+            }
+        }
+        while i < lanes {
+            let off = (i * size) as i32;
+            let a = builder.ins().load(lane_ty, flags, left_addr, off);
+            let b = match right {
+                Right::None => None,
+                Right::Vector(addr) => Some(builder.ins().load(lane_ty, flags, addr, off)),
+                Right::Scalar(s) => Some(s),
+            };
+            let r = apply(builder, a, b)?;
+            builder.ins().store(flags, r, dst_addr, off);
+            i += 1;
         }
         Ok(())
     }

@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+public func who() -> string {
+    return "liba who"
+}
+
+public func a_only() -> string {
+    return "a only"
+}
+
+public func label() -> string {
+    return "liba label"
+}
+
+public struct Tag {
+    public text: string
+}
+
+public func make_tag() -> Tag {
+    return Tag(text: "liba tag")
+}

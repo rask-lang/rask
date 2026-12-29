@@ -87,6 +87,7 @@ mod tests {
                 is_glob: false,
                 is_lazy: false,
                 implicit: false,
+                from_glob: false,
                 member_span: None,
                 name_span: None,
             }),

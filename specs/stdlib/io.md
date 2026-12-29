@@ -379,7 +379,7 @@ WHY: read_text() requires valid UTF-8. Use read_bytes() for raw bytes.
 | Write to broken pipe | `IoError.BrokenPipe` | E1 |
 | `read_text` with invalid UTF-8 | `IoError.Other("invalid UTF-8")` | R3 |
 | `read_exact` on short stream | `IoError.UnexpectedEof` | R4 |
-| `io.copy` with aliased reader/writer | Undefined (caller must not alias) | C1 |
+| `io.copy(f, f)` | Compile error: one value can't be passed `mutate` twice | C1 |
 | `BufferedWriter` flush on drop fails | Error silently discarded | B2 |
 | `Stdout` not closed | Compile error | S1 |
 | `Buffer` overflow | Grows like `Vec` (fallible allocation) | B4 |

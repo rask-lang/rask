@@ -412,6 +412,9 @@ impl TypeChecker {
     }
 
     fn method_param_names(&self, recv: &Type, method: &str) -> Option<Vec<String>> {
+        if let Type::SimdVector { elem, lanes } = recv {
+            return self.lanes_method(elem, lanes, method).map(|(sig, _)| sig.param_names);
+        }
         let type_id = match recv {
             Type::Named(id) | Type::Generic { base: id, .. } => Some(*id),
             Type::InterfaceObject { decl, .. } => *decl,

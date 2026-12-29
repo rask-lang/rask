@@ -207,3 +207,45 @@ test "an optional field joined with none" {
     assert local_optional_field_joined(0) == 2
     assert local_optional_field_joined(1) == 0
 }
+
+func fresh() -> Circle {
+    return Circle(r: 0.0, tags: ["z"])
+}
+
+func eat_defaulted(present: bool) -> usize {
+    let o: Circle? = if present { Circle(r: 1.0, tags: ["a", "b"]) } else { none }
+    return eat((o ?? fresh()).tags)
+}
+
+test "a field of a defaulted owned optional handed on" {
+    // `(o ?? fresh()).tags` is `o`'s field when `o` is there: handing it on
+    // moves it out of `o`, as `eat(o!.tags)` does (#2599).
+    assert eat_defaulted(true) == 2
+    assert eat_defaulted(false) == 1
+    let h = Holder(name: "h", o: Circle(r: 1.0, tags: ["a", "b", "c"]))
+    assert eat((h.o ?? fresh()).tags) == 3
+    let w: Circle? = Circle(r: 2.0, tags: ["x"])
+    let t = (w ?? fresh()).tags
+    assert t.len() == 1
+    assert w!.tags.len() == 1
+    let p: Circle? = Circle(r: 1.0, tags: ["a", "b"])
+    assert eat(p?.tags ?? Vec.new()) == 2
+    let q: Circle? = Circle(r: 1.0, tags: ["a"])
+    let u = q?.tags ?? Vec.new()
+    assert eat(u) == 1
+}
+
+func eat_chained(a: bool, b: bool) -> usize {
+    let o: Circle? = if a { Circle(r: 1.0, tags: ["a"]) } else { none }
+    let p: Circle? = if b { Circle(r: 1.0, tags: ["a", "b"]) } else { none }
+    return eat((o ?? p ?? fresh()).tags)
+}
+
+test "a field of a chained default handed on" {
+    // `(o ?? p) ?? fresh()` is `o`'s or `p`'s: no one view, so the hand-off
+    // is not refused as a field of either.
+    assert eat_chained(true, true) == 1
+    assert eat_chained(false, true) == 2
+    assert eat_chained(false, false) == 1
+    assert eat_chained(true, false) == 1
+}

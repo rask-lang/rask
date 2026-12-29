@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a box given away out of an array inside an array
+//
+// `c[1][0]` reads the box where `c[1]` keeps it, and `c[1]` lives in `c`,
+// so `c` still frees it. The give-away check only knew `c[0]` and `s.f[0]`,
+// so `drop(c[1][0])` compiled and the box was freed twice (#2477).
+
+import memory.Heap
+
+struct Item { tag: string, n: i64 }
+
+struct Grid { rows: [[Heap<Item>; 2]; 2] }
+
+func mk(n: i64) -> Heap<Item> { return Heap(Item(tag: "tag-{n}", n: n)) }
+
+func main() {
+    let c: [[Heap<Item>; 2]; 2] = [[mk(1), mk(2)], [mk(3), mk(4)]]
+    // ERROR: `c` frees this box again at scope end [E0906]
+    drop(c[1][0])
+    let g = Grid(rows: [[mk(6), mk(7)], [mk(8), mk(9)]])
+    // ERROR: through a field too [E0906]
+    drop(g.rows[1][1])
+}

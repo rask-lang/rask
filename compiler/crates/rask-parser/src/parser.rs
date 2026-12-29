@@ -2651,7 +2651,7 @@ impl Parser {
         };
 
         self.expect_terminator()?;
-        Ok(DeclKind::Import(ImportDecl { path, alias, is_glob, is_lazy, implicit: false, member_span: None, name_span: Some(name_span) }))
+        Ok(DeclKind::Import(ImportDecl { path, alias, is_glob, is_lazy, implicit: false, from_glob: false, member_span: None, name_span: Some(name_span) }))
     }
 
     /// Parse `import c "header.h"` (CI1).
@@ -2762,6 +2762,7 @@ impl Parser {
                     is_glob: false,
                     is_lazy,
                     implicit: false,
+                    from_glob: false,
                     member_span: Some(member),
                     name_span: Some(name_span),
                 }),
@@ -2773,7 +2774,7 @@ impl Parser {
         let (name, alias, member, name_span) = items.into_iter().next().unwrap();
         let mut path = base_path;
         path.push(name);
-        Ok(DeclKind::Import(ImportDecl { path, alias, is_glob: false, is_lazy, implicit: false, member_span: Some(member), name_span: Some(name_span) }))
+        Ok(DeclKind::Import(ImportDecl { path, alias, is_glob: false, is_lazy, implicit: false, from_glob: false, member_span: Some(member), name_span: Some(name_span) }))
     }
 
     fn parse_export_decl(&mut self) -> Result<DeclKind, ParseError> {

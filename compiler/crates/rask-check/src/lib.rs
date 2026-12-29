@@ -21,6 +21,7 @@ mod repeat_copy;
 mod pointer_stores;
 mod c_callbacks;
 mod const_branches;
+pub use const_branches::CallConditions;
 
 // The data this crate produces and reads, by the names the checker's modules
 // have always used for it.

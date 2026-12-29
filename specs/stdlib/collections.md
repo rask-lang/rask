@@ -231,7 +231,7 @@ let users = Map.from([
 
 | Rule | Description |
 |------|-------------|
-| **V1: Copy out or view** | `vec[i]` copies T when T: Copy; bound with `let`, a non-Copy element is a view of it until the block ends (`mem.borrowing/E4`). Panics on OOB |
+| **V1: Copy out or view** | `vec[i]` copies T when T: Copy; bound with `let`, a non-Copy element is a view of it until its last use (`mem.borrowing/E4`). Panics on OOB |
 | **V2: Expression borrow** | `vec[i].field` borrows for expression, released at `;` |
 | **V3: Safe get** | `vec.get(i)` returns `T?`, no panic: a copy when T: Copy, else a view of the element, as `vec[i]` gives |
 | **V8: Integer index** | The index is **any integer type** (no `as usize`). Checked at compile time — a non-integer index is a compile error (`type.operators/IX1`, `E0819`). The value is range-checked at access; negative or too-large panics, no wraparound |

@@ -393,6 +393,11 @@ pub struct MethodSig {
     /// its opening paragraph to say what calling it does (`doc_summary`). `None`
     /// for a signature with no declaration behind it.
     pub doc: Option<String>,
+    /// The parameters, by position in `params`, that take a scalar where
+    /// they are declared a vector, and fill every lane with it: the stdlib's
+    /// `@broadcast("else")` on `Lanes.where` (type.simd/A3). Empty for any
+    /// other method.
+    pub broadcast: Vec<usize>,
 }
 
 /// A doc comment's first paragraph, as an error quotes it: everything up to
