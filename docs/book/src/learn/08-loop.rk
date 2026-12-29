@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// 8. loop, break and continue
+//
+// `continue` skips the rest of this turn of a loop, and `break` leaves the
+// loop altogether. `loop` repeats until something breaks out of it, and a
+// `break` there can carry a value out: `let x = loop { ... break v ... }`.
+
+func odd_count(below: i32) -> i32 {
+    mut count = 0
+    for i in 0..below {
+        if i % 2 == 0 {
+            continue
+        }
+        count += 1
+    }
+    return count
+}
+
+func next_multiple(step: i32, after: i32) -> i32 {
+    mut n = after + 1
+    let found = loop {
+        if n % step == 0 {
+            break n
+        }
+        n += 1
+    }
+    return found
+}
+
+// Only `loop` gives a value back. A `while` or `for` may run zero times, so
+// there'd be nothing to give.
+//
+// Your turn: `smallest_divisor(n)` is the smallest number from 2 up that
+// divides `n` with nothing left over. For a prime, that's `n` itself.
+
+func smallest_divisor(n: i32) -> i32 {
+    todo()
+}
+
+test "odd count" {
+    assert odd_count(10) == 5
+    assert odd_count(0) == 0
+}
+
+test "next multiple" {
+    assert next_multiple(7, 20) == 21
+    assert next_multiple(5, 10) == 15
+}
+
+test "smallest divisor" {
+    assert smallest_divisor(15) == 3
+    assert smallest_divisor(8) == 2
+    assert smallest_divisor(13) == 13
+    assert smallest_divisor(49) == 7
+}
+
+// new: loop
+// test-specs: skip: an exercise; tests/tour_gate.sh checks it fails as shipped
