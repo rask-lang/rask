@@ -304,13 +304,15 @@ fn parse_rk_sources(
         let file_id = *next_file_id;
         let mut lexer = rask_lexer::Lexer::new_with_file_id(&source, file_id);
         let lex_result = lexer.tokenize();
-        if !lex_result.is_ok() {
+        // Parse past a lex error, so one file's mistakes come out together:
+        // a bad number literal used to hide every parse error after it.
+        let lexed = lex_result.is_ok();
+        if !lexed {
             file_errors.push(PackageError::Lex {
-                file: file_path,
-                source,
+                file: file_path.clone(),
+                source: source.clone(),
                 errors: lex_result.errors,
             });
-            continue;
         }
 
         let mut parser =
@@ -323,6 +325,9 @@ fn parse_rk_sources(
                 source,
                 errors: parse_result.errors,
             });
+            continue;
+        }
+        if !lexed {
             continue;
         }
 

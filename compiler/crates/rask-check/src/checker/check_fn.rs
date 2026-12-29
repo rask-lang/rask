@@ -591,7 +591,7 @@ impl TypeChecker {
                 }
                 if types.get_type_id(name).is_some()
                     || types.builtins.contains_key(name)
-                    || types.aliases().contains_key(name)
+                    || types.alias(name).is_some()
                     || types.is_cyclic_alias(name)
                     || rask_stdlib::mir_metadata::stdlib_type_names().contains(name)
                 {
@@ -638,7 +638,7 @@ impl TypeChecker {
             .type_names
             .keys()
             .chain(self.types.builtins.keys())
-            .chain(self.types.aliases().keys())
+            .chain(self.types.alias_names())
             .chain(rask_stdlib::mir_metadata::stdlib_type_names().iter())
             // A module isn't a type, so it's never the fix for a type position.
             // `str` used to suggest `std`, and `st` still would.

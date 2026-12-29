@@ -257,7 +257,7 @@ fn resolve_named_expr(
         // `Ints<string>` on a non-generic alias, or a miscount on a generic
         // one: the arguments went nowhere and the alias's own target stood
         // (#1726).
-        if let Some(alias) = types.aliases().get(&name) {
+        if let Some(alias) = types.alias(&name) {
             return Err(TypeError::TypeArgCount {
                 name,
                 params: alias.params.clone(),

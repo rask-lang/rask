@@ -40,22 +40,26 @@ impl TypeChecker {
     /// Runs before the declarations, so a program's own `type alias` of the same
     /// name overwrites this one rather than the other way round.
     pub(super) fn collect_import_aliases(&mut self) {
-        let aliases: Vec<(String, TypeExpr)> = self
+        let aliases: Vec<(String, TypeExpr, Span)> = self
             .resolved
             .symbols
             .iter()
             .filter_map(|sym| match &sym.kind {
                 rask_resolve::SymbolKind::TypeAlias { target, from_import: true } => {
-                    Some((sym.name.clone(), target.clone()))
+                    Some((sym.name.clone(), target.clone(), sym.span))
                 }
                 _ => None,
             })
             .collect();
-        for (name, target) in aliases {
+        // Aliases are per package; the import's file says whose.
+        let outer_pkg = self.types.package;
+        for (name, target, span) in aliases {
+            self.types.package = self.resolved.file_packages.get(&span.file_id).copied().or(outer_pkg);
             if self.types.check_alias_cycle(&name, &target).is_none() {
                 self.types.register_alias(name, Vec::new(), target);
             }
         }
+        self.types.package = outer_pkg;
         // `import time as tm`, so `tm.Duration` in a signature finds the
         // module the way `time.Duration` does.
         let modules: Vec<(String, String)> = self
