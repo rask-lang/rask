@@ -4797,6 +4797,10 @@ pub struct ScopedTypeParam {
     /// Written in a `<…>` list or an owner's header, rather than implied by
     /// a single letter in a function's signature (PC1).
     declared: bool,
+    /// The type the name stands for here, when it isn't generic: a method
+    /// checked per call reads its owner's `T` as the receiver's type
+    /// argument, settled or not (type.gradual/GC22).
+    bound: Option<Type>,
 }
 
 /// Where the scope stood before a push; `pop_type_params` returns to it.
@@ -4823,14 +4827,30 @@ impl TypeTable {
     fn push_scoped(&mut self, names: impl IntoIterator<Item = String>, declared: bool) -> TypeParamMark {
         let mark = TypeParamMark(self.type_param_scope.len());
         self.type_param_scope
-            .extend(names.into_iter().map(|name| ScopedTypeParam { name, declared }));
+            .extend(names.into_iter().map(|name| ScopedTypeParam { name, declared, bound: None }));
         mark
+    }
+
+    /// Read each name as the type it is paired with, not as a parameter.
+    pub fn bind_type_params(&mut self, bound: impl IntoIterator<Item = (String, Type)>) -> TypeParamMark {
+        let mark = TypeParamMark(self.type_param_scope.len());
+        self.type_param_scope.extend(
+            bound
+                .into_iter()
+                .map(|(name, ty)| ScopedTypeParam { name, declared: true, bound: Some(ty) }),
+        );
+        mark
+    }
+
+    /// The type a name was bound to by `bind_type_params`, innermost first.
+    pub fn bound_type_param(&self, name: &str) -> Option<&Type> {
+        self.type_param_scope.iter().rev().find(|p| p.name == name).and_then(|p| p.bound.as_ref())
     }
 
     /// The type parameters in scope now, for a check that runs after the
     /// scope has closed.
     pub fn type_params_in_scope(&self) -> Vec<String> {
-        self.type_param_scope.iter().map(|p| p.name.clone()).collect()
+        self.type_param_scope.iter().filter(|p| p.bound.is_none()).map(|p| p.name.clone()).collect()
     }
 
     /// Drop everything pushed since `mark`.
@@ -4852,14 +4872,14 @@ impl TypeTable {
 
     /// Is this name a type parameter of whatever is being checked?
     pub fn is_type_param_in_scope(&self, name: &str) -> bool {
-        self.type_param_scope.iter().any(|p| p.name == name)
+        self.type_param_scope.iter().any(|p| p.bound.is_none() && p.name == name)
     }
 
     /// Is this name a parameter something encloses by writing it out: the
     /// owner's, or one in the function's `<…>` list? Implied letters don't
     /// count.
     pub fn is_declared_type_param(&self, name: &str) -> bool {
-        self.type_param_scope.iter().any(|p| p.declared && p.name == name)
+        self.type_param_scope.iter().any(|p| p.bound.is_none() && p.declared && p.name == name)
     }
 
     /// The names `is_type_param_in_scope` answers yes to, outermost first,
