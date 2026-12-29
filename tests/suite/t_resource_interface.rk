@@ -54,6 +54,13 @@ extend Holder {
     func finish(take self) -> i64 {
         return self.inner.close() + self.tag
     }
+
+    // Closing the field's box empties it, so a new one can go in.
+    func swap(mutate self, n: i64) -> i64 {
+        let r = self.inner.close()
+        self.inner = Conn(n: n) as any Closer
+        return r
+    }
 }
 
 func peek(c: any Closer) -> i64 {
@@ -115,6 +122,20 @@ test "a field box closed in place" {
     let h = Holder(inner: Plain(n: 7, label: "") as any Closer, tag: 1)
     let n = h.inner.close()
     assert n + h.tag == 8
+}
+
+test "a field box closed and refilled" {
+    mut h = Holder(inner: Plain(n: 1, label: "ab") as any Closer, tag: 10)
+    ensure h.finish()
+    assert h.swap(5) == 3
+    assert h.swap(6) == 5
+}
+
+test "a local's field box closed and refilled" {
+    mut h = Holder(inner: Conn(n: 1) as any Closer, tag: 0)
+    let a = h.inner.close()
+    h.inner = Conn(n: 4) as any Closer
+    assert a + h.finish() == 5
 }
 
 test "a resource lent to a borrowing parameter" {
