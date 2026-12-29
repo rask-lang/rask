@@ -406,7 +406,17 @@ pub enum Finding {
     /// `captured_at`, still holds it for writing; `second_closure` when what
     /// reaches it is another closure that writes it too; `lent_by_call` when
     /// the holder is a closure a call answered after being lent it `mutate`.
-    CaptureHeld { name: String, holder: String, captured_at: Span, second_closure: bool, lent_by_call: bool, at: Span },
+    /// `part`: the bytes of `name` the closure writes, when it writes one
+    /// field and not the whole struct, as layout, offset and length.
+    CaptureHeld {
+        name: String,
+        part: Option<(crate::StructLayoutId, u32, u32)>,
+        holder: String,
+        captured_at: Span,
+        second_closure: bool,
+        lent_by_call: bool,
+        at: Span,
+    },
     /// A task and the code beside it both name something only one thread
     /// may use: a `Local` box, or a function value nothing here can read
     /// (`function_value`), which may be the same closure on both sides.

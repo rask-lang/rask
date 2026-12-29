@@ -54,10 +54,10 @@ A view holds its source from its `let` until the last line that reads it, the wa
 
 | Rule | Description |
 |------|-------------|
-| **S1: Held until last use** | A view holds its source from where it's bound to its last use. A use inside a loop counts as a use on every pass, so a view read anywhere in a loop body is held across the whole loop. A view is a `let` of a non-Copy field (`let old = s.f`), including one reached through an element (`let v = s.boxes[0].names`), and what a `match` arm or `if x is V(p)` binds out of a place (`match self.state { Running(job) => … }`: `job` is a view of `self.state` for the arm). Writing over the viewed place, or removing the element it sits in, is an error (E0958) only if the view is read afterwards. So adding a read can make an earlier write an error; E0958 names both the write and that read |
+| **S1: Held until last use** | A view holds its source from where it's bound to its last use. Two reads count somewhere other than their line: a read in a loop body counts on every pass, so the view is held to the loop's end, and a read in an `ensure` counts where the ensure runs, at block exit. A view is a `let` of a non-Copy field (`let old = s.f`), including one reached through an element (`let v = s.boxes[0].names`), and what a `match` arm or `if x is V(p)` binds out of a place (`match self.state { Running(job) => … }`: `job` is a view of `self.state` for the arm). Writing over the viewed place, or removing the element it sits in, is an error (E0958) only if the view is read on some path after the write; a path that leaves first (`if gone { cells.remove(k); return }`) doesn't count. So adding a read can make an earlier write an error; E0958 names both lines. Refilling the viewed field itself (`let old = o.a` … `o.a = …`) with nothing in between that can leave early isn't a conflict: the read becomes a move out of the field and `old` a value of its own (`mem.ownership/O12`) |
 | **S2: Source outlives borrow** | Source must be valid for borrow's entire duration |
 | **S3: No escape** | A view of something you only borrow cannot be stored in a struct, returned, sent cross-task, or handed to a `take` parameter — `m.get(k)!.as_array()` gives `as_array(take self)` a value `m` still holds. A view of a part of a value you own can: handing it on moves the part out (`mem.ownership/O12`) |
-| **S4: Duration extension** | Borrowing a temporary extends its duration to match borrow |
+| **S4: Duration extension** | Borrowing a temporary keeps the temporary alive for as long as the view holds it. The hold ending frees nothing: the temporary is released at block end like a named local |
 | **S5: Exclusive access** | Source cannot be mutated while borrowed; mutable borrow excludes all other access |
 
 <!-- test: skip -->
@@ -127,6 +127,28 @@ func main() {
 }
 ```
 
+A write on a path that leaves before the read doesn't count:
+
+<!-- test: compile -->
+```rask
+struct Cell { value: i64, name: string }
+
+func drop_or_show(mutate cells: Map<string, Cell>, name: string, gone: bool) {
+    let c = cells.get(name) ?? return
+    if gone {
+        cells.remove(name)    // OK: this path returns before `c` is read
+        return
+    }
+    println("{c.value}")
+}
+
+func main() {
+    mut cells: Map<string, Cell> = Map.new()
+    cells.insert("a", Cell(value: 1, name: "a"))
+    drop_or_show(mutate cells, "a", false)
+}
+```
+
 **Duration extension (S4):**
 <!-- test: skip -->
 ```rask
@@ -135,7 +157,7 @@ let x = get_point().x         // OK: temporary extended
 // Equivalent to:
 let _temp = get_point()
 let x = _temp.x
-// _temp lives as long as x
+// _temp is released at block end, as a named local would be
 ```
 
 Every temporary in the chain that the borrow transitively depends on is extended. Temporaries in inner blocks are NOT extended to outer blocks.
@@ -601,7 +623,17 @@ func apply_buff(mutate entities: Vec<Entity>, i: u64) -> void or Error {
 
 ### Rationale
 
-**B1/B2 (fixed vs growable):** I wanted to avoid "borrow checker wrestling" — code that looks fine then explodes 20 lines later. Collections can change structurally — `Vec` reallocates, `Map` rehashes. A view that held an element's address would dangle, so a view holds the element itself: a `push` that moves the buffer leaves it reading the same element, and only removing or overwriting that element is refused. B2 used to allow inline access and `with` only, which made `let r = rows[i]` an error while `rows.get(i)!` and `rows.max_by_key(f)` gave the same view. Three spellings of one read with two answers was the worse deal. A `Rack` is the exception that proves the rule: it never moves a node, which is the whole reason a `Link<T>` can be stored where no other reference can.
+**B1/B2 (fixed vs growable):** I wanted views without lifetimes. Collections can change structurally — `Vec` reallocates, `Map` rehashes. A view that held an element's address would dangle, so a view holds the element itself: a `push` that moves the buffer leaves it reading the same element, and only removing or overwriting that element is refused. B2 used to allow inline access and `with` only, which made `let r = rows[i]` an error while `rows.get(i)!` and `rows.max_by_key(f)` gave the same view. Three spellings of one read with two answers was the worse deal. A `Rack` is the exception that proves the rule: it never moves a node, which is the whole reason a `Link<T>` can be stored where no other reference can.
+
+**S1 (held until last use):** Views used to last until their block ended. That made this an error for no reason, since nothing reads `c` after the write:
+
+<!-- test: skip -->
+```rask
+let c = cells.get(name) ?? return
+cells[name] = Cell(value: c.value + 1, name: c.name)
+```
+
+The fix was a block around the `let` just to end the view. The cost of last use is that a line's legality depends on a read below it: add `println(c.value)` at the bottom and the write above turns red. That's the "fine here, explodes 20 lines later" I set out to avoid, so E0958 names both lines, the write and the read that makes it wrong. Closures already worked this way (`mem.closures/MC1`), so it's one rule for both.
 
 **S3 (no escape):** The cost is more `.clone()` calls. I think that's better than scope annotations leaking into function signatures.
 
@@ -679,7 +711,7 @@ The IDE makes access patterns visible through ghost annotations.
 
 | Context | Annotation |
 |---------|------------|
-| View | `[view: until line N]`, N its last use |
+| View | `[view: until line N]`, N its last use; the loop's last line for a read in a loop, the block's last line for a read in an `ensure` |
 | Inline access | `[inline access]` |
 | `with` block | `[bound: lines N-M]` |
 | Conflict site | `[conflict: viewed on line N]` |

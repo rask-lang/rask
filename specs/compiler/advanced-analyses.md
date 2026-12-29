@@ -136,7 +136,7 @@ I achieve 5× faster compilation by eliminating the most expensive Rust analyses
 
 **5× compilation speed vs Rust:** achievable because:
 1. **No lifetime inference** — Rust's region inference is expensive. Rask has no lifetimes.
-2. **No non-lexical lifetimes (NLL)** — NLL is O(n²) worst case. Rask's borrow scopes are syntactic (expression-scoped, block-scoped).
+2. **Liveness without regions** — a view holds its source until its last use, which is the liveness every compiler already computes. Rust's NLL solves region constraints across the function; Rask asks one question per write: is a view of this place live here?
 3. **Local-only analysis** — Rust's borrow checker is interprocedural for trait coherence and some lifetime checks. Rask's analyses are per-function with summaries.
 4. **Structure over analysis** — the safety properties fall out of the rules (single owner, scoped borrows, delete-time edge fixup) rather than out of a solver.
 5. **Lazy evaluation** — Range analysis is demand-driven. Don't pay for what you don't query.

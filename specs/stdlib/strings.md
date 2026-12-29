@@ -970,7 +970,7 @@ These will converge to spec behavior in the compiled version.
 
 ### See Also
 
-- `mem.borrowing` — Inline access (B2) for strings, block-scoped (B1) for struct fields/arrays
+- `mem.borrowing` — Inline access (B5) for string slices, views held until last use (B1, B2) for fields and elements
 - `mem.shared-rack-heap` — Why refcounted sharing is a closed set (`BX1`–`BX4`)
 - `comp.string-refcount-elision` — Atomic op elision, applies to views identically
 - `std.iteration` — General iteration design

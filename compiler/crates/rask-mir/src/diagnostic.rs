@@ -224,12 +224,21 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         format!("`{}` writes `{}`, so it holds it exclusively", holder, name)
                     },
                 )
-                .with_fix(format!(
-                    "move this below `{}`'s last call, or put the variable in a box \
-                     both can share: `let {} = Shared.new(…)`, then \
-                     `with {}.write() as v {{ … }}` in each closure",
-                    holder, name, name
-                ))
+                .with_fix(if name.contains('.') {
+                    format!(
+                        "move this below `{h}`'s last call, or make the field a box \
+                         both can share, `Shared<…>`, and write it with \
+                         `with {n}.write() as v {{ … }}` in each closure",
+                        h = holder, n = name
+                    )
+                } else {
+                    format!(
+                        "move this below `{h}`'s last call, or put the variable in a box \
+                         both can share: `let {n} = Shared.new(…)`, then \
+                         `with {n}.write() as v {{ … }}` in each closure",
+                        h = holder, n = name
+                    )
+                })
                 .with_why(
                     "a closure that writes a captured variable holds the only \
                      name for it while it lives — that is what makes the write \
@@ -966,7 +975,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     ))
             }
 
-            ViewOutlivedReplace { name, path, viewed_at, read_at, element: true, given: None } => {
+            ViewOutlivedReplace { name, path, viewed_at, read_at, element: true, given: None, .. } => {
                 Diagnostic::error(format!("`{}` written while `{}` views one of its elements", path, name))
                     .with_code("E0958")
                     .with_primary(self.span, format!("this writes an element of `{}`, which may be the one `{}` reads", path, name))
@@ -979,7 +988,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_why("a binding of an element that isn't Copy is a view: it reads the element where the collection keeps it, up to its last use. The checker doesn't tell one index from another, so a write to any element of the collection before that could be a write under it [mem.borrowing/E4, S1]".to_string())
             }
 
-            ViewOutlivedReplace { name, path, viewed_at, read_at, element, given: Some(gone) } => {
+            ViewOutlivedReplace { name, path, viewed_at, read_at, element, given: Some(gone), .. } => {
                 let owner = &gone.what;
                 let (verb, does) = if gone.freed { ("freed", "frees") } else { ("given away", "gives away") };
                 let (viewed, what_goes, reads) = if *element {
@@ -1003,7 +1012,20 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     })
             }
 
-            ViewOutlivedReplace { name, path, viewed_at, read_at, element: false, given: None } => {
+            ViewOutlivedReplace { name, path, viewed_at, read_at, element: false, given: None, payload: true } => {
+                Diagnostic::error(format!("`{}` written over while `{}`, bound out of it, is still read", path, name))
+                    .with_code("E0958")
+                    .with_primary(self.span, format!("this replaces `{}`, freeing what `{}` reads", path, name))
+                    .with_secondary(*viewed_at, format!("`{}` is bound out of `{}`", name, path))
+                    .with_secondary(*read_at, read_again(name, *read_at, self.span))
+                    .with_fix(format!(
+                        "finish with `{n}` before this line, or keep a copy with `let kept = {n}.clone()` and read that after it",
+                        n = name
+                    ))
+                    .with_why("what a pattern binds out of a place is a view of it, up to the binding's last use, and the place can't be replaced before then: that frees what the binding reads [mem.borrowing/S1, S5]".to_string())
+            }
+
+            ViewOutlivedReplace { name, path, viewed_at, read_at, element: false, given: None, payload: false } => {
                 Diagnostic::error(format!("`{}` written over while `{}` views it", path, name))
                     .with_code("E0958")
                     .with_primary(self.span, format!("this replaces `{}`, freeing what `{}` reads", path, name))

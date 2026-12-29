@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// What a match arm binds out of a place is a view of it until its last use
+// (mem.borrowing/S1). Writing over the place first frees what the binding
+// reads, and E0958 names the place, `m.state`, not the binding.
+struct Job { id: i64, tag: string }
+enum State { Idle, Running(Job) }
+struct Machine { state: State }
+
+func step(mutate m: Machine) {
+    match m.state {
+        Running(job) => {
+            m.state = State.Idle
+            println("{job.id}")
+        }
+        Idle => {}
+    }
+}
+
+func main() {
+    mut m = Machine(state: State.Running(Job(id: 1, tag: "x")))
+    step(mutate m)
+}

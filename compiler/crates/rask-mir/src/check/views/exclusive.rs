@@ -112,7 +112,17 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                             }
                             _ => false,
                         };
-                        hits.push((var, second_closure, stmt.span));
+                        // The held bytes this statement reaches, to name the
+                        // field in the message.
+                        let part = reached(frame, program, stmt, var)
+                            .iter()
+                            .find_map(|a| held.iter().find(|h| h.root == var && h.overlaps(*a)))
+                            .filter(|h| h.len != u32::MAX)
+                            .and_then(|h| match ty_of(var) {
+                                Some(crate::MirType::Struct(sid)) => Some((*sid, h.off, h.len)),
+                                _ => None,
+                            });
+                        hits.push((var, part, second_closure, stmt.span));
                     }
                 }
                 if let Some(d) = def {
@@ -122,9 +132,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             }
             // The first in the block; one report per holder, since every
             // later access is the same mistake.
-            if let Some((var, second_closure, at)) = hits.pop() {
+            if let Some((var, part, second_closure, at)) = hits.pop() {
                 let name = frame.name_of(var).unwrap_or_else(|| "a captured value".to_string());
-                found.push(Finding::CaptureHeld { name, holder: holder.clone(), captured_at, second_closure, lent_by_call, at });
+                found.push(Finding::CaptureHeld { name, part, holder: holder.clone(), captured_at, second_closure, lent_by_call, at });
                 break 'blocks;
             }
         }

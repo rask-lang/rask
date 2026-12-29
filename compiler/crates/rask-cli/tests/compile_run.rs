@@ -12226,3 +12226,21 @@ fn a_generic_variant_is_named_as_written() {
     assert!(out.contains("the new `Duration<Vec<i64>>` would share"), "{out}");
     assert!(!out.contains('$') && !out.contains('#'), "{out}");
 }
+
+/// A match binding's E0958 names the place it was bound out of (#2164).
+#[test]
+fn a_payload_view_names_its_place() {
+    let (failed, out) = compile_error_output("payload_view_outlives_replace.rk");
+    assert!(failed, "{out}");
+    assert!(out.contains("`m.state` written over while `job`"), "{out}");
+    assert!(!out.contains("let job = job"), "{out}");
+}
+
+/// A closure that writes one field holds that field, and E0878 names it (#583).
+#[test]
+fn a_field_capture_names_its_field() {
+    let (failed, out) = compile_error_output("mutable_capture_is_exclusive.rk");
+    assert!(failed, "{out}");
+    assert!(out.contains("`w.physics` is already captured for writing by `a`"), "{out}");
+    assert_eq!(out.matches("error[E0878]").count(), 4, "{out}");
+}

@@ -923,6 +923,24 @@ fn self_travels_by_value(ty: &rask_mir::MirType) -> bool {
     !matches!(ty, rask_mir::MirType::Ptr) && !ty.passed_by_address()
 }
 
+/// The fields, `physics.steps`, that bytes `off..off + len` of a struct laid
+/// out by `layouts[layout]` sit in: as deep as one field still holds them all.
+fn field_path(layouts: &[rask_layout::StructLayout], layout: usize, off: u32, len: u32) -> Option<String> {
+    let field = layouts
+        .get(layout)?
+        .fields
+        .iter()
+        .find(|f| f.offset <= off && off.saturating_add(len) <= f.offset + f.size)?;
+    let deeper = (field.offset != off || field.size != len)
+        .then(|| rask_layout::struct_index_for(&field.ty, layouts))
+        .flatten()
+        .and_then(|inner| field_path(layouts, inner, off - field.offset, len));
+    Some(match deeper {
+        Some(rest) => format!("{}.{}", field.name, rest),
+        None => field.name.clone(),
+    })
+}
+
 /// What the ownership check on MIR finds (v0.8 part B, #2123). A generic
 /// body lowered at several instances reports each mistake once.
 pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> {
@@ -1220,9 +1238,11 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         name: view.bound.as_ref().map(|(n, _)| n.clone()).unwrap_or_else(|| view.path.clone()),
                         viewed_at: view.bound.as_ref().map(|(_, s)| *s).unwrap_or(view.at),
                         element: matches!(view.kind, ViewKind::Element { .. }),
-                        path: match view.kind {
-                            ViewKind::Element { holder, .. } => holder,
-                            ViewKind::Field | ViewKind::Box { .. } => view.path,
+                        payload: view.bound_out_of.is_some(),
+                        path: match (view.kind, view.bound_out_of) {
+                            (ViewKind::Element { holder, .. }, _) => holder,
+                            (_, Some(place)) => place,
+                            (ViewKind::Field | ViewKind::Box { .. }, None) => view.path,
                         },
                     },
                     at,
@@ -1469,7 +1489,11 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 Finding::SideBound { name, at, other, other_at, function_value } => {
                     (K::SideTaskBound { name, other, other_span: other_at, function_value }, at)
                 }
-                Finding::CaptureHeld { name, holder, captured_at, second_closure, lent_by_call, at } => {
+                Finding::CaptureHeld { name, part, holder, captured_at, second_closure, lent_by_call, at } => {
+                    let name = match part.and_then(|(sid, off, len)| field_path(layouts, sid.id as usize, off, len)) {
+                        Some(fields) => format!("{name}.{fields}"),
+                        None => name,
+                    };
                     (K::MutableCaptureConflict { name, holder, captured_at, second_closure, lent_by_call }, at)
                 }
                 Finding::SideConflict { name, at, other_writes, other_at } => {

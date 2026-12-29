@@ -292,6 +292,10 @@ pub enum OwnershipErrorKind {
         viewed_at: Span,
         /// The read of the view after the write: what makes the write wrong.
         read_at: Span,
+        /// The view is a payload a pattern bound (`Running(job)`) and `path`
+        /// the place it was bound out of: there's no field of its own to
+        /// read out and refill.
+        payload: bool,
         /// The view is of an element (`rows[i]`, `rows.get(i)!`, a pick),
         /// and the write reaches some element of the same collection.
         element: bool,
