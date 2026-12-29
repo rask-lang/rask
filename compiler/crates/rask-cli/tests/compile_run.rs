@@ -1098,6 +1098,11 @@ fn raw_pointer_null_checks_follow_build_mode_and_attributes() {
     assert!(!panicked(&release_plain, "null pointer"), "{release_plain:?}");
     let debug_unchecked = run(false, &["a", "b", "c"]);
     assert!(!panicked(&debug_unchecked, "null pointer"), "{debug_unchecked:?}");
+    // Through a field of the pointee: the address read is past null (#2785).
+    let field_method = run(false, &["a", "b", "c", "d"]);
+    assert!(panicked(&field_method, "null pointer read"), "{field_method:?}");
+    let field_write = run(false, &["a", "b", "c", "d", "e"]);
+    assert!(panicked(&field_write, "null pointer write"), "{field_write:?}");
 }
 
 /// mem.unsafe/PT7: a pointer from `as_ptr()` on a local `Vec`, `string` or
