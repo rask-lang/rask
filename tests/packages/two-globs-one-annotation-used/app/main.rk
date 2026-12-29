@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+// Both dependencies declare `@validate`. With both globbed, a bare
+// `@validate` could be either, so it's refused at the use, whichever import
+// line comes first.
+import liba.*
+import libb.*
+
+struct Signup {
+    @validate(max: 3)
+    n: i64
+}
+
+func main() {
+    println("{Signup(n: 1).n}")
+}

@@ -66,8 +66,8 @@ fn nearest_name<'a>(symbol: &str, candidates: impl Iterator<Item = &'a str>) -> 
 enum ImportItem {
     /// A dependency's public declaration.
     Package(SymbolId),
-    /// A stdlib module's member, by module.
-    Stdlib(String),
+    /// A stdlib module's member: module, member.
+    Stdlib(String, String),
     /// A dependency or one of its modules, bound whole.
     PackageModule(PackageId),
     /// A stdlib module, bound whole.
@@ -1182,7 +1182,7 @@ impl Resolver {
             if import.from_glob {
                 let (Some(module), Some(name)) = (path.first(), path.get(1)) else { continue };
                 let offer = ImportOffer { written: format!("{module}.*"), module: Some(module.clone()), span: decl.span };
-                offers.push(((scope, name.clone()), ImportItem::Stdlib(module.clone()), offer));
+                offers.push(((scope, name.clone()), ImportItem::Stdlib(module.clone(), name.clone()), offer));
                 continue;
             }
             if !import.is_glob {
@@ -1245,7 +1245,9 @@ impl Resolver {
                 self.package_exports.get(&pkg)?.get(&path[n]).map(|&sym| ImportItem::Package(sym))
             }
             Some(_) => None,
-            None if path.len() == 2 && crate::is_builtin_module(&path[0]) => Some(ImportItem::Stdlib(path[0].clone())),
+            None if path.len() == 2 && crate::is_builtin_module(&path[0]) => {
+                Some(ImportItem::Stdlib(path[0].clone(), path[1].clone()))
+            }
             None => None,
         }
     }
@@ -1293,11 +1295,11 @@ impl Resolver {
     /// Declare one top-level declaration. Returns the symbol of a function,
     /// extern or type.
     fn collect_declaration(&mut self, decl: &Decl) -> Option<SymbolId> {
-        // A dependency's declarations and imports are its own. Its
-        // annotations still go in the global scope.
+        // A dependency's declarations and imports are its own.
         let own_scope = matches!(
             decl.kind,
             DeclKind::Fn(_)
+                | DeclKind::Annotation(_)
                 | DeclKind::Extern(_)
                 | DeclKind::Import(_)
                 | DeclKind::Struct(_)
@@ -2026,7 +2028,7 @@ impl Resolver {
 
             // Two imports offering different items under one name bind
             // neither; a use of the name is the error (`report_import_clash`).
-            if import_decl.from_glob && !self.import_binds(&binding_name, &ImportItem::Stdlib(pkg_name.clone())) {
+            if import_decl.from_glob && !self.import_binds(&binding_name, &ImportItem::Stdlib(pkg_name.clone(), symbol_name.clone())) {
                 return;
             }
             if !self.stdlib_mode && self.import_clashes(&binding_name) {
