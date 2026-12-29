@@ -6,7 +6,7 @@ use crate::call_abi::CallAbi;
 use crate::FieldAccess;
 use super::{
     binop_result_type, is_comparison, is_widening_arithmetic, lower_binop,
-    lower_unaryop, operator_method_to_binop, operator_method_to_unaryop, LoopContext,
+    lower_unaryop, operator_method_to_binop, operator_method_to_unaryop, LoopContext, TailRead,
     LoweringError, MirLowerer, TypedOperand,
 };
 use crate::{
@@ -1957,7 +1957,11 @@ impl<'a> MirLowerer<'a> {
             ExprKind::Binary { op, left, right } => self.lower_binary(*op, left, right),
 
             // Unary operations (only !, &, * survive desugar)
-            ExprKind::Unary { op, operand } => self.lower_unary(*op, operand),
+            ExprKind::Unary { op, operand } => match self.tail_reads.remove(&expr.id) {
+                Some(TailRead::View) => self.lower_payload_view(expr),
+                Some(TailRead::Move(into)) => self.lower_moved_value(expr, into.as_deref()),
+                None => self.lower_unary(*op, operand),
+            },
 
             // Function call — direct or through closure
             ExprKind::Call { func, args } => self.lower_call(expr, func, args),
@@ -3773,6 +3777,7 @@ impl<'a> MirLowerer<'a> {
     /// with whoever holds `next` and releases as an empty block.
     pub(super) fn lower_moved_value(&mut self, expr: &Expr, into: Option<&str>) -> Result<TypedOperand, LoweringError> {
         let ExprKind::Unary { op: UnaryOp::Deref, operand } = &expr.kind else {
+            self.mark_box_tails(expr, &TailRead::Move(into.map(str::to_string)));
             return self.lower_expr(expr);
         };
         let moves = self
@@ -3831,6 +3836,36 @@ impl<'a> MirLowerer<'a> {
         Ok((MirOperand::Local(dst), payload))
     }
 
+    /// A value that comes out of a branch, `let c = if k { *h1 } else { *h2 }`,
+    /// takes each `*hb` it can come from the way the binding takes a bare
+    /// one: a view for `let`, the payload moved out for `mut` or a move.
+    /// Lowered as a plain read, the branch handed the box itself on, so the
+    /// `if` moved `h1` on one path and `h2` on the other (#2646).
+    fn mark_box_tails(&mut self, expr: &Expr, read: &TailRead) {
+        match &expr.kind {
+            ExprKind::Unary { op: UnaryOp::Deref, .. } => {
+                self.tail_reads.insert(expr.id, read.clone());
+            }
+            ExprKind::Block(stmts) => {
+                if let Some(rask_ast::stmt::Stmt { kind: rask_ast::stmt::StmtKind::Expr(tail), .. }) = stmts.last() {
+                    self.mark_box_tails(tail, read);
+                }
+            }
+            ExprKind::If { then_branch, else_branch, .. } | ExprKind::IfLet { then_branch, else_branch, .. } => {
+                self.mark_box_tails(then_branch, read);
+                if let Some(e) = else_branch {
+                    self.mark_box_tails(e, read);
+                }
+            }
+            ExprKind::Match { arms, .. } => {
+                for arm in arms {
+                    self.mark_box_tails(&arm.body, read);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// The variable a box named in place starts at: `hb`, `s.h`, `rest.next!`.
     fn box_place_root(operand: &Expr) -> Option<&str> {
         let peeled = match &operand.kind {
@@ -3849,6 +3884,7 @@ impl<'a> MirLowerer<'a> {
     /// box behind its owner's back (#2513).
     pub(super) fn lower_payload_view(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
         let ExprKind::Unary { op: UnaryOp::Deref, operand } = &expr.kind else {
+            self.mark_box_tails(expr, &TailRead::View);
             return self.lower_expr(expr);
         };
         if matches!(operand.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) {

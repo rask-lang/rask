@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `*hb` that ends a branch is read the way the binding reads a bare one:
+// `let` views the payload, `mut` moves it out. The branch used to hand the
+// box itself on, so `let c = if k { *h1 } else { *h2 }` counted `h1` and `h2`
+// each as consumed on one path and was refused (#2646).
+import memory.Heap
+
+struct Big { v: Vec<i64>, n: i64 }
+
+func make(n: i64) -> Heap<Big> {
+    mut v: Vec<i64> = Vec.new()
+    v.push(n)
+    return Heap(Big(v: v, n: n))
+}
+
+func viewed(k: i64) -> i64 {
+    let h1 = make(1)
+    ensure drop(h1)
+    let h2 = make(2)
+    ensure drop(h2)
+    let c = if k > 2 { *h1 } else { *h2 }
+    return c.n + c.v[0]
+}
+
+func viewed_by_match(k: i64) -> i64 {
+    let h1 = make(1)
+    ensure drop(h1)
+    let h2 = make(2)
+    ensure drop(h2)
+    let c = match k {
+        1 => *h1,
+        _ => { *h2 },
+    }
+    return c.n
+}
+
+func moved(k: i64) -> i64 {
+    let h1 = make(10)
+    ensure drop(h1)
+    mut c = if k > 2 { *h1 } else { Big(v: Vec.new(), n: 20) }
+    c.v.push(5)
+    return c.n + c.v.len().wrap<i64>()
+}
+
+test "a payload read out of a branch is a view" {
+    assert viewed(3) == 2
+    assert viewed(1) == 4
+    assert viewed_by_match(1) == 1
+    assert viewed_by_match(2) == 2
+}
+
+test "a payload bound mut out of a branch moves" {
+    assert moved(3) == 12
+    assert moved(1) == 21
+}

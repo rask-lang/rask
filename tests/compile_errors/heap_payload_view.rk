@@ -35,6 +35,15 @@ func written_under_view() {
     println("{c.v.len()}")
 }
 
+func dropped_under_branch_view(k: i64) {
+    let h1 = make()
+    let h2 = make()
+    ensure drop(h2)
+    let c = if k > 2 { *h1 } else { *h2 }
+    drop(h1)                            // ERROR: `c` may view `*h1` [E0958]
+    println("{c.n}")
+}
+
 func view_handed_on() {
     let hb = make()
     ensure drop(hb)
@@ -97,6 +106,7 @@ func main() {
     moved_beside_its_box()
     dropped_under_view()
     written_under_view()
+    dropped_under_branch_view(3)
     view_handed_on()
     read_after_move_out()
     println("{returned_under_ensure().n} {field_returned_under_ensure().len()}")

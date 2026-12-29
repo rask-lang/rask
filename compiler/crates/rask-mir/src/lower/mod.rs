@@ -3076,6 +3076,10 @@ pub struct MirLowerer<'a> {
     /// `let` bound straight to that expression is the view under a name.
     /// The expressions whose value is a view, and the local holding it.
     expr_views: HashMap<rask_ast::NodeId, LocalId>,
+    /// `*hb` reads that end a branch of an `if`, `match` or block whose
+    /// value is bound or handed on: how the binding takes it. See
+    /// `mark_box_tails`.
+    tail_reads: HashMap<rask_ast::NodeId, TailRead>,
     /// Raw pointers whose block lowering saw made, by the local holding them.
     /// See `PtrBlock`.
     ptr_blocks: HashMap<LocalId, PtrBlock>,
@@ -5710,6 +5714,7 @@ impl<'a> MirLowerer<'a> {
             pending_try_step: None,
             comptime_strings: HashMap::new(),
             expr_views: HashMap::new(),
+            tail_reads: HashMap::new(),
             ptr_blocks: HashMap::new(),
         }
     }
@@ -8125,6 +8130,16 @@ pub(crate) enum PointerChecks {
 /// PT3 keeps the root from changing size while the pointer is in use, and if
 /// it did anyway, the pointer is outside the root's storage now and the check
 /// says so.
+/// How a value bound out of a branch takes a `*hb` that ends the branch.
+#[derive(Debug, Clone)]
+pub(crate) enum TailRead {
+    /// `let`: a view of the payload where the block keeps it.
+    View,
+    /// `mut`, an assignment or a move: the payload taken out. Carries the
+    /// variable an assignment writes into, as `lower_moved_value` takes it.
+    Move(Option<String>),
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum PtrBlock {
     Vec { root: LocalId },
