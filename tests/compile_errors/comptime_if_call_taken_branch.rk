@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// The branch a `comptime func` call keeps is still type-checked (#2676).
+
+comptime func small() -> bool {
+    return 2 + 2 == 4
+}
+
+func pick() -> i64 {
+    comptime if small() {
+        let s: string = 5 // ERROR: mismatched types [E0308]
+    }
+    return 3
+}
+
+func main() {
+    println("{pick()}")
+}

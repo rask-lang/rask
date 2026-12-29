@@ -27,4 +27,5 @@ rask-stdlib = { path = "../rask-stdlib" }
 rask-compiler = { path = "../rask-compiler" }
 rask-manifest = { path = "../rask-manifest" }
 rask-effects = { path = "../rask-effects" }
+rask-annotate = { path = "../rask-annotate" }
 rask-fmt = { path = "../rask-fmt" }

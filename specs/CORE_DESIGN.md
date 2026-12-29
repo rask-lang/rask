@@ -134,10 +134,10 @@ Three visibility bands make the claim checkable:
 | Band | What lives there | Where you can read it |
 |------|------------------|----------------------|
 | Source | Parameter modes on signatures **and** `mutate` at call sites (`mem.parameters/PM4`), `take`, `try`, `.clone()`, `spawn`, `ensure`, `using` on public functions | Anywhere text renders |
-| Materialized metadata | moves at take call sites, closure capture mode, effects, pause points, capture lists, consuming match arms, inferred private signatures and `using` clauses | IDE ghosts; `rask annotate` everywhere else |
-| IDE comfort | Inferred local types, borrow scopes, optimizer decisions | IDE; `rask annotate --all` |
+| Materialized metadata | moves at take call sites, closure capture mode, effects, pauses while a lock is held, capture lists, consuming match arms, inferred private signatures, receiver modes and `using` clauses | IDE ghosts; `rask annotate` everywhere else |
+| IDE comfort | Inferred local types, borrow scopes, optimizer decisions, other pause points | IDE; `rask annotate --all` |
 
-The rule that keeps the bands honest: anything that mutates, consumes, suspends, or performs I/O sits in the top two bands — never IDE-only.
+The rule that keeps the bands honest: anything that mutates, consumes, or performs I/O sits in the top two bands — never IDE-only — and so does a pause while a lock is held. Other pauses don't: a task can be preempted at any safe point anyway (`conc.runtime/P1`), so a pause marker on every I/O call tells a reviewer nothing the function's `[blocks]` doesn't.
 
 ### 8. Machine-Readable Code
 

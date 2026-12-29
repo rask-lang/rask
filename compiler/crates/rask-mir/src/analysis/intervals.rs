@@ -936,6 +936,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let Some((analysis, ops, results)) = analyze(&func) else {
@@ -1068,6 +1069,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         let Some((analysis, ops, results)) = analyze(&func) else {
@@ -1203,6 +1205,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         }
     }
 
@@ -1297,6 +1300,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
         assert!(analyze(&func).is_none(), "IV1: no analysis without indexing");
     }
@@ -1372,6 +1376,7 @@ mod tests {
                 inline_hint: false,
                 param_modes: Vec::new(),
                 item_mode_from_body: false,
+                seq_body: None,
             };
             func
         }).unwrap();

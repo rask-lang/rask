@@ -11,8 +11,13 @@
 //! check, and puts the taken branch where the `comptime if` was.
 //!
 //! The taken branch stays a block: resolution gave it its own scope, and a
-//! `let` inside it isn't visible after it. A condition this can't decide —
-//! one that calls a `comptime func`, reads a generic's `comptime N` — is left
+//! `let` inside it isn't visible after it.
+//!
+//! A condition that calls a `comptime func` needs the interpreter, which runs
+//! checked code, so the driver settles those first (#2676): it checks the
+//! program once with their branches emptied, runs the conditions, and checks
+//! again with the answers (`CallConditions`). A condition still undecided —
+//! one that reads a generic's `comptime N`, one that failed to run — is left
 //! as it was, for the instance or the interpreter to settle.
 
 use std::collections::{HashMap, HashSet};
@@ -24,11 +29,115 @@ use rask_ast::stmt::{Stmt, StmtKind};
 use rask_ast::{NodeId, Span};
 use rask_resolve::{ResolvedProgram, SymbolKind};
 
+/// What the driver knows of the `comptime if` statements whose condition
+/// calls something (a `comptime func`), which only the interpreter can run.
+#[derive(Debug, Default, Clone)]
+pub struct CallConditions {
+    /// The branch each one takes, by the `comptime if` statement's id:
+    /// `true` the first, as the fold says (`FoldedStmt::Branch`).
+    pub settled: HashMap<NodeId, bool>,
+    /// Empty both branches of the others, keeping the condition: the check
+    /// that runs only so the conditions can be run, with nothing in a branch
+    /// to fail it.
+    pub blank_rest: bool,
+}
+
+impl CallConditions {
+    /// Does any body hold a `comptime if` this would blank: one const facts
+    /// can't decide and whose condition calls something? Only then is a
+    /// first check worth its cost.
+    pub fn any_to_run(decls: &[Decl], resolved: &ResolvedProgram) -> bool {
+        struct Find<'r>(bool, &'r ResolvedProgram);
+        impl<'a> rask_ast::visit::Visit<'a> for Find<'_> {
+            fn expr(&mut self, _: &'a Expr) -> bool {
+                !self.0
+            }
+            fn stmt(&mut self, s: &'a Stmt) -> bool {
+                // Inside a `comptime for`, `f.has<A>()` is settled per
+                // unrolled pass, in lowering.
+                if matches!(s.kind, StmtKind::ComptimeFor { .. }) {
+                    return false;
+                }
+                if let StmtKind::ComptimeIf(if_expr) = &s.kind {
+                    self.0 |= settleable(if_expr, self.1);
+                }
+                !self.0
+            }
+        }
+        let mut find = Find(false, resolved);
+        for d in decls {
+            rask_ast::visit::visit_decl(d, &mut find);
+        }
+        find.0
+    }
+}
+
+/// Can the driver settle this `comptime if` once for the whole program? Its
+/// condition calls something, and the answer is the same wherever the
+/// statement is: the condition names no type (`reflect.is_struct<T>()` differs
+/// per instance of a generic, and lowering settles it per instance) and no
+/// local or parameter (a `comptime N` differs per call). An `else if` chain is
+/// left too: the fold answers only its first condition (#2762).
+fn settleable(if_expr: &Expr, resolved: &ResolvedProgram) -> bool {
+    let ExprKind::If { cond, else_branch, .. } = &if_expr.kind else { return false };
+    if matches!(else_branch.as_deref(), Some(Expr { kind: ExprKind::If { .. }, .. })) {
+        return false;
+    }
+    struct Fixed<'r>(bool, &'r ResolvedProgram);
+    impl<'a> rask_ast::visit::Visit<'a> for Fixed<'_> {
+        fn expr(&mut self, e: &'a Expr) -> bool {
+            let fixed = match &e.kind {
+                ExprKind::MethodCall { type_args, .. } => type_args.as_ref().is_none_or(Vec::is_empty),
+                ExprKind::StructLit { type_args, .. } => type_args.is_empty(),
+                ExprKind::GenericName { .. } | ExprKind::Field { .. } => e.written_type_args().is_empty(),
+                ExprKind::Type(_) | ExprKind::Cast { .. } | ExprKind::Closure { .. } => false,
+                // A name that isn't a module-level thing resolution found.
+                ExprKind::Ident(_) => self
+                    .1
+                    .resolutions
+                    .get(&e.id)
+                    .and_then(|s| self.1.symbols.get(*s))
+                    .is_some_and(|sym| !matches!(sym.kind, SymbolKind::Variable { .. } | SymbolKind::Parameter { .. })),
+                _ => true,
+            };
+            self.0 &= fixed;
+            self.0
+        }
+    }
+    let mut fixed = Fixed(true, resolved);
+    rask_ast::visit::visit_expr(cond, &mut fixed);
+    fixed.0 && calls_something(cond)
+}
+
+/// Does the condition call anything: `big()`, `limits.max(3)`?
+fn calls_something(cond: &Expr) -> bool {
+    struct Find(bool);
+    impl<'a> rask_ast::visit::Visit<'a> for Find {
+        fn expr(&mut self, e: &'a Expr) -> bool {
+            self.0 |= matches!(e.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. });
+            !self.0
+        }
+    }
+    let mut find = Find(false);
+    rask_ast::visit::visit_expr(cond, &mut find);
+    find.0
+}
+
+/// What `decide` did to the bodies.
+#[derive(Default)]
+pub(crate) struct Decided {
+    /// The blocks put where a decided `comptime if` was. That a taken branch
+    /// leaves the function doesn't make the code after it dead, since the
+    /// source holds the other branch too.
+    pub taken: HashSet<NodeId>,
+    /// The `comptime if`s emptied for the first check (`blank_rest`). Either
+    /// branch may have returned, so the function isn't missing a return
+    /// because of one.
+    pub blanked: HashSet<NodeId>,
+}
+
 /// Replace each decided `comptime if` in `decls` by the branch it takes.
-/// Returns the ids of the blocks put in their place: that a taken branch
-/// leaves the function doesn't make the code after it dead, since the source
-/// holds the other branch too.
-pub(crate) fn decide(decls: &mut [Decl], resolved: &ResolvedProgram) -> HashSet<NodeId> {
+pub(crate) fn decide(decls: &mut [Decl], resolved: &ResolvedProgram, calls: &CallConditions) -> Decided {
     // Each const by its declaration's id, so a const named like another
     // package's, or like a local, is still the one resolution found.
     let keys: HashMap<NodeId, String> = decls
@@ -80,15 +189,17 @@ pub(crate) fn decide(decls: &mut [Decl], resolved: &ResolvedProgram) -> HashSet<
         &key_at,
         &variant,
     );
-    if facts.is_empty() {
-        return HashSet::new();
+    if facts.is_empty() && calls.settled.is_empty() && !calls.blank_rest {
+        return Decided::default();
     }
     let mut fold = Fold {
         fact: &mut |e: &Expr| match &e.kind {
             ExprKind::Ident(_) => facts.get(key_at(e.id)?).cloned(),
             _ => variant(e),
         },
-        decided: HashSet::new(),
+        calls,
+        resolved,
+        decided: Decided::default(),
     };
     rask_ast::rewrite::rewrite_decls(decls, &mut fold);
     fold.decided
@@ -96,7 +207,9 @@ pub(crate) fn decide(decls: &mut [Decl], resolved: &ResolvedProgram) -> HashSet<
 
 struct Fold<'f> {
     fact: &'f mut dyn FnMut(&Expr) -> Option<Fact>,
-    decided: HashSet<NodeId>,
+    calls: &'f CallConditions,
+    resolved: &'f ResolvedProgram,
+    decided: Decided,
 }
 
 impl Fold<'_> {
@@ -111,25 +224,53 @@ impl Fold<'_> {
 impl rask_ast::rewrite::Rewrite for Fold<'_> {
     fn body(&mut self, stmts: &mut Vec<Stmt>) {
         for stmt in stmts {
-            if let StmtKind::ComptimeIf(if_expr) = &stmt.kind {
-                if let Some(taken) = self.taken(if_expr) {
-                    let (id, span) = (if_expr.id, if_expr.span);
-                    self.decided.insert(id);
-                    stmt.kind = StmtKind::Expr(Expr { id, kind: ExprKind::Block(taken), span });
-                }
+            let StmtKind::ComptimeIf(if_expr) = &stmt.kind else { continue };
+            let call_condition = settleable(if_expr, self.resolved);
+            let settled = if call_condition { self.calls.settled.get(&stmt.id).copied() } else { None };
+            let taken = match settled {
+                Some(b) => comptime_if::parts(stmt)
+                    .and_then(|(_, then_branch, else_branch)| comptime_if::branch(b, then_branch, else_branch))
+                    .map(<[Stmt]>::to_vec),
+                None => self.taken(if_expr),
+            };
+            let StmtKind::ComptimeIf(if_expr) = &mut stmt.kind else { continue };
+            if let Some(taken) = taken {
+                let (id, span) = (if_expr.id, if_expr.span);
+                self.decided.taken.insert(id);
+                stmt.kind = StmtKind::Expr(Expr { id, kind: ExprKind::Block(taken), span });
+            } else if self.calls.blank_rest && call_condition {
+                clear(if_expr);
+                self.decided.blanked.insert(stmt.id);
             }
         }
     }
 
     fn expr(&mut self, expr: &mut Expr) {
-        // `let s = comptime if DEBUG { a } else { b }`.
+        // `let s = comptime if DEBUG { a } else { b }`. One whose condition
+        // calls a `comptime func` is a value the fold computes; its branches
+        // are checked, as any `comptime` block's code is.
         if let ExprKind::Comptime { body } = &expr.kind {
             if let [Stmt { kind: StmtKind::ComptimeIf(if_expr), .. }] = body.as_slice() {
                 if let Some(taken) = self.taken(if_expr) {
-                    self.decided.insert(expr.id);
+                    self.decided.taken.insert(expr.id);
                     expr.kind = ExprKind::Block(taken);
                 }
             }
         }
+    }
+}
+
+/// Empty a `comptime if`'s branches: what's left can't fail on whatever
+/// they held.
+fn clear(e: &mut Expr) {
+    match &mut e.kind {
+        ExprKind::If { then_branch, else_branch, .. } => {
+            clear(then_branch);
+            if let Some(e) = else_branch.as_deref_mut() {
+                clear(e);
+            }
+        }
+        ExprKind::Block(stmts) => stmts.clear(),
+        _ => {}
     }
 }

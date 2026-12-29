@@ -770,7 +770,9 @@ impl Interpreter {
         self.conformance_calls = typed.conformance_calls.clone();
         self.escaping_closures = typed.escaping_closures.clone();
         self.ensure_cancels = Arc::new(typed.ensure_cancels.clone());
-        self.closure_captures = Arc::new(typed.closure_captures.clone());
+        self.closure_captures = Arc::new(
+            typed.closure_captures.iter().map(|(id, caps)| (*id, caps.iter().map(|(n, _)| n.clone()).collect())).collect(),
+        );
         self.moving_reads = Arc::new(typed.moving_reads.clone());
         self.moved_captures = Arc::new(typed.moved_captures.clone());
         self.task_bound_closures = typed.task_bound_closures.clone();

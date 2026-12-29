@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `comptime if` whose condition calls a `comptime func` drops the branch the
+// call rules out, and that branch is only syntax-checked (#2676). The checker
+// used to type-check both, so `let s: string = 5` in the dropped branch
+// stopped the build with a type mismatch. Conditions on consts already
+// worked (#2565); a call needs the interpreter, which runs on checked code,
+// so the driver checks everything else first and runs the calls between.
+
+import reflect
+
+struct Pt {
+    x: i64
+}
+
+comptime func big() -> bool {
+    return 2 + 2 == 5
+}
+
+comptime func small() -> bool {
+    return 2 + 2 == 4
+}
+
+comptime func fits(n: i64) -> bool {
+    return n < 8
+}
+
+func pick() -> i64 {
+    comptime if big() {
+        let s: string = 5
+    }
+    return 3
+}
+
+// Inner conditions are settled once the outer one is.
+func nested() -> i64 {
+    comptime if small() {
+        comptime if big() {
+            let t: bool = "no"
+        } else {
+            return 7
+        }
+    } else {
+        let u: i64 = true
+    }
+    return 0
+}
+
+func with_argument() -> string {
+    comptime if fits(20) {
+        let wrong: i64 = "twenty"
+        return "fits"
+    } else {
+        return "too big"
+    }
+}
+
+// A call with no type or local in it answers the same in every instance.
+func in_generic<T>(v: T) -> i64 {
+    comptime if big() {
+        let w: string = v
+    }
+    return 4
+}
+
+// One that names `T` answers per instance, so it isn't settled once for all.
+func kind<T>(v: T) -> string {
+    mut out = "other"
+    comptime if reflect.is_struct<T>() {
+        out = "struct"
+    }
+    return out
+}
+
+test "the branch a comptime call drops is not type-checked" {
+    assert pick() == 3
+    assert nested() == 7
+    assert with_argument() == "too big"
+    assert in_generic(1) == 4
+    assert in_generic("s") == 4
+}
+
+test "a condition on the type parameter answers per instance" {
+    assert kind(Pt(x: 1)) == "struct"
+    assert kind(5) == "other"
+}

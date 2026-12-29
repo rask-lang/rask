@@ -696,6 +696,9 @@ pub struct TypedProgram {
     /// CB1/CB2: a function value handed where C wants a function pointer. MIR
     /// passes its code address instead of a closure (struct.c-interop).
     pub c_fn_pointers: std::collections::HashSet<NodeId>,
+    /// The `comptime if` statements this check emptied, to run their
+    /// conditions (`CallConditions::blank_rest`). Empty on a real check.
+    pub blanked_comptime_ifs: std::collections::HashSet<NodeId>,
     /// CB3: each extern whose callback takes a closure through its context
     /// pointer, by name: which parameters, and the callback's C signature
     /// for the trampoline MIR builds.
@@ -767,9 +770,10 @@ pub struct TypedProgram {
     /// interpreter both read it, so they agree (`closures::find`, like the
     /// other closure facts below).
     pub escaping_closures: std::collections::HashSet<NodeId>,
-    /// What each closure literal captures, by name; the interpreter's
-    /// carrying closure holds these.
-    pub closure_captures: HashMap<NodeId, Vec<String>>,
+    /// What each closure literal captures, by name, with the body's first
+    /// read of each (by symbol, so a shadowing inner binding isn't it); the
+    /// interpreter's carrying closure holds these.
+    pub closure_captures: HashMap<NodeId, Vec<(String, NodeId)>>,
     /// Reads that hand a binding to a new owner (`moving_reads::find`).
     /// The interpreter empties those slots so a moved channel end closes
     /// when its new owner is done with it (#2037); lowering takes the value

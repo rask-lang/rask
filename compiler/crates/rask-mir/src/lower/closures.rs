@@ -1194,6 +1194,7 @@ impl<'a> MirLowerer<'a> {
         // closure (`addressed_locals`).
         let mut body_captures = std::collections::HashSet::new();
         let mut body_ensure_flags = std::collections::HashMap::new();
+        let mut owned_captures = Vec::new();
         for (i, FreeVar { name, outer: outer_id, ty, .. }) in free_vars.iter().enumerate() {
             let out = Some(*outer_id) == ret_value;
             let local_ty = if out { ty.clone() } else { self.capture_local_type(*outer_id, ty, crate::CaptureAccess::Borrowed) };
@@ -1224,6 +1225,14 @@ impl<'a> MirLowerer<'a> {
                 // released it (#2042). A parameter without `take`: `for c in
                 // s.chars() { out.push(p) }` handed the caller's `p` out once
                 // per pass and freed it each time (#2549).
+                // What the enclosing frame owns, or holds for its caller
+                // (`mutate p`), the body may give away: the move check
+                // follows it through the body's passes and back out to the
+                // enclosing frame, as round a `Vec` loop (#2624). A resource
+                // is left to the checks that refuse carrying one in.
+                if self.builder.lent_param(*outer_id).is_none() && !self.builder.is_linear(*outer_id) {
+                    owned_captures.push((*outer_id, dst));
+                }
                 if let Some((d, cause)) = self.builder.lent_param(*outer_id) {
                     if let Some(c) = cause {
                         yb.note_moving(dst, c);
@@ -1368,6 +1377,13 @@ impl<'a> MirLowerer<'a> {
 
         let mut yield_fn = yb.finish();
         yield_fn.item_mode_from_body = !counted_aggregate;
+        yield_fn.seq_body = Some(crate::SeqBody { next: continue_block, returns: nonlocal_block, outer: outer_exit_block, flag: inner_flag });
+        // A variable the body gives away is one the enclosing frame moves.
+        for (outer, dst) in owned_captures {
+            if let Some(cause) = yield_fn.moving_locals.get(&dst) {
+                self.builder.note_moving(outer, cause.clone());
+            }
+        }
         self.synthesized_functions.push(yield_fn);
 
         // Build the closure and hand it to the sequence.
