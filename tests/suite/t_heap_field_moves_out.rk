@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A `Heap` field handed on moves out of its struct like any other part: the
+// rest stays usable, and writing a new box back makes the struct whole again.
+// A second hand-off of the same field used to compile and free the box twice
+// (#2562); it is now E0959 (tests/compile_errors/part_moved_out.rk).
+
+import memory.Heap
+
+struct Item {
+    n: i64
+}
+
+struct Holder {
+    h: Heap<Item>
+    k: i64
+}
+
+func eat(take h: Heap<Item>) -> i64 {
+    ensure drop(h)
+    return h.n
+}
+
+test "a moved-out box leaves the rest of the struct usable" {
+    let b = Holder(h: Heap(Item(n: 1)), k: 2)
+    assert eat(b.h) == 1
+    assert b.k == 2
+}
+
+test "a box written back can move out again" {
+    mut c = Holder(h: Heap(Item(n: 5)), k: 6)
+    assert eat(c.h) == 5
+    c.h = Heap(Item(n: 7))
+    assert eat(c.h) == 7
+    assert c.k == 6
+}

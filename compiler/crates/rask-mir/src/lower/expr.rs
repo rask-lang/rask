@@ -3899,9 +3899,10 @@ impl<'a> MirLowerer<'a> {
             }
             return;
         }
-        // A linear field of a variable moves out with what it owes. Of an
-        // element it can't: the container still frees it (#2527).
-        if self.ctx.type_defs.is_linear_value(&ty) {
+        // A field owing a consume (`@resource`, `Heap<Conn>`) is tracked by
+        // path in the checker's linear pass, which already rejects a second
+        // move. A plain `Heap` owes nothing and moves like any part (#2562).
+        if self.ctx.type_defs.release_loses(&ty) {
             return;
         }
         // `IoError.Eof` names a variant, not a variable's field.

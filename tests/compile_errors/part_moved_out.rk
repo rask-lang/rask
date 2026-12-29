@@ -8,6 +8,8 @@
 // fresh value in, or `if o? as t { keep.push(t) }` compiled and the later
 // read of `o` found an empty vector (#2251).
 
+import memory.Heap
+
 struct Request {
     id: i64
     body: Vec<string>
@@ -192,4 +194,26 @@ func defaulted_read_after(mutate keep: Vec<Vec<string>>) -> usize {
     keep.push((o ?? mk()).body)
     // ERROR: `(o ?? …).body` went to `push` [E0959]
     return o!.body.len()
+}
+
+// A `Heap` field moves out like any other part. Handing `b.h` on twice
+// compiled and natively freed the box twice (#2562).
+struct Item {
+    n: i64
+}
+
+struct Holder {
+    h: Heap<Item>
+    k: i64
+}
+
+func eat(take h: Heap<Item>) {
+    ensure drop(h)
+}
+
+func heap_field_twice() {
+    let b = Holder(h: Heap(Item(n: 1)), k: 2)
+    eat(b.h)
+    // ERROR: `eat` took `b.h` [E0959]
+    eat(b.h)
 }
