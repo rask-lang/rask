@@ -1259,13 +1259,20 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                          happens here, where the type is still known [type.interfaces/TR17]",
                     )
             }
-            LinearBoxed { interface, ty } => Diagnostic::error(format!("a `{ty}` can't become an `any {interface}`"))
+            LinearBoxed { interface, ty, consumer } => Diagnostic::error(format!("a `{ty}` can't become an `any {interface}`"))
                 .with_code("E1016")
                 .with_primary(self.span, format!("a `{ty}` has to be consumed, and an `any` drops what it holds"))
-                .with_fix(format!(
-                    "take a type parameter instead (`<T: {interface}>`): it keeps the `{ty}` one the \
-                     caller has to consume"
-                ))
+                .with_fix(match consumer {
+                    Some(m) => format!(
+                        "declare the interface `@resource` (`@resource interface {interface}`): every \
+                         `any {interface}` then has to be consumed by `.{m}()`, so it may hold a `{ty}`. \
+                         Or take a type parameter (`<T: {interface}>`), which keeps the `{ty}`"
+                    ),
+                    None => format!(
+                        "take a type parameter instead (`<T: {interface}>`): it keeps the `{ty}` one the \
+                         caller has to consume"
+                    ),
+                })
                 .with_why(
                     "an `any` releases what it holds when it goes out of scope, without calling \
                      anything on it. So whatever closes the value would never run, and nothing \

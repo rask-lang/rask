@@ -1057,7 +1057,8 @@ impl<'a> MirLowerer<'a> {
         if let Some(t) = concrete.filter(|t| owns_value && !consumed_box && self.ctx.type_defs.is_linear_value(t)) {
             let interface = interface_name.split('#').next().unwrap_or(interface_name).to_string();
             let ty = self.ctx.type_defs.display_type_names(t).to_string();
-            self.builder.note_refused_box(interface, crate::BoxRefused::Linear(ty));
+            let consumer = self.ctx.interface_take_self.get(interface_name).and_then(|m| m.iter().min().cloned());
+            self.builder.note_refused_box(interface, crate::BoxRefused::Linear { ty, consumer });
         }
         let concrete_size = (rask_layout::size_of(concrete_mir_ty, self.ctx.target()) as i64) as u32;
         let concrete_align = rask_layout::align_of(concrete_mir_ty, self.ctx.target());

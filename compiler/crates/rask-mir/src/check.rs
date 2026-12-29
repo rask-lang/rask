@@ -468,7 +468,7 @@ pub enum Finding {
     TaskBoundBoxed { interface: String, var: crate::TaskBoundVar, at: Span },
     /// A value that has to be consumed converted to an `any I`, whose
     /// release would drop it unconsumed.
-    LinearBoxed { interface: String, ty: String, at: Span },
+    LinearBoxed { interface: String, ty: String, consumer: Option<String>, at: Span },
 }
 
 /// How a body deletes rack nodes its caller never named.

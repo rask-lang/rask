@@ -1438,7 +1438,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (K::TaskBoundBoxed { interface, ty: var.ty, why }, at)
                 }
-                Finding::LinearBoxed { interface, ty, at } => (K::LinearBoxed { interface, ty }, at),
+                Finding::LinearBoxed { interface, ty, consumer, at } => (K::LinearBoxed { interface, ty, consumer }, at),
                 Finding::NodeWriteNeedsWritableRack { link, rack, lent_as, of_closure, at } => (K::NodeWriteNeedsWritableRack { link, rack, of_closure, lent_as }, at),
                 Finding::HeldNodeDeleted { collection, link, holder_span, in_loop, at } => {
                     (K::HeldNodeDeleted { collection, link, holder_span, in_loop }, at)

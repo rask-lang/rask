@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A `@resource interface` (type.interfaces/TR20): its box is linear, so it can
+// hold a value that has to be consumed, and the box is consumed by calling one
+// of the interface's `take self` methods. Before, boxing a `Conn` into any
+// interface was refused (E1016), since a plain box releases what it holds
+// without closing it. These are the shapes that must compile and close each
+// value exactly once; the leak and memcheck gates see a double close or a
+// box that was never released.
+
+import io.IoError
+
+@resource
+interface Closer {
+    func close(take self) -> i64
+    func id(self) -> i64
+}
+
+@resource
+struct Conn {
+    n: i64
+}
+
+Conn implements Closer {
+    func close(take self) -> i64 {
+        return self.n
+    }
+    func id(self) -> i64 {
+        return self.n
+    }
+}
+
+// Not a resource itself; boxed as `any Closer` it still has to be closed.
+struct Plain {
+    n: i64
+    label: string
+}
+
+Plain implements Closer {
+    func close(take self) -> i64 {
+        return self.n + self.label.len().to<i64>()!
+    }
+    func id(self) -> i64 {
+        return self.n
+    }
+}
+
+struct Holder {
+    inner: any Closer
+    tag: i64
+}
+
+extend Holder {
+    func finish(take self) -> i64 {
+        return self.inner.close() + self.tag
+    }
+}
+
+func peek(c: any Closer) -> i64 {
+    return c.id()
+}
+
+func maybe(n: i64) -> (any Closer)? {
+    if n > 0 {
+        return Conn(n: n) as any Closer
+    }
+    return none
+}
+
+func fallible(n: i64) -> any Closer or IoError {
+    if n > 0 {
+        return Conn(n: n) as any Closer
+    }
+    return IoError.TimedOut
+}
+
+func via_try(n: i64) -> i64 or IoError {
+    let c = try fallible(n)
+    return c.close()
+}
+
+func boxed<Item: Closer>(take t: Item) -> any Closer {
+    return t as any Closer
+}
+
+test "a boxed resource is closed through the box" {
+    let c: any Closer = Conn(n: 3)
+    assert c.close() == 3
+}
+
+test "ensure closes a box" {
+    let c = Conn(n: 4) as any Closer
+    ensure c.close()
+    assert c.id() == 4
+}
+
+test "a plain value boxed as a resource interface" {
+    let p = Plain(n: 1, label: "abc") as any Closer
+    assert p.close() == 4
+}
+
+test "a box closed on each branch" {
+    let n = 5
+    let c = Conn(n: n) as any Closer
+    let got = if n > 2 { c.close() } else { c.close() + 100 }
+    assert got == 5
+}
+
+test "a box held in a struct field" {
+    let h = Holder(inner: Conn(n: 2) as any Closer, tag: 100)
+    assert h.finish() == 102
+}
+
+test "a field box closed in place" {
+    let h = Holder(inner: Plain(n: 7, label: "") as any Closer, tag: 1)
+    let n = h.inner.close()
+    assert n + h.tag == 8
+}
+
+test "a resource lent to a borrowing parameter" {
+    let c = Conn(n: 6)
+    ensure c.close()
+    assert peek(c) == 6
+}
+
+test "an optional box" {
+    if maybe(7)? as m {
+        assert m.close() == 7
+    }
+    assert maybe(0) == none
+}
+
+test "a box out of try" {
+    assert via_try(8)! == 8
+}
+
+test "a generic value boxed" {
+    let g = boxed(Conn(n: 9))
+    assert g.close() == 9
+}
+
+test "a box moved into a task" {
+    using Multitasking {
+        let b = Conn(n: 10) as any Closer
+        let t = spawn { return b.close() }
+        assert t.join()! == 10
+    }
+}

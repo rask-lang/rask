@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// type.interfaces/TR20: an `any I` of a `@resource interface` is consumed by
+// calling one of its `take self` methods. One with no such method declares a
+// box nothing could ever consume (E1017).
+
+// ERROR: nothing could consume its box [E1017]
+@resource
+interface Watcher {
+    func id(self) -> i64
+}
+
+func main() { }
