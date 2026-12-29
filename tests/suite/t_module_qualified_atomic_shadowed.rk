@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Methods on the stdlib's `Atomic` when the program declares its own (#2502).
+//
+// `sync.Atomic.new(5)` gave the stdlib's type, but `.store(6)` on it was
+// refused: the checker answered methods on the stdlib's `Atomic` by looking
+// the name up, and while the program is checked that name is the program's
+// struct, which has no `store`.
+
+import sync
+
+struct Atomic {
+    v: i64
+}
+
+extend Atomic {
+    func new(v: i64) -> Atomic {
+        return Atomic(v: v + 1000)
+    }
+}
+
+test "the program's Atomic keeps its own methods" {
+    let mine = Atomic.new(1)
+    assert mine.v == 1001
+}
+
+test "the stdlib's Atomic keeps its methods" {
+    let theirs = sync.Atomic.new(5)
+    theirs.store(6)
+    assert theirs.load() == 6
+    assert theirs.fetch_add(4) == 6
+    assert theirs.load() == 10
+}
