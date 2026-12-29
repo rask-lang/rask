@@ -1657,7 +1657,9 @@ impl<'a> MirLowerer<'a> {
                     // container header. That was benign only while it landed on
                     // a zero field; real field widths moved it onto something
                     // else and `examples/game_loop` segfaulted (#1083).
-                    if matches!(&arg.kind, ExprKind::Field { .. } | ExprKind::Index { .. }) {
+                    // `*hb` names the block the same way; lowered as a value,
+                    // a `Heap<i64?>` payload was read into a copy (#2522).
+                    if matches!(&arg.kind, ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::Unary { op: UnaryOp::Deref, .. }) {
                         let field_ty = self
                             .ctx
                             .lookup_raw_type(arg.id)
@@ -1718,11 +1720,30 @@ impl<'a> MirLowerer<'a> {
         if let Some(borrowed) = self.lower_elem_for_mutate_scalar(arg) {
             return Ok(borrowed);
         }
+        // A `Heap` or link in a field, an element or another box (`*hh`):
+        // lend the word that holds it, so the callee's `h = Heap(..)` replaces the caller's box and its
+        // `h.n += 10` reaches the block through it. The place itself is the
+        // block, and handing that over made the callee read the payload's
+        // first word as the box (#2522).
+        if matches!(sty, MirType::Heap(_) | MirType::Link(_))
+            && matches!(
+                &arg.kind,
+                ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::Unary { op: UnaryOp::Deref, .. }
+            )
+            && lowered.is_none()
+            && !self.through_pointer(arg)
+        {
+            if let Some((slot, _)) = self.place_slot(arg)? {
+                return Ok((MirOperand::Local(slot), MirType::Ptr));
+            }
+        }
         // Field/index projection: pass the address of the place so the callee's
-        // store lands in the caller's storage.
+        // store lands in the caller's storage. `*hb` and `*p` name the block
+        // or the pointee, which is where the callee's store has to land too;
+        // lowered as a value, `bump(mutate *hb)` edited a copy (#2522).
         // A receiver lowered already is only re-pointed where that emits
         // nothing that runs twice: a field chain off a local.
-        if matches!(&arg.kind, ExprKind::Field { .. } | ExprKind::Index { .. }) {
+        if matches!(&arg.kind, ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::Unary { op: UnaryOp::Deref, .. }) {
             if lowered.is_none() {
                 if let Some((addr, _)) = self.place_addr(arg)? {
                     return Ok((addr, MirType::Ptr));
@@ -3100,19 +3121,26 @@ impl<'a> MirLowerer<'a> {
                     // later `tag(..)` or `??` would read the box's own address
                     // as the optional (`*hs ?? "-"` gave ""). Read into a
                     // temporary of the payload's type, it reads the block
-                    // (see `assign_shapes::wraps`). A payload that copies is a
-                    // copy and leaves the box with its owner; one that moves
-                    // is still the box's to the move check.
-                    if let MirType::Option(_) = payload {
+                    // (see `assign_shapes::wraps`).
+                    //
+                    // A payload that copies (an `@copies` struct, a string)
+                    // is read into its own temporary too, and that temporary
+                    // is a copy: the box stays with its owner. Relabelled, the
+                    // box itself went on under the payload's type, so the
+                    // move check saw `let c = *hp` or `let x: Pair? = *hp`
+                    // hand the box away, and the next `*hp` was E0800
+                    // (#2523, #2662). A payload that moves is still the box's
+                    // to the move check.
+                    let copies = self
+                        .ctx
+                        .lookup_raw_type(operand.id)
+                        .is_some_and(|t| self.ctx.is_copy(t.peel_heap()));
+                    if matches!(payload, MirType::Option(_)) || (copies && payload.passed_by_address()) {
                         let dst = self.builder.alloc_temp(payload.clone());
                         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                             dst,
                             rvalue: MirRValue::Use(operand_op),
                         }));
-                        let copies = self
-                            .ctx
-                            .lookup_raw_type(operand.id)
-                            .is_some_and(|t| self.ctx.is_copy(t.peel_heap()));
                         if copies {
                             self.builder.note_copy_in(dst);
                         }
@@ -7057,8 +7085,11 @@ impl<'a> MirLowerer<'a> {
         // again (#1497). Read-only methods keep the value: clone's lowering in
         // `.map(|r| r.view.clone())` wants the value it was handed, not an
         // address into someone else's storage.
+        // A box's payload (`(*h).shift()`) is a place the same way: lowered
+        // as a value it is a copy when the payload copies, and the method
+        // wrote the copy (#2523).
         let placed_receiver = if elem_receiver.is_none()
-            && matches!(object.kind, ExprKind::Field { .. } | ExprKind::Index { .. })
+            && matches!(object.kind, ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::Unary { op: UnaryOp::Deref, .. })
             && self.call_mutates_receiver(expr, object, method)
             && !self.call_takes_receiver(expr)
         {
