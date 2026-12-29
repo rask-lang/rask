@@ -3708,7 +3708,20 @@ impl TypeChecker {
             // and everything it carries can be cloned (CV4). Without this a
             // struct with a closure field had no derived `clone`, and native
             // copied it in place: two structs, one environment, freed twice.
-            Type::Fn { .. } => method == "clone",
+            //
+            // A vector clones lane by lane. Both answers come from `shape_of`,
+            // so a field asks the same question a bound does: answered only
+            // there, a vector met `T: Cloneable` while a struct holding one
+            // derived no `clone`, and its `.clone()` copied the struct's
+            // other fields in place, sharing their heap blocks.
+            Type::Fn { .. } | Type::SimdVector { .. } => {
+                crate::interfaces::shape_of(&self.types, ty).is_some_and(|shape| {
+                    shape
+                        .conformances
+                        .iter()
+                        .any(|i| crate::interfaces::interface_requires(i, method))
+                })
+            }
             _ => false,
         }
     }
