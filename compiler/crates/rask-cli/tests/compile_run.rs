@@ -5940,6 +5940,15 @@ fn an_enum_payload_mismatch_names_the_declared_type() {
     );
 }
 
+/// #2405: an open integer literal is the slot `v.push("x")` fills, so it is
+/// the expectation.
+#[test]
+fn a_literal_slot_is_the_expectation() {
+    let (failed, output) = compile_error_output("literal_slot_mismatch_direction.rk");
+    assert!(failed, "a string is not an integer:\n{output}");
+    assert!(output.contains("expected `i64`, found `string`"), "the vector's element is the expectation:\n{output}");
+}
+
 /// #950: `catch e =>` bound a value that type-checked against anything, so
 /// `examples/grep_clone.rk` handed an `IoError` to a `FileError(string)` variant
 /// and printed nothing where the reason belonged. The binder always carried the

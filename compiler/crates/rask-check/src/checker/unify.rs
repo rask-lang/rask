@@ -2430,20 +2430,22 @@ impl TypeChecker {
                     if let Type::Named(type_id) = other {
                         let fits_wrapped = self.types.get_nominal_underlying(*type_id)
                             .is_some_and(|u| literal_fits(kind, u));
+                        // The literal is the slot here (`v.push(1)` then
+                        // `v.push(meters)`), so the nominal is what was found.
                         if let Some(name) = self.types.get_nominal_name(*type_id).filter(|_| fits_wrapped) {
                             return Err(TypeError::NominalMismatch {
-                                expected: other.clone(),
-                                found: t1,
+                                expected: self.ctx.literal_default(*id, kind),
+                                found: other.clone(),
                                 nominal_name: name,
-                                expected_is_nominal: true,
+                                expected_is_nominal: false,
                                 span,
                             });
                         }
                     }
                     if !literal_fits(kind, other) || self.literal_into_rigid_param(kind, other) {
                         return Err(TypeError::Mismatch {
-                            expected: other.clone(),
-                            found: self.ctx.literal_default(*id, kind),
+                            expected: self.ctx.literal_default(*id, kind),
+                            found: other.clone(),
                             span,
                             convert: Default::default(),
                         });
