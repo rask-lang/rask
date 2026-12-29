@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A pointer's pointee is one type with what it points at. `&v` for a
+// `*Vec<i64>` parameter was refused with "`*Vec<i64>` can't be used where
+// `*Vec<i64>` is expected" while `Vec.from([1])` still had an open element
+// type (#2611). `p.read()` through a `*string` came back typed as the
+// pointer: `println` printed the address (#2617), and `push` kept the string
+// without counting the new reference, so it was read after being freed
+// (#2610). The leak gate runs this file.
+//
+// Spec: specs/memory/unsafe.md, Raw Pointers.
+
+func refill(p: *Vec<i64>) -> usize {
+    let old = unsafe p.replace(Vec.from([4, 5, 6]))
+    return old.len()
+}
+
+test "a pointer to a vector whose element type is still being inferred" {
+    mut v = Vec.from([1])
+    check refill(&v) == 1
+    check v.len() == 3
+}
+
+test "a string read through a pointer formats as the string" {
+    mut s = "a long string past inline size".to_uppercase()
+    let p = &s
+    check "{unsafe p.read()}" == "A LONG STRING PAST INLINE SIZE"
+    let t: string = unsafe p.read()
+    check t == s
+}
+
+test "a string read through a pointer is a reference of its own" {
+    mut s = "ssssssssssssssssssssssssssssssssssssssss".to_uppercase()
+    let p = &s
+    mut xs: Vec<string> = Vec.new()
+    xs.push(unsafe p.read())
+    xs.push(unsafe *p)
+    let old = unsafe p.replace(unsafe p.read())
+    check xs[0] == s
+    check xs[1] == s
+    check old == s
+}

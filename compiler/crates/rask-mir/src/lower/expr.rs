@@ -3264,6 +3264,10 @@ impl<'a> MirLowerer<'a> {
                             let rvalue = self.aggregate_at(operand_op, &ty);
                             (ty, rvalue)
                         }
+                        // Loaded at the pointee's type: a `*Vec<i64>` read
+                        // labelled with the pointer's type lost the vector's
+                        // kind on the way out.
+                        Some(ty) if ty != MirType::Void => (ty, MirRValue::Deref(operand_op)),
                         _ => (operand_ty.clone(), MirRValue::Deref(operand_op)),
                     }
                 }
@@ -9600,19 +9604,23 @@ impl<'a> MirLowerer<'a> {
             // does — the C helpers move an `int64_t`, which is the wrong
             // register class for a float (#1091).
             //
-            // An aggregate pointee goes the same way, for the same reason: the C
+            // Every other pointee goes the same way, for the same reason: the C
             // helpers move one `int64_t`, so a `*Point` read gave back its first
-            // word. `p.read()` on one is `*p`, the address relabelled.
+            // word. `p.read()` is `*p`: an aggregate copied out of where it
+            // lies, anything else loaded at its own type. Relabelling the
+            // pointer instead left a `*string` read typed as a pointer, so
+            // `println` printed the address and `push` stored the string
+            // without counting the new reference (#2617, #2610).
             if method == "read" && args.is_empty() {
                 if let Some(want) = self.scalar_pointee(object) {
                     return Ok(Some(self.emit_pointee_load(obj_op.clone(), want)));
                 }
                 if let Some(want) = self.aggregate_pointee(object) {
                     self.emit_pointer_check(obj_op, false, rask_layout::size_of(&want, self.ctx.target()) as i64);
-                    if let MirType::Option(_) = want {
-                        return Ok(Some((self.copy_aggregate_at(obj_op.clone(), &want), want)));
-                    }
-                    return Ok(Some((obj_op.clone(), want)));
+                    return Ok(Some((self.copy_aggregate_at(obj_op.clone(), &want), want)));
+                }
+                if let Some(want) = self.pointee_ty(object).filter(|t| *t != MirType::Void) {
+                    return Ok(Some(self.emit_pointee_load(obj_op.clone(), want)));
                 }
             }
             // `p.init(v)`: the runtime copies `v`'s bytes to the pointer,
