@@ -192,6 +192,10 @@ pub struct OwedPayload {
     /// The payload's field index within its variant.
     pub at: u32,
     pub ty: crate::MirType,
+    /// The payload's own tags under which it holds nothing, when it is an
+    /// optional or an enum: `In.Y` in `Ev.P(a, In.Y)` leaves nothing of
+    /// the `In` payload to pay.
+    pub empty_tags: Vec<u64>,
 }
 
 /// `place = value` where `place` may still hold a value that must be

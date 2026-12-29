@@ -108,6 +108,15 @@ fn first_per_tag(cases: impl Iterator<Item = (u64, BlockId)>) -> Vec<(u64, Block
     cases.filter(|(t, _)| seen.insert(*t)).collect()
 }
 
+/// What `bind_enum_row` reads out of a variant row: the fields a nested
+/// pattern still has to test, and the assignments that bind the row's plain
+/// names, held back until every test has passed.
+#[derive(Default)]
+struct RowParts {
+    field_tests: Vec<(MirOperand, MirType, Option<rask_types::Type>, Pattern)>,
+    bindings: Vec<MirStmt>,
+}
+
 /// Flatten an Or pattern into its alternatives. Non-Or patterns return themselves.
 fn flatten_pattern_alternatives(pattern: &rask_ast::expr::Pattern) -> Vec<&rask_ast::expr::Pattern> {
     use rask_ast::expr::PatternKind;
@@ -610,13 +619,13 @@ impl<'a> MirLowerer<'a> {
             // A literal, range or nested variant inside the row's variant
             // pattern: the field's value, its type, and what it has to match.
             // The switch only tested the outer tag.
-            let field_tests = if has_tag {
+            let RowParts { field_tests, bindings } = if has_tag {
                 self.bind_enum_row(
                     &row.pat, &scrutinee_op, &scrutinee_ty, scrutinee_raw.as_ref(), is_niche,
                     is_result_or_option, &ok_payload_ty, &err_payload_ty,
                 )?
             } else {
-                Vec::new()
+                RowParts::default()
             };
             self.bind_enum_row_name(&row.pat, arm.guard.is_some(), &scrutinee_op, &scrutinee_ty);
 
@@ -671,8 +680,14 @@ impl<'a> MirLowerer<'a> {
             for (value, ty, checked, pattern) in &field_tests {
                 self.emit_subpattern_test(value, ty, checked.as_ref(), pattern, test_fail)?;
             }
-            // Every tag on the way down has passed, so a nested variant's
-            // fields are that variant's: bind them now.
+            // Every tag on the way down has passed, so the row's own names
+            // and a nested variant's fields are this row's: bind them now.
+            // Bound before the tests, `Ev.P(a, In.X(c))` had already taken
+            // `a` out of the value when `In.X` failed, and the next row
+            // took it again, leaving the first `a` owed (#2397).
+            for stmt in bindings {
+                self.builder.push_stmt(stmt);
+            }
             for (value, ty, checked, pattern) in &field_tests {
                 match &pattern.kind {
                     PatternKind::Constructor { .. } | PatternKind::Struct { .. } | PatternKind::Tuple(_) => {
@@ -762,12 +777,13 @@ impl<'a> MirLowerer<'a> {
         is_result_or_option: bool,
         ok_payload_ty: &Option<MirType>,
         err_payload_ty: &Option<MirType>,
-    ) -> Result<Vec<(MirOperand, MirType, Option<rask_types::Type>, Pattern)>, LoweringError> {
+    ) -> Result<RowParts, LoweringError> {
         use rask_ast::expr::PatternKind;
         let scrutinee_op = scrutinee_op.clone();
         let scrutinee_ty = scrutinee_ty.clone();
         let scrutinee_raw = scrutinee_raw.cloned();
         let mut field_tests: Vec<(MirOperand, MirType, Option<rask_types::Type>, Pattern)> = Vec::new();
+        let mut bindings: Vec<MirStmt> = Vec::new();
         if let PatternKind::Constructor { name, fields, .. } = &pat.kind {
             // Qualified variant names like "Tagged.With" — strip the
             // enum prefix so the layout lookup matches the variant's
@@ -821,16 +837,15 @@ impl<'a> MirLowerer<'a> {
                             }),
                         }
                     };
-                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                        dst: payload_local,
-                        rvalue,
-                    }));
+                    let assign = MirStmt::dummy(MirStmtKind::Assign { dst: payload_local, rvalue });
                     let Some(binding) = binding else {
+                        self.builder.push_stmt(assign);
                         let field_checked =
                             self.ctx.variant_payload_type(scrutinee_raw.as_ref(), variant_name, j);
                         field_tests.push((MirOperand::Local(payload_local), field_ty, field_checked, field_pat.clone()));
                         continue;
                     };
+                    bindings.push(assign);
                     self.meta_mut(binding).checked_type =
                         self.ctx.variant_payload_type(scrutinee_raw.as_ref(), variant_name, j);
                     self.locals.insert(binding.clone(), (payload_local, field_ty));
@@ -871,17 +886,16 @@ impl<'a> MirLowerer<'a> {
                                         byte_offset: Some(variant.payload_offset + field_layout.offset),
                                         access: FieldAccess::for_field(&field_ty, field_layout.size),
                                     };
-                                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                                        dst: payload_local,
-                                        rvalue,
-                                    }));
+                                    let assign = MirStmt::dummy(MirStmtKind::Assign { dst: payload_local, rvalue });
                                     let Some(binding) = binding else {
+                                        self.builder.push_stmt(assign);
                                         let field_checked = self.ctx.variant_payload_type(
                                             scrutinee_raw.as_ref(), variant_name, field_idx,
                                         );
                                         field_tests.push((MirOperand::Local(payload_local), field_ty, field_checked, field_pat.clone()));
                                         continue;
                                     };
+                                    bindings.push(assign);
                                     self.meta_mut(binding).checked_type = self.ctx.variant_payload_type(
                                         scrutinee_raw.as_ref(), variant_name, field_idx,
                                     );
@@ -922,7 +936,7 @@ impl<'a> MirLowerer<'a> {
                 }
             }
         }
-        Ok(field_tests)
+        Ok(RowParts { field_tests, bindings })
     }
 
     /// A plain name as the whole pattern is a catch-all that also *names* the
@@ -2144,17 +2158,26 @@ impl<'a> MirLowerer<'a> {
     /// an optional's `some`, a result's ok and err, an enum variant's
     /// resource fields.
     fn owing_payloads(&self, ty: &Type) -> Vec<crate::OwedPayload> {
-        let payload = |tag, at, ty| crate::OwedPayload { tag, at, ty };
+        let payload = |tag, at, ty, empty_tags| crate::OwedPayload { tag, at, ty, empty_tags };
         match self.ctx.type_to_mir(ty) {
-            MirType::Option(inner) => vec![payload(0, 0, *inner)],
-            MirType::Result { ok, err } => vec![payload(0, 0, *ok), payload(1, 0, *err)],
+            MirType::Option(inner) => {
+                let empty = ty.as_option().map(|t| self.empty_tags(t)).unwrap_or_default();
+                vec![payload(0, 0, *inner, empty)]
+            }
+            MirType::Result { ok, err } => {
+                let (ok_empty, err_empty) = match ty {
+                    Type::Result { ok, err } => (self.empty_tags(ok), self.empty_tags(err)),
+                    _ => (Vec::new(), Vec::new()),
+                };
+                vec![payload(0, 0, *ok, ok_empty), payload(1, 0, *err, err_empty)]
+            }
             MirType::Enum(_) => {
                 let Some((_, layout)) = self.ctx.enum_of(ty) else { return Vec::new() };
                 let mut out = Vec::new();
                 for v in &layout.variants {
                     for (at, f) in v.fields.iter().enumerate() {
                         if self.ctx.type_defs.is_linear_value(&f.ty) {
-                            out.push(payload(v.tag, at as u32, self.ctx.type_to_mir(&f.ty)));
+                            out.push(payload(v.tag, at as u32, self.ctx.type_to_mir(&f.ty), self.empty_tags(&f.ty)));
                         }
                     }
                 }
