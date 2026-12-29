@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 use rask_ast::attr::AttrValue;
 use rask_ast::decl::{Decl, DeclKind, FnDecl};
 use rask_ast::expr::{Expr, ExprKind, Pattern};
-use rask_ast::rewrite::{self, Rewrite};
+use rask_ast::rewrite::{self, FreshIds, Rewrite};
 use rask_ast::stmt::{ForBinding, Stmt, StmtKind};
 use rask_ast::token::IntSuffix;
 use rask_ast::ty::TypeExpr;
@@ -529,7 +529,7 @@ impl Expander<'_> {
         };
         for body in bodies {
             rewrite::rewrite_body(body, &mut Unroll { ex: self, concrete: &concrete, lenient: true });
-            rewrite::rewrite_body(body, &mut Fresh { next: self.next_id, copied_from: &mut self.copied_from });
+            rewrite::rewrite_body(body, &mut FreshIds { next: self.next_id, copied_from: &mut self.copied_from });
         }
         decl
     }
@@ -589,7 +589,7 @@ impl Expander<'_> {
         rewrite::rewrite_decl(&mut decl, &mut TypeParams { written: &written, values: &values, typed: self.typed });
         rewrite::rewrite_decl(&mut decl, &mut Unroll { ex: self, concrete: &concrete, lenient: false });
         decide_instance(&mut decl, self.known);
-        let mut fresh = Fresh { next: self.next_id, copied_from: &mut self.copied_from };
+        let mut fresh = FreshIds { next: self.next_id, copied_from: &mut self.copied_from };
         rewrite::rewrite_decl(&mut decl, &mut fresh);
         decl.id = fresh.fresh(decl.id);
         decl
@@ -606,7 +606,7 @@ impl Expander<'_> {
         rewrite::rewrite_decl(&mut decl, &mut TypeParams { written: &written, values: &values, typed: self.typed });
         rewrite::rewrite_decl(&mut decl, &mut Unroll { ex: self, concrete: &concrete, lenient: false });
         decide_instance(&mut decl, self.known);
-        let mut fresh = Fresh { next: self.next_id, copied_from: &mut self.copied_from };
+        let mut fresh = FreshIds { next: self.next_id, copied_from: &mut self.copied_from };
         rewrite::rewrite_decl(&mut decl, &mut fresh);
         decl.id = fresh.fresh(decl.id);
         decl
@@ -830,7 +830,7 @@ impl Rewrite for Unroll<'_, '_> {
             let span = default.span;
             let block = Stmt { id: NodeId(0), kind: StmtKind::Expr(default.clone()), span };
             let mut value = Expr { id: NodeId(0), kind: ExprKind::Comptime { body: vec![block] }, span };
-            let mut fresh = Fresh { next: &mut *self.ex.next_id, copied_from: &mut self.ex.copied_from };
+            let mut fresh = FreshIds { next: &mut *self.ex.next_id, copied_from: &mut self.ex.copied_from };
             rewrite::rewrite_expr(&mut value, &mut fresh);
             fields.push(rask_ast::expr::FieldInit { name: f.name.clone(), value });
             reflected.push(f.name.clone());
@@ -1410,38 +1410,3 @@ impl Rewrite for DecideValue<'_, '_> {
     }
 }
 
-/// Fresh ids for every node of the copy, each remembered against the one it
-/// was copied from.
-struct Fresh<'a> {
-    next: &'a mut u32,
-    copied_from: &'a mut Vec<(NodeId, NodeId)>,
-}
-
-impl Fresh<'_> {
-    fn fresh(&mut self, old: NodeId) -> NodeId {
-        let new = NodeId(*self.next);
-        *self.next += 1;
-        self.copied_from.push((old, new));
-        new
-    }
-}
-
-impl Rewrite for Fresh<'_> {
-    fn expr(&mut self, e: &mut Expr) {
-        e.id = self.fresh(e.id);
-    }
-
-    fn pattern(&mut self, p: &mut Pattern) {
-        p.id = self.fresh(p.id);
-    }
-
-    fn body(&mut self, b: &mut Vec<Stmt>) {
-        for stmt in b.iter_mut() {
-            stmt.id = self.fresh(stmt.id);
-        }
-    }
-
-    fn func(&mut self, f: &mut FnDecl) {
-        f.id = self.fresh(f.id);
-    }
-}

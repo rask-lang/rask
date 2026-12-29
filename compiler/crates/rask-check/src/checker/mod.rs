@@ -25,6 +25,7 @@ mod check_stmt;
 mod check_expr;
 mod unify;
 mod generics;
+mod gradual;
 mod resolve;
 pub mod operators;
 mod validate;
@@ -488,6 +489,8 @@ pub struct TypeChecker {
     /// GC1/GC2: Pre-created type vars for functions with inferred params/return.
     /// Key is function name, value is (param_type_vars, return_type_var).
     pub(super) inferred_fn_types: HashMap<NodeId, (Vec<(String, Type)>, Type)>,
+    /// GC1/GC18: functions checked as one copy per set of argument types.
+    pub(super) gradual: gradual::Gradual,
     /// TR5: implicit interface coercion sites. NodeId of expression → the
     /// interface's symbol (`TypeTable::interface_symbol`).
     /// MIR lowering uses this to emit InterfaceBox instructions at coercion sites.
@@ -926,6 +929,7 @@ impl TypeChecker {
             ptr_method_sites: HashMap::new(),
             ptr_cast_targets: HashMap::new(),
             inferred_fn_types: HashMap::new(),
+            gradual: gradual::Gradual::default(),
             in_assign_target: false,
             in_stmt_expr: false,
             slot_type: None,
@@ -1098,6 +1102,7 @@ impl TypeChecker {
         self.check_allow_names(decls);
         self.per_decl(decls, Self::check_bound_names);
         self.check_type_names_as_values(decls);
+        self.collect_gradual_fns(decls);
 
         // Global scope for module-level bindings (imports, etc.)
         self.push_scope();
@@ -1131,12 +1136,18 @@ impl TypeChecker {
             }
         }
         for decl in decls {
-            if Self::is_body_decl(decl) {
+            if Self::is_body_decl(decl) && !self.is_gradual_original(decl) {
                 self.in_code_at(decl.span, |this| this.check_decl(decl));
             }
         }
+        self.check_gradual_copies();
         self.check_pending_derived();
         self.pop_scope();
+
+        // From here on the program is the one that gets compiled: functions
+        // checked per call are their copies.
+        let with_copies = self.program_with_copies(decls);
+        let decls: &[Decl] = with_copies.as_deref().unwrap_or(decls);
 
         self.solve_constraints();
         self.check_unreachable_code(decls);
@@ -1267,6 +1278,8 @@ impl TypeChecker {
 
         // Wrapper `==` and wrapper map keys, which need the settled types.
         self.settle_derived_wrappers(decls);
+        let gradual_copies = self.settle_gradual_copies();
+        self.drop_repeated_copy_errors();
 
         // Every recorded type, with inference's answers substituted in.
         //
@@ -1574,6 +1587,7 @@ impl TypeChecker {
                 })
                 .collect(),
             link_symbols: self.resolved.link_symbols.clone(),
+            gradual: gradual_copies,
             comptime_params: self.resolved.comptime_params.clone(),
             entry: self.resolved.entry,
             conformance_disambiguation: self.conformance_disambiguation,
@@ -1955,6 +1969,10 @@ pub fn typecheck(
             rask_ast::decl::DeclKind::Fn(_) | rask_ast::decl::DeclKind::Impl(_) | rask_ast::decl::DeclKind::Extern(_))))
         .collect();
     let (mut typed, mut errors) = checker.check_lenient_with_stdlib(&bodies, decls);
+    // Functions checked per call are compiled as their copies.
+    let gradual = std::mem::take(&mut typed.gradual);
+    decls.retain(|d| !gradual.replaced.contains(&d.id));
+    decls.extend(gradual.copies);
     errors.extend(crate::unused_results::unused_results(decls, &typed));
     errors.extend(crate::unused_results::unused_results(&bodies, &typed));
     typed.item_terminals = crate::lent_items::item_terminals(&[stdlib_decls, decls]);
