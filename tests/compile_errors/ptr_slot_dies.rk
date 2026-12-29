@@ -70,6 +70,43 @@ func under_loop() {
     }
 }
 
+struct Hold { p: *Vec<i64> }
+
+func in_struct() -> Hold {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    return Hold(p: &v)                 // [E0930]
+}
+
+func pushed() {
+    mut ps: Vec<*Vec<i64>> = Vec.new()
+    if true {
+        mut v: Vec<i64> = Vec.new()
+        v.push(1)
+        ps.push(&v)
+    }
+    println("{unsafe (*ps[0]).len()}")   // [E0929]
+}
+
+func grow_through() {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    let p = &v
+    for mutate item in v {
+        unsafe { (*p).push(5) }        // [E0931]
+        item = item + 1
+    }
+}
+
+func replace_through() {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    let e = &v[0]
+    let p = &v
+    let old = unsafe p.replace(Vec.new())
+    println("{unsafe *e}")             // [E0929]
+}
+
 func main() {
     let p = leak()
     println("{unsafe *p}")
@@ -80,4 +117,8 @@ func main() {
     through_slot()
     element()
     under_loop()
+    let h = in_struct()
+    pushed()
+    grow_through()
+    replace_through()
 }

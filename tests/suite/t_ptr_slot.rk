@@ -5,6 +5,7 @@
 // slot either, so the pointer stays good (#2607). The leak gate runs this
 // file, so a value the store loses or frees twice fails it.
 
+struct Pt { x: i64, y: i64, z: i64 }
 struct Bag { items: Vec<i64>, name: string }
 
 test "a pointer to a string variable reads what was assigned after it" {
@@ -45,4 +46,22 @@ test "a pointer to an integer variable reads each assignment" {
     assert unsafe *pn == 2
     n = n + 40
     assert unsafe *pn == 42
+}
+
+test "a pointer to a struct field reads the struct assigned after it" {
+    mut p = Pt(x: 1, y: 2, z: 3)
+    let py = &p.y
+    p = Pt(x: 10, y: 20, z: 30)
+    assert unsafe *py == 20
+}
+
+func slot_of(mutate n: i64) -> *i64 {
+    return &n
+}
+
+test "a pointer to a mutate parameter points at the caller's variable" {
+    mut n = 3
+    let pn = slot_of(mutate n)
+    unsafe { *pn = 4 }
+    assert n == 4
 }

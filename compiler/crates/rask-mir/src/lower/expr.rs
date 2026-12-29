@@ -1221,6 +1221,30 @@ impl<'a> MirLowerer<'a> {
         Some(MirOperand::Local(tmp))
     }
 
+    /// `&x.field`: the field's address in `x`'s own slot. Taken through
+    /// `Ref` so `x` stays in that slot. Written as `x + offset`, nothing
+    /// pinned `x`, so `x = v` built the new value in a fresh slot and the
+    /// pointer kept reading the old one, freed if it owned anything (#2607).
+    fn slot_field_address(&mut self, place: &Expr) -> Option<MirOperand> {
+        let (base, offset, _, _) = self.lower_place_chain(place)?;
+        // A link's node isn't the variable's: the variable holds its address.
+        if !matches!(self.builder.local_type(base), Some(MirType::Struct(_) | MirType::Tuple(_))) {
+            return self.place_address(place);
+        }
+        let slot = self.builder.alloc_temp(MirType::Ptr);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: slot, rvalue: MirRValue::Ref(base) }));
+        let tmp = self.builder.alloc_temp(MirType::Ptr);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: tmp,
+            rvalue: MirRValue::BinaryOp {
+                op: crate::operand::BinOp::Add,
+                left: MirOperand::Local(slot),
+                right: MirOperand::Constant(MirConst::Int(offset as i64)),
+            },
+        }));
+        Some(MirOperand::Local(tmp))
+    }
+
     /// Borrow `v[i]` as a pointer into the buffer, for an element about to be
     /// handed to something that writes through it.
     ///
@@ -3136,7 +3160,7 @@ impl<'a> MirLowerer<'a> {
                 if let Some(addr) = self.pointee_field_address(operand)? {
                     return Ok((addr, MirType::Ptr));
                 }
-                if let Some(addr) = self.place_address(operand) {
+                if let Some(addr) = self.slot_field_address(operand) {
                     return Ok((addr, MirType::Ptr));
                 }
                 if let ExprKind::Index { object, index } = &operand.kind {
@@ -3151,6 +3175,23 @@ impl<'a> MirLowerer<'a> {
                 if self.reaches_fixed_element(operand) {
                     if let Some((at, _)) = self.place_slot(operand)? {
                         return Ok((MirOperand::Local(at), MirType::Ptr));
+                    }
+                }
+            }
+            // `&n` on a scalar `mutate` parameter: the parameter already holds
+            // the caller's address. Read as a value it was a copy, and the
+            // returned pointer missed every later write to the caller's `n`.
+            if op == UnaryOp::Ref {
+                if let ExprKind::Ident(name) = &operand.kind {
+                    if self.meta(name).is_some_and(|m| m.scalar_through_ptr.is_some()) {
+                        if let Some((id, _)) = self.locals.get(name).cloned() {
+                            let addr = self.builder.alloc_temp(MirType::Ptr);
+                            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                                dst: addr,
+                                rvalue: MirRValue::Use(MirOperand::Local(id)),
+                            }));
+                            return Ok((MirOperand::Local(addr), MirType::Ptr));
+                        }
                     }
                 }
             }
