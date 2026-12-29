@@ -29,8 +29,8 @@ func main() {
     let k: i32 = 2
     let f: f64 = 2.0
     println("{dupl<2>()} {quad(k)}")
-    // ERROR: `dupl` uses `v` after handing it on: `Lanes<f32, 16>` moves [E1013]
+    // ERROR: `dupl` uses `v` after handing it on: `Lanes<f32, 16>` moves [E1014]
     println("{dupl<16>()}")
-    // ERROR: `quad` at `f64` makes a 32-byte vector, which moves [E1013]
+    // ERROR: `quad` at `f64` makes a 32-byte vector, which moves [E1014]
     println("{quad(f)}")
 }

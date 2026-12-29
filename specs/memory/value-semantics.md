@@ -261,7 +261,7 @@ FIX: remove @copies, or take the field out.
 | `@copies` struct with a field of an unannotated struct type | CP2 | Error at the declaration, naming the field's type |
 | `@copies` on a generic type, one instantiation over 16 bytes | CP5 | That instantiation moves. The move error names its size |
 | `Pair<T>` (`@copies`) used twice in a body generic over `T` | CP5, `type.generics/G1b` | The body copies it. A call at `T = i128` makes it 32 bytes, so it moves there: the error is at that call, names `Pair<i128>`, and points at the second use in the body |
-| Method of a `@copies` generic type copies `self`, called on `Vec3<f64>` | `type.generics/G1b`, G6a | E1013 at the method call |
+| Method of a `@copies` generic type copies `self`, called on `Vec3<f64>` | `type.generics/G1b`, G6a | E1014 at the method call |
 | `@copies @resource` | CP6 | Error |
 | Payload-free enum, no annotation | VS5a | Copies |
 | Payload-free enum gains its first payload | VS5 | It now moves. Uses that stored a second copy get a move error whose note says the enum carries data and has no `@copies` |

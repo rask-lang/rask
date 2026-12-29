@@ -782,7 +782,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     String::new()
                 };
                 let mut d = Diagnostic::error(format!("`{func}` {what} — with {type_args} that value moves"))
-                    .with_code("E1013")
+                    .with_code("E1014")
                     .with_primary(self.span, format!("this call makes it {type_args}{via}"))
                     .with_secondary(*inner_span, format!("here, in `{func}`: {inner_message}"));
                 if let Some(crate::check::error::MoveReason::Type(cause)) = reason {
