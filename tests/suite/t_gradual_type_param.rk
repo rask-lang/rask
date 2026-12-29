@@ -88,6 +88,16 @@ func sum_n<comptime N: usize>(a: [i64; N]) -> i64 {
     return array_sum(a)
 }
 
+// A method `T` has from its bound, not an operator (#2629). Before, the copy
+// was compiled against a type named `T`: "Function not found: T_clone".
+func copy_of(x) {
+    return x.clone()
+}
+
+func dup<T: Cloneable>(p: T) -> T {
+    return copy_of(p)
+}
+
 test "type.gradual/GC23 — the copy at T sees T's bounds" {
     let a: Vec<i64> = [1, 2, 3]
     let b: Vec<f64> = [1.5, 2.5]
@@ -100,6 +110,13 @@ test "type.gradual/GC23 — each instance of the caller gets its own copy" {
     let b: Vec<f64> = [1.5, 2.5]
     assert head(a) == 9
     assert head(b) == 4.0
+}
+
+test "type.gradual/GC23 — a method from T's bound" {
+    assert dup(3) == 3
+    assert dup("hi") == "hi"
+    let v: Vec<i64> = [1, 2]
+    assert dup(v)[1] == 2
 }
 
 test "type.gradual/GC23 — an unbounded T" {

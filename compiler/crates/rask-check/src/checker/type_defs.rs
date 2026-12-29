@@ -668,6 +668,10 @@ pub struct TypedProgram {
     /// backends read the answer here rather than each deciding again from the
     /// receiver alone.
     pub operator_targets: HashMap<NodeId, super::operators::OperatorTarget>,
+    /// type.simd/MM1: calls to a `@lanewise` function (`min(a, b)`) whose
+    /// arguments are vectors. The call's type argument is the lane type, and
+    /// the backends call that instance once per lane.
+    pub lanewise_calls: std::collections::HashSet<NodeId>,
     /// type.primitives/L9: number literals a type builds itself from, keyed by
     /// the literal's node. `let half: Fixed = 0.5` is `Fixed.from_literal(0.5)`,
     /// computed while compiling; the backends read the folded value.
