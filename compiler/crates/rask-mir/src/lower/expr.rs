@@ -3810,8 +3810,9 @@ impl<'a> MirLowerer<'a> {
         let MirType::Heap(payload) = block_ty else {
             return self.lower_expr(expr);
         };
-        // A one-word payload (a `Heap`, a `Vec`) is taken out the same way:
-        // copied as a plain read, the box and the new owner both freed it.
+        // A one-word payload (a `Heap`, a `Vec`) is taken out the same way.
+        // Read as a plain copy, the box and the new owner both freed it
+        // (#2657).
         let payload = *payload;
         let size = rask_layout::size_of(&payload, self.ctx.target());
         let dst = self.builder.alloc_temp(payload.clone());
@@ -4745,7 +4746,8 @@ impl<'a> MirLowerer<'a> {
     /// spot, so a later element that reads it (`(c, c.len())`) reads a moved
     /// value, as it would in a struct literal.
     pub(super) fn lower_literal_part(&mut self, elem: &Expr, last: bool) -> Result<TypedOperand, LoweringError> {
-        let (op, ty) = self.lower_expr(elem)?;
+        // `[*make(2), o]`: the literal is the payload's new owner.
+        let (op, ty) = self.lower_moved_value(elem, None)?;
         // A function handed on as its code address is a plain word, not the
         // function value moving (struct.c-interop/CB1).
         let moves = !last
@@ -4929,7 +4931,7 @@ impl<'a> MirLowerer<'a> {
                 self.field_type_hint = layout
                     .and_then(|sl| sl.fields.iter().find(|f| f.name == field.name))
                     .map(|f| f.ty.clone());
-                let lowered = self.lower_expr(&field.value);
+                let lowered = self.lower_moved_value(&field.value, None);
                 self.field_type_hint = saved_hint;
                 let (val_op, val_ty) = lowered?;
                 // Look up field offset and size from layout
@@ -5123,7 +5125,7 @@ impl<'a> MirLowerer<'a> {
         i: usize,
         value: &Expr,
     ) -> Result<(), LoweringError> {
-        let (val, val_ty) = self.lower_expr(value)?;
+        let (val, val_ty) = self.lower_moved_value(value, None)?;
         self.store_variant_operand(result_local, payload_offset, fields, i, val, &val_ty);
         Ok(())
     }

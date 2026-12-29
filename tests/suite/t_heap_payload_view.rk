@@ -193,3 +193,36 @@ test "a vector taken out of a box is the new owner's" {
     x.push(3)
     assert x.len() == 2
 }
+
+// A literal is the payload's new owner, like a `take` parameter. Its
+// elements and fields were read as plain copies, so the box still owned
+// the payload: the vector was freed twice and the box leaked (#2656).
+struct Wrap { b: Big, k: i64 }
+enum Shape { One(Big), Two(Big, Big) }
+
+test "a literal takes the payload of a box a call made" {
+    let o = Big(v: Vec.new(), n: 0)
+    let w = [*make(2), o]
+    assert w[0].v.len() == 2
+    let t = (*make(4), 1)
+    assert t.0.v.len() == 4
+    let wr = Wrap(b: *make(5), k: 1)
+    assert wr.b.v[4] == 4
+    let s = Shape.One(*make(6))
+    let n = match s {
+        One(b) => b.n,
+        Two(a, _) => a.n,
+    }
+    assert n == 6
+}
+
+test "a literal takes the payload of an owned box" {
+    let hb = make(3)
+    ensure drop(hb)
+    let wr = Wrap(b: *hb, k: 2)
+    assert wr.b.v.len() == 3
+    let hv = make(2)
+    ensure drop(hv)
+    let arr = [*hv]
+    assert arr[0].n == 2
+}
