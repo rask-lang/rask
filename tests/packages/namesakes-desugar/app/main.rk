@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Desugar decides two things by a type's name before the resolver runs: a
+// single-payload variant's derived `message()` delegates to its payload's
+// when that type has one, and `T.SIZE` of a `@binary` struct becomes a
+// number. Each name is looked up from the package the code is in. The app's
+// `Oops` has a `message()` and libpkg's doesn't, so libpkg's `Failure.Wrap`
+// called a method its `Oops` lacks; and both `Header`s shared one size.
+
+import libpkg
+
+struct Oops {
+    why: string
+}
+
+extend Oops {
+    public func message(self) -> string {
+        return "app oops: {self.why}"
+    }
+}
+
+@binary
+struct Header {
+    kind: u8
+}
+
+enum Trouble {
+    Wrap(Oops)
+}
+
+func main() {
+    println(libpkg.fail().message())
+    println(Trouble.Wrap(Oops(why: "here")).message())
+    println("{Header.SIZE}")
+    println("{libpkg.Header.SIZE}")
+    println("{libpkg.header_size()}")
+}

@@ -960,9 +960,11 @@ impl CodeGenerator {
         }
 
         // rask_closure_alloc(block_size: i64, entries: i64, count: i64,
-        // flags: i64, env_align: i64) -> i64 (pointer past the header words)
+        // flags: i64, env_align: i64, clone: i64) -> i64 (pointer past the
+        // header words)
         {
             let mut sig = self.module.make_signature();
+            sig.params.push(AbiParam::new(types::I64));
             sig.params.push(AbiParam::new(types::I64));
             sig.params.push(AbiParam::new(types::I64));
             sig.params.push(AbiParam::new(types::I64));
@@ -1035,6 +1037,18 @@ impl CodeGenerator {
                 .declare_function("rask_closure_clone", Linkage::Import, &sig)
                 .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
             self.func_ids.insert("rask_closure_clone".to_string(), id);
+        }
+
+        // rask_closure_copy(ptr: i64) -> i64: the compiler's own copy, which
+        // runs no clone the program wrote.
+        {
+            let mut sig = self.module.make_signature();
+            sig.params.push(AbiParam::new(types::I64));
+            sig.returns.push(AbiParam::new(types::I64));
+            let id = self.module
+                .declare_function("rask_closure_copy", Linkage::Import, &sig)
+                .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
+            self.func_ids.insert("rask_closure_copy".to_string(), id);
         }
 
         // rask_box_alloc(vtable: i64) -> ptr — an interface object's block,
@@ -1519,12 +1533,12 @@ impl CodeGenerator {
     /// return type even when the Rask source returns a `T or E`.
     fn rask_fn_signature(&mut self, mir_fn: &MirFunction) -> CodegenResult<Signature> {
         let mut sig = self.module.make_signature();
-        let is_main = mir_fn.name == "main";
+        let is_entry = mir_fn.is_entry;
         // The destination pointer goes first, so the ordinary arguments keep
         // the positions everything else counts on. Cranelift requires a
         // `StructReturn` signature to return nothing — the pointer the caller
         // passed *is* the answer, so there is nothing left to hand back (#1109).
-        let through_dst = !is_main
+        let through_dst = !is_entry
             && crate::builder::FunctionBuilder::returns_through_dst(&mir_fn.ret_ty, self.target());
         if through_dst {
             sig.params.push(AbiParam::special(
@@ -1535,7 +1549,7 @@ impl CodeGenerator {
         for param in &mir_fn.params {
             sig.params.push(AbiParam::new(mir_to_cranelift_type(&param.ty)?));
         }
-        if !matches!(mir_fn.ret_ty, rask_mir::MirType::Void) && !is_main && !through_dst {
+        if !matches!(mir_fn.ret_ty, rask_mir::MirType::Void) && !is_entry && !through_dst {
             sig.returns.push(AbiParam::new(mir_to_cranelift_type(&mir_fn.ret_ty)?));
         }
         Ok(sig)
@@ -1558,7 +1572,7 @@ impl CodeGenerator {
             // was the one the linker handed the C runtime, so `sock_write`'s
             // call to libc's `write(2)` ran a Rask function instead.
             let exported = mir_fn.is_extern_c
-                || mir_fn.name == "main"
+                || mir_fn.is_entry
                 || mir_fn.name == rask_mir::CONST_FREE_FN;
             let linkage = if exported { Linkage::Export } else { Linkage::Local };
 
@@ -1569,7 +1583,7 @@ impl CodeGenerator {
             // was a second, clashing declaration of one symbol (#2087).
             let export_name = if mir_fn.is_extern_c || mir_fn.name == rask_mir::CONST_FREE_FN {
                 mir_fn.name.clone()
-            } else if mir_fn.name == "main" {
+            } else if mir_fn.is_entry {
                 "rask_main".to_string()
             } else {
                 program_fn_symbol(&mir_fn.name)
@@ -2835,10 +2849,16 @@ fn collect_element_offsets(
             }
             let rask_mir::MirStmtKind::Call { args, .. } = &stmt.kind else { continue };
             for arg in args {
-                let rask_mir::MirOperand::Constant(rask_mir::MirConst::Elem(ty)) = arg else {
-                    continue;
+                let offsets = match arg {
+                    rask_mir::MirOperand::Constant(rask_mir::MirConst::Elem(ty)) => {
+                        crate::elem_offsets::container_elem_offsets(ty, shapes)
+                    }
+                    rask_mir::MirOperand::Constant(rask_mir::MirConst::CaptureSlot(ty)) => {
+                        crate::elem_offsets::capture_slot_offsets(ty, shapes)
+                    }
+                    _ => continue,
                 };
-                if let Some(offs) = crate::elem_offsets::container_elem_offsets(ty, shapes) {
+                if let Some(offs) = offsets {
                     lists.push(offs);
                 }
             }

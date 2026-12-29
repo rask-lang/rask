@@ -12,9 +12,9 @@ use rask_ast::comptime_if::{self, Fact};
 use rask_ast::expr::Literal;
 use rask_ast::decl::{AnnotationDecl, Decl, DeclKind};
 use rask_ast::expr::{Expr, ExprKind};
-use rask_ast::Span;
+use rask_ast::{NodeId, Span};
 use rask_ast::ty::TypeExpr;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::errors::TypeError;
 use rask_ast::attr::Site;
@@ -159,7 +159,7 @@ impl TypeChecker {
     /// stub paths where a user diagnostic has nowhere to go.
     pub(super) fn reject_annotation_binding_type(&mut self, ty: &TypeExpr, span: Span) {
         for name in type_name_parts(ty) {
-            if self.annotation_types.contains(&name) {
+            if self.types.annotation_named(&name, span).is_some() {
                 self.errors.push(TypeError::BadAnnotation {
                     name: name.clone(),
                     problem: "an annotation is not a type, so a binding cannot be declared as one".to_string(),
@@ -195,15 +195,15 @@ impl TypeChecker {
             })
             .collect();
         // Collect declarations; duplicates and reserved names error here.
-        let mut declared: HashMap<&str, &AnnotationDecl> = HashMap::new();
+        // By declaration, which is what desugar resolved each attachment to;
+        // names are told apart per package, as types are.
+        let mut declared: HashMap<NodeId, &AnnotationDecl> = HashMap::new();
+        let mut names: HashSet<(Option<rask_resolve::PackageId>, &str)> = HashSet::new();
         for decl in decls {
             let DeclKind::Annotation(ann) = &decl.kind else { continue };
-            // The name the author wrote: a dependency's arrives renamed, and the
-            // renamed one is never reserved.
-            let written = ann.written_name.as_ref().unwrap_or(&ann.name);
-            if rask_ast::attr::compiler_attr(written).is_some() {
+            if rask_ast::attr::compiler_attr(&ann.name).is_some() {
                 self.errors.push(TypeError::BadAnnotation {
-                    name: written.clone(),
+                    name: ann.name.clone(),
                     problem: "this name is reserved for a compiler-known annotation".to_string(),
                     fix: "pick a different name".to_string(),
                     why: RESERVED_WHY,
@@ -240,7 +240,9 @@ impl TypeChecker {
                     });
                 }
             }
-            if declared.insert(ann.name.as_str(), ann).is_some() {
+            declared.insert(decl.id, ann);
+            let package = self.resolved.file_packages.get(&decl.span.file_id).copied();
+            if !names.insert((package, ann.name.as_str())) {
                 self.errors.push(TypeError::BadAnnotation {
                     name: ann.name.clone(),
                     problem: "an annotation with this name is already declared".to_string(),
@@ -256,11 +258,11 @@ impl TypeChecker {
                     self.check_attachment_site(&s.attrs, Site::Struct, decl.span, &declared);
                     for field in &s.fields {
                         self.check_attachment_site(&field.attrs, Site::Field, field.name_span, &declared);
-                        self.reject_annotation_type(&field.ty, "field type", field.ty_span, &declared);
+                        self.reject_annotation_type(&field.ty, "field type", field.ty_span);
                     }
                     for m in &s.methods {
                         self.check_attachment_site(&m.attrs, Site::Method, m.span, &declared);
-                        self.check_signature_types(m, &declared);
+                        self.check_signature_types(m);
                     }
                 }
                 DeclKind::Enum(e) => {
@@ -268,17 +270,17 @@ impl TypeChecker {
                     for variant in &e.variants {
                         self.check_attachment_site(&variant.attrs, Site::Variant, variant.name_span, &declared);
                         for field in &variant.fields {
-                            self.reject_annotation_type(&field.ty, "variant field type", field.ty_span, &declared);
+                            self.reject_annotation_type(&field.ty, "variant field type", field.ty_span);
                         }
                     }
                     for m in &e.methods {
                         self.check_attachment_site(&m.attrs, Site::Method, m.span, &declared);
-                        self.check_signature_types(m, &declared);
+                        self.check_signature_types(m);
                     }
                 }
                 DeclKind::Fn(f) => {
                     self.check_attachment_site(&f.attrs, Site::Func, decl.span, &declared);
-                    self.check_signature_types(f, &declared);
+                    self.check_signature_types(f);
                 }
                 DeclKind::Extern(e) => {
                     self.check_attachment_site(&e.attrs, Site::Extern, decl.span, &declared);
@@ -301,11 +303,11 @@ impl TypeChecker {
                 DeclKind::Impl(i) => {
                     for m in &i.methods {
                         self.check_attachment_site(&m.attrs, Site::Method, m.span, &declared);
-                        self.check_signature_types(m, &declared);
+                        self.check_signature_types(m);
                     }
                 }
                 DeclKind::TypeAlias(a) => {
-                    self.reject_annotation_type(&a.target, "type alias", decl.span, &declared);
+                    self.reject_annotation_type(&a.target, "type alias", decl.span);
                 }
                 _ => {}
             }
@@ -379,18 +381,14 @@ impl TypeChecker {
     }
 
     /// AN8: parameter and return types of one function.
-    fn check_signature_types(
-        &mut self,
-        f: &rask_ast::decl::FnDecl,
-        declared: &HashMap<&str, &AnnotationDecl>,
-    ) {
+    fn check_signature_types(&mut self, f: &rask_ast::decl::FnDecl) {
         for param in &f.params {
             if let Some(ty) = &param.ty {
-                self.reject_annotation_type(ty, "parameter type", param.name_span, declared);
+                self.reject_annotation_type(ty, "parameter type", param.name_span);
             }
         }
         if let Some(ret) = &f.ret_ty {
-            self.reject_annotation_type(ret, "return type", f.span, declared);
+            self.reject_annotation_type(ret, "return type", f.span);
         }
     }
 
@@ -408,10 +406,9 @@ impl TypeChecker {
         ty: &TypeExpr,
         position: &str,
         span: Span,
-        declared: &HashMap<&str, &AnnotationDecl>,
     ) {
         for name in type_name_parts(ty) {
-            if declared.contains_key(name.as_str()) {
+            if self.types.annotation_named(&name, span).is_some() {
                 self.errors.push(TypeError::BadAnnotation {
                     name: name.clone(),
                     problem: format!("an annotation is not a type, so it cannot be a {}", position),
@@ -436,14 +433,15 @@ impl TypeChecker {
         attrs: &[rask_ast::attr::Attr],
         site: Site,
         span: Span,
-        declared: &HashMap<&str, &AnnotationDecl>,
+        declared: &HashMap<NodeId, &AnnotationDecl>,
     ) {
-        let mut seen: Vec<&str> = Vec::new();
+        // An attachment is the annotation it resolved to, else its name.
+        let mut seen: Vec<(Option<NodeId>, &str)> = Vec::new();
         for attr in attrs {
+            let ann = attr.declared.and_then(|d| declared.get(&d).copied());
             // A dotted name is always a user annotation reached through a
-            // package. Package scoping rewrites every one that names a public
-            // annotation, so one still dotted names nothing.
-            if attr.path.len() > 1 {
+            // package; desugar resolved every one that names a public one.
+            if attr.path.len() > 1 && ann.is_none() {
                 self.errors.push(TypeError::BadAnnotation {
                     name: attr.name(),
                     problem: format!(
@@ -458,7 +456,7 @@ impl TypeChecker {
                 });
                 continue;
             }
-            let name = attr.path[0].as_str();
+            let name = attr.path.last().map(String::as_str).unwrap_or_default();
             // A program may write a C function's effects on its `extern`, and
             // nowhere else. The stdlib may write `@ambient` on a method whose
             // body the compiler provides.
@@ -482,8 +480,7 @@ impl TypeChecker {
                 });
                 continue;
             }
-            let known = rask_ast::attr::compiler_attr(name).is_some();
-            let ann = declared.get(name);
+            let known = ann.is_none() && rask_ast::attr::compiler_attr(name).is_some();
             // Neither the compiler's nor declared: an attribute nobody reads.
             // `@resouce` on a struct dropped the `@resource` it meant and the
             // type quietly stopped being linear.
@@ -491,10 +488,18 @@ impl TypeChecker {
             // the compiler's own notes, attached where nothing was written.
             let synthetic = attr.span.start == attr.span.end;
             if !known && ann.is_none() && !synthetic {
+                if let Some(binding) = self.types.annotation_behind_binding(name, attr_span(attr, span)) {
+                    self.errors.push(TypeError::UnimportedAnnotation {
+                        name: name.to_string(),
+                        binding,
+                        span: attr_span(attr, span),
+                    });
+                    continue;
+                }
                 let candidates = rask_ast::attr::COMPILER_ATTRS
                     .iter()
                     .map(|(n, ..)| *n)
-                    .chain(declared.keys().copied());
+                    .chain(declared.values().map(|a| a.name.as_str()));
                 let fix = match rask_diagnostics::suggestions::did_you_mean(name, candidates) {
                     Some(close) => close,
                     None => format!("declare it, `annotation @{} {{ }}`, or remove it", name),
@@ -511,7 +516,8 @@ impl TypeChecker {
 
             // AN4: duplicates on one item are ambiguous for readers, and a
             // compiler-known one twice says nothing the first didn't.
-            if seen.contains(&name) {
+            let key = (attr.declared.filter(|_| ann.is_some()), name);
+            if seen.contains(&key) {
                 self.errors.push(TypeError::BadAnnotation {
                     name: name.to_string(),
                     problem: format!("attached twice to the same {}", site.noun()),
@@ -521,9 +527,9 @@ impl TypeChecker {
                 });
                 continue;
             }
-            seen.push(name);
+            seen.push(key);
 
-            if let Some(goes_on) = rask_ast::attr::sites(name) {
+            if let Some(goes_on) = rask_ast::attr::sites(name).filter(|_| ann.is_none()) {
                 if !goes_on.contains(&site) && !synthetic {
                     self.errors.push(TypeError::BadAnnotation {
                         name: name.to_string(),

@@ -35,6 +35,11 @@ pub enum MirConst {
     /// (`MirType::Container`). Codegen turns it into the offsets of what each
     /// element owns; it never becomes a runtime value itself.
     Elem(MirType),
+    /// What a closure environment owns in one capture slot of this type:
+    /// the slot's share of the environment's own entry list, which lists a
+    /// captured `Link?` where an element's list doesn't. Expanded like
+    /// `Elem`.
+    CaptureSlot(MirType),
 }
 
 impl MirConst {
@@ -349,9 +354,18 @@ pub struct FunctionRef {
     /// (`borrowing`, `releasing`, `reading`, `like`). `None` is an ordinary function: it
     /// reads its arguments and the passes ask its body, if there is one.
     pub shape: Option<CallShape>,
+    /// What a stdlib declaration with a Rask body says the call does that
+    /// the body can't show (`@moves_out` on `Vec.remove_unordered`). The
+    /// passes ask such a call's body everything else, so it has no shape; a
+    /// call with a shape carries its effects there. Read both through
+    /// `effects`.
+    pub body_effects: rask_ast::decl::DeclaredEffects,
     /// How the C arguments and result line up with this call's operands and
     /// destination, for a runtime call (`crate::call_abi`).
     pub abi: crate::call_abi::CallAbi,
+    /// What the program wrote for a runtime call lowering made from a
+    /// method (`replace` for `rask_ptr_replace`), for messages.
+    pub written: Option<&'static str>,
 }
 
 impl FunctionRef {
@@ -364,8 +378,16 @@ impl FunctionRef {
             c_macro: None,
             runtime,
             shape,
+            body_effects: rask_ast::decl::DeclaredEffects::NONE,
             abi: Default::default(),
+            written: None,
         }
+    }
+
+    /// Name the call in messages by what the program wrote.
+    pub fn written_as(mut self, name: &'static str) -> Self {
+        self.written = Some(name);
+        self
     }
 
     /// A call of a function the program compiles that has no declaration
@@ -376,17 +398,21 @@ impl FunctionRef {
     }
 
     /// A call the checker bound to a function with a body in Rask, compiled
-    /// as `id` and linked as `symbol`. A stdlib function's declaration states
-    /// the shape, so the passes need not look inside. A bodiless stdlib
+    /// as `id` from the declaration named `symbol` (the name before any type
+    /// arguments, `Vec_remove_unordered` for every copy of it). The passes
+    /// ask the body what the call does with its arguments and result: a
+    /// declared shape can't say that `OrderedMap.remove`'s `mutate self`
+    /// rewrites the map's fields, or that `get_clone` hands back a copy
+    /// rather than the element. What a body can't show, its declaration's
+    /// effects, the call carries for every copy. A bodiless stdlib
     /// declaration under the same symbol is a builtin whose name the program
-    /// reused (`drop`, `skip`): its shape isn't this function's, and the
-    /// passes ask the body.
+    /// reused (`drop`, `skip`), and says nothing about this function.
     pub fn body(id: FuncId, symbol: &str) -> Self {
-        let shape = match rask_stdlib::mir_metadata::lookup(symbol) {
-            Some(m) if m.bodiless => None,
-            _ => rask_stdlib::mir_metadata::declared_shape(symbol),
-        };
-        Self::with_callee(Callee::Func(id), shape, false)
+        let mut f = Self::with_callee(Callee::Func(id), None, false);
+        if let Some(m) = rask_stdlib::mir_metadata::lookup(symbol).filter(|m| !m.bodiless) {
+            f.body_effects = m.effects;
+        }
+        f
     }
 
     /// A native operation by name. A stdlib declaration's takes the shape
@@ -421,6 +447,14 @@ impl FunctionRef {
         self.callee.is_native(name)
     }
 
+    /// A copy of a closure: a written `.clone()` (`rask_closure_clone`) or
+    /// the compiler's own, which runs no clone the program wrote
+    /// (`rask_closure_copy`). Either is a second environment running the
+    /// same body.
+    pub fn copies_closure(&self) -> bool {
+        self.is_native("rask_closure_clone") || self.is_native("rask_closure_copy")
+    }
+
     /// The native operation called, if that's what this is.
     pub fn native_name(&self) -> Option<&str> {
         self.callee.native()
@@ -447,6 +481,19 @@ impl FunctionRef {
         self.shape.is_some_and(|s| s.writes_pointee())
     }
 
+    /// This call, putting an owning value at its first pointer over storage
+    /// that must hold nothing yet (`p.init(v)` with a `string` `T`).
+    pub fn filling_pointee(self) -> Self {
+        let shape = self.shape.unwrap_or_else(CallShape::no_receiver).filling_pointee();
+        Self { shape: Some(shape), ..self }
+    }
+
+    /// Does this call put an owning value at its first pointer, dropping
+    /// nothing there?
+    pub fn fills_pointee(&self) -> bool {
+        self.shape.is_some_and(|s| s.fills_pointee())
+    }
+
     /// A runtime check reading its arguments' bytes, using none of them.
     pub fn probing(name: impl Into<String>) -> Self {
         Self::shaped(name, CallShape::no_receiver().probing())
@@ -454,7 +501,7 @@ impl FunctionRef {
 
     /// Does this call put a node into a rack and hand back its link?
     pub fn places_node(&self) -> bool {
-        self.shape.is_some_and(|s| s.places_node())
+        self.effects().places_node
     }
 
     /// Does this call only look at its arguments' bytes?
@@ -557,7 +604,13 @@ impl FunctionRef {
 
     /// Does the call hand back an element it took out of its receiver?
     pub fn moves_out(&self) -> bool {
-        self.shape.is_some_and(|s| s.moves_out())
+        self.effects().moves_out
+    }
+
+    /// What the call's declaration says it does, whether the passes trust
+    /// its shape or ask its body.
+    pub fn effects(&self) -> rask_ast::decl::DeclaredEffects {
+        self.shape.map_or(self.body_effects, |s| s.effects())
     }
 
     /// Does the result point into storage an argument keeps owning?

@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An enum variant whose payload uses the enum's `comptime N` (#2498). The
+// shared layout left `[f32; N]` without a number and lowering panicked; a
+// lane literal as the payload was refused for its open lane count.
+
+import math.Lanes
+
+enum Shape<comptime N: usize> {
+    Empty
+    Full([f32; N])
+}
+
+enum Two<comptime N: usize> {
+    Empty
+    Pair([i64; N], [i64; N])
+}
+
+enum Packed<comptime N: usize> {
+    Empty
+    Full(Lanes<f32, N>)
+}
+
+func second(s: Shape<4>) -> f32 {
+    match s {
+        Shape.Full(v) => return v[1]
+        Shape.Empty => return 0.0
+    }
+}
+
+func sum(t: Two<3>) -> i64 {
+    match t {
+        Two.Pair(a, b) => return a[0] + a[2] + b[1]
+        Two.Empty => return 0
+    }
+}
+
+test "an array payload takes N from the annotation" {
+    let s: Shape<4> = Shape.Full([1.0, 2.0, 3.0, 4.0])
+    assert second(s) == 2.0
+    let e: Shape<4> = Shape.Empty
+    assert second(e) == 0.0
+}
+
+test "two instances of one enum, two payloads each" {
+    let x: Two<3> = Two.Pair([1, 2, 3], [10, 20, 30])
+    assert sum(x) == 24
+    let y: Two<2> = Two.Pair([5, 6], [7, 8])
+    match y {
+        Two.Pair(a, b) => assert a[1] + b[0] == 13
+        Two.Empty => assert false
+    }
+}
+
+test "a lane literal payload takes N from the annotation" {
+    let w: Packed<4> = Packed.Full([1.0, 2.0, 3.0, 4.0])
+    let r: Packed<2> = Packed.Full([0.5; 2])
+    match w {
+        Packed.Full(v) => assert v[3] == 4.0
+        Packed.Empty => assert false
+    }
+    match r {
+        Packed.Full(v) => assert v[1] == 0.5
+        Packed.Empty => assert false
+    }
+}
+
+enum Kept<comptime N: usize> {
+    Empty
+    Small(i64)
+    Full([i64; N])
+}
+
+// The derived methods (`clone`, `==`, `message`) are checked once over the
+// enum's own parameters, `Kept<N>`. Checked over bare `Kept`, an instance had
+// no `N` to fill and lowering panicked on the payload's length.
+test "derived clone, equality and printing take N from the instance" {
+    let a: Kept<4> = Kept.Full([10, 20, 30, 40])
+    let b: Kept<4> = a.clone()
+    match b {
+        Kept.Full(v) => assert v[3] == 40
+        _ => assert false
+    }
+    let c: Kept<4> = Kept.Full([10, 20, 30, 41])
+    assert !(a == c)
+    let d: Kept<4> = Kept.Full([10, 20, 30, 40])
+    assert a == d
+    assert "{a}" == "full: [10, 20, 30, 40]"
+    let s: Kept<4> = Kept.Small(7)
+    let e: Kept<2> = Kept.Empty
+    assert "{s}|{e}" == "small: 7|empty"
+}

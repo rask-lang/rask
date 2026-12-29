@@ -292,7 +292,22 @@ impl TypeChecker {
         for decl in decls {
             self.in_code_at(decl.span, |this| {
                 let params = owner_type_params(&decl.kind, &this.types);
-                this.with_type_params(params, |this| this.resolve_forward_field_types(decl));
+                this.with_type_params(params, |this| {
+                    this.resolve_forward_field_types(decl);
+                    // Only now does every type have an entry: a `Buf<N>`
+                    // field above `struct Buf<comptime N: usize>`, or in
+                    // another file, or a `Tree<N>` inside `Tree`, reads its
+                    // `N` as a length.
+                    match &decl.kind {
+                        DeclKind::Struct(s) => this.check_param_kinds(&s.type_params, s.fields.iter().map(|f| &f.ty), decl.span),
+                        DeclKind::Enum(e) => this.check_param_kinds(
+                            &e.type_params,
+                            e.variants.iter().flat_map(|v| &v.fields).map(|f| &f.ty),
+                            decl.span,
+                        ),
+                        _ => {}
+                    }
+                });
                 this.record_fn_bounds(decl);
             });
         }
@@ -340,14 +355,7 @@ impl TypeChecker {
         self.per_decl(decls, Self::validate_interface_signature_names);
         self.propagate_resource_linearity();
         self.auto_derive_interfaces();
-        let annotations: Vec<String> = decls
-            .iter()
-            .filter_map(|d| match &d.kind {
-                DeclKind::Annotation(a) => Some(a.name.clone()),
-                _ => None,
-            })
-            .collect();
-        self.write_derived_methods(&annotations);
+        self.write_derived_methods();
 
         // GC1/GC2: Pre-register type vars for functions with inferred params/returns
         self.per_decl(decls, Self::pre_register_inferred_fns);
@@ -542,7 +550,6 @@ impl TypeChecker {
         match &decl.kind {
             DeclKind::Struct(s) => {
                 self.check_declared_type_name(&s.name, "struct", decl.span, s.fields.is_empty());
-                self.check_param_kinds(&s.type_params, s.fields.iter().map(|f| &f.ty), decl.span);
                 let id = self.register_struct(s);
                 if s.type_params.is_empty() {
                     self.pending_value_sizes.push((Type::Named(id), decl.span, self.types.type_params_in_scope()));
@@ -585,7 +592,6 @@ impl TypeChecker {
             // The restricted shape (AN1) is enforced in annotations.rs.
             DeclKind::Annotation(a) => {
                 self.check_declared_type_name(&a.name, "annotation", decl.span, false);
-                self.annotation_types.insert(a.name.clone());
                 let s = rask_ast::decl::StructDecl {
                     name: a.name.clone(),
                     type_params: vec![],
@@ -595,14 +601,9 @@ impl TypeChecker {
                     attrs: vec![],
                     doc: a.doc.clone(),
                 };
-                // A dependency's annotation still arrives renamed
-                // (`validate_liba`), and every package's code spells it that
-                // way, so it is registered outside any package. Goes when
-                // annotations are scoped per package like types (#2282).
-                let package = self.types.package.take();
                 let id = self.register_struct(&s);
-                self.types.package = package;
                 self.types.record_method_decl(id, decl.id);
+                self.types.record_annotation(id, decl.id);
             }
             DeclKind::TypeAlias(a) => {
                 self.check_declared_type_name(&a.name, "type alias", decl.span, false);
@@ -1057,6 +1058,7 @@ impl TypeChecker {
         self.types
             .get_type_id(&base)
             .or_else(|| self.types.primitive_id(&base))
+            .or_else(|| self.types.lanes_block_id(&base))
     }
 
     /// CD2: an `implements` block holds only what the interface declares. A
@@ -1734,17 +1736,16 @@ impl TypeChecker {
         if let Some(interface_name) = &interface_name {
             self.types.record_conformance(type_id, interface_name);
             // `Pair<string> implements Marker` holds for that instance only,
-            // and so does `Two<A, A>` for the instances whose two match.
+            // and so does `Two<A, A>` for the instances whose two match. The
+            // header is kept as written even when it is distinct bare
+            // parameters: `Two<B, A> implements Conv<A>` names the second
+            // argument `A`, and reading it by the declaration's order instead
+            // gave `A` the first. A header that leaves the arguments out
+            // (`extend Wrapper`) keeps the declaration's names.
             let decl_params = self.types.get(type_id).map(|d| d.type_params().to_vec()).unwrap_or_default();
             let header_args = i.target_ty.args();
             let header_params = header_type_params(i, &self.types);
-            let bare: Vec<&str> = header_args
-                .iter()
-                .filter_map(|a| a.bare_name().filter(|n| header_params.iter().any(|h| h == n)))
-                .collect();
-            let distinct = bare.iter().collect::<std::collections::HashSet<_>>().len() == bare.len();
-            let concrete = header_args.len() == decl_params.len() && (bare.len() < header_args.len() || !distinct);
-            let patterns = if concrete { header_args.to_vec() } else { Vec::new() };
+            let patterns = if header_args.len() == decl_params.len() { header_args.to_vec() } else { Vec::new() };
             self.types.record_conformance_header(type_id, interface_name, patterns, header_params);
             // XC1: six interfaces belong to the package that declares the type.
             // Checked before the duplicate rule below, because a foreign block
@@ -1934,6 +1935,13 @@ impl TypeChecker {
                 sig
             })
             .collect();
+        // `Debug`'s own block has `debug` held to that shape by the
+        // conformance check (E0888); a block for any other interface still
+        // writes the type's `debug`, which `{x:debug}` calls. A `clone` is
+        // `clone(self) -> Self` in every block: it is also what fills an
+        // interface's `clone(self) -> any I` (type.interfaces/TR11).
+        let block_for = interface.as_ref().map(|(_, name)| name.as_str());
+        self.check_own_shapes(base_name, type_id, &i.methods, &new_methods, block_for);
         // Two `extend` blocks with different headers can declare one method
         // name: `join` on a `Sequence<string>` and on a `Sequence<StringSlice>`.
         // The later block's method is filed under a name of its own, so each
@@ -1941,14 +1949,6 @@ impl TypeChecker {
         // header its receiver fits (`resolve_method`).
         let mut new_methods = new_methods;
         if interface.is_none() && !header_args.is_empty() {
-            let suffix: String = owner_patterns
-                .iter()
-                .map(|t| t.to_string())
-                .collect::<Vec<_>>()
-                .join("_")
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-                .collect();
             let existing: Vec<(String, Vec<TypeExpr>)> = match self.types.get(type_id) {
                 Some(TypeDef::Struct { methods, .. })
                 | Some(TypeDef::Enum { methods, .. })
@@ -1964,14 +1964,7 @@ impl TypeChecker {
                 if !clashes {
                     continue;
                 }
-                let plain = sig.name.clone();
-                let filed = format!("{plain}__{suffix}");
-                let list = self.types.filed_methods.entry((type_id, plain.clone())).or_default();
-                if !list.contains(&filed) {
-                    list.push(filed.clone());
-                }
-                self.filed_methods.decls.insert((decl_id, plain), filed.clone());
-                sig.name = filed;
+                self.file_method(type_id, decl_id, sig);
             }
         }
         // G1: an empty operator conformance answers with the type's own
@@ -2302,7 +2295,8 @@ impl TypeChecker {
             .methods
             .iter()
             .map(|m| self.method_signature(m, &struct_params, &Self::named_all(&struct_params), &struct_params))
-            .collect();
+            .collect::<Vec<_>>();
+        let sigs = methods.clone();
 
         let is_resource = s.attrs.iter().any(|a| a.is("resource"));
         let copies = s.attrs.iter().any(|a| a.is("copies"));
@@ -2351,6 +2345,7 @@ impl TypeChecker {
             field_decls: s.fields.iter().map(rask_types::MemberDecl::of).collect(),
         });
 
+        self.check_own_shapes(&s.name, type_id, &s.methods, &sigs, None);
         for m in &s.methods {
             self.note_method_access(type_id, m);
         }
@@ -2485,7 +2480,8 @@ impl TypeChecker {
             .methods
             .iter()
             .map(|m| self.method_signature(m, &enum_params, &Self::named_all(&enum_params), &enum_params))
-            .collect();
+            .collect::<Vec<_>>();
+        let sigs = methods.clone();
 
         // PC1: explicit `<T>` plus single letters appearing in payload types.
         let type_params = enum_type_param_names(e);
@@ -2506,6 +2502,7 @@ impl TypeChecker {
             backing: e.backing_type.as_ref().and_then(|t| resolve_type_expr(t, &self.types).ok()),
             variant_decls: e.variants.iter().map(rask_types::VariantDecl::of).collect(),
         });
+        self.check_own_shapes(&e.name, enum_id, &e.methods, &sigs, None);
         for m in &e.methods {
             self.note_method_access(enum_id, m);
         }
@@ -3007,6 +3004,40 @@ impl TypeChecker {
         self.types.shared_params = owner_params;
     }
 
+    /// The interfaces whose methods the language calls on any type with a
+    /// fixed shape: `{x:debug}` calls `func debug(self) -> string`
+    /// (stdlib.fmt/G3), and `x.clone()`, a derived clone and a container's
+    /// clone call `func clone(self) -> Self` (type.generics/CL2). A type's own
+    /// method under one of their names replaces what every type derives, so
+    /// it has to have the shape the interface declares: `debug(self, n: i64)`
+    /// rendered with a garbage `n`, and one answering `i64` crashed (#2463).
+    const CALLED_BY_THE_LANGUAGE: [&'static str; 2] = ["Debug", "Cloneable"];
+
+    /// Refuses a type's own method with a language-called name and another
+    /// shape. A block for that very interface (`block_for`) is skipped: its
+    /// conformance check already holds the method to the declaration.
+    fn check_own_shapes(&mut self, ty: &str, owner: rask_types::TypeId, decls: &[FnDecl], sigs: &[MethodSig], block_for: Option<&str>) {
+        let checker = crate::interfaces::InterfaceChecker::new(&self.types);
+        let mut wrong = Vec::new();
+        for (m, sig) in decls.iter().zip(sigs) {
+            for interface in Self::CALLED_BY_THE_LANGUAGE {
+                if block_for == Some(interface) {
+                    continue;
+                }
+                if checker.fits_declared(interface, &m.name, sig, owner) == Some(false) {
+                    wrong.push((interface, checker.format_signature(sig), m.span));
+                }
+            }
+        }
+        for (interface, found, span) in wrong {
+            self.errors.push(if interface == "Debug" {
+                TypeError::DebugSignatureMismatch { ty: ty.to_string(), found, span }
+            } else {
+                TypeError::CloneSignatureMismatch { ty: ty.to_string(), found, span }
+            });
+        }
+    }
+
     pub(super) fn method_signature(
         &mut self,
         m: &FnDecl,
@@ -3209,7 +3240,7 @@ impl TypeChecker {
     /// bare type constructor. `h == kept` on two `Handle<Entity>` values then
     /// reported "expected `Handle`, found `Handle<Entity>`" — the derived `eq`
     /// took its parameter as bare `Handle` (#661).
-    fn self_type_with_params(id: rask_types::TypeId, type_params: &[String]) -> Type {
+    pub(super) fn self_type_with_params(id: rask_types::TypeId, type_params: &[String]) -> Type {
         if type_params.is_empty() {
             return Type::Named(id);
         }
@@ -3327,6 +3358,70 @@ impl TypeChecker {
         all(method) && (method != "hash" || all("eq")) && copies()
     }
 
+    /// File `sig`, declared in block `block`, under a name of its own built
+    /// from its block's header: `join` in `extend Sequence<string>` becomes
+    /// `join__string`. A call reaches it through `TypeTable::filed_methods`,
+    /// which `resolve_method` and the lookups by plain name all read.
+    fn file_method(&mut self, type_id: rask_types::TypeId, block: rask_ast::NodeId, sig: &mut MethodSig) {
+        let suffix: String = sig
+            .owner_patterns
+            .iter()
+            .map(|t| t.to_string())
+            .collect::<Vec<_>>()
+            .join("_")
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let plain = sig.name.clone();
+        let filed = format!("{plain}__{suffix}");
+        let list = self.types.filed_methods.entry((type_id, plain.clone())).or_default();
+        if !list.contains(&filed) {
+            list.push(filed.clone());
+        }
+        self.filed_methods.decls.insert((block, plain), filed.clone());
+        sig.name = filed;
+    }
+
+    /// Whether `name` is written for every instance of type `id`, so nothing
+    /// is derived under it. A method declared only for some instances
+    /// (`extend Bx<i64> { func debug }`) leaves the derived one to the rest:
+    /// it moves to a name of its own (`debug__i64`), a call on a `Bx<i64>`
+    /// still picks it by header, and every other `Bx` gets the derived
+    /// `debug`. Taking the plain name for every instance ran the `i64` body
+    /// on a `Bx<string>`, or refused `bs.debug()` outright (#2464).
+    ///
+    /// A narrowed method in a conformance block isn't moved: such a block
+    /// isn't filed by name, so it keeps the name and the type derives
+    /// nothing under it, as before.
+    fn written_for_every_instance(&mut self, id: rask_types::TypeId, name: &str) -> bool {
+        let filed = self.types.filed_methods.get(&(id, name.to_string())).cloned().unwrap_or_default();
+        let Some(TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. }) = self.types.get(id) else {
+            return false;
+        };
+        let written: Vec<&MethodSig> =
+            methods.iter().filter(|m| m.name == name || filed.contains(&m.name)).collect();
+        if written.is_empty() {
+            return false;
+        }
+        if written.iter().any(|m| !Self::header_has_shape(m)) {
+            return true;
+        }
+        if !written.iter().any(|m| m.name == name) {
+            return false;
+        }
+        let Some(&block) = self.inherent_method_blocks.get(&(id, name.to_string())) else {
+            return true;
+        };
+        let mut sig = methods.iter().find(|m| m.name == name).cloned().expect("checked above");
+        self.file_method(id, block, &mut sig);
+        if let Some(TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. }) = self.types.get_mut(id) {
+            if let Some(m) = methods.iter_mut().find(|m| m.name == name) {
+                *m = sig;
+            }
+        }
+        false
+    }
+
     /// OC1: the program's type writes its own `eq` and not `method`, so
     /// deriving `method` from the fields could break `a == b` ⇒
     /// `hash(a) == hash(b)` or `compare` agreeing with `==`.
@@ -3351,7 +3446,13 @@ impl TypeChecker {
             let Some(shape) = self.derive_shape(id) else { continue };
             let (methods, type_params) = (&shape.methods, &shape.type_params);
             let self_ty = Self::self_type_with_params(id, type_params);
-            let declared = |name: &str| methods.iter().any(|m| m.name == name);
+            let mut declared = std::collections::HashSet::new();
+            for name in ["eq", "hash", "clone", "compare", "lt", "le", "gt", "ge", "debug"] {
+                if self.written_for_every_instance(id, name) {
+                    declared.insert(name);
+                }
+            }
+            let declared = |name: &str| declared.contains(name);
             let sig = |name: &str, self_param: SelfParam, params: Vec<(Type, ParamMode)>, ret: Type| MethodSig {
                 param_names: Vec::new(),
                 origin: rask_types::MethodOrigin::Structural,
@@ -3529,7 +3630,9 @@ impl TypeChecker {
                             // The four operators ORD1 derives answer with `compare`;
                             // every other derived method is its own entry.
                             let family = if Self::is_ordering_method(method) { "compare" } else { method };
-                            methods.iter().any(|m| m.name == method)
+                            // A written `clone` of another shape is no copy
+                            // a holder can call (CL2).
+                            methods.iter().any(|m| m.name == method && (method != "clone" || self.types.clone_shaped(m, *id)))
                                 || self.derive_assumed.contains(&(*id, family))
                         }
                         _ => false,
@@ -3627,7 +3730,20 @@ impl TypeChecker {
             // and everything it carries can be cloned (CV4). Without this a
             // struct with a closure field had no derived `clone`, and native
             // copied it in place: two structs, one environment, freed twice.
-            Type::Fn { .. } => method == "clone",
+            //
+            // A vector clones lane by lane. Both answers come from `shape_of`,
+            // so a field asks the same question a bound does: answered only
+            // there, a vector met `T: Cloneable` while a struct holding one
+            // derived no `clone`, and its `.clone()` copied the struct's
+            // other fields in place, sharing their heap blocks.
+            Type::Fn { .. } | Type::SimdVector { .. } => {
+                crate::interfaces::shape_of(&self.types, ty).is_some_and(|shape| {
+                    shape
+                        .conformances
+                        .iter()
+                        .any(|i| crate::interfaces::interface_requires(i, method))
+                })
+            }
             _ => false,
         }
     }
@@ -4015,7 +4131,7 @@ impl TypeChecker {
                         self.reject_non_optional_link(&ty, span);
                     }
                 }
-                self.current_self_type = self.types.get_type_id(&s.name).map(Type::Named);
+                self.current_self_type = self.types.get_type_id(&s.name).map(|id| self.own_self_type(id));
                 // type.generics/GF6: a method written inside the struct body
                 // sees the struct's bounds, the same as one in `extend`. They
                 // were never put in scope, so `struct Holder<T: Named>` with
@@ -4038,7 +4154,7 @@ impl TypeChecker {
                 for (ty, span) in payloads {
                     self.reject_non_optional_link(&ty, span);
                 }
-                self.current_self_type = self.types.get_type_id(&e.name).map(Type::Named);
+                self.current_self_type = self.types.get_type_id(&e.name).map(|id| self.own_self_type(id));
                 self.current_impl_type_param_bounds = self.own_declared_bounds(&e.name);
                 for method in &e.methods {
                     self.check_fn(method);
@@ -4407,31 +4523,46 @@ pub(super) fn owner_type_params(kind: &DeclKind, types: &crate::TypeTable) -> Ve
     }
 }
 
-/// Every unresolved name standing as a length: an array's `N` in `[T; N]`,
-/// a vector's in `Lanes<T, N>`.
-pub(super) fn for_each_length_name(ty: &Type, f: &mut dyn FnMut(&str)) {
+/// Every bare name in a written type, with whether it stands as a length
+/// or as a type. A length is an array's `N` in `[T; N]`, a vector's in
+/// `Lanes<T, N>`, and a generic argument whose own parameter is `comptime`:
+/// the `N` in `Buf<N>` for `struct Buf<comptime N: usize>`. Everything else
+/// is a type.
+pub(super) fn for_each_bare_name(ty: &Type, types: &crate::TypeTable, f: &mut dyn FnMut(&str, bool)) {
     use rask_types::{ArrayLen, GenericArg};
+    let mut arg = |t: &Type, is_length: bool, f: &mut dyn FnMut(&str, bool)| match t {
+        Type::UnresolvedNamed(name) if is_length => f(name, true),
+        t => for_each_bare_name(t, types, f),
+    };
     match ty {
+        Type::UnresolvedNamed(name) => f(name, false),
         Type::Array { elem, len } | Type::SimdVector { elem, lanes: len } => {
             if let ArrayLen::Of(t) = len {
-                if let Type::UnresolvedNamed(name) = &**t {
-                    f(name);
-                }
+                arg(t, true, f);
             }
-            for_each_length_name(elem, f);
+            for_each_bare_name(elem, types, f);
         }
-        Type::UnresolvedGeneric { args, .. } | Type::Generic { args, .. } => {
-            args.iter().for_each(|GenericArg::Type(t)| for_each_length_name(t, f))
+        Type::Generic { base, args } => {
+            for (i, GenericArg::Type(t)) in args.iter().enumerate() {
+                arg(t, types.arg_is_length(*base, i), f);
+            }
+        }
+        Type::UnresolvedGeneric { name, args } => {
+            f(name, false);
+            let base = types.get_type_id(name);
+            for (i, GenericArg::Type(t)) in args.iter().enumerate() {
+                arg(t, base.is_some_and(|b| types.arg_is_length(b, i)), f);
+            }
         }
         Type::Result { ok, err } => {
-            for_each_length_name(ok, f);
-            for_each_length_name(err, f);
+            for_each_bare_name(ok, types, f);
+            for_each_bare_name(err, types, f);
         }
-        Type::Tuple(elems) | Type::Union(elems) => elems.iter().for_each(|t| for_each_length_name(t, f)),
-        Type::RawPtr(inner) => for_each_length_name(inner, f),
+        Type::Tuple(elems) | Type::Union(elems) => elems.iter().for_each(|t| for_each_bare_name(t, types, f)),
+        Type::RawPtr(inner) => for_each_bare_name(inner, types, f),
         Type::Fn { params, ret } => {
-            params.iter().for_each(|p| for_each_length_name(&p.ty, f));
-            for_each_length_name(ret, f);
+            params.iter().for_each(|p| for_each_bare_name(&p.ty, types, f));
+            for_each_bare_name(ret, types, f);
         }
         _ => {}
     }

@@ -3,7 +3,7 @@
 //! Memory layout: sizes, alignments and field offsets. The one size model;
 //! the checker's copy rule, monomorphization and the backends all read it.
 
-use rask_types::{ArrayLen, GenericArg, Type, LangItem, TypeDef, TypeId};
+use rask_types::{GenericArg, Type, LangItem, TypeDef, TypeId};
 use std::collections::HashMap;
 
 mod shape;
@@ -130,17 +130,25 @@ pub struct LayoutCache {
     /// ABI (`FieldLayout::is_float`).
     float_nominals: std::collections::HashSet<TypeId>,
     target: rask_ast::Target,
+    /// Whether a size that has to be guessed is worth a warning. Codegen's
+    /// is: the guess is in the binary. The copy rule's isn't: it sizes
+    /// generic bodies on purpose, where a `comptime N` length has no number
+    /// and counts as a word just as a type parameter does (`mem.value/VS7a`).
+    /// It warned "array length `i64` is not known yet" on every program
+    /// that moved a `Buf<N>` inside `extend Buf<N>`.
+    warns: bool,
 }
 
 impl LayoutCache {
     /// For the target being compiled for.
     pub fn new(target: rask_ast::Target) -> Self {
-        Self { sizes: HashMap::new(), niches: Default::default(), float_nominals: Default::default(), target }
+        Self { sizes: HashMap::new(), niches: Default::default(), float_nominals: Default::default(), target, warns: true }
     }
 
-    /// For the copy rule and `@copies`: 64-bit pointers whatever the target.
+    /// For the copy rule and `@copies`: 64-bit pointers whatever the target,
+    /// and a guessed size counted as a word without a warning.
     pub fn for_copy_rule() -> Self {
-        Self::new(rask_ast::Target::LP64)
+        Self { warns: false, ..Self::new(rask_ast::Target::LP64) }
     }
 
     /// Bytes in a pointer, and its alignment.
@@ -462,7 +470,7 @@ fn is_niche_word(ty: &Type, cache: &LayoutCache) -> bool {
 /// types with nothing in their bytes to tell them apart, so the index is
 /// stored (#776).
 pub fn wrapper_layout(ty: &Type, cache: &LayoutCache) -> Option<rask_types::abi::WrapperLayout> {
-    wrapper_layout_in(ty, cache, &mut Lenient)
+    wrapper_layout_in(ty, cache, &mut Lenient { warns: cache.warns })
 }
 
 fn wrapper_layout_in(ty: &Type, cache: &LayoutCache, on_unknown: &mut dyn Unknown) -> Option<rask_types::abi::WrapperLayout> {
@@ -499,11 +507,16 @@ trait Unknown {
     fn unknown(&mut self, what: std::fmt::Arguments, word: u32) -> Option<(u32, u32)>;
 }
 
-/// Codegen's answer: a word, with a warning. Laying out has to finish.
-struct Lenient;
+/// Codegen's answer: a word, with a warning where the cache wants one
+/// (`LayoutCache::warns`). Laying out has to finish.
+struct Lenient {
+    warns: bool,
+}
 impl Unknown for Lenient {
     fn unknown(&mut self, what: std::fmt::Arguments, word: u32) -> Option<(u32, u32)> {
-        eprintln!("warning: {what}, defaulting to a word ({word} bytes)");
+        if self.warns {
+            eprintln!("warning: {what}, defaulting to a word ({word} bytes)");
+        }
         Some((word, word))
     }
 }
@@ -520,7 +533,7 @@ impl Unknown for Strict {
 /// Get size and alignment for a type (after monomorphization).
 /// `cache` maps type names to already-computed (size, align) for user-defined types.
 pub fn type_size_align(ty: &Type, cache: &LayoutCache) -> (u32, u32) {
-    size_align_in(ty, cache, &mut Lenient).expect("the lenient layout always answers")
+    size_align_in(ty, cache, &mut Lenient { warns: cache.warns }).expect("the lenient layout always answers")
 }
 
 /// `type_size_align`, or `None` where it would have had to guess.
@@ -833,19 +846,29 @@ pub fn compute_shared_enum_layout(def: &TypeDef, cache: &LayoutCache) -> EnumLay
 /// parameter. A length-generic type has no one size: every value of it is an
 /// instance with a layout of its own, and a store through this one is refused
 /// for its zero-length slot instead of laid out with a word for a length.
+///
+/// Which parameters are lengths is the declaration's to say. Guessing from
+/// where a name stands missed one used only as another type's length:
+/// `struct Holder<comptime N: usize> { b: Buf<N> }` sized its field as a
+/// `Buf<i64>`, which has no layout (#2556).
 fn stand_ins(def: &TypeDef) -> Vec<Type> {
-    let params = match def {
-        TypeDef::Struct { type_params, .. } | TypeDef::Enum { type_params, .. } => type_params,
+    let (params, lengths) = match def {
+        TypeDef::Struct { type_params, comptime_params, .. } | TypeDef::Enum { type_params, comptime_params, .. } => {
+            (type_params, comptime_params)
+        }
         _ => return Vec::new(),
     };
-    let mut lengths = std::collections::HashSet::new();
-    for ty in def.held_types() {
-        array_length_params(ty, &mut lengths);
-    }
-    params
-        .iter()
-        .map(|p| if lengths.contains(p.as_str()) { Type::Len(0) } else { Type::I64 })
-        .collect()
+    params.iter().map(|p| if lengths.contains(p) { Type::Len(0) } else { Type::I64 }).collect()
+}
+
+/// Whether the layout of `def` at `record_arguments` is a stand-in no value
+/// ever has: the shared layout of a length-generic type. A field there that
+/// is another length-generic type at the stand-in length has no layout of
+/// its own (`Buf<0>` is never instantiated), and the word it gets is no
+/// guess in the binary, so it isn't worth a warning.
+fn is_length_stand_in(def: &TypeDef, record_arguments: bool) -> bool {
+    !record_arguments
+        && matches!(def, TypeDef::Struct { comptime_params, .. } | TypeDef::Enum { comptime_params, .. } if !comptime_params.is_empty())
 }
 
 /// `ty` with only its array-length parameters substituted.
@@ -876,29 +899,6 @@ fn with_lengths(ty: &Type, subst: &HashMap<&str, &Type>) -> Type {
     }
 }
 
-/// The parameter names `ty` uses as array lengths.
-fn array_length_params<'t>(ty: &'t Type, out: &mut std::collections::HashSet<&'t str>) {
-    match ty {
-        Type::Array { elem, len } | Type::SimdVector { elem, lanes: len } => {
-            if let ArrayLen::Of(t) = len {
-                if let Type::UnresolvedNamed(name) = &**t {
-                    out.insert(name);
-                }
-            }
-            array_length_params(elem, out);
-        }
-        Type::Tuple(elems) | Type::Union(elems) => elems.iter().for_each(|e| array_length_params(e, out)),
-        Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => {
-            args.iter().for_each(|GenericArg::Type(t)| array_length_params(t, out))
-        }
-        Type::Result { ok, err } => {
-            array_length_params(ok, out);
-            array_length_params(err, out);
-        }
-        _ => {}
-    }
-}
-
 /// `record_arguments`: write the arguments into field types nested inside
 /// others (`Tasks<T>` → `Tasks<string>`), which an instance layout needs so
 /// the field's own instance is found. A bare `T` field is substituted either
@@ -916,6 +916,7 @@ fn struct_layout(
     assert_eq!(fields.len(), field_decls.len(), "`{name}`: a field without its declaration");
     let subst = build_subst(type_params, type_args);
     let c_layout = has_c_layout(attrs);
+    let stand_in = is_length_stand_in(def, record_arguments);
 
     // Resolve types and compute sizes for all fields first. A `@binary`
     // struct's fields are already the runtime types its wire specifiers hold.
@@ -925,7 +926,8 @@ fn struct_layout(
         .map(|(decl_index, ((field_name, field_ty), member))| {
             let (field_ty, from_param) = resolve_field_type(field_ty, &subst);
             let sized = substitute_inside(&field_ty, &subst);
-            let (field_size, field_align) = type_size_align(&sized, cache);
+            let (field_size, field_align) = size_align_in(&sized, cache, &mut Lenient { warns: cache.warns && !stand_in })
+                .expect("the lenient layout always answers");
             // A shared layout keeps its parameters in the field types, but a
             // length has to be a number for the field to have a shape at all.
             let field_ty = if record_arguments { sized } else { with_lengths(&field_ty, &subst) };
@@ -1154,6 +1156,7 @@ fn enum_layout(
 
     assert_eq!(variants.len(), variant_decls.len(), "`{name}`: a variant without its declaration");
     let subst = build_subst(type_params, type_args);
+    let stand_in = is_length_stand_in(def, record_arguments);
 
     let variant_count = variants.len();
 
@@ -1191,8 +1194,12 @@ fn enum_layout(
             {
                 let (field_ty, from_param) = resolve_field_type(field_ty, &subst);
                 let sized = substitute_inside(&field_ty, &subst);
-                let (size, align) = type_size_align(&sized, cache);
-                let field_ty = if record_arguments { sized } else { field_ty };
+                let (size, align) = size_align_in(&sized, cache, &mut Lenient { warns: cache.warns && !stand_in })
+                    .expect("the lenient layout always answers");
+                // As for a struct: a length must be a number for the field to
+                // have a shape, so the shared layout of `Shape<comptime N>`
+                // panicked lowering `Full([f32; N])` (#2498).
+                let field_ty = if record_arguments { sized } else { with_lengths(&field_ty, &subst) };
 
                 payload_align = payload_align.max(align);
                 field_offset = align_up(field_offset, align);

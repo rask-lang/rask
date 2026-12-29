@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A program starts in one place: `main`, or the one function marked `@entry`.
+
+func main() {
+    println("main")
+}
+
+@entry                                    // ERROR: E0229
+func start() {
+    println("start")
+}
+
+@entry                                    // ERROR: E0229
+func again() {
+    println("again")
+}

@@ -97,8 +97,9 @@ fn closure_flags(task_bound: bool) -> i64 {
 
 /// Heap-allocate a closure: `[header | func_ptr | captures...]`.
 ///
-/// `rask_closure_alloc(8 + env_size, entries, count, flags, env_align)` writes
-/// the header. Whoever frees or clones the block is usually not the frame that
+/// `rask_closure_alloc(8 + env_size, entries, count, flags, env_align, clone)`
+/// writes the header. `clone` is the closure's own clone function's address,
+/// or 0 (alloc.c says when there is one). Whoever frees or clones the block is usually not the frame that
 /// built it, so the byte count and what the environment owns travel with it.
 /// `entries` is null for a closure that owns nothing. `task_bound` says it
 /// captured a link or a `Local` box, which `spawn` refuses (#1356).
@@ -111,6 +112,7 @@ pub fn allocate_closure_heap(
     alloc_func: FuncRef,
     entries: Value,
     count: Value,
+    clone: Value,
     task_bound: bool,
 ) -> CodegenResult<Value> {
     let total_size = 8 + layout.size as i64;
@@ -118,7 +120,7 @@ pub fn allocate_closure_heap(
     let size_val = builder.ins().iconst(types::I64, total_size);
     let flags = builder.ins().iconst(types::I64, closure_flags(task_bound));
     let align = builder.ins().iconst(types::I64, i64::from(layout.align));
-    let call_inst = builder.ins().call(alloc_func, &[size_val, entries, count, flags, align]);
+    let call_inst = builder.ins().call(alloc_func, &[size_val, entries, count, flags, align, clone]);
     let closure_ptr = builder.inst_results(call_inst)[0];
 
     store_closure_data(builder, closure_ptr, func_ptr, layout, var_map)
@@ -134,6 +136,7 @@ pub fn allocate_closure_stack(
     var_map: &HashMap<LocalId, Variable>,
     entries: Value,
     count: Value,
+    clone: Value,
     task_bound: bool,
 ) -> CodegenResult<Value> {
     let total_size = 8 + layout.size;
@@ -143,12 +146,15 @@ pub fn allocate_closure_stack(
     // environment that has to land aligned. Past the frame's 16 the slot is
     // over-allocated and the block placed by hand.
     let closure_ptr = if layout.align <= 16 {
+        // The slot is 16-aligned; the closure value sits past the header,
+        // moved up so the word after it starts on a 16.
+        let at = (lead + 8).next_multiple_of(16) - 8;
         let ss = builder.create_sized_stack_slot(StackSlotData::new(
             StackSlotKind::ExplicitSlot,
-            lead + total_size + 8,
+            at + total_size,
             4,
         ));
-        builder.ins().stack_addr(types::I64, ss, (lead + 8) as i32)
+        builder.ins().stack_addr(types::I64, ss, at as i32)
     } else {
         let align = layout.align;
         let ss = builder.create_sized_stack_slot(StackSlotData::new(
@@ -173,6 +179,7 @@ pub fn allocate_closure_stack(
     builder.ins().store(MemFlags::new(), entries, closure_ptr, header + 8);
     builder.ins().store(MemFlags::new(), count, closure_ptr, header + 16);
     builder.ins().store(MemFlags::new(), flags, closure_ptr, header + 24);
+    builder.ins().store(MemFlags::new(), clone, closure_ptr, header + 32);
 
     store_closure_data(builder, closure_ptr, func_ptr, layout, var_map)
 }

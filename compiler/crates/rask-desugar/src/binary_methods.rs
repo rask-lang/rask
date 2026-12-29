@@ -44,15 +44,15 @@ fn wire(s: &StructDecl) -> Option<Vec<Wire<'_>>> {
     Some(out)
 }
 
-/// Every `@binary` struct's size in bits, by name. `T.SIZE` and
+/// Every `@binary` struct's size in bits, by who declares it. `T.SIZE` and
 /// `T.SIZE_BITS` become these numbers (G4).
-pub(crate) fn sizes(decls: &[Decl]) -> HashMap<String, u32> {
+pub(crate) fn sizes(decls: &[Decl], scope: &crate::scope::Scope) -> HashMap<crate::scope::Key, u32> {
     decls
         .iter()
         .filter_map(|d| match &d.kind {
             DeclKind::Struct(s) if is_binary(s) => {
                 let bits = s.fields.iter().map(|f| field_spec(&f.ty).map_or(0, |spec| spec.bits)).sum();
-                Some((s.name.clone(), bits))
+                Some((scope.key(d, false, &s.name), bits))
             }
             _ => None,
         })
@@ -68,24 +68,24 @@ fn is_binary(s: &StructDecl) -> bool {
 /// `injected`: their NodeIds come from a parse of their own, so the walk has
 /// to hand out fresh ones.
 pub(crate) fn inject(decls: &mut Vec<Decl>, injected: &mut Injected) {
-    let mut any = false;
-    let mut span = None;
+    // One span per file with a `@binary` struct: the import goes in each, so
+    // every package's generated methods reach `bits` from their own code.
+    let mut files: std::collections::BTreeMap<u16, rask_ast::Span> = std::collections::BTreeMap::new();
     for (index, decl) in decls.iter_mut().enumerate() {
         let DeclKind::Struct(s) = &mut decl.kind else { continue };
         if !is_binary(s) {
             continue;
         }
-        let Some(methods) = methods(s) else { continue };
+        let Some(methods) = methods(s, decl.span.file_id) else { continue };
         for mut method in methods {
             method.span = decl.span;
             method.decl_start = decl.span.start;
             injected.entry(index).or_default().insert(s.methods.len());
             s.methods.push(method);
         }
-        any = true;
-        span.get_or_insert(decl.span);
+        files.entry(decl.span.file_id).or_insert(decl.span);
     }
-    if let (true, Some(span)) = (any, span) {
+    for span in files.into_values() {
         decls.push(Decl {
             id: rask_ast::NodeId(0),
             kind: DeclKind::Import(ImportDecl {
@@ -101,8 +101,9 @@ pub(crate) fn inject(decls: &mut Vec<Decl>, injected: &mut Injected) {
     }
 }
 
-/// `build`, `parse` and `from_bytes` for `s`, parsed, or `None` when its fields don't say.
-fn methods(s: &StructDecl) -> Option<Vec<FnDecl>> {
+/// `build`, `parse` and `from_bytes` for `s`, parsed as code of the file
+/// `s` is in, or `None` when its fields don't say.
+fn methods(s: &StructDecl, file_id: u16) -> Option<Vec<FnDecl>> {
     let fields = wire(s)?;
     let bits: u32 = fields.iter().map(|f| f.spec.bits).sum();
     let size = bits.div_ceil(8);
@@ -112,11 +113,11 @@ fn methods(s: &StructDecl) -> Option<Vec<FnDecl>> {
         build = build(&fields, size),
         parse = parse(&s.name, &fields, size),
     );
-    let lex = rask_lexer::Lexer::new(&text).tokenize();
+    let lex = rask_lexer::Lexer::new_with_file_id(&text, file_id).tokenize();
     if !lex.errors.is_empty() {
         return None;
     }
-    let parsed = rask_parser::Parser::new(lex.tokens).parse();
+    let parsed = rask_parser::Parser::new_with_file_id(lex.tokens, 0, file_id).parse();
     if !parsed.errors.is_empty() {
         return None;
     }

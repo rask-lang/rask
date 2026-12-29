@@ -278,7 +278,7 @@ fn step(
             // Nodes go here whatever happens to the rack after: a `clear`, a
             // `delete`, a crossing to another task, a callee that deletes.
             let kills_nodes = f.nodes_gone.is_some()
-                || (arg_held(0) && f.shape.is_some_and(|s| s.empties() || s.shrinks()))
+                || (arg_held(0) && (f.effects().empties || f.effects().shrinks))
                 || f.func_id().and_then(|id| deleting.get(&id)).is_some_and(|d| d.iter().enumerate().any(|(i, &del)| del && arg_held(i)));
             if any_held && kills_nodes {
                 out.frees = true;

@@ -284,7 +284,7 @@ impl KeptThroughCalls {
 /// returns: one written down as using its callback up, or a runtime call
 /// with no shape stated, which only reads what it's handed (#1555).
 fn uses_up_callback(callee: &crate::FunctionRef) -> bool {
-    callee.shape.map_or(callee.runtime, |s| s.is_eager_callback())
+    callee.shape.map_or(callee.runtime, |s| s.effects().eager_callback)
 }
 
 /// Heap exactly when the closure outlives this frame.
@@ -387,7 +387,7 @@ pub(crate) fn closures_handed_on(fns: &[MirFunction], vtables: &VtableBodies) ->
                 match &stmt.kind {
                     // A clone keeps nothing: it is another name for what
                     // its source points at, followed through the aliases.
-                    MirStmtKind::Call { func: callee, .. } if callee.is_native("rask_closure_clone") => {}
+                    MirStmtKind::Call { func: callee, .. } if callee.copies_closure() => {}
                     MirStmtKind::Call { dst, func: callee, args } => {
                         for (idx, arg) in args.iter().enumerate() {
                             let Some(id) = uses::operand_local(arg) else { continue };
@@ -658,11 +658,19 @@ fn frame_routes(
 /// sequence called into the freed block. So a heap environment owns its own:
 /// a closure this frame made and reads nowhere else is carried in, anything
 /// else (a parameter, a closure read again, one made on the stack or in a
-/// loop that builds the environment more than once) is cloned for it. The
-/// clone points where the original points, so it keeps the same limit (CV2).
+/// loop that builds the environment more than once) is copied for it. The
+/// copy points where the original points, so it keeps the same limit (CV2).
+/// No `.clone()` was written, so the copy runs no clone the program wrote
+/// (`rask_closure_copy`): a carried `Wrap` whose `clone` empties the copy
+/// would otherwise change what the closure computes.
 ///
-/// Returns the clones, which this frame owns until the environment takes them.
-pub(crate) fn carry_closures_heap_environments_point_at(func: &mut MirFunction) -> HashSet<LocalId> {
+/// An environment with its own clone function (#2531) had that function
+/// written at lowering, when these slots were only lent and needed nothing.
+/// Owned now, a copy of the environment must take its own reference to each,
+/// and with a clone function the runtime walks no slot itself. So this
+/// returns each slot it made owned on such a closure, `(clone function,
+/// offset, type)`, for the caller to add the reference to that function.
+pub(crate) fn carry_closures_heap_environments_point_at(func: &mut MirFunction) -> Vec<(crate::FuncId, u32, crate::MirType)> {
     let is_closure = |func: &MirFunction, l: LocalId| matches!(func.local_ty(l), Some(crate::MirType::FuncPtr(_)));
     let mut sites: Vec<(usize, usize, usize)> = Vec::new();
     for (bi, block) in func.blocks.iter().enumerate() {
@@ -676,9 +684,9 @@ pub(crate) fn carry_closures_heap_environments_point_at(func: &mut MirFunction) 
             }
         }
     }
-    let mut cloned = HashSet::new();
+    let mut now_owned = Vec::new();
     if sites.is_empty() {
-        return cloned;
+        return now_owned;
     }
 
     // Closures this frame made on the heap, and every name each goes by.
@@ -759,22 +767,56 @@ pub(crate) fn carry_closures_heap_environments_point_at(func: &mut MirFunction) 
                 si,
                 MirStmt::dummy(MirStmtKind::Call {
                     dst: Some(copy),
-                    func: crate::FunctionRef::copying("rask_closure_clone"),
+                    func: crate::FunctionRef::copying("rask_closure_copy"),
                     args: vec![MirOperand::Local(of)],
                 }),
             );
-            cloned.insert(copy);
             copy
         };
         let at = if carried { si } else { si + 1 };
-        if let MirStmtKind::ClosureCreate { captures, .. } = &mut func.blocks[bi].statements[at].kind {
+        if let MirStmtKind::ClosureCreate { captures, clone, .. } = &mut func.blocks[bi].statements[at].kind {
             let cap = &mut captures[ci];
             cap.local_id = keep;
             cap.lent = false;
-            cap.owns = Some(ty);
+            cap.owns = Some(ty.clone());
+            if let Some(f) = clone {
+                now_owned.push((*f, cap.offset, ty));
+            }
         }
     }
-    cloned
+    now_owned
+}
+
+/// Gives each closure clone function the reference its environment's copy
+/// needs to a slot that became owned after lowering (see
+/// `carry_closures_heap_environments_point_at`). An inlined literal brings
+/// the same clone function to several frames, so each slot is added once.
+pub(crate) fn retain_slots_owned_after_lowering(
+    fns: &mut [MirFunction],
+    slots: Vec<(crate::FuncId, u32, crate::MirType)>,
+) {
+    let mut seen = HashSet::new();
+    for (f, offset, ty) in slots {
+        if !seen.insert((f, offset)) {
+            continue;
+        }
+        let Some(func) = fns.iter_mut().find(|g| g.id == f) else { continue };
+        let Some(copy) = func.params.first().map(|p| p.id) else { continue };
+        let retain = MirStmt::dummy(MirStmtKind::Call {
+            dst: None,
+            func: crate::runtime_ops::closure_retain_slot(),
+            args: vec![
+                MirOperand::Local(copy),
+                MirOperand::Constant(crate::MirConst::Int(i64::from(offset))),
+                crate::elem_strs::capture_slot(ty),
+            ],
+        });
+        for block in &mut func.blocks {
+            if matches!(block.terminator.kind, crate::MirTerminatorKind::Return { .. }) {
+                block.statements.push(retain.clone());
+            }
+        }
+    }
 }
 
 /// The `ClosureCreate` destinations in a function.
@@ -876,7 +918,7 @@ fn find_escaping_closures(
             match &stmt.kind {
                 // A clone reads its source and copies the environment into a
                 // block of its own (mem.closures/CV2); the source stays here.
-                MirStmtKind::Call { func: callee, .. } if callee.is_native("rask_closure_clone") => {}
+                MirStmtKind::Call { func: callee, .. } if callee.copies_closure() => {}
                 MirStmtKind::Call { func: callee, args, .. } => {
                     for (arg_idx, arg) in args.iter().enumerate() {
                         if let Some(id) = uses::operand_local(arg) {
@@ -1111,7 +1153,7 @@ fn aliases_of(
                             .collect(),
                     ),
                     MirStmtKind::Call { dst: Some(dst), func: callee, args }
-                        if through_clones && callee.is_native("rask_closure_clone") =>
+                        if through_clones && callee.copies_closure() =>
                     {
                         (dst, args.iter().filter_map(uses::operand_local).collect())
                     }
@@ -1230,6 +1272,7 @@ mod tests {
                         captures: vec![],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                     MirStmt::dummy(MirStmtKind::ClosureCall {
                         dst: Some(LocalId(1)),
@@ -1241,6 +1284,7 @@ mod tests {
             ],
             entry_block: BlockId(0),
             is_extern_c: false,
+            is_entry: false,
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
@@ -1316,11 +1360,13 @@ mod tests {
                         captures: vec![],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                 ], ret(Some(MirOperand::Local(LocalId(0))))),
             ],
             entry_block: BlockId(0),
             is_extern_c: false,
+            is_entry: false,
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
@@ -1395,6 +1441,7 @@ mod tests {
                         captures: vec![],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                     MirStmt::dummy(MirStmtKind::Call {
                         dst: None,
@@ -1405,6 +1452,7 @@ mod tests {
             ],
             entry_block: BlockId(0),
             is_extern_c: false,
+            is_entry: false,
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
@@ -1484,6 +1532,7 @@ mod tests {
             ],
             entry_block: BlockId(0),
             is_extern_c: false,
+            is_entry: false,
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: vec![rask_ast::ty::ParamMode::Borrow],
@@ -1549,6 +1598,7 @@ mod tests {
                         captures: vec![],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                     MirStmt::dummy(MirStmtKind::Call {
                         dst: Some(LocalId(1)),
@@ -1559,6 +1609,7 @@ mod tests {
             ],
             entry_block: BlockId(0),
             is_extern_c: false,
+            is_entry: true,
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
@@ -1640,6 +1691,7 @@ mod tests {
             ],
             entry_block: BlockId(0),
             is_extern_c: false,
+            is_entry: false,
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
@@ -1705,6 +1757,7 @@ mod tests {
                         captures: vec![],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                     MirStmt::dummy(MirStmtKind::Call {
                         dst: None,
@@ -1715,6 +1768,7 @@ mod tests {
             ],
             entry_block: BlockId(0),
             is_extern_c: false,
+            is_entry: true,
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
@@ -1812,6 +1866,7 @@ mod tests {
                         captures: vec![],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                     MirStmt::dummy(MirStmtKind::ClosureCall {
                         dst: Some(LocalId(2)),
@@ -1823,6 +1878,7 @@ mod tests {
             ],
             entry_block: BlockId(0),
             is_extern_c: false,
+            is_entry: false,
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
@@ -1888,6 +1944,7 @@ mod tests {
                         captures: vec![],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                     MirStmt::dummy(MirStmtKind::ClosureCall {
                         dst: Some(LocalId(1)),
@@ -1899,6 +1956,7 @@ mod tests {
             ],
             entry_block: BlockId(0),
             is_extern_c: false,
+            is_entry: false,
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
@@ -1999,11 +2057,13 @@ mod tests {
                         captures: vec![],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                 ], ret(Some(MirOperand::Local(LocalId(1))))),  // return inner
             ],
             entry_block: BlockId(0),
             is_extern_c: false,
+            is_entry: false,
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
@@ -2073,6 +2133,7 @@ mod tests {
                         captures: vec![],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                     MirStmt::dummy(MirStmtKind::ClosureCall {
                         dst: Some(LocalId(1)),
@@ -2090,6 +2151,7 @@ mod tests {
             ],
             entry_block: BlockId(0),
             is_extern_c: false,
+            is_entry: false,
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
@@ -2201,6 +2263,7 @@ mod tests {
                         captures: vec![],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                     MirStmt::dummy(MirStmtKind::ClosureCall {
                         dst: Some(LocalId(2)),
@@ -2213,6 +2276,7 @@ mod tests {
             ],
             entry_block: BlockId(0),
             is_extern_c: false,
+            is_entry: false,
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
@@ -2309,6 +2373,7 @@ mod tests {
                         captures: vec![],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                     MirStmt::dummy(MirStmtKind::ClosureCall {
                         dst: Some(LocalId(2)),
@@ -2324,6 +2389,7 @@ mod tests {
                         captures: vec![],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                     MirStmt::dummy(MirStmtKind::ClosureCall {
                         dst: Some(LocalId(4)),
@@ -2336,6 +2402,7 @@ mod tests {
             ],
             entry_block: BlockId(0),
             is_extern_c: false,
+            is_entry: false,
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
@@ -2432,6 +2499,7 @@ mod tests {
                         captures: vec![],
                         heap: true,
                         task_bound: false,
+                        clone: None,
                     }),
                 ], ret(Some(MirOperand::Local(LocalId(1))))),
                 block(2, vec![],
@@ -2439,6 +2507,7 @@ mod tests {
             ],
             entry_block: BlockId(0),
             is_extern_c: false,
+            is_entry: false,
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),

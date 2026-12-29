@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Cloning a container clones each element by calling that element's own
+// `clone` (type.generics/CL1).
+//
+// A `Vec<Tag>` copied its elements' bytes and skipped the `clone` that `Tag`
+// wrote, so `v.clone()[0].n` was 1 where `v[0].clone().n` was 101, and a
+// struct holding the `Vec` disagreed with a struct holding the `Tag` (#2493).
+
+struct Tag {
+    n: i64
+}
+
+extend Tag {
+    public func clone(self) -> Tag {
+        return Tag(n: self.n + 100)
+    }
+}
+
+struct Holder {
+    items: Vec<Tag>
+}
+
+struct Wrap {
+    tag: Tag
+    label: string
+}
+
+func dup<T: Cloneable>(xs: Vec<T>) -> Vec<T> {
+    return xs.clone()
+}
+
+test "a Vec clone runs the element's clone" {
+    let v: Vec<Tag> = [Tag(n: 1), Tag(n: 2)]
+    let c = v.clone()
+    assert c[0].n == 101
+    assert c[1].n == 102
+    assert v[0].n == 1
+}
+
+test "a struct holding a Vec clones through it" {
+    let h = Holder(items: [Tag(n: 1)])
+    let c = h.clone()
+    assert c.items[0].n == 101
+}
+
+test "a generic clone of a Vec runs the element's clone" {
+    let v: Vec<Tag> = [Tag(n: 1)]
+    assert dup(v)[0].n == 101
+    let s: Vec<string> = ["a", "b"]
+    let t = dup(s)
+    assert t[1] == "b"
+}
+
+test "an array clone runs the element's clone" {
+    let a: [Tag; 2] = [Tag(n: 1), Tag(n: 2)]
+    let c = a.clone()
+    assert c[0].n == 101
+    assert c[1].n == 102
+    let nested: [[Tag; 2]; 2] = [[Tag(n: 1), Tag(n: 2)], [Tag(n: 3), Tag(n: 4)]]
+    let d = nested.clone()
+    assert d[1][0].n == 103
+    let words: [string; 2] = ["x", "y"]
+    let w = words.clone()
+    assert w[1] == "y"
+}
+
+test "a Map clone runs the value's clone" {
+    mut m: Map<string, Tag> = Map.new()
+    m.insert("a", Tag(n: 1))
+    let c = m.clone()
+    let got = c.get("a") ?? Tag(n: 0)
+    assert got.n == 101
+}
+
+test "Vec.from an array runs the element's clone" {
+    let a: [Tag; 2] = [Tag(n: 1), Tag(n: 2)]
+    let v = Vec.from(a)
+    assert v[1].n == 102
+}
+
+test "a Vec of a struct holding the Tag" {
+    let v: Vec<Wrap> = [Wrap(tag: Tag(n: 1), label: "w")]
+    let c = v.clone()
+    assert c[0].tag.n == 101
+    assert c[0].label == "w"
+}
+
+// Whether a container's clone calls element clones was decided once per type
+// declaration, not per instance: having seen `Vec<Tag>`'s `Vec` once, the
+// walk skipped the inner `Vec<Tag>` of a `Vec<Vec<Tag>>` and the clone
+// copied bytes again.
+test "a nested Vec clone runs the innermost element's clone" {
+    let vv: Vec<Vec<Tag>> = [[Tag(n: 1)], [Tag(n: 2)]]
+    let c = vv.clone()
+    assert c[1][0].n == 102
+    let vh: Vec<Holder> = [Holder(items: [Tag(n: 1)])]
+    assert vh.clone()[0].items[0].n == 101
+}
+
+struct Bx<T> {
+    v: T
+}
+
+extend Bx<i64> {
+    func clone(self) -> Bx<i64> {
+        return Bx(v: self.v + 1000)
+    }
+}
+
+// A `clone` written for one instance is filed under a name of its own, and
+// the containers looked only for the plain one.
+test "a clone written for one instance runs inside containers" {
+    let vs: Vec<Bx<i64>> = [Bx(v: 1)]
+    assert vs.clone()[0].v == 1001
+    let arr: [Bx<i64>; 1] = [Bx(v: 1)]
+    assert arr.clone()[0].v == 1001
+    mut m: Map<string, Bx<i64>> = Map.new()
+    m.insert("k", Bx(v: 1))
+    let cm = m.clone()
+    assert (cm.get("k")?.v ?? 0) == 1001
+}
+
+// The cloned array was filled only by stores, so nothing dropped it and every
+// element's clone leaked.
+test "an array of Vecs clones each one and frees them" {
+    let av: [Vec<Tag>; 2] = [[Tag(n: 1)], [Tag(n: 2), Tag(n: 3)]]
+    let c = av.clone()
+    assert c[0][0].n == 101
+    assert c[1][1].n == 103
+}
+
+interface Grows {
+    func grow(mutate self, n: i64)
+    func size(self) -> i64
+}
+
+struct Bag {
+    items: Vec<i64>
+}
+
+Bag implements Grows {
+    func grow(mutate self, n: i64) {
+        for i in 0..n {
+            self.items.push(i)
+        }
+    }
+
+    func size(self) -> i64 {
+        return self.items.len().to<i64>()!
+    }
+}
+
+struct Fresh {
+    b: any Grows
+}
+
+extend Fresh {
+    func clone(self) -> Fresh {
+        return Fresh(b: Bag(items: Vec.new()))
+    }
+}
+
+struct Pack {
+    ws: Vec<Fresh>
+}
+
+// A box behind a type that writes its own clone is cloned by that clone, two
+// containers deep too. Copied as bytes, the two packs shared one box.
+test "a clone two containers above an any box runs the written clone" {
+    mut ps: Vec<Pack> = Vec.new()
+    ps.push(Pack(ws: [Fresh(b: Bag(items: Vec.new()))]))
+    ps[0].ws[0].b.grow(3)
+    mut c = ps.clone()
+    assert c[0].ws[0].b.size() == 0
+    c[0].ws[0].b.grow(1)
+    assert ps[0].ws[0].b.size() == 3
+}

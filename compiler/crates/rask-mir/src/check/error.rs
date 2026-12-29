@@ -692,6 +692,12 @@ pub enum OwnershipErrorKind {
         in_loop: bool,
     },
 
+    /// mem.unsafe/PT8: `init` of a value that owns something, through a
+    /// pointer to a variable that holds a live one.
+    InitOverLive {
+        pointee: String,
+    },
+
     /// LP14: structural mutation during `for mutate`
     ForMutateStructuralMutation {
         collection: String,
@@ -883,6 +889,8 @@ pub enum Holds {
     Map,
     Rack,
     Shared,
+    /// A fixed array, which frees each element whole and can't give one up.
+    Array,
     /// Not known from the container's type.
     Other,
 }
@@ -897,6 +905,7 @@ impl Holds {
             Some(crate::MirType::Container(K::Handle(r))) if rask_stdlib::handles::SHARED_RELEASES.contains(r) => {
                 Holds::Shared
             }
+            Some(crate::MirType::Array { .. }) => Holds::Array,
             _ => Holds::Other,
         }
     }

@@ -108,13 +108,19 @@ pub enum TypeError {
         index: usize,
         span: Span,
     },
-    /// Inference finished and this binding's type is still open. Either nothing
+    /// Inference finished and this value's type is still open. Either nothing
     /// in scope pinned it down (the program needs an annotation) or inference
     /// has a gap (our bug) — the message says both, because the compiler can't
     /// tell which from here.
-    #[error("couldn't work out the type of `{name}`")]
+    ///
+    /// `name` is the binding, the place an annotation goes. A value nothing
+    /// names (`Vec.new().len()`) has none, and is reported at the smallest
+    /// expression holding the open part (#2569); `ty` shows how much is known.
+    #[error("couldn't work out the type of {}", name.as_ref().map_or("this value".to_string(), |n| format!("`{n}`")))]
     UnresolvedType {
-        name: String,
+        name: Option<String>,
+        /// The type as far as it's known, `_` for the open part.
+        ty: String,
         /// A concrete type worth suggesting, when the shape is known enough to
         /// guess at one — `Vec<…>` for a `Vec` whose element is open.
         hint: Option<String>,
@@ -124,8 +130,8 @@ pub enum TypeError {
     /// which body runs depends on it: the method (or the interface's
     /// methods) comes from blocks written for particular instances
     /// (`extend Opt<string>`). A named binding gets `UnresolvedType` instead,
-    /// at the binding; this is for a temporary, which nothing else reports
-    /// (#2568).
+    /// at the binding; for a value nothing names this one wins, because it
+    /// says why the type matters there (#2568).
     #[error("couldn't work out which `{ty}` this is")]
     UnsettledInstance {
         /// The type's name, without the open argument.
@@ -829,6 +835,13 @@ pub enum TypeError {
         field: Option<String>,
         span: Span,
     },
+    /// `*p = v` of a type that holds something to release (mem.unsafe/PT9):
+    /// the store would lose the value it writes over.
+    #[error("a plain store through a pointer can't write a `{ty}`")]
+    OwningStoreThroughPointer {
+        ty: String,
+        span: Span,
+    },
     /// `[x; n]` of a value that isn't plain data (mem.value/VS11).
     #[error("`[x; n]` repeats a `{ty}`, which isn't plain data")]
     RepeatNotCopy {
@@ -1072,6 +1085,28 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// fmt/G1: a type's own `debug` is its `Debug` conformance, since every
+    /// type has one (G2), so it has the interface's shape. `{x:debug}` calls
+    /// it as `func debug(self) -> string`; any other shape read garbage or
+    /// crashed (#2463).
+    #[error("`{ty}.debug` doesn't match what `Debug` requires")]
+    DebugSignatureMismatch {
+        ty: String,
+        found: String,
+        span: Span,
+    },
+
+    /// CL2: a type's own `clone` is `func clone(self) -> Self`. `x.clone()`
+    /// is typed as a copy of `x`, and a holder's derived clone and a
+    /// container's clone call it that way; any other shape crashed the
+    /// program or the compiler (#2530).
+    #[error("`{ty}.clone` isn't `func clone(self) -> {ty}`")]
+    CloneSignatureMismatch {
+        ty: String,
+        found: String,
+        span: Span,
+    },
+
     /// MN3/GT3: two conformances of one generic interface to one type, asking for
     /// the same method with different signatures. The conformances are each
     /// well-formed; what has no answer is which `mul` a `m.mul(x)` means.
@@ -1263,7 +1298,11 @@ pub enum TypeError {
     NominalMismatch {
         expected: Type,
         found: Type,
+        /// The nominal type, as written.
         nominal_name: String,
+        /// The expected side is the nominal one: the fix wraps rather than
+        /// unwraps.
+        expected_is_nominal: bool,
         span: Span,
     },
 
@@ -1950,6 +1989,15 @@ pub enum TypeError {
         /// can't cover "you can't construct one" and "that's not a type" —
         /// each site says why its own rule exists.
         why: &'static str,
+        span: Span,
+    },
+
+    /// A bare `@validate` where `validate` is only reachable through a
+    /// package binding: `import annpkg` binds the package, not its names.
+    #[error("`@{name}` is not in scope — `{binding}` declares it")]
+    UnimportedAnnotation {
+        name: String,
+        binding: String,
         span: Span,
     },
 
@@ -2712,6 +2760,7 @@ impl TypeError {
             | KeepsLentItems { .. }
             | ZipOfLentItems { .. }
             | RepeatNotCopy { .. }
+            | OwningStoreThroughPointer { .. }
             | CCallbackCaptures { .. }
             | ClosureCrossesToC { .. }
             | WithNeedsElementOrBox { .. }
@@ -2731,6 +2780,8 @@ impl TypeError {
             | InterfaceNotSatisfied { .. }
             | NoSuchInterface { .. }
             | ConformanceSignatureMismatch { .. }
+            | DebugSignatureMismatch { .. }
+            | CloneSignatureMismatch { .. }
             | OverlappingInterfaceConformance { .. }
             | MethodOutsideInterface { .. }
             | StaticCallOnInterface { .. }
@@ -2786,6 +2837,7 @@ impl TypeError {
             | MultipleSyncAccesses { .. }
             | BadFieldAnnotation { .. }
             | BadAnnotation { .. }
+            | UnimportedAnnotation { .. }
             | UnknownAllowName { .. }
             | MutatePackageState { .. }
             | MixedDiscriminants { .. }

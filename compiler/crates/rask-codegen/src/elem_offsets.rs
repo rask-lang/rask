@@ -165,13 +165,26 @@ pub fn env_owned_offsets(captures: &[rask_mir::ClosureCapture], shapes: Shapes<'
     let mut out = Vec::new();
     for c in captures {
         let Some(ty) = &c.owns else { continue };
-        let at = fit_offset(c.offset as i32)?;
-        match ty {
-            MirType::Option(inner) if matches!(**inner, MirType::Link(_)) => out.push(entry(at, KIND_LINK)),
-            _ => describe(ty, at, shapes, 0, None, &mut out)?,
-        }
+        describe_capture(ty, fit_offset(c.offset as i32)?, shapes, &mut out)?;
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// One capture slot's part of `env_owned_offsets`, from the slot's start:
+/// what a closure's clone function retains for a capture it doesn't clone
+/// with Rask code (`rask_closure_retain_slot`).
+pub fn capture_slot_offsets(ty: &MirType, shapes: Shapes<'_>) -> Option<Vec<i32>> {
+    let mut out = Vec::new();
+    describe_capture(ty, 0, shapes, &mut out)?;
+    (!out.is_empty()).then_some(out)
+}
+
+fn describe_capture(ty: &MirType, at: i32, shapes: Shapes<'_>, out: &mut Vec<i32>) -> Option<()> {
+    match ty {
+        MirType::Option(inner) if matches!(**inner, MirType::Link(_)) => out.push(entry(at, KIND_LINK)),
+        _ => describe(ty, at, shapes, 0, None, out)?,
+    }
+    Some(())
 }
 
 /// Whether an owned-entry list names a link slot anywhere, guarded or not.

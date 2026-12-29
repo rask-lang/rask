@@ -51,6 +51,10 @@ pub struct ScopeTree {
     /// Top-level names the code resolving now can't see: the root package's
     /// own, while a dependency's declarations resolve.
     hidden: std::collections::HashSet<String>,
+    /// Top-level symbols the code resolving now can't see: the stdlib's
+    /// private declarations, while program code resolves. By symbol, not
+    /// name, so a program's own `hex_digit` still answers.
+    hidden_symbols: std::collections::HashSet<SymbolId>,
 }
 
 impl ScopeTree {
@@ -67,6 +71,7 @@ impl ScopeTree {
             current: ScopeId(0),
             stdlib_view: HashMap::new(),
             hidden: std::collections::HashSet::new(),
+            hidden_symbols: std::collections::HashSet::new(),
         }
     }
 
@@ -129,7 +134,9 @@ impl ScopeTree {
                     }
                 }
                 if let Some(&symbol) = scope.bindings.get(name) {
-                    if scope.parent.is_none() && self.hidden.contains(name) {
+                    if scope.parent.is_none()
+                        && (self.hidden.contains(name) || self.hidden_symbols.contains(&symbol))
+                    {
                         return None;
                     }
                     return Some(symbol);
@@ -169,6 +176,14 @@ impl ScopeTree {
         std::mem::replace(&mut self.hidden, names)
     }
 
+    /// Hide these top-level symbols until the next call.
+    pub fn set_hidden_symbols(
+        &mut self,
+        symbols: std::collections::HashSet<SymbolId>,
+    ) -> std::collections::HashSet<SymbolId> {
+        std::mem::replace(&mut self.hidden_symbols, symbols)
+    }
+
     /// Every name visible from the current scope, innermost first.
     pub fn visible_names(&self) -> impl Iterator<Item = &str> {
         let mut scope_id = Some(self.current);
@@ -176,7 +191,15 @@ impl ScopeTree {
             let scope = self.scopes.get(scope_id?.0 as usize)?;
             let global = scope.parent.is_none();
             scope_id = scope.parent;
-            Some(scope.bindings.keys().map(String::as_str).filter(move |n| !(global && self.hidden.contains(*n))))
+            Some(
+                scope
+                    .bindings
+                    .iter()
+                    .filter(move |(n, sym)| {
+                        !(global && (self.hidden.contains(*n) || self.hidden_symbols.contains(*sym)))
+                    })
+                    .map(|(n, _)| n.as_str()),
+            )
         })
         .flatten()
     }

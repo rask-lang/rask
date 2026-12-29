@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `o?.tags` read from an optional the frame owns is the field where it sits,
+// as `o!.tags` is (#2578). The option built around it took the field out of
+// `o`, so the next `o!.tags` read an emptied vector. The leak gate runs this
+// file: the `??` form left `o` unreleased once the field stayed put.
+
+struct Circle {
+    r: f64
+    tags: Vec<string>
+}
+
+func eat(take v: Vec<string>) -> usize {
+    return v.len()
+}
+
+func give(take o: Circle?) -> Vec<string>? {
+    return o?.tags
+}
+
+test "an optional field read leaves the field in place" {
+    let o: Circle? = Circle(r: 1.0, tags: ["a", "b"])
+    let t = o?.tags
+    assert t!.len() == 2
+    assert o!.tags.len() == 2
+    assert o?.tags.clone()!.len() == 2
+    assert (o?.tags)!.len() == 2
+    assert o!.tags.len() == 2
+}
+
+test "a defaulted optional field read leaves the field in place" {
+    let o: Circle? = Circle(r: 1.0, tags: ["a", "b"])
+    let t = o?.tags ?? Vec.new()
+    assert t.len() == 2
+    assert o!.tags.len() == 2
+    let n: Circle? = none
+    let u = n?.tags ?? Vec.new()
+    assert u.len() == 0
+}
+
+test "a T? bound to a field leaves the field in place" {
+    let c = Circle(r: 1.0, tags: ["a"])
+    let r: Vec<string>? = c.tags
+    assert r!.len() == 1
+    assert c.tags.len() == 1
+}
+
+test "an owned optional hands its field on" {
+    let o: Circle? = Circle(r: 1.0, tags: ["a", "b"])
+    assert give(o)!.len() == 2
+    let p: Circle? = Circle(r: 1.0, tags: ["a", "b", "c"])
+    let t = p!.tags
+    assert eat(t) == 3
+}
+
+struct Holder {
+    name: string
+    o: Circle?
+}
+
+struct Inner {
+    tags: Vec<string>
+}
+
+struct Outer {
+    name: string
+    inner: Inner?
+}
+
+enum Shape {
+    Dot
+    Line(Vec<i64>)
+}
+
+struct Drawn {
+    name: string
+    shape: Shape
+}
+
+func give_or(take h: Holder) -> Vec<string> {
+    return h.o?.tags ?? Vec.new()
+}
+
+func give_opt(take h: Holder) -> Vec<string>? {
+    return h.o?.tags
+}
+
+func count_then_replace(mutate o: Circle?) -> usize {
+    let t = o?.tags ?? Vec.new()
+    let n = t.len()
+    o = Circle(r: 2.0, tags: ["z"])
+    return n
+}
+
+test "a defaulted field read hands the field on from an owned holder" {
+    assert give_or(Holder(name: "h", o: Circle(r: 1.0, tags: ["a", "b"]))).len() == 2
+    assert give_or(Holder(name: "h", o: none)).len() == 0
+    assert give_opt(Holder(name: "h", o: Circle(r: 1.0, tags: ["a"])))!.len() == 1
+    assert give_opt(Holder(name: "h", o: none)) == none
+}
+
+test "a defaulted field read, then the optional written over" {
+    mut o: Circle? = Circle(r: 1.0, tags: ["a", "b"])
+    assert count_then_replace(mutate o) == 2
+    assert o!.tags.len() == 1
+    mut total = 0
+    for i in 0..3 {
+        let t = o?.tags ?? Vec.new()
+        total += t.len()
+        o = Circle(r: 1.0, tags: ["a", "b", "c"])
+    }
+    assert total == 7
+}
+
+test "a defaulted read through two optionals leaves both in place" {
+    let o: Outer? = Outer(name: "o", inner: Inner(tags: ["a"]))
+    let t = o?.inner?.tags ?? Vec.new()
+    assert t.len() == 1
+    assert o!.inner!.tags.len() == 1
+    let n: Outer? = Outer(name: "n", inner: none)
+    let u = n?.inner?.tags ?? Vec.new()
+    assert u.len() == 0
+}
+
+test "a defaulted enum field read, matched" {
+    let d: Drawn? = Drawn(name: "d", shape: Shape.Line([1, 2, 3]))
+    let s = d?.shape ?? Shape.Dot
+    let n = match s {
+        Shape.Line(v) => v.len(),
+        Shape.Dot => 0,
+    }
+    assert n == 3
+}
+
+func doubled(x: i64) -> i64 {
+    if x > 10 {
+        return x
+    }
+    return x * 2
+}
+
+test "a T? bound to a field after an inlined call" {
+    // The inlined call's early return moves the code after it into a new
+    // last block, which the free pass reached before the option was known
+    // as `c.tags`: `r!` emptied the option, not `c`, and the vector was
+    // freed twice.
+    let k = doubled(3)
+    let c = Circle(r: 1.0, tags: ["x"])
+    let r: Vec<string>? = c.tags
+    assert k == 6
+    assert eat(r!) == 1
+}
+
+test "a defaulted read of a bound optional field" {
+    // `x` is `none` on one path, which held nothing of `o`'s; that made
+    // `x ?? Vec.new()` take `o` over, and nothing released it.
+    let o: Circle? = Circle(r: 1.0, tags: ["a"])
+    let x = o?.tags
+    let m = o!.tags.len()
+    let n = (x ?? Vec.new()).len()
+    assert m + n == 2
+}
+
+func field_or_none(k: i64, take h: Circle) -> usize {
+    let x: Vec<string>? = if k == 0 { h.tags } else { none }
+    return h.tags.len() + (x ?? Vec.new()).len()
+}
+
+func field_or_none_last(k: i64, take h: Circle) -> usize {
+    let x: Vec<string>? = if k == 0 { h.tags } else { none }
+    return (x ?? Vec.new()).len()
+}
+
+func optional_field_or_none(k: i64, take o: Circle?) -> usize {
+    let x = if k == 0 { o?.tags } else { none }
+    return o!.tags.len() + (x ?? Vec.new()).len()
+}
+
+test "a field joined with none" {
+    // Read again after the join, the field stays in `h` and the join's
+    // payload is it; not read again, the join takes it. Taken at the join
+    // and again at the payload read, it was freed twice.
+    assert field_or_none(0, Circle(r: 1.0, tags: ["a"])) == 2
+    assert field_or_none(1, Circle(r: 1.0, tags: ["a"])) == 1
+    assert field_or_none_last(0, Circle(r: 1.0, tags: ["a"])) == 1
+    assert field_or_none_last(1, Circle(r: 1.0, tags: ["a"])) == 0
+    assert optional_field_or_none(0, Circle(r: 1.0, tags: ["a"])) == 2
+    assert optional_field_or_none(1, Circle(r: 1.0, tags: ["a"])) == 1
+}
+
+func optional_field_joined(k: i64, take h: Holder) -> usize {
+    let y: Circle? = if k == 0 { h.o } else { none }
+    return (y ?? Circle(r: 0.0, tags: [])).tags.len()
+}
+
+func local_optional_field_joined(k: i64) -> usize {
+    let h = Holder(name: "h", o: Circle(r: 1.0, tags: ["a", "b"]))
+    let y: Circle? = if k == 0 { h.o } else { none }
+    return (y ?? Circle(r: 0.0, tags: [])).tags.len()
+}
+
+test "an optional field joined with none" {
+    // The join and the `??` both took `h.o`: the second found `h`'s slot
+    // already empty, left the join holding the circle, and it was freed
+    // twice.
+    assert optional_field_joined(0, Holder(name: "h", o: Circle(r: 1.0, tags: ["a"]))) == 1
+    assert optional_field_joined(1, Holder(name: "h", o: Circle(r: 1.0, tags: ["a"]))) == 0
+    assert local_optional_field_joined(0) == 2
+    assert local_optional_field_joined(1) == 0
+}

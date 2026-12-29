@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+// Only the root package's entry starts the program; this one is a plain
+// function the app calls.
+public func main() -> i32 {
+    println("libpkg.main")
+    return 7
+}

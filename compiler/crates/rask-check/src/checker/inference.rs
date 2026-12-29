@@ -111,6 +111,14 @@ pub enum TypeConstraint {
         /// `*p = v`: the assignment reports the write itself.
         assign_target: bool,
     },
+    /// `!operand` — a `bool` negates to a `bool`, a mask lane by lane to a
+    /// mask (type.simd/K2). `a != b` is `!a.eq(b)`, and the `eq`'s result is
+    /// often still open at the `!`, so the question waits here.
+    Not {
+        operand: Type,
+        result: Type,
+        span: Span,
+    },
     /// `x!` — the payload of whatever `value` turns out to wrap.
     ///
     /// The shape usually isn't known at the `!`: `v.get(0)!` has to wait for the

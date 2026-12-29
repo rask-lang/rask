@@ -110,6 +110,26 @@ impl TypeChecker {
             None => Type::Unit,
         }
     }
+    /// A lane literal's count against the slot's. A count still open (the
+    /// `N` of `Shape<comptime N>` in `Shape.Full([1.0, 2.0, 3.0, 4.0])`,
+    /// before the annotation has said `Shape<4>`) is bound to the literal's
+    /// instead of refused (#2498).
+    fn settle_lane_count(&mut self, elem: &Type, lanes: ArrayLen, found: ArrayLen, span: Span) -> ArrayLen {
+        if found == lanes {
+            return lanes;
+        }
+        let want = Type::SimdVector { elem: Box::new(elem.clone()), lanes: lanes.clone() };
+        let open = matches!(&lanes, ArrayLen::Of(t) if matches!(self.ctx.apply(t), Type::Var(_)));
+        if open {
+            let got = Type::SimdVector { elem: Box::new(elem.clone()), lanes: found.clone() };
+            if self.unify(&want, &got, span).is_ok() {
+                return found;
+            }
+        }
+        self.errors.push(TypeError::LaneCountMismatch { ty: want, lanes: lanes.clone(), found, span });
+        lanes
+    }
+
     /// Infer expression type with an expected type hint for unsuffixed literals.
     /// Falls through to normal inference for non-literal or suffixed expressions.
     pub(super) fn infer_expr_expecting(&mut self, expr: &Expr, expected: &Type) -> Type {
@@ -262,15 +282,7 @@ impl TypeChecker {
                             element.span,
                         );
                     }
-                    let found = ArrayLen::Known(elements.len());
-                    if found != lanes {
-                        self.errors.push(TypeError::LaneCountMismatch {
-                            ty: Type::SimdVector { elem: elem.clone(), lanes: lanes.clone() },
-                            lanes: lanes.clone(),
-                            found,
-                            span: expr.span,
-                        });
-                    }
+                    let lanes = self.settle_lane_count(&elem, lanes, ArrayLen::Known(elements.len()), expr.span);
                     let ty = Type::SimdVector { elem, lanes };
                     self.node_types.insert(expr.id, ty.clone());
                     return ty;
@@ -329,12 +341,11 @@ impl TypeChecker {
                 // type.simd/C2: `[x; N]` fills every lane with `x`.
                 if let Type::SimdVector { elem, lanes } = self.ctx.apply(expected) {
                     let got = self.infer_array_repeat(expr, Some(&elem));
-                    let ty = Type::SimdVector { elem, lanes: lanes.clone() };
-                    if let Type::Array { len: found, .. } = self.ctx.apply(&got) {
-                        if found != lanes {
-                            self.errors.push(TypeError::LaneCountMismatch { ty: ty.clone(), lanes, found, span: expr.span });
-                        }
-                    }
+                    let lanes = match self.ctx.apply(&got) {
+                        Type::Array { len: found, .. } => self.settle_lane_count(&elem, lanes, found, expr.span),
+                        _ => lanes,
+                    };
+                    let ty = Type::SimdVector { elem, lanes };
                     self.node_types.insert(expr.id, ty.clone());
                     self.note_node_origin(expr);
                     return ty;
@@ -1531,24 +1542,11 @@ impl TypeChecker {
                     }
                 }
                 rask_ast::expr::UnaryOp::Not => {
-                    // `!` negates a bool. `T?` doesn't coerce to `T` (OPT5), so a
-                    // `bool?` operand must be rejected here rather than lifted through —
-                    // there's no way to tell "negate the payload" from "test for absence".
-                    let resolved = self.ctx.apply(&operand_ty);
-                    if resolved.is_option() {
-                        self.errors.push(TypeError::NotOnOptional {
-                            found: resolved,
-                            span: expr.span,
-                        });
-                        Type::Bool
-                    } else {
-                        self.ctx.add_constraint(TypeConstraint::Equal(
-                            Type::Bool,
-                            operand_ty,
-                            expr.span,
-                        ));
-                        Type::Bool
+                    let result = self.ctx.fresh_var();
+                    if let Err(e) = self.resolve_not(operand_ty, result.clone(), expr.span) {
+                        self.errors.push(e);
                     }
+                    self.ctx.apply(&result)
                 }
                 // `Heap(x)` is a block holding an `x`. The type used to be
                 // the payload's, which said nothing about the block —
@@ -1796,7 +1794,7 @@ impl TypeChecker {
             let base_name = rask_stdlib::modules::strip_module_qualifier(name);
             // Annotations are comptime data — attached with @name(...),
             // read through reflect, never constructed as runtime values.
-            if self.annotation_types.contains(base_name) {
+            if self.types.annotation_named(name, expr.span).is_some() {
                 self.errors.push(TypeError::BadAnnotation {
                     name: base_name.to_string(),
                     problem: "annotations cannot be constructed as runtime values".to_string(),
@@ -2544,7 +2542,24 @@ impl TypeChecker {
         let ty = {
             let place_ty = self.infer_expr(place);
             let resolved = self.ctx.apply(&place_ty);
-            if let Some(name) = Self::place_root_name(place) {
+            // Through a raw pointer, `take p.f` empties the pointee, not `p`:
+            // the binding holding the address isn't written.
+            let through_pointer = {
+                let mut at = &**place;
+                loop {
+                    match &at.kind {
+                        ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => {
+                            let ty = self.node_types.get(&object.id).map(|t| self.ctx.apply(t));
+                            if matches!(ty, Some(Type::RawPtr(_))) {
+                                break true;
+                            }
+                            at = object;
+                        }
+                        _ => break false,
+                    }
+                }
+            };
+            if let Some(name) = Self::place_root_name(place).filter(|_| !through_pointer) {
                 if let Some(kind) = self.lookup_binding_kind(&name) {
                     if kind.is_read_only() {
                         self.errors.push(TypeError::TakeOnImmutablePlace {
@@ -2987,7 +3002,7 @@ impl TypeChecker {
                 _ => self.ctx.fresh_var(),
             };
             let args = vec![GenericArg::Type(Box::new(result))];
-            match self.types.get_type_id("Handle") {
+            match self.types.stdlib_type("Handle") {
                 Some(base) => Type::Generic { base, args },
                 None => Type::UnresolvedGeneric { name: "Handle".to_string(), args },
             }
@@ -3747,7 +3762,7 @@ impl TypeChecker {
                     Type::UnresolvedGeneric { name, .. } => name == "Map",
                     Type::Generic { base, .. } => self
                         .types
-                        .get_type_id("Map")
+                        .stdlib_type("Map")
                         .map_or(false, |id| id == *base),
                     _ => false,
                 };
@@ -5141,8 +5156,9 @@ impl TypeChecker {
         // the receiver. So this is a bare read: a binding, an argument, a
         // returned value. There is no annotation value to be any of those.
         if method == "get" {
-            if let Some(name) = type_args.and_then(|ta| ta.first()).and_then(TypeExpr::bare_name) {
-                if self.annotation_types.contains(name) {
+            if let Some(ty) = type_args.and_then(|ta| ta.first()) {
+                if self.types.annotation_at(ty, span).is_some() {
+                    let name = ty.to_string();
                     self.errors.push(TypeError::BadAnnotation {
                         name: name.to_string(),
                         problem: "an annotation read has to name a field".to_string(),
@@ -5832,6 +5848,20 @@ impl TypeChecker {
             return ret;
         }
         if let Type::RawPtr(ref inner) = resolved_obj {
+            // `init` and `replace` store a pointee, so their argument goes
+            // where a pointee does, with the conversions any argument gets.
+            // Untied, `p.replace(Vec.new())` left the element type unsolved,
+            // and `p.replace(Dog(..))` into a `*any Named` or `p.init([4, 5])`
+            // into a `*Vec<i64>` stored bytes that weren't the pointee's.
+            if matches!(method, "init" | "replace") {
+                if let (Some(arg), Some(arg_ty)) = (args.first(), arg_types.first()) {
+                    self.coerce_into(CoercionSite::Argument, arg_ty.clone(), (**inner).clone(), Some(arg.expr.id), arg.expr.span);
+                    // A concrete value stored into an `any I` slot is boxed
+                    // at the value, as for any other argument (TR5).
+                    let pointee = (**inner).clone();
+                    self.note_interface_coercion(&arg.expr, &pointee, arg_ty);
+                }
+            }
             if let Some(ret) = self.check_raw_ptr_method(inner, method, &arg_types, span) {
                 // Recorded like any method call, so reachability knows it's a
                 // pointer operation and doesn't reach every `is_null` there is.
@@ -6019,12 +6049,13 @@ impl TypeChecker {
         // variable nothing ever bound (#1026). `null` is deliberately typed
         // `*_`; the comparison is what says what it's being compared against.
         if let Some(arg) = args.first() {
-            if matches!(entry.sig, rask_stdlib::PtrSig::Comparison) {
-                self.ctx.add_constraint(TypeConstraint::Equal(
+            match entry.sig {
+                rask_stdlib::PtrSig::Comparison => self.ctx.add_constraint(TypeConstraint::Equal(
                     arg.clone(),
                     Type::RawPtr(Box::new(inner.clone())),
                     span,
-                ));
+                )),
+                _ => {}
             }
         }
 
@@ -6054,8 +6085,8 @@ impl TypeChecker {
     ) -> Type {
         use rask_stdlib::PtrSig;
         match entry.sig {
-            PtrSig::Read => inner.clone(),
-            PtrSig::Write => Type::Unit,
+            PtrSig::Read | PtrSig::Replace => inner.clone(),
+            PtrSig::Init => Type::Unit,
             PtrSig::Arith => Type::RawPtr(Box::new(inner.clone())),
             PtrSig::Predicate | PtrSig::PredicateInt | PtrSig::Comparison => Type::Bool,
             PtrSig::ToInt => Type::I64,
@@ -6459,10 +6490,9 @@ impl TypeChecker {
         if method != "get" {
             return None;
         }
-        let name = type_args.as_ref()?.first()?.bare_name()?.to_string();
-        if !self.annotation_types.contains(&name) {
-            return None;
-        }
+        let written = type_args.as_ref()?.first()?;
+        let (id, _) = self.types.annotation_at(written, object.span)?;
+        let name = written.to_string();
         let item_ty = match &item.kind {
             ExprKind::Ident(n) => self.lookup_local(n),
             _ => Some(self.infer_expr(item)),
@@ -6470,10 +6500,6 @@ impl TypeChecker {
         if let Some(item_ty) = item_ty {
             self.check_unrolled_reflect_item(item, &item_ty, method, object.span);
         }
-        let id = match self.types.lookup(&name) {
-            Some(Type::Named(id)) => id,
-            _ => return Some(Type::Error),
-        };
         let fields = match self.types.get(id) {
             Some(TypeDef::Struct { fields, .. }) => fields.clone(),
             _ => return Some(Type::Error),
@@ -8089,7 +8115,7 @@ impl TypeChecker {
         let (id, type_args): (_, &[GenericArg]) = match &applied {
             // type.simd/A2: a lane-wise operator's operand is the vector
             // itself, so `v + [1.0, 2.0, 3.0, 4.0]` is a lane literal.
-            Type::SimdVector { .. } if matches!(method, "add" | "sub" | "mul" | "div" | "rem") => return Some(vec![applied]),
+            Type::SimdVector { .. } if matches!(method, "add" | "sub" | "mul" | "div" | "rem" | "eq" | "ne" | "lt" | "le" | "gt" | "ge") => return Some(vec![applied]),
             Type::Named(id) => (*id, &[]),
             Type::Generic { base, args } => (*base, args.as_slice()),
             _ => return None,
@@ -8783,7 +8809,7 @@ impl TypeChecker {
     /// `stdlib/builtins.rk`, which is always in scope — a conversion is core
     /// language, so its error can't need an import.
     pub(super) fn convert_error_type(&self) -> Type {
-        match self.types.get_type_id("ConvertError") {
+        match self.types.stdlib_type("ConvertError") {
             Some(id) => Type::Named(id),
             None => Type::UnresolvedNamed("ConvertError".to_string()),
         }
@@ -8809,7 +8835,7 @@ impl TypeChecker {
     /// In `stdlib/builtins.rk` beside `ConvertError`, for the same reason:
     /// `select` is syntax, so its error can't depend on an import.
     fn select_error_type(&self) -> Type {
-        match self.types.get_type_id("SelectError") {
+        match self.types.stdlib_type("SelectError") {
             Some(id) => Type::Named(id),
             None => Type::UnresolvedNamed("SelectError".to_string()),
         }

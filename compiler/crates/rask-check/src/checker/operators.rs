@@ -393,10 +393,18 @@ impl TypeChecker {
         method: &str,
         args: &[Type],
     ) -> PairOutcome {
-        // OR4: the conformance's method is filed under the applied argument.
-        let self_name = self.types.type_name(self_id);
+        // OR4: the conformance's method is filed under the applied argument,
+        // both names as the header wrote them (`conformance_method_name`):
+        // `Duration`, not the `Duration#57` a program type sharing a stdlib
+        // type's name is minted.
+        let minted = self.types.type_name(self_id);
+        let self_name = self.types.written_name(&minted).to_string();
         let applied_base = self.types.interface_name(applied);
-        let written_rhs = applied.args().first().and_then(TypeExpr::name);
+        let written_rhs = applied
+            .args()
+            .first()
+            .and_then(TypeExpr::name)
+            .map(|r| self.types.written_name(&r).to_string());
         let rhs = rask_stdlib::operators::filed_rhs(&self_name, &applied_base, written_rhs.as_deref());
         let filed = rhs
             .as_ref()

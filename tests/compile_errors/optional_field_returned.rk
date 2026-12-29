@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A borrowed optional's field returned through `?.` or `!` (E0872, #2578).
+//
+// `return c.tags` on a borrowed `c` was an error, but the same field read
+// through an optional got through. `o?.tags` handed the caller's vector out
+// and emptied it; `o!.tags` handed out a second name for it, so a push on the
+// result showed up in the caller's `o`.
+
+struct Circle {
+    r: f64
+    tags: Vec<string>
+}
+
+// ERROR: returns the caller's field [E0872]
+func tags_q(o: Circle?) -> Vec<string>? {
+    return o?.tags
+}
+
+// ERROR: returns the caller's field [E0872]
+func tags_bang(o: Circle?) -> Vec<string> {
+    return o!.tags
+}
+
+// ERROR: the field is what `??` produces when `o` is there [E0872]
+func tags_or(o: Circle?) -> Vec<string> {
+    return o?.tags ?? Vec.new()
+}
+
+func tags_bound(o: Circle?) -> Vec<string> {
+    let r: Vec<string>? = o!.tags
+    // ERROR: returns the caller's field [E0872]
+    return r!
+}
+
+// A copy is the caller's to keep.
+func tags_copy(o: Circle?) -> Vec<string>? {
+    return o?.tags.clone()
+}
+
+func main() {
+    let o: Circle? = Circle(r: 1.0, tags: ["a"])
+    println("{tags_q(o)!.len()} {tags_bang(o).len()} {tags_or(o).len()} {tags_bound(o).len()} {tags_copy(o)!.len()}")
+}

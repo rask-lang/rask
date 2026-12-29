@@ -69,6 +69,10 @@ impl Edges {
         Edges { rack_holders: rack_holding_structs(&fields), fn_structs, fn_enums, fields }
     }
 
+    pub fn fields(&self) -> &FieldTypes {
+        &self.fields
+    }
+
     /// Whether a value of this type can hold a closure inline: bare, or in a
     /// field, variant, tuple, array, optional or result. A collection's
     /// elements don't show in its type, so a `Vec` answers no.
@@ -261,7 +265,7 @@ fn writes(frame: &Frame, stmt: &MirStmt, edges: &Edges, summary: &GraphWrites) -
                     return Some("this stores a link");
                 }
                 let into_rack = local(0).and_then(ty).is_some_and(|t| edges.holds_rack(t));
-                if into_rack && (shape.resizes().is_some() || shape.takes_elements()) {
+                if into_rack && (shape.effects().resizes().is_some() || shape.effects().takes_elements()) {
                     return Some("this changes the rack");
                 }
                 // A link pushed into a vector or a map is recorded with its
@@ -328,7 +332,7 @@ pub(super) fn deferred_holds_link(frame: &Frame) -> Vec<Finding> {
         .iter()
         .flat_map(|b| &b.statements)
         .filter_map(|s| match &s.kind {
-            MirStmtKind::Call { func: f, args, .. } if f.shape.is_some_and(|sh| sh.is_deferred_callback()) => {
+            MirStmtKind::Call { func: f, args, .. } if f.effects().deferred_callback => {
                 args.iter().filter_map(uses::operand_local).any(task_bound).then_some(Finding::StagedFnHoldsLink { at: s.span })
             }
             _ => None,

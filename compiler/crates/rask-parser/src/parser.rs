@@ -978,7 +978,7 @@ impl Parser {
         }
 
         let end = self.tokens.get(self.pos.saturating_sub(1)).map(|t| t.span.end).unwrap_or(start);
-        Ok(rask_ast::attr::Attr { path, args, span: self.span(start, end) })
+        Ok(rask_ast::attr::Attr { path, args, span: self.span(start, end), declared: None })
     }
 
     /// `name:` at the current token, as a label: a field or argument name,
@@ -2060,7 +2060,7 @@ impl Parser {
         }
         self.expect(&TokenKind::RBrace)?;
 
-        Ok(DeclKind::Annotation(AnnotationDecl { name, written_name: None, name_span, fields, is_pub, doc }))
+        Ok(DeclKind::Annotation(AnnotationDecl { name, name_span, fields, is_pub, doc }))
     }
 
     fn parse_union_decl(&mut self, is_pub: bool, attrs: Vec<rask_ast::attr::Attr>, doc: Option<String>) -> Result<DeclKind, ParseError> {

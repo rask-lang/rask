@@ -128,7 +128,8 @@ func written_under_a_view() {
         first += 1
     }
     for mutate x in xs {
-        unsafe { p.write(7) }    // ERROR: E0931
+        unsafe { p.init(7) }     // ERROR: E0931
+        unsafe { p.replace(8) }  // ERROR: E0931
         x += 1
     }
 }

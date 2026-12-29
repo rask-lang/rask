@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An interface's `func clone(self) -> any I` is filled by each type's own
+// `func clone(self) -> Self`, written or derived: the box's clone runs it and
+// boxes the copy. A type used to write `clone(self) -> any I` itself, and
+// calling that on the concrete value died in MIR (#2530).
+
+interface Source {
+    func name(self) -> string
+    func clone(self) -> any Source
+}
+
+struct Plain { public root: string }
+
+Plain implements Source {
+    func name(self) -> string { return self.root }
+}
+
+struct Counted { public n: i64, public seen: Vec<i64> }
+
+extend Counted {
+    func clone(self) -> Self {
+        return Counted(n: self.n + 1, seen: self.seen.clone())
+    }
+}
+
+Counted implements Source {
+    func name(self) -> string { return "c{self.n} {self.seen.len()}" }
+}
+
+func dup<S: Source>(s: S) -> S {
+    return s.clone()
+}
+
+test "a derived clone fills the box's clone" {
+    let b: any Source = Plain(root: "b")
+    let c = b.clone()
+    assert c.name() == "b"
+    assert b.name() == "b"
+}
+
+test "a written clone fills the box's clone" {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    let b: any Source = Counted(n: 1, seen: v)
+    let c = b.clone()
+    assert c.name() == "c2 1"
+    assert b.name() == "c1 1"
+}
+
+test "on the concrete type, clone is the type's own" {
+    let p = Plain(root: "a")
+    let q: Plain = p.clone()
+    assert q.root == "a"
+    assert dup(Counted(n: 5, seen: Vec.new())).n == 6
+}

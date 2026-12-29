@@ -3456,6 +3456,16 @@ fn error_conditional_conformance_unmet() {
     assert!(compile_error("conditional_conformance_unmet.rk"), "should reject Ring<Blob> when the CC condition `T: Show` isn't met (CC1)");
 }
 
+/// `Pair<Vec<T>> implements Marker where T: Show` checks the element type,
+/// not the whole vector (#2575).
+#[test]
+fn error_conditional_conformance_header_unmet() {
+    let (failed, out) = compile_error_output("conditional_conformance_header_unmet.rk");
+    assert!(failed, "{out}");
+    assert!(out.contains("error[E0333]: `i64` does not implement `Show`"), "{out}");
+    assert_eq!(out.matches("error[").count(), 1, "{out}");
+}
+
 /// conc.sync/R4: bare `with shared as v` names no lock. Nothing enforced it —
 /// the interpreter reached a runtime error whose message contradicted itself and
 /// native compiled it and read the wrong bytes (#880). Checks the code as well as

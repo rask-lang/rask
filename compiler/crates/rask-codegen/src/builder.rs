@@ -278,7 +278,7 @@ struct CodegenCtx<'a> {
     /// The caller's destination for an aggregate return, when the return goes
     /// through one. Block param zero of the entry block (#1109).
     dst_param: Option<Value>,
-    is_main: bool,
+    is_entry: bool,
     /// An `extern "C"` export: its body is bracketed with the FFI panic
     /// boundary, so a panic inside aborts rather than unwinding into C frames.
     is_extern_c: bool,
@@ -822,7 +822,7 @@ impl<'a> FunctionBuilder<'a> {
         // the slot doesn't exist until the loop after this one has run.
         // The destination pointer, when the caller supplies one, is block param
         // zero — the same position the signature puts it in (#1109).
-        let dst_param = if self.mir_fn.name != "main"
+        let dst_param = if !self.mir_fn.is_entry
             && Self::returns_through_dst(&self.mir_fn.ret_ty, target)
         {
             Some(builder.append_block_param(*entry_block, types::I64))
@@ -892,7 +892,7 @@ impl<'a> FunctionBuilder<'a> {
             current_col: self.current_col,
             ret_ty: &self.mir_fn.ret_ty,
             dst_param,
-            is_main: self.mir_fn.name == "main",
+            is_entry: self.mir_fn.is_entry,
             is_extern_c: self.mir_fn.is_extern_c,
             debug_checks: self.debug_checks,
             adapt_table: &self.adapt_table,
@@ -1010,11 +1010,11 @@ impl<'a> FunctionBuilder<'a> {
 
             // Add return value as block parameter if function returns a value
             // (main is called from C as void — never returns a value)
-            let is_main = self.mir_fn.name == "main";
-            let through_dst = !is_main
+            let is_entry = self.mir_fn.is_entry;
+            let through_dst = !is_entry
                 && Self::returns_through_dst(&self.mir_fn.ret_ty, target);
             let ret_param = if !matches!(self.mir_fn.ret_ty, MirType::Void)
-                && !is_main
+                && !is_entry
                 && !through_dst
             {
                 let ret_cl_ty = mir_to_cranelift_type(&self.mir_fn.ret_ty)?;
@@ -1350,7 +1350,7 @@ impl<'a> FunctionBuilder<'a> {
 
             // ── Closure support ──────────────────────────────────────────
 
-            MirStmtKind::ClosureCreate { dst, func, captures, heap, task_bound } => Self::lower_closure_create(builder, dst, *func, captures, *heap, *task_bound, ctx)?,
+            MirStmtKind::ClosureCreate { dst, func, captures, heap, task_bound, clone } => Self::lower_closure_create(builder, dst, *func, captures, *heap, *task_bound, *clone, ctx)?,
 
             MirStmtKind::ClosureCall { dst, closure, args, .. } => Self::lower_closure_call(builder, dst, closure, args, ctx)?,
 
@@ -2950,6 +2950,7 @@ impl<'a> FunctionBuilder<'a> {
         captures: &[rask_mir::ClosureCapture],
         heap: bool,
         task_bound: bool,
+        clone: Option<rask_mir::FuncId>,
         ctx: &CodegenCtx,
     ) -> CodegenResult<()> {
         // The environment is laid out by MIR, which is also where the
@@ -3003,15 +3004,24 @@ impl<'a> FunctionBuilder<'a> {
                 (zero, zero)
             }
         };
+        let clone = match clone {
+            Some(f) => {
+                let r = ctx.func_refs.funcs.get(&f)
+                    .ok_or_else(|| CodegenError::FunctionNotFound(f.to_string()))?;
+                builder.ins().func_addr(types::I64, *r)
+            }
+            None => builder.ins().iconst(types::I64, 0),
+        };
         let closure_ptr = if heap {
             let alloc_ref = ctx.func_refs.get("rask_closure_alloc")
                 .ok_or_else(|| CodegenError::FunctionNotFound("rask_closure_alloc".to_string()))?;
             crate::closures::allocate_closure_heap(
-                builder, func_ptr, &env_layout, ctx.var_map, *alloc_ref, entries, count, task_bound,
+                builder, func_ptr, &env_layout, ctx.var_map, *alloc_ref, entries, count, clone,
+                task_bound,
             )?
         } else {
             crate::closures::allocate_closure_stack(
-                builder, func_ptr, &env_layout, ctx.var_map, entries, count, task_bound,
+                builder, func_ptr, &env_layout, ctx.var_map, entries, count, clone, task_bound,
             )?
         };
         // The environment's copies of captured links are slots the rack must
@@ -6079,7 +6089,7 @@ impl<'a> FunctionBuilder<'a> {
                 // main is called from C as void rask_main(void) — always return
                 // void. A `main` that can fail reports its error from the
                 // wrapper MIR builds around it (`MirLowerer::entry_wrapper`).
-                if ctx.is_main {
+                if ctx.is_entry {
                     Self::emit_unwind_pop(builder, ctx);
                     builder.ins().return_(&[]);
                 } else if let Some(val) = Self::exit_value(builder, value.as_ref(), ctx)? {
@@ -6179,7 +6189,7 @@ impl<'a> FunctionBuilder<'a> {
                         // becomes a plain zero, and the caller reads a Result tag
                         // out of address 0.
                         let value = value.as_ref().filter(|op| !Self::is_void_operand(op, ctx));
-                        if ctx.is_main {
+                        if ctx.is_entry {
                             builder.ins().jump(shared_block, &[]);
                         } else if let Some(val) = Self::exit_value(builder, value, ctx)? {
                             builder.ins().jump(shared_block, &[val]);
@@ -6645,7 +6655,7 @@ impl<'a> FunctionBuilder<'a> {
         value: Option<&MirOperand>,
         ctx: &CodegenCtx,
     ) -> CodegenResult<()> {
-        if ctx.is_main {
+        if ctx.is_entry {
             Self::emit_unwind_pop(builder, ctx);
             builder.ins().return_(&[]);
             return Ok(());
@@ -8145,7 +8155,8 @@ impl<'a> FunctionBuilder<'a> {
         mir_args: &[MirOperand],
         ctx: &CodegenCtx,
     ) {
-        let is_desc = |a: &MirOperand| matches!(a, MirOperand::Constant(MirConst::Elem(_)));
+        let is_desc =
+            |a: &MirOperand| matches!(a, MirOperand::Constant(MirConst::Elem(_) | MirConst::CaptureSlot(_)));
         let Some(first) = mir_args.iter().position(is_desc) else { return };
         assert!(
             mir_args[first..].iter().all(is_desc),
@@ -8154,8 +8165,14 @@ impl<'a> FunctionBuilder<'a> {
         assert_eq!(args.len(), mir_args.len(), "`{func_name}`: one value per MIR argument");
         args.truncate(first);
         for a in &mir_args[first..] {
-            let MirOperand::Constant(MirConst::Elem(ty)) = a else { unreachable!() };
-            let map = crate::elem_offsets::container_elem_offsets(ty, ctx.shapes())
+            let (ty, offsets) = match a {
+                MirOperand::Constant(MirConst::Elem(ty)) => (ty, crate::elem_offsets::container_elem_offsets(ty, ctx.shapes())),
+                MirOperand::Constant(MirConst::CaptureSlot(ty)) => {
+                    (ty, crate::elem_offsets::capture_slot_offsets(ty, ctx.shapes()))
+                }
+                _ => unreachable!(),
+            };
+            let map = offsets
                 .filter(|offs| !offs.is_empty())
                 .and_then(|offs| {
                     let at = Self::element_offsets_global(builder, &offs, ctx)?;
@@ -8869,7 +8886,7 @@ impl<'a> FunctionBuilder<'a> {
                     // Only ever a stdlib call's argument, which the call
                     // adapter replaces with an offsets pointer, count and
                     // alignment (`expand_elem_descs`). The placeholder is dead.
-                    MirConst::Elem(_) => Ok(builder.ins().iconst(types::I64, 0)),
+                    MirConst::Elem(_) | MirConst::CaptureSlot(_) => Ok(builder.ins().iconst(types::I64, 0)),
                     MirConst::String(_) | MirConst::Bytes(_) => {
                         let s = const_val.static_buffer().expect("a string or bytes literal");
                         // Build the 16-byte `RaskStr` in a stack slot directly.

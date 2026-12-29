@@ -214,7 +214,7 @@ pub(crate) fn parsed_file(name: &str) -> Option<&'static [Decl]> {
 /// names: a module's private helpers are qualified with the module, and a
 /// program's own function of the same name can't replace one (#1351).
 fn parse_stub(stub_index: usize, next_id: &mut u32) -> Option<Vec<Decl>> {
-    let (filename, source) = all_sources()[stub_index];
+    let (_, source) = all_sources()[stub_index];
     let file_id = stub_file_id(stub_index);
     let lex_result = rask_lexer::Lexer::new_with_file_id(source, file_id).tokenize();
     if !lex_result.is_ok() {
@@ -233,7 +233,6 @@ fn parse_stub(stub_index: usize, next_id: &mut u32) -> Option<Vec<Decl>> {
         }
     }
     rask_ast::rewrite::rewrite_decls(&mut decls, &mut HeapAllocations);
-    qualify_private_helpers(&mut decls, filename.trim_end_matches(".rk"));
     expand_width_families(&mut decls, next_id);
     Some(decls)
 }
@@ -350,50 +349,6 @@ impl rask_ast::rewrite::Rewrite for AsMember<'_> {
             _ => None,
         });
     }
-}
-
-/// `write_raw` in `http.rk` → `write_raw__http`, and every call to it there;
-/// `RawBytes` in `fs.rk` → `RawBytes_fs`, and every use of it.
-///
-/// The stdlib's declarations are merged with the program's into one
-/// namespace, so a private helper and a program declaration sharing its name
-/// were one name: the program's replaced the stdlib's inside the stdlib's own
-/// bodies. A private declaration is visible only in its module
-/// (structure.modules), and giving it the module in its name is what makes
-/// that true in a pipeline keyed by bare strings, the same way a
-/// dependency's names carry their package (`package_scope`).
-///
-/// The spellings are ones a program can't write by accident. A type is
-/// UpperCamel, so `RawBytes_fs` already has a character no type name has; that
-/// is the package convention too. A function is snake_case and a const
-/// SCREAMING_CASE, where one underscore is ordinary, so they get two.
-///
-/// Left alone: a module's lowercase namespace struct (`struct fs { }`), which
-/// the checker finds by the module's name.
-fn qualify_private_helpers(decls: &mut [Decl], module: &str) {
-    let snake = |n: &str| n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
-    let camel = |n: &str| n.starts_with(|c: char| c.is_ascii_uppercase()) && !n.contains(['<', '_']);
-    let map: HashMap<String, String> = decls
-        .iter()
-        .filter_map(|d| match &d.kind {
-            DeclKind::Fn(f) if !f.is_pub && snake(&f.name) => {
-                Some((f.name.clone(), format!("{}__{module}", f.name)))
-            }
-            DeclKind::Struct(t) if !t.is_pub && camel(&t.name) => Some((t.name.clone(), format!("{}_{module}", t.name))),
-            DeclKind::Enum(t) if !t.is_pub && camel(&t.name) => Some((t.name.clone(), format!("{}_{module}", t.name))),
-            DeclKind::Const(c) if !c.is_pub => Some((c.name.clone(), format!("{}__{module}", c.name))),
-            // C's name stays in `@c_name`; Rask's is the module's own, so a
-            // program `func strlen` and fs.rk's `extern func strlen` are two
-            // functions (#2245). `fs.strlen` has a dot no declared name can,
-            // so not even a program `func strlen__fs` meets it. A C macro is
-            // no symbol, so nothing collides.
-            DeclKind::Extern(e) if rask_ast::attr::c_macro(&e.attrs).is_none() => {
-                Some((e.name.clone(), format!("{module}.{}", e.name)))
-            }
-            _ => None,
-        })
-        .collect();
-    rask_ast::qualify::qualify_in_place(decls, &map);
 }
 
 /// Embedded stub file sources.
@@ -652,8 +607,8 @@ pub struct MethodStub {
 #[derive(Debug, Clone)]
 pub struct TypeStub {
     pub name: String,
-    /// Declared without `public`: the module's own, under a qualified name
-    /// (`qualify_private_helpers`), and not importable. A compiler-provided
+    /// Declared without `public`: the module's own, hidden from program code
+    /// by the resolver, and not importable. A compiler-provided
     /// type the stdlib only `extend`s has no declaration to say so, and is
     /// public.
     pub is_private: bool,

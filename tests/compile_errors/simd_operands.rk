@@ -7,6 +7,7 @@
 
 import math.i32x4
 import math.f32x4
+import math.boolx4
 
 func main() {
     let w: i32x4 = [1, 2, 3, 4]
@@ -15,8 +16,8 @@ func main() {
     let v: f32x4 = [1.0, 2.0, 3.0, 4.0]
     // ERROR: an i64 times f32 lanes [E0401]
     let a = n * v
-    // ERROR: a scalar compared with a vector [E0382]
-    let b = k == w
+    // FIX: a scalar compared with a vector broadcasts and gives a mask (CMP2)
+    let b: boolx4 = k == w
     // ERROR: a float times int lanes [E0308]
     let c = 2.5 * w
     // ERROR: a wider integer would lose bits in i32 lanes, either side [E0308]

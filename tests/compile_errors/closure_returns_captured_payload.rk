@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure returning a borrowed capture's payload (E0907, #2577).
+//
+// `|| c` and `|| o!.tags` were refused, but `|| o!` and `|| o ?? fresh()`
+// got through: the payload read wasn't tied back to the capture. The
+// closure's result took the payload out of `o`, so `o!.tags` read an
+// emptied vector after the call.
+
+struct Circle {
+    r: f64
+    tags: Vec<string>
+}
+
+func fresh() -> Circle {
+    return Circle(r: 0.0, tags: Vec.new())
+}
+
+func main() {
+    let o: Circle? = Circle(r: 1.0, tags: ["a"])
+    // ERROR: returns the captured payload [E0907]
+    let f = || o!
+    // ERROR: the payload is what `??` produces when `o` is there [E0907]
+    let g = || o ?? fresh()
+    // A copy, or a Copy field, is the closure's to return.
+    let h = || o!.clone()
+    let k = || o!.r
+    println("{f().r} {g().r} {h().r} {k()} {o!.tags.len()}")
+}

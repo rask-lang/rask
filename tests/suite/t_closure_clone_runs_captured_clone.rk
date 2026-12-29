@@ -1,0 +1,464 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// Cloning a closure clones what it carries. A carried value whose type writes
+// its own `clone` gets that clone, not a copy of its bytes: before #2531 both
+// closures shared one boxed `Bag`, so growing it through one showed in the
+// other. Other carried values (a string, a Vec) are still copied as before.
+
+import sync.Shared
+import memory.Rack
+import memory.Link
+import async.JoinError
+
+struct Bag {
+    public items: Vec<i64>
+}
+
+interface Grows {
+    func grow(mutate self, n: i64)
+    func size(self) -> i64
+}
+
+Bag implements Grows {}
+
+extend Bag {
+    public func grow(mutate self, n: i64) {
+        for i in 0..n {
+            self.items.push(i)
+        }
+    }
+
+    public func size(self) -> i64 {
+        return self.items.len().to<i64>()!
+    }
+}
+
+struct Wrap {
+    public b: any Grows
+}
+
+extend Wrap {
+    // A fresh, empty bag: nothing is shared with the original.
+    public func clone(self) -> Wrap {
+        return Wrap(b: Bag(items: Vec.new()))
+    }
+}
+
+Wrap implements Cloneable {}
+
+struct Holder {
+    public f: func() -> i64
+}
+
+test "a cloned closure calls the carried value's own clone" {
+    mut w = Wrap(b: Bag(items: Vec.new()))
+    w.b.grow(2)
+    let f = || w.b.size()
+    let h = Holder(f: f)
+    let h2 = h.clone()
+    assert (h2.f)() == 0
+    assert (h.f)() == 2
+}
+
+test "other carried values are copied beside it" {
+    mut w = Wrap(b: Bag(items: Vec.new()))
+    w.b.grow(3)
+    let name = "bag"
+    let extra = Vec.from([1, 2, 3, 4])
+    let f = || w.b.size() * 100 + name.len().to<i64>()! * 10 + extra.len().to<i64>()!
+    let h = Holder(f: f)
+    let h2 = h.clone()
+    assert (h.f)() == 334
+    assert (h2.f)() == 34
+}
+
+func carry(take f: func() -> i64) -> func() -> i64 {
+    return f
+}
+
+func nested() -> func() -> i64 {
+    mut w = Wrap(b: Bag(items: Vec.new()))
+    w.b.grow(2)
+    let inner = carry(|| w.b.size())
+    return || inner() * 10
+}
+
+func over_array() -> func() -> i64 {
+    mut a = [Wrap(b: Bag(items: Vec.new())), Wrap(b: Bag(items: Vec.new()))]
+    a[0].b.grow(3)
+    return || a[0].b.size()
+}
+
+test "a carried closure and a carried array clone through their contents" {
+    let f = nested()
+    let g = f.clone()
+    assert g() == 0
+    assert f() == 20
+    let a = over_array()
+    let a2 = a.clone()
+    assert a2() == 0
+    assert a() == 3
+}
+
+func with_shared() -> func() -> i64 {
+    let s = Shared.new(Vec.from([5, 6]))
+    mut w = Wrap(b: Bag(items: Vec.new()))
+    w.b.grow(2)
+    return || {
+        mut n = 0
+        with s.read() as v { n = v.len().to<i64>()! }
+        return n * 10 + w.b.size()
+    }
+}
+
+test "a carried Shared is shared by the copy, the Wrap beside it is not" {
+    let f = with_shared()
+    let g = f.clone()
+    assert g() == 20
+    assert f() == 22
+}
+
+func mk(n: i64) -> Wrap {
+    mut w = Wrap(b: Bag(items: Vec.new()))
+    w.b.grow(n)
+    return w
+}
+
+func long_string(n: i64) -> func() -> string {
+    let w = mk(n)
+    mut s = "x"
+    for i in 0..n { s = "{s}-{i}-padding-to-make-it-heap-allocated" }
+    return || "{w.b.size()}:{s.len()}"
+}
+
+test "a heap string beside the Wrap stays alive in every copy" {
+    let f = long_string(3)
+    for k in 0..3 {
+        let g = f.clone()
+        assert g() == "0:109"
+    }
+    assert f() == "3:109"
+}
+
+func gen(take t: Wrap, read: func(Wrap) -> i64) -> func() -> i64 {
+    return || read(t)
+}
+
+func sz(w: Wrap) -> i64 {
+    return w.b.size()
+}
+
+test "a closure the environment was lent, then given, is shared by the copy" {
+    let f = gen(mk(3), sz)
+    let g = f.clone()
+    assert g() == 0
+    assert f() == 3
+}
+
+func opt_w() -> func() -> i64 {
+    let o: Wrap? = mk(3)
+    return || {
+        if o? as w { return w.b.size() }
+        return -1
+    }
+}
+
+func tup_w() -> func() -> i64 {
+    let t = (mk(3), 7)
+    return || t.0.b.size() + t.1 * 10
+}
+
+test "a Wrap inside an optional or a tuple clones through its own clone" {
+    let f = opt_w()
+    let g = f.clone()
+    assert g() == 0
+    assert f() == 3
+    let t = tup_w()
+    let t2 = t.clone()
+    assert t2() == 70
+    assert t() == 73
+}
+
+func shadow() -> func() -> i64 {
+    let x = mk(3)
+    return || {
+        mut n = 0
+        for x in 0..2 { n += x }
+        return x.b.size() * 100 + n
+    }
+}
+
+test "a capture whose name the body later shadows still clones" {
+    let f = shadow()
+    let g = f.clone()
+    assert g() == 1
+    assert f() == 301
+}
+
+struct Node {
+    public v: i64
+}
+
+func linked(l: Link<Node>?) -> func() -> i64 {
+    let w = mk(2)
+    let lk = l
+    return || {
+        if lk? as x { return x.v + w.b.size() }
+        return -1
+    }
+}
+
+test "a captured Link? beside the Wrap stays a link in the copy" {
+    mut r = Rack<Node>.new()
+    let a = r.insert(Node(v: 10))
+    let f = linked(a)
+    let g = f.clone()
+    assert f() == 12
+    assert g() == 10
+    r.delete(a)
+    assert f() == -1
+    assert g() == -1
+}
+
+struct Pack {
+    public w: Wrap
+    public l: Link<Node>?
+}
+
+func packed(l: Link<Node>?) -> func() -> i64 {
+    let p = Pack(w: mk(2), l: l)
+    return || {
+        if p.l? as x { return x.v + p.w.b.size() }
+        return -1
+    }
+}
+
+test "a Link? inside a carried struct stays a link in the copy" {
+    mut r = Rack<Node>.new()
+    let a = r.insert(Node(v: 10))
+    let f = packed(a)
+    let g = f.clone()
+    assert f() == 12
+    assert g() == 10
+    r.delete(a)
+    assert f() == -1
+    assert g() == -1
+}
+
+func inner(n: i64) -> func() -> i64 {
+    let w = mk(n)
+    return || w.b.size()
+}
+
+func both(f: func() -> i64) -> func() -> i64 {
+    let a = carry(|| f() * 10)
+    return || a() + f()
+}
+
+test "carrying a lent closure copies it without running the Wrap's clone" {
+    // `both` only borrows `i`; the closure it returns keeps a copy of it.
+    // That hidden copy must not empty the Wrap the way `clone` does.
+    let i = inner(4)
+    let t = both(i)
+    assert t() == 44
+    assert i() == 4
+}
+
+test "cloning a Vec or Map of closures clones each closure" {
+    let v = Vec.from([inner(4)])
+    let v2 = v.clone()
+    assert v2[0]() == 0
+    mut m = Map<i64, func() -> i64>.new()
+    m.insert(1, inner(4))
+    let m2 = m.clone()
+    assert m2.get(1)!() == 0
+}
+
+func gen_tuple<T: Cloneable>(take t: T, read: func(T) -> i64) -> func() -> i64 {
+    let p = (t, 5)
+    return || read(p.0) + p.1 * 10
+}
+
+func gen_opt<T: Cloneable>(take t: T, read: func(T) -> i64) -> func() -> i64 {
+    let o: T? = t
+    return || {
+        if o? as v { return read(v) }
+        return -1
+    }
+}
+
+test "a generic tuple or optional clones the T inside it (#2600)" {
+    let f = gen_tuple(mk(4), sz)
+    let g = f.clone()
+    assert f() == 54
+    assert g() == 50
+    let o = gen_opt(mk(4), sz)
+    let o2 = o.clone()
+    assert o() == 4
+    assert o2() == 0
+}
+
+struct Oops {
+    public n: i64
+}
+
+extend Oops {
+    public func message(self) -> string {
+        return "oops"
+    }
+
+    public func clone(self) -> Oops {
+        return Oops(n: self.n + 200)
+    }
+}
+
+func pick(ok: bool) -> Wrap or Oops {
+    if ok { return mk(3) }
+    return Oops(n: 2)
+}
+
+func over_result(take r: Wrap or Oops) -> func() -> i64 {
+    return || {
+        if r is Oops as e { return -e.n }
+        return (r catch _ => mk(9)).b.size()
+    }
+}
+
+test "a carried result clones the side it holds" {
+    let f = over_result(pick(true))
+    let g = f.clone()
+    assert f() == 3
+    assert g() == 0
+    let e = over_result(pick(false))
+    let e2 = e.clone()
+    assert e() == -2
+    assert e2() == -202
+}
+
+// A name bound by a pattern (`if o? as w`, `let (a, b) = …`, a loop
+// variable) has no type of its own on record, or the type of an earlier name
+// it shadows. The copy then took the Wrap's bytes, and both closures shared
+// one bag.
+func via_opt(take o: Wrap?) -> func() -> i64 {
+    if o? as w {
+        return || w.b.size()
+    }
+    return || -1
+}
+
+func via_tuple() -> func() -> i64 {
+    let a = 1
+    assert a == 1
+    let (a, n) = (mk(3), 7)
+    return || a.b.size() + n * 10
+}
+
+func via_loop() -> Vec<func() -> i64> {
+    mut ws: Vec<Wrap> = Vec.new()
+    ws.push(mk(3))
+    mut out: Vec<func() -> i64> = Vec.new()
+    for w in ws.take_all() {
+        out.push(|| w.b.size())
+    }
+    return out
+}
+
+test "a capture bound by a pattern clones through its own clone" {
+    let o = via_opt(mk(3))
+    assert o.clone()() == 0
+    assert o() == 3
+    let t = via_tuple()
+    assert t.clone()() == 70
+    assert t() == 73
+    let l = via_loop()
+    let l2 = l.clone()
+    assert l2[0]() == 0
+    assert l[0]() == 3
+}
+
+// A clone that panics part way. The closure copy is given back, and so is
+// every clone made for it before the panic: the copy's clone function makes
+// them all before it writes any into the copy. A Vec of closures clones one
+// closure at a time, so the ones already cloned go with the half-built Vec.
+struct Fussy {
+    public n: i64
+    public s: string
+}
+
+extend Fussy {
+    public func clone(self) -> Fussy {
+        if self.n < 0 { panic("refusing to clone") }
+        return Fussy(n: self.n + 100, s: "{self.s}, cloned onto the heap")
+    }
+}
+
+Fussy implements Cloneable {}
+
+func fussy(n: i64) -> func() -> i64 {
+    let first = Fussy(n: 1, s: "first")
+    let maybe: Fussy? = Fussy(n: 2, s: "maybe")
+    let text = "a string long enough to live on the heap"
+    let last = Fussy(n: n, s: "last")
+    return || first.n + (maybe ?? Fussy(n: 0, s: "")).n + text.len().to<i64>()! + last.n
+}
+
+test "a clone that panics part way gives back what it made" {
+    let f = fussy(-1)
+    mut v: Vec<func() -> i64> = Vec.new()
+    for i in 0..8 { v.push(fussy(if i == 5 { -1 } else { 4 })) }
+    using Multitasking {
+        let one = spawn {
+            let g = f.clone()
+            return g()
+        }
+        assert one.join() is JoinError
+        let many = spawn {
+            let w = v.clone()
+            return w.len()
+        }
+        assert many.join() is JoinError
+    }
+    assert fussy(-1)() == 42
+    assert fussy(4).clone()() == 347
+}
+
+// A newtype that writes no `clone` of its own clones as what it wraps. The
+// compiler once looked for a `clone` queued for the newtype itself, found
+// none and crashed.
+type Sizer = func() -> i64 implements Cloneable
+type Sizers = Vec<func() -> i64> implements Cloneable
+
+func sizer(n: i64) -> Sizer {
+    let w = mk(n)
+    return Sizer(|| w.b.size())
+}
+
+func carry_sizer() -> func() -> i64 {
+    let s = sizer(3)
+    return || (s.value)()
+}
+
+func raw_sizer(n: i64) -> func() -> i64 {
+    let w = mk(n)
+    return || w.b.size()
+}
+
+func carry_sizers() -> func() -> i64 {
+    let all = Sizers(Vec.from([raw_sizer(4)]))
+    return || (all.value[0])()
+}
+
+test "a newtype over closures clones as the closures it wraps" {
+    let f = carry_sizer()
+    let g = f.clone()
+    assert g() == 0
+    assert f() == 3
+    let arr = [sizer(1), sizer(2)]
+    let arr2 = arr.clone()
+    assert (arr2[1].value)() == 0
+    assert (arr[1].value)() == 2
+    let v = carry_sizers()
+    let v2 = v.clone()
+    assert v2() == 0
+    assert v() == 4
+}

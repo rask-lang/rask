@@ -223,10 +223,18 @@ impl Interpreter {
                     let base_name = impl_decl.target_ty.name().unwrap_or_default();
                     let header = impl_decl.target_ty.args().to_vec();
                     if !header.is_empty() {
+                        // The checker wrote which header words are the
+                        // block's parameters; a block it never saw takes
+                        // every word that could be one.
+                        let params = impl_decl.header_params.clone().unwrap_or_else(|| {
+                            let mut words = Vec::new();
+                            header.iter().for_each(|p| rask_check::header_pattern_names(p, &mut words));
+                            words
+                        });
                         for method in &impl_decl.methods {
                             self.extend_header_patterns.insert(
                                 (base_name.clone(), method.name.clone()),
-                                header.clone(),
+                                (header.clone(), params.clone()),
                             );
                         }
                     }
@@ -312,23 +320,6 @@ impl Interpreter {
                 }
                 DeclKind::Union(u) => {
                     self.union_decls.insert(u.name.clone(), u.clone());
-                }
-                // AN6: an annotation's declared fields, kept as a struct so
-                // `field.get<A>()` can read a value's declared type. No methods
-                // and no constructor — the checker rejects both (AN1, AN3).
-                DeclKind::Annotation(a) => {
-                    self.struct_decls.insert(
-                        a.name.clone(),
-                        rask_ast::decl::StructDecl {
-                            name: a.name.clone(),
-                            type_params: vec![],
-                            fields: a.fields.clone(),
-                            methods: vec![],
-                            is_pub: a.is_pub,
-                            attrs: vec![],
-                            doc: a.doc.clone(),
-                        },
-                    );
                 }
                 DeclKind::Test(t) => {
                     // A `comptime test` ran during compilation (std.testing/T11);

@@ -95,6 +95,7 @@ impl BlockBuilder {
             }],
             entry_block,
             is_extern_c: false,
+            is_entry: false,
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
@@ -472,14 +473,14 @@ impl BlockBuilder {
             .flatten()
     }
 
-    /// `id` as a sequence loop's item, lent for one pass of the body: the
-    /// yield's parameter, or a capture of it in a loop nested inside. With
-    /// why its type moves, when it does.
-    pub fn lent_loop_item(&self, id: LocalId) -> Option<(crate::DeclaredParam, Option<rask_check::MoveCause>)> {
+    /// `id` as something a caller lent this frame: a parameter without
+    /// `take`, a sequence loop's item, or a capture of either from an
+    /// enclosing closure or loop body. With why its type moves, when it does.
+    pub fn lent_param(&self, id: LocalId) -> Option<(crate::DeclaredParam, Option<rask_check::MoveCause>)> {
         let d = self.borrowed_param(id).or_else(|| {
             self.function.borrowed_captures.iter().find(|c| c.local == id).and_then(|c| c.param.clone())
         })?;
-        d.lent_by.is_some().then(|| (d, self.function.moving_locals.get(&id).cloned()))
+        Some((d, self.function.moving_locals.get(&id).cloned()))
     }
 
     /// `id` is a `mutate` parameter, written or inlined.

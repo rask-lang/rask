@@ -116,7 +116,7 @@ let result = a.where(mask, else: b)  // [1, 20, 3, 40]
 let v: f32x8 = [1, 2, 3, 4, 5, 6, 7, 8]
 v.sum()      // ((1+5) + (3+7)) + ((2+6) + (4+8)) = 36.0
 v.min()      // 1.0
-v.reduce(+)  // 36.0
+v.reduce(|a, b| { return a + b })  // 36.0
 ```
 
 A program that wants a different order writes it: `v[0] + v[1] + v[2] + v[3]` is left to right.

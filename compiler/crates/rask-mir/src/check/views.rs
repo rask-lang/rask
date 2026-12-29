@@ -189,7 +189,7 @@ impl Program {
         let replaces = replaces_of(fns, target);
         let (pointer_stores, pointer_returns) = {
             let none = (pointers::PointerStores::new(), pointers::PointerReturns::new());
-            let known = pointers::Known { replaces: &replaces, stores: &none.0, bodies: &bodies, returns: &none.1, modes };
+            let known = pointers::Known { replaces: &replaces, stores: &none.0, bodies: &bodies, returns: &none.1, modes, fields: edges.fields() };
             let stores = pointers::stores_of(&frames, &known);
             let returns = pointers::returns_of(&frames, &pointers::Known { stores: &stores, ..known });
             (stores, returns)
@@ -351,6 +351,10 @@ struct Frame<'a> {
     wraps_view: HashMap<LocalId, LocalId>,
     /// A payload read, mapped to the optional or result it reads.
     payload_of: HashMap<LocalId, LocalId>,
+    /// An optional built in place around a field read (`o?.tags`), mapped
+    /// to the field's bytes: what its view reads. Kept apart from `places`
+    /// because filling the optional writes its own bytes, not the field's.
+    wraps_field: HashMap<LocalId, Place>,
 }
 
 impl<'a> Frame<'a> {
@@ -371,7 +375,9 @@ impl<'a> Frame<'a> {
         let once = |l: LocalId| defs.get(&l) == Some(&1);
         let named = |l: LocalId| func.locals.iter().any(|x| x.id == l && x.name.is_some());
         let wraps = |l: LocalId| matches!(func.local_ty(l), Some(MirType::Option(_) | MirType::Result { .. }));
-        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new() };
+        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new(), wraps_field: HashMap::new() };
+        // Locals read out of a struct field, as opposed to an element.
+        let mut field_reads: HashSet<LocalId> = HashSet::new();
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
             match &stmt.kind {
                 MirStmtKind::InterfaceLend { dst, addr: MirOperand::Local(a), concrete_size, .. } => {
@@ -459,6 +465,14 @@ impl<'a> Frame<'a> {
                         if let Some(p) = frame.place_of_rvalue(rvalue, named(*dst) && !func.views.contains_key(dst)) {
                             frame.places.insert(*dst, p);
                         }
+                        if matches!(rvalue, MirRValue::Field { .. }) {
+                            field_reads.insert(*dst);
+                        }
+                        if let MirRValue::Use(MirOperand::Local(s)) = rvalue {
+                            if let Some(p) = frame.wraps_field.get(s).copied().filter(|_| func.views.contains_key(dst)) {
+                                frame.wraps_field.insert(*dst, p);
+                            }
+                        }
                         // A name given a view once, by a block or `if` that
                         // yields it (`let x = with … { t.kids.get(0) }`),
                         // views the same element; and a field an `if` yields
@@ -484,6 +498,32 @@ impl<'a> Frame<'a> {
                     }
                     MirStmtKind::ClosureCreate { dst, func, captures, .. } => {
                         frame.closure_fn.insert(*dst, (*func, captures.as_slice()));
+                    }
+                    // `o?.tags` fills its present arm by storing the field
+                    // into the payload: on that path the optional holds
+                    // `o`'s storage, as an `Assign` of the field would.
+                    // Missed, `return o?.tags` from a borrowed `o` handed
+                    // out the caller's field (#2578).
+                    MirStmtKind::Store { addr, offset, value: MirOperand::Local(s), .. }
+                        if !named(*addr)
+                            && func.local_ty(*addr).is_some_and(|t| {
+                                matches!(t, MirType::Option(_)) && rask_layout::payload_offset_of(t, target) == *offset
+                            }) =>
+                    {
+                        if let Some(root) = Some(frame.owner_root(*s)).filter(|r| super::lender(func, *r, false).is_some()) {
+                            frame.joined.entry(*addr).or_insert(root);
+                        }
+                        // As a view it reads the field's bytes: `let t =
+                        // h.o?.tags; h.o = none` writes over what `t`
+                        // still reads, as with `h.o!.tags`.
+                        // Only a field read: an element a pick answers
+                        // (`arr.find(…)? as b`) is no field, and its
+                        // optional's own writes aren't writes to `arr`.
+                        if func.views.contains_key(addr) && field_reads.contains(s) {
+                            if let Some(p) = frame.places.get(s).copied() {
+                                frame.wraps_field.entry(*addr).or_insert(p);
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -519,6 +559,12 @@ impl<'a> Frame<'a> {
                     }
                 }
             }
+        }
+        // A payload read out of `o?.tags` is the field it wraps: `let t =
+        // h.o?.tags ?? Vec.new()` views `h.o?.tags` on its present path.
+        let built: Vec<LocalId> = frame.wraps_field.keys().copied().collect();
+        for addr in built {
+            frame.wraps_view.entry(addr).or_insert(addr);
         }
         // A pointer an element access returned points into the container
         // its call was handed; one unwrapped, copied or into a field of it
@@ -686,7 +732,7 @@ impl<'a> Frame<'a> {
     /// item, not the container: `let list = item.1; item.1 = …` must see
     /// the store over `list`'s bytes (#2248).
     fn slot_region(&self, l: LocalId) -> Option<Region> {
-        let p = self.places.get(&l)?;
+        let p = self.wraps_field.get(&l).or_else(|| self.places.get(&l))?;
         Some(Region { root: p.root, off: p.off, len: if p.dynamic { u32::MAX } else { p.len } })
     }
 
@@ -943,7 +989,7 @@ impl<'a> Frame<'a> {
         let region = |p: Place| Region { root: p.root, off: p.off, len: if p.dynamic { u32::MAX } else { p.len } };
         match &stmt.kind {
             MirStmtKind::Call { func, args, .. } => {
-                if func.shape.is_some_and(|s| s.takes_elements()) {
+                if func.effects().takes_elements() {
                     if let Some(MirOperand::Local(c)) = args.first() {
                         out.push(region(self.place(*c)));
                     }
@@ -992,7 +1038,7 @@ impl<'a> Frame<'a> {
         };
         match &stmt.kind {
             MirStmtKind::Call { func, args, .. } => {
-                if let Some(word) = func.shape.and_then(|s| s.resizes()) {
+                if let Some(word) = func.effects().resizes() {
                     if let Some(MirOperand::Local(c)) = args.first() {
                         out.push((region(self.place(*c)), word, None));
                     }
@@ -2138,6 +2184,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
         bodies: &program.bodies,
         returns: &program.pointer_returns,
         modes,
+        fields: program.edges.fields(),
     };
     found.extend(pointers::check(&frame, &known, &program.capture_uses));
     found.extend(deleting::check(&frame, program, modes));
@@ -2361,7 +2408,13 @@ fn run_block(
                 }
             }
         }
-        if let Some(d) = uses::stmt_def(stmt) {
+        // `o?.tags` builds its optional in place: zeroed, then filled. Its
+        // view starts there, not at an assignment.
+        let built = match &stmt.kind {
+            MirStmtKind::ZeroAggregate { local } => Some(*local),
+            _ => uses::stmt_def(stmt),
+        };
+        if let Some(d) = built {
             for v in frame.views_in(d) {
                 state.remove(&v);
             }

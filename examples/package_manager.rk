@@ -399,8 +399,9 @@ func parse_dep_line(line: string, line_num: i32) -> Dependency or ManifestError 
 interface Registry {
     func available(self, name: string) -> Vec<PackageMeta> or RegistryError
     func fetch_package(self, name: string, version: Version) -> string or RegistryError
-    // Each concurrent fetch task owns its own registry (TR11: `any` values
-    // clone only through an interface method).
+    // Each concurrent fetch task owns its own registry. A box clones only
+    // through this slot, which each type's own (here derived) clone fills
+    // (TR11).
     func clone(self) -> any Registry
 }
 
@@ -421,10 +422,6 @@ LocalRegistry implements Registry {
 
     func fetch_package(self, name: string, version: Version) -> string or RegistryError {
         return local_fetch(self.root, name, version)
-    }
-
-    func clone(self) -> any Registry {
-        return LocalRegistry(root: self.root)
     }
 }
 
@@ -552,10 +549,6 @@ HttpRegistry implements Registry {
 
     func fetch_package(self, name: string, version: Version) -> string or RegistryError {
         return http_fetch(self.base_url, name, version)
-    }
-
-    func clone(self) -> any Registry {
-        return HttpRegistry(base_url: self.base_url)
     }
 }
 

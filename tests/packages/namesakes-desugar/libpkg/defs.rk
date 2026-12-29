@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Names the app declares too, each meaning something else here.
+
+// No `message()`: a `Failure.Wrap` describes itself, not its payload.
+public struct Oops {
+    public why: string
+}
+
+public enum Failure {
+    Wrap(Oops)
+    Plain
+}
+
+public func fail() -> Failure {
+    return Failure.Wrap(Oops(why: "lib"))
+}
+
+@binary
+public struct Header {
+    kind: u16be
+    len: u32be
+}
+
+public func header_size() -> usize {
+    return Header.SIZE
+}

@@ -7,6 +7,7 @@ edition.workspace = true
 [dependencies]
 rask-diagnostics = { path = "../rask-diagnostics" }
 rask-ast = { path = "../rask-ast" }
+rask-types = { path = "../rask-types" }
 rask-lexer = { path = "../rask-lexer" }
 rask-parser = { path = "../rask-parser" }
 rask-stdlib = { path = "../rask-stdlib" }

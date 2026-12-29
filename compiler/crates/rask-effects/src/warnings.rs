@@ -887,6 +887,7 @@ mod tests {
                 value: rask_ast::attr::AttrValue::RuleName("blocking_loop".into()),
             }]),
             span: sp(),
+            declared: None,
         };
         let mut quiet = make_fn("read_lines", loop_calling("println"));
         if let DeclKind::Fn(f) = &mut quiet.kind {

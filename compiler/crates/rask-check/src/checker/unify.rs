@@ -89,6 +89,7 @@ impl TypeChecker {
                     | TypeConstraint::Projection { .. }
                     | TypeConstraint::Unwrap { .. }
                     | TypeConstraint::Deref { .. }
+                    | TypeConstraint::Not { .. }
                     | TypeConstraint::Index { .. }
                     | TypeConstraint::OptionalChain { .. }
                     | TypeConstraint::TakePlace { .. }
@@ -233,6 +234,7 @@ impl TypeChecker {
                 c @ (TypeConstraint::Index { .. }
                 | TypeConstraint::Unwrap { .. }
                 | TypeConstraint::Deref { .. }
+                | TypeConstraint::Not { .. }
                 | TypeConstraint::ErrorBranch { .. }
                 | TypeConstraint::OptionalChain { .. }
                 | TypeConstraint::TakePlace { .. }
@@ -396,6 +398,7 @@ impl TypeChecker {
             TypeConstraint::Index { object, .. } => Some(object),
             TypeConstraint::Unwrap { value, .. }
             | TypeConstraint::Deref { operand: value, .. }
+            | TypeConstraint::Not { operand: value, .. }
             | TypeConstraint::ErrorBranch { value, .. }
             | TypeConstraint::Coerce { value, .. } => Some(value),
             TypeConstraint::OptionalChain { field, .. } => Some(field),
@@ -852,6 +855,10 @@ impl TypeChecker {
                 self.resolve_deref(operand, result, span, in_unsafe, assign_target)
             }
 
+            TypeConstraint::Not { operand, result, span } => {
+                self.resolve_not(operand, result, span)
+            }
+
             TypeConstraint::ErrorBranch { value, result, span } => {
                 self.resolve_error_branch(value, result, span)
             }
@@ -1243,6 +1250,33 @@ impl TypeChecker {
                 span,
                 convert: Default::default(),
             }),
+        }
+    }
+
+    /// Settle `!operand` once the operand's type is known. A mask negates
+    /// lane by lane (type.simd/K2); anything else is a `bool`. `T?` doesn't
+    /// coerce to `T` (OPT5), so a `bool?` is refused rather than lifted —
+    /// there's no telling "negate the payload" from "test for absence".
+    pub(super) fn resolve_not(&mut self, operand: Type, result: Type, span: Span) -> Result<bool, TypeError> {
+        let resolved = self.ctx.apply(&operand);
+        match &resolved {
+            Type::Var(_) if !self.final_shape_pass => {
+                self.ctx.add_constraint(TypeConstraint::Not { operand, result, span });
+                Ok(false)
+            }
+            Type::SimdVector { elem, .. } if matches!(self.ctx.apply(elem), Type::Bool | Type::Var(_)) => {
+                self.unify(elem, &Type::Bool, span)?;
+                self.unify(&result, &resolved, span)
+            }
+            t if t.is_option() => {
+                self.unify(&result, &Type::Bool, span)?;
+                Err(TypeError::NotOnOptional { found: resolved, span })
+            }
+            // Nothing ever said otherwise: `!` is about bools.
+            _ => {
+                self.unify(&result, &Type::Bool, span)?;
+                self.unify(&Type::Bool, &operand, span)
+            }
         }
     }
 
@@ -1713,7 +1747,7 @@ impl TypeChecker {
         span: Span,
     ) -> Result<Option<bool>, TypeError> {
         let is_sequence = match slot {
-            Type::Generic { base, .. } => self.types.get_type_id("Sequence") == Some(*base),
+            Type::Generic { base, .. } => self.types.stdlib_type("Sequence") == Some(*base),
             Type::UnresolvedGeneric { name, .. } => name == "Sequence",
             _ => false,
         };
@@ -1733,7 +1767,7 @@ impl TypeChecker {
     fn converts_at_node(&self, slot: &Type) -> bool {
         match self.resolve_named(slot) {
             Type::RawPtr(pointee) => matches!(self.resolve_named(&self.ctx.apply(&pointee)), Type::Fn { .. }),
-            Type::Generic { base, .. } => self.types.get_type_id("Sequence") == Some(base),
+            Type::Generic { base, .. } => self.types.stdlib_type("Sequence") == Some(base),
             Type::UnresolvedGeneric { name, .. } => name == "Sequence",
             _ => false,
         }
@@ -1870,6 +1904,7 @@ impl TypeChecker {
                         expected: resolved_expected.clone(),
                         found: resolved_ret.clone(),
                         nominal_name: self.types.get_nominal_name(id).unwrap(),
+                        expected_is_nominal: false,
                         span,
                     });
                 }
@@ -2294,6 +2329,7 @@ impl TypeChecker {
                                 expected: other.clone(),
                                 found: t1,
                                 nominal_name: name,
+                                expected_is_nominal: true,
                                 span,
                             });
                         }
@@ -2339,6 +2375,7 @@ impl TypeChecker {
                                 expected: other.clone(),
                                 found: t2,
                                 nominal_name: name,
+                                expected_is_nominal: true,
                                 span,
                             });
                         }
@@ -2387,9 +2424,7 @@ impl TypeChecker {
                 }
                 let mut progress = false;
                 for (arg1, arg2) in a1.iter().zip(a2.iter()) {
-                    if self.unify_generic_arg(arg1, arg2, span)? {
-                        progress = true;
-                    }
+                    progress |= self.unify_generic_arg(arg1, arg2, span).map_err(|e| lengths_as_whole(e, &t1, &t2))?;
                 }
                 Ok(progress)
             }
@@ -2406,9 +2441,7 @@ impl TypeChecker {
             {
                 let mut progress = false;
                 for (arg1, arg2) in ga.iter().zip(ua.iter()) {
-                    if self.unify_generic_arg(arg1, arg2, span)? {
-                        progress = true;
-                    }
+                    progress |= self.unify_generic_arg(arg1, arg2, span).map_err(|e| lengths_as_whole(e, &t1, &t2))?;
                 }
                 Ok(progress)
             }
@@ -2757,10 +2790,12 @@ impl TypeChecker {
                 if self.wraps(*id, other, span) =>
             {
                 let nominal_name = self.types.get_nominal_name(*id).unwrap();
+                let expected_is_nominal = t1 == Type::Named(*id);
                 Err(TypeError::NominalMismatch {
                     expected: t1,
                     found: t2,
                     nominal_name,
+                    expected_is_nominal,
                     span,
                 })
             }
@@ -2790,7 +2825,7 @@ impl TypeChecker {
         match ty {
             Type::UnresolvedGeneric { name, args } if name == "Shared" => Some(args),
             Type::Generic { base, args }
-                if self.types.get_type_id("Shared") == Some(*base) => Some(args),
+                if self.types.stdlib_type("Shared") == Some(*base) => Some(args),
             _ => None,
         }
     }
@@ -2835,9 +2870,9 @@ impl TypeChecker {
             _ => return None,
         };
         let base = base?;
-        let mode = if self.types.get_type_id("Sequence") == Some(base) {
+        let mode = if self.types.stdlib_type("Sequence") == Some(base) {
             ParamMode::Borrow
-        } else if self.types.get_type_id("SequenceMut") == Some(base) {
+        } else if self.types.stdlib_type("SequenceMut") == Some(base) {
             ParamMode::Mutate
         } else {
             return None;
@@ -3158,5 +3193,19 @@ impl TypeChecker {
             // Signed into unsigned: negatives have nowhere to go.
             (true, false) => false,
         }
+    }
+}
+
+/// Two lengths that differ are reported as the types that hold them, as
+/// arrays are: "expected `4`, found `3`" named neither `Buf<4>` nor `Buf<3>`.
+fn lengths_as_whole(e: TypeError, whole1: &Type, whole2: &Type) -> TypeError {
+    match e {
+        TypeError::Mismatch { expected: Type::Len(_), found: Type::Len(_), span, .. } => TypeError::Mismatch {
+            expected: whole1.clone(),
+            found: whole2.clone(),
+            span,
+            convert: Default::default(),
+        },
+        e => e,
     }
 }

@@ -383,8 +383,12 @@ pub struct CallShape {
     /// Writes a link into a slot and records the edge with the link's rack
     /// (mem.racks/RK15), which every other store to that rack writes too.
     stores_link: bool,
-    /// Writes through the raw pointer it is handed first (`p.write(v)`).
+    /// Writes through the raw pointer it is handed first (`p.init(v)`).
     writes_pointee: bool,
+    /// Puts a value that holds something where the pointer points, dropping
+    /// nothing there (`p.init(v)` with a `string` or `Vec` `T`): the target
+    /// must hold nothing yet (mem.unsafe/PT8).
+    fills_pointee: bool,
     /// A runtime check that reads its arguments' bytes whatever state they
     /// are in, so it uses none of them: `ptr_check` reads a moved `Vec`'s
     /// header to bound a pointer into it.
@@ -407,6 +411,7 @@ impl CallShape {
             copies_receiver: false,
             stores_link: false,
             writes_pointee: false,
+            fills_pointee: false,
             probes: false,
         }
     }
@@ -493,6 +498,7 @@ impl CallShape {
             copies_receiver: false,
             stores_link: false,
             writes_pointee: false,
+            fills_pointee: false,
             probes: false,
         }
     }
@@ -521,6 +527,18 @@ impl CallShape {
     /// Does the call write through the pointer it is handed first?
     pub fn writes_pointee(&self) -> bool {
         self.writes_pointee
+    }
+
+    /// This operation, but putting an owning value at its first pointer over
+    /// storage that must hold nothing yet.
+    pub const fn filling_pointee(self) -> Self {
+        Self { writes_pointee: true, fills_pointee: true, ..self }
+    }
+
+    /// Does the call put an owning value where its first pointer points,
+    /// dropping nothing there?
+    pub fn fills_pointee(&self) -> bool {
+        self.fills_pointee
     }
 
     /// This operation, but only looking at its arguments' bytes.
@@ -562,46 +580,10 @@ impl CallShape {
         self.views.map(usize::from)
     }
 
-    /// Is the result an element taken out of the receiver, now the caller's
-    /// (`pop`, `remove`)?
-    pub fn moves_out(&self) -> bool {
-        self.effects.moves_out
-    }
-
-    /// Does the call use up its closure argument before it returns?
-    pub fn is_eager_callback(&self) -> bool {
-        self.effects.eager_callback
-    }
-
-    /// Does the call keep its closure argument to run when its receiver is
-    /// applied?
-    pub fn is_deferred_callback(&self) -> bool {
-        self.effects.deferred_callback
-    }
-
-    /// Does the call take elements away from its receiver: remove them, drop
-    /// them, or hand one out (`remove`, `clear`, `Map.insert` over a present
-    /// key)? A view of an element doesn't survive it.
-    pub fn takes_elements(&self) -> bool {
-        self.effects.shrinks || self.effects.drops_elements || self.effects.moves_out
-    }
-
-    /// What the call does to its receiver's size or order, when it changes
-    /// either: a place held inside the receiver doesn't survive it
-    /// (mem.borrowing/W2, ctrl.loops/LP14). The word fits "cannot _ `v`".
-    pub fn resizes(&self) -> Option<&'static str> {
-        let e = &self.effects;
-        if e.grows {
-            Some("grow")
-        } else if e.shrinks {
-            Some("shrink")
-        } else if e.drops_elements {
-            Some("empty")
-        } else if e.reorders {
-            Some("reorder")
-        } else {
-            None
-        }
+    /// What the declaration says the call does (`@moves_out`, `@shrinks`,
+    /// `@eager_callback`, …).
+    pub fn effects(&self) -> rask_ast::decl::DeclaredEffects {
+        self.effects
     }
 
     /// A copy of the receiver: borrows it and hands back a value of its own
@@ -612,34 +594,6 @@ impl CallShape {
 
     pub fn copies_receiver(&self) -> bool {
         self.copies_receiver
-    }
-
-    /// Does the call drop elements of its receiver: remove them or empty it
-    /// (`clear`, `pop`, `truncate`)?
-    pub fn drops_elements(&self) -> bool {
-        self.effects.shrinks || self.effects.drops_elements || self.effects.empties
-    }
-
-    /// Does the call leave its receiver with no elements (`clear`)?
-    pub fn empties(&self) -> bool {
-        self.effects.empties
-    }
-
-    /// Does the call take elements out of its receiver (`pop`, a rack's
-    /// `delete`)?
-    pub fn shrinks(&self) -> bool {
-        self.effects.shrinks
-    }
-
-    /// Does the call put a node into a rack and hand back its link
-    /// (`Rack.insert`)?
-    pub fn places_node(&self) -> bool {
-        self.effects.places_node
-    }
-
-    /// Does the call hand its arguments to another task (`Sender.send`)?
-    pub fn crosses_task(&self) -> bool {
-        self.effects.crosses_task
     }
 
     /// Is the declared answer a `Result` or an optional that mentions one of
@@ -1074,9 +1028,9 @@ mod tests {
         assert_eq!(shape("random_choice").viewed_argument(), Some(0));
         assert_eq!(shape("Vec_get").viewed_argument(), Some(0));
 
-        assert!(shape("Vec_remove").moves_out());
-        assert!(shape("Vec_sort_by").is_eager_callback());
-        assert!(!shape("Vec_map").is_eager_callback(), "a lazy adapter keeps its closure");
+        assert!(shape("Vec_remove").effects().moves_out);
+        assert!(shape("Vec_sort_by").effects().eager_callback);
+        assert!(!shape("Vec_map").effects().eager_callback, "a lazy adapter keeps its closure");
     }
 
     /// A `Random` is a handle that frees itself, so a call that makes one hands

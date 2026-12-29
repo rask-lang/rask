@@ -83,7 +83,7 @@ pub fn inline_functions(fns: &mut Vec<MirFunction>, target: rask_ast::Target) ->
 
     // Inline into each function
     for func in fns.iter_mut() {
-        inline_into_function(func, &callee_bodies, &cg, 0, &mut inline_metadata);
+        inline_into_function(func, &callee_bodies, &cg, 0, &mut inline_metadata, target);
     }
 
     inline_metadata
@@ -442,6 +442,7 @@ fn inline_into_function(
     cg: &CallGraph,
     depth: usize,
     inline_metadata: &mut HashMap<FuncId, Vec<InlineRegion>>,
+    target: rask_ast::Target,
 ) {
     if depth >= MAX_INLINE_DEPTH {
         return;
@@ -472,7 +473,7 @@ fn inline_into_function(
             };
 
             if should {
-                let did_inline = try_inline_call(func, block_idx, stmt_idx, callee_bodies, cg, depth, inline_metadata);
+                let did_inline = try_inline_call(func, block_idx, stmt_idx, callee_bodies, cg, depth, inline_metadata, target);
                 if did_inline {
                     // After inlining, the block was split. The current block_idx
                     // now ends with a Goto into the inlined code. Don't advance
@@ -497,6 +498,7 @@ fn try_inline_call(
     _cg: &CallGraph,
     _depth: usize,
     inline_metadata: &mut HashMap<FuncId, Vec<InlineRegion>>,
+    target: rask_ast::Target,
 ) -> bool {
     // Extract call info
     let (dst, callee_id, args, call_span) = {
@@ -650,7 +652,15 @@ fn try_inline_call(
         .filter_map(|l| local_map.get(&l.id).copied())
         .collect();
 
-    // First, assign args to param locals
+    // First, assign args to param locals.
+    //
+    // A parameter `addr_taken` made memory-resident is only ever an address
+    // in the callee's body: every read loads through it. Out of line, codegen
+    // stores the incoming argument into its slot. Inlined, the argument has
+    // to go into the slot the same way; assigned as a value, the local held
+    // the vec handle itself and the body loaded through *that* (`take self`
+    // lent to a Rask-bodied `mutate self` method read a length of garbage).
+    let resident = crate::transform::addr_taken::analyze(callee).owned;
     let mut entry_prefix: Vec<MirStmt> = Vec::new();
     for (i, param) in callee.params.iter().enumerate() {
         if i < args.len() {
@@ -658,13 +668,18 @@ fn try_inline_call(
             if matches!(args[i], MirOperand::Local(a) if a == new_param_local) {
                 continue;
             }
-            entry_prefix.push(MirStmt::new(
-                MirStmtKind::Assign {
-                    dst: new_param_local,
-                    rvalue: MirRValue::Use(args[i].clone()),
-                },
-                call_span,
-            ));
+            let kind = if resident.contains(&param.id) {
+                MirStmtKind::Store {
+                    addr: new_param_local,
+                    offset: 0,
+                    value: args[i].clone(),
+                    store_size: rask_layout::size_of(&param.ty, target),
+                    field: None,
+                }
+            } else {
+                MirStmtKind::Assign { dst: new_param_local, rvalue: MirRValue::Use(args[i].clone()) }
+            };
+            entry_prefix.push(MirStmt::new(kind, call_span));
         }
     }
 
@@ -932,8 +947,10 @@ fn remap_stmt(
             captures,
             heap,
             task_bound,
+            clone,
         } => MirStmtKind::ClosureCreate {
             task_bound: *task_bound,
+            clone: *clone,
             dst: local_map.get(dst).copied().unwrap_or(*dst),
             func: *func,
             captures: captures
@@ -1438,6 +1455,7 @@ mod tests {
             }],
             entry_block: BlockId(0),
             is_extern_c: false,
+            is_entry: false,
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
@@ -1514,6 +1532,7 @@ mod tests {
             }],
             entry_block: BlockId(0),
             is_extern_c: false,
+            is_entry: true,
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
@@ -1630,6 +1649,7 @@ mod tests {
             }],
             entry_block: BlockId(0),
             is_extern_c: false,
+            is_entry: false,
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
@@ -1697,6 +1717,7 @@ mod tests {
             }],
             entry_block: BlockId(0),
             is_extern_c: false,
+            is_entry: true,
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
@@ -1814,6 +1835,7 @@ mod tests {
                 }],
                 entry_block: BlockId(0),
                 is_extern_c: false,
+                is_entry: false,
                 span: rask_ast::Span::new(0, 0),
                 inline_hint: false,
                 param_modes: Vec::new(),
@@ -1896,6 +1918,7 @@ mod tests {
             }],
             entry_block: BlockId(0),
             is_extern_c: false,
+            is_entry: false,
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
@@ -1995,6 +2018,7 @@ mod tests {
             }],
             entry_block: BlockId(0),
             is_extern_c: false,
+            is_entry: true,
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),

@@ -495,19 +495,8 @@ pub(crate) fn header_subst(
 ) -> Option<HashMap<String, Type>> {
     let mut subst = decl_subst.clone();
     if !sig.owner_patterns.is_empty() {
-        let bound = crate::bind_header_patterns(types, &sig.owner_patterns, args)?;
-        // The matcher binds every leaf, a concrete one too: `extend
-        // Vec<u8>` "binds" `u8` to whatever a `Vec<f64>` holds. A concrete
-        // leaf has to *be* the argument.
-        let fits = bound.iter().all(|(leaf, actual)| {
-            sig.header_params.iter().any(|p| p == leaf)
-                || def.type_params().iter().any(|p| p == leaf)
-                || resolve_type_expr(&TypeExpr::named(leaf), types)
-                    .is_ok_and(|t| named(types, t) == named(types, actual.clone()))
-        });
-        if !fits {
-            return None;
-        }
+        let params: Vec<String> = sig.header_params.iter().chain(def.type_params()).cloned().collect();
+        let bound = crate::bind_header_patterns(types, &sig.owner_patterns, &params, args)?;
         subst.extend(bound);
     }
     Some(subst)
@@ -552,7 +541,12 @@ fn applicable<'t>(types: &TypeTable, c: &Concrete<'t>) -> Vec<(&'t rask_types::M
 /// it nothing. `None` for a type with no declaration.
 pub fn instance_method<'t>(types: &'t TypeTable, ty: &Type, name: &str) -> Option<&'t rask_types::MethodSig> {
     let c = concrete(types, ty, "methods").ok()?;
-    applicable(types, &c).into_iter().map(|(sig, _)| sig).find(|sig| sig.name == name)
+    // `extend Bx<i64> { func clone }` and the derived `clone` both fit a
+    // Bx<i64>; the one written for it is its own (#2464).
+    let fitting = || {
+        applicable(types, &c).into_iter().map(|(sig, _)| sig).filter(|sig| types.plain_method_name(c.id, &sig.name) == name)
+    };
+    fitting().find(|sig| sig.origin == rask_types::MethodOrigin::Declared).or_else(|| fitting().next())
 }
 
 /// `reflect.methods<T>()`: every method a `T` has — what `T.name(…)` or
@@ -564,7 +558,7 @@ pub fn methods(types: &TypeTable, ty: &Type) -> Result<Vec<MethodFact>, String> 
     let c = concrete(types, ty, "methods")?;
     let mut out: Vec<MethodFact> = Vec::new();
     for (sig, subst) in applicable(types, &c) {
-        let name = rask_stdlib::operators::method_display(&sig.name).to_string();
+        let name = rask_stdlib::operators::method_display(types.plain_method_name(c.id, &sig.name)).to_string();
         let ret = crate::substitute_type(&sig.ret, &subst);
         let fact = MethodFact {
             is_public: types.method_is_public(c.id, &name),
