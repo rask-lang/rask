@@ -426,6 +426,16 @@ fn a_type_with_its_own_generator_is_built_through_it_and_shrinks() {
 }
 
 #[test]
+fn the_package_under_test_may_call_c_without_an_allow() {
+    // Package `absy` in directory `foreign`: the claims see it as a
+    // dependency, but its capabilities are the project's own.
+    let dir = copy_of("foreign");
+    let run = rask(&dir, &["check", "--claims", "."]);
+    assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+    assert!(run.stdout.contains("mag_is_never_negative    held for 1,000 inputs"), "{}", run.stdout);
+}
+
+#[test]
 fn every_input_is_shrunk_and_wide_values_are_sampled() {
     let dir = copy_of("shrinking");
     let run = rask(&dir, &["check", "--claims", "."]);

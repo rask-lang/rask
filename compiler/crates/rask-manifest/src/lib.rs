@@ -60,7 +60,7 @@ fn check_packages(
         .add_source_package("manifest", sources("manifest loader", LOADER, loader_extra), vec![library], false)
         .map_err(|e| e.to_string())?;
     let all_decls: Vec<Decl> = registry.get(root).map(|p| p.all_decls().cloned().collect()).unwrap_or_default();
-    let mut ctx = rask_compiler::PackageContext { registry, root_id: root, all_decls };
+    let mut ctx = rask_compiler::PackageContext { registry, root_id: root, project: root, all_decls };
     let config = rask_compiler::CompilerConfig::new(rask_compiler::CfgConfig::from_host("debug", vec![]));
     let out = rask_compiler::check_package(&mut ctx, &config);
     match out.result {

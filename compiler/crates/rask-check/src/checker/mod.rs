@@ -429,6 +429,10 @@ pub struct TypeChecker {
     /// them, and only the first has to resolve against a declared conformance.
     /// Desugar is the last pass that knows, so it says.
     pub(super) operator_calls: std::collections::HashSet<NodeId>,
+    /// The blocks that stand where a `comptime if` decided by module consts
+    /// was (`const_branches`). One that leaves the function doesn't make
+    /// the code after it dead: the source holds the other branch too.
+    pub(super) decided_branches: std::collections::HashSet<NodeId>,
     /// A `x?.m(…)` receiver binding → how `x` was written, when it's a path.
     pub(super) chain_receivers: HashMap<String, Option<String>>,
     /// SymbolId → type param names for generic functions.
@@ -928,6 +932,7 @@ impl TypeChecker {
             conformance_calls: HashMap::new(),
             waiting_conformance_calls: HashMap::new(),
             operator_calls: std::collections::HashSet::new(),
+            decided_branches: std::collections::HashSet::new(),
             chain_receivers: HashMap::new(),
             fn_type_params: HashMap::new(),
             fn_comptime_params: HashMap::new(),
@@ -1791,13 +1796,19 @@ fn heap_calls_allocate(resolved: &ResolvedProgram, decls: &mut [Decl]) {
     struct Allocations<'a>(&'a ResolvedProgram);
     impl rask_ast::rewrite::Rewrite for Allocations<'_> {
         fn expr(&mut self, e: &mut Expr) {
-            let ExprKind::Call { func, .. } = &e.kind else { return };
-            let is_builtin = self
-                .0
-                .resolutions
-                .get(&func.id)
-                .and_then(|sym| self.0.symbols.get(*sym))
-                .is_some_and(|s| matches!(s.kind, SymbolKind::BuiltinType { builtin: BuiltinTypeKind::Heap }));
+            let symbol = |id| self.0.resolutions.get(&id).and_then(|sym| self.0.symbols.get(*sym)).map(|s| &s.kind);
+            let is_builtin = match &e.kind {
+                ExprKind::Call { func, .. } => {
+                    matches!(symbol(func.id), Some(SymbolKind::BuiltinType { builtin: BuiltinTypeKind::Heap }))
+                }
+                // `memory.Heap(x)`: the module spelling of the same type (#2497).
+                ExprKind::MethodCall { object, method, type_args: None, .. } => matches!(
+                    symbol(object.id),
+                    Some(SymbolKind::BuiltinModule { module })
+                        if rask_resolve::module_builtin_type(module.name(), method) == Some(BuiltinTypeKind::Heap)
+                ),
+                _ => false,
+            };
             if is_builtin {
                 e.make_heap_allocation();
             }
@@ -1966,8 +1977,10 @@ pub fn typecheck(
 ) -> (TypedProgram, Vec<TypeError>) {
     let resolved = drop_module_qualifiers(resolved, decls);
     write_header_params(&resolved, decls);
+    let decided_branches = crate::const_branches::decide(decls, &resolved);
     let mut checker = TypeChecker::new(resolved, target);
     checker.operator_calls = operator_calls.clone();
+    checker.decided_branches = decided_branches;
     // Stdlib types register first so a program declaration of the same name
     // shadows rather than overwrites.
     let mut stdlib_decls = rask_stdlib::StubRegistry::checked_decls();

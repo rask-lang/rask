@@ -248,7 +248,7 @@ func matched_element_read(bags: Vec<Bag>) -> usize {
 func from_heap(mutate out: Vec<Vec<i64>>) {
     let h = Heap(Bag(items: [1], count: 1))
     ensure drop(h)
-    // ERROR: a `Heap` hands out what it holds only whole [E0909]
+    // ERROR: what a `Heap` holds leaves it only by `mut x = *h` [E0909]
     out.push(h.items)
 }
 

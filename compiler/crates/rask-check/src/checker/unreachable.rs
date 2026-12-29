@@ -132,6 +132,9 @@ impl TypeChecker {
             }
             any.then_some(Leaves::EveryBranch)
         };
+        if self.decided_branches.contains(&expr.id) {
+            return None;
+        }
         match &expr.kind {
             ExprKind::Block(stmts) | ExprKind::Unsafe { body: stmts } => {
                 stmts.iter().find_map(|s| self.stmt_leaves(s))

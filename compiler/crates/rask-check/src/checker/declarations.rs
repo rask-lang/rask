@@ -258,13 +258,29 @@ impl TypeChecker {
         // has to be known before any declared type is parsed, so the consts
         // are folded here rather than where each is checked (#906). The fold is
         // the one the backends use for `comptime if`.
-        let consts = decls.iter().filter_map(|d| match &d.kind {
-            DeclKind::Const(c) => Some((c.name.as_str(), &c.init, c.ty.as_ref().and_then(|t| t.bare_name()))),
-            _ => None,
-        });
-        for (name, fact) in rask_ast::comptime_if::const_facts(consts) {
-            if let rask_ast::comptime_if::Fact::Int(n, _) = fact {
-                self.types.register_const_int(name, n);
+        //
+        // Folded per package: a name in an initializer is the declaring
+        // package's const, and liba's `LIMIT` is not the program's.
+        let mut by_package: std::collections::HashMap<Option<rask_resolve::PackageId>, Vec<&Decl>> =
+            std::collections::HashMap::new();
+        for d in decls.iter().filter(|d| matches!(d.kind, DeclKind::Const(_))) {
+            let package = if rask_stdlib::is_stdlib_span(d.span) {
+                None
+            } else {
+                self.resolved.file_packages.get(&d.span.file_id).copied()
+            };
+            by_package.entry(package).or_default().push(d);
+        }
+        for (package, group) in by_package {
+            let consts = group.iter().filter_map(|d| match &d.kind {
+                DeclKind::Const(c) => Some((c.name.as_str(), &c.init, c.ty.as_ref().and_then(|t| t.bare_name()))),
+                _ => None,
+            });
+            let facts = rask_ast::comptime_if::const_facts(consts);
+            for d in group {
+                if let (DeclKind::Const(c), Some(rask_ast::comptime_if::Fact::Int(n, _))) = (&d.kind, facts.get(d.name().unwrap_or_default())) {
+                    self.types.register_const_int(package, d.id, c.name.clone(), *n);
+                }
             }
         }
         // Transparent aliases first: a struct field or another declaration's
