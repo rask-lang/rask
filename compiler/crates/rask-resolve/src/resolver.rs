@@ -2779,7 +2779,24 @@ impl Resolver {
     fn resolve_impl(&mut self, id: NodeId, impl_decl: &ImplDecl) {
         // Look up type params from the target type's declaration
         let base = impl_decl.target_ty.name().unwrap_or_default();
-        let outer_params = self.type_param_map.get(&base).cloned().unwrap_or_default();
+        // The declaration's parameters under the names the header gives them:
+        // in `extend Buf<M>`, `Buf<comptime N: usize>`'s length is `M`, and
+        // `extend Buf<3>` names none.
+        let args = impl_decl.target_ty.args();
+        let outer_params: Vec<_> = self
+            .type_param_map
+            .get(&base)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(pos, mut tp)| {
+                if !args.is_empty() {
+                    tp.name = args.get(pos)?.bare_name()?.to_string();
+                }
+                Some(tp)
+            })
+            .collect();
         let params = self.extend_header_params.get(&id).cloned().unwrap_or_else(|| self.header_params(impl_decl));
         self.push_type_params(params.into_iter().collect());
         for method in &impl_decl.methods {

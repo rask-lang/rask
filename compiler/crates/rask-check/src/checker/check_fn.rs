@@ -11,7 +11,7 @@ use super::errors::TypeError;
 use rask_ast::ty::TypeExpr;
 use super::TypeChecker;
 
-use rask_types::Type;
+use rask_types::{GenericArg, Type};
 
 impl TypeChecker {
     /// The process entry point, as the resolver picked it. A method named
@@ -19,6 +19,21 @@ impl TypeChecker {
     /// have callers.
     fn is_entry_point(&self, f: &FnDecl) -> bool {
         self.resolved.entry == Some(f.id)
+    }
+
+    /// The enclosing type's `comptime` parameters, by the names the method
+    /// sees: the declaration's own inside the type body, the header's in an
+    /// `extend Buf<M>` block.
+    fn self_type_lengths(&self) -> Vec<String> {
+        let Some(Type::Generic { base, args }) = &self.current_self_type else { return Vec::new() };
+        args.iter()
+            .enumerate()
+            .filter(|(i, _)| self.types.arg_is_length(*base, *i))
+            .filter_map(|(_, GenericArg::Type(ty))| match ty.as_ref() {
+                Type::UnresolvedNamed(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// struct.targets: what an entry point may look like. No parameters, and
@@ -170,10 +185,11 @@ impl TypeChecker {
         // own bounds, if any — a bound declared there covers every method in
         // the block, not just one with its own `where` clause (#838).
         self.current_type_param_bounds = self.current_impl_type_param_bounds.clone();
-        let saved_comptime_params = std::mem::replace(
-            &mut self.current_comptime_params,
-            f.type_params.iter().filter(|tp| tp.is_comptime).map(|tp| tp.name.clone()).collect(),
-        );
+        // A method also sees its type's lengths: `self.v[N - 1]` inside
+        // `Buf<comptime N: usize>` reads the `N` that instance was built with.
+        let mut comptime_params = self.self_type_lengths();
+        comptime_params.extend(f.type_params.iter().filter(|tp| tp.is_comptime).map(|tp| tp.name.clone()));
+        let saved_comptime_params = std::mem::replace(&mut self.current_comptime_params, comptime_params);
         for tp in &f.type_params {
             if !tp.bounds.is_empty() {
                 self.current_type_param_bounds
