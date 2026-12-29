@@ -509,6 +509,17 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
     // in one block may be taken in a later-numbered one. An offset from such
     // an address is into the same slot.
     let mut ref_of: HashMap<LocalId, LocalId> = HashMap::new();
+    // Names bound by address (`with c[i] as e`, `for mutate e in c`): their
+    // slot is the element's, so `&e` is an address into the array.
+    let placed: HashSet<LocalId> = func
+        .blocks
+        .iter()
+        .flat_map(|b| b.statements.iter())
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::BindPlace { dst, .. } => Some(*dst),
+            _ => None,
+        })
+        .collect();
     loop {
         let before = ref_of.len();
         for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
@@ -528,6 +539,11 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             }
             let MirStmtKind::Assign { dst, rvalue } = &stmt.kind else { continue };
             let root = match rvalue {
+                // `reset(mutate e)` writes into the array the element sits in.
+                MirRValue::Ref(src) if placed.contains(src) => match ref_of.get(src) {
+                    Some(r) => *r,
+                    None => continue,
+                },
                 MirRValue::Ref(src) if frame.named(src) => *src,
                 // `let pb = &bo` binds a copy of the address: writes through
                 // `pb` land in `bo`'s slot all the same. Only into an

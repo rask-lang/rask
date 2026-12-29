@@ -6361,7 +6361,10 @@ impl<'a> MirLowerer<'a> {
                 let array_element = match &binding.source.kind {
                     ExprKind::Index { object, .. } if element.is_none() && self.is_fixed_array(object) => {
                         let array = self.place_addr(object)?;
-                        let found = self.place_addr(&binding.source)?;
+                        // The slot, not what it points at: a `Heap` element
+                        // binds the box, so `e = mk(5)` or `mutate e` replaces
+                        // it in the array, as `for mutate` does (#2771).
+                        let found = self.place_slot(&binding.source)?.map(|(at, ty)| (MirOperand::Local(at), ty));
                         if let (Some((array_addr, array_ty)), Some(_)) = (array, &found) {
                             let at = self.offset_address(array_addr, MirOperand::Constant(MirConst::Int(0)));
                             let size = rask_layout::size_of(&array_ty, self.ctx.target());
