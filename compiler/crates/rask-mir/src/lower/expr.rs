@@ -382,8 +382,11 @@ impl<'a> MirLowerer<'a> {
     /// call, which is what happened before this question was asked at all.
     fn receiver_is_copy_scalar(&self, object: &Expr) -> bool {
         use rask_types::Type;
+        // A newtype that writes no `clone` clones as what it wraps: `T` bound
+        // to `type Id = i64` is an `i64` here.
+        let ty = self.ctx.lookup_raw_type(object.id).map(|t| self.ctx.type_defs.clone_as(&t));
         matches!(
-            self.ctx.lookup_raw_type(object.id).as_deref(),
+            ty.as_ref(),
             Some(
                 Type::Bool
                     | Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128 | Type::Isize

@@ -641,7 +641,7 @@ impl TypeChecker {
             }
             Type::Named(id) | Type::Generic { base: id, .. }
                 if matches!(self.types.get(*id), Some(TypeDef::NominalAlias { .. }))
-                    && !self.type_has_method(ty, "clone") =>
+                    && !self.type_has_method_in(ty, "clone", &self.types.type_params_in_scope()) =>
             {
                 Some(ty.clone())
             }

@@ -57,3 +57,66 @@ test "a tuple of an Equal, Hashable newtype is a map key" {
     assert (UserId(1), 2) == (UserId(1), 2)
     assert (UserId(1), 2) != (UserId(2), 2)
 }
+
+// A newtype clones as what it wraps. Over a scalar that is the value; over
+// a tuple or optional it is that wrapper's clone, wrapped again. Each of
+// these named a clone nothing emits (`i64_clone`, `Option_clone`, a tuple's
+// derived clone) and stopped codegen.
+type Id = i64 implements Cloneable
+type Ratio = f64 implements Cloneable
+type Pair = (Names, i64) implements Cloneable
+type Maybe = Names? implements Cloneable
+type Wrapper<T: Cloneable> = T implements Cloneable
+
+test "a scalar newtype clones as its value" {
+    let a = Id(4).clone()
+    assert a.value == 4
+    let o: Id? = Id(5)
+    assert (o.clone() ?? Id(0)).value == 5
+    let t = (Id(6), Ratio(0.5)).clone()
+    assert t.0.value == 6
+    assert t.1.value == 0.5
+}
+
+test "a newtype over a tuple or optional clones what it wraps" {
+    let p = Pair((Names(Vec.from(["pair-long-enough-to-be-on-the-heap"])), 2))
+    mut q = p.clone()
+    q.value.0.value.push("x")
+    assert p.value.0.value.len() == 1
+    assert q.value.0.value.len() == 2
+    let c = (p, 1).clone()
+    assert c.0.value.0.value[0] == "pair-long-enough-to-be-on-the-heap"
+    let nm: Names? = Names(Vec.from(["maybe-long-enough-to-be-on-the-heap"]))
+    let d = (Maybe(nm), 1).clone()
+    assert d.0.value!.value[0] == "maybe-long-enough-to-be-on-the-heap"
+}
+
+test "a newtype over a type parameter clones what it wraps" {
+    let t = (Wrapper(Names(Vec.from(["wrapped-long-enough-to-be-on-the-heap"]))), 1)
+    let u = t.clone()
+    assert u.0.value.value[0] == "wrapped-long-enough-to-be-on-the-heap"
+    let o: Wrapper<Names>? = Wrapper(Names(Vec.from(["w"])))
+    assert o.clone()!.value.value[0] == "w"
+}
+
+func twice<T: Cloneable>(x: Ws<T>) -> Ws<T> {
+    return x.clone()
+}
+
+func dup<T: Cloneable>(x: T) -> T {
+    return x.clone()
+}
+
+struct Bag<T> {
+    w: Ws<T>
+    n: i64
+}
+
+test "generic code clones a generic newtype" {
+    let w = Ws(Vec.from(["generic-long-enough-to-be-on-the-heap"]))
+    assert twice(w).value[0] == "generic-long-enough-to-be-on-the-heap"
+    let b = Bag(w: Ws(Vec.from(["bag-long-enough-to-be-on-the-heap"])), n: 1)
+    assert b.clone().w.value[0] == "bag-long-enough-to-be-on-the-heap"
+    assert dup(Id(7)).value == 7
+    assert dup(Pair((Names(Vec.from(["p"])), 3))).value.1 == 3
+}
