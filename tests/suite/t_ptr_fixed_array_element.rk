@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `&b[i]` on a fixed array points at the element where it lives, as it
+// does on a Vec. It used to point at a copy, so a write through it never
+// reached `b`, and `p[1]` read past the copy instead of the next element
+// (#2457).
+
+struct Holder {
+    nums: [i64; 3]
+}
+
+test "a pointer to a fixed array's element writes the array" {
+    mut b: [i64; 2] = [3, 4]
+    let p = &b[0]
+    unsafe {
+        assert p[1] == 4
+        p[0] = 9
+    }
+    assert b[0] == 9
+}
+
+test "a pointer to an element steps to the next one" {
+    mut b: [i64; 3] = [1, 2, 3]
+    let p = &b[1]
+    unsafe {
+        assert *p == 2
+        assert p.offset(1).read() == 3
+        p[1] = 30
+    }
+    assert b[2] == 30
+}
+
+test "a pointer to an element of a field or a nested array" {
+    mut h = Holder(nums: [1, 2, 3])
+    mut grid: [[i64; 2]; 2] = [[1, 2], [3, 4]]
+    let a = &h.nums[1]
+    let g = &grid[1][0]
+    unsafe {
+        a[0] = 20
+        g[1] = 40
+    }
+    assert h.nums[1] == 20
+    assert grid[1][1] == 40
+}

@@ -3053,6 +3053,16 @@ impl<'a> MirLowerer<'a> {
         dst
     }
 
+    /// Whether the field-and-index chain `place` names indexes a fixed
+    /// array somewhere along it (`b[i]`, `s.grid[i].x`).
+    fn reaches_fixed_element(&self, place: &Expr) -> bool {
+        match &place.kind {
+            ExprKind::Index { object, .. } => self.is_fixed_array(object) || self.reaches_fixed_element(object),
+            ExprKind::Field { object, .. } => self.reaches_fixed_element(object),
+            _ => false,
+        }
+    }
+
     fn lower_unary(&mut self, op: UnaryOp, operand: &Expr) -> Result<TypedOperand, LoweringError> {
             // `&a.b` / `&v[i]`: the field's or element's own address, not a
             // copy's. A variable's is `Ref` below, which also keeps a scalar
@@ -3067,6 +3077,15 @@ impl<'a> MirLowerer<'a> {
                 if let ExprKind::Index { object, index } = &operand.kind {
                     if self.is_vec(object) {
                         return self.vec_element_address(operand, object, index);
+                    }
+                }
+                // A fixed array's element, or a field inside one, lives in
+                // the array's own storage. Lowered as a value it was a copy:
+                // `&b[0]` pointed at a temp, so `pb[0] = 9` left `b` alone
+                // and `pb[1]` read whatever sat next to the temp (#2457).
+                if self.reaches_fixed_element(operand) {
+                    if let Some((at, _)) = self.place_slot(operand)? {
+                        return Ok((MirOperand::Local(at), MirType::Ptr));
                     }
                 }
             }
