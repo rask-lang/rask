@@ -592,6 +592,8 @@ pub fn print_lint_help() {
     println!("  {}           Output as structured JSON", output::arg("--json"));
     println!("  {} {}     Run specific lint rule(s)", output::arg("--rule"), output::arg("<pattern>"));
     println!("  {} {} Exclude specific rule(s)", output::arg("--exclude"), output::arg("<pattern>"));
+    println!("  {}            Write every fix that needs no choice; list the rest", output::arg("--fix"));
+    println!("  {}         Fail on warnings too (for CI)", output::arg("--strict"));
     println!();
     println!("{}", output::section_header("Examples:"));
     println!("  {} {} {}           Lint a file",
@@ -608,6 +610,13 @@ pub fn print_lint_help() {
         output::arg("main.rk"),
         output::arg("--rule"),
         output::arg("naming/*"));
+    println!("  {} {} {} {} {} {}  Write inferred signatures",
+        output::command("rask"),
+        output::command("lint"),
+        output::arg("src/"),
+        output::arg("--rule"),
+        output::arg("idiom/inferred-signature"),
+        output::arg("--fix"));
 }
 
 pub fn print_explain_help() {

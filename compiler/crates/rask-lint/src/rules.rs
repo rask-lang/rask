@@ -40,14 +40,18 @@ fn all_rules() -> Vec<Rule> {
     ]
 }
 
+/// Rules that read the checked program rather than the syntax. `rask lint`
+/// runs them itself and hands their findings to `lint_with`.
+pub const SEMANTIC_RULES: &[&str] = &["idiom/inferred-signature"];
+
 /// Every registered rule id, for the check that `@allow` names one that exists.
 pub fn rule_ids() -> Vec<&'static str> {
     all_rules().into_iter().map(|r| r.id).collect()
 }
 
 /// Run selected rules against declarations.
-pub fn run_rules(decls: &[Decl], source: &str, opts: &LintOpts) -> Vec<LintDiagnostic> {
-    let mut results = Vec::new();
+pub fn run_rules(decls: &[Decl], source: &str, opts: &LintOpts, semantic: Vec<LintDiagnostic>) -> Vec<LintDiagnostic> {
+    let mut results: Vec<LintDiagnostic> = semantic.into_iter().filter(|d| should_run(&d.rule, opts)).collect();
 
     for rule in all_rules() {
         if !should_run(rule.id, opts) {
@@ -59,6 +63,14 @@ pub fn run_rules(decls: &[Decl], source: &str, opts: &LintOpts) -> Vec<LintDiagn
     let scopes = allow_scopes(decls, source);
     results.retain(|d| !suppressed(d, &scopes));
     results
+}
+
+/// Whether an `@allow(rule)` covers byte `offset` of `source`.
+pub fn is_allowed(decls: &[Decl], source: &str, rule: &str, offset: usize) -> bool {
+    let line = util::line_col(source, offset).0;
+    allow_scopes(decls, source)
+        .iter()
+        .any(|s| line >= s.first_line && line <= s.last_line && s.allowed.iter().any(|a| a == rule))
 }
 
 /// A declaration that carries `@allow(...)`, and the lines it covers.
@@ -125,6 +137,11 @@ fn suppressed(diag: &LintDiagnostic, scopes: &[AllowScope]) -> bool {
             && diag.location.line <= s.last_line
             && s.allowed.iter().any(|a| a == &diag.rule)
     })
+}
+
+/// Whether `--rule`/`--exclude` leave `rule_id` on.
+pub fn rule_enabled(rule_id: &str, opts: &LintOpts) -> bool {
+    should_run(rule_id, opts)
 }
 
 /// Check if a rule should run based on include/exclude filters.

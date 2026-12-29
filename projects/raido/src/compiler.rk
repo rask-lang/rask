@@ -149,7 +149,7 @@ extend Compiler {
         )
     }
 
-    func advance(self) -> void or CompileError {
+    func advance(mutate self) -> void or CompileError {
         // --- Token consumption ---
 
         // Move to the next token. Previous = what was current.
@@ -162,14 +162,14 @@ extend Compiler {
         return
     }
 
-    func expect(self, expected: string) -> void or CompileError {
+    func expect(mutate self, expected: string) -> void or CompileError {
         // Consume the current token if it matches. Error if it doesn't.
         // TODO: match self.current against the expected token type
         // For now, just advance
         return self.advance()
     }
 
-    func skip_newlines(self) -> void or CompileError {
+    func skip_newlines(mutate self) -> void or CompileError {
         // Skip newlines (they're statement terminators, but sometimes optional)
         loop {
             match self.current {
@@ -180,7 +180,7 @@ extend Compiler {
         return
     }
 
-    func alloc_reg(self) -> i64 {
+    func alloc_reg(mutate self) -> i64 {
         // --- Register management ---
         let reg = self.next_reg
         self.next_reg = self.next_reg + 1
@@ -190,25 +190,25 @@ extend Compiler {
         return reg
     }
 
-    func free_reg_to(self, reg: i64) {
+    func free_reg_to(mutate self, reg: i64) {
         self.next_reg = reg
     }
 
-    func emit(self, instr: u32) {
+    func emit(mutate self, instr: u32) {
         // --- Bytecode emission ---
         self.proto.code.push(instr)
         self.proto.lines.push(self.current_line)
     }
 
-    func emit_abc(self, op: Opcode, a: i64, b: i64, c: i64) {
+    func emit_abc(mutate self, op: Opcode, a: i64, b: i64, c: i64) {
         self.emit(encode_abc(op, a, b, c))
     }
 
-    func emit_abx(self, op: Opcode, a: i64, bx: i64) {
+    func emit_abx(mutate self, op: Opcode, a: i64, bx: i64) {
         self.emit(encode_abx(op, a, bx))
     }
 
-    func emit_jump(self, op: Opcode, a: i64) -> i64 {
+    func emit_jump(mutate self, op: Opcode, a: i64) -> i64 {
         // Emit a jump instruction with placeholder offset. Returns the index
         // of the instruction so you can patch it later.
         let idx = self.proto.code.len()
@@ -217,7 +217,7 @@ extend Compiler {
         return idx.wrap<i64>()
     }
 
-    func patch_jump(self, idx: i64) {
+    func patch_jump(mutate self, idx: i64) {
         // Patch a previously-emitted jump to land at the current position.
         // A jump offset is signed, so the subtraction has to happen in i64 —
         // done in the length's u64 it wraps to a huge number the moment the
@@ -230,7 +230,7 @@ extend Compiler {
         self.proto.code[idx] = encode_asbx(op, a as i64, offset) as u32
     }
 
-    func declare_local(self, name: string) -> i64 {
+    func declare_local(mutate self, name: string) -> i64 {
         // --- Scope management ---
 
         // Add a local variable in the current scope. Returns its register.
@@ -263,11 +263,11 @@ extend Compiler {
         // Remove locals that belong to the scope we're leaving
     }
 
-    func begin_scope(self) {
+    func begin_scope(mutate self) {
         self.scope.depth = self.scope.depth + 1
     }
 
-    func end_scope(self) {
+    func end_scope(mutate self) {
         while self.scope.locals.len() > 0 {
             let depth = self.scope.locals.last()!.depth
             if depth < self.scope.depth {
@@ -279,12 +279,12 @@ extend Compiler {
         self.scope.depth = self.scope.depth - 1
     }
 
-    func make_constant(self, take val: Value) -> i64 {
+    func make_constant(mutate self, take val: Value) -> i64 {
         // --- Add a constant to the pool ---
         return self.proto.add_constant(val)
     }
 
-    func compile(self) -> Chunk or CompileError {
+    func compile(mutate self) -> Chunk or CompileError {
         // =====================================================
         // YOUR JOB: Implement these methods, one at a time
         // =====================================================

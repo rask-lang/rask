@@ -980,7 +980,14 @@ fn main() {
             let rules = extract_repeated_flag(&cmd_args, "--rule");
             let excludes = extract_repeated_flag(&cmd_args, "--exclude");
             let file = find_positional_arg(&cmd_args, 2, &["--rule", "--exclude"]).unwrap_or(".");
-            commands::tools::cmd_lint(file, format, rules, excludes);
+            commands::lint::cmd_lint(commands::lint::LintArgs {
+                path: file.to_string(),
+                format,
+                rules,
+                excludes,
+                fix: cmd_args.contains(&"--fix"),
+                strict: cmd_args.contains(&"--strict"),
+            });
         }
         "explain" => {
             if cmd_args.contains(&"--help") || cmd_args.contains(&"-h") {

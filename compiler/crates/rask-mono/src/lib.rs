@@ -1383,7 +1383,7 @@ mod tests {
                 attrs: vec![],
                 doc: None,
                 span: sp(),
-                decl_start: sp().start,
+                decl_start: sp().start, header: None,
             }),
             span: sp(),
         }
@@ -1572,7 +1572,7 @@ mod tests {
             attrs: vec![],
             doc: None,
             span: sp(),
-            decl_start: 0,
+            decl_start: 0, header: None,
         }
     }
 
