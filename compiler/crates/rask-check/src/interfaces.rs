@@ -1197,6 +1197,16 @@ impl<'a> InterfaceChecker<'a> {
         self.get_interface_methods(interface_name).unwrap_or_default()
     }
 
+    /// The methods a type parameter's bound gives it in a generic body: the
+    /// interface's own, and for `Copy` `Cloneable`'s, since every type that
+    /// copies clones too (G1a).
+    pub fn methods_bound_gives(&self, bound: &TypeExpr) -> Vec<MethodSig> {
+        if bound.bare_name() == Some("Copy") {
+            return self.stdlib_interface_methods("Cloneable");
+        }
+        self.interface_methods_written(bound)
+    }
+
     /// Every method the interface a written reference names declares, its
     /// parents' included; empty for an unknown one.
     pub fn interface_methods_written(&self, interface: &TypeExpr) -> Vec<MethodSig> {
@@ -1456,20 +1466,28 @@ impl<'a> InterfaceChecker<'a> {
         primitive_conformances(ty).iter().any(|i| interface_requires(i, method))
     }
 
-    /// Check if two method signatures match.
     /// Is `required` an interface's `func clone(self) -> any I`, and does
     /// `ty` have its own `func clone(self) -> Self` to fill it
     /// (type.interfaces/TR11)? A derived clone fills it as well as a written
     /// one. A type with no clone at all doesn't conform.
     fn fills_box_clone(&self, required: &MethodSig, found: &[&MethodSig], ty: &Type) -> bool {
-        let Type::InterfaceObject { decl: Some(iface), .. } = &required.ret else { return false };
-        if !TypeTable::is_box_clone(required, *iface) {
+        if !matches!(&required.ret, Type::InterfaceObject { decl: Some(_), .. }) {
+            return false;
+        }
+        // Its arguments aren't compared: `required` is already at this
+        // conformance's, and a declaration naming its box at other ones is
+        // refused where it is written (E1018), not at every conformer.
+        let own_box = required.name == "clone"
+            && required.self_param == rask_types::SelfParam::Value
+            && required.params.is_empty();
+        if !own_box {
             return false;
         }
         let Some(owner) = self.types.conformance_target(ty) else { return false };
         found.iter().any(|m| self.types.clone_shaped(m, owner))
     }
 
+    /// Check if two method signatures match.
     fn signatures_match(&self, required: &MethodSig, found: &MethodSig) -> bool {
         if required.self_param != found.self_param {
             return false;
@@ -1618,6 +1636,8 @@ impl<'a> InterfaceChecker<'a> {
             Type::Named(id) => format!("Type({})", id.0),
             Type::Unit => "()".to_string(),
             Type::Var(_) => var.to_string(),
+            // An unwritten parameter type, or one already reported.
+            Type::Error => "_".to_string(),
             Type::Generic { base, args } => {
                 let inner: Vec<String> = args
                     .iter()

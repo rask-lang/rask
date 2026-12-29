@@ -1207,6 +1207,11 @@ fn refused_instance_value(
         .collect();
     let mut in_stdlib = None;
     for f in functions {
+        // A stand-in binds a `comptime N` to a length of its own choosing, so
+        // its vectors and sizes are nothing a program asked for.
+        if f.stand_in {
+            continue;
+        }
         let inst = Instance::new(&f.type_args, &f.projections, program);
         for (id, span) in reachability::body_nodes_with_spans(&f.body) {
             let Some(ty) = inst.node_type(id) else { continue };
@@ -1384,7 +1389,7 @@ mod tests {
                 attrs: vec![],
                 doc: None,
                 span: sp(),
-                decl_start: sp().start,
+                decl_start: sp().start, header: None,
             }),
             span: sp(),
         }
@@ -1573,7 +1578,7 @@ mod tests {
             attrs: vec![],
             doc: None,
             span: sp(),
-            decl_start: 0,
+            decl_start: 0, header: None,
         }
     }
 

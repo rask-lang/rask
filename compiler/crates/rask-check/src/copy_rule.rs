@@ -47,6 +47,16 @@ impl CopyVerdict {
     }
 }
 
+/// How a verdict treats what it can't see and what's large.
+#[derive(Clone, Copy)]
+struct Rule {
+    /// A type parameter without a `Copy` bound moves (type.generics/G1a),
+    /// rather than staying unknown for a per-instance check.
+    params_move: bool,
+    /// A `@copies` type over 16 bytes moves (mem.value/CP3).
+    capped: bool,
+}
+
 impl TypeTable {
     /// Map a generic struct/enum's own type parameter names to the concrete
     /// types plugged in at this instantiation (`Wrapping<u32>`'s `T` -> `u32`).
@@ -160,6 +170,20 @@ impl TypeTable {
         self.plain_verdict_for(ty, is_param, param_is_copy, true)
     }
 
+    /// What `[x; n]` may repeat (mem.value/VS11): plain data, except that a
+    /// `@copies` type is judged by its fields alone, at any size. The 16-byte
+    /// cap keeps a hidden copy cheap; the n copies a repeat makes are written
+    /// out, so it doesn't apply there. A type parameter without a `Copy`
+    /// bound moves, as for `plain_verdict_params_move`.
+    pub fn repeatable_verdict(
+        &self,
+        ty: &Type,
+        is_param: rask_layout::IsParam,
+        param_is_copy: &dyn Fn(&str) -> bool,
+    ) -> CopyVerdict {
+        self.plain_verdict_by(ty, is_param, param_is_copy, Rule { params_move: true, capped: false })
+    }
+
     fn plain_verdict_for(
         &self,
         ty: &Type,
@@ -167,14 +191,7 @@ impl TypeTable {
         param_is_copy: &dyn Fn(&str) -> bool,
         params_move: bool,
     ) -> CopyVerdict {
-        let plain = |t: &Type| self.plain_verdict_for(t, is_param, param_is_copy, params_move);
-        match ty {
-            Type::Tuple(elems) => CopyVerdict::all(elems.iter().map(plain)),
-            Type::Array { elem, .. } => plain(elem),
-            ty if ty.is_option() => plain(ty.as_option().unwrap()),
-            Type::SimdVector { .. } => CopyVerdict::Copy,
-            _ => self.copy_verdict_for(ty, is_param, param_is_copy, params_move),
-        }
+        self.plain_verdict_by(ty, is_param, param_is_copy, Rule { params_move, capped: true })
     }
 
     fn copy_verdict_for(
@@ -183,6 +200,33 @@ impl TypeTable {
         is_param: rask_layout::IsParam,
         param_is_copy: &dyn Fn(&str) -> bool,
         params_move: bool,
+    ) -> CopyVerdict {
+        self.copy_verdict_by(ty, is_param, param_is_copy, Rule { params_move, capped: true })
+    }
+
+    fn plain_verdict_by(
+        &self,
+        ty: &Type,
+        is_param: rask_layout::IsParam,
+        param_is_copy: &dyn Fn(&str) -> bool,
+        rule: Rule,
+    ) -> CopyVerdict {
+        let plain = |t: &Type| self.plain_verdict_by(t, is_param, param_is_copy, rule);
+        match ty {
+            Type::Tuple(elems) => CopyVerdict::all(elems.iter().map(plain)),
+            Type::Array { elem, .. } => plain(elem),
+            ty if ty.is_option() => plain(ty.as_option().unwrap()),
+            Type::SimdVector { .. } => CopyVerdict::Copy,
+            _ => self.copy_verdict_by(ty, is_param, param_is_copy, rule),
+        }
+    }
+
+    fn copy_verdict_by(
+        &self,
+        ty: &Type,
+        is_param: rask_layout::IsParam,
+        param_is_copy: &dyn Fn(&str) -> bool,
+        rule: Rule,
     ) -> CopyVerdict {
         use CopyVerdict::{Copy, Move, Unknown};
         // L1: a linear value is never Copy, whatever its size or its fields.
@@ -214,9 +258,10 @@ impl TypeTable {
                 return Move;
             }
         }
-        let verdict = |t: &Type| self.copy_verdict_for(t, is_param, param_is_copy, params_move);
-        let plain = |t: &Type| self.plain_verdict_for(t, is_param, param_is_copy, params_move);
-        let size = || self.copy_size(ty, is_param);
+        let verdict = |t: &Type| self.copy_verdict_by(t, is_param, param_is_copy, rule);
+        let plain = |t: &Type| self.plain_verdict_by(t, is_param, param_is_copy, rule);
+        // An uncapped rule measures nothing: every size fits.
+        let size = || if rule.capped { self.copy_size(ty, is_param) } else { 0 };
         let sized_by_param = ty.mentions_type_param(is_param);
         match ty {
             Type::Unit | Type::None | Type::Bool | Type::Char => Copy,
@@ -379,7 +424,7 @@ impl TypeTable {
             Type::UnresolvedNamed(name) => {
                 if param_is_copy(name) {
                     Copy
-                } else if params_move && is_param(name) {
+                } else if rule.params_move && is_param(name) {
                     Move
                 } else {
                     Unknown

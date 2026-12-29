@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A struct's bound on its parameter holds in every method of a plain
+// `extend` block, not only one that repeats it in a `where`. With
+// `struct Vec3<T: Copy>`, `r.x = x` copies `x` and `mut r = self` copies the
+// receiver. The ownership check saw only the block's own `where`, so both
+// were refused as giving away a borrowed value (#2649).
+
+@copies
+struct Vec3<T: Copy> {
+    x: T
+    y: T
+    z: T
+}
+
+extend Vec3<T> {
+    func with_x(self, x: T) -> Vec3<T> {
+        mut r = self
+        r.x = x
+        return r
+    }
+}
+
+// The header may rename the parameter; the bound follows by position.
+extend Vec3<U> {
+    func with_z(self, z: U) -> Vec3<U> {
+        mut r = self
+        r.z = z
+        return r
+    }
+}
+
+test "the struct's bound holds in a plain extend" {
+    let v = Vec3(x: 1i32, y: 2i32, z: 3i32)
+    let w = v.with_x(9i32).with_z(7i32)
+    assert w.x == 9i32
+    assert w.y == 2i32
+    assert w.z == 7i32
+    assert v.x == 1i32
+    assert v.z == 3i32
+}

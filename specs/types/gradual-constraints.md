@@ -25,7 +25,7 @@ Two things bound the damage in the meantime. Copies never cross a package (GC12)
 | **GC4: Additive annotations** | A written type applies to every copy. `func scale(xs, k: f64)` makes one copy per type of `xs`, all with `k: f64`. A body that contradicts a written type is an error at the function, not at a caller |
 | **GC5: Public enforcement** | `public` functions must have full type annotations and interface bounds |
 | **GC6: Reads the body and the call** | A copy is checked from the function's body and the call that made it: the argument types, and for an argument whose type is still open, what the call's surroundings settle it to (GC22). Never the caller's other statements, never whole-program analysis, and never past the package (GC12) |
-| **GC11: Explicit is the steady state** | Inferred signatures are a sketching affordance. `rask lint` flags them in a package that carries publish metadata (`tool.lint/I4`) and `rask publish` reports a count (`struct.build/PB9`). Never a hard error — every copy is fully checked, and a package may legitimately ship with inferred internals |
+| **GC11: Explicit is the steady state** | Inferred signatures are a sketching affordance. `rask lint` flags them (`tool.lint/I4`) and `rask publish` reports a count (`struct.build/PB9`). Never a hard error — every copy is fully checked, and a package may legitimately ship with inferred internals |
 | **GC12: Copies stop at the package** | A non-public function is only called from its own package (`struct.modules/CM3`), so every copy of it is made for a caller in that package. A body edit re-checks each copy, and a copy that no longer checks names the caller that made it. No external consumer can be affected, ever |
 | **GC15: Errors name the call that made the copy** | An error inside a copy is reported at the call that made it, with the line in the body as the cause: "`count(ages)` doesn't check: inside `count`, `Map<string, i32>` has no method `first`". If every copy fails at the same line, it's reported once, at that line |
 | **GC16: Recursion must close** | A recursive call may make a copy at another type: `count_digits(s)` at `string` calling `count_digits(s[1..])` makes one copy at `StringSlice`, which calls itself at `StringSlice` and stops. It's an error only when the types keep growing — a copy made inside a recursion whose parameter type contains that parameter's type in a copy above it on the chain (`f(x)` calling `f([x])`: `i64`, `Vec<i64>`, `Vec<Vec<i64>>`, …). The error asks for the parameter's type to be written. Mutual recursion follows the same rule around the cycle |
@@ -100,7 +100,7 @@ public func find_best<T: Copy, U: Comparable>(items: Vec<T>, score_fn: |T| -> U)
 | **GC21: A closure is its function type** | A closure argument contributes its function type, `func(i32) -> i32` (`type.functions`). Function types are structural, so two closures with the same parameter and return types share a copy and two with different ones make two |
 | **GC22: The call and the copy settle each other** | An argument whose type is still open at the call — an unsuffixed literal, `Vec.new()`, `[]`, `none`, a closure with unwritten parameter types — is settled together with the copy, as if the body's uses of that parameter were written at the call. `clamp(temp, 0, 1)` with `temp: f64` and a body comparing `x < lo` makes the copy at `(f64, f64, f64)`. `let n: u16 = double(4000)` makes the copy at `u16`, because the result has to be a `u16` and `double` returns `x`'s type. `apply(\|v\| v + 1, 3)` gives `v` the type of the `3`. What nothing settles takes its usual default. Only open types are settled this way: an argument whose type is already known picks the copy, and the result is then checked against what the call expects, as for any function |
 | **GC23: A type parameter makes one copy** | Inside a generic function, passing a `T` to an untyped parameter makes a copy at `T`, checked with `T`'s bounds like the generic itself. `func total<T: Numeric>(xs: Vec<T>) { return sum(xs) }` makes `sum` at `Vec<T>`; the body of `sum` may use what `Numeric` gives `T` and nothing else. Each instantiation of `total` reuses that one copy |
-| **GC24: A conformance method takes the interface's types** | A method inside a `T implements I` block that leaves a parameter or return type out takes the type the interface declares for it. It's one method, not a template: dynamic dispatch through `any I` needs a single signature |
+| **GC24: A conformance method takes the interface's types** | A method written inside a `T implements I` block that leaves a parameter or return type out takes the type the interface declares for it. It's one method, not a template: dynamic dispatch through `any I` needs a single signature. Only the type is filled, never the mode: an interface's `take v: Vec<i64>` is answered by `take v`. A method in the type's body or `extend` block keeps what it wrote, so an empty `T implements I {}` claiming an untyped one is refused (E0888) and the fix is to write the type there: a claim on another line mustn't change a method's type. A method whose parameter count differs from the interface's gets nothing filled in, and the conformance is refused. A duck interface has no block to fill from, so an untyped method never matches one |
 
 <!-- test: skip -->
 ```rask
@@ -206,11 +206,10 @@ FIX: write the type of `x`.
 WARNING [tool.lint/I4]: `scan` relies on an inferred signature
    |
 34 |  func scan(input, pos) {
-   |            ^^^^^  ^^^ called as: (input: string, pos: usize) -> Token?
+   |            ^^^^^  ^^^ called as: (string, usize) -> Token?
    |
-WHY: this package declares publish metadata, so it's past the sketching
-     phase. Inference is fine while code is moving; a body edit here can
-     break a caller elsewhere in the package.
+WHY: inference is fine while code is moving; once it's reviewed, a body
+     edit here can change what a caller elsewhere in the package means.
 
 FIX: "Make signature explicit", or @allow(idiom/inferred-signature).
 ```
@@ -340,7 +339,7 @@ Inference rules:
 | Private method writing to `self` | GC9 | `mutate self` inferred |
 | Private method consuming `self` | GC9 | `take self` inferred |
 | Public method omitting self mode | GC10 | Compile error — must be explicit |
-| Inferred signature in a package with publish metadata | GC11 | Lint warning (`tool.lint/I4`), reported again by `rask publish` — never blocking |
+| Inferred non-public signature | GC11 | Lint warning (`tool.lint/I4`), reported again by `rask publish` — never blocking |
 | Body edit breaks a copy | GC12, GC15 | The call that made the copy is named; nothing outside the package can be affected |
 | Inferred helper called by another inferred helper | GC20 | The outer copy's types make the inner copy; an error deep in the chain names the outermost call in the package |
 
@@ -362,7 +361,7 @@ Checking a copy per type asks the question where it has one. The rule a sketcher
 
 Why a warning rather than a gate: an inferred private signature cannot break anyone outside the package (GC12), so there's nothing for a publish check to protect. Gating it would be ceremony without a victim, and would forbid a legitimate shape — a small published package whose internals are genuinely still in flux. The same test applied to `duck interface` puts the hard error at `public` (`type.generics/DT1`), where a stranger's code is genuinely at risk, and leaves package-internal duck interfaces reported rather than blocked (`type.generics/DT2`). One rule for both: enforce where it protects someone else, inform where it doesn't.
 
-The trigger is publish metadata (`description` + `license`, which `struct.build/PB2` requires to publish at all) rather than a new "is this a scratchpad" manifest key. Those fields are already the signal that you consider the package something other people will use, and reusing them means one less knob.
+The lint has no package scope. A lint only runs when asked, so a scratch directory is quiet without a knob; a scope keyed on publish metadata would also have kept it quiet in every application, which is most reviewed code. A project gates on it by running `rask lint` in CI.
 
 **GC12 (bounded invalidation):** Named as its own rule because "a copy reads one body" (GC6) and "an edit only affects one function" are different claims, and only the first is true. A body edit re-checks every copy, and a copy can fail because of a type its caller passed. The package boundary is a hard ceiling on it: every copy was made for a caller the same author owns.
 
@@ -400,7 +399,7 @@ Fully statically checked at every stage — not dynamic typing. Step 3 isn't onl
 
 | Rule | Description |
 |------|-------------|
-| **IS2: Promotion is exact** | "Make explicit"/"make public" on a function with several copies collects the methods and operators the body uses on each parameter whose type differs between copies. It names an interface only when exactly one visible interface covers them and every copy's type conforms. Zero matches: report the methods and offer to generate an interface definition plus conformance declarations, or a `duck interface`. Two or more: list candidates, the user picks — never auto-pick a semantic claim |
+| **IS2: Promotion is exact** | "Make explicit"/"make public" on a function with several copies collects the methods and operators the body uses on each parameter whose type differs between copies, plus the bounds of each generic function the body passes it to. Parts that differ get separate type parameters unless the return type ties them or separate ones don't check. An interface covers them when it requires each one, counting what it extends, and every copy's type conforms. Covering interfaces are tried from the one that claims least, by how many methods it requires; the first that makes the body check is named, so `a + b` names `Add` and `x * 2`, whose literal `Add` can't build, names `Numeric`. Each is tried again with `Copy` added when every copy's type copies, after the plain ones, so `largest` returning `a` or `b` names `Comparable + Copy`. When two that claim equally little both check, they're listed. Zero matches: report the methods and offer to generate an interface definition plus conformance declarations, or a `duck interface`. Two or more: list candidates, the user picks — never auto-pick a semantic claim |
 | **IS3: Honest ghost text** | Display shows the copies that exist — `count: (Vec<i32>) -> usize, (string) -> usize` — not a signature nobody wrote. Never show an interface name that was merely guessed from shape |
 
 **Gotcha (by design):** writing the signature of a working private function can make a working call fail. A copy at a type that had the methods but never declared conformance checked fine, and fails the written bound. This is the hardening step doing its job: naming the contract.

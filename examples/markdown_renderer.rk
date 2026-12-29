@@ -238,7 +238,7 @@ extend Scanner {
         return self.input.char_at(idx)
     }
 
-    func advance(self) -> char? {
+    func advance(mutate self) -> char? {
         let c = self.peek() ?? {
             return none
         }
@@ -267,7 +267,7 @@ extend Scanner {
         return self.input[self.pos..end] == s
     }
 
-    func consume(self, s: string) -> bool {
+    func consume(mutate self, s: string) -> bool {
         if self.matches(s) {
             self.pos = self.pos + s.len()
             return true
@@ -275,7 +275,7 @@ extend Scanner {
         return false
     }
 
-    func scan_until(self, target: string) -> string? {
+    func scan_until(mutate self, target: string) -> string? {
         let start = self.pos
         while !self.is_done() {
             if self.matches(target) {
@@ -291,7 +291,7 @@ extend Scanner {
         return none
     }
 
-    func scan_until_char(self, target: char) -> string? {
+    func scan_until_char(mutate self, target: char) -> string? {
         let start = self.pos
         while self.peek()? {
             let c = self.peek()!

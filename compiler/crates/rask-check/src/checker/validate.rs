@@ -412,7 +412,7 @@ impl TypeChecker {
         if let Type::UnresolvedNamed(p) = ty {
             let has: Vec<String> = params[p]
                 .iter()
-                .flat_map(|b| checker.interface_methods_written(b))
+                .flat_map(|b| checker.methods_bound_gives(b))
                 .map(|m| m.name)
                 .collect();
             let meets = checker.interface_methods_written(bound).iter().all(|m| has.contains(&m.name));
@@ -481,7 +481,7 @@ impl TypeChecker {
         let checker = crate::interfaces::InterfaceChecker::new(&self.types);
         let has: Vec<String> = declared
             .iter()
-            .flat_map(|b| checker.interface_methods_written(b))
+            .flat_map(|b| checker.methods_bound_gives(b))
             .map(|m| m.name)
             .collect();
         let missing: Vec<String> = bounds

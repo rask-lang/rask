@@ -76,6 +76,9 @@ pub(super) struct Gradual {
     /// A probe copy is being checked: the references it makes don't make
     /// copies.
     probing: bool,
+    /// GC24: methods a conformance claims, whose unwritten parameter and
+    /// return types are the interface's. One method each, never per call.
+    pub(super) typed_by_conformance: HashSet<NodeId>,
 }
 
 /// What tells two reports of an error apart: code, message, and every
@@ -262,7 +265,11 @@ impl TypeChecker {
             _ => return,
         };
         let Some(self_ty) = self_ty else { return };
-        for m in methods.iter().filter(|m| checked_per_call(m)) {
+        let typed = std::mem::take(&mut self.gradual.typed_by_conformance);
+        let per_call: Vec<&FnDecl> =
+            methods.iter().filter(|m| checked_per_call(m) && !typed.contains(&m.id)).collect();
+        self.gradual.typed_by_conformance = typed;
+        for m in per_call {
             if !self.inferred_fn_types.contains_key(&m.id) {
                 let sig = self.inferred_fn_signature(m);
                 self.inferred_fn_types.insert(m.id, sig);
@@ -283,6 +290,84 @@ impl TypeChecker {
             self.gradual.homes.insert(sym, Home { block: decl.id, type_id, self_ty: self_ty.clone(), type_params: type_params.clone() });
             self.gradual.methods.insert(m.id, sym);
         }
+    }
+
+    /// GC24: a method written in a `T implements I` block takes the types
+    /// `I` declares for the parameters and return it leaves out. Dispatch
+    /// through `any I` needs one signature, so it is one method rather than
+    /// a copy per call. A method elsewhere that an empty block claims keeps
+    /// what it wrote: a claim on another line mustn't change its type.
+    ///
+    /// Runs before the blocks' methods are registered, so `method_signature`
+    /// reads these types.
+    pub(super) fn type_conformance_methods(&mut self, decls: &[Decl]) {
+        for decl in decls {
+            let DeclKind::Impl(i) = &decl.kind else { continue };
+            let Some(interface) = &i.interface else { continue };
+            if i.methods.is_empty() {
+                continue;
+            }
+            self.in_code_at(decl.span, |this| {
+                let params = super::declarations::owner_type_params(&decl.kind, &this.types);
+                this.with_type_params(params, |this| {
+                    let Some(self_ty) = this.resolve_impl_self_type(&i.target_ty) else { return };
+                    let required =
+                        crate::interfaces::InterfaceChecker::new(&this.types).required_signatures(&self_ty, interface);
+                    // The interface's own parameters ride along in each
+                    // method's `type_params`; only what's left is the method's.
+                    let iface_params: Vec<String> = match this
+                        .types
+                        .interface_decl(interface)
+                        .and_then(|id| this.types.get(id))
+                    {
+                        Some(rask_types::TypeDef::Interface { type_params, .. }) => {
+                            type_params.iter().map(|p| p.name.clone()).collect()
+                        }
+                        _ => Vec::new(),
+                    };
+                    // The block's `type Item = ...` lines aren't filed until its
+                    // methods are registered, which needs these types first, so
+                    // read them off the block itself.
+                    let block_assoc: std::collections::HashMap<String, Type> = i
+                        .assoc_bindings
+                        .iter()
+                        .filter_map(|b| {
+                            let ty = super::parse_type::resolve_type_expr(&b.ty, &this.types).ok()?;
+                            Some((format!("Self.{}", b.name), ty))
+                        })
+                        .collect();
+                    for req in required {
+                        if let Some(m) = i.methods.iter().find(|m| m.name == req.name) {
+                            let req = crate::interfaces::substitute_signature(&req, &block_assoc);
+                            this.type_from_interface(m, &req, &iface_params);
+                        }
+                    }
+                });
+            });
+        }
+    }
+
+    fn type_from_interface(&mut self, m: &FnDecl, req: &rask_types::MethodSig, iface_params: &[String]) {
+        let params: Vec<_> = m.params.iter().filter(|p| p.name != "self").collect();
+        let untyped = params.iter().any(|p| p.ty.is_none());
+        if !untyped && m.ret_ty.is_some() {
+            return;
+        }
+        // A shape that differs is E0888's to report; filling some of it in
+        // would only blur what the method says.
+        let has_self = params.len() != m.params.len();
+        let req_has_self = req.self_param != rask_types::SelfParam::None;
+        if params.len() != req.params.len()
+            || has_self != req_has_self
+            || req.type_params.iter().any(|(n, _)| !iface_params.contains(n))
+            || !m.type_params.is_empty()
+        {
+            return;
+        }
+        let filled: Vec<(String, Type)> =
+            params.iter().zip(&req.params).map(|(p, (ty, _))| (p.name.clone(), ty.clone())).collect();
+        self.inferred_fn_types.insert(m.id, (filled, req.ret.clone()));
+        self.gradual.typed_by_conformance.insert(m.id);
     }
 
     /// The signature registered for a method declaration, as declared:
@@ -429,6 +514,13 @@ impl TypeChecker {
         span: Span,
     ) {
         if self.gradual.probing {
+            // A probe makes no copy, so what an untyped callee returns
+            // isn't known here: it waits like an untyped parameter does.
+            if let Type::Fn { ret, .. } = &instance {
+                if matches!(self.ctx.apply(ret), Type::Var(_)) {
+                    let _ = self.unify(ret, &Type::Error, span);
+                }
+            }
             return;
         }
         let within = self.gradual.current;
@@ -790,10 +882,32 @@ impl TypeChecker {
                 .find(|s| !called.contains(s) && !self.gradual.kept.contains(s));
             let Some(sym) = uncalled else { break };
             self.gradual.kept.insert(sym);
-            let decl = self.gradual.fns[&sym].clone();
-            self.check_gradual_body(sym, None, &decl);
+            self.check_uncalled(sym);
         }
         self.report_copy_errors();
+    }
+
+    /// GC17: a function nothing calls is checked as written, with an error
+    /// type for each untyped parameter. The error type takes part in nothing,
+    /// so what depends on one waits for a call: `let n = x.len()` was "couldn't
+    /// work out the type of `n`" (#2675). What doesn't depend on one is checked
+    /// as usual. Like a probe, it makes no copies of what it calls: a call
+    /// passing `x` has nothing to make one at, and nothing lowers this body.
+    fn check_uncalled(&mut self, sym: SymbolId) {
+        let decl = self.gradual.fns[&sym].clone();
+        let DeclKind::Fn(f) = &decl.kind else { unreachable!("functions only") };
+        if let Some((params, _)) = self.inferred_fn_types.get_mut(&f.id) {
+            let untyped: HashSet<&str> =
+                f.params.iter().filter(|p| p.ty.is_none()).map(|p| p.name.as_str()).collect();
+            for (name, ty) in params.iter_mut() {
+                if untyped.contains(name.as_str()) {
+                    *ty = Type::Error;
+                }
+            }
+        }
+        let was_probing = std::mem::replace(&mut self.gradual.probing, true);
+        self.check_gradual_body(sym, None, &decl);
+        self.gradual.probing = was_probing;
     }
 
     /// GC4: a body that contradicts a written type is wrong at the function,
