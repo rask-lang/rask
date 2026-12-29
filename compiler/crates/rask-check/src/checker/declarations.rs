@@ -3594,7 +3594,7 @@ impl TypeChecker {
     /// derived from it is held back to the instances whose argument has them
     /// (`derive_bounds`), so `Bx<i64> == Bx<i64>` compares and `Bx<Sock>`
     /// has no `eq`.
-    fn type_has_method_in(&self, ty: &Type, method: &str, params: &[String]) -> bool {
+    pub(super) fn type_has_method_in(&self, ty: &Type, method: &str, params: &[String]) -> bool {
         // A `Heap`'s clone is a new block holding a clone of its payload.
         if let Some(payload) = ty.heap_payload() {
             return method == "clone"
@@ -3634,6 +3634,30 @@ impl TypeChecker {
                             // a holder can call (CL2).
                             methods.iter().any(|m| m.name == method && (method != "clone" || self.types.clone_shaped(m, *id)))
                                 || self.derive_assumed.contains(&(*id, family))
+                        }
+                        // A newtype has what its `extend` blocks write, and
+                        // what an interface in its `implements` clause
+                        // declares when the wrapped type has it: that runs
+                        // the wrapped type's body (T11, T12). Answering
+                        // `false` here left `(Cb, i64)` and `Cb?` with no
+                        // clone for a `type Cb = func() -> i64 implements
+                        // Cloneable` (#2627). The newtype's own parameters
+                        // clone inside its declaration; the `Generic` arm
+                        // checks the arguments.
+                        TypeDef::NominalAlias { methods, with_interfaces, underlying, type_params, .. } => {
+                            if methods.iter().any(|m| m.name == method && (method != "clone" || self.types.clone_shaped(m, *id))) {
+                                return true;
+                            }
+                            let family = if Self::is_ordering_method(method) { "compare" } else { method };
+                            let checker = crate::interfaces::InterfaceChecker::new(&self.types);
+                            let declared = with_interfaces
+                                .iter()
+                                .any(|i| checker.interface_methods_written(i).iter().any(|m| m.name == family));
+                            declared && {
+                                let mut inner: Vec<String> = params.to_vec();
+                                inner.extend(type_params.iter().cloned());
+                                self.type_has_method_in(underlying, method, &inner)
+                            }
                         }
                         _ => false,
                     }
@@ -4132,9 +4156,15 @@ impl TypeChecker {
                     }
                 }
                 self.current_self_type = self.types.get_type_id(&s.name).map(|id| self.own_self_type(id));
+                // type.generics/GF6: a method written inside the struct body
+                // sees the struct's bounds, the same as one in `extend`. They
+                // were never put in scope, so `struct Holder<T: Named>` with
+                // `func get(self) { self.v.name() }` failed (#2615).
+                self.current_impl_type_param_bounds = self.own_declared_bounds(&s.name);
                 for method in &s.methods {
                     self.check_fn(method);
                 }
+                self.current_impl_type_param_bounds = std::collections::HashMap::new();
                 self.current_self_type = None;
             }
             DeclKind::Enum(e) => {
@@ -4149,9 +4179,11 @@ impl TypeChecker {
                     self.reject_non_optional_link(&ty, span);
                 }
                 self.current_self_type = self.types.get_type_id(&e.name).map(|id| self.own_self_type(id));
+                self.current_impl_type_param_bounds = self.own_declared_bounds(&e.name);
                 for method in &e.methods {
                     self.check_fn(method);
                 }
+                self.current_impl_type_param_bounds = std::collections::HashMap::new();
                 self.current_self_type = None;
             }
             DeclKind::Impl(i) => {
@@ -4634,6 +4666,18 @@ impl TypeChecker {
                 let name = arg.bare_name().filter(|n| params.iter().any(|p| p == n))?;
                 Some((name.to_string(), Type::UnresolvedNamed(decl)))
             })
+            .collect()
+    }
+
+    /// The bounds a struct or enum declares on its own parameters, under its
+    /// own names: what a method written inside its body may assume.
+    fn own_declared_bounds(&self, name: &str) -> std::collections::HashMap<String, Vec<TypeExpr>> {
+        let Some(id) = self.types.get_type_id(name) else { return Default::default() };
+        self.types
+            .param_bounds(id)
+            .iter()
+            .filter(|(_, b)| !b.is_empty())
+            .map(|(p, b)| (p.clone(), b.clone()))
             .collect()
     }
 

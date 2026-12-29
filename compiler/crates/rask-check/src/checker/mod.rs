@@ -734,6 +734,12 @@ pub struct TypeChecker {
     /// Method calls whose receiver was still an inference variable when solving
     /// finished — retried after literal defaults land (`retry_deferred_methods`).
     pub(super) deferred_methods: Vec<TypeConstraint>,
+    /// The type parameters and bounds in scope where a put-off method call
+    /// was written, keyed by the call. A retry can run after the checker has
+    /// left that function, and then `T` would mean nothing: `inner(xs) + x`
+    /// in a `T: Numeric` generic, where `inner`'s result is only known once
+    /// its copy is checked, came back "no method `add` on `T`" (#2587).
+    pub(super) deferred_method_scopes: HashMap<NodeId, std::rc::Rc<resolve::GenericScope>>,
     /// Field accesses and `for` items whose receiver or source was still open
     /// when the leftovers pass ran — a closure parameter, or the result of a
     /// call that itself deferred, which settle later.
@@ -993,6 +999,7 @@ impl TypeChecker {
             pending_comptime_field_names: Vec::new(),
             type_param_static_calls: std::collections::HashSet::new(),
             deferred_methods: Vec::new(),
+            deferred_method_scopes: HashMap::new(),
             deferred_shapes: Vec::new(),
             pending_index: Vec::new(),
             pending_lane_index: Vec::new(),
@@ -1287,6 +1294,7 @@ impl TypeChecker {
         // Wrapper `==` and wrapper map keys, which need the settled types.
         self.settle_derived_wrappers(decls);
         let gradual_copies = self.settle_gradual_copies();
+        let waiting_for_a_call = self.gradual_waiting_for_a_call();
         self.drop_repeated_copy_errors();
 
         // Every recorded type, with inference's answers substituted in.
@@ -1608,6 +1616,7 @@ impl TypeChecker {
                 .collect(),
             link_symbols: self.resolved.link_symbols.clone(),
             gradual: gradual_copies,
+            waiting_for_a_call,
             comptime_params: self.resolved.comptime_params.clone(),
             entry: self.resolved.entry,
             conformance_disambiguation: self.conformance_disambiguation,

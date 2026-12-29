@@ -1007,7 +1007,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                             args: k.args.iter().map(|a| rask_types::GenericArg::Type(Box::new(a.clone()))).collect(),
                         }
                     };
-                    input.typed.types.resolve_type_names(&ty).to_string()
+                    input.typed.types.display_type_names(&ty).to_string()
                 }
                 None => l.name.clone(),
             });
@@ -1031,7 +1031,14 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     Wrapper::Err => "Err".to_string(),
                     Wrapper::Variant { layout, tag } => {
                         let e = input.mono.enum_layouts.get(layout as usize);
-                        let name = e.map(|e| e.name.clone()).unwrap_or_default();
+                        // `Gg.Two` as the program writes a variant, not the
+                        // instance's mangled `Gg$arr8$i64` (#2557).
+                        let name = e
+                            .map(|e| match &e.key {
+                                Some(k) => input.typed.types.display_type_names(&rask_types::Type::Named(k.id)).to_string(),
+                                None => e.name.clone(),
+                            })
+                            .unwrap_or_default();
                         match e.zip(tag).and_then(|(e, t)| e.variants.iter().find(|v| v.tag == t)) {
                             Some(v) => format!("{name}.{}", v.name),
                             None => name,
@@ -1552,7 +1559,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                             method: c.method.clone(),
                             ty: c.ty.clone(),
                             handle: c.handle.clone(),
-                            boxed: c.boxed,
+                            kind: c.kind,
                             at: c.at,
                         }
                     }

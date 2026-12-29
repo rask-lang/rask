@@ -131,7 +131,7 @@ impl TypeChecker {
     pub(super) fn settle_operator_literals(&mut self) {
         let pending: Vec<TypeConstraint> = self.deferred_methods.clone();
         for constraint in pending {
-            let TypeConstraint::HasMethod { ty, method, args, span, .. } = constraint else {
+            let TypeConstraint::HasMethod { ty, method, args, span, call_node, .. } = constraint else {
                 continue;
             };
             if !Self::is_homogeneous_operator(&method) {
@@ -143,9 +143,16 @@ impl TypeChecker {
             let bare_literal = |t: &Type, this: &Self| {
                 matches!(t, Type::Var(id) if this.ctx.literal_vars.contains_key(id))
             };
-            let (open, settled) = if bare_literal(&arg_ty, self) && Self::is_numeric_primitive(&recv) {
+            // A type parameter settles it too: `0 - s` with `s: T` is a `T`
+            // minus a `T`, and `T`'s bounds then say whether it has `sub`.
+            let settled_here = |t: &Type, this: &mut Self| {
+                Self::is_numeric_primitive(t)
+                    || matches!(t, Type::UnresolvedNamed(n)
+                        if this.in_written_scope(call_node, |this| this.types.is_type_param_in_scope(n)))
+            };
+            let (open, settled) = if bare_literal(&arg_ty, self) && settled_here(&recv, self) {
                 (arg_ty.clone(), recv.clone())
-            } else if bare_literal(&recv, self) && Self::is_numeric_primitive(&arg_ty) {
+            } else if bare_literal(&recv, self) && settled_here(&arg_ty, self) {
                 (recv.clone(), arg_ty.clone())
             } else {
                 continue;
@@ -625,6 +632,34 @@ impl TypeChecker {
             .map(|m| m.name.clone())
     }
 
+    /// The newtype a clone of `ty` would reach without one to run: `ty`
+    /// itself, or a part an optional, tuple, array or result clones part by
+    /// part. A newtype has `clone` only from its `extend` blocks or its
+    /// `implements` list (type.aliases/T10).
+    fn uncloneable_newtype_part(&self, ty: &Type) -> Option<Type> {
+        if let Some(inner) = ty.as_option() {
+            return self.uncloneable_newtype_part(inner);
+        }
+        match ty {
+            Type::Tuple(parts) => parts.iter().find_map(|t| self.uncloneable_newtype_part(t)),
+            Type::Array { elem, .. } => self.uncloneable_newtype_part(elem),
+            Type::Result { ok, err } => {
+                self.uncloneable_newtype_part(ok).or_else(|| self.uncloneable_newtype_part(err))
+            }
+            // A newtype that writes its own `clone`, for every instance
+            // (`extend Ws<T>`) or one (`extend Ws<i64>`), answers for itself:
+            // the method lookup picks or refuses it.
+            Type::Named(id) | Type::Generic { base: id, .. }
+                if matches!(self.types.get(*id), Some(TypeDef::NominalAlias { methods, .. })
+                        if !methods.iter().any(|m| m.name == "clone"))
+                    && !self.type_has_method_in(ty, "clone", &self.types.type_params_in_scope()) =>
+            {
+                Some(ty.clone())
+            }
+            _ => None,
+        }
+    }
+
     /// std.fmt/D2–D5: can `{}` render this on its own?
     ///
     /// Primitives can (D2). Structs and enums opt in with `to_string`, or get
@@ -733,7 +768,50 @@ impl TypeChecker {
             .any(|m| m.name == method && m.self_param == rask_types::SelfParam::Take)
     }
 
+    /// Put a method call off until its receiver settles, remembering the
+    /// generic scope it was written in (`deferred_method_scopes`).
+    pub(super) fn defer_method(&mut self, constraint: TypeConstraint) {
+        if let TypeConstraint::HasMethod { call_node: Some(node), .. } = &constraint {
+            if !self.types.type_param_scope.is_empty() && !self.deferred_method_scopes.contains_key(node) {
+                let scope = GenericScope {
+                    params: self.types.type_param_scope.clone(),
+                    bounds: self.current_type_param_bounds.clone(),
+                };
+                self.deferred_method_scopes.insert(*node, std::rc::Rc::new(scope));
+            }
+        }
+        self.deferred_methods.push(constraint);
+    }
+
+    /// Resolve a method call in the generic scope it was written in: a
+    /// retried call can run after the checker has left that function.
     pub(super) fn resolve_method(
+        &mut self,
+        ty: Type,
+        method: String,
+        args: Vec<Type>,
+        ret: Type,
+        span: Span,
+        call_node: Option<NodeId>,
+    ) -> Result<bool, TypeError> {
+        self.in_written_scope(call_node, |this| this.resolve_method_here(ty, method, args, ret, span, call_node))
+    }
+
+    /// Run `f` with the type parameters and bounds in scope where the call
+    /// was written, if it was put off and the checker has left that scope.
+    fn in_written_scope<R>(&mut self, call_node: Option<NodeId>, f: impl FnOnce(&mut Self) -> R) -> R {
+        let Some(scope) = call_node.and_then(|n| self.deferred_method_scopes.get(&n)).cloned() else {
+            return f(self);
+        };
+        let params = std::mem::replace(&mut self.types.type_param_scope, scope.params.clone());
+        let bounds = std::mem::replace(&mut self.current_type_param_bounds, scope.bounds.clone());
+        let out = f(self);
+        self.types.type_param_scope = params;
+        self.current_type_param_bounds = bounds;
+        out
+    }
+
+    fn resolve_method_here(
         &mut self,
         ty: Type,
         method: String,
@@ -910,6 +988,19 @@ impl TypeChecker {
         // is refused there (TR2).
         let boxed_clone = method == "clone" && args.is_empty() && self.types.boxed_clone(&self.ctx.apply(&ty)).is_some();
         if method == "clone" && args.is_empty() && !boxed_clone {
+            // type.generics: a body has only what its bounds give it. An
+            // unbounded `T` answered `clone` like every other type, so
+            // `dup(conn)` copied a `@resource` and closed it twice (#2552).
+            // A derived `clone` on `Holder<T>` is exempt: it exists only for
+            // the instances whose argument clones (`derive_bounds`).
+            if let Type::UnresolvedNamed(param) = &self.ctx.apply(&ty) {
+                if !self.in_derived_body
+                    && self.types.is_type_param_in_scope(param)
+                    && !self.type_param_bound_declares(param, &method)
+                {
+                    return Err(self.unbounded_type_param_method(param.clone(), method, span));
+                }
+            }
             let progress = self.unify(&ty, &ret, span)?;
             let settled = self.ctx.apply(&ty);
             let handle = self.types.clone_call_handle(&settled);
@@ -921,6 +1012,14 @@ impl TypeChecker {
                     boxed: matches!(handle, Type::InterfaceObject { .. }),
                     span,
                 });
+                return Ok(progress);
+            }
+            // A newtype clones only when it says so (type.aliases/T10): with
+            // `type Cb = func() -> i64` and no `implements Cloneable`,
+            // `c.clone()` and `(c, 1).clone()` have no clone to run. Let
+            // through, they reached lowering with nothing to dispatch to.
+            if let Some(part) = self.uncloneable_newtype_part(&settled) {
+                self.errors.push(TypeError::NoSuchMethod { ty: part, method, span });
                 return Ok(progress);
             }
             // A clone's result is its receiver's type, so unifying settles both.
@@ -936,7 +1035,7 @@ impl TypeChecker {
             if matches!(ty, Type::Var(_)) {
                 let settled = self.ctx.apply(&ty);
                 if matches!(settled, Type::Var(_) | Type::Error) {
-                    self.deferred_methods.push(TypeConstraint::HasMethod {
+                    self.defer_method(TypeConstraint::HasMethod {
                         ty,
                         method,
                         args,
@@ -992,7 +1091,7 @@ impl TypeChecker {
                 _ => false,
             };
             if matches!(ty, Type::Var(_)) || open_instance {
-                self.deferred_methods.push(TypeConstraint::HasMethod {
+                self.defer_method(TypeConstraint::HasMethod {
                     ty, method, args, ret, span, call_node,
                 });
                 return Ok(progress);
@@ -1196,7 +1295,7 @@ impl TypeChecker {
                     // to the post-defaulting retry, which has one — otherwise
                     // `n.abs()` type-checks and MIR still has to guess its
                     // receiver (#425).
-                    self.deferred_methods.push(TypeConstraint::HasMethod {
+                    self.defer_method(TypeConstraint::HasMethod {
                         ty, method, args, ret, span, call_node,
                     });
                     return Ok(progress);
@@ -1221,7 +1320,7 @@ impl TypeChecker {
                             self.unify(arg, &ty, span)?;
                         }
                     }
-                    self.deferred_methods.push(TypeConstraint::HasMethod {
+                    self.defer_method(TypeConstraint::HasMethod {
                         ty, method, args, ret, span, call_node,
                     });
                     return Ok(progress);
@@ -1321,7 +1420,7 @@ impl TypeChecker {
                             // `eq` in the program for `1 == 2`, and a program
                             // importing SDL generated 161 struct comparisons
                             // nobody made.
-                            self.deferred_methods.push(TypeConstraint::HasMethod {
+                            self.defer_method(TypeConstraint::HasMethod {
                                 ty, method, args, ret, span, call_node,
                             });
                             return Ok(progress);
@@ -1388,7 +1487,7 @@ impl TypeChecker {
                             (span.file_id, span.start, span.end),
                             (self.render_type(&ty), method.clone(), candidates, span),
                         );
-                        self.deferred_methods.push(TypeConstraint::HasMethod {
+                        self.defer_method(TypeConstraint::HasMethod {
                             ty: ty.clone(),
                             method,
                             args,
@@ -1673,7 +1772,7 @@ impl TypeChecker {
                             (span.file_id, span.start, span.end),
                             (self.render_type(&ty), method.clone(), candidates, span),
                         );
-                        self.deferred_methods.push(TypeConstraint::HasMethod {
+                        self.defer_method(TypeConstraint::HasMethod {
                             ty: ty.clone(),
                             method,
                             args,
@@ -1743,7 +1842,7 @@ impl TypeChecker {
                     // What's known already can decide it: `Two<string, ?>`
                     // fits `extend Two<string, B>` whatever `?` becomes.
                     if fits.iter().any(|(_, fit)| *fit == Fit::Open) {
-                        self.deferred_methods.push(TypeConstraint::HasMethod {
+                        self.defer_method(TypeConstraint::HasMethod {
                             ty: ty.clone(),
                             method,
                             args,
@@ -2040,6 +2139,36 @@ impl TypeChecker {
         }
     }
 
+    /// Does one of `param`'s bounds, or a parent of one, declare `method`?
+    fn type_param_bound_declares(&self, param: &str, method: &str) -> bool {
+        let checker = crate::interfaces::InterfaceChecker::new(&self.types);
+        self.current_type_param_bounds.get(param).is_some_and(|bounds| {
+            bounds.iter().any(|b| {
+                // G1a: every type `T: Copy` admits copies, so it clones too.
+                if b.bare_name() == Some("Copy") {
+                    return checker.stdlib_interface_methods("Cloneable").iter().any(|m| m.name == method);
+                }
+                checker.interface_methods_written(b).iter().any(|m| m.name == method)
+            })
+        })
+    }
+
+    /// E0301 for `param.method()`, naming the core interface that declares
+    /// `method` when one does, so the fix reads `T: Cloneable`.
+    fn unbounded_type_param_method(&self, param: String, method: String, span: Span) -> TypeError {
+        let checker = crate::interfaces::InterfaceChecker::new(&self.types);
+        let suggest = ["Cloneable", "Equal", "Hashable", "Comparable"]
+            .into_iter()
+            .find(|i| checker.stdlib_interface_methods(i).iter().any(|m| m.name == method))
+            .map(str::to_string);
+        let bounds = self
+            .current_type_param_bounds
+            .get(&param)
+            .map(|bs| bs.iter().map(TypeExpr::to_string).collect())
+            .unwrap_or_default();
+        TypeError::UnboundedTypeParamMethod { param, method, bounds, suggest, span }
+    }
+
     /// Resolve a method call on a type parameter through its interface bounds (#314).
     /// The bound brings the interface's methods into scope on the parameter; the
     /// `Self` position in each signature is the parameter itself.
@@ -2179,12 +2308,7 @@ impl TypeChecker {
 
         let Some(sig) = sig else {
             // Bounded, but no bound provides this method.
-            return Err(TypeError::UnboundedTypeParamMethod {
-                param,
-                method,
-                bounds: bounds.iter().map(TypeExpr::to_string).collect(),
-                span,
-            });
+            return Err(self.unbounded_type_param_method(param, method, span));
         };
 
         // GF7: through the type, `T.zero()`, only a function without `self`;
@@ -4252,4 +4376,12 @@ pub(super) fn open_vars(ty: &Type) -> Vec<TypeVarId> {
         false
     });
     found.into_inner()
+}
+
+/// The type parameters and their bounds in scope at one point of a generic
+/// body.
+#[derive(Debug)]
+pub(super) struct GenericScope {
+    params: Vec<super::type_table::ScopedTypeParam>,
+    bounds: HashMap<String, Vec<rask_ast::ty::TypeExpr>>,
 }

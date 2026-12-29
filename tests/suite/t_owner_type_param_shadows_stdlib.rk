@@ -23,7 +23,7 @@
 // `t_week_generic_param_shadowing.rk` covers a function's own parameters;
 // this covers the ones a method gets from its owner.
 
-struct Holder<Output> {
+struct Holder<Output: Cloneable> {
     v: Output,
 
     func get(self) -> Output {
@@ -41,7 +41,7 @@ struct Pair<Duration, Buffer> {
     b: Buffer,
 }
 
-extend Pair<Duration, Buffer> {
+extend Pair<Duration, Buffer> where Duration: Cloneable, Buffer: Cloneable {
     func first(self) -> Duration {
         let x: Duration = self.a.clone()
         return x
@@ -56,7 +56,7 @@ struct Shown<Output> {
     v: Output,
 }
 
-Shown<Output> implements Displayable where Output: Displayable {
+Shown<Output> implements Displayable where Output: Displayable + Cloneable {
     func to_string(self) -> string {
         let x: Output = self.v.clone()
         return "Shown({x})"

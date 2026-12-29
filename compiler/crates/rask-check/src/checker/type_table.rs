@@ -2113,12 +2113,26 @@ impl TypeTable {
     /// `Nums.clone()` with `type Nums = Vec<i64>` is `Vec<i64>.clone()`.
     /// Generic code asks the same question per instance, with `T` bound to
     /// the newtype (#2019).
+    ///
+    /// A generic newtype peels too, at its arguments: with `type Wrapper<T> =
+    /// T`, `Wrapper<Names>.clone()` is `Names.clone()`. Left as `Wrapper<Names>`,
+    /// lowering called a `Wrapper_clone` nothing emits.
     pub fn dispatch_receiver(&self, ty: &Type, method: &str) -> Type {
         let mut ty = ty.clone();
-        while let Type::Named(id) = &ty {
-            match self.get(*id) {
-                Some(TypeDef::NominalAlias { methods, underlying, .. }) if !methods.iter().any(|m| m.name == method) => {
-                    ty = underlying.clone();
+        // The checker refused newtype cycles; the bound keeps a missed one
+        // from spinning.
+        for _ in 0..8 {
+            let (id, args) = match &ty {
+                Type::Named(id) => (*id, &[][..]),
+                Type::Generic { base, args } => (*base, &args[..]),
+                _ => break,
+            };
+            match self.get(id) {
+                Some(TypeDef::NominalAlias { methods, underlying, type_params, .. })
+                    if !methods.iter().any(|m| m.name == method) =>
+                {
+                    let subst = Self::generic_field_subst(type_params, args);
+                    ty = Self::substitute_generic_field(underlying, &subst);
                 }
                 _ => break,
             }

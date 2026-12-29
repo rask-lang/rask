@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// type.gradual GC23: the copy a generic makes at its `T` may use what `T`'s
+// bounds give and nothing else, like the generic's own body.
+
+func measure(x) {
+    return x.len()
+}
+
+func size_of<T: Numeric>(x: T) -> usize {
+    // ERROR: `measure` doesn't check with `x: T` [E0301]
+    return measure(x)
+}
+
+func main() {
+    print(size_of(3))
+}
