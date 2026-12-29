@@ -95,6 +95,7 @@ impl BlockBuilder {
             }],
             entry_block,
             is_extern_c: false,
+            is_entry: false,
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),

@@ -1278,7 +1278,11 @@ pub enum TypeError {
     NominalMismatch {
         expected: Type,
         found: Type,
+        /// The nominal type, as written.
         nominal_name: String,
+        /// The expected side is the nominal one: the fix wraps rather than
+        /// unwraps.
+        expected_is_nominal: bool,
         span: Span,
     },
 
@@ -1965,6 +1969,15 @@ pub enum TypeError {
         /// can't cover "you can't construct one" and "that's not a type" —
         /// each site says why its own rule exists.
         why: &'static str,
+        span: Span,
+    },
+
+    /// A bare `@validate` where `validate` is only reachable through a
+    /// package binding: `import annpkg` binds the package, not its names.
+    #[error("`@{name}` is not in scope — `{binding}` declares it")]
+    UnimportedAnnotation {
+        name: String,
+        binding: String,
         span: Span,
     },
 
@@ -2802,6 +2815,7 @@ impl TypeError {
             | MultipleSyncAccesses { .. }
             | BadFieldAnnotation { .. }
             | BadAnnotation { .. }
+            | UnimportedAnnotation { .. }
             | UnknownAllowName { .. }
             | MutatePackageState { .. }
             | MixedDiscriminants { .. }

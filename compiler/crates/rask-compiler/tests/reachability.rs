@@ -18,13 +18,28 @@ fn reached(src: &str) -> Vec<String> {
 }
 
 fn mono_of(src: &str) -> rask_mono::MonoProgram {
+    compiled(src).mono
+}
+
+fn compiled(src: &str) -> rask_compiler::CompileResult {
     let n = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
     let path: PathBuf = std::env::temp_dir().join(format!("rask_reach_{}_{}.rk", std::process::id(), n));
     std::fs::File::create(&path).and_then(|mut f| f.write_all(src.as_bytes())).expect("write tmp file");
     let output = compile_file(path.to_str().unwrap(), &CompilerConfig::new(CfgConfig::from_host("debug", vec![])));
     let _ = std::fs::remove_file(&path);
-    let result = output.result.unwrap_or_else(|| panic!("expected the program to compile: {:?}", output.diagnostics));
-    result.mono
+    output.result.unwrap_or_else(|| panic!("expected the program to compile: {:?}", output.diagnostics))
+}
+
+/// The one const declared under `name`.
+fn const_id(result: &rask_compiler::CompileResult, name: &str) -> rask_ast::NodeId {
+    let ids: Vec<_> = result
+        .decls
+        .iter()
+        .filter(|d| matches!(&d.kind, rask_ast::decl::DeclKind::Const(c) if c.name == name))
+        .map(|d| d.id)
+        .collect();
+    assert_eq!(ids.len(), 1, "consts named {name}: {ids:?}");
+    ids[0]
 }
 
 fn has(names: &[String], name: &str) -> bool {
@@ -105,12 +120,14 @@ fn a_function_value_is_reached() {
 // program, `terminal` imported or not (#1622).
 #[test]
 fn a_stdlib_const_runs_only_when_something_reads_it() {
-    let plain = mono_of("func main() { println(\"hi\") }");
-    assert!(plain.unreached_consts.contains("COLOR_MODE__terminal"), "{:?}", plain.unreached_consts);
+    let plain = compiled("func main() { println(\"hi\") }");
+    let color_mode = const_id(&plain, "COLOR_MODE");
+    assert!(plain.mono.unreached_consts.contains(&color_mode), "{:?}", plain.mono.unreached_consts);
 
-    let styled = mono_of(
+    let styled = compiled(
         "import terminal
          func main() { terminal.set_color(terminal.ColorMode.Never) }",
     );
-    assert!(!styled.unreached_consts.contains("COLOR_MODE__terminal"), "{:?}", styled.unreached_consts);
+    let color_mode = const_id(&styled, "COLOR_MODE");
+    assert!(!styled.mono.unreached_consts.contains(&color_mode), "{:?}", styled.mono.unreached_consts);
 }

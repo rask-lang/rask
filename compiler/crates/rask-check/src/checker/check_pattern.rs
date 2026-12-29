@@ -522,6 +522,13 @@ impl TypeChecker {
         }
     }
 
+    /// The type of the module constant the pattern at `node` resolved to.
+    fn package_constant_type(&self, node: rask_ast::NodeId) -> Option<Type> {
+        let sym = self.resolved.symbols.get(*self.resolved.resolutions.get(&node)?)?;
+        let rask_resolve::SymbolKind::Constant { decl: Some(decl) } = sym.kind else { return None };
+        self.const_types.get(&decl).cloned()
+    }
+
     /// The value of the module constant the name at `node` resolved to,
     /// when its initializer settled one.
     pub(super) fn const_value_at(&self, node: rask_ast::NodeId) -> Option<&rask_ast::expr::Literal> {
@@ -684,6 +691,14 @@ impl TypeChecker {
                 {
                     self.check_constant_pattern(pattern, name, const_ty, scrutinee_ty, span);
                     return vec![];
+                }
+                // Another package's constant, `libpkg.LIMIT => …`, compares
+                // like a bare one.
+                if name.contains('.') {
+                    if let Some(const_ty) = self.package_constant_type(pattern.id) {
+                        self.check_constant_pattern(pattern, name, const_ty, scrutinee_ty, span);
+                        return vec![];
+                    }
                 }
                 // Qualified enum variant (e.g., "Status.Active") — match, don't bind
                 if name.contains('.') {

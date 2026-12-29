@@ -1751,18 +1751,17 @@ impl Interpreter {
                 }
 
                 // AN6: `field.has<A>()` on a reflect FieldInfo answers from
-                // the field's raw attachments (hidden `__attrs`), matched by
-                // annotation name. Mirrors the native lowering's constant.
+                // the field's attachments, matched by the declaration each
+                // resolved to. Mirrors the native lowering's constant.
                 if let Value::Struct(s) = &receiver {
                     let is_field_info = s.lock().unwrap().name == "FieldInfo";
                     if is_field_info && matches!(method.as_str(), "has" | "get") {
-                        if let Some(annotation) = type_args
-                            .as_ref()
-                            .and_then(|ta| ta.first())
-                            .and_then(|t| self.resolve_type_param(t).bare_name().map(str::to_string))
-                        {
+                        if let Some(written) = type_args.as_ref().and_then(|ta| ta.first()).map(|t| self.resolve_type_param(t)) {
+                            let annotation = written.to_string();
+                            let resolved = self.types.annotation_at(&written, expr.span);
                             let attrs = self.field_info_attrs(s);
-                            let found = attrs.iter().find(|a| a.is(&annotation));
+                            let found = resolved
+                                .and_then(|(_, decl)| attrs.iter().find(|a| a.declared == Some(decl)));
                             if method == "has" {
                                 return Ok(Value::Bool(found.is_some()));
                             }
@@ -1779,7 +1778,8 @@ impl Interpreter {
                                     expr.span,
                                 ));
                             };
-                            return Ok(self.annotation_record(&annotation, &attr.clone()));
+                            let id = resolved.map(|(id, _)| id);
+                            return Ok(self.annotation_record(&annotation, id, &attr.clone()));
                         }
                     }
                 }
@@ -3563,25 +3563,14 @@ impl Interpreter {
     /// what a default was. The declaration is consulted only for field types:
     /// `3` is an integer for `weight: i64` and a float for `scale: f64`, and
     /// the literal alone can't say which.
-    fn annotation_record(&self, annotation: &str, attr: &rask_ast::attr::Attr) -> Value {
-        let declared: Vec<(String, String)> = self
-            .struct_decls
-            .get(annotation)
-            .map(|d| {
-                d.fields
-                    .iter()
-                    .map(|f| (f.name.clone(), f.ty.bare_name().unwrap_or_default().to_string()))
-                    .collect()
-            })
-            .unwrap_or_default();
-
+    fn annotation_record(&self, annotation: &str, id: Option<rask_types::TypeId>, attr: &rask_ast::attr::Attr) -> Value {
+        let declared: &[(String, rask_types::Type)] = match id.and_then(|id| self.types.get(id)) {
+            Some(rask_types::TypeDef::Struct { fields, .. }) => fields,
+            _ => &[],
+        };
         let mut fields = IndexMap::new();
         for (name, value) in attr.labelled() {
-            let ty = declared
-                .iter()
-                .find(|(n, _)| n == name)
-                .map(|(_, t)| t.as_str())
-                .unwrap_or("");
+            let ty = declared.iter().find(|(n, _)| n == name).map(|(_, t)| t);
             fields.insert(name.to_string(), annotation_value(value, ty));
         }
         Value::Struct(Arc::new(Mutex::new(StructData {
@@ -3597,17 +3586,19 @@ impl Interpreter {
 /// The native side does the same in `rask-mir`'s `annotation_const`; both are
 /// driven off the declared type so `weight: f64 = 1` isn't an integer on one
 /// backend and a float on the other.
-fn annotation_value(value: &rask_ast::attr::AttrValue, ty: &str) -> Value {
+fn annotation_value(value: &rask_ast::attr::AttrValue, ty: Option<&rask_types::Type>) -> Value {
     use rask_ast::expr::Literal;
+    use rask_types::Type;
+    let float = |ty: Option<&Type>| match ty {
+        Some(Type::F32) => Some(FloatKind::F32),
+        Some(Type::F64) => Some(FloatKind::F64),
+        _ => None,
+    };
     match (value.literal(), ty) {
-        (Some(Literal::Bool(b)), "bool") => Value::Bool(b),
-        (Some(Literal::Float(f)), "f32" | "f64") => {
-            Value::Float(f, if ty == "f32" { FloatKind::F32 } else { FloatKind::F64 })
-        }
-        (Some(Literal::Int(n)), "f32" | "f64") => {
-            Value::Float(n as f64, if ty == "f32" { FloatKind::F32 } else { FloatKind::F64 })
-        }
-        (Some(Literal::Str(s)), "str" | "string") => Value::String(Arc::new(Mutex::new(s))),
+        (Some(Literal::Bool(b)), Some(Type::Bool)) => Value::Bool(b),
+        (Some(Literal::Float(f)), _) if float(ty).is_some() => Value::Float(f, float(ty).unwrap()),
+        (Some(Literal::Int(n)), _) if float(ty).is_some() => Value::Float(n as f64, float(ty).unwrap()),
+        (Some(Literal::Str(s)), Some(Type::String)) => Value::String(Arc::new(Mutex::new(s))),
         (Some(Literal::Int(n)), _) if i64::try_from(n).is_ok() => Value::int(n as i64),
         // An enum variant (`Color.Red`) or an array — kept as its written form
         // until annotation fields of those types are read back.

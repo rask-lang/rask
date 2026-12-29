@@ -125,13 +125,15 @@ pub struct Monomorphizer<'a> {
     /// entry, test runners, C exports, the error message main prints. Nothing
     /// in a body names them, so they are where liveness starts.
     pub roots: Vec<crate::FuncId>,
-    /// The program's entry points by name: `main` and the runner entries.
+    /// The program's entry point (`ResolvedProgram::entry`), when built.
+    pub entry: Option<crate::FuncId>,
+    /// The functions a test, bench or claim runner calls, by symbol.
     pub entries: HashMap<String, crate::FuncId>,
-    /// The stdlib's private consts, by their qualified names, with their
-    /// initializers: run only when reachable code reads one (#1622).
-    stdlib_consts: HashMap<String, Expr>,
+    /// The stdlib's private consts by declaration, with their initializers:
+    /// run only when reachable code reads one (#1622).
+    stdlib_consts: HashMap<NodeId, Expr>,
     /// Those a reachable body has read.
-    reached_consts: HashSet<String>,
+    reached_consts: HashSet<NodeId>,
     /// The key `hash`/`eq` each map-building call needs (`note_map_key_fns`).
     pub map_key_fns: HashMap<NodeId, crate::MapKeyFns>,
     /// The field defaults each decoded struct calls (`note_decode_defaults`).
@@ -139,14 +141,14 @@ pub struct Monomorphizer<'a> {
     /// Type → the `generate` that builds it as a claim input (type.claims/IN2).
     pub claim_generators: HashMap<rask_types::TypeId, crate::FuncId>,
     /// Type -> how it decodes through its own `decode` (`queue_decode_defaults`).
-    pub custom_decodes: HashMap<String, crate::CustomDecodeFn>,
+    pub custom_decodes: HashMap<rask_types::TypeId, crate::CustomDecodeFn>,
     /// Each generic instance a decode builds (`queue_decode_defaults`). The
     /// decoder fills `Outer<string>`'s `kids: Vec<Pair<T>>` with
     /// `Pair<string>`s that no expression names, so nothing else would give
     /// that instance a layout.
     pub decoded_instances: Vec<(rask_types::TypeId, Vec<Type>)>,
     /// Type -> its `__encode_json` (`queue_custom_encodes`).
-    pub custom_encodes: HashMap<String, crate::FuncId>,
+    pub custom_encodes: HashMap<rask_types::TypeId, crate::FuncId>,
     /// Type -> its own `debug`, for each type a derived debug renders as a
     /// part (`note_debug_parts`).
     pub own_debugs: HashMap<Type, crate::FuncId>,
@@ -445,6 +447,7 @@ impl<'a> Monomorphizer<'a> {
             too_deep: None,
             results: Vec::new(),
             roots: Vec::new(),
+            entry: None,
             entries: HashMap::new(),
             stdlib_consts: HashMap::new(),
             reached_consts: HashSet::new(),
@@ -656,8 +659,8 @@ impl<'a> Monomorphizer<'a> {
     pub fn add_module_const_roots(&mut self) {
         for decl in self.decls {
             if let DeclKind::Const(c) = &decl.kind {
-                if rask_stdlib::is_stdlib_span(decl.span) && !c.is_pub {
-                    self.stdlib_consts.insert(c.name.clone(), c.init.clone());
+                if rask_stdlib::is_stdlib_span(decl.span) && !c.is_pub && self.typed.is_some() {
+                    self.stdlib_consts.insert(decl.id, c.init.clone());
                     continue;
                 }
                 let init = c.init.clone();
@@ -668,22 +671,21 @@ impl<'a> Monomorphizer<'a> {
 
     /// The stdlib consts nothing reachable reads: their initializers aren't
     /// run at startup. Complete once `run` has finished.
-    pub fn unreached_consts(&self) -> HashSet<String> {
-        self.stdlib_consts
-            .keys()
-            .filter(|name| !self.reached_consts.contains(*name))
-            .cloned()
-            .collect()
+    pub fn unreached_consts(&self) -> HashSet<NodeId> {
+        self.stdlib_consts.keys().filter(|decl| !self.reached_consts.contains(*decl)).copied().collect()
     }
 
-    /// `name` read in a reachable body: a stdlib const is reached, and what
-    /// its initializer calls with it.
-    fn reach_const(&mut self, name: &str) {
-        if self.reached_consts.contains(name) {
+    /// The name at `node` read in a reachable body: the stdlib const it
+    /// resolved to is reached, and what its initializer calls with it.
+    fn reach_const(&mut self, node: NodeId) {
+        let Some(typed) = self.typed else { return };
+        let Some(sym) = typed.resolutions.get(&node).and_then(|s| typed.symbols.get(*s)) else { return };
+        let rask_resolve::SymbolKind::Constant { decl: Some(decl) } = sym.kind else { return };
+        if self.reached_consts.contains(&decl) {
             return;
         }
-        let Some(init) = self.stdlib_consts.get(name).cloned() else { return };
-        self.reached_consts.insert(name.to_string());
+        let Some(init) = self.stdlib_consts.get(&decl).cloned() else { return };
+        self.reached_consts.insert(decl);
         self.visit_expr(&init);
     }
 
@@ -843,16 +845,19 @@ impl<'a> Monomorphizer<'a> {
         }
     }
 
-    /// Seed the work queue with main()
-    pub fn add_entry(&mut self, name: &str) -> bool {
-        if self.fn_table.contains_key(name) {
-            let id = self.enqueue_root(name.to_string());
-            self.entries.extend(id.map(|id| (name.to_string(), id)));
-            self.add_entry_error_message_roots(name);
-            true
-        } else {
-            false
+    /// Seed the work queue with the program's entry point: the function the
+    /// resolver picked (`main`, or the one marked `@entry`). False when there
+    /// is none, or a runner took its place and it isn't in the program.
+    pub fn add_entry(&mut self, decl: Option<NodeId>) -> bool {
+        let Some(decl) = decl else { return false };
+        let Some(symbol) = self.symbols.by_decl.get(&decl).cloned() else { return false };
+        if !self.fn_table.contains_key(&symbol) {
+            return false;
         }
+        let Some(id) = self.enqueue_root(symbol.clone()) else { return false };
+        self.entry = Some(id);
+        self.add_entry_error_message_roots(&symbol);
+        true
     }
 
     /// struct.targets/EX4: an error out of main is printed before the process
@@ -1265,6 +1270,15 @@ impl<'a> Monomorphizer<'a> {
         self.queue_decode_defaults(&ok, &mut HashSet::new());
     }
 
+    /// The symbol of the method desugar wrote on type `id` as `method` (a
+    /// decode default, a decode or encode adapter), found through the
+    /// checker's record of the type's methods.
+    fn generated_method(&self, id: rask_types::TypeId, method: &str) -> Option<String> {
+        let typed = self.typed?;
+        let decl = typed.types.method_body(&Type::Named(id), method, None)?;
+        self.bound_symbols.get(&decl).cloned()
+    }
+
     fn queue_decode_defaults(&mut self, ty: &Type, seen: &mut HashSet<Type>) {
         let Some(typed) = self.typed else { return };
         match ty {
@@ -1289,18 +1303,16 @@ impl<'a> Monomorphizer<'a> {
                 // A type that decodes through its own `decode` is read as its
                 // wire type and handed to the adapter; its fields aren't read.
                 if let Some(custom) = typed.types.custom_decode(*id).cloned() {
-                    let name = typed.types.type_name(*id);
-                    let adapter = format!("{name}_{}", rask_ast::decl::field_attrs::DECODE_ADAPTER);
-                    if self.method_table.contains_key(&adapter) {
+                    if let Some(adapter) = self.generated_method(*id, rask_ast::decl::field_attrs::DECODE_ADAPTER) {
                         if let Some(adapter) = self.enqueue(adapter, Vec::new()) {
-                            self.custom_decodes.insert(name, crate::CustomDecodeFn { wire: custom.wire.clone(), adapter });
+                            self.custom_decodes.insert(*id, crate::CustomDecodeFn { wire: custom.wire.clone(), adapter });
                         }
                     }
                     self.queue_decode_defaults(&custom.wire, seen);
                     return;
                 }
-                let (name, fields) = match typed.types.get(*id) {
-                    Some(rask_types::TypeDef::Struct { name, fields, .. }) => (name, fields),
+                let fields = match typed.types.get(*id) {
+                    Some(rask_types::TypeDef::Struct { fields, .. }) => fields,
                     // An enum's payloads are built too (claims only; a decode
                     // never reaches one).
                     Some(rask_types::TypeDef::Enum { variants, .. }) => {
@@ -1320,11 +1332,8 @@ impl<'a> Monomorphizer<'a> {
                     _ => return,
                 };
                 for (field, field_ty) in fields {
-                    let method = format!(
-                        "{name}_{}",
-                        rask_ast::decl::field_attrs::decode_default_method(field)
-                    );
-                    if self.method_table.contains_key(&method) {
+                    let method = rask_ast::decl::field_attrs::decode_default_method(field);
+                    if let Some(method) = self.generated_method(*id, &method) {
                         if let Some(f) = self.enqueue(method, Vec::new()) {
                             self.decode_defaults.insert((rask_layout::LayoutKey::of(*id), field.clone()), f);
                         }
@@ -1355,14 +1364,14 @@ impl<'a> Monomorphizer<'a> {
                 let arg_tys: Vec<Type> = args.iter().map(|rask_types::GenericArg::Type(t)| t.as_ref().clone()).collect();
                 let subst: HashMap<String, Type> = params.iter().cloned().zip(arg_tys.iter().cloned()).collect();
                 let held: Vec<Type> = match def {
-                    rask_types::TypeDef::Struct { name, fields, .. } => {
+                    rask_types::TypeDef::Struct { fields, .. } => {
                         // Each field default at these arguments: the instance's
                         // own, which the decoder calls for this layout.
                         let bindings: Vec<TypeBinding> =
                             params.iter().zip(&arg_tys).map(|(p, t)| TypeBinding::new(p.clone(), t.clone())).collect();
                         for (field, _) in fields {
-                            let method = format!("{name}_{}", rask_ast::decl::field_attrs::decode_default_method(field));
-                            if self.method_table.contains_key(&method) {
+                            let method = rask_ast::decl::field_attrs::decode_default_method(field);
+                            if let Some(method) = self.generated_method(*base, &method) {
                                 if let Some(instance) = self.enqueue(method, bindings.clone()) {
                                     let key = rask_layout::LayoutKey { id: *base, args: arg_tys.clone() };
                                     self.decode_defaults.insert((key, field.clone()), instance);
@@ -1437,11 +1446,9 @@ impl<'a> Monomorphizer<'a> {
                 // Written through its own `encode`: its fields aren't written,
                 // and what `encode` returns is queued when the adapter runs.
                 if typed.types.custom_encode(*id).is_some() {
-                    let name = typed.types.type_name(*id);
-                    let adapter = format!("{name}_{}", rask_ast::decl::field_attrs::ENCODE_ADAPTER);
-                    if self.method_table.contains_key(&adapter) {
+                    if let Some(adapter) = self.generated_method(*id, rask_ast::decl::field_attrs::ENCODE_ADAPTER) {
                         if let Some(adapter) = self.enqueue(adapter, Vec::new()) {
-                            self.custom_encodes.insert(name, adapter);
+                            self.custom_encodes.insert(*id, adapter);
                         }
                     }
                     return;
@@ -2275,8 +2282,8 @@ impl<'a> Monomorphizer<'a> {
             // nothing emitted it and MIR lowering reported the name as an
             // unresolved variable.
             ExprKind::Ident(_) | ExprKind::GenericName { .. } => {
-                if let ExprKind::Ident(name) = &expr.kind {
-                    self.reach_const(name);
+                if let ExprKind::Ident(_) = &expr.kind {
+                    self.reach_const(expr.id);
                 }
                 // A generic one is instantiated where it's named: the checker
                 // recorded its type arguments under this node, the same as for

@@ -220,7 +220,7 @@ pub fn expand(
             }
         }
 
-        package_scope::qualify_references(unit.decls, &exports, &HashSet::new());
+        package_scope::qualify_references(unit.decls, &exports);
         let mut leftover = Leftover { exports: &exports, found: Vec::new() };
         rewrite::rewrite_decls(unit.decls, &mut leftover);
         for (alias, name, span) in leftover.found {

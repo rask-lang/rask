@@ -91,12 +91,13 @@ pub enum Desugaring<'a> {
 pub fn desugar(decls: &mut Vec<Decl>, what: Desugaring) -> DesugarOutput {
     match what {
         Desugaring::Program { stdlib, packages } => {
-            desugar_inner_from(decls, stdlib, packages, DESUGAR_ID_BASE, DEFAULT_ARGS_ID_BASE)
+            desugar_inner_from(decls, stdlib, packages, false, DESUGAR_ID_BASE, DEFAULT_ARGS_ID_BASE)
         }
         Desugaring::Stdlib => desugar_inner_from(
             decls,
             &[],
             &rask_ast::package::Packages::default(),
+            true,
             STDLIB_DESUGAR_ID_BASE,
             STDLIB_DEFAULT_ARGS_ID_BASE,
         ),
@@ -136,6 +137,7 @@ fn desugar_inner_from(
     decls: &mut Vec<Decl>,
     stdlib: &[Decl],
     packages: &rask_ast::package::Packages,
+    decls_are_stdlib: bool,
     id_base: u32,
     default_args_id_base: u32,
 ) -> DesugarOutput {
@@ -164,10 +166,11 @@ fn desugar_inner_from(
     // Workaround until methods get type.gradual/GC1's per-type copies (#2585).
     generalize::generalize_inferred_method_params(decls);
 
-    let mut desugarer = Desugarer::new(id_base);
-    desugarer.binary_sizes = binary_methods::sizes(decls);
-    desugarer.scan_error_message_types(decls, stdlib);
+    let mut desugarer = Desugarer::new(id_base, scope::Scope::new(decls, packages));
+    desugarer.binary_sizes = binary_methods::sizes(decls, &desugarer.scope);
+    desugarer.scan_error_message_types(decls, stdlib, decls_are_stdlib);
     for (index, decl) in decls.iter_mut().enumerate() {
+        desugarer.package = packages.at(decl.span);
         desugarer.injected_methods = injected.get(&index).cloned().unwrap_or_default();
         desugarer.desugar_decl(decl);
     }
@@ -185,14 +188,18 @@ fn desugar_inner_from(
 
     // AN3: an annotation attachment gets its declared defaults filled the same
     // way a struct literal does, so every later reader sees a complete one.
-    annotation_defaults::fill_annotation_defaults(decls);
+    annotation_defaults::fill_annotation_defaults(decls, packages);
 
     output
 }
 
 /// The desugaring context.
-struct Desugarer {
+struct Desugarer<'a> {
     next_id: u32,
+    /// Which declaration a type name means, from `package`.
+    scope: scope::Scope<'a>,
+    /// The package of the declaration being walked.
+    package: Option<rask_ast::package::PackageId>,
     /// Positions in the current `extend` block whose method body was copied out
     /// of an interface's default (TD2). Those bodies carry the interface's own NodeIds,
     /// and `node_types` is keyed by id — two conformers sharing them would
@@ -210,145 +217,126 @@ struct Desugarer {
     operator_calls: std::collections::HashSet<rask_ast::NodeId>,
     /// `format(…)` calls rewritten into string building — see `DesugarOutput`.
     format_calls: Vec<rask_ast::Span>,
-    /// Type names known to implement `Error` (ER37). Every enum qualifies —
-    /// ER6 derives `message()` for all of them — plus any struct that writes
-    /// one by hand. A single-payload variant whose payload is in this set
-    /// auto-delegates to `inner.message()`.
-    error_message_types: std::collections::HashSet<String>,
-    /// The stdlib's types with a `message()`.
-    stdlib_message_types: std::collections::HashSet<String>,
-    /// Struct and enum names the program declares.
-    declared_types: std::collections::HashSet<String>,
-    /// Types that spell out `message()` themselves, in the declaration body or
-    /// in an `extend` block. ER6's derive skips these: a hand-written message
-    /// is the override, so generating one alongside it would shadow the prose
-    /// the author wrote.
-    hand_written_message: std::collections::HashSet<String>,
+    /// The enums ER6 derives a `message()` for, by declaration.
+    derives_message: std::collections::HashSet<NodeId>,
+    /// The single-payload variants whose payload type has a `message()`
+    /// (ER37): their message delegates to `inner.message()`. By enum
+    /// declaration and variant name.
+    delegating_variants: std::collections::HashSet<(NodeId, String)>,
     /// Each `@binary` struct's size in bits: `T.SIZE` and `T.SIZE_BITS` are
     /// these numbers (type.binary/G4).
-    binary_sizes: std::collections::HashMap<String, u32>,
+    binary_sizes: std::collections::HashMap<scope::Key, u32>,
 }
 
-impl Desugarer {
-    fn new(start_id: u32) -> Self {
+impl<'a> Desugarer<'a> {
+    fn new(start_id: u32, scope: scope::Scope<'a>) -> Self {
         Self {
             next_id: start_id,
+            scope,
+            package: None,
             injected_methods: std::collections::HashSet::new(),
             renumber: false,
             errors: Vec::new(),
             operator_calls: std::collections::HashSet::new(),
             format_calls: Vec::new(),
-            error_message_types: std::collections::HashSet::new(),
-            stdlib_message_types: std::collections::HashSet::new(),
-            declared_types: std::collections::HashSet::new(),
-            hand_written_message: std::collections::HashSet::new(),
+            derives_message: std::collections::HashSet::new(),
+            delegating_variants: std::collections::HashSet::new(),
             binary_sizes: std::collections::HashMap::new(),
         }
     }
 
-    /// Work out, before anything is generated, which types will end up with a
-    /// `message()` and which of those wrote it themselves. Purely syntactic —
-    /// desugaring runs before there is a type table to ask.
+    /// Work out, before anything is generated, which enums get a derived
+    /// `message()` and which of their variants delegate to their payload's.
+    /// Purely syntactic: desugaring runs before there is a type table to ask.
     ///
-    /// `error_message_types` has to be exactly the set that ends up with one,
-    /// because ER37 reads it to decide whether a single-payload variant
-    /// delegates: `Auth(AuthError)` renders as `inner.message()` only if
-    /// `AuthError` has one. Listing a type that never gets a `message()` would
-    /// generate a call to a method nobody declares.
+    /// A variant delegates only if its payload type ends up with a
+    /// `message()`: `Auth(AuthError)` renders as `inner.message()` only if
+    /// `AuthError` has one, or the call names a method nobody declares.
+    /// Types are told apart by who declares them (`scope::Key`), and a
+    /// payload's name is looked up from the enum's own package: a dependency's
+    /// `Oops` without a `message()` is not the program's `Oops` that has one.
     ///
-    /// The stdlib's types go in `stdlib_message_types`: `Read(IoError)`
-    /// delegates because the stdlib declares `IoError.message()`. A program
-    /// that declares its own `ParseError` means its own, so that set only
-    /// answers for names the program doesn't declare.
-    fn scan_error_message_types(&mut self, decls: &[Decl], stdlib: &[Decl]) {
-        let has_message = |methods: &[FnDecl]| methods.iter().any(|m| m.name == "message");
-
-        // Every stdlib enum with variants has one (ER6 derives it where the
-        // stdlib didn't write it), and so does a struct with a `message` method.
-        for decl in stdlib {
-            let named = match &decl.kind {
-                DeclKind::Enum(e) if !e.variants.is_empty() => Some(e.name.clone()),
-                DeclKind::Struct(s) if has_message(&s.methods) => Some(s.name.clone()),
-                DeclKind::Impl(i) if has_message(&i.methods) => i.target_ty.name(),
-                _ => None,
-            };
-            self.stdlib_message_types.extend(named);
-        }
-        for decl in decls {
-            match &decl.kind {
-                DeclKind::Enum(e) => _ = self.declared_types.insert(e.name.clone()),
-                DeclKind::Struct(s) => _ = self.declared_types.insert(s.name.clone()),
-                _ => {}
-            }
-        }
-
-        for decl in decls {
-            match &decl.kind {
-                DeclKind::Enum(e) => {
-                    if has_message(&e.methods) {
-                        self.hand_written_message.insert(e.name.clone());
+    /// Every enum with variants gets one, written or derived. ER6 derives it
+    /// for all of them; it used to run only for enums some signature named as
+    /// the error side of a `T or E`, which made a method the type either has or
+    /// hasn't depend on an unrelated function elsewhere in the file (#1249).
+    /// Two ways out: a hand-written `message()` is the override, so the derive
+    /// stands aside rather than shadowing it; and an enum with no variants has
+    /// no values to describe (the stdlib's `Option` and `Result` declarations
+    /// only carry docs). A struct has one only if it writes it.
+    ///
+    /// `decls_are_stdlib` is true when `decls` is the stdlib itself.
+    fn scan_error_message_types(
+        &mut self,
+        decls: &[Decl],
+        stdlib: &[Decl],
+        decls_are_stdlib: bool,
+    ) {
+        use std::collections::HashSet;
+        let scope = &self.scope;
+        let wrote_message = |methods: &[FnDecl]| methods.iter().any(|m| m.name == "message");
+        let mut declared: HashSet<scope::Key> = HashSet::new();
+        let mut hand_written: HashSet<scope::Key> = HashSet::new();
+        // Every enum, and whether it is one of `decls` (the ones this run
+        // desugars).
+        let mut enums: Vec<(scope::Key, &Decl, bool)> = Vec::new();
+        for (list, is_stdlib, own) in [(stdlib, true, false), (decls, decls_are_stdlib, true)] {
+            for decl in list {
+                match &decl.kind {
+                    DeclKind::Enum(e) => {
+                        let key = scope.key(decl, is_stdlib, &e.name);
+                        declared.insert(key.clone());
+                        if wrote_message(&e.methods) {
+                            hand_written.insert(key.clone());
+                        }
+                        enums.push((key, decl, own));
                     }
-                }
-                DeclKind::Struct(s) => {
-                    if has_message(&s.methods) {
-                        self.error_message_types.insert(s.name.clone());
-                        self.hand_written_message.insert(s.name.clone());
-                    }
-                }
-                DeclKind::Impl(i) => {
-                    if has_message(&i.methods) {
-                        if let Some(name) = i.target_ty.name() {
-                            self.error_message_types.insert(name.clone());
-                            self.hand_written_message.insert(name);
+                    DeclKind::Struct(s) => {
+                        let key = scope.key(decl, is_stdlib, &s.name);
+                        declared.insert(key.clone());
+                        if wrote_message(&s.methods) {
+                            hand_written.insert(key);
                         }
                     }
-                }
-                _ => {}
-            }
-        }
-
-        // Second pass: an enum gets a `message()` if it wrote one, or if the
-        // derive will run for it. `derives_message` needs `hand_written_message`
-        // filled, which is why it isn't the loop above.
-        for decl in decls {
-            if let DeclKind::Enum(e) = &decl.kind {
-                if self.hand_written_message.contains(&e.name) || self.derives_message(e) {
-                    self.error_message_types.insert(e.name.clone());
+                    DeclKind::Impl(i) if wrote_message(&i.methods) => {
+                        if let Some(name) = i.target_ty.name() {
+                            hand_written.insert(scope.key(decl, is_stdlib, &name));
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
-    }
 
-    /// Does this payload type have a `message()` (ER37)? The program's own
-    /// declaration of the name answers first; otherwise a qualified
-    /// `io.IoError` is the stdlib's `IoError`, or a dependency's type.
-    fn has_message(&self, ty: &rask_ast::ty::TypeExpr) -> bool {
-        if let Some(name) = ty.name().filter(|n| self.declared_types.contains(n)) {
-            return self.error_message_types.contains(&name);
+        let mut with_message = hand_written.clone();
+        for (key, decl, own) in &enums {
+            let DeclKind::Enum(e) = &decl.kind else { continue };
+            if e.variants.is_empty() {
+                continue;
+            }
+            with_message.insert(key.clone());
+            if *own && !hand_written.contains(key) {
+                self.derives_message.insert(decl.id);
+            }
         }
-        ty.last_segment().is_some_and(|n| {
-            self.stdlib_message_types.contains(n) || self.error_message_types.contains(n)
-        })
-    }
 
-    /// Should ER6's derive run for this enum?
-    ///
-    /// Every enum, is the answer — ER6 doesn't condition it on anything. It
-    /// used to run only for enums some signature named as the error side of a
-    /// `T or E`, which made a method the type either has or hasn't depend on an
-    /// unrelated function elsewhere in the file: constructing an error to log
-    /// it or to test it compiled or didn't depending on whether a never-called
-    /// function mentioned the type (#1249).
-    ///
-    /// Two ways out. A hand-written `message()` is the override, so the derive
-    /// stands aside rather than shadowing it. And an enum with no variants has
-    /// no values to describe: the stdlib's `Option` and `Result` declarations
-    /// are such, only there to carry docs, and a `message` on them was a match
-    /// with no arms against the variants the checker gives them. An enum
-    /// carrying a `@resource` is no exception — the derived method borrows
-    /// `self`, so what its arms bind are views the body doesn't owe anything for.
-    fn derives_message(&self, e: &EnumDecl) -> bool {
-        !e.variants.is_empty() && !self.hand_written_message.contains(&e.name)
+        let has = |k: &scope::Key| declared.contains(k);
+        for (_, decl, _) in &enums {
+            if !self.derives_message.contains(&decl.id) {
+                continue;
+            }
+            let DeclKind::Enum(e) = &decl.kind else { continue };
+            let at = scope.packages.at(decl.span);
+            for variant in &e.variants {
+                let [field] = variant.fields.as_slice() else { continue };
+                let Some(name) = field.ty.name() else { continue };
+                let path: Vec<String> = name.split('.').map(str::to_string).collect();
+                let payload = scope.type_at(at, &path, path.len() - 1, has);
+                if payload.is_some_and(|k| with_message.contains(&k)) {
+                    self.delegating_variants.insert((decl.id, variant.name.clone()));
+                }
+            }
+        }
     }
 
     fn fresh_id(&mut self) -> NodeId {
@@ -361,7 +349,7 @@ impl Desugarer {
         match &mut decl.kind {
             DeclKind::Fn(f) => self.desugar_fn(f),
             DeclKind::Struct(s) => self.desugar_struct(s),
-            DeclKind::Enum(e) => self.desugar_enum(e),
+            DeclKind::Enum(e) => self.desugar_enum(e, decl.id),
             DeclKind::Interface(t) => self.desugar_interface(t),
             DeclKind::Impl(i) => self.desugar_impl(i),
             DeclKind::Const(c) => {
@@ -489,11 +477,11 @@ impl Desugarer {
         }
     }
 
-    fn desugar_enum(&mut self, e: &mut EnumDecl) {
+    fn desugar_enum(&mut self, e: &mut EnumDecl, decl_id: NodeId) {
         // ER6: an error enum satisfies the `Error` bound with nothing written.
-        // See `derives_message` for which enums that means.
-        if self.derives_message(e) {
-            if let Some(method) = self.generate_message_method(e) {
+        // See `scan_error_message_types` for which enums that means.
+        if self.derives_message.contains(&decl_id) {
+            if let Some(method) = self.generate_message_method(e, decl_id) {
                 e.methods.push(method);
             }
         }
@@ -503,12 +491,12 @@ impl Desugarer {
     }
 
     /// Generate `func message(self) -> string` from @message annotations.
-    fn generate_message_method(&mut self, e: &EnumDecl) -> Option<FnDecl> {
+    fn generate_message_method(&mut self, e: &EnumDecl, decl_id: NodeId) -> Option<FnDecl> {
         let sp = Span::new(0, 0);
         let mut arms = Vec::new();
 
         for variant in &e.variants {
-            let template = self.extract_message_template(variant);
+            let template = self.extract_message_template(decl_id, variant);
 
             // Build pattern bindings for this variant
             let field_patterns: Vec<Pattern> = if variant.fields.is_empty() {
@@ -607,7 +595,7 @@ impl Desugarer {
     ///   2. single payload implementing `Error` → delegate to `inner.message()`,
     ///   3. ER6 fallback: humanized variant name, with payloads interpolated.
     /// Every variant resolves — there is no uncovered case.
-    fn extract_message_template(&mut self, variant: &rask_ast::decl::Variant) -> MessageTemplate {
+    fn extract_message_template(&mut self, decl_id: NodeId, variant: &rask_ast::decl::Variant) -> MessageTemplate {
         // ER36: explicit @message("template") on the variant wins.
         if let Some(written) = rask_ast::attr::find(&variant.attrs, "message")
             .and_then(|a| a.positional())
@@ -621,7 +609,7 @@ impl Desugarer {
             return MessageTemplate::Format(expr);
         }
         // ER37: single payload that implements Error delegates to it.
-        if variant.fields.len() == 1 && self.has_message(&variant.fields[0].ty) {
+        if self.delegating_variants.contains(&(decl_id, variant.name.clone())) {
             return MessageTemplate::Delegate(variant.fields[0].name.clone());
         }
         // ER6: humanized variant name, interpolating any payload fields.
@@ -815,7 +803,12 @@ impl Desugarer {
         // G4: `T.SIZE` and `T.SIZE_BITS` on a `@binary` struct are numbers the
         // layout already decided.
         if let ExprKind::Field { object, field, .. } = &expr.kind {
-            let bits = object.name().and_then(|n| self.binary_sizes.get(n).copied());
+            let bits = written_path(object).and_then(|name| {
+                let path: Vec<String> = name.split('.').map(str::to_string).collect();
+                let has = |k: &scope::Key| self.binary_sizes.contains_key(k);
+                let key = self.scope.type_at(self.package, &path, path.len() - 1, has)?;
+                self.binary_sizes.get(&key).copied()
+            });
             let value = match (bits, field.as_str()) {
                 (Some(bits), "SIZE") => Some(bits.div_ceil(8)),
                 (Some(bits), "SIZE_BITS") => Some(bits),

@@ -340,14 +340,7 @@ impl TypeChecker {
         self.per_decl(decls, Self::validate_interface_signature_names);
         self.propagate_resource_linearity();
         self.auto_derive_interfaces();
-        let annotations: Vec<String> = decls
-            .iter()
-            .filter_map(|d| match &d.kind {
-                DeclKind::Annotation(a) => Some(a.name.clone()),
-                _ => None,
-            })
-            .collect();
-        self.write_derived_methods(&annotations);
+        self.write_derived_methods();
 
         // GC1/GC2: Pre-register type vars for functions with inferred params/returns
         self.per_decl(decls, Self::pre_register_inferred_fns);
@@ -585,7 +578,6 @@ impl TypeChecker {
             // The restricted shape (AN1) is enforced in annotations.rs.
             DeclKind::Annotation(a) => {
                 self.check_declared_type_name(&a.name, "annotation", decl.span, false);
-                self.annotation_types.insert(a.name.clone());
                 let s = rask_ast::decl::StructDecl {
                     name: a.name.clone(),
                     type_params: vec![],
@@ -595,14 +587,9 @@ impl TypeChecker {
                     attrs: vec![],
                     doc: a.doc.clone(),
                 };
-                // A dependency's annotation still arrives renamed
-                // (`validate_liba`), and every package's code spells it that
-                // way, so it is registered outside any package. Goes when
-                // annotations are scoped per package like types (#2282).
-                let package = self.types.package.take();
                 let id = self.register_struct(&s);
-                self.types.package = package;
                 self.types.record_method_decl(id, decl.id);
+                self.types.record_annotation(id, decl.id);
             }
             DeclKind::TypeAlias(a) => {
                 self.check_declared_type_name(&a.name, "type alias", decl.span, false);

@@ -196,9 +196,9 @@ impl Rounds {
         self.templates.iter().chain(&self.copies).cloned().collect()
     }
 
-    /// Every copy of a program template, by declaration id.
+    /// Every copy, the program's and the stdlib's, by declaration id.
     pub fn copy_ids(&self) -> HashSet<NodeId> {
-        self.copies.iter().map(|d| d.id).collect()
+        self.copies.iter().chain(&self.library_copies).map(|d| d.id).collect()
     }
 
     /// Copies of stdlib templates, resolved with the stdlib's bodies and
@@ -1258,9 +1258,11 @@ impl ItemFacts<'_> {
         if method != "get" || !self.is_item(object) {
             return None;
         }
-        let annotation = args.first()?.bare_name()?;
+        let written = args.first()?;
+        let (_, decl) = self.types.annotation_at(written, call.span)?;
+        let annotation = written.to_string();
         let Item::Field(fact, _) = self.it else { return None };
-        let Some(attr) = fact.attrs.iter().find(|a| a.is(annotation)) else {
+        let Some(attr) = fact.attrs.iter().find(|a| a.declared == Some(decl)) else {
             if !self.report {
                 return None;
             }
@@ -1326,10 +1328,13 @@ impl Rewrite for ItemFacts<'_> {
             ExprKind::Field { object, field, .. } => self.annotation_read(object, field),
             ExprKind::MethodCall { object, method, type_args: Some(args), .. } if self.is_item(object) => {
                 match (method.as_str(), self.it) {
-                    ("has", Item::Field(fact, _)) => {
-                        let annotation = args.first().and_then(TypeExpr::bare_name);
-                        annotation.map(|a| ExprKind::Bool(fact.attrs.iter().any(|attr| attr.is(a))))
-                    }
+                    ("has", Item::Field(fact, _)) => args.first().map(|written| {
+                        // By declaration, as desugar resolved each attachment:
+                        // two packages' `validate` are two annotations. A name
+                        // that reaches no annotation is false: nothing carries it.
+                        let decl = self.types.annotation_at(written, e.span).map(|(_, decl)| decl);
+                        ExprKind::Bool(decl.is_some() && fact.attrs.iter().any(|attr| attr.declared == decl))
+                    }),
                     ("is", Item::Param(p)) => {
                         args.first().map(|t| {
                             // A name that resolves to no type is false:

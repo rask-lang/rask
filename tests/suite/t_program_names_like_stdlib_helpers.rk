@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A program declaration named like one of the stdlib's private helpers is the
+// program's own, and the stdlib module keeps calling its helper.
+//
+// hex.rk has `hex_digit`/`hex_nibble`, json.rk `write_indent`, fs.rk
+// `RawBytes`, cli.rk `OptionSpec`, collections.rk `ORDERED_MAP_PACK_MIN`, all
+// without `public`. The program's versions here have different shapes, so a
+// mix-up fails to compile or prints the wrong thing.
+
+import json
+import hex
+import collections.OrderedMap
+
+func hex_digit(s: string) -> string {
+    return "mine"
+}
+
+func hex_nibble() -> i64 {
+    return 7
+}
+
+func write_indent(n: i64) -> i64 {
+    return n * 2
+}
+
+struct RawBytes {
+    tag: string
+}
+
+struct OptionSpec {
+    z: bool
+}
+
+const ORDERED_MAP_PACK_MIN: string = "mine"
+
+test "the program's names answer with the program's declarations" {
+    assert hex_digit("x") == "mine"
+    assert hex_nibble() == 7
+    assert write_indent(4) == 8
+    assert RawBytes(tag: "t").tag == "t"
+    assert OptionSpec(z: true).z
+    assert ORDERED_MAP_PACK_MIN == "mine"
+}
+
+test "the stdlib modules still reach their own helpers" {
+    assert hex.encode(Vec.from([255u8, 1u8])) == "ff01"
+    assert hex.decode("ff01")! == Vec.from([255u8, 1u8])
+    assert json.encode_pretty(Vec.from([1, 2])) == "[\n  1,\n  2\n]"
+}
+
+// OrderedMap.remove reads collections.rk's `ORDERED_MAP_PACK_MIN: usize` once
+// enough holes pile up. Consts were held by name below the checker, so it read
+// the program's string instead.
+test "a stdlib body reads its own const, not the program's namesake" {
+    mut m = OrderedMap<i64, i64>.new()
+    for i in 0..40 {
+        m.insert(i, i * 10)
+    }
+    for i in 0..30 {
+        m.remove(i)
+    }
+    assert m.len() == 10
+    assert (m.get(35) ?? 0) == 350
+}

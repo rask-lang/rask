@@ -15,11 +15,12 @@ use crate::{output, Format};
 /// here, so a cfg built afterwards for codegen came too late and every
 /// cross-compile took the host's branch (#1315).
 fn run_pipeline(path: &str, format: Format, cfg: &rask_compiler::CfgConfig) -> (rask_compiler::CompileResult, Option<String>) {
-    run_pipeline_with(path, format, cfg, |_, _| {})
+    let config = crate::compiler_config(cfg.clone());
+    finish_pipeline(path, format, rask_compiler::compile_file(path, &config))
 }
 
-/// `run_pipeline` with a rewrite of the declarations before lowering — how
-/// test blocks become functions.
+/// `run_pipeline` for a test runner: `transform` makes the test blocks
+/// functions.
 fn run_pipeline_with(
     path: &str,
     format: Format,
@@ -27,7 +28,14 @@ fn run_pipeline_with(
     transform: impl FnOnce(&mut Vec<rask_ast::decl::Decl>, &rask_check::TypedProgram),
 ) -> (rask_compiler::CompileResult, Option<String>) {
     let config = crate::compiler_config(cfg.clone());
-    let output = rask_compiler::compile_file_with(path, &config, transform);
+    finish_pipeline(path, format, rask_compiler::compile_file_with(path, &config, transform))
+}
+
+fn finish_pipeline(
+    path: &str,
+    format: Format,
+    output: rask_compiler::PipelineOutput<rask_compiler::CompileResult>,
+) -> (rask_compiler::CompileResult, Option<String>) {
 
     // Build source_files for display
     let source_files: Vec<(std::path::PathBuf, String)> = if !output.source_files.is_empty() {
@@ -224,8 +232,8 @@ pub fn cmd_dump_mir(path: &str, format: Format, release: bool, target: Option<&s
 pub fn cmd_test_dump_mir(path: &str, filter: Option<&str>, format: Format, target: Option<&str>) {
     let cfg = target_cfg_or_exit(target, false);
     let mut tests = Vec::new();
-    let (result, source) = run_pipeline_with(path, format, &cfg, |decls, typed| {
-        tests = rask_compiler::runners::extract_tests(decls, typed.entry, filter);
+    let (result, source) = run_pipeline_with(path, format, &cfg, |decls, _| {
+        tests = rask_compiler::runners::extract_tests(decls, filter);
     });
     if tests.is_empty() {
         eprintln!("{}: no runtime tests in {} to lower", output::error_label(), path);

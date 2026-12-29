@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 //! The declaration rewrites behind `emit::Entry::Tests` and `Entry::Benches`.
 //!
-//! Each `test`/`benchmark` block becomes a plain function, and a synthetic
-//! `main` calls every one so monomorphization keeps them. Codegen's runner
-//! replaces that `main` as the entry point. Both run between the check and
-//! monomorphization, through `compile_file_with`'s hook.
+//! Each `test`/`benchmark` block becomes a plain function marked as a runner
+//! entry, which monomorphization takes as a root (`Roots::Runner`). Codegen
+//! builds the runner that calls them; it is the program's entry point, and
+//! the program's own `main` is an ordinary function. Both run between the
+//! check and monomorphization, through `compile_file_with`'s hook.
 
 use rask_ast::decl::{Decl, DeclKind, FnDecl};
 use rask_ast::stmt::Stmt;
-use rask_ast::{NodeId, Span};
 
 /// Turn `test` blocks into `test#N` functions, named so no program
 /// function can be spelled the same. Returns `(display name,
 /// function name)` for each test that matches `filter`.
-pub fn extract_tests(decls: &mut Vec<Decl>, entry: Option<NodeId>, filter: Option<&str>) -> Vec<(String, String)> {
+pub fn extract_tests(decls: &mut Vec<Decl>, filter: Option<&str>) -> Vec<(String, String)> {
     let mut tests = Vec::new();
     let mut test_fns = Vec::new();
 
@@ -55,24 +55,17 @@ pub fn extract_tests(decls: &mut Vec<Decl>, entry: Option<NodeId>, filter: Optio
             }
         }
     }
-    install_runner(decls, entry, test_fns, &tests);
+    decls.extend(test_fns);
     tests
 }
 
 /// The program with every `test` and `benchmark` block added as a function
 /// the runner would call, and `main` kept: what any entry reaches, for an
 /// analysis that isn't building one runner.
-pub fn with_every_entry(decls: &[Decl], entry: Option<NodeId>) -> Vec<Decl> {
-    let mut runner = decls.to_vec();
-    extract_tests(&mut runner, entry, None);
-    extract_benchmarks(&mut runner, entry, None);
-    let entries: Vec<Decl> = runner
-        .into_iter()
-        .filter(|d| matches!(&d.kind, DeclKind::Fn(f) if f.attrs.iter().any(|a| a.is(rask_mono::RUNNER_ENTRY))))
-        .collect();
-    // An `@test` function is in both, under its own id.
-    let mut out: Vec<Decl> = decls.iter().filter(|d| !entries.iter().any(|e| e.id == d.id)).cloned().collect();
-    out.extend(entries);
+pub fn with_every_entry(decls: &[Decl]) -> Vec<Decl> {
+    let mut out = decls.to_vec();
+    extract_tests(&mut out, None);
+    extract_benchmarks(&mut out, None);
     out
 }
 
@@ -96,7 +89,7 @@ pub(crate) fn entry_marker() -> rask_ast::attr::Attr {
 
 /// Turn `benchmark` blocks into `bench#N` functions, named as tests are. Returns `(display
 /// name, function name)` for each benchmark that matches `filter`.
-pub fn extract_benchmarks(decls: &mut Vec<Decl>, entry: Option<NodeId>, filter: Option<&str>) -> Vec<(String, String)> {
+pub fn extract_benchmarks(decls: &mut Vec<Decl>, filter: Option<&str>) -> Vec<(String, String)> {
     let mut benchmarks = Vec::new();
     let mut bench_fns = Vec::new();
 
@@ -112,29 +105,8 @@ pub fn extract_benchmarks(decls: &mut Vec<Decl>, entry: Option<NodeId>, filter: 
     }
 
     decls.retain(|d| !matches!(&d.kind, DeclKind::Benchmark(_)));
-    install_runner(decls, entry, bench_fns, &benchmarks);
+    decls.extend(bench_fns);
     benchmarks
-}
-
-/// Swap the program's `main` for one that calls every runner entry.
-///
-/// Only when there are entries. With none (or none matching the filter)
-/// nothing replaces `main`, and dropping it would leave the program with no
-/// entry point (#330). A file with neither, like one whose only tests are
-/// comptime ones, gets an empty `main` so monomorphization has a root; the
-/// runner sees nothing to run and never builds a binary from it. `entry` is
-/// the resolver's pick: a dependency's own `main` is an ordinary function
-/// and stays.
-fn install_runner(decls: &mut Vec<Decl>, entry: Option<NodeId>, body_fns: Vec<Decl>, entries: &[(String, String)]) {
-    let is_main = |d: &Decl| matches!(&d.kind, DeclKind::Fn(f) if Some(f.id) == entry);
-    let has_main = decls.iter().any(is_main);
-    if !entries.is_empty() {
-        decls.retain(|d| !is_main(d));
-    }
-    decls.extend(body_fns);
-    if !entries.is_empty() || !has_main {
-        decls.push(empty_main());
-    }
 }
 
 /// A test block's body as a function the runner calls.
@@ -170,34 +142,6 @@ pub(crate) fn body_fn(
             is_unsafe: false,
             abi: None,
             attrs,
-            doc: None,
-            span,
-            decl_start: span.start,
-        }),
-        span,
-    }
-}
-
-/// An empty `main`: codegen generates the runner's real entry point, and
-/// monomorphization reaches each entry as a root of its own.
-fn empty_main() -> Decl {
-    let span = Span::new(0, 0);
-    let body = Vec::new();
-    Decl {
-        id: NodeId(0),
-        kind: DeclKind::Fn(FnDecl {
-            id: rask_ast::NodeId::DUMMY,
-            name: "main".to_string(),
-            type_params: vec![],
-            params: vec![],
-            ret_ty: None,
-            body,
-            is_pub: false,
-            is_private: false,
-            is_comptime: false,
-            is_unsafe: false,
-            abi: None,
-            attrs: vec![],
             doc: None,
             span,
             decl_start: span.start,
