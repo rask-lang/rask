@@ -3808,6 +3808,7 @@ impl<'a> MirLowerer<'a> {
             ExprKind::Ident(n) => n.to_string(),
             ExprKind::Field { object, field, .. } => format!("{}.{field}", Self::place_text(object)),
             ExprKind::OptionalField { object, field } => format!("{}?.{field}", Self::place_text(object)),
+            ExprKind::Unwrap { expr: inner, .. } => format!("{}!", Self::place_text(inner)),
             ExprKind::Index { object, index } => {
                 let i = match &index.kind {
                     ExprKind::Int(n, _) => n.to_string(),
@@ -3844,11 +3845,25 @@ impl<'a> MirLowerer<'a> {
         }
         // `o.h?.v` reads `o`'s storage as `o.h.v` does, on the path where
         // `o.h` is there.
+        // `o!.tags` reads `o`'s storage too, on the path where `o` is
+        // present: the payload read is a part of `o` (#2578).
         let mut base = expr;
         let mut fields = Vec::new();
-        while let ExprKind::Field { object, field, .. } | ExprKind::OptionalField { object, field } = &base.kind {
-            fields.push(field.as_str());
-            base = object;
+        let mut forced = false;
+        loop {
+            match &base.kind {
+                ExprKind::Field { object, field, .. } | ExprKind::OptionalField { object, field } => {
+                    fields.push(field.as_str());
+                    base = object;
+                }
+                // An unwrapped lookup (`rows.get(i)!.name`) is an element
+                // view of its own, handled below.
+                ExprKind::Unwrap { expr: inner, .. } if self.viewing_local(base).is_none() => {
+                    forced = true;
+                    base = inner;
+                }
+                _ => break,
+            }
         }
         fields.reverse();
         let ty_text = self.ctx.type_defs.display_type_names(&ty).to_string();
@@ -3880,7 +3895,7 @@ impl<'a> MirLowerer<'a> {
         }
         // `IoError.Eof` names a variant, not a variable's field.
         let Some(root) = base.name().filter(|n| self.locals.contains_key(*n)) else { return };
-        let path = if matches!(expr.kind, ExprKind::OptionalField { .. }) {
+        let path = if forced || matches!(expr.kind, ExprKind::OptionalField { .. }) {
             Self::place_text(expr)
         } else {
             std::iter::once(root).chain(fields).collect::<Vec<_>>().join(".")

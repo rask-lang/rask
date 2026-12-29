@@ -485,6 +485,21 @@ impl<'a> Frame<'a> {
                     MirStmtKind::ClosureCreate { dst, func, captures, .. } => {
                         frame.closure_fn.insert(*dst, (*func, captures.as_slice()));
                     }
+                    // `o?.tags` fills its present arm by storing the field
+                    // into the payload: on that path the optional holds
+                    // `o`'s storage, as an `Assign` of the field would.
+                    // Missed, `return o?.tags` from a borrowed `o` handed
+                    // out the caller's field (#2578).
+                    MirStmtKind::Store { addr, offset, value: MirOperand::Local(s), .. }
+                        if !named(*addr)
+                            && func.local_ty(*addr).is_some_and(|t| {
+                                matches!(t, MirType::Option(_)) && rask_layout::payload_offset_of(t, target) == *offset
+                            }) =>
+                    {
+                        if let Some(root) = Some(frame.owner_root(*s)).filter(|r| super::lender(func, *r, false).is_some()) {
+                            frame.joined.entry(*addr).or_insert(root);
+                        }
+                    }
                     _ => {}
                 }
             }
