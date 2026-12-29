@@ -41,9 +41,10 @@ links and then prints the wrong number.
 | `embed-file/` | `@embed_file` in the app and in a dependency, each relative to its own package root | green (#1890) |
 | `namesakes-desugar/` | the app and the library each declare `Oops` and a `@binary struct Header`: the library's derived `message()` delegates to its own `Oops`, and `Header.SIZE` / `libpkg.Header.SIZE` read the right struct | green (#2282) |
 | `unallowed-capability/` | a dependency declares `extern "C"` and the app's entry for it has no `allow = ["ffi"]`: refused with E0230. The check lives in the compiler, so `rask run --interp`, `rask test` and `rask check` refuse it too | green (#2452) |
-| `same-name-from-two-imports/` | `import liba.MAX` and `import libb.MAX` in one file: refused with E0231 naming both imports, where the second used to replace the first silently | green (#2447) |
-| `two-globs-one-name/` | `import liba.*` and `import libb.*` both offer `who`, `label`, `Tag`, and `math.*` and `libb.*` both offer `sin`: compiles while the clashing names go unused, the program's own `label` and another file's `import liba.Tag`/`import libb.who` win without error | green (#2673) |
+| `same-name-from-two-imports/` | `import liba.MAX` and `import libb.MAX` in one file: a use of `MAX` is refused with E0232 naming both imports, where the second used to replace the first silently | green (#2447, #2673) |
+| `two-globs-one-name/` | `import liba.*` and `import libb.*` both offer `who`, `label`, `Tag`, and `math.*` and `libb.*` both offer `sin`: compiles while the clashing names go unused (another file's `import libb.who` too) and `Tag` is written `liba.Tag`; the program's own `label` wins without error | green (#2673) |
 | `two-globs-one-name-used/` | a use of `who` with both globs offering one: refused with E0232 naming both imports | green (#2673) |
+| `named-and-glob-one-name-used/` | `import liba.*` and `import libb.who`, then a use of `who`: refused with E0232, the named import doesn't win | green (#2673) |
 | `glob-and-stdlib-glob-one-name-used/` | a use of `sin` with `import math.*` and `import libb.*` both offering one: refused with E0232 | green (#2673) |
 | `dependency-import-meets-program-name/` | `liba` imports `libb.common`; the program declares its own `common`. Each package sees its own `common` | green (#2449) |
 | `dependency-cant-import-program-sub-package/` | libpkg writes `import inner`, has no `inner` of its own, and the app has one: refused with "unknown package", since the app's sub-packages are the app's | green (#2451) |

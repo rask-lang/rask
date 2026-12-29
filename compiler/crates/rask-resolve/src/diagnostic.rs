@@ -304,39 +304,23 @@ impl ToDiagnostic for crate::ResolveError {
                 }
             }
 
-            ImportedTwice { name, first, second, first_span } => Diagnostic::error(format!(
-                "`{name}` is imported from both `{first}` and `{second}`"
-            ))
-            .with_code("E0231")
-            .with_primary(self.span, format!("a second `{name}`"))
-            .with_secondary(*first_span, format!("`{name}` from `{first}`"))
-            .with_fix(format!("import {second}.{name} as Other{name}"))
-            .with_why(format!(
-                "one name, one meaning: with both in scope nothing in the source \
-                 says which `{name}` a use means, and the compiler would be picking for \
-                 you [struct.modules/IM8]"
-            )),
-
-            GlobClash { name, offers } => {
-                let modules: Vec<String> = offers.iter().map(|(m, _)| format!("`import {m}.*`")).collect();
+            ImportClash { name, offers } => {
+                let imports: Vec<String> = offers.iter().map(|(_, written, _)| format!("`import {written}`")).collect();
                 let first = &offers[0].0;
-                let mut d = Diagnostic::error(format!(
-                    "`{name}` is offered by both {}",
-                    modules.join(" and ")
-                ))
-                .with_code("E0232")
-                .with_primary(self.span, format!("which `{name}`?"));
-                for (module, at) in offers {
+                let mut d = Diagnostic::error(format!("`{name}` is offered by both {}", imports.join(" and ")))
+                    .with_code("E0232")
+                    .with_primary(self.span, format!("which `{name}`?"));
+                for (module, _, at) in offers {
                     d = d.with_secondary(*at, format!("`{module}` has a `{name}`"));
                 }
-                d.with_fix(format!("import {first}.{name}"))
-                    .with_help(format!(
-                        "or name the module at the use: `{first}.{name}`, with `import {first}`"
-                    ))
-                    .with_why(
-                        "two globs may offer one name, but a use has to mean one item, and \
-                         nothing in the source says which [struct.modules/IM6]",
-                    )
+                d.with_fix(format!(
+                    "name the module at the use: `import {first}` and write `{first}.{name}`; \
+                     or drop one of the imports"
+                ))
+                .with_why(
+                    "two imports may offer one name, but a use has to mean one item, and \
+                     nothing in the source says which [struct.modules/IM6]",
+                )
             }
 
             TwoEntryPoints { first, first_span, second } => {

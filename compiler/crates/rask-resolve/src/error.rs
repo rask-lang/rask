@@ -124,13 +124,8 @@ impl ResolveError {
         }
     }
 
-    /// `first` and `second` are the modules the two imports name.
-    pub fn imported_twice(name: String, first: String, second: String, first_span: Span, span: Span) -> Self {
-        Self { kind: ResolveErrorKind::ImportedTwice { name, first, second, first_span }, span }
-    }
-
-    pub fn glob_clash(name: String, offers: Vec<(String, Span)>, span: Span) -> Self {
-        Self { kind: ResolveErrorKind::GlobClash { name, offers }, span }
+    pub fn import_clash(name: String, offers: Vec<(String, String, Span)>, span: Span) -> Self {
+        Self { kind: ResolveErrorKind::ImportClash { name, offers }, span }
     }
 
     pub fn no_such_stdlib_export(
@@ -275,13 +270,10 @@ pub enum ResolveErrorKind {
     #[error("cannot define `{name}` because it shadows an imported name; consider using a different name or aliasing the import")]
     ShadowsImport { name: String, module: Option<String> },
 
-    #[error("`{name}` is imported twice")]
-    ImportedTwice { name: String, first: String, second: String, first_span: Span },
-
-    /// IM6: a use of a name two glob imports offer with different items.
-    /// `offers` is each glob's module and where its import is written.
-    #[error("`{name}` could be either of two glob imports' items")]
-    GlobClash { name: String, offers: Vec<(String, Span)> },
+    /// IM6/IM8: a use of a name two imports offer with different items.
+    /// `offers` is each import's module, how it's written, and where.
+    #[error("`{name}` could be either of two imports' items")]
+    ImportClash { name: String, offers: Vec<(String, String, Span)> },
 
     #[error("cannot define `{name}` because it shadows a built-in; built-in types and functions cannot be redefined")]
     ShadowsBuiltin { name: String },

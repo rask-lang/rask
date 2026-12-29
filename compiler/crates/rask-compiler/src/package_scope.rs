@@ -155,26 +155,15 @@ pub fn unqualified_imports(
 /// The written-out imports are marked `implicit`: nobody wrote them, so an
 /// unused one is no one's to remove (W0201). They're also marked `from_glob`,
 /// and the resolver decides per package which of them bind: one the package
-/// declares or imports by name doesn't, and one two globs offer with
-/// different items binds neither. A name the program declares itself is left
-/// out here already, so `import math.*` next to your own `func abs` keeps
-/// yours; so is one the same file already imports by name.
+/// declares doesn't, and one another import offers with a different item
+/// binds neither. A name the program declares itself is left out here
+/// already, so `import math.*` next to your own `func abs` keeps yours.
 pub fn expand_stdlib_globs(decls: &mut Vec<Decl>) {
     if !decls.iter().any(|d| matches!(&d.kind, DeclKind::Import(i) if i.is_glob && is_stdlib_glob(&i.path))) {
         return;
     }
     let declared: std::collections::HashSet<String> =
         decls.iter().filter_map(|d| d.name().map(str::to_string)).collect();
-    let bound: std::collections::HashSet<(u16, String)> = decls
-        .iter()
-        .filter_map(|d| match &d.kind {
-            DeclKind::Import(i) if !i.is_glob => {
-                let last = i.path.last()?;
-                Some((d.span.file_id, i.alias.clone().unwrap_or_else(|| last.clone())))
-            }
-            _ => None,
-        })
-        .collect();
     let mut offered: std::collections::HashSet<(u16, String, String)> = std::collections::HashSet::new();
     let mut written = Vec::new();
     for d in decls.iter() {
@@ -184,12 +173,9 @@ pub fn expand_stdlib_globs(decls: &mut Vec<Decl>) {
         }
         let module = &i.path[0];
         for name in stdlib_members(module) {
-            // A second glob's offer of the same name stays: the resolver needs
-            // both to see the collision.
-            if declared.contains(&name)
-                || bound.contains(&(d.span.file_id, name.clone()))
-                || !offered.insert((d.span.file_id, module.clone(), name.clone()))
-            {
+            // Another import's offer of the same name stays, glob or named:
+            // the resolver needs both to see a collision.
+            if declared.contains(&name) || !offered.insert((d.span.file_id, module.clone(), name.clone())) {
                 continue;
             }
             written.push(Decl {

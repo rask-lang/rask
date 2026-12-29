@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 
-import liba.Tag
+import libb
 import libb.who
 
 func chosen() -> string {
-    return who()
+    return libb.who()
 }

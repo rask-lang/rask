@@ -1176,20 +1176,11 @@ impl PackageRegistry {
             .collect();
         let mut imports: HashMap<PackageId, rask_ast::package::PackageImports> = HashMap::new();
         for p in self.packages() {
-            // A name imported by name wins over a glob's (modules/IM6),
-            // whichever line comes first, and so does one from the stdlib,
-            // which binds nothing here. Two globs offering one name keep the
-            // first: a use of it is the resolver's error, and a re-export of
-            // one item through both means the same either way.
-            let explicit: HashSet<String> = p
-                .all_decls()
-                .filter_map(|d| match &d.kind {
-                    DeclKind::Import(i) if !i.is_glob => {
-                        Some(i.alias.clone().unwrap_or_else(|| i.path.last().cloned().unwrap_or_default()))
-                    }
-                    _ => None,
-                })
-                .collect();
+            // Imports offering different items under one name are the
+            // resolver's error at a use (modules/IM6), so which one this table
+            // keeps never decides a program that compiles. Named imports go in
+            // first and globs fill the gaps, so a re-export of one item through
+            // both means the same either way.
             let mut globbed: Vec<(String, (PackageId, String))> = Vec::new();
             for decl in p.all_decls() {
                 let DeclKind::Import(import) = &decl.kind else { continue };
@@ -1200,9 +1191,7 @@ impl PackageRegistry {
                 if len == path.len() {
                     if import.is_glob {
                         for name in names.into_iter().flatten() {
-                            if !explicit.contains(name) {
-                                globbed.push((name.clone(), (pkg, name.clone())));
-                            }
+                            globbed.push((name.clone(), (pkg, name.clone())));
                         }
                     } else {
                         let binding = import.alias.clone().unwrap_or_else(|| path[len - 1].clone());
