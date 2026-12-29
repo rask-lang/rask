@@ -13587,11 +13587,28 @@ impl<'a> MirLowerer<'a> {
 
     pub(super) fn note_unnamed_linear(&mut self, e: &Expr, value: &MirOperand) {
         let (MirOperand::Local(l), Some(ty)) = (value, self.checked_type_of(e)) else { return };
+        // A value read out of a place is owed by whoever holds the place: a
+        // variable, a collection's element (`c[0]`), a box's payload (`*b`).
+        // Only a value made right here (a call, a literal, a block) is
+        // nobody's. `give(c[0])` once counted the element as made and
+        // dropped by the call.
         let mut place = e;
-        while let ExprKind::Field { object, .. } = &place.kind {
-            place = object;
+        loop {
+            place = match &place.kind {
+                ExprKind::Field { object, .. } | ExprKind::OptionalField { object, .. } => object,
+                ExprKind::Unwrap { expr, .. } => expr,
+                ExprKind::NullCoalesce { value, .. } => value,
+                _ => break,
+            };
         }
-        if matches!(place.kind, ExprKind::Ident(_)) || self.builder.is_linear(*l) || !self.ctx.type_defs.is_linear_value(&ty) {
+        let held = matches!(
+            place.kind,
+            ExprKind::Ident(_)
+                | ExprKind::Index { .. }
+                | ExprKind::DynamicField { .. }
+                | ExprKind::Unary { op: UnaryOp::Deref, .. }
+        );
+        if held || self.builder.is_linear(*l) || !self.ctx.type_defs.is_linear_value(&ty) {
             return;
         }
         let shown = self.ctx.type_defs.display_type_names(&ty).to_string();
