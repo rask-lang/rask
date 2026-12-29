@@ -37,6 +37,7 @@
 # exercised (#1005). A mismatch, or a line with no claim, is MISFILED.
 #
 # Usage:  tests/differential.sh [suite-dir]
+#         DIFF_SHARDS=4 DIFF_SHARD=1..4 tests/differential.sh   (one shard)
 # Exit:   0 = no unexpected divergence, 1 = at least one.
 
 set -u
@@ -173,11 +174,39 @@ run_one() {
 export -f normalize phase_of
 export RASK WORK
 
-mapfile -t suite_files < <(find "$SUITE_DIR" -maxdepth 1 -name '*.rk')
+# Sharding, so CI can spread the suite over several machines.
+# `DIFF_SHARDS=4 DIFF_SHARD=1..4` takes every fourth file. Every `rask`
+# invocation pays about 0.8s of startup on a three-line file (#2828), so the
+# 1364 files x 2 backends came to ~16 minutes on one four-core runner, against
+# a 20-minute job limit (#2824).
+#
+# Stride, not contiguous blocks, for the same reason memcheck_gate.sh strides:
+# the slow files cluster by name (the p0*_ prototypes, the t_net_* files), and
+# cutting the sorted list into blocks would hand them all to one shard.
+#
+# Each shard reads both whole registries but only judges its own files, so an
+# expected-red file that lives in another shard is not this shard's business.
+SHARDS="${DIFF_SHARDS:-1}"
+SHARD="${DIFF_SHARD:-1}"
+if ! [[ "$SHARDS" =~ ^[1-9][0-9]*$ && "$SHARD" =~ ^[1-9][0-9]*$ ]] || [ "$SHARD" -gt "$SHARDS" ]; then
+    echo "error: shard $SHARD of $SHARDS is not a shard that exists" >&2
+    exit 2
+fi
+all_files=("$SUITE_DIR"/*.rk)
+suite_files=()
+for i in "${!all_files[@]}"; do
+    [ -e "${all_files[i]}" ] || continue
+    [ "$(( i % SHARDS ))" -eq "$(( SHARD - 1 ))" ] && suite_files+=("${all_files[i]}")
+done
+# A shard that selected nothing would print a clean summary and exit 0.
+if [ "${#suite_files[@]}" -eq 0 ]; then
+    echo "error: shard $SHARD of $SHARDS matched no suite files — this gate would pass by checking nothing" >&2
+    exit 2
+fi
+
 fan_out run_one "${suite_files[@]}"
 
-for f in "$SUITE_DIR"/*.rk; do
-    [ -e "$f" ] || continue
+for f in "${suite_files[@]}"; do
     base="$(basename "$f")"
     [ -f "$WORK/$base.status" ] || { echo "FAILURE:    $base — worker produced no result"; divergent=$((divergent+1)); fail_files+=("$base"); continue; }
     IFS=$'\t' read -r green icode ncode iphase nphase < "$WORK/$base.status"
