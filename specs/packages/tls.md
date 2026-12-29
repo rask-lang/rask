@@ -10,8 +10,8 @@ not branch on secrets, and nothing in the language can promise a function
 stays constant-time, nor reach the CPU's AES instructions. Linking a provider
 into every toolchain is the other road, and it ships someone else's CVEs with
 the compiler. So this is the API a `tls` package should offer, built on rustls
-through `compile_rust()` (`struct.build`). The stdlib's `HttpClient` refuses
-`https://` until it can take a TLS transport from such a package.
+through `compile_rust()` (`struct.build`). The stdlib's `HttpClient` fetches `https://`
+once given such a package's `Config` (`with_tls`, std.http/C6).
 
 Encrypted connections. Two ways in: dial one, or upgrade a TCP connection you
 already have.
@@ -91,9 +91,18 @@ enum Verification {
 
 ## Connection
 
-`TlsConnection` has the same surface as `net.TcpConnection` — `read`, `write`,
-`read_text`, `write_text`, `close` — so code written against one works against the
-other. Plus:
+`TlsConnection` implements `net.Connection` (std.net/N12), as `TcpConnection`
+does, so code written against `any Connection` takes either. `Config` implements
+`net.Upgrade` (std.net/N13) by calling `wrap`, which is how `HttpClient.with_tls`
+gets its TLS:
+
+<!-- test: skip -->
+```rask
+let client = HttpClient.new().with_tls(tls.Config.new())
+let resp = try client.get("https://example.com/")
+```
+
+Beyond the `Connection` surface:
 
 <!-- test: parse -->
 ```rask
@@ -110,8 +119,16 @@ TlsConnection implements Writer {
     func write_text(mutate self, data: string) -> void or IoError
 }
 
-extend TlsConnection {
+TlsConnection implements net.Connection {
+    func set_timeout(mutate self, limit: Duration?) -> void or IoError
     func close(take self) -> void or IoError
+}
+
+Config implements net.Upgrade {
+    func upgrade(self, take raw: TcpConnection, host: string) -> any net.Connection or any Error
+}
+
+extend TlsConnection {
     func peer_certificate(self) -> Certificate?
     func protocol(self) -> string?       // the ALPN protocol agreed, if any
     func tls_version(self) -> string     // "TLSv1.3"

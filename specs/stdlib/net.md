@@ -97,6 +97,28 @@ extend TcpConnection {
 }
 ```
 
+### Connection
+
+| Rule | Description |
+|------|-------------|
+| **N12: One interface for any byte stream** | `net.Connection` is what a TCP connection and a TLS one (the `tls` package) have in common: read, write, a time limit, close. It's a `@resource interface` (type.interfaces/TR20), so an `any Connection` may hold a `TcpConnection` and has to be closed like one. Code that shouldn't care whether the bytes are encrypted takes or stores an `any Connection` |
+| **N13: Upgrade** | `net.Upgrade` turns a `TcpConnection` into some other `any Connection`, given the host name the far end should prove it is. A TLS package implements it; `HttpClient.with_tls` (std.http/C6) takes one. It takes the raw connection, so on failure the upgrade closes it |
+
+<!-- surface -->
+```rask
+@resource
+public interface Connection: Reader, Writer {
+    func set_timeout(mutate self, limit: Duration?) -> void or IoError
+    func close(take self) -> void or IoError
+}
+
+public interface Upgrade {
+    func upgrade(self, take raw: TcpConnection, host: string) -> any Connection or any Error
+}
+
+TcpConnection implements Connection { }
+```
+
 <!-- test: skip -->
 ```rask
 import net
