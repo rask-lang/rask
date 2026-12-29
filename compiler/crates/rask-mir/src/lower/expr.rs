@@ -5001,17 +5001,17 @@ impl<'a> MirLowerer<'a> {
             };
 
             let result_local = self.builder.alloc_temp(result_ty.clone());
-            // Each field is stored as soon as it is evaluated, so the next
-            // field's expression runs with the value half built.
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: result_local }));
-            // A literal that holds a resource owes a consume from here, while
-            // it is still half built: a field after it that fails a `try`
-            // leaves the resources already stored in it open (#2710).
-            self.note_unnamed_linear(expr, &MirOperand::Local(result_local));
+            // The literal starts (its storage cleared, its debt owed) at the
+            // first field that holds a resource; from there each field is
+            // stored as soon as it is evaluated, so a later field that fails
+            // a `try` leaves the half-built value open and is refused
+            // (#2710). The plain fields before it wait in their own temps:
+            // `Conn(id: try get(n))` has nothing to leak when `get` fails.
+            let mut waiting = Some(Vec::new());
 
             // For enum variants, store the tag first
             if let Some(((tag_offset, tag_bytes), tag, payload_offset, ref variant_fields)) = enum_variant_info {
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
+                self.literal_store(&mut waiting, MirStmt::dummy(MirStmtKind::Store {
                     addr: result_local,
                     offset: tag_offset,
                     value: MirOperand::Constant(MirConst::Int(tag as i64)),
@@ -5024,7 +5024,10 @@ impl<'a> MirLowerer<'a> {
                             "`{name}` has no field `{}`", field.name
                         )));
                     };
-                    self.store_variant_field(result_local, payload_offset, variant_fields, i, &field.value)?;
+                    let (val, val_ty) = self.lower_expr(&field.value)?;
+                    self.start_at_linear_field(expr, result_local, &field.value, &mut waiting);
+                    let store = self.variant_store(result_local, payload_offset, variant_fields, i, val, &val_ty);
+                    self.literal_store(&mut waiting, store);
                 }
             } else {
             for field in fields.iter() {
@@ -5126,7 +5129,8 @@ impl<'a> MirLowerer<'a> {
                     Some(_) => self.box_into_owned_slot(val_op, &val_ty),
                     None => val_op,
                 };
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
+                self.start_at_linear_field(expr, result_local, &field.value, &mut waiting);
+                self.literal_store(&mut waiting, MirStmt::dummy(MirStmtKind::Store {
                     addr: result_local,
                     offset,
                     value: val_op,
@@ -5175,6 +5179,7 @@ impl<'a> MirLowerer<'a> {
                     } else {
                         Vec::new()
                     };
+                    self.start_literal(expr, result_local, &mut waiting);
                     for (idx, field_ty, offset, size) in missing {
                         let tmp = self.builder.alloc_temp(field_ty);
                         if let Some((_, name, ty)) = viewed.iter().find(|(i, ..)| *i == idx) {
@@ -5217,21 +5222,33 @@ impl<'a> MirLowerer<'a> {
                 }
             }
             } // end else (non-enum-variant struct literal)
+            self.start_literal(expr, result_local, &mut waiting);
             Ok((MirOperand::Local(result_local), result_ty))
         }
 
-    /// Store field `i` of a variant's payload, written by position or by name.
-    fn store_variant_field(
-        &mut self,
-        result_local: crate::LocalId,
-        payload_offset: u32,
-        fields: &[rask_layout::FieldLayout],
-        i: usize,
-        value: &Expr,
-    ) -> Result<(), LoweringError> {
-        let (val, val_ty) = self.lower_expr(value)?;
-        self.store_variant_operand(result_local, payload_offset, fields, i, val, &val_ty);
-        Ok(())
+    /// Start the literal before storing a field that holds a resource.
+    fn start_at_linear_field(&mut self, literal: &Expr, result: crate::LocalId, field: &Expr, waiting: &mut Option<Vec<MirStmt>>) {
+        if waiting.is_some() && self.checked_type_of(field).is_some_and(|t| self.ctx.type_defs.is_linear_value(&t)) {
+            self.start_literal(literal, result, waiting);
+        }
+    }
+
+    /// Clear the literal's storage, start its debt, and store the fields
+    /// that waited.
+    fn start_literal(&mut self, literal: &Expr, result: crate::LocalId, waiting: &mut Option<Vec<MirStmt>>) {
+        let Some(stores) = waiting.take() else { return };
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: result }));
+        self.note_unnamed_linear(literal, &MirOperand::Local(result));
+        for s in stores {
+            self.builder.push_stmt(s);
+        }
+    }
+
+    fn literal_store(&mut self, waiting: &mut Option<Vec<MirStmt>>, store: MirStmt) {
+        match waiting {
+            Some(stores) => stores.push(store),
+            None => self.builder.push_stmt(store),
+        }
     }
 
     /// Store an already-lowered value as field `i` of a variant's payload.
@@ -5244,6 +5261,21 @@ impl<'a> MirLowerer<'a> {
         val: MirOperand,
         val_ty: &MirType,
     ) {
+        let store = self.variant_store(result_local, payload_offset, fields, i, val, val_ty);
+        self.builder.push_stmt(store);
+    }
+
+    /// The store of field `i` of a variant's payload, after wrapping or
+    /// boxing the value as the field's declared type asks.
+    fn variant_store(
+        &mut self,
+        result_local: crate::LocalId,
+        payload_offset: u32,
+        fields: &[rask_layout::FieldLayout],
+        i: usize,
+        val: MirOperand,
+        val_ty: &MirType,
+    ) -> MirStmt {
         let (offset, field_size) = match fields.get(i) {
             Some(f) => (payload_offset + f.offset, f.size),
             None => (payload_offset + (i as u32 * 8), 8),
@@ -5273,14 +5305,13 @@ impl<'a> MirLowerer<'a> {
         // The field's own width: an aggregate (a string's 16 bytes, an
         // embedded struct) is copied whole (#387), and a scalar is stored at
         // its declared size, never widened into the next field.
-        let store_size = field_size;
-        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
+        MirStmt::dummy(MirStmtKind::Store {
             addr: result_local,
             offset,
             value: val,
-            store_size,
+            store_size: field_size,
             field: None,
-        }));
+        })
     }
 
     /// ER23: what a tested pattern binds from `expr`. `Type as v` binds the
@@ -7584,12 +7615,10 @@ impl<'a> MirLowerer<'a> {
                         {
                             let enum_ty = MirType::Enum(EnumLayoutId::new(idx, enum_size, enum_align));
                             let result_local = self.builder.alloc_temp(enum_ty.clone());
-                            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate {
-                                local: result_local,
-                            }));
-
-                            // Store discriminant tag
-                            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
+                            // Started at the first resource payload, as a
+                            // struct literal is (`lower_struct_lit`).
+                            let mut waiting = Some(Vec::new());
+                            self.literal_store(&mut waiting, MirStmt::dummy(MirStmtKind::Store {
                                 addr: result_local,
                                 offset: tag_offset,
                                 value: MirOperand::Constant(MirConst::Int(tag_val as i64)),
@@ -7598,8 +7627,12 @@ impl<'a> MirLowerer<'a> {
                             }));
 
                             for (i, arg) in args.iter().enumerate() {
-                                self.store_variant_field(result_local, payload_offset, &fields, i, &arg.expr)?;
+                                let (val, val_ty) = self.lower_expr(&arg.expr)?;
+                                self.start_at_linear_field(expr, result_local, &arg.expr, &mut waiting);
+                                let store = self.variant_store(result_local, payload_offset, &fields, i, val, &val_ty);
+                                self.literal_store(&mut waiting, store);
                             }
+                            self.start_literal(expr, result_local, &mut waiting);
 
                             return Ok(Some((MirOperand::Local(result_local), enum_ty)));
                         }
