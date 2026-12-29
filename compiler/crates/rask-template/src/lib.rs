@@ -1378,9 +1378,17 @@ fn decide_instance(decl: &mut Decl, known: &Known) {
 /// Each `comptime if` in `stmts` whose condition the written-in facts settle,
 /// replaced by its chosen branch. One it can't settle is left for the
 /// backends, which fold a `comptime if` anywhere.
+///
+/// A `comptime for`'s body is left alone: its item can hide a module const
+/// of the same name (`comptime for x in [1, 2]` under `const x`), and the
+/// consts are what this reads a bare name as. Writing the loop out decides
+/// each item's copy once the item is written in.
 fn decide_comptime_ifs(stmts: &mut [Stmt], known: &Known) {
     struct Decide<'a, 'b>(&'a Known<'b>);
     impl Rewrite for Decide<'_, '_> {
+        fn stmt(&mut self, s: &mut Stmt) -> bool {
+            !matches!(s.kind, StmtKind::ComptimeFor { .. })
+        }
         fn body(&mut self, b: &mut Vec<Stmt>) {
             for stmt in b.iter_mut() {
                 let Some((cond, then_branch, else_branch)) = rask_ast::comptime_if::parts(stmt) else { continue };
@@ -1410,6 +1418,10 @@ fn decide_comptime_ifs(stmts: &mut [Stmt], known: &Known) {
 struct DecideValue<'a, 'b>(&'a Known<'b>);
 
 impl Rewrite for DecideValue<'_, '_> {
+    /// A `comptime for`'s body waits for its item (see `decide_comptime_ifs`).
+    fn stmt(&mut self, s: &mut Stmt) -> bool {
+        !matches!(s.kind, StmtKind::ComptimeFor { .. })
+    }
     fn expr(&mut self, e: &mut Expr) {
         let ExprKind::Comptime { body } = &e.kind else { return };
         let Some((cond, then_branch, else_branch)) = rask_ast::comptime_if::parts_in(body) else { return };
