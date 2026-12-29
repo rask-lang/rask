@@ -1635,6 +1635,8 @@ impl<'a> InterfaceChecker<'a> {
             Type::Named(id) => format!("Type({})", id.0),
             Type::Unit => "()".to_string(),
             Type::Var(_) => var.to_string(),
+            // An unwritten parameter type, or one already reported.
+            Type::Error => "_".to_string(),
             Type::Generic { base, args } => {
                 let inner: Vec<String> = args
                     .iter()

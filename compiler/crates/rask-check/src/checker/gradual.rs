@@ -76,6 +76,9 @@ pub(super) struct Gradual {
     /// A probe copy is being checked: the references it makes don't make
     /// copies.
     probing: bool,
+    /// GC24: methods a conformance claims, whose unwritten parameter and
+    /// return types are the interface's. One method each, never per call.
+    pub(super) typed_by_conformance: HashSet<NodeId>,
 }
 
 /// What tells two reports of an error apart: code, message, and every
@@ -262,7 +265,11 @@ impl TypeChecker {
             _ => return,
         };
         let Some(self_ty) = self_ty else { return };
-        for m in methods.iter().filter(|m| checked_per_call(m)) {
+        let typed = std::mem::take(&mut self.gradual.typed_by_conformance);
+        let per_call: Vec<&FnDecl> =
+            methods.iter().filter(|m| checked_per_call(m) && !typed.contains(&m.id)).collect();
+        self.gradual.typed_by_conformance = typed;
+        for m in per_call {
             if !self.inferred_fn_types.contains_key(&m.id) {
                 let sig = self.inferred_fn_signature(m);
                 self.inferred_fn_types.insert(m.id, sig);
@@ -282,6 +289,98 @@ impl TypeChecker {
             self.gradual.order.push(sym);
             self.gradual.homes.insert(sym, Home { block: decl.id, type_id, self_ty: self_ty.clone(), type_params: type_params.clone() });
             self.gradual.methods.insert(m.id, sym);
+        }
+    }
+
+    /// GC24: a method a `T implements I` claim answers with takes the types
+    /// `I` declares for the parameters and return it leaves out, whether it
+    /// sits in the conformance block or in the type's body or `extend` block
+    /// that an empty conformance block claims. Dispatch through `any I` needs
+    /// one signature, so it is one method rather than a copy per call.
+    ///
+    /// Runs before the blocks' methods are registered, so `method_signature`
+    /// reads these types for them; a type's own methods are registered
+    /// already and are updated here.
+    pub(super) fn type_conformance_methods(&mut self, decls: &[Decl]) {
+        let mut own: HashMap<rask_types::TypeId, Vec<&FnDecl>> = HashMap::new();
+        for decl in decls {
+            match &decl.kind {
+                DeclKind::Struct(StructDecl { methods, .. }) | DeclKind::Enum(EnumDecl { methods, .. }) => {
+                    if let Some(id) = self.types.declared_type(decl.id) {
+                        own.entry(id).or_default().extend(methods);
+                    }
+                }
+                DeclKind::Impl(i) if i.interface.is_none() => {
+                    let id = self.in_code_at(decl.span, |this| this.impl_target_id(&i.target_ty));
+                    if let Some(id) = id {
+                        own.entry(id).or_default().extend(&i.methods);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for decl in decls {
+            let DeclKind::Impl(i) = &decl.kind else { continue };
+            let Some(interface) = &i.interface else { continue };
+            self.in_code_at(decl.span, |this| {
+                let params = super::declarations::owner_type_params(&decl.kind, &this.types);
+                this.with_type_params(params, |this| {
+                    let Some(type_id) = this.impl_target_id(&i.target_ty) else { return };
+                    let Some(self_ty) = this.resolve_impl_self_type(&i.target_ty) else { return };
+                    let required =
+                        crate::interfaces::InterfaceChecker::new(&this.types).required_signatures(&self_ty, interface);
+                    for req in required {
+                        let in_block = i.methods.iter().find(|m| m.name == req.name);
+                        let claimed = || own.get(&type_id)?.iter().find(|m| m.name == req.name).copied();
+                        if let Some(m) = in_block.or_else(claimed) {
+                            this.type_from_interface(m, &req, type_id, in_block.is_none());
+                        }
+                    }
+                });
+            });
+        }
+    }
+
+    fn type_from_interface(&mut self, m: &FnDecl, req: &rask_types::MethodSig, type_id: rask_types::TypeId, registered: bool) {
+        let params: Vec<_> = m.params.iter().filter(|p| p.name != "self").collect();
+        let untyped = params.iter().any(|p| p.ty.is_none());
+        if !untyped && m.ret_ty.is_some() {
+            return;
+        }
+        // A shape that differs is E0888's to report; filling some of it in
+        // would only blur what the method says.
+        let has_self = params.len() != m.params.len();
+        let req_has_self = req.self_param != rask_types::SelfParam::None;
+        if params.len() != req.params.len()
+            || has_self != req_has_self
+            || !req.type_params.is_empty()
+            || !m.type_params.is_empty()
+        {
+            return;
+        }
+        let filled: Vec<(String, Type)> =
+            params.iter().zip(&req.params).map(|(p, (ty, _))| (p.name.clone(), ty.clone())).collect();
+        self.inferred_fn_types.insert(m.id, (filled.clone(), req.ret.clone()));
+        self.gradual.typed_by_conformance.insert(m.id);
+        if !registered {
+            return;
+        }
+        let Some(
+            rask_types::TypeDef::Struct { methods, .. }
+            | rask_types::TypeDef::Enum { methods, .. }
+            | rask_types::TypeDef::NominalAlias { methods, .. },
+        ) = self.types.get_mut(type_id)
+        else {
+            return;
+        };
+        let Some(sig) = methods.iter_mut().find(|s| s.decl == Some(m.id)) else { return };
+        for ((ty, _), (p, (_, fill))) in sig.params.iter_mut().zip(params.iter().zip(filled)) {
+            if p.ty.is_none() {
+                *ty = fill;
+            }
+        }
+        if m.ret_ty.is_none() {
+            sig.ret = req.ret.clone();
         }
     }
 

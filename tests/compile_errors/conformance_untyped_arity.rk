@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// type.gradual/GC24: an untyped method whose shape differs from the
+// interface's keeps its parameters unwritten, and E0888 shows them as `_`,
+// never `<error>` (#2698).
+
+interface Scaler {
+    func scale(self, k: i64) -> i64
+}
+
+struct Quad {
+    m: i64
+}
+
+Quad implements Scaler {
+    // ERROR: this is `func scale(self, _, _) -> i64` [E0888]
+    func scale(self, k, j) -> i64 {
+        return self.m * k * j
+    }
+}
+
+func main() {
+    println(Quad(m: 2).scale(3, 4))
+}

@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// type.gradual/GC24: a method a conformance claims takes the interface's
+// types for the parameters and return it leaves out. That held for no method
+// at all: `k` stayed untyped and E0888 said the method was
+// `func scale(self, <error>) -> i64` (#2698).
+
+interface Scaler {
+    func scale(self, k: i64) -> i64
+}
+
+struct Quad {
+    m: i64
+
+    func scale(self, k) -> i64 {
+        return self.m * k * k
+    }
+}
+
+Quad implements Scaler {}
+
+struct Line {
+    m: i64
+}
+
+Line implements Scaler {
+    func scale(self, k) {
+        return self.m * k
+    }
+}
+
+struct Cube {
+    m: i64
+}
+
+extend Cube {
+    func scale(self, k) -> i64 {
+        return self.m * k * k * k
+    }
+}
+
+Cube implements Scaler {}
+
+func total(xs: Vec<any Scaler>, k: i64) -> i64 {
+    mut sum = 0
+    for x in xs {
+        sum += x.scale(k)
+    }
+    return sum
+}
+
+test "a body method claimed by an empty block takes the interface's types" {
+    assert Quad(m: 2).scale(3) == 18
+}
+
+test "a block's method takes the interface's parameter and return types" {
+    assert Line(m: 2).scale(3) == 6
+}
+
+test "an extend block's method claimed by an empty block takes them too" {
+    assert Cube(m: 1).scale(2) == 8
+}
+
+test "each dispatches through any Scaler" {
+    mut xs: Vec<any Scaler> = Vec.new()
+    xs.push(Quad(m: 2))
+    xs.push(Line(m: 2))
+    xs.push(Cube(m: 1))
+    assert total(xs, 2) == 8 + 4 + 8
+}

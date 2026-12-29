@@ -336,6 +336,7 @@ impl TypeChecker {
             });
         }
         self.types.declarations_settled = true;
+        self.type_conformance_methods(decls);
         for decl in decls {
             if let DeclKind::Impl(i) = &decl.kind {
                 self.in_code_at(decl.span, |this| {
@@ -680,6 +681,9 @@ impl TypeChecker {
                 _ => continue,
             };
             for f in fns {
+                if self.gradual.typed_by_conformance.contains(&f.id) {
+                    continue;
+                }
                 let has_inferred_params = f.params.iter().any(|p| p.name != "self" && p.ty.is_none());
                 let inferred_error_ok = match &f.ret_ty {
                     Some(TypeExpr::Result { ok, err }) if err.is_name("_") => Some(ok.as_ref()),
@@ -3157,15 +3161,24 @@ impl TypeChecker {
             None => SelfParam::None,
         };
 
+        // GC24: what a conformance leaves out is the interface's.
+        let from_interface = self
+            .gradual
+            .typed_by_conformance
+            .contains(&m.id)
+            .then(|| self.inferred_fn_types.get(&m.id))
+            .flatten();
         let params: Vec<_> = m
             .params
             .iter()
             .filter(|p| p.name != "self")
-            .map(|p| {
+            .enumerate()
+            .map(|(k, p)| {
+                let unwritten = from_interface.map_or(Type::Error, |(params, _)| params[k].1.clone());
                 let ty = p
                     .ty
                     .as_ref()
-                    .map_or(Ok(Type::Error), |t| resolve_type_expr(t, &self.types))
+                    .map_or(Ok(unwritten), |t| resolve_type_expr(t, &self.types))
                     .unwrap_or(Type::Error);
                 let mode = if p.is_take {
                     ParamMode::Take
@@ -3196,7 +3209,7 @@ impl TypeChecker {
             .ret_ty
             .as_ref()
             .map(|t| resolve_type_expr(t, &self.types).unwrap_or(Type::Error))
-            .unwrap_or(Type::Unit);
+            .unwrap_or_else(|| from_interface.map_or(Type::Unit, |(_, ret)| ret.clone()));
 
         let broadcast = m
             .attrs
