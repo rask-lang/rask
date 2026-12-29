@@ -307,7 +307,7 @@ impl ToDiagnostic for crate::ResolveError {
             ImportedTwice { name, first, second, first_span } => Diagnostic::error(format!(
                 "`{name}` is imported from both `{first}` and `{second}`"
             ))
-            .with_code("E0208")
+            .with_code("E0231")
             .with_primary(self.span, format!("a second `{name}`"))
             .with_secondary(*first_span, format!("`{name}` from `{first}`"))
             .with_fix(format!("import {second}.{name} as Other{name}"))
