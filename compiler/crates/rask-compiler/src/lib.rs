@@ -139,6 +139,11 @@ fn build_module_outside_build_script(decls: &[Decl]) -> Vec<Diagnostic> {
 pub struct PackageContext {
     pub registry: PackageRegistry,
     pub root_id: PackageId,
+    /// The package whose manifest is the project's: its `allow` lists grant
+    /// dependencies their capabilities, and it is restricted by none. The
+    /// root, except under `--claims`, where the root is the claims package
+    /// and this is the package under test.
+    pub project: PackageId,
     /// All declarations from the root package (all files combined).
     pub all_decls: Vec<Decl>,
 }
@@ -319,7 +324,7 @@ fn discover_package(root: &Path) -> Result<Option<PackageContext>, rask_resolve:
     if registry.packages().iter().all(|p| p.all_decls().next().is_none()) {
         return Ok(None);
     }
-    Ok(Some(PackageContext { registry, root_id, all_decls }))
+    Ok(Some(PackageContext { registry, root_id, project: root_id, all_decls }))
 }
 
 /// A package that didn't load, as pipeline diagnostics. Each failing file
@@ -1111,7 +1116,7 @@ fn check_package_scoped(
     // fail: `func main()` in `src/main.rk` is a private declaration by this
     // rule (#1100).
     diags.extend(
-        rask_resolve::capabilities::unallowed(&pkg_ctx.registry, pkg_ctx.root_id)
+        rask_resolve::capabilities::unallowed(&pkg_ctx.registry, pkg_ctx.project)
             .iter()
             .map(unallowed_capability_diagnostic),
     );

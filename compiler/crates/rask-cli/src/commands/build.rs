@@ -801,6 +801,7 @@ pub fn cmd_build(path: &str, opts: BuildOptions) {
         let mut pkg_ctx = rask_compiler::PackageContext {
             registry,
             root_id,
+            project: root_id,
             all_decls,
         };
         let output = rask_compiler::compile_package(&mut pkg_ctx, &config);

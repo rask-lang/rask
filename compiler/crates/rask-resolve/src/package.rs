@@ -741,12 +741,17 @@ impl PackageRegistry {
     /// the directory: a root that `--claims` opens up as a dependency keeps
     /// the path of the directory it sits in.
     pub fn dependency(&self, id: PackageId) -> Option<&str> {
+        self.dependency_root(id).and_then(|top| self.get(top)).map(|top| top.name.as_str())
+    }
+
+    /// The top-level package of the dependency package `id` is part of:
+    /// itself for a dependency, the enclosing one for a sub-package.
+    pub fn dependency_root(&self, id: PackageId) -> Option<PackageId> {
         let pkg = self.get(id)?;
         if !pkg.is_external {
             return None;
         }
-        let top = pkg.path.first().and_then(|first| self.lookup_path(std::slice::from_ref(first)));
-        Some(top.and_then(|t| self.get(t)).map_or(pkg.name.as_str(), |t| t.name.as_str()))
+        Some(pkg.path.first().and_then(|first| self.lookup_path(std::slice::from_ref(first))).unwrap_or(id))
     }
 
     /// Look up package by full path (e.g., ["http", "client"]).
@@ -1036,10 +1041,16 @@ mod tests {
 /// (`pa.sub`); any other, a dependency, by its name. An import may write that
 /// key as is, with the root package's name in front (`import myapp.pa`), or
 /// relative to the importing package (`import sub` inside `pa`).
+///
+/// Inside a dependency, a path names the dependency's own sub-packages
+/// first, then other dependencies, and never the program's packages: liba's
+/// `import inner` is liba's `inner`, whatever the program has by that name.
 #[derive(Debug, Clone, Default)]
 pub struct ImportIndex {
     by_key: HashMap<String, PackageId>,
     key_of: HashMap<PackageId, String>,
+    /// The dependency each dependency package belongs to, by name.
+    dependency_of: HashMap<PackageId, String>,
     root: Option<PackageId>,
     root_name: String,
 }
@@ -1061,6 +1072,9 @@ impl ImportIndex {
             } else {
                 pkg.name.clone()
             };
+            if let Some(dep) = registry.dependency(pkg.id) {
+                index.dependency_of.insert(pkg.id, dep.to_string());
+            }
             index.by_key.insert(key.clone(), pkg.id);
             index.key_of.insert(pkg.id, key);
         }
@@ -1078,9 +1092,18 @@ impl ImportIndex {
     /// `pa.sub` and two segments, then the member `f`.
     pub fn package(&self, path: &[String], importer: Option<PackageId>) -> Option<(PackageId, usize)> {
         let importer_key = importer.filter(|i| Some(*i) != self.root).and_then(|i| self.key(i));
+        let importer_dep = importer.and_then(|i| self.dependency_of.get(&i));
         (1..=path.len()).rev().find_map(|n| {
             let segments = &path[..n];
             let written = segments.join(".");
+            if let Some(dep) = importer_dep {
+                let own = [format!("{dep}.{written}"), format!("{}.{written}", importer_key.unwrap_or(dep))];
+                return own
+                    .into_iter()
+                    .chain(std::iter::once(written))
+                    .find_map(|k| self.by_key.get(&k).filter(|id| self.dependency_of.contains_key(id)))
+                    .map(|id| (*id, n));
+            }
             let mut candidates = vec![written.clone()];
             if n > 1 && segments[0] == self.root_name {
                 candidates.push(segments[1..].join("."));

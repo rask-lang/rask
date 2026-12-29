@@ -97,16 +97,22 @@ pub struct Unallowed {
     pub span: Span,
 }
 
-/// What the build's external dependencies use without the root's `allow`.
-/// A property of the package graph, so every backend refuses the same build.
-pub fn unallowed(registry: &PackageRegistry, root: PackageId) -> Vec<Unallowed> {
+/// What the build's external dependencies use without the `allow` of
+/// `project`, the package whose manifest is the project's. It and its
+/// sub-packages are never restricted, even where `--claims` opens it up as a
+/// dependency. A property of the package graph, so every backend refuses the
+/// same build.
+pub fn unallowed(registry: &PackageRegistry, project: PackageId) -> Vec<Unallowed> {
     let allows: BTreeMap<&str, &[String]> = registry
-        .get(root)
+        .get(project)
         .and_then(|p| p.manifest.as_ref())
         .map(|m| m.deps.iter().map(|d| (d.name.as_str(), d.allow.as_slice())).collect())
         .unwrap_or_default();
     let mut out = Vec::new();
-    for pkg in registry.packages().iter().filter(|p| p.id != root) {
+    for pkg in registry.packages() {
+        if pkg.id == project || registry.dependency_root(pkg.id) == Some(project) {
+            continue;
+        }
         let Some(dep) = registry.dependency(pkg.id) else { continue };
         let allowed = allows.get(dep).copied().unwrap_or_default();
         let decls: Vec<Decl> = pkg.all_decls().cloned().collect();
