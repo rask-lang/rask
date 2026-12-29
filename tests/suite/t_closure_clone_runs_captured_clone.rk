@@ -421,3 +421,44 @@ test "a clone that panics part way gives back what it made" {
     assert fussy(-1)() == 42
     assert fussy(4).clone()() == 347
 }
+
+// A newtype that writes no `clone` of its own clones as what it wraps. The
+// compiler once looked for a `clone` queued for the newtype itself, found
+// none and crashed.
+type Sizer = func() -> i64 implements Cloneable
+type Sizers = Vec<func() -> i64> implements Cloneable
+
+func sizer(n: i64) -> Sizer {
+    let w = mk(n)
+    return Sizer(|| w.b.size())
+}
+
+func carry_sizer() -> func() -> i64 {
+    let s = sizer(3)
+    return || (s.value)()
+}
+
+func raw_sizer(n: i64) -> func() -> i64 {
+    let w = mk(n)
+    return || w.b.size()
+}
+
+func carry_sizers() -> func() -> i64 {
+    let all = Sizers(Vec.from([raw_sizer(4)]))
+    return || (all.value[0])()
+}
+
+test "a newtype over closures clones as the closures it wraps" {
+    let f = carry_sizer()
+    let g = f.clone()
+    assert g() == 0
+    assert f() == 3
+    let arr = [sizer(1), sizer(2)]
+    let arr2 = arr.clone()
+    assert (arr2[1].value)() == 0
+    assert (arr[1].value)() == 2
+    let v = carry_sizers()
+    let v2 = v.clone()
+    assert v2() == 0
+    assert v() == 4
+}

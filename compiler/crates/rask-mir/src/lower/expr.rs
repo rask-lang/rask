@@ -12517,6 +12517,7 @@ impl<'a> MirLowerer<'a> {
         checked: &rask_types::Type,
         ty: &MirType,
     ) -> Result<crate::LocalId, LoweringError> {
+        let checked = &self.ctx.type_defs.clone_as(checked);
         let func = if let rask_types::Type::Fn { .. } = checked {
             FunctionRef::copying("rask_closure_clone")
         } else {

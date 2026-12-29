@@ -48,6 +48,32 @@ impl TypeTable {
         container && !self.clone_runs_program_code(ty)
     }
 
+    /// The type whose clone `.clone()` on this one runs. A newtype has no
+    /// layout of its own, so one that doesn't write its own `clone` clones as
+    /// what it wraps: `type Cb = func() -> i64` clones as the closure, and
+    /// `type Cbs = Vec<func() -> i64>` as that `Vec`. Anything else is itself.
+    pub fn clone_as(&self, ty: &Type) -> Type {
+        let mut ty = ty.clone();
+        // A newtype over a newtype peels again; the checker refused cycles,
+        // and the bound keeps a missed one from spinning.
+        for _ in 0..8 {
+            let (id, args) = match &ty {
+                Type::Named(id) => (*id, &[][..]),
+                Type::Generic { base, args } => (*base, &args[..]),
+                _ => break,
+            };
+            let Some(TypeDef::NominalAlias { type_params, underlying, .. }) = self.get(id) else { break };
+            if crate::reflect::instance_method(self, &ty, "clone")
+                .is_some_and(|m| m.origin == MethodOrigin::Declared)
+            {
+                break;
+            }
+            let subst = Self::generic_field_subst(type_params, args);
+            ty = Self::substitute_generic_field(underlying, &subst);
+        }
+        ty
+    }
+
     fn clone_runs_program_code_in(&self, ty: &Type, seen: &mut HashSet<Type>, depth: usize) -> bool {
         let any = |tys: &mut dyn Iterator<Item = &Type>, seen: &mut HashSet<Type>| {
             for t in tys {

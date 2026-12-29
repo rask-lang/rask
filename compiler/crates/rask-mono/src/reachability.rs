@@ -1590,6 +1590,7 @@ impl<'a> Monomorphizer<'a> {
     /// elements are cloned one by one too.
     fn note_elem_clone(&mut self, ty: &Type) {
         let Some(typed) = self.typed else { return };
+        let ty = &typed.types.clone_as(ty);
         if let Type::Array { elem, .. } = ty {
             let elem = (**elem).clone();
             return self.note_elem_clone(&elem);
