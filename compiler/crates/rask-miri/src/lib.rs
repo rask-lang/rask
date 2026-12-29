@@ -309,8 +309,11 @@ pub fn run_main(program: &'static Program, args: &[String]) -> i32 {
 /// How many times the native stack an interpreted program gets. Each Rask
 /// call costs the interpreter about 1 KiB of its own stack, where a native
 /// frame is tens of bytes; at 32× a recursion native finishes doesn't run out
-/// here. The stacks are reserved address space, touched only as used.
-const STACK_SCALE: usize = 32;
+/// here. An unoptimized build of the interpreter takes about 8 KiB a call, so
+/// it gets 8× that: at 32× it overflowed 256 MiB near depth 30,000, where
+/// native goes past 50,000 (#2779). The stacks are reserved address space,
+/// touched only as used.
+const STACK_SCALE: usize = if cfg!(debug_assertions) { 256 } else { 32 };
 
 /// The size a native program's main thread gets.
 fn main_stack_bytes() -> usize {
