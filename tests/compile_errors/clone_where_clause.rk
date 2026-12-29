@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A written `clone` under a `where` clause runs only for receivers that meet
+// it, the same check every other method call gets. `.clone()` skipped it:
+// `Set<Tag>.clone()` with a newtype `Tag` that never said `Cloneable`
+// lowered to a copy that shared the set's buffers, so a remove on the
+// original showed up in the copy.
+
+import collections.OrderedMap
+
+type Tag = string implements Equal, Hashable
+type Names = Vec<string>
+type Kept = Vec<string> implements Cloneable
+
+struct Bx<T> {
+    v: Vec<T>
+}
+
+extend Bx<T> where T: Cloneable {
+    public func clone(self) -> Bx<T> {
+        return Bx(v: self.v.clone())
+    }
+}
+
+func set_of_newtype(s: Set<Tag>) -> Set<Tag> {
+    // ERROR: does not implement `Cloneable` [E0333]
+    return s.clone()
+}
+
+func user_where_block(b: Bx<Names>) -> Bx<Names> {
+    // ERROR: does not implement `Cloneable` [E0333]
+    return b.clone()
+}
+
+func ordered_map_value(m: OrderedMap<string, Names>) -> OrderedMap<string, Names> {
+    // ERROR: does not implement `Cloneable` [E0333]
+    return m.clone()
+}
+
+func ok_when_the_newtype_clones(b: Bx<Kept>) -> Bx<Kept> {
+    return b.clone()
+}
+
+func ok_plain_strings(s: Set<string>) -> Set<string> {
+    return s.clone()
+}
+
+func main() {}

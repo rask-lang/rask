@@ -174,6 +174,22 @@ What counts is the *reading* set — concepts a reader must already know to not 
 
 ---
 
+### Bookkeeping Lines (BL)
+
+BL = lines in a validation program that exist only to satisfy the language: flags that defer a death, staging vectors, a struct that copies another to get it out of a borrow, a counter standing in for "the channel is closed". Lines that do the program's work don't count, and neither does a missing helper the program could write itself.
+
+**Measurement:** read each of the five programs and list the lines. The method is the one [fourth-option-in-practice.md](analysis/fourth-option-in-practice.md) used for `game_loop`. A line that stays gets an issue, or the cost gets written into the spec as owned. Advice to avoid a feature is never the answer.
+
+**Last run:** 2026-12-29, the first (#1188). Before is the count when the audit started, after is what survived it.
+
+| Program | Before | After | What's left |
+|---|---|---|---|
+| grep_clone | 0 | 0 | |
+| http_api_server | 12 | 0 | `UserResponse` copied `User` field by field out of each `with` block; `.clone()` does it |
+| text_editor | 9 | 5 | explicit `i32`→`i64` conversions at `Vec` indexing, because the program counts lines in `i32`. Rask has no implicit widening, on purpose |
+| game_loop | 25 | 6 | a staging `Vec` to delete a shot and the enemy it killed (#2730) |
+| sensor_processor | 14 | 0 | a count-based drain loop where the channel closing ends the loop, and push loops filling ring buffers a repeat literal builds |
+
 ### 7. Innovation Factor (IF)
 
 **Qualitative:** Must enable patterns impossible or 10× harder in existing languages.

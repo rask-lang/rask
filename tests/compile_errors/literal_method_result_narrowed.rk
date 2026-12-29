@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A method on an unsuffixed float literal is looked up once the literal has
+// its type, after the slot has already pinned the call's. A `u64` result
+// going into a `u32` slot doesn't fit (E0370). It used to keep the low 32
+// bits, which for `(1.5).to_bits()` are all zero (#2613).
+
+func main() {
+    let n: u32 = (1.5).to_bits()     // ERROR: E0370
+    let m: u64 = (1.5).to_bits()
+    print("{n} {m}\n")
+}
