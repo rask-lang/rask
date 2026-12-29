@@ -79,17 +79,11 @@ struct Copy {
 }
 
 /// What `TypedProgram` carries out: the copies to compile, and the functions
-/// they stand in for.
+/// they replace.
 #[derive(Debug, Clone, Default)]
 pub struct GradualCopies {
     pub copies: Vec<Decl>,
-    /// Every function checked per call. None is compiled as written: an
-    /// untyped parameter has no type until a call gives it one, and a
-    /// function no call reached has no copy to compile at all (GC17).
     pub replaced: HashSet<NodeId>,
-    /// The ones no call reached, checked as written. Lints that read a
-    /// settled body still run over them.
-    pub checked_as_written: Vec<Decl>,
 }
 
 impl TypeChecker {
@@ -471,6 +465,11 @@ impl TypeChecker {
         Some(out)
     }
 
+    /// The functions no call reached, checked as written (GC17).
+    pub(super) fn gradual_waiting_for_a_call(&self) -> HashSet<NodeId> {
+        self.gradual.kept.iter().map(|s| self.gradual.fns[s].id).collect()
+    }
+
     fn replaced_originals(&self) -> HashSet<NodeId> {
         self.gradual
             .fns
@@ -507,15 +506,14 @@ impl TypeChecker {
             let original = &self.gradual.fns[&c.of];
             let DeclKind::Fn(f) = &original.kind else { unreachable!("functions only") };
             let base = self.resolved.link_symbols.get(&original.id).cloned().unwrap_or_else(|| f.name.clone());
-            // The function as written is never compiled, so its first copy
+            // The first copy of a function that no longer exists as written
             // can have its name.
-            if *k > 1 {
+            if *k > 1 || self.gradual.kept.contains(&c.of) {
                 self.resolved.link_symbols.insert(c.decl.id, format!("{base}${k}"));
             }
             copies.push(c.decl.clone());
         }
-        let checked_as_written = self.gradual.order.iter().filter(|s| self.gradual.kept.contains(s)).map(|s| self.gradual.fns[s].clone()).collect();
-        GradualCopies { copies, replaced: self.gradual.fns.values().map(|d| d.id).collect(), checked_as_written }
+        GradualCopies { copies, replaced: self.replaced_originals() }
     }
 }
 
