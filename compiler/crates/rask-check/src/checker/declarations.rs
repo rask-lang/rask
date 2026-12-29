@@ -1057,6 +1057,7 @@ impl TypeChecker {
         self.types
             .get_type_id(&base)
             .or_else(|| self.types.primitive_id(&base))
+            .or_else(|| self.types.lanes_block_id(&base))
     }
 
     /// CD2: an `implements` block holds only what the interface declares. A
