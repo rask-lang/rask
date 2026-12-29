@@ -117,8 +117,34 @@ pub(super) fn written_over(
         }
         below.then(|| (cur, start, start.saturating_add(size)))
     };
+    // Bindings placed over storage they don't own (`with m.write() as s`):
+    // `s = x` lowers to an assignment, but it lands on that storage and
+    // throws away what it held, as a store through a `mutate` parameter does.
+    let placed: HashSet<LocalId> = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::BindPlace { dst, .. } => Some(*dst),
+            _ => None,
+        })
+        .collect();
+    // The bytes such an assignment lands on, sized as a store's would be so
+    // the ranges a move or a `none` test empties line up with them.
+    let placed_write = |stmt: &MirStmt| -> Option<(LocalId, u32, u32)> {
+        match &stmt.kind {
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Use(_) } if placed.contains(dst) => {
+                Some((*dst, 0, rask_layout::size_of(func.local_ty(*dst)?, target)))
+            }
+            _ => None,
+        }
+    };
     let write_of = |stmt: &MirStmt| -> Option<&LinearWrite> {
-        let MirStmtKind::Store { value, .. } = &stmt.kind else { return None };
+        let value = match &stmt.kind {
+            MirStmtKind::Store { value, .. } => value,
+            MirStmtKind::Assign { rvalue: MirRValue::Use(value), .. } if placed_write(stmt).is_some() => value,
+            _ => return None,
+        };
         checked.iter().copied().find(|w| {
             w.at == stmt.span
                 && match (value, w.value) {
@@ -223,6 +249,13 @@ pub(super) fn written_over(
                 }
                 _ => Vec::new(),
             };
+            if let Some(place) = placed_write(stmt) {
+                if let Some(w) = write_of(stmt) {
+                    if !parts_covered(empty, w, place) {
+                        report(w);
+                    }
+                }
+            }
             if let MirStmtKind::Store { addr, offset, store_size, value, .. } = &stmt.kind {
                 let place = lands(*addr, *offset, *store_size);
                 if let Some(w) = write_of(stmt) {
@@ -312,11 +345,12 @@ pub(super) fn written_over(
     // `none` or `Ev.Idle` arm, may write `s.c` without moving anything out.
     let mut empty_under: HashMap<(LocalId, u32), (u32, &[u64])> = HashMap::new();
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
-        let (Some(w), MirStmtKind::Store { addr, offset, store_size, .. }) = (write_of(stmt), &stmt.kind) else { continue };
-        if w.empty_tags.is_empty() {
-            continue;
-        }
-        let (v, lo, hi) = lands(*addr, *offset, *store_size);
+        let Some(w) = write_of(stmt).filter(|w| !w.empty_tags.is_empty()) else { continue };
+        let (v, lo, hi) = match (&stmt.kind, placed_write(stmt)) {
+            (_, Some(place)) => place,
+            (MirStmtKind::Store { addr, offset, store_size, .. }, None) => lands(*addr, *offset, *store_size),
+            _ => continue,
+        };
         empty_under.insert((v, lo), (hi, &w.empty_tags));
     }
     // The place whose tag `t` was read from: `t = tag(x)`, `x` a field
