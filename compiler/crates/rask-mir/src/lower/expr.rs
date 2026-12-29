@@ -13563,7 +13563,12 @@ impl<'a> MirLowerer<'a> {
             return;
         }
         let shown = self.ctx.type_defs.display_type_names(&ty).to_string();
-        self.builder.note_linear(*l, crate::Owed { discarded: Some(shown), ..Default::default() });
+        // Which variants owe, as a named one records: a `match` on the temp
+        // then settles it on an arm whose variant holds nothing. Without
+        // them `match { Holder.One(Conn(id: 3)) } { … Holder.Empty => {} }`
+        // read the empty arm as dropping the value (#2425's review).
+        let variants = self.variant_debts(&ty);
+        self.builder.note_linear(*l, crate::Owed { discarded: Some(shown), variants, ..Default::default() });
     }
 
     pub(super) fn lower_block(&mut self, stmts: &[Stmt]) -> Result<TypedOperand, LoweringError> {
