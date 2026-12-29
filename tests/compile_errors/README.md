@@ -517,6 +517,7 @@ go down.
 | [bitwise_mixing.rk](bitwise_mixing.rk) | `1 << bits - 1`, `a \| b & m`, `a & 0xff + b`, `a << 2 >> 1` (E0100). A bitwise operator beside arithmetic or a different bitwise one needs parentheses; the wrong reading gave a wrong number, not an error |
 | [try_in_unwrap_message.rk](try_in_unwrap_message.rk) | `lookup(k)! "no {k}: {try reason()}"` (E0853). The message is built on the way to the panic, so a failing `try` there returned early instead of panicking |
 | [closure_access_during_changing_call.rk](closure_access_during_changing_call.rk) | A closure that reads or changes `v` inside `v.remove_where(...)` (E0320, #2746). The read was reported as "cannot mutate" with the labels swapped; the message now says which one the closure does |
+| [mutate_optional_payload_unrefilled.rk](mutate_optional_payload_unrefilled.rk) | A `mutate o: Bag?` whose payload moves out with no refill after it: `eat(o!)` with no `o = …`, a read of `o!` before the refill, a `return` before it (E0899, E0959, #2566) |
 
 ## Running Tests
 

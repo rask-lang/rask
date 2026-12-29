@@ -2457,12 +2457,39 @@ impl<'a> MirLowerer<'a> {
             self.builder.switch_to_block(ok_block);
             let payload_ty = self.extract_payload_type(inner)
                 .unwrap_or_else(|| crate::fallback::unknown_type("lower/expr:2073"));
+            if self.ctx.field_reuses.contains(&expr.id) {
+                if let Some(taken) = self.take_payload(expr, inner, &payload_ty, is_niche)? {
+                    return Ok((MirOperand::Local(taken), payload_ty));
+                }
+            }
             let result_local = self.emit_option_payload(val, payload_ty.clone(), is_niche);
             let checked_payload = self.ctx.lookup_raw_type(expr.id);
             let shown = format!("{}!", Self::place_text(inner));
             self.note_forced_part(inner, result_local, checked_payload.as_deref(), expr.span, shown);
             Ok((MirOperand::Local(result_local), payload_ty))
         }
+
+    /// `let a = o!` ahead of `o = …` (mem.parameters/PM7, #2566): the
+    /// payload's bytes are taken out of `o` where it sits, as
+    /// `lower_field_move_out` takes a field. Read as a plain payload, `a`
+    /// was a view of `o`, and on a `mutate` parameter the slot was emptied
+    /// only where `a` was handed on, after the refill, wiping out the new
+    /// value. `None` when `o` has no address to take from.
+    fn take_payload(&mut self, expr: &Expr, inner: &Expr, payload_ty: &MirType, is_niche: bool) -> Result<Option<LocalId>, LoweringError> {
+        let Some((base, wrapper_ty)) = self.place_addr(inner)? else { return Ok(None) };
+        let offset = if is_niche { 0 } else { rask_layout::payload_offset_of(&wrapper_ty, self.ctx.target()) };
+        let size = rask_layout::size_of(payload_ty, self.ctx.target());
+        let at = self.offset_address(base, MirOperand::Constant(MirConst::Int(offset as i64)));
+        let dst = self.builder.alloc_temp(payload_ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: Some(dst),
+            func: crate::runtime_ops::field_take(),
+            args: vec![MirOperand::Local(at), MirOperand::Constant(MirConst::Int(size as i64))],
+        }));
+        let path = format!("{}!", Self::place_text(inner));
+        self.builder.note_field_move(dst, crate::FieldMove { path, at: expr.span, refilled: true, bound: None, walk: false });
+        Ok(Some(dst))
+    }
 
     /// What `name` reads as when it is a `comptime N` parameter here. The
     /// parameter shadows a module const of its name (whose value every
