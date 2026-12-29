@@ -485,27 +485,15 @@ impl TypeChecker {
     /// rather than the whole thing. A pattern that is just a name is the
     /// ordinary case and binds exactly as `build_type_param_subst` does.
     ///
-    /// A pattern that doesn't line up with what arrived contributes nothing,
-    /// which leaves the name unbound rather than bound to the wrong type.
+    /// A header that doesn't fit what arrived binds nothing, which leaves the
+    /// names unbound rather than bound to the wrong type.
     pub(super) fn build_owner_pattern_subst(
         &self,
         patterns: &[TypeExpr],
         params: &[String],
         args: &[GenericArg],
     ) -> HashMap<String, Type> {
-        let mut subst = HashMap::new();
-        for (pattern, arg) in patterns.iter().zip(args.iter()) {
-            let GenericArg::Type(ty) = arg else { continue };
-            let mut bound = Vec::new();
-            if bind_header_pattern(&self.types, pattern, ty, &mut bound) {
-                subst.extend(
-                    bound
-                        .into_iter()
-                        .filter(|(name, _)| params.iter().any(|p| p == name)),
-                );
-            }
-        }
-        subst
+        bind_header_patterns(&self.types, patterns, params, args).unwrap_or_default()
     }
 
     /// Replace a signature's *own* type parameters with fresh inference vars.
@@ -711,77 +699,46 @@ pub(super) fn pattern_names(pattern: &TypeExpr, params: &[String]) -> Vec<String
     }
 }
 
-/// Match one `extend` header argument, as written, against the type the
-/// receiver has in that position, pushing each name it binds.
-///
-/// Structural: `(K, V)` against `(string, Vec<Link<Node>>)` binds `K` and `V`
-/// to the halves, and `Sequence<U>` against `Sequence<i64>` binds `U` to the
-/// element rather than the whole sequence. Every leaf binds, a concrete
-/// spelling (`extend Holder<i64>`) included; a caller that only wants
-/// parameters filters. False when the shapes don't line up.
-///
-/// The one matcher. The checker, monomorphization and the interpreter all bind
-/// a method's receiver through here, so the backends agree on what a header's
-/// names stand for.
-pub fn bind_header_pattern(
-    types: &super::TypeTable,
-    pattern: &TypeExpr,
-    actual: &Type,
-    out: &mut Vec<(String, Type)>,
-) -> bool {
-    match pattern {
-        TypeExpr::Tuple(parts) => {
-            let Type::Tuple(elems) = actual else { return false };
-            parts.len() == elems.len()
-                && parts.iter().zip(elems).all(|(p, a)| bind_header_pattern(types, p, a, out))
-        }
-        TypeExpr::Named { path, args } if !args.is_empty() => {
-            let bare = |n: &str| n.trim().to_string();
-            let (actual_head, actual_args) = match actual {
-                Type::Generic { base, args } => (bare(&types.type_name(*base)), args),
-                Type::UnresolvedGeneric { name, args } => (bare(name), args),
-                _ => return false,
-            };
-            if actual_head != path.join(".") || args.len() != actual_args.len() {
-                return false;
-            }
-            args.iter().zip(actual_args).all(|(p, a)| match a {
-                GenericArg::Type(t) => bind_header_pattern(types, p, t, out),
-            })
-        }
-        _ => {
-            out.push((pattern.to_string(), actual.clone()));
-            true
-        }
-    }
-}
-
-/// The names `bind_header_pattern` binds for `pattern`, in the order it
-/// binds them: `Wrap<U>` gives `U`, `(K, V)` gives `K` and `V`.
+/// The words in a header pattern that could be names it binds: `Wrap<U>`
+/// gives `U`, `(K, V)` gives `K` and `V`, `T?` and `[T; 2]` give `T`. A
+/// concrete word (`i64`) comes out too; callers keep the block's parameters.
+/// Each word once: `Two<T, T>` names one parameter.
 pub fn header_pattern_names(pattern: &TypeExpr, out: &mut Vec<String>) {
     match pattern {
         TypeExpr::Tuple(parts) => parts.iter().for_each(|p| header_pattern_names(p, out)),
         TypeExpr::Named { args, .. } if !args.is_empty() => args.iter().for_each(|p| header_pattern_names(p, out)),
-        _ => out.push(pattern.to_string()),
+        TypeExpr::Optional(inner) | TypeExpr::Array { elem: inner, .. } => header_pattern_names(inner, out),
+        TypeExpr::Result { ok, err } => {
+            header_pattern_names(ok, out);
+            header_pattern_names(err, out);
+        }
+        _ => {
+            let word = pattern.to_string();
+            if !out.contains(&word) {
+                out.push(word);
+            }
+        }
     }
 }
 
-/// Every header argument against the receiver's type arguments. `None` unless
-/// each one lines up, so a name is never left bound to the wrong thing.
+/// What a header's parameters stand for in one instance: the patterns
+/// (`Vec<T>`, `T?`, `(K, V)`) matched against the instance's type arguments,
+/// with `params` the words that are parameters. `None` when the header
+/// doesn't fit, so a name is never left bound to the wrong thing; a concrete
+/// part (`i64` in `Pair<i64, T>`) has to be the argument.
+///
+/// The one matcher. The checker, monomorphization and the interpreter all
+/// bind a method's receiver through `TypeTable::match_header`, so the
+/// backends agree on what a header's names stand for. Monomorphization used
+/// to have a matcher of its own that read `T?` as a type named `T?`, so a
+/// method in `extend Box2<T?>` got `T` = `i64?` and its body's types
+/// disagreed with the caller's (#2576).
 pub fn bind_header_patterns(
     types: &super::TypeTable,
     patterns: &[TypeExpr],
+    params: &[String],
     args: &[GenericArg],
-) -> Option<Vec<(String, Type)>> {
-    if patterns.len() != args.len() {
-        return None;
-    }
-    let mut out = Vec::new();
-    for (pattern, arg) in patterns.iter().zip(args) {
-        let GenericArg::Type(ty) = arg else { return None };
-        if !bind_header_pattern(types, pattern, ty, &mut out) {
-            return None;
-        }
-    }
-    Some(out)
+) -> Option<HashMap<String, Type>> {
+    let (fit, binds) = types.match_header(patterns, &|n: &str| params.iter().any(|p| p == n), args);
+    (fit != super::Fit::No).then_some(binds)
 }

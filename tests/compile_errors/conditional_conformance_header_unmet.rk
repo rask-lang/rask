@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a conditional conformance whose header names its parameter inside
+// another type (`Pair<Vec<T>>`) and whose `where T: Show` fails for the
+// element type. `T` is `i64` here, not `Vec<i64>` (#2575).
+// Expected: typecheck error E0333 — `i64` does not implement `Show`
+
+interface Show {
+    func show(self) -> string
+}
+
+interface Marker {
+    func mark(self) -> string
+}
+
+struct Pair<T> {
+    a: T
+}
+
+Pair<Vec<T>> implements Marker where T: Show {
+    public func mark(self) -> string {
+        return "marked"
+    }
+}
+
+func marked<M: Marker>(m: M) -> string {
+    return m.mark()
+}
+
+func main() {
+    let v: Vec<i64> = Vec.new()
+    println(marked(Pair(a: v)))
+}

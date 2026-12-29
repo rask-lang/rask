@@ -2455,13 +2455,31 @@ impl<'a> MirContext<'a> {
         }
     }
 
-    /// Whether a value of `ty` can be cloned. In a stand-in a bare type
-    /// parameter can when a bound says so: `Cloneable`, or one that makes it
-    /// Copy (all Copy types are Cloneable, mem.value).
+    /// Whether a value of `ty` can be cloned. In a stand-in a type parameter
+    /// can when a bound says so: `Cloneable`, or one that makes it Copy (all
+    /// Copy types are Cloneable, mem.value).
+    ///
+    /// Inside a tuple, optional or generic the parameter counts the same:
+    /// whether `(T, i64)` or `T?` is Cloneable turns only on whether `T` is,
+    /// so each bounded parameter is asked about as `i64`, a type its bound
+    /// admits. Judging only a bare `T` by its bound refused `T?` with `T:
+    /// Cloneable` (#2600).
     pub fn cloneable(&self, ty: &Type) -> bool {
+        let bounded = |n: &str| self.copy_params.contains(n) || self.param_bounded_by(n, "Cloneable");
         match ty {
-            Type::UnresolvedNamed(n) if self.stand_in && self.is_own_type_param(n) => {
-                self.copy_params.contains(n) || self.param_bounded_by(n, "Cloneable")
+            Type::UnresolvedNamed(n) if self.stand_in && self.is_own_type_param(n) => bounded(n),
+            _ if self.stand_in => {
+                let params = std::cell::RefCell::new(HashMap::new());
+                ty.contains(&|t| {
+                    if let Type::UnresolvedNamed(n) = t {
+                        if self.is_own_type_param(n) && bounded(n) {
+                            params.borrow_mut().insert(n.clone(), Type::I64);
+                        }
+                    }
+                    false
+                });
+                let as_admitted = rask_check::substitute_type(ty, &params.into_inner());
+                rask_check::implements_interface(self.type_defs, &as_admitted, "Cloneable")
             }
             _ => rask_check::implements_interface(self.type_defs, ty, "Cloneable"),
         }
@@ -2781,6 +2799,19 @@ impl<'a> MirContext<'a> {
 /// Consolidates type prefix, full type string, collection element type,
 /// and channel element size into one struct so they stay in sync.
 /// A name's local and metadata as they were before a scope rebound it.
+/// A name a closure body reads from the frame around it.
+pub(super) struct FreeVar {
+    pub name: String,
+    /// The enclosing frame's local.
+    pub outer: LocalId,
+    pub ty: MirType,
+    /// The checker's answer, for `ClosureCapture::copy`.
+    pub moves: Option<rask_check::MoveCause>,
+    /// The first read of it in the body, whose checker type is the
+    /// variable's. None for a variable lowering made up.
+    pub read: Option<rask_ast::NodeId>,
+}
+
 pub(crate) struct SavedName {
     name: String,
     local: Option<(LocalId, MirType)>,
@@ -5220,7 +5251,7 @@ impl<'a> MirLowerer<'a> {
             let mut bound = std::collections::HashSet::new();
             bound.insert(param_name.clone());
             let mut seen: std::collections::HashSet<String> =
-                free.iter().map(|(n, _, _, _)| n.clone()).collect();
+                free.iter().map(|v| v.name.clone()).collect();
             self.walk_free_vars_block(handler_body, &bound, &mut seen, &mut free);
         }
 
@@ -5228,8 +5259,8 @@ impl<'a> MirLowerer<'a> {
         // Sound only while nothing writes it after the ensure is scheduled.
         let scalar_reads: Vec<&String> = free
             .iter()
-            .filter(|(_, _, ty, _)| !Self::is_ref_capturable(ty))
-            .map(|(name, _, _, _)| name)
+            .filter(|v| !Self::is_ref_capturable(&v.ty))
+            .map(|v| &v.name)
             .collect();
         if !scalar_reads.is_empty() && !self.scalars_frozen_after_here(&scalar_reads) {
             return None;
@@ -5247,12 +5278,12 @@ impl<'a> MirLowerer<'a> {
         }
         let mut caps: Vec<Cap> = free
             .iter()
-            .map(|(name, id, ty, moves)| Cap {
-                outer: *id,
-                name: name.clone(),
-                ty: ty.clone(),
-                by_ref: Self::is_ref_capturable(ty),
-                copy: moves.is_none(),
+            .map(|v| Cap {
+                outer: v.outer,
+                name: v.name.clone(),
+                ty: v.ty.clone(),
+                by_ref: Self::is_ref_capturable(&v.ty),
+                copy: v.moves.is_none(),
             })
             .collect();
         let res_index = resource.map(|res| {
@@ -5673,10 +5704,16 @@ impl<'a> MirLowerer<'a> {
     /// Boxed as `any Debug` or `any Hashable`, these types had an empty slot
     /// and the program didn't link (#2407). `eq` and `compare` take a `Self`,
     /// so they have no slot at all (type.interfaces/TR2).
+    ///
+    /// - `clone` for an interface that declares `clone(self) -> any I`: the
+    ///   type's own `clone(self) -> Self`, boxed again (TR11).
     pub fn lower_written_slot(
         slot: &rask_mono::WrittenSlot,
         ctx: &'a MirContext<'a>,
     ) -> Result<Vec<MirFunction>, LoweringError> {
+        if let Some((boxed, own)) = &slot.reboxed {
+            return Self::lower_reboxing_clone(slot, boxed, *own, ctx);
+        }
         let (ty, method) = (&slot.ty, slot.method.as_str());
         let self_ty = ctx.type_to_mir(ty);
         let ret_ty = if method == "hash" { MirType::U64 } else { MirType::Buffer };
@@ -5710,6 +5747,61 @@ impl<'a> MirLowerer<'a> {
             _ => return Err(unsupported()),
         };
         l.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Return { value: Some(answer) }));
+        let mut out = vec![l.builder.finish()];
+        out.extend(l.synthesized_functions);
+        Ok(out)
+    }
+
+    /// The `clone` slot of a box whose interface declares `func clone(self)
+    /// -> any I` (type.interfaces/TR11): copy the boxed value the way
+    /// `x.clone()` on it does, and box the copy with the same vtable. `own` is
+    /// the type's `clone` body, written or derived. A type with none is a
+    /// built-in one: a Copy value is its own copy, and a `string` shares its
+    /// buffer.
+    fn lower_reboxing_clone(
+        slot: &rask_mono::WrittenSlot,
+        boxed: &rask_check::BoxedAs,
+        own: Option<crate::FuncId>,
+        ctx: &'a MirContext<'a>,
+    ) -> Result<Vec<MirFunction>, LoweringError> {
+        let ty = &slot.ty;
+        let self_ty = ctx.type_to_mir(ty);
+        let box_ty = MirType::InterfaceObject { interface_name: boxed.interface.clone() };
+        let mut l = MirLowerer::blank(ctx, slot.id, slot.symbol.clone(), box_ty);
+        let this = MirOperand::Local(l.builder.add_param(
+            "self".to_string(),
+            self_ty.clone(),
+            rask_ast::ty::ParamMode::Borrow,
+        ));
+        let copy = match own {
+            Some(id) => {
+                let out = l.builder.alloc_temp(self_ty.clone());
+                l.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                    dst: Some(out),
+                    func: FunctionRef::func(id),
+                    args: vec![this],
+                }));
+                MirOperand::Local(out)
+            }
+            None if matches!(self_ty, MirType::Buffer) => {
+                let out = l.builder.alloc_temp(self_ty.clone());
+                l.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                    dst: Some(out),
+                    func: crate::runtime_ops::string_clone(),
+                    args: vec![this],
+                }));
+                MirOperand::Local(out)
+            }
+            None if ctx.type_defs.is_copy(ty) => this,
+            None => {
+                return Err(LoweringError::InvalidConstruct(format!(
+                    "a boxed `{ty}` has no `clone` to fill `any {}`'s",
+                    boxed.interface
+                )))
+            }
+        };
+        let (boxed_copy, _) = l.emit_interface_box(copy, &self_ty, Some(ty), boxed, true)?;
+        l.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Return { value: Some(boxed_copy) }));
         let mut out = vec![l.builder.finish()];
         out.extend(l.synthesized_functions);
         Ok(out)
@@ -7271,7 +7363,7 @@ impl<'a> MirLowerer<'a> {
         &self,
         body: &Expr,
         params: &[rask_ast::expr::ClosureParam],
-    ) -> Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)> {
+    ) -> Vec<FreeVar> {
         let mut free = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let bound: std::collections::HashSet<String> =
@@ -7288,7 +7380,7 @@ impl<'a> MirLowerer<'a> {
         id: rask_ast::NodeId,
         bound: &std::collections::HashSet<String>,
         seen: &mut std::collections::HashSet<String>,
-        free: &mut Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)>,
+        free: &mut Vec<FreeVar>,
     ) {
         if bound.contains(name) || seen.contains(name) {
             return;
@@ -7301,8 +7393,13 @@ impl<'a> MirLowerer<'a> {
                 return;
             }
             seen.insert(name.to_string());
-            // The checker's answer, for `ClosureCapture::copy`.
-            free.push((name.to_string(), *local_id, ty.clone(), self.ctx.move_cause(id)));
+            free.push(FreeVar {
+                name: name.to_string(),
+                outer: *local_id,
+                ty: ty.clone(),
+                moves: self.ctx.move_cause(id),
+                read: Some(id),
+            });
         }
     }
 
@@ -7313,7 +7410,7 @@ impl<'a> MirLowerer<'a> {
         pattern: &rask_ast::expr::Pattern,
         bound: &std::collections::HashSet<String>,
         seen: &mut std::collections::HashSet<String>,
-        free: &mut Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)>,
+        free: &mut Vec<FreeVar>,
     ) {
         use rask_ast::expr::PatternKind;
         match &pattern.kind {
@@ -7344,7 +7441,7 @@ impl<'a> MirLowerer<'a> {
         expr: &Expr,
         bound: &std::collections::HashSet<String>,
         seen: &mut std::collections::HashSet<String>,
-        free: &mut Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)>,
+        free: &mut Vec<FreeVar>,
     ) {
         use rask_ast::expr::ExprKind;
         match &expr.kind {
@@ -7514,7 +7611,7 @@ impl<'a> MirLowerer<'a> {
         stmts: &[rask_ast::stmt::Stmt],
         bound: &std::collections::HashSet<String>,
         seen: &mut std::collections::HashSet<String>,
-        free: &mut Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)>,
+        free: &mut Vec<FreeVar>,
     ) {
         let mut local_bound = bound.clone();
         for stmt in stmts {
@@ -7541,7 +7638,7 @@ impl<'a> MirLowerer<'a> {
         stmt: &rask_ast::stmt::Stmt,
         bound: &std::collections::HashSet<String>,
         seen: &mut std::collections::HashSet<String>,
-        free: &mut Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)>,
+        free: &mut Vec<FreeVar>,
     ) {
         use rask_ast::stmt::{ForBinding, StmtKind};
         match &stmt.kind {

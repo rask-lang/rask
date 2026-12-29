@@ -3025,6 +3025,7 @@ impl<'a> MirLowerer<'a> {
             captures: Vec::new(),
             heap: false,
             task_bound: false,
+            clone: None,
         }));
         MirOperand::Local(block)
     }

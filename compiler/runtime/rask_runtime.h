@@ -63,15 +63,20 @@ void *rask_alloc_aligned(int64_t size, int64_t align);
 void *rask_realloc_aligned(void *ptr, int64_t old_size, int64_t new_size, int64_t align);
 // `env_align` is the largest alignment a capture held by value needs.
 // `entries`/`count` say what the environment owns (NULL when nothing).
+// `clone` is the closure's own clone function (alloc.c), NULL for most.
+typedef void (*RaskClosureCloneFn)(void *copy_env, const void *src_env);
 void *rask_closure_alloc(int64_t block_size, const int32_t *entries, int64_t count,
-                         int64_t flags, int64_t env_align);
+                         int64_t flags, int64_t env_align, RaskClosureCloneFn clone);
 // Whether a heap closure captured a link or a `Local` box.
 int   rask_closure_task_bound(const void *ptr);
 RASK_PANICS void rask_closure_refuse_crossing(void *closure_base);
 RASK_PANICS void rask_closure_refuse_carried(void *closure_base);
 void  rask_closure_free(void *ptr);
 void *rask_closure_clone(const void *ptr);
+void *rask_closure_copy(const void *ptr);
 void  rask_closure_retain_env(void *copy);
+void  rask_closure_retain_slot(char *env, int64_t offset, const int32_t *entries,
+                               int64_t count, int64_t align);
 // A closure environment carries copies of the links it captured, in slots of
 // its own, so the rack has to know them: delete nulls them like any other
 // (#1821). Recorded once the captures are stored, forgotten when it is freed.
@@ -345,6 +350,11 @@ void rask_closure_crossing(void *ptr, int sever);
 // as deep as you like uses no more C stack than a shallow one (#2084).
 typedef enum { RASK_CLONE_VEC, RASK_CLONE_MAP, RASK_CLONE_CLOSURE } RaskCloneKind;
 void rask_clone_contents(RaskCloneKind kind, void *copy);
+// Call a compiler-written clone function with no clone walk running, so the
+// Rask code in it finishes each clone it makes before it goes on.
+void rask_clone_run_code(RaskClosureCloneFn fn, void *copy_env, const void *src_env);
+int rask_clone_skip_code(int skip);
+int rask_clone_runs_code(void);
 // `h.clone()` on a `Heap<T>`: a new block holding a copy of the value, with
 // references of its own. `entries` describe a `Heap<T>` at offset 0.
 void *rask_heap_clone(void *block, const int32_t *entries, int64_t count, int64_t align);

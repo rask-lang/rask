@@ -1350,7 +1350,7 @@ impl<'a> FunctionBuilder<'a> {
 
             // ── Closure support ──────────────────────────────────────────
 
-            MirStmtKind::ClosureCreate { dst, func, captures, heap, task_bound } => Self::lower_closure_create(builder, dst, *func, captures, *heap, *task_bound, ctx)?,
+            MirStmtKind::ClosureCreate { dst, func, captures, heap, task_bound, clone } => Self::lower_closure_create(builder, dst, *func, captures, *heap, *task_bound, *clone, ctx)?,
 
             MirStmtKind::ClosureCall { dst, closure, args, .. } => Self::lower_closure_call(builder, dst, closure, args, ctx)?,
 
@@ -2950,6 +2950,7 @@ impl<'a> FunctionBuilder<'a> {
         captures: &[rask_mir::ClosureCapture],
         heap: bool,
         task_bound: bool,
+        clone: Option<rask_mir::FuncId>,
         ctx: &CodegenCtx,
     ) -> CodegenResult<()> {
         // The environment is laid out by MIR, which is also where the
@@ -3003,15 +3004,24 @@ impl<'a> FunctionBuilder<'a> {
                 (zero, zero)
             }
         };
+        let clone = match clone {
+            Some(f) => {
+                let r = ctx.func_refs.funcs.get(&f)
+                    .ok_or_else(|| CodegenError::FunctionNotFound(f.to_string()))?;
+                builder.ins().func_addr(types::I64, *r)
+            }
+            None => builder.ins().iconst(types::I64, 0),
+        };
         let closure_ptr = if heap {
             let alloc_ref = ctx.func_refs.get("rask_closure_alloc")
                 .ok_or_else(|| CodegenError::FunctionNotFound("rask_closure_alloc".to_string()))?;
             crate::closures::allocate_closure_heap(
-                builder, func_ptr, &env_layout, ctx.var_map, *alloc_ref, entries, count, task_bound,
+                builder, func_ptr, &env_layout, ctx.var_map, *alloc_ref, entries, count, clone,
+                task_bound,
             )?
         } else {
             crate::closures::allocate_closure_stack(
-                builder, func_ptr, &env_layout, ctx.var_map, entries, count, task_bound,
+                builder, func_ptr, &env_layout, ctx.var_map, entries, count, clone, task_bound,
             )?
         };
         // The environment's copies of captured links are slots the rack must
@@ -8145,7 +8155,8 @@ impl<'a> FunctionBuilder<'a> {
         mir_args: &[MirOperand],
         ctx: &CodegenCtx,
     ) {
-        let is_desc = |a: &MirOperand| matches!(a, MirOperand::Constant(MirConst::Elem(_)));
+        let is_desc =
+            |a: &MirOperand| matches!(a, MirOperand::Constant(MirConst::Elem(_) | MirConst::CaptureSlot(_)));
         let Some(first) = mir_args.iter().position(is_desc) else { return };
         assert!(
             mir_args[first..].iter().all(is_desc),
@@ -8154,8 +8165,14 @@ impl<'a> FunctionBuilder<'a> {
         assert_eq!(args.len(), mir_args.len(), "`{func_name}`: one value per MIR argument");
         args.truncate(first);
         for a in &mir_args[first..] {
-            let MirOperand::Constant(MirConst::Elem(ty)) = a else { unreachable!() };
-            let map = crate::elem_offsets::container_elem_offsets(ty, ctx.shapes())
+            let (ty, offsets) = match a {
+                MirOperand::Constant(MirConst::Elem(ty)) => (ty, crate::elem_offsets::container_elem_offsets(ty, ctx.shapes())),
+                MirOperand::Constant(MirConst::CaptureSlot(ty)) => {
+                    (ty, crate::elem_offsets::capture_slot_offsets(ty, ctx.shapes()))
+                }
+                _ => unreachable!(),
+            };
+            let map = offsets
                 .filter(|offs| !offs.is_empty())
                 .and_then(|offs| {
                     let at = Self::element_offsets_global(builder, &offs, ctx)?;
@@ -8869,7 +8886,7 @@ impl<'a> FunctionBuilder<'a> {
                     // Only ever a stdlib call's argument, which the call
                     // adapter replaces with an offsets pointer, count and
                     // alignment (`expand_elem_descs`). The placeholder is dead.
-                    MirConst::Elem(_) => Ok(builder.ins().iconst(types::I64, 0)),
+                    MirConst::Elem(_) | MirConst::CaptureSlot(_) => Ok(builder.ins().iconst(types::I64, 0)),
                     MirConst::String(_) | MirConst::Bytes(_) => {
                         let s = const_val.static_buffer().expect("a string or bytes literal");
                         // Build the 16-byte `RaskStr` in a stack slot directly.

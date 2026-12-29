@@ -418,6 +418,7 @@ The compiler auto-derives Cloneable where all fields implement Cloneable (G5). A
 | Rule | Description |
 |------|-------------|
 | **CL1: Auto-derive** | Primitives, structs with all Cloneable fields, arrays/Vec of Cloneable, `Map<K, V>` and `Set<T>` of Cloneable parts, handles: auto-derived. A derived clone clones each part by calling that part's own `clone`, in order: a `Vec<Tag>` whose `Tag` writes `clone` runs it once per element, the same as a struct with a `Tag` field. Where no part's clone runs program code, the copy is the runtime's, with the same result |
+| **CL2: Own clone** | A type's own `clone` is `func clone(self) -> Self`, wherever it's written: `x.clone()` is a copy of `x`, and CL1's derived clones call it that way. It also fills an interface's `func clone(self) -> any I` (`type.interfaces/TR11`), whose box's `clone` boxes the copy. Any other `clone` on a type is a compile error (E1013); give the method another name |
 
 ```rask
 interface Cloneable {

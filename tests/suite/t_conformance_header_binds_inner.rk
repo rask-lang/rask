@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+// A conformance header can name its parameter inside another type:
+// `Holder<Vec<T>> implements Render<T>`. For `Holder<Vec<i64>>`, `T` is
+// `i64`, not the whole `Vec<i64>`. The checker used to bind `T` to the
+// type's own argument, so the conformance lookup, the `where` check and the
+// method signatures all saw `T = Vec<i64>` and rejected valid code (#2575).
+
+interface Render<T> {
+    func render(self, x: T) -> string
+}
+
+interface Show {
+    func show(self) -> string
+}
+
+interface Marker {
+    func mark(self) -> string
+}
+
+struct Holder<T> {
+    h: T
+}
+
+Holder<Vec<T>> implements Render<T> {
+    public func render(self, x: T) -> string {
+        return "n={self.h.len()} x={x}"
+    }
+}
+
+struct Item {
+    n: i64
+}
+
+Item implements Show {
+    public func show(self) -> string {
+        return "item {self.n}"
+    }
+}
+
+struct Pair<T> {
+    a: T
+}
+
+Pair<Vec<T>> implements Marker where T: Show {
+    public func mark(self) -> string {
+        mut out = "marked {self.a.len()}:"
+        for it in self.a {
+            out = "{out} {it.show()}"
+        }
+        return out
+    }
+}
+
+func r<P: Render<i64>>(p: P) -> string {
+    return p.render(3)
+}
+
+func marked<M: Marker>(m: M) -> string {
+    return m.mark()
+}
+
+func main() {}
+
+test "header Holder<Vec<T>> binds T to the element" {
+    mut v: Vec<i64> = Vec.new()
+    v.push(7)
+    let holder = Holder(h: v)
+    assert r(holder) == "n=1 x=3"
+    assert holder.render(4) == "n=1 x=4"
+}
+
+test "header Pair<Vec<T>> checks where T: Show on the element" {
+    mut items: Vec<Item> = Vec.new()
+    items.push(Item(n: 1))
+    items.push(Item(n: 2))
+    assert marked(Pair(a: items)) == "marked 2: item 1 item 2"
+}
+
+test "boxed conformance takes the element type" {
+    // The annotation works around #2623 (an inferred struct boxes as `Holder<_>`).
+    mut words: Vec<string> = Vec.new()
+    words.push("a")
+    let named: Holder<Vec<string>> = Holder(h: words)
+    let boxed = named as any Render<string>
+    assert boxed.render("z") == "n=1 x=z"
+}

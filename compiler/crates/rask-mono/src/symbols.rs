@@ -298,15 +298,15 @@ impl Symbols {
         }
 
         let templates = owner.template.args();
-        let Some(mut bound) = rask_check::bind_header_patterns(types, &templates, &actuals) else {
+        let Some(mut bound) = rask_check::bind_header_patterns(types, &templates, &owner.params, &actuals) else {
             return Vec::new();
         };
-        // A concrete word in the header (`i64` in `Pair<i64, Item>`) matches
-        // and binds nothing.
-        bound.retain(|(name, _)| owner.params.contains(name));
-        if bound.len() != owner.params.len() {
+        // In the header's order, so the mangled name is stable.
+        let bindings: Vec<TypeBinding> =
+            owner.params.iter().filter_map(|p| bound.remove(p).map(|ty| TypeBinding::new(p.clone(), ty))).collect();
+        if bindings.len() != owner.params.len() {
             return Vec::new();
         }
-        bound.into_iter().map(|(param, ty)| TypeBinding::new(param, ty)).collect()
+        bindings
     }
 }

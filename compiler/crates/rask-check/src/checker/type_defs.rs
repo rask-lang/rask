@@ -758,8 +758,9 @@ pub struct TypedProgram {
     /// whole scrutinee variable is here by its pattern's id: the value
     /// leaves when that arm is entered, not when the scrutinee is read.
     pub moving_reads: std::collections::HashSet<NodeId>,
-    /// The captures each carrying closure takes.
-    pub moved_captures: HashMap<NodeId, Vec<String>>,
+    /// The captures each carrying closure takes, each with its first read
+    /// in the closure's body.
+    pub moved_captures: HashMap<NodeId, Vec<(String, NodeId)>>,
     /// Assignments whose new value is built out of the old one, so the slot's
     /// old value isn't released before the write (`field_reuses::find`).
     pub field_reuses: std::collections::HashSet<NodeId>,

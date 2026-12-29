@@ -1925,18 +1925,22 @@ impl TypeTable {
             ) => methods,
             _ => return fallback(),
         };
-        let own = self.own_arg_map(recv, id);
+        let args: &[GenericArg] = match recv {
+            Type::Generic { args, .. } => args,
+            _ => &[],
+        };
         let filed = self.filed_methods.get(&(id, method.to_string()));
         methods
             .iter()
             .filter(|m| m.decl.is_some())
             .filter(|m| m.name == method || filed.is_some_and(|f| f.contains(&m.name)))
             .find(|m| {
+                let names = self.header_names(&m.owner_patterns, &m.header_params, id, args);
                 m.params.len() == required.len()
                     && m.params
                         .iter()
                         .zip(&required)
-                        .all(|((t, _), r)| crate::interfaces::substitute_type(t, &own) == *r)
+                        .all(|((t, _), r)| crate::interfaces::substitute_type(t, &names) == *r)
             })
             .and_then(|m| m.decl)
             .or_else(fallback)
@@ -2280,11 +2284,40 @@ impl TypeTable {
         iface: &InterfaceIdent,
         asked: &[Type],
     ) -> bool {
-        let map = self.own_arg_map(ty, type_id);
         let Some(set) = self.conformances.get(&type_id) else { return false };
         set.iter()
             .filter(|k| k.iface == *iface && self.header_admits(ty, type_id, k))
-            .any(|k| self.conformance_args(k, &map).is_some_and(|declared| declared == asked))
+            .any(|k| {
+                let map = self.conformance_arg_map(ty, type_id, k);
+                self.conformance_args(k, &map).is_some_and(|declared| declared == asked)
+            })
+    }
+
+    /// What the names in the conformance filed as `key` stand for in `ty`.
+    /// The header's names, not the type's own parameters: under `Holder<Vec<T>>
+    /// implements Render<T>`, a `Holder<Vec<i64>>` has `T` = `i64`. Mapping the
+    /// type's own `T` to its whole argument asked for `Render<Vec<i64>>` and
+    /// refused a valid conformance (#2575).
+    fn conformance_arg_map(&self, ty: &Type, type_id: TypeId, key: &ConformanceKey) -> HashMap<String, Type> {
+        let (Some(headers), Type::Generic { args, .. }) = (self.conformance_headers.get(&(type_id, key.clone())), ty) else {
+            return self.own_arg_map(ty, type_id);
+        };
+        headers
+            .iter()
+            .find(|(patterns, header_params)| self.patterns_fit(patterns, header_params, type_id, args) != Fit::No)
+            .map(|(patterns, header_params)| self.header_names(patterns, header_params, type_id, args))
+            .unwrap_or_else(|| self.own_arg_map(ty, type_id))
+    }
+
+    /// `conformance_arg_map` for whichever declaration of `interface` holds
+    /// for `ty`: what a `where` clause on it is checked against.
+    pub fn conformance_names_at(&self, ty: &Type, type_id: TypeId, interface: &TypeExpr) -> HashMap<String, Type> {
+        let iface = self.written_interface_ident(interface);
+        self.conformances
+            .get(&type_id)
+            .and_then(|set| set.iter().find(|k| k.iface == iface && self.header_admits(ty, type_id, k)))
+            .map(|k| self.conformance_arg_map(ty, type_id, k))
+            .unwrap_or_else(|| self.own_arg_map(ty, type_id))
     }
 
     /// A conformance key's arguments as types, with `map` put in for the
@@ -2305,7 +2338,7 @@ impl TypeTable {
 
     /// Is `ty` the type `id`, instantiated or not, under whichever spelling the
     /// signature kept?
-    pub(super) fn names_type(&self, ty: &Type, id: TypeId) -> bool {
+    pub(crate) fn names_type(&self, ty: &Type, id: TypeId) -> bool {
         match ty {
             Type::Named(n) => *n == id,
             Type::Generic { base, .. } => *base == id,
@@ -2546,8 +2579,8 @@ impl TypeTable {
     }
 
     /// Record the header a conformance was declared on: the instance's
-    /// patterns (`Pair<string> implements Marker`), or none when the header
-    /// is distinct bare parameters and holds for every instance.
+    /// patterns as written (`Pair<string> implements Marker`, `Two<B, A>`),
+    /// or none when the header leaves the arguments out.
     pub fn record_conformance_header(
         &mut self,
         type_id: TypeId,
@@ -2730,9 +2763,7 @@ impl TypeTable {
                 // names (`extend Reader<T>` on a `struct Reader<R>`), bound
                 // against the receiver's arguments on top of the declaration's.
                 let mut subst = declared.clone();
-                if let Some(bound) = super::bind_header_patterns(self, &m.owner_patterns, &args) {
-                    subst.extend(bound.into_iter().filter(|(leaf, _)| m.header_params.contains(leaf)));
-                }
+                subst.extend(self.header_names(&m.owner_patterns, &m.header_params, id, &args));
                 let ret = crate::interfaces::substitute_type(&m.ret, &subst);
                 if !self.type_is_transitive_resource(&ret) {
                     return vec![call];
@@ -2758,24 +2789,68 @@ impl TypeTable {
 
     /// `header_fit` for a header given by its patterns and parameter names.
     pub fn patterns_fit(&self, patterns: &[TypeExpr], header_params: &[String], base: TypeId, args: &[GenericArg]) -> Fit {
+        self.patterns_fit_binding(patterns, header_params, base, args).0
+    }
+
+    /// What the names in a block's header stand for in one instance:
+    /// `Holder<Vec<T>>` read against `Holder<Vec<i64>>` has `T` = `i64`. A
+    /// header of bare parameters (no patterns kept) names the type's own
+    /// parameters in order. Mapping the type's own `T` to its whole argument
+    /// instead made a block on `Holder<Vec<T>>` see `T` as `Vec<i64>` (#2575).
+    pub fn header_names(&self, patterns: &[TypeExpr], header_params: &[String], base: TypeId, args: &[GenericArg]) -> HashMap<String, Type> {
         if patterns.is_empty() {
-            return Fit::Yes;
+            let params = self.get(base).map(|d| d.type_params()).unwrap_or(&[]);
+            if params.len() != args.len() {
+                return HashMap::new();
+            }
+            return params.iter().zip(args).map(|(p, GenericArg::Type(t))| (p.clone(), (**t).clone())).collect();
+        }
+        self.patterns_fit_binding(patterns, header_params, base, args).1
+    }
+
+    /// `patterns_fit`, and what each of the header's names met:
+    /// `Holder<Vec<T>>` against `Holder<Vec<i64>>` binds `T` to `i64`.
+    fn patterns_fit_binding(
+        &self,
+        patterns: &[TypeExpr],
+        header_params: &[String],
+        base: TypeId,
+        args: &[GenericArg],
+    ) -> (Fit, HashMap<String, Type>) {
+        if patterns.is_empty() {
+            return (Fit::Yes, HashMap::new());
         }
         if patterns.len() != args.len() {
-            return Fit::No;
+            return (Fit::No, HashMap::new());
         }
         let params = self.get(base).map(|d| d.type_params().to_vec()).unwrap_or_default();
         let is_param = |n: &str| header_params.iter().any(|p| p == n) || params.iter().any(|p| p == n);
+        self.match_header(patterns, &is_param, args)
+    }
+
+    /// The header patterns against the instance's arguments, `is_param`
+    /// saying which words are parameters. What `bind_header_patterns` and
+    /// `patterns_fit` share.
+    pub(crate) fn match_header(
+        &self,
+        patterns: &[TypeExpr],
+        is_param: &dyn Fn(&str) -> bool,
+        args: &[GenericArg],
+    ) -> (Fit, HashMap<String, Type>) {
+        if patterns.len() != args.len() {
+            return (Fit::No, HashMap::new());
+        }
         let mut state = FitState::default();
         let fits = patterns
             .iter()
             .zip(args)
-            .all(|(pattern, GenericArg::Type(actual))| self.pattern_fits(pattern, actual, &is_param, &mut state));
-        match (fits, state.open) {
+            .all(|(pattern, GenericArg::Type(actual))| self.pattern_fits(pattern, actual, is_param, &mut state));
+        let fit = match (fits, state.open) {
             (false, _) => Fit::No,
             (true, false) => Fit::Yes,
             (true, true) => Fit::Open,
-        }
+        };
+        (fit, state.binds)
     }
 
     /// One header argument against the receiver's. Compared as written
@@ -2806,16 +2881,18 @@ impl TypeTable {
         }
         match pattern {
             TypeExpr::Named { path, .. } if bare_param => {
-                let actual = self.resolve_type_names(actual);
+                // Compared by name, but bound as it arrived: the bound type
+                // is substituted into signatures, and `UnresolvedNamed("Item")`
+                // there no longer equals the interface's `Named(Item)`.
                 match state.binds.get(&path[0]) {
-                    Some(bound) if *bound == actual => true,
+                    Some(bound) if self.resolve_type_names(bound) == self.resolve_type_names(actual) => true,
                     Some(bound) if bound.has_unsolved_var() || actual.has_unsolved_var() => {
                         state.open = true;
                         true
                     }
                     Some(_) => false,
                     None => {
-                        state.binds.insert(path[0].clone(), actual);
+                        state.binds.insert(path[0].clone(), actual.clone());
                         true
                     }
                 }
@@ -3138,10 +3215,12 @@ impl TypeTable {
     /// An `any I` box counts too (TR11). A copy of whatever holds it would
     /// share the box, so a change through one copy shows in the other, and if
     /// one goes to another task both write it (#2318). Only a bare box whose
-    /// interface declares a `clone` a box can call clones, by calling that.
+    /// interface declares `func clone(self) -> any I` clones (`box_clones`).
     pub fn uncloneable_handle(&self, ty: &Type) -> Option<Type> {
-        if self.boxed_clone(ty).is_some_and(|m| !m.mentions_self()) {
-            return None;
+        if let Type::InterfaceObject { decl: Some(id), .. } = ty {
+            if self.box_clones(*id) {
+                return None;
+            }
         }
         self.uncloneable_handle_in(ty, false, &mut Vec::new(), 0)
     }
@@ -3155,10 +3234,30 @@ impl TypeTable {
     /// element by calling its clone (type.generics/CL1), so a `Vec<Wrap>`
     /// clones too. An `extend Wrap<i64>` clone is `Wrap<i64>`'s alone.
     pub fn clone_call_handle(&self, ty: &Type) -> Option<Type> {
-        if self.boxed_clone(ty).is_some_and(|m| !m.mentions_self()) {
-            return None;
+        if let Type::InterfaceObject { decl: Some(id), .. } = ty {
+            if self.box_clones(*id) {
+                return None;
+            }
         }
         self.uncloneable_handle_in(ty, true, &mut Vec::new(), 0)
+    }
+
+    /// Does `any I` clone? Only when the interface declares `func clone(self)
+    /// -> any I`, naming its own box (type.interfaces/TR11). Each type fills
+    /// that slot with its own `clone(self) -> Self`, which the box's slot
+    /// runs and boxes. A `clone` of any other shape in an interface gives the
+    /// box nothing to call.
+    pub fn box_clones(&self, interface: TypeId) -> bool {
+        let Some(TypeDef::Interface { methods, .. }) = self.get(interface) else { return false };
+        methods.iter().any(|m| Self::is_box_clone(m, interface))
+    }
+
+    /// `func clone(self) -> any I` on interface `I`.
+    pub fn is_box_clone(m: &rask_types::MethodSig, interface: TypeId) -> bool {
+        m.name == "clone"
+            && m.self_param == rask_types::SelfParam::Value
+            && m.params.is_empty()
+            && matches!(&m.ret, Type::InterfaceObject { decl: Some(d), .. } if *d == interface)
     }
 
     /// The `clone` an `any I` box's interface declares. One that returns
@@ -3175,14 +3274,15 @@ impl TypeTable {
     /// wants more arguments or returns something else isn't the copy a
     /// holder makes, so the type's fields still decide.
     fn is_own_clone(&self, m: &rask_types::MethodSig, id: TypeId) -> bool {
-        let returns_self = match &m.ret {
-            Type::Named(r) | Type::Generic { base: r, .. } => *r == id,
-            _ => false,
-        };
-        m.origin == rask_types::MethodOrigin::Declared
-            && m.self_param == rask_types::SelfParam::Value
-            && m.params.is_empty()
-            && returns_self
+        m.origin == rask_types::MethodOrigin::Declared && self.clone_shaped(m, id)
+    }
+
+    /// `func clone(self) -> Self` on `owner` (type.generics/CL2): the only
+    /// `clone` that `x.clone()`, a derived clone and a container's clone can
+    /// call, and the one that fills an interface's `func clone(self) -> any I`.
+    /// Another shape is refused where it is written (E1013).
+    pub fn clone_shaped(&self, m: &rask_types::MethodSig, owner: TypeId) -> bool {
+        m.self_param == rask_types::SelfParam::Value && m.params.is_empty() && self.names_type(&m.ret, owner)
     }
 
     /// `depth` counts the generic instances between `ty` and the one the walk
