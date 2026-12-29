@@ -270,21 +270,36 @@ impl Fold<'_, '_> {
     fn settle(&mut self, stmt: &rask_ast::stmt::Stmt) {
         self.interp.reset_branch_count();
         self.interp.set_quota(DEFAULT_BRANCH_QUOTA);
-        if let Some((cond, _, _)) = rask_ast::comptime_if::parts(stmt) {
-            match self.interp.eval_expr(cond) {
-                Ok(ComptimeValue::Bool(b)) => {
-                    self.folded.statements.insert(stmt.id, FoldedStmt::Branch(b));
+        if let Some((cond, _, else_branch)) = rask_ast::comptime_if::parts(stmt) {
+            // Each condition of an `else if` chain in turn, as at run time:
+            // one after a condition that holds is never asked.
+            let conds = rask_ast::comptime_if::chain_conditions(cond, else_branch);
+            let mut arm = conds.len();
+            for (i, cond) in conds.iter().enumerate() {
+                match self.interp.eval_expr(cond) {
+                    Ok(ComptimeValue::Bool(true)) => {
+                        arm = i;
+                        break;
+                    }
+                    Ok(ComptimeValue::Bool(false)) => {}
+                    Ok(other) => {
+                        self.diags.push(
+                            Diagnostic::error(format!(
+                                "a `comptime if` condition has to be a `bool`, and this one is a `{}`",
+                                other.type_name()
+                            ))
+                            .with_code("E0383")
+                            .with_primary(cond.span, "computed here"),
+                        );
+                        return;
+                    }
+                    Err(e) => {
+                        self.diags.push(eval_error(&e, cond.span));
+                        return;
+                    }
                 }
-                Ok(other) => self.diags.push(
-                    Diagnostic::error(format!(
-                        "a `comptime if` condition has to be a `bool`, and this one is a `{}`",
-                        other.type_name()
-                    ))
-                    .with_code("E0383")
-                    .with_primary(cond.span, "computed here"),
-                ),
-                Err(e) => self.diags.push(eval_error(&e, cond.span)),
             }
+            self.folded.statements.insert(stmt.id, FoldedStmt::Branch(arm));
             return;
         }
         let rask_ast::stmt::StmtKind::Comptime(body) = &stmt.kind else { return };

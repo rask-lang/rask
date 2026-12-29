@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// What the compile-time fold decides for a `comptime if` whose condition
+// calls a `comptime func`.
+//
+// An `else if` chain keeps the arm of the first condition that holds. The
+// fold used to answer one bool per statement, so a chain whose first
+// condition was false had "the else", which was another `if`, and lowering
+// stopped with an internal error.
+//
+// A `comptime if` inside a `comptime func` is an ordinary `if`: the whole
+// body runs while compiling. Lowering the function found no answer for it.
+//
+// A generic function whose `comptime if` names its type parameter is
+// decided per instance. It was decided once for the generic body, and every
+// instance got that answer.
+
+import reflect
+
+comptime func never() -> bool {
+    return false
+}
+
+comptime func always() -> bool {
+    return true
+}
+
+func chain_second() -> i64 {
+    mut picked = 0
+    comptime if never() {
+        picked = 1
+    } else if always() {
+        picked = 2
+    } else {
+        picked = 3
+    }
+    return picked
+}
+
+func chain_else() -> i64 {
+    mut picked = 0
+    comptime if never() {
+        picked = 1
+    } else if never() {
+        picked = 2
+    } else {
+        picked = 3
+    }
+    return picked
+}
+
+func chain_none() -> i64 {
+    mut picked = 0
+    comptime if never() {
+        picked = 1
+    } else if never() {
+        picked = 2
+    }
+    return picked
+}
+
+comptime func inner() -> i64 {
+    comptime if always() {
+        return 1
+    }
+    return 2
+}
+
+comptime func is_rec<T>() -> bool {
+    return reflect.is_struct<T>()
+}
+
+struct Pt {
+    x: i64
+}
+
+func kind<T>(v: T) -> string {
+    mut out = "other"
+    comptime if is_rec<T>() {
+        out = "struct"
+    }
+    return out
+}
+
+test "an else-if chain keeps the arm of the first condition that holds" {
+    assert chain_second() == 2
+    assert chain_else() == 3
+    assert chain_none() == 0
+}
+
+test "a comptime if inside a comptime func is an if" {
+    let n = inner()
+    assert n == 1
+}
+
+test "a generic comptime if is decided for each instance" {
+    assert kind(Pt(x: 1)) == "struct"
+    assert kind(5) == "other"
+}

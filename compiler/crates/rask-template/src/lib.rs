@@ -275,7 +275,20 @@ fn method_sites(d: &Decl) -> Vec<(TypeExpr, &FnDecl)> {
 /// the type its block is for, has type parameters.
 fn is_method_template(target: &TypeExpr, m: &FnDecl) -> bool {
     (is_generic(m) || !target.args().is_empty())
-        && (has_comptime_for(&m.body) || rask_ast::comptime_if::decides_on_comptime_param(m))
+        && (has_comptime_for(&m.body) || rask_ast::comptime_if::decides_per_instance(m, &owner_param_names(target)))
+}
+
+/// The type parameters a method's block is written for: `T` in
+/// `extend Box<T>`.
+fn owner_param_names(target: &TypeExpr) -> Vec<String> {
+    target
+        .args()
+        .iter()
+        .filter_map(|a| match a {
+            TypeExpr::Named { path, args } if path.len() == 1 && args.is_empty() => Some(path[0].clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn is_struct(types: &rask_check::TypeTable, ty: &Type) -> bool {

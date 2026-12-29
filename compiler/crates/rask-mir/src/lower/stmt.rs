@@ -1951,10 +1951,10 @@ impl<'a> MirLowerer<'a> {
                     return Ok(());
                 }
                 match self.ctx.folded.statements.get(&stmt.id) {
-                    Some(super::FoldedStmt::Branch(first)) => {
+                    Some(super::FoldedStmt::Branch(arm)) => {
                         let taken = rask_ast::comptime_if::parts(stmt)
                             .and_then(|(_, then_branch, else_branch)| {
-                                rask_ast::comptime_if::branch(*first, then_branch, else_branch)
+                                rask_ast::comptime_if::arm(then_branch, else_branch, *arm)
                             })
                             .ok_or_else(|| {
                                 LoweringError::InvalidConstruct(
@@ -1967,7 +1967,7 @@ impl<'a> MirLowerer<'a> {
                         Ok(())
                     }
                     // Running while compiling: a `comptime if` is an `if`.
-                    _ if self.ctx.comptime_inline => self.lower_expr(if_expr).map(|_| ()),
+                    _ if self.runs_while_compiling() => self.lower_expr(if_expr).map(|_| ()),
                     _ => Err(LoweringError::InvalidConstruct(
                         "a `comptime if` reached lowering unsettled: its condition depends on \
                          something only an unrolled `comptime for` knows, and that isn't known here"
@@ -1979,7 +1979,7 @@ impl<'a> MirLowerer<'a> {
             // A `comptime { … }` block runs while compiling; the fold ran it.
             StmtKind::Comptime(stmts) => match self.ctx.folded.statements.get(&stmt.id) {
                 Some(super::FoldedStmt::Ran) => Ok(()),
-                None if self.ctx.comptime_inline => self.lower_block(stmts).map(|_| ()),
+                None if self.runs_while_compiling() => self.lower_block(stmts).map(|_| ()),
                 _ => Err(LoweringError::InvalidConstruct(
                     "a `comptime` block reached lowering without having run".to_string(),
                 )),

@@ -391,9 +391,11 @@ pub struct Folded {
 /// What a `comptime` statement came to.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FoldedStmt {
-    /// A `comptime if`: which branch the program keeps — `true` the first.
-    /// Only that branch is code; the other was never there.
-    Branch(bool),
+    /// A `comptime if`: which arm of its `if` / `else if` chain the program
+    /// keeps, counted from 0 (`comptime_if::arm`). One past the last
+    /// condition is the final `else`, or nothing when there is none. Only
+    /// that arm is code; the others were never there.
+    Branch(usize),
     /// A `comptime { … }` of statements: it ran while compiling, and nothing
     /// of it is left to run.
     Ran,
@@ -3060,6 +3062,12 @@ pub struct MirLowerer<'a> {
     /// without a return annotation has one of those, `main` included, and
     /// guessing panicked in them with a message about test blocks.
     in_test_body: bool,
+    /// This body is a `comptime func`'s. All of it is compile-time code
+    /// (ctrl.comptime/CT56), so a `comptime if` in it is an ordinary `if` and
+    /// a `comptime` block is its statements, as in the program the fold runs.
+    /// The fold settles only `comptime` positions in run-time code, so read
+    /// any other way these reached lowering with no answer (#2764).
+    comptime_body: bool,
     /// The function is a sequence terminal marked `@keeps_items` or
     /// `@picks_item`: the items of a loop over its own receiver are its to
     /// keep.
@@ -3750,6 +3758,13 @@ impl<'a> MirLowerer<'a> {
     /// statements put theirs, and the yield stops with the flag raised. A plain
     /// `Return` there answered the yield instead: `try` in the loop body ended
     /// the loop and the function carried on as if it had succeeded.
+    /// Is the code being lowered compile-time code, where a `comptime if` is
+    /// an `if` and a `comptime` block its statements: the program the fold
+    /// runs, or a `comptime func`'s body.
+    pub(crate) fn runs_while_compiling(&self) -> bool {
+        self.ctx.comptime_inline || self.comptime_body
+    }
+
     pub(crate) fn terminate_return(&mut self, value: Option<MirOperand>) {
         if let Some((dst, cont, Some(_))) = self.inline_return_target.clone() {
             if let Some(val) = value {
@@ -5702,6 +5717,7 @@ impl<'a> MirLowerer<'a> {
             catch_frames: Vec::new(),
             in_ensure_body: 0,
             in_test_body: false,
+            comptime_body: false,
             keeps_own_items: false,
             pending_try_step: None,
             comptime_strings: HashMap::new(),
@@ -5927,6 +5943,7 @@ impl<'a> MirLowerer<'a> {
         lowerer.pointer_checks = PointerChecks::of(&fn_decl.attrs);
         lowerer.const_init_target = const_init.map(|(n, _)| n.to_string());
         lowerer.in_test_body = fn_decl.attrs.iter().any(|a| a.is("test_body"));
+        lowerer.comptime_body = fn_decl.is_comptime;
         lowerer.keeps_own_items = ["keeps_items", "picks_item"].iter().any(|a| rask_ast::attr::has(&fn_decl.attrs, a));
         if let Some(mono) = instance.filter(|m| !m.type_args.is_empty()) {
             let mut args: Vec<&rask_types::TypeBinding> = mono.type_args.iter().collect();

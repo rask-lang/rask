@@ -78,44 +78,64 @@ pub fn asks_about_codecs(body: &[Stmt]) -> bool {
 }
 
 /// A generic function whose body asks about codecs, or decides a `comptime
-/// if` on one of its own `comptime` parameters: checked, and its `comptime`
+/// if` on one of its own type parameters: checked, and its `comptime`
 /// questions answered, for each instance and not as written.
 pub fn is_instance_checked(f: &crate::decl::FnDecl) -> bool {
     !crate::type_params::signature_type_param_names(f).is_empty()
-        && (asks_about_codecs(&f.body) || decides_on_comptime_param(f))
+        && (asks_about_codecs(&f.body) || decides_per_instance(f, &[]))
 }
 
-/// Does a `comptime if` in the body read one of the function's own
-/// `comptime` parameters (`comptime if N >= 8`)? `N` is known per instance
-/// and not before (ctrl.comptime/CT4), and the branch not taken can hold
-/// code only some instances can compile (`v[7]` on a four-lane vector), so
-/// the body is written out per instance and decided there (CT59). The
-/// parameter is matched by name: a local shadowing it only costs a check
-/// per instance.
-pub fn decides_on_comptime_param(f: &crate::decl::FnDecl) -> bool {
+/// Does a `comptime if` in the body read one of the function's type
+/// parameters, or one of `outer` (the type parameters of the type a method
+/// is for)? A `comptime N` is read by name (`comptime if N >= 8`), a type
+/// parameter as a type argument (`comptime if is_rec<T>()`). Either is
+/// known per instance and not before (ctrl.comptime/CT4), and the branch
+/// not taken can hold code only some instances can compile (`v[7]` on a
+/// four-lane vector), so the body is written out per instance and decided
+/// there (CT59). Decided once for the generic body, every instance got the
+/// first one's answer (#2765). A parameter is matched by name: a local
+/// shadowing it only costs a check per instance.
+pub fn decides_per_instance(f: &crate::decl::FnDecl, outer: &[String]) -> bool {
     use crate::visit::{self, Visit};
-    let params: Vec<&str> = f.type_params.iter().filter(|p| p.is_comptime).map(|p| p.name.as_str()).collect();
+    let mut params = crate::type_params::signature_type_param_names(f);
+    params.extend(outer.iter().cloned());
     if params.is_empty() {
         return false;
     }
     struct Find<'p> {
-        params: &'p [&'p str],
+        params: &'p [String],
         found: bool,
     }
     impl Find<'_> {
+        fn names(&self, n: &str) -> bool {
+            self.params.iter().any(|p| p == n)
+        }
         fn reads(&mut self, cond: &Expr) {
             visit::walk_expr_pruned(cond, &mut |e| {
-                if matches!(&e.kind, ExprKind::Ident(n) if self.params.contains(&n.as_str())) {
-                    self.found = true;
+                let type_args: &[crate::ty::TypeExpr] = match &e.kind {
+                    ExprKind::Ident(n) if self.names(n) => {
+                        self.found = true;
+                        &[]
+                    }
+                    ExprKind::MethodCall { type_args: Some(args), .. } => args,
+                    _ => e.written_type_args(),
+                };
+                for t in type_args {
+                    t.walk_paths(&mut |path| {
+                        if let [n] = path {
+                            if self.params.iter().any(|p| p == n) {
+                                self.found = true;
+                            }
+                        }
+                    });
                 }
                 !self.found
             });
         }
         /// Every condition of an `if` / `else if` chain.
         fn chain(&mut self, cond: &Expr, else_branch: Option<&Expr>) {
-            self.reads(cond);
-            if let Some(ExprKind::If { cond, else_branch, .. }) = else_branch.map(|e| &e.kind) {
-                self.chain(cond, else_branch.as_deref());
+            for cond in chain_conditions(cond, else_branch) {
+                self.reads(cond);
             }
         }
     }
@@ -154,6 +174,32 @@ pub fn branch<'a>(taken: bool, then_branch: &'a Expr, else_branch: Option<&'a Ex
     };
     match &chosen.kind {
         ExprKind::Block(stmts) => Some(stmts),
+        _ => None,
+    }
+}
+
+/// The conditions of an `if` / `else if` chain, in the order they're asked.
+pub fn chain_conditions<'a>(cond: &'a Expr, else_branch: Option<&'a Expr>) -> Vec<&'a Expr> {
+    let mut out = vec![cond];
+    let mut rest = else_branch;
+    while let Some(ExprKind::If { cond, else_branch, .. }) = rest.map(|e| &e.kind) {
+        out.push(cond);
+        rest = else_branch.as_deref();
+    }
+    out
+}
+
+/// The statements of arm `index` of an `if` / `else if` chain: the branch
+/// of its `index`th condition, or, one past the last condition, the final
+/// `else` (an empty slice when there is none). `None` for an index past
+/// that, or a branch that isn't a block.
+pub fn arm<'a>(then_branch: &'a Expr, else_branch: Option<&'a Expr>, index: usize) -> Option<&'a [Stmt]> {
+    if index == 0 {
+        return branch(true, then_branch, else_branch);
+    }
+    match else_branch.map(|e| &e.kind) {
+        Some(ExprKind::If { then_branch, else_branch, .. }) => arm(then_branch, else_branch.as_deref(), index - 1),
+        _ if index == 1 => branch(false, then_branch, else_branch),
         _ => None,
     }
 }
