@@ -126,3 +126,54 @@ test "a write's limit covers the whole call, not each wait" {
         c.shutdown_write()!
     }
 }
+
+test "a read_bytes limit covers the whole call, not each wait" {
+    mut l = net.tcp_listen("127.0.0.1:0")!
+    ensure l.close()
+    mut c = net.tcp_connect(l.local_addr())!
+    ensure c.close()
+    c.set_timeout(Duration.millis(50))!
+    let server = l.accept()!
+    // The peer sends a byte every 10ms, well inside the limit each time, for
+    // longer than the limit in all.
+    using Multitasking {
+        spawn {
+            mut s = server
+            ensure s.close()
+            for _ in 0..40 {
+                time.sleep(Duration.millis(10))!
+                s.write_text("x") catch _ => return
+            }
+            s.shutdown_write() catch _ => return
+        }.detach()
+        let start = Instant.now()
+        assert c.read_bytes() is IoError.TimedOut
+        assert start.elapsed().as_millis() < 300
+    }
+}
+
+test "a limit too large to add to the clock means no limit" {
+    mut l = net.tcp_listen("127.0.0.1:0")!
+    ensure l.close()
+    let addr = l.local_addr()
+    using Multitasking {
+        let h = spawn {
+            mut c = net.tcp_connect(addr, within: Duration.nanos(9223372036854775807))!
+            ensure c.close()
+            c.set_timeout(Duration.nanos(9223372036854775807))!
+            return c.read_bytes()!.len()
+        }
+        mut server = l.accept()!
+        ensure server.close()
+        time.sleep(Duration.millis(30))!
+        server.write_text("hi")!
+        server.shutdown_write()!
+        assert h.join()! == 2
+    }
+}
+
+test "tcp_connect within zero times out without trying" {
+    mut l = net.tcp_listen("127.0.0.1:0")!
+    ensure l.close()
+    assert net.tcp_connect(l.local_addr(), within: Duration.nanos(0)) is IoError.TimedOut
+}

@@ -67,7 +67,7 @@ loop {
 |------|-------------|
 | **N6: Reader/Writer** | `TcpConnection` implements `Reader` and `Writer` (see `std.io`) — TCP is a byte transport. `read_text`/`write_text` (from the interfaces) cover text protocols |
 | **N10: Half close** | `shutdown_write()` stops sending: the peer reads end of stream once what was already written arrives, and this end can still read. It acts on the socket, not the handle, so every dup (N9) stops sending too. A later write returns `IoError.BrokenPipe`. Calling it again, or after the connection is over, succeeds. It doesn't flush a writer wrapped around another dup. The handle still has to be closed (N7) |
-| **N11: Time limit** | `set_timeout(limit)` bounds each read or write call: past `limit` it fails with `IoError.TimedOut`. A timed-out read consumed nothing and the connection stays usable. A timed-out write may have sent part of its data, so the stream is in an unknown state: close it. `none` waits as long as it takes, which is where a new connection starts. Like N10 it acts on the socket, so every dup shares the limit. Data already there is read whatever the limit |
+| **N11: Time limit** | `set_timeout(limit)` bounds each read or write call: past `limit` it fails with `IoError.TimedOut`. A timed-out `read` consumed nothing and the connection stays usable. A timed-out `read_bytes` or write may have moved part of the data, so the stream is in an unknown state: close it. `read_exact` and `read_text` are built on `read` and `read_bytes`, so `read_exact` gets the limit for each `read` it makes. The OS keeps the limit to its clock tick, so a zero limit waits at most one tick. `none` waits as long as it takes, which is where a new connection starts. Like N10 it acts on the socket, so every dup shares the limit. Data already there is read whatever the limit |
 
 <!-- surface -->
 ```rask
@@ -231,6 +231,8 @@ WHY: Another process is already listening on this address.
 | `shutdown_write()` while a `BufferedWriter` on another dup holds data | The buffered bytes never arrive; flush the wrapper first | N10, io/B6 |
 | Read with a limit, peer silent | `IoError.TimedOut` after the limit; nothing consumed | N11 |
 | Write with a limit, peer drains slowly | `IoError.TimedOut` once the whole call passes the limit; part may have been sent | N11 |
+| `read_bytes` with a limit, peer trickles | `IoError.TimedOut` once the whole call passes the limit; what arrived is lost | N11 |
+| Limit too large to add to the clock | No limit | N11 |
 | `tcp_connect(addr, within: t)`, host never answers | `IoError.TimedOut` after the limit | N5 |
 | `tcp_connect(addr, within: t)`, `t` zero | `IoError.TimedOut` without trying | N5 |
 | Accept on closed listener | `IoError.Other("listener closed")` | N1 |

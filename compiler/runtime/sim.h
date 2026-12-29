@@ -162,7 +162,8 @@ int64_t rask_sim_net_connect(const char *host, const char *port, int64_t deadlin
 int64_t rask_sim_net_set_timeout(int64_t fd, int64_t limit_ns);
 int64_t rask_sim_net_accept(int64_t fd);
 // `limit_ns` above 0 bounds this read's wait; 0 uses the socket's timeout.
-int64_t rask_sim_net_read(int64_t fd, void *buf, size_t n, int64_t limit_ns);
+// `*deadline`: see sock_read in runtime.c.
+int64_t rask_sim_net_read(int64_t fd, void *buf, size_t n, int64_t limit_ns, int64_t *deadline);
 // `*deadline`: see sock_write in runtime.c.
 int64_t rask_sim_net_write(int64_t fd, const void *buf, size_t n, int64_t *deadline);
 int     rask_sim_net_close(int64_t fd);

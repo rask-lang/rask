@@ -1234,7 +1234,6 @@ int64_t rask_net_tcp_accept(int64_t listen_fd);
 void    rask_net_close(int64_t fd);
 int64_t rask_net_dup(int64_t fd);
 int64_t rask_net_shutdown_write(int64_t fd);
-int64_t rask_net_read_all(int64_t fd, int64_t out_ptr);
 int64_t rask_net_write_all(int64_t fd, int64_t str_ptr);
 int64_t rask_net_read_bytes(int64_t fd);
 int64_t rask_net_read_some(int64_t fd, int64_t max, int64_t limit_ns);
@@ -1666,6 +1665,9 @@ int64_t rask_outside_progress(void);
 int  rask_io_wait(int64_t fd, int64_t want_write, int64_t deadline_ns);
 // The clock socket deadlines are on: CLOCK_MONOTONIC, sim's clock under sim.
 int64_t rask_io_clock_ns(void);
+// The deadline for a wait of `limit_ns` (above 0) starting now, or 0 (never)
+// when it falls past the end of the clock: a limit of centuries is no limit.
+int64_t rask_io_deadline_after(int64_t limit_ns);
 
 // `using Multitasking(workers: n)` on a build with no green scheduler: the
 // scope installs the count and a task body waits for one of the slots. Inert

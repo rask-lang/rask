@@ -307,7 +307,7 @@ static void wake_parked(RaskCancelWake *w) {
 // above 0 is the call's own and overrides the socket's.
 static int64_t sock_deadline(const SimSock *s, int64_t limit_ns) {
     int64_t limit = limit_ns > 0 ? limit_ns : s->timeout_ns;
-    return limit > 0 ? rask_sim_time_ns() + limit : 0;
+    return limit > 0 ? rask_io_deadline_after(limit) : 0;
 }
 
 // Park on `key` until a notify or `deadline_ns` (0: none). 0 to look again,
@@ -365,7 +365,7 @@ int64_t rask_sim_net_accept(int64_t fd) {
     return add_fd(conn);
 }
 
-int64_t rask_sim_net_read(int64_t fd, void *buf, size_t n, int64_t limit_ns) {
+int64_t rask_sim_net_read(int64_t fd, void *buf, size_t n, int64_t limit_ns, int64_t *deadline) {
     SimSock *s = sock_at((int)fd);
     RASK_SIM_POINT();
     if (!s || s->kind != SOCK_CONN || s->closed) {
@@ -378,9 +378,9 @@ int64_t rask_sim_net_read(int64_t fd, void *buf, size_t n, int64_t limit_ns) {
     // this one reports an end of stream that never happened.
     latency();
     SimWait sw = {0};
-    int64_t deadline = sock_deadline(s, limit_ns);
     while (s->in_len == 0 && !s->peer_closed && !s->peer_reset && !s->closed && !s->reset) {
-        int why = sim_wait(&sw, s, "socket read", deadline);
+        if (*deadline < 0) *deadline = sock_deadline(s, limit_ns);
+        int why = sim_wait(&sw, s, "socket read", *deadline);
         if (why) return wait_failed(&sw, why);
     }
     sim_wait_done(&sw, 0);

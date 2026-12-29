@@ -829,6 +829,11 @@ int64_t rask_io_clock_ns(void) {
     return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
+int64_t rask_io_deadline_after(int64_t limit_ns) {
+    int64_t now = rask_io_clock_ns();
+    return limit_ns > INT64_MAX - now ? 0 : now + limit_ns;
+}
+
 // How long poll may sleep before `deadline_ns`: -1 for ever, else whole
 // milliseconds rounded up, so a wake never comes before the deadline and
 // then waits again for a sliver.

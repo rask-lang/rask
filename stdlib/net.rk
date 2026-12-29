@@ -21,6 +21,11 @@ extend net {
     /// (N5). The name lookup isn't covered: the OS resolver takes no timeout.
     public func tcp_connect(addr: string, within: Duration? = none) -> TcpConnection or IoError {
         try net.check_addr(addr)
+        if within? as limit {
+            if limit.as_nanos() == 0 {
+                return IoError.TimedOut
+            }
+        }
         if !net.resolves(addr) {
             return IoError.Other("could not resolve {addr}")
         }
