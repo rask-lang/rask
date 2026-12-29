@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// type.gradual GC4: a body that contradicts a written parameter type is wrong
+// at the function, whatever the calls pass. It is reported once, where it is
+// written, not once per copy at each call (#2588). An error that does depend
+// on what a call passed is still reported at that call.
+
+func scale(xs, k: f64) -> i64 {
+    let n: i64 = xs[0]
+    // ERROR: mismatched types [E0308]
+    let w: string = k
+    return n
+}
+
+// The `if` has two errors in each copy: its branches disagree (which depends
+// on the call) and it isn't a `string` (which doesn't). Both sit on the same
+// expression and both say "mismatched types"; the types tell them apart.
+func pick(x, k: f64) {
+    mut names: Vec<string> = Vec.new()
+    // ERROR: mismatched types [E0308]
+    names.push(if k > 0.0 { k } else { x })
+    println(names.len())
+}
+
+// `x ?? 5` is an `i64` whatever `x` is, so the probe flags the `let s` line. But the
+// `string?` call fails one line earlier instead: the error depends on the
+// call, and each call reports its own.
+func fallback(x, k: f64) {
+    let n = x ?? 5
+    let s: string = n
+    println(s)
+}
+
+func main() {
+    let a: Vec<i64> = [1]
+    let b: Vec<string> = ["x"]
+    println(scale(a, 1.0))
+    // ERROR: `scale` doesn't check with `xs: Vec<string>` [E0308]
+    println(scale(b, 2.0))
+    // ERROR: `pick` doesn't check with `x: string` [E0308]
+    pick("a", 1.0)
+    // ERROR: `pick` doesn't check with `x: bool` [E0308]
+    pick(true, 1.0)
+    let good: string? = "s"
+    let bad: i64? = 3
+    // ERROR: `fallback` doesn't check with `x: string?` [E0308]
+    fallback(good, 1.0)
+    // ERROR: `fallback` doesn't check with `x: i64?` [E0308]
+    fallback(bad, 2.0)
+}

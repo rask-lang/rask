@@ -24,6 +24,13 @@ func dup<T>(p: T) -> T {
     return p.clone()
 }
 
+// A closure parameter inferred as `T` has only `T`'s bounds too.
+func via_closure<T>(p: T) -> T {
+// ERROR: the same through a closure's inferred parameter [E0301]
+    let g = |x| x.clone()
+    return g(p)
+}
+
 struct Holder<T> {
     item: T
 }
@@ -33,13 +40,6 @@ extend Holder<T> {
 // ERROR: the same through a generic type's parameter [E0301]
         return self.item.clone()
     }
-}
-
-// A closure parameter inferred as `T` has no more than `T` does.
-func via_closure<T>(p: T) -> T {
-// ERROR: the same through a closure's inferred parameter [E0301]
-    let g = |x| x.clone()
-    return g(p)
 }
 
 // Legal: a bound that is, or extends, Cloneable gives `clone`.
