@@ -5528,13 +5528,15 @@ impl<'a> MirLowerer<'a> {
             // A fixed array's element is a slot the same way (`take a[1]`):
             // read as a value it was a view of the array, and the taken
             // value went unreleased.
-            let array_slot = match &place.kind {
-                ExprKind::Index { object, .. } if self.is_fixed_array(object) && !self.through_pointer(place) => {
-                    self.place_addr(place)?
-                }
+            // A place behind a raw pointer (`take p.v`, `take p[1]`) is a slot
+            // too. Read as a plain value it was a view of whatever the
+            // pointer reaches, and the taken value leaked.
+            let slot = match &place.kind {
+                _ if self.through_pointer(place) => self.place_addr(place)?,
+                ExprKind::Index { object, .. } if self.is_fixed_array(object) => self.place_addr(place)?,
                 _ => None,
             };
-            let (val, ty) = if let Some((addr, elem_ty)) = array_slot {
+            let (val, ty) = if let Some((addr, elem_ty)) = slot {
                 let size = rask_layout::size_of(&elem_ty, self.ctx.target());
                 let dst = self.builder.alloc_temp(elem_ty.clone());
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
@@ -5544,7 +5546,7 @@ impl<'a> MirLowerer<'a> {
                 }));
                 self.builder.note_taking_temp(dst);
                 (MirOperand::Local(dst), elem_ty)
-            } else if matches!(place.kind, ExprKind::Field { .. }) && !self.through_pointer(place) {
+            } else if matches!(place.kind, ExprKind::Field { .. }) {
                 let (val, ty) = self.lower_field_move_out(place, true)?;
                 if let MirOperand::Local(l) = &val {
                     self.builder.note_taking_temp(*l);

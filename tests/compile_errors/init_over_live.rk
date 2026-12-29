@@ -32,6 +32,18 @@ func field_pointer() {
     println(b.items.len())
 }
 
+struct Outer { n: i64, name: string }
+
+func field_through_pointer() {
+    mut o = Outer(n: 1, name: "a".to_uppercase())
+    unsafe {
+        let p = &o
+        let q = &p.name
+        q.init("b".to_uppercase())       // ERROR: init over a live field reached through a pointer [E1011]
+    }
+    println(o.name)
+}
+
 // Memory from malloc holds nothing yet: init is the right call.
 func malloc_is_fine() {
     unsafe {

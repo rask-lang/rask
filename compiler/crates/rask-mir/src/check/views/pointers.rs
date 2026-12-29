@@ -348,6 +348,16 @@ impl<'f, 'a> Walk<'f, 'a> {
                     } if matches!(self.ty(*base), Some(MirType::Struct(_) | MirType::Tuple(_))) => {
                         self.root(*base).into_iter().collect()
                     }
+                    // `&p.field` with `p` a pointer: the pointer's address
+                    // plus the offset, into what `p` points at. (`p.add(n)`
+                    // is a runtime call, not this.)
+                    MirRValue::BinaryOp {
+                        op: crate::BinOp::Add,
+                        left: MirOperand::Local(base),
+                        right: MirOperand::Constant(_),
+                    } if matches!(self.ty(*base), Some(MirType::Ptr | MirType::RawPtr)) => {
+                        state.at.get(base).cloned().unwrap_or_default()
+                    }
                     _ => BTreeSet::new(),
                 };
                 if at.is_empty() {

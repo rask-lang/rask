@@ -99,3 +99,38 @@ test "replace with an empty constructor takes the pointee's type" {
     assert old.len() == 2
     assert v.len() == 0
 }
+
+struct Holder { p: *Bag }
+
+// The pointer leaves for a field, an optional or a closure, where the
+// compiler can't follow it. The variable's own slot is then where the value
+// is: the old value comes back from `replace` and the new one drops with `b`.
+// Before, the drop settled on a stale copy of `b` and freed the old Vec twice.
+test "replace through a pointer kept in a struct field" {
+    mut b = Bag(a: 1, items: Vec.from([1, 2]))
+    let h = Holder(p: &b)
+    let old = unsafe h.p.replace(Bag(a: 2, items: Vec.from([3])))
+    assert old.items.len() == 2
+    assert b.a == 2
+    assert b.items.len() == 1
+}
+
+test "replace through a pointer kept in an optional" {
+    mut b = Bag(a: 1, items: Vec.from([1, 2]))
+    let pb: (*Bag)? = &b
+    if pb? as q {
+        let _ = unsafe q.replace(Bag(a: 2, items: Vec.from([3])))
+    }
+    assert b.items.len() == 1
+}
+
+test "replace through a pointer a closure captured" {
+    mut b = Bag(a: 1, items: Vec.from([1, 2]))
+    let pb = &b
+    let f = || {
+        let _ = unsafe pb.replace(Bag(a: 2, items: Vec.from([3])))
+    }
+    f()
+    assert b.a == 2
+    assert b.items.len() == 1
+}

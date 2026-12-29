@@ -569,7 +569,8 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         let mut events: Vec<Vec<Event>> = Vec::with_capacity(old.len());
         for (si, stmt) in old.iter().enumerate() {
             let span = stmt.span;
-            let mut ev: Vec<Event> = Vec::new();
+            let mut ev: Vec<Event> =
+                pointer_escapes(stmt, &ref_of, &frame).into_iter().map(Event::WriteThrough).collect();
             let mut before: Vec<MirStmt> = Vec::new();
             let mut after: Vec<MirStmt> = Vec::new();
             // A value leaves for somewhere that keeps it. A counted one leaves
@@ -1583,6 +1584,31 @@ fn mutated_through(arg: &MirOperand, ref_of: &HashMap<LocalId, LocalId>, frame: 
         if frame.by_address(&root) {
             ev.push(Event::WriteThrough(root));
         }
+    }
+}
+
+/// Names whose address this statement puts somewhere the pass can't follow:
+/// into a struct field, an optional, a closure's captures, or a cast. Any
+/// write through that pointer later (`w.p.replace(v)`, a closure doing it)
+/// lands in the name's slot with nothing here to see it, so from now on the
+/// slot is where the value is and every copy made before is stale. Left
+/// alone, `let w = Wrap(p: &b)` then `w.p.replace(..)` freed the old value
+/// twice: once as what `replace` handed back, once through a stale copy of
+/// `b` the drop had settled on.
+fn pointer_escapes(stmt: &MirStmt, ref_of: &HashMap<LocalId, LocalId>, frame: &Frame) -> Vec<LocalId> {
+    let root = |a: &LocalId| ref_of.get(a).copied().filter(|r| is_address(frame.ty_of.get(a)) && frame.tracked(r));
+    let of = |op: &MirOperand| uses::operand_local(op).and_then(|a| root(&a));
+    match &stmt.kind {
+        MirStmtKind::Store { value, .. } | MirStmtKind::ArrayStore { value, .. } => of(value).into_iter().collect(),
+        MirStmtKind::ClosureCreate { captures, .. } => captures.iter().filter_map(|c| root(&c.local_id)).collect(),
+        MirStmtKind::Assign { dst, rvalue } => match rvalue {
+            MirRValue::Use(op) if !is_address(frame.ty_of.get(dst)) => of(op).into_iter().collect(),
+            MirRValue::WrapSome(op) | MirRValue::Cast { value: op, .. } | MirRValue::Bitcast { value: op, .. } => {
+                of(op).into_iter().collect()
+            }
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
     }
 }
 
