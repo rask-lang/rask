@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// An owned optional's payload can be handed on in parts: `o!!`, `o!.bag`,
+// `(o ?? x).bag`, and a pattern taking `o!` apart. A borrowed or captured
+// one can't (tests/compile_errors/payload_part_given_away.rk, #2561); these
+// are the owned cases that must keep working.
+
+struct Bag { items: Vec<i64> }
+struct Outer { bag: Bag, n: i64 }
+struct Pair { a: Bag, b: Bag }
+
+func size(take b: Bag) -> i64 {
+    return b.items.len().to<i64>()!
+}
+
+test "a pattern takes an owned payload apart" {
+    let o: Pair? = Pair(a: Bag(items: [1]), b: Bag(items: [2, 3]))
+    let Pair(a, b) = o!
+    assert size(a) == 1
+    assert size(b) == 2
+}
+
+test "a payload's payload moves out" {
+    let p: Bag?? = Bag(items: [3, 4, 5])
+    assert size(p!!) == 3
+}
+
+test "a field of a payload moves out" {
+    let q: Outer? = Outer(bag: Bag(items: [4, 5]), n: 1)
+    assert size(q!.bag) == 2
+}
+
+test "a field of a default moves out" {
+    let r: Outer? = none
+    assert size((r ?? Outer(bag: Bag(items: [6, 7, 8]), n: 0)).bag) == 3
+    let s: Outer? = Outer(bag: Bag(items: [9]), n: 2)
+    assert size((s ?? Outer(bag: Bag(items: []), n: 0)).bag) == 1
+}
