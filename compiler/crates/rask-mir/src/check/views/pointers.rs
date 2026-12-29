@@ -62,6 +62,13 @@ fn may_hold(ty: Option<&MirType>) -> bool {
     })
 }
 
+/// Can a value of this type be the address `&x` made. Lowering's own
+/// addresses (`Ptr`) can; a number read through one can't, so `*q` with
+/// `q = &n` is just an `i64`.
+fn may_be_slot(ty: Option<&MirType>) -> bool {
+    ty.is_none_or(|ty| matches!(ty, MirType::Ptr))
+}
+
 /// Has a value of this type storage of its own a pointer can point into.
 fn has_storage(ty: Option<&MirType>) -> bool {
     ty.is_none_or(|ty| {
@@ -221,7 +228,8 @@ impl<'f, 'a> Walk<'f, 'a> {
     fn of(&self, state: &State, l: LocalId) -> Pointees {
         let mut s = state.into.get(&l).cloned().unwrap_or_default();
         if !may_hold(self.ty(l)) {
-            s.retain(|p| matches!(p, Pointee::At(_)));
+            let slot = may_be_slot(self.ty(l));
+            s.retain(|p| slot && matches!(p, Pointee::At(_)));
             return s;
         }
         if let Some(r) = self.root(l).filter(|r| *r != l) {
@@ -252,6 +260,14 @@ impl<'f, 'a> Walk<'f, 'a> {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// Is `l` a `mutate` parameter lowering passes as a pointer to the
+    /// caller's variable (a scalar or a handle).
+    fn mutate_slot(&self, l: LocalId) -> bool {
+        let f = self.frame.func;
+        matches!(self.ty(l), Some(MirType::Ptr))
+            && f.params.iter().position(|q| q.id == l).and_then(|i| f.param_modes.get(i)) == Some(&ParamMode::Mutate)
     }
 
     fn owns_pointee(&self, l: LocalId) -> bool {
@@ -416,7 +432,8 @@ impl<'f, 'a> Walk<'f, 'a> {
         let set = |state: &mut State, dst: LocalId, mut from: Pointees| {
             state.dead.remove(&dst);
             if !may_hold(self.ty(dst)) {
-                from.retain(|p| matches!(p, Pointee::At(_)));
+                let slot = may_be_slot(self.ty(dst));
+                from.retain(|p| slot && matches!(p, Pointee::At(_)));
             }
             if from.is_empty() {
                 state.into.remove(&dst);
@@ -428,6 +445,9 @@ impl<'f, 'a> Walk<'f, 'a> {
             MirStmtKind::Assign { dst, rvalue } => {
                 let from = match rvalue {
                     MirRValue::Ref(x) => self.root(*x).map(Pointee::At).into_iter().collect(),
+                    // `&n` on a `mutate` parameter passed by address is
+                    // the parameter's pointer: it points at the caller's slot.
+                    MirRValue::Use(MirOperand::Local(p)) if self.mutate_slot(*p) => [Pointee::At(*p)].into(),
                     MirRValue::Use(op) => self.op_of(state, op),
                     MirRValue::Field { base, .. } => self.op_of(state, base),
                     // What's read through `&x` is `x`'s value, holding what
