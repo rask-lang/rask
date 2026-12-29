@@ -28,6 +28,7 @@
 #include <poll.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 
 // ─── Internal declarations from panic.c ────────────────────
 
@@ -852,16 +853,45 @@ static void wake_pipe_write(RaskCancelWake *w) {
     (void)ignored;
 }
 
-// Block until `fd` is ready or the task is cancelled; 1 means cancelled. The
-// thread polls the task's wake pipe beside the socket, since a condvar can't
-// interrupt poll.
-int rask_thread_io_wait(int64_t fd, int64_t want_write) {
+int64_t rask_io_clock_ns(void) {
+#ifdef RASK_SIM
+    if (rask_sim_active()) return rask_sim_time_ns();
+#endif
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+int64_t rask_io_deadline_after(int64_t limit_ns) {
+    int64_t now = rask_io_clock_ns();
+    return limit_ns > INT64_MAX - now ? 0 : now + limit_ns;
+}
+
+// How long poll may sleep before `deadline_ns`: -1 for ever, else whole
+// milliseconds rounded up, so a wake never comes before the deadline and
+// then waits again for a sliver.
+static int poll_ms_until(int64_t deadline_ns) {
+    if (deadline_ns == 0) return -1;
+    int64_t left = deadline_ns - rask_io_clock_ns();
+    if (left <= 0) return 0;
+    int64_t ms = (left + 999999) / 1000000;
+    return ms > INT_MAX ? INT_MAX : (int)ms;
+}
+
+// Block until `fd` is ready, the task is cancelled or the deadline passes
+// (`rask_io_wait`'s answers). The thread polls the task's wake pipe beside
+// the socket, since a condvar can't interrupt poll.
+int rask_thread_io_wait(int64_t fd, int64_t want_write, int64_t deadline_ns) {
     short events = want_write ? POLLOUT : POLLIN;
     RaskTask *t = current_task;
     if (!t) {
         struct pollfd p = { .fd = (int)fd, .events = events };
-        while (poll(&p, 1, -1) < 0 && errno == EINTR) {}
-        return 0;
+        for (;;) {
+            int n = poll(&p, 1, poll_ms_until(deadline_ns));
+            if (n < 0 && errno == EINTR) continue;
+            if (n == 0) return RASK_IO_TIMED_OUT;
+            return RASK_IO_READY;
+        }
     }
     if (t->wake_pipe[0] < 0) {
         if (pipe(t->wake_pipe) < 0) {
@@ -873,6 +903,7 @@ int rask_thread_io_wait(int64_t fd, int64_t want_write) {
     }
     RaskCancelWake w = { .wake = wake_pipe_write, .a = (void *)(intptr_t)t->wake_pipe[1] };
     int cancelled = rask_cancel_wait_begin(&w);
+    int timed_out = 0;
     struct pollfd p[2] = {
         { .fd = (int)fd, .events = events },
         { .fd = t->wake_pipe[0], .events = POLLIN },
@@ -880,8 +911,12 @@ int rask_thread_io_wait(int64_t fd, int64_t want_write) {
     rask_thread_wait_begin(want_write ? "a socket to take a write" : "a socket to be readable");
     int released = rask_task_slot_release();
     while (!cancelled) {
-        int n = poll(p, 2, -1);
+        int n = poll(p, 2, poll_ms_until(deadline_ns));
         if (n < 0 && errno == EINTR) continue;
+        if (n == 0) {
+            timed_out = 1;
+            break;
+        }
         if (p[1].revents) {
             char buf[16];
             while (read(t->wake_pipe[0], buf, sizeof(buf)) == sizeof(buf)) {}
@@ -892,7 +927,8 @@ int rask_thread_io_wait(int64_t fd, int64_t want_write) {
     rask_thread_wait_end();
     rask_cancel_wait_end();
     rask_task_slot_retake(released);
-    return cancelled;
+    if (cancelled) return RASK_IO_CANCELLED;
+    return timed_out ? RASK_IO_TIMED_OUT : RASK_IO_READY;
 }
 
 #ifdef RASK_SIM

@@ -282,7 +282,9 @@ struct GreenScheduler {
     // in thousands of tasks at once is not the case to optimise first.
     pthread_mutex_t  timers_lock;
     GreenTask       *timers;
-    atomic_int       timer_count;
+    // Deadlines on a wait key (`park_on_until`): due, the key is notified.
+    struct KeyTimer *key_timers;
+    atomic_int       timer_count;   // both lists
 
     // Shutdown barrier: the scope's thread waits here
     pthread_mutex_t  done_lock;
@@ -543,13 +545,30 @@ static void run_task(GreenScheduler *s, Worker *w, GreenTask *t) {
 
 // ─── Timers ─────────────────────────────────────────────────
 
-// Wake every sleeper whose deadline has passed; returns the nearest deadline
-// still pending, or 0.
+// A deadline on a wait: when it passes, every task parked on `key` is woken
+// to look at the clock. It lives on the waiter's stack, and the waiter takes
+// it off the list before it returns. The timer only ever names the key, never
+// the task, so a waiter that went on its way while the timer fired can't be
+// woken by it later: a notify finds nobody on a key nobody waits on.
+typedef struct KeyTimer {
+    int64_t          at;
+    const void      *key;
+    struct KeyTimer *next;
+} KeyTimer;
+
+// Wake every sleeper whose deadline has passed, and notify every key whose
+// deadline has; returns the nearest deadline still pending, or 0.
 static int64_t fire_timers(GreenScheduler *s) {
     if (atomic_load_explicit(&s->timer_count, memory_order_acquire) == 0) return 0;
     int64_t now = now_ns();
     int64_t next = 0;
     GreenTask *due = NULL;
+    // Keys are copied out under the lock: the timers themselves belong to
+    // stacks that may be gone by the time the notify runs.
+    enum { KEY_BATCH = 32 };
+    const void *keys[KEY_BATCH];
+    int nkeys = 0;
+    int more_keys = 0;
     pthread_mutex_lock(&s->timers_lock);
     GreenTask **link = &s->timers;
     while (*link) {
@@ -564,6 +583,21 @@ static int64_t fire_timers(GreenScheduler *s) {
             link = &t->timer_next;
         }
     }
+    KeyTimer **klink = &s->key_timers;
+    while (*klink) {
+        KeyTimer *k = *klink;
+        if (k->at <= now && nkeys < KEY_BATCH) {
+            *klink = k->next;
+            k->next = NULL;
+            k->at = 0;   // fired: the waiter has nothing to unlink
+            keys[nkeys++] = k->key;
+            atomic_fetch_sub_explicit(&s->timer_count, 1, memory_order_relaxed);
+        } else {
+            if (k->at <= now) more_keys = 1;
+            if (!next || k->at < next) next = k->at;
+            klink = &k->next;
+        }
+    }
     pthread_mutex_unlock(&s->timers_lock);
     while (due) {
         GreenTask *t = due;
@@ -571,6 +605,9 @@ static int64_t fire_timers(GreenScheduler *s) {
         t->timer_next = NULL;
         task_wake(t);
     }
+    for (int i = 0; i < nkeys; i++) rask_fiber_notify(keys[i], 1);
+    // A batch left some due: come straight back.
+    if (more_keys) return now;
     return next;
 }
 
@@ -1334,24 +1371,77 @@ static int io_ready(void *arg) {
     return poll(&p, 1, 0) > 0;
 }
 
-// Ready, or the task was cancelled while waiting (conc.async/CN3).
-static int io_ready_or_cancelled(void *arg) {
-    return rask_cancel_requested() || io_ready(arg);
-}
 
 static void wake_io_waiter(RaskCancelWake *w) {
     rask_fiber_notify(w->a, 1);
 }
 
+// Put a deadline on `key` and take it off again. `key_timer_add` wakes the
+// workers, since one asleep may be waiting longer than this.
+static void key_timer_add(GreenScheduler *s, KeyTimer *k, const void *key, int64_t at) {
+    k->at = at;
+    k->key = key;
+    pthread_mutex_lock(&s->timers_lock);
+    k->next = s->key_timers;
+    s->key_timers = k;
+    atomic_fetch_add_explicit(&s->timer_count, 1, memory_order_release);
+    pthread_mutex_unlock(&s->timers_lock);
+    for (int i = 0; i < s->worker_count; i++) worker_wake(&s->workers[i]);
+}
+
+static void key_timer_remove(GreenScheduler *s, KeyTimer *k) {
+    pthread_mutex_lock(&s->timers_lock);
+    if (k->at != 0) {   // not fired, so still listed
+        for (KeyTimer **link = &s->key_timers; *link; link = &(*link)->next) {
+            if (*link == k) {
+                *link = k->next;
+                atomic_fetch_sub_explicit(&s->timer_count, 1, memory_order_relaxed);
+                break;
+            }
+        }
+    }
+    pthread_mutex_unlock(&s->timers_lock);
+}
+
+// `rask_fiber_park` with a deadline: a notify on `key` or the deadline passing
+// wakes it. The caller loops on its own condition and reads the clock.
+void rask_fiber_park_until(const void *key, const char *what, int64_t deadline_ns) {
+    GreenTask *t = tl_current_task;
+    GreenScheduler *s = g_sched;
+    if (deadline_ns != 0 && now_ns() >= deadline_ns) return;
+    WaitBucket *b = bucket_for(key);
+    t->wait_what = what;
+    pthread_mutex_lock(&b->lock);
+    atomic_store_explicit(&t->park, PARK_PARKING, memory_order_release);
+    bucket_add(b, t, key);
+    pthread_mutex_unlock(&b->lock);
+    // Listed on the key first, so a timer that fires at once still finds it.
+    KeyTimer k;
+    if (deadline_ns != 0) key_timer_add(s, &k, key, deadline_ns);
+    switch_to_worker(t, SWITCH_PARKED);
+    if (deadline_ns != 0) key_timer_remove(s, &k);
+}
+
 // Wait until a non-blocking socket can be read (or accepted on) or written.
 // On a fiber this parks and gives the worker to other tasks; anywhere else it
-// blocks the thread in poll. 1 means a cancel ended the wait.
-int rask_io_wait(int64_t fd, int64_t want_write) {
+// blocks the thread in poll.
+typedef struct {
+    IoWait  io;
+    int64_t deadline_ns;
+} IoWaitUntil;
+
+static int io_ready_cancelled_or_late(void *arg) {
+    IoWaitUntil *w = (IoWaitUntil *)arg;
+    if (rask_cancel_requested() || io_ready(&w->io)) return 1;
+    return w->deadline_ns != 0 && now_ns() >= w->deadline_ns;
+}
+
+int rask_io_wait(int64_t fd, int64_t want_write, int64_t deadline_ns) {
     GreenTask *t = tl_current_task;
     GreenScheduler *s = g_sched;
     short events = want_write ? POLLOUT : POLLIN;
     if (!t || !s || s->epfd < 0) {
-        return rask_thread_io_wait(fd, want_write);
+        return rask_thread_io_wait(fd, want_write, deadline_ns);
     }
     struct epoll_event ev = {
         .events = EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET,
@@ -1359,18 +1449,23 @@ int rask_io_wait(int64_t fd, int64_t want_write) {
     };
     if (epoll_ctl(s->epfd, EPOLL_CTL_ADD, (int)fd, &ev) < 0 && errno != EEXIST) {
         // Not something epoll can watch.
-        return rask_thread_io_wait(fd, want_write);
+        return rask_thread_io_wait(fd, want_write, deadline_ns);
     }
-    IoWait w = { .fd = (int)fd, .events = events };
+    IoWaitUntil w = { .io = { .fd = (int)fd, .events = events }, .deadline_ns = deadline_ns };
     const void *key = io_key((int)fd, (int)want_write);
     RaskCancelWake wake = { .wake = wake_io_waiter, .a = (void *)key };
     rask_cancel_wait_begin(&wake);
+    KeyTimer k;
+    if (deadline_ns != 0) key_timer_add(s, &k, key, deadline_ns);
     atomic_fetch_add_explicit(&s->io_waiters, 1, memory_order_seq_cst);
-    park_until(key, io_ready_or_cancelled, &w,
+    park_until(key, io_ready_cancelled_or_late, &w,
                want_write ? "a socket to take a write" : "a socket to be readable");
     atomic_fetch_sub_explicit(&s->io_waiters, 1, memory_order_seq_cst);
+    if (deadline_ns != 0) key_timer_remove(s, &k);
     rask_cancel_wait_end();
-    return rask_cancel_requested();
+    if (rask_cancel_requested()) return RASK_IO_CANCELLED;
+    if (io_ready(&w.io)) return RASK_IO_READY;
+    return RASK_IO_TIMED_OUT;
 }
 
 // What makes a thread a worker here, carried with the rest of a thread's
