@@ -78,7 +78,7 @@ pub struct Resolver {
     /// The package whose code is being resolved (`None` outside one); unset
     /// in a template's copy, which belongs to whoever reached it.
     code_package: Option<Option<PackageId>>,
-    /// `PackageBuild::instances`.
+    /// `ResolveInput::copies`.
     instances: HashSet<NodeId>,
     /// Each extern's C symbol, against the first declaration of it. Two
     /// packages' externs have names of their own and still link one symbol,
@@ -687,13 +687,11 @@ impl Resolver {
 
     /// Resolve every name in a program. See [`crate::ResolveInput`].
     pub fn resolve(input: crate::ResolveInput) -> Result<ResolvedProgram, Vec<ResolveError>> {
-        let crate::ResolveInput { decls, stdlib, package } = input;
+        let crate::ResolveInput { decls, stdlib, package, copies } = input;
         let mut resolver = Resolver::new();
+        resolver.instances = copies.clone();
         let (package_names, package_deps) = match package {
-            Some(build) => {
-                resolver.instances = build.instances.clone();
-                resolver.load_packages(build.registry, build.id)
-            }
+            Some(build) => resolver.load_packages(build.registry, build.id),
             None => Default::default(),
         };
 
@@ -1156,7 +1154,7 @@ impl Resolver {
                     if !self.links_by_name(decl, fn_decl) {
                         if let Some(symbol) = self.dependency_symbol(decl, &fn_decl.name) {
                             self.link_symbols.insert(decl.id, symbol);
-                        } else if self.stdlib_mode && !fn_decl.is_pub {
+                        } else if self.stdlib_mode && !fn_decl.is_pub && !self.instances.contains(&decl.id) {
                             // A private helper's name is free for anything
                             // else: url.rk's `url_decode` is also the symbol
                             // of the module function `url.decode`. Like a
@@ -3908,42 +3906,42 @@ mod tests {
     #[test]
     fn test_stdlib_import() {
         let decls = vec![make_import_decl(vec!["io"], None, false, false)];
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() });
         assert!(result.is_ok(), "Stdlib import should succeed");
     }
 
     #[test]
     fn test_symbol_import() {
         let decls = vec![make_import_decl(vec!["io", "stdin"], None, false, false)];
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() });
         assert!(result.is_ok(), "Symbol import should succeed");
     }
 
     #[test]
     fn test_aliased_import() {
         let decls = vec![make_import_decl(vec!["io"], Some("h"), false, false)];
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() });
         assert!(result.is_ok(), "Aliased import should succeed");
     }
 
     #[test]
     fn test_glob_import() {
         let decls = vec![make_import_decl(vec!["io"], None, true, false)];
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() });
         assert!(result.is_ok(), "Glob import should succeed (with warning)");
     }
 
     #[test]
     fn test_lazy_import() {
         let decls = vec![make_import_decl(vec!["fs"], None, false, true)];
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() });
         assert!(result.is_ok(), "Lazy import should succeed");
     }
 
     #[test]
     fn test_unknown_package_import_fails() {
         let decls = vec![make_import_decl(vec!["nonexistent"], None, false, false)];
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() });
         assert!(result.is_err(), "Unknown package import should fail");
     }
 
@@ -4022,7 +4020,7 @@ mod tests {
             },
         ];
 
-        let resolved = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None }).expect("should resolve");
+        let resolved = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() }).expect("should resolve");
         let sym = resolved
             .symbols
             .iter()
@@ -4045,7 +4043,7 @@ mod tests {
         for name in ["min", "max", "clamp", "drop"] {
             let decls = vec![make_fn_decl(name)];
             assert!(
-                crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None }).is_ok(),
+                crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() }).is_ok(),
                 "`{}` is not in BF1, so a program may declare its own",
                 name
             );
@@ -4064,7 +4062,7 @@ mod tests {
             "todo", "unreachable", "spawn", "transmute",
         ] {
             let decls = vec![make_fn_decl(name)];
-            let err = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None })
+            let err = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() })
                 .expect_err(&format!("`{}` is in BF1 and must be rejected", name));
             assert!(
                 err.iter().any(|e| matches!(
@@ -4094,7 +4092,7 @@ mod tests {
             }),
             span: Span::new(0, 10),
         }];
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() });
         assert!(result.is_err(), "Shadowing built-in type should fail");
     }
 
@@ -4115,7 +4113,7 @@ mod tests {
             }),
             span: Span::new(0, 10),
         }];
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() });
         assert!(result.is_err(), "Shadowing prelude enum should fail");
     }
 
@@ -4153,7 +4151,7 @@ mod tests {
         ] {
             let decls = vec![make_struct_decl(name)];
             assert!(
-                crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None }).is_err(),
+                crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() }).is_err(),
                 "`{}` is always in scope, so a program may not declare it",
                 name
             );
@@ -4173,7 +4171,7 @@ mod tests {
         ] {
             let decls = vec![make_struct_decl(name)];
             assert!(
-                crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None }).is_ok(),
+                crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() }).is_ok(),
                 "`{}` is not in BI1's set, so a program that hasn't imported it \
                  may declare its own",
                 name
@@ -4190,7 +4188,7 @@ mod tests {
             make_import_decl(vec!["time", "Duration"], None, false, false),
             make_struct_decl("Duration"),
         ];
-        let err = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None }).expect_err("IM8: the second `Duration` is an error");
+        let err = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() }).expect_err("IM8: the second `Duration` is an error");
         assert!(
             err.iter().any(|e| matches!(
                 &e.kind,
@@ -4264,7 +4262,7 @@ mod tests {
         );
 
         let decls = vec![make_fn_decl("main")];
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: pkg_id, instances: &HashSet::new() }) });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: pkg_id }), copies: &HashSet::new() });
         assert!(result.is_ok(), "Package resolution should succeed");
     }
 
@@ -4290,7 +4288,7 @@ mod tests {
             make_fn_decl("main"),
         ];
 
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: main_pkg, instances: &HashSet::new() }) });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: main_pkg }), copies: &HashSet::new() });
         assert!(result.is_ok(), "Package with import should resolve");
     }
 
@@ -4365,7 +4363,7 @@ mod tests {
             make_fn_decl("main"),
         ];
 
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg, instances: &HashSet::new() }) });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg }), copies: &HashSet::new() });
         assert!(result.is_ok(), "Cross-package import should resolve: {:?}", result.err());
 
         // Verify the import created an ExternalPackage symbol
@@ -4408,7 +4406,7 @@ mod tests {
         ];
 
         // A member the package doesn't export names nothing here.
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg, instances: &HashSet::new() }) });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg }), copies: &HashSet::new() });
         let errors = result.expect_err("a private member isn't importable");
         assert!(
             errors.iter().any(|e| matches!(&e.kind, crate::ResolveErrorKind::UndefinedSymbol { name, .. } if name == "internal_helper")),
@@ -4442,7 +4440,7 @@ mod tests {
             make_fn_decl("main"),
         ];
 
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg, instances: &HashSet::new() }) });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg }), copies: &HashSet::new() });
         assert!(result.is_ok(), "Unqualified import should resolve: {:?}", result.err());
 
         // Verify greet is in scope as a Function symbol (not a dummy Variable)
@@ -4482,7 +4480,7 @@ mod tests {
             make_fn_decl("main"),
         ];
 
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg, instances: &HashSet::new() }) });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg }), copies: &HashSet::new() });
         assert!(result.is_ok(), "Struct import should resolve: {:?}", result.err());
 
         let resolved = result.unwrap();
@@ -4503,14 +4501,14 @@ mod tests {
             make_import_decl(vec!["io"], None, false, false),
             make_fn_decl("main"),
         ];
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() });
         assert!(result.is_ok(), "Single-file resolve should still work");
     }
 
     #[test]
     fn stdlib_may_define_builtin_function() {
         let decls = vec![make_fn_decl("println")];
-        let result = crate::resolve(ResolveInput { decls: &[], stdlib: &decls, package: None });
+        let result = crate::resolve(ResolveInput { decls: &[], stdlib: &decls, package: None, copies: &Default::default() });
         assert!(result.is_ok(), "the stdlib may define redefining builtin functions");
     }
 
@@ -4530,7 +4528,7 @@ mod tests {
             }),
             span: Span::new(0, 10),
         }];
-        let result = crate::resolve(ResolveInput { decls: &[], stdlib: &decls, package: None });
+        let result = crate::resolve(ResolveInput { decls: &[], stdlib: &decls, package: None, copies: &Default::default() });
         assert!(result.is_ok(), "the stdlib may define redefining builtin types");
     }
 
@@ -4551,7 +4549,7 @@ mod tests {
             }),
             span: Span::new(0, 10),
         }];
-        let result = crate::resolve(ResolveInput { decls: &[], stdlib: &decls, package: None });
+        let result = crate::resolve(ResolveInput { decls: &[], stdlib: &decls, package: None, copies: &Default::default() });
         assert!(result.is_ok(), "the stdlib may define redefining builtin enums");
     }
 
@@ -4652,7 +4650,7 @@ mod tests {
             main_decl,
         ];
 
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg, instances: &HashSet::new() }) });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg }), copies: &HashSet::new() });
         assert!(result.is_ok(), "Should resolve: {:?}", result.err());
 
         let resolved = result.unwrap();

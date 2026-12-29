@@ -199,6 +199,12 @@ pub struct ResolveInput<'a> {
     pub stdlib: &'a [Decl],
     /// For a package build. Other packages' exports and types come from here.
     pub package: Option<PackageBuild<'a>>,
+    /// Declarations template expansion wrote out for an instance. A copy is
+    /// resolved for the instance it is, not as the declaration it came from:
+    /// a dependency's template written out for the root's type names that
+    /// type (`fill<Session>` builds a `Session`), and a stdlib template's
+    /// copy is named by its instance, not as a private stdlib function.
+    pub copies: &'a HashSet<NodeId>,
 }
 
 /// What a package build tells resolve beyond the merged declarations.
@@ -208,11 +214,6 @@ pub struct PackageBuild<'a> {
     pub registry: &'a PackageRegistry,
     /// The one `decls` is.
     pub id: PackageId,
-    /// Declarations template expansion wrote out for an instance. A
-    /// dependency's template written out for the root's type names that
-    /// type (`fill<Session>` builds a `Session`), so a copy sees the root's
-    /// names. Its template was resolved as written, where it couldn't.
-    pub instances: &'a HashSet<NodeId>,
 }
 
 /// Resolve every name in a program.

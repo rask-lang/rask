@@ -734,6 +734,7 @@ fn check_loaded_scoped(
             decls: &parse_result.decls,
             stdlib: &stdlib_bodies,
             package: None,
+            copies: &rounds.copy_ids(),
         }) {
             Ok(r) => r,
             Err(errors) => {
@@ -1266,7 +1267,8 @@ fn check_package_scoped(
         let resolved = match rask_resolve::resolve(rask_resolve::ResolveInput {
             decls: &pkg_ctx.all_decls,
             stdlib: &stdlib_bodies,
-            package: Some(rask_resolve::PackageBuild { registry: &pkg_ctx.registry, id: pkg_ctx.root_id, instances: &rounds.copy_ids() }),
+            package: Some(rask_resolve::PackageBuild { registry: &pkg_ctx.registry, id: pkg_ctx.root_id, }),
+            copies: &rounds.copy_ids(),
         }) {
             Ok(r) => r,
             Err(errors) => {

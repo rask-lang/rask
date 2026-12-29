@@ -196,9 +196,9 @@ impl Rounds {
         self.templates.iter().chain(&self.copies).cloned().collect()
     }
 
-    /// Every copy of a program template, by declaration id.
+    /// Every copy, the program's and the stdlib's, by declaration id.
     pub fn copy_ids(&self) -> HashSet<NodeId> {
-        self.copies.iter().map(|d| d.id).collect()
+        self.copies.iter().chain(&self.library_copies).map(|d| d.id).collect()
     }
 
     /// Copies of stdlib templates, resolved with the stdlib's bodies and
