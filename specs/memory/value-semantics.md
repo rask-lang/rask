@@ -60,7 +60,7 @@ Reading, passing and comparing a struct never run into this. A parameter borrows
 | **CP2: Every field is plain data** | Each field, and each payload of each variant, must be plain data (VS5d): a type that copies, or a tuple, fixed array or optional of such. A field of an unannotated struct type doesn't qualify, however small it is |
 | **CP3: 16 bytes at most** | The type's size is ≤16 bytes (VS6), padding and tags included (`compiler.layout`): a `u8` and an `i64` make 16. `@copies` can't lift the cap: a larger type moves and duplicates by `.clone()` |
 | **CP4: Fails at the definition** | A `@copies` type that breaks CP2 or CP3 is an error on the declaration, naming the field and the sizes. Use sites never see it |
-| **CP5: Generic types copy where the instantiation qualifies** | A `@copies` generic type copies at an instantiation whose fields are all plain data within 16 bytes, and moves at one that doesn't. No instantiation is an error. Inside a generic body, an instantiation whose fields use one of the body's parameters (`Pair<T>` in a body generic over `T`) moves (`type.generics/G1b`). CP4 still rejects a declaration that can't qualify at any type argument: a field of a fixed type that moves, or fixed fields that are already over 16 bytes |
+| **CP5: Generic types copy where the instantiation qualifies** | A `@copies` generic type copies at an instantiation whose fields are all plain data within 16 bytes, and moves at one that doesn't. No instantiation is an error. Inside a generic body, an instantiation whose size depends on one of the body's parameters (`Pair<T>` in a body generic over `T`) moves (`type.generics/G1b`). CP4 still rejects a declaration that can't qualify at any type argument: a field of a fixed type that moves, or fixed fields that are already over 16 bytes |
 | **CP6: Not with `@resource`** | A `@resource` type is never copied (`mem.linear/L1`), so the pair is an error |
 
 <!-- test: parse -->
@@ -260,7 +260,7 @@ FIX: remove @copies, or take the field out.
 | `@copies` struct with all copying fields but >16 bytes | CP3 | Error at the declaration |
 | `@copies` struct with a field of an unannotated struct type | CP2 | Error at the declaration, naming the field's type |
 | `@copies` on a generic type, one instantiation over 16 bytes | CP5 | That instantiation moves. The move error names its size |
-| A `@copies` `Pair<T>` used twice in a body generic over `T` | CP5, `type.generics/G1b` | Moves there for every caller; the error is in the body and says the fields use a parameter |
+| A `@copies` `Pair<T>` used twice in a body generic over `T` | CP5, `type.generics/G1b` | Moves there for every caller; the error is in the body and says its size depends on a parameter |
 | `@copies @resource` | CP6 | Error |
 | Payload-free enum, no annotation | VS5a | Copies |
 | Payload-free enum gains its first payload | VS5 | It now moves. Uses that stored a second copy get a move error whose note says the enum carries data and has no `@copies` |

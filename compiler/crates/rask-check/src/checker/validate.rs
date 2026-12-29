@@ -824,6 +824,15 @@ impl TypeChecker {
                 span,
             };
         }
+        // A `@copies` generic in a body generic over its argument moves there
+        // because its size isn't known (type.generics/G1b). The generic advice,
+        // "pass a type declared `@copies`", named what the author had done.
+        if interface_name == "Copy" {
+            let is_param = |n: &str| self.types.is_type_param_in_scope(n);
+            if let cause @ crate::MoveCause::ParamDependent { .. } = self.types.move_cause(ty, &is_param, &|_| true) {
+                return TypeError::CopyBoundSizeUnknown { ty: ty_name, cause, span };
+            }
+        }
         // A collection's missing order has its own message: the generic one
         // offers `Vec<i64> implements Comparable`, which XC1 forbids and CO1
         // says has no right answer anyway.

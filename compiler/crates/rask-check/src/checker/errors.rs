@@ -827,6 +827,14 @@ pub enum TypeError {
         field: Option<String>,
         span: Span,
     },
+    /// A `T: Copy` bound handed a `@copies` generic whose size depends on a
+    /// parameter of the body, so it moves there (type.generics/G1b).
+    #[error("`{ty}` isn't Copy here")]
+    CopyBoundSizeUnknown {
+        ty: String,
+        cause: crate::MoveCause,
+        span: Span,
+    },
     /// `[x; n]` of a value that isn't plain data (mem.value/VS11).
     #[error("`[x; n]` repeats a `{ty}`, which isn't plain data")]
     RepeatNotCopy {
@@ -2710,6 +2718,7 @@ impl TypeError {
             | KeepsLentItems { .. }
             | ZipOfLentItems { .. }
             | RepeatNotCopy { .. }
+            | CopyBoundSizeUnknown { .. }
             | CCallbackCaptures { .. }
             | ClosureCrossesToC { .. }
             | WithNeedsElementOrBox { .. }

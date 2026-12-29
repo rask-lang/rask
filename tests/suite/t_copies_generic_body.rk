@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// A `@copies` generic type moves in a body generic over the parameter its
-// fields use, and copies where its type arguments are written (#2518).
+// A `@copies` generic type moves in a body generic over a parameter its size
+// depends on, and copies where its type arguments are written (#2518).
+
+import memory.Link
+
+struct Node {
+    v: i32
+}
 
 @copies
 struct Pair<T> {
@@ -23,6 +29,20 @@ func concrete(p: Pair<i32>) -> i32 {
     return q.a + r.b
 }
 
+// A link names its node without holding it, so the size never depends on
+// `T` and a handle wrapper copies inside a generic body too.
+@copies
+struct Ref<T> {
+    id: u32
+    link: Link<T>?
+}
+
+func ref_twice<T>(r: Ref<T>) -> u32 {
+    let a = r
+    let b = r
+    return a.id + b.id
+}
+
 test "a generic body clones where it would copy" {
     let k: i32 = 2
     assert sum_twice(k) == 8
@@ -33,4 +53,8 @@ test "a generic body clones where it would copy" {
 
 test "a written instantiation still copies" {
     assert concrete(Pair<i32>(a: 1, b: 2)) == 3
+}
+
+test "a wrapper whose size doesn't depend on its parameter copies" {
+    assert ref_twice(Ref<Node>(id: 3, link: none)) == 6
 }

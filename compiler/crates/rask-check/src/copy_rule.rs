@@ -30,17 +30,10 @@ impl CopyVerdict {
         out
     }
 
-    /// All-Copy parts still move inside a generic body when one of them
-    /// names a parameter of that body: `Pair<T>` copies at `Pair<i32>` and
-    /// moves at `Pair<i128>`, so a body generic over `T` can't know which,
-    /// and a second use of one there would compile for some callers and not
-    /// others (type.generics/G1b).
-    fn within_body(self, fields: &[Type], is_param: rask_layout::IsParam) -> CopyVerdict {
-        if self == CopyVerdict::Copy && fields.iter().any(|t| t.mentions_type_param(is_param)) {
-            CopyVerdict::Move
-        } else {
-            self
-        }
+    /// All-Copy parts still move inside a generic body when whether they fit
+    /// 16 bytes depends on the call (type.generics/G1b).
+    fn within_param_fit(self, hangs: bool) -> CopyVerdict {
+        if self == CopyVerdict::Copy && hangs { CopyVerdict::Move } else { self }
     }
 
     /// All-Copy parts still move once the whole is wider than 16 bytes.
@@ -83,6 +76,40 @@ impl TypeTable {
             },
             _ => ty.clone(),
         }
+    }
+
+    /// Replace every type parameter of the body in `ty` with `with`.
+    fn fill_params(ty: &Type, is_param: rask_layout::IsParam, with: &Type) -> Type {
+        let go = |t: &Type| Self::fill_params(t, is_param, with);
+        match ty {
+            Type::UnresolvedNamed(name) if is_param(name) => with.clone(),
+            Type::Array { elem, len } => Type::Array { elem: Box::new(go(elem)), len: len.map(go) },
+            Type::SimdVector { elem, lanes } => Type::SimdVector { elem: Box::new(go(elem)), lanes: lanes.map(go) },
+            Type::Tuple(elems) => Type::Tuple(elems.iter().map(go).collect()),
+            ty if ty.is_option() => Type::option(go(ty.as_option().unwrap())),
+            Type::Generic { base, args } => Type::Generic {
+                base: *base,
+                args: args.iter().map(|a| match a {
+                    crate::GenericArg::Type(t) => crate::GenericArg::Type(Box::new(go(t))),
+                }).collect(),
+            },
+            _ => ty.clone(),
+        }
+    }
+
+    /// Does whether `ty` fits the 16-byte cap hang on a type parameter of the
+    /// body it appears in? `Pair<T>` fits at `Pair<i32>` and not at
+    /// `Pair<i128>`, so a body generic over `T` can't know, and a second use
+    /// of one there would compile for some callers and not others
+    /// (type.generics/G1b). A field that names `T` without holding one,
+    /// such as a `Link<T>`, leaves the size alone, and so the verdict.
+    /// Measured at the two ends: every parameter zero bytes, and 32.
+    fn fit_hangs_on_param(&self, ty: &Type, is_param: rask_layout::IsParam) -> bool {
+        if !ty.mentions_type_param(is_param) {
+            return false;
+        }
+        let at = |with: &Type| self.copy_size(&Self::fill_params(ty, is_param, with), is_param);
+        at(&Type::Unit) <= 16 && at(&Type::Tuple(vec![Type::I128, Type::I128])) > 16
     }
 
     /// Is a value of this type copied rather than moved (mem.value/VS1)?
@@ -311,7 +338,7 @@ impl TypeTable {
                         let subst = Self::generic_field_subst(type_params, args);
                         let fields: Vec<Type> =
                             fields.iter().map(|(_, t)| Self::substitute_generic_field(t, &subst)).collect();
-                        CopyVerdict::all(fields.iter().map(plain)).within_body(&fields, is_param).within(size())
+                        CopyVerdict::all(fields.iter().map(plain)).within(size()).within_param_fit(self.fit_hangs_on_param(ty, is_param))
                     }
                     Some(rask_types::TypeDef::Enum { type_params, variants, copies, .. }) => {
                         if variants.iter().all(|(_, data)| data.is_empty()) {
@@ -325,7 +352,7 @@ impl TypeTable {
                             .iter()
                             .flat_map(|(_, data)| data.iter().map(|t| Self::substitute_generic_field(t, &subst)))
                             .collect();
-                        CopyVerdict::all(fields.iter().map(plain)).within_body(&fields, is_param).within(size())
+                        CopyVerdict::all(fields.iter().map(plain)).within(size()).within_param_fit(self.fit_hangs_on_param(ty, is_param))
                     }
                     Some(rask_types::TypeDef::Primitive { .. }) => Copy,
                     Some(rask_types::TypeDef::Interface { .. }) => Move,
@@ -503,7 +530,7 @@ impl TypeTable {
                 MoveCause::NotDeclaredCopies { type_name, fits: None }
             };
         }
-        if copies && field_types.iter().any(|t| Self::substitute_generic_field(t, &subst).mentions_type_param(is_param)) {
+        if copies && self.fit_hangs_on_param(ty, is_param) {
             return MoveCause::ParamDependent { type_name, vector: false };
         }
         let size = size();
@@ -546,7 +573,7 @@ impl MoveCause {
             ),
             MoveCause::ParamDependent { type_name, vector: false } => (
                 format!(
-                    "`{type_name}` moves here: its fields use a parameter of this body, so whether it copies depends on the call"
+                    "`{type_name}` moves here: its size depends on a parameter of this body, so the body can't know it fits in 16 bytes"
                 ),
                 clone,
             ),

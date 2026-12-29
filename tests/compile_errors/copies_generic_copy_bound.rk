@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: handing a `@copies` generic to a `Copy` bound in a body generic
+// over the parameter its size depends on.
+//
+// `Pair<T>` moves in such a body (type.generics/G1b), so it can't fill
+// `U: Copy` there. The error used to tell the author to pass "a type declared
+// `@copies`", which `Pair` already is; it now says the size is the reason.
+
+@copies
+struct Pair<T> {
+    a: T
+    b: T
+}
+
+func keep<U: Copy>(u: U) -> U {
+    return u
+}
+
+func pass_on<T: Copy>(p: Pair<T>) -> Pair<T> {
+    // ERROR: `Pair<T>` isn't Copy here [E0333]
+    return keep(p)
+}
+
+// FIX: clone it, or name the type arguments
+func pass_concrete(p: Pair<i32>) -> Pair<i32> {
+    return keep(p)
+}
+
+func main() {}

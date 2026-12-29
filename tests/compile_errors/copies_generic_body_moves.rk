@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // Rejects: using a `@copies` generic type twice in a body generic over the
-// parameter its fields use.
+// parameter its size depends on.
 //
 // `Pair<T>` copies at `Pair<i32>` and moves at `Pair<i128>`. In a body
 // generic over `T` the size isn't known, so the pair moves there for every
