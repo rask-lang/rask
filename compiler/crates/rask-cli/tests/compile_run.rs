@@ -8346,7 +8346,7 @@ fn parts_move_out_of_owned_values() {
 fn error_part_moved_out() {
     let (failed, out) = compile_error_output("part_moved_out.rk");
     assert!(failed, "a read of a moved-out part must be rejected: {}", out);
-    assert_eq!(out.matches("error[E0959]").count(), 17, "seventeen sites, no more: {}", out);
+    assert_eq!(out.matches("error[E0959]").count(), 19, "nineteen sites, no more: {}", out);
     for said in [
         "`r.body` was moved out, so there's nothing to read",
         "`r` is used whole, but `r.body` was moved out of it",
@@ -12268,4 +12268,24 @@ fn a_try_before_a_borrowing_join_suggests_joining_first() {
     assert!(out.contains("error[E0881]"), "{out}");
     assert!(out.contains("keep this call's result and `try` it after the join"), "{out}");
     assert!(!out.contains("ensure t.join()"), "{out}");
+}
+
+/// type.simd/DT1: float arithmetic and integer bit operations on whole
+/// vectors stay one `LaneOp` for codegen to emit as vector instructions;
+/// a checked integer `+` stays one scalar op per lane. Every SIMD result
+/// test passes either way, since both give the same bits, so only the MIR
+/// shows that the vector path is taken (#2198).
+#[test]
+fn whole_vector_ops_reach_codegen_whole() {
+    let out = Command::new(rask_binary())
+        .arg("mir")
+        .arg(fixture("simd_whole_vector_mir.rk"))
+        .env("RASK_RUNTIME_DIR", runtime_dir())
+        .output()
+        .expect("failed to run rask mir");
+    let mir = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{mir}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(mir.contains("lanes<F32 x 8>(Binary(Mul)"), "{mir}");
+    assert!(mir.contains("lanes<I32 x 4>(Binary(BitAnd)"), "{mir}");
+    assert!(!mir.contains("Binary(Add)"), "a checked `+` became a LaneOp:\n{mir}");
 }

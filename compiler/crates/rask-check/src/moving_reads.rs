@@ -143,13 +143,7 @@ impl Found<'_> {
             // `o` is empty.
             ExprKind::Unwrap { expr: inner, .. } | ExprKind::NullCoalesce { value: inner, .. } => {
                 if self.moves(e) {
-                    let mut root = &**inner;
-                    while let ExprKind::Field { object, .. } = &root.kind {
-                        root = object;
-                    }
-                    if matches!(root.kind, ExprKind::Ident(_)) {
-                        self.payloads.insert(root.id);
-                    }
+                    self.give_payload(inner);
                 }
             }
             _ => {}
@@ -168,9 +162,34 @@ impl Found<'_> {
             path.push(field.clone());
             root = object;
         }
-        if matches!(root.kind, ExprKind::Ident(_)) {
-            path.reverse();
-            self.consumed.entry(root.id).or_default().push((path, at));
+        match root.kind {
+            ExprKind::Ident(_) => {
+                path.reverse();
+                self.consumed.entry(root.id).or_default().push((path, at));
+            }
+            // `eat(o!.bag)`, `eat((o ?? x).bag)`: part of `o`'s payload.
+            ExprKind::Unwrap { expr: ref inner, .. } | ExprKind::NullCoalesce { value: ref inner, .. } => {
+                self.give_payload(inner)
+            }
+            _ => {}
+        }
+    }
+
+    /// Part of the payload under `place` handed on while its binding stays:
+    /// the identifier at its root, through fields and further unwraps
+    /// (`o!!`, `p.o!.bag`, `(o ?? x)!`).
+    fn give_payload(&mut self, place: &Expr) {
+        let mut root = place;
+        loop {
+            match &root.kind {
+                ExprKind::Field { object, .. } => root = object,
+                ExprKind::Unwrap { expr, .. } | ExprKind::NullCoalesce { value: expr, .. } => root = expr,
+                ExprKind::Ident(_) => {
+                    self.payloads.insert(root.id);
+                    return;
+                }
+                _ => return,
+            }
         }
     }
 

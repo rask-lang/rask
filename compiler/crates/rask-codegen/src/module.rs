@@ -2143,6 +2143,15 @@ impl CodeGenerator {
         builder.set_sources(&self.sources);
         builder.set_c_abi_plans(&self.c_abi_plans);
         builder.set_debug_checks(self.build_mode == BuildMode::Debug);
+        // The interpreter runs scalar IR only, so a program kept for it takes
+        // the scalar path; both give every lane the same bits.
+        builder.set_vector_lanes(
+            self.capture.is_none()
+                && matches!(
+                    self.module.isa().triple().architecture,
+                    target_lexicon::Architecture::X86_64 | target_lexicon::Architecture::Aarch64(_)
+                ),
+        );
         builder.set_field_types(&self.field_types);
         if let Some(gv) = preempt_flag {
             builder.set_preempt_flag(gv);

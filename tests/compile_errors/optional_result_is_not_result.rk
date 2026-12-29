@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a `(T or E)?` where a `T or E` is expected (E0308)
+//
+// A `T or E` fills a `(T or E)?` as its present side, and only that way
+// round. Accepted the other way, `none` read as an error and an error read
+// as a success, and an argument or `let` crashed MIR lowering.
+
+struct Oops {
+    d: Vec<string>
+}
+
+extend Oops {
+    func message(self) -> string { return "oops" }
+}
+
+func show(r: i64 or Oops) {}
+
+func returned(take x: (i64 or Oops)?) -> i64 or Oops {
+    // ERROR: the optional isn't the result [E0308]
+    return x
+}
+
+func passed(take m: (i64 or Oops)?) {
+    // ERROR: the optional isn't the result [E0308]
+    show(m)
+}
+
+func bound(take m: (i64 or Oops)?) {
+    // ERROR: the optional isn't the result [E0308]
+    let _r: i64 or Oops = m
+}
+
+func widened(take r: i64 or Oops) -> (i64 or Oops)? {
+    return r
+}
+
+func main() {}

@@ -16,7 +16,7 @@ This page is a budget. If it stops fitting on a page, the language got bigger �
 
 3. **`func` and `extend`.** Functions; methods live in `extend Type` blocks. `public` is the only export marker.
 
-4. **Parameter modes.** Read-only by default. `mutate` marks mutable access at both ends — `func f(mutate x: T)` and `f(mutate x)`. `take` consumes; callers may write `own x` for emphasis. Receivers are never marked.
+4. **Parameter modes.** Read-only by default. `mutate` marks mutable access at both ends — `func f(mutate x: T)` and `f(mutate x)`. `take` consumes, and nothing marks it at the call: `rask annotate` shows `moves x` there. Receivers are never marked.
 
 5. **Errors are values.** `T or E` in the return type. `try x` propagates the error to the caller. `catch` handles it here, binder mandatory — a value (`x catch e => f(e)`, or `x catch _ => v` when the error is dropped), or an exit written where it happens (`x catch _ => return E`). `!` panics with the error's message. No exceptions.
 

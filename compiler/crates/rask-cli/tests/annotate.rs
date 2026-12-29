@@ -1,0 +1,377 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+//! `rask annotate` end to end (tool.annotate): the source report, `--all`,
+//! JSON, refusing code that doesn't check, and the diff with its drift
+//! section against a real git history.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+fn scratch() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("rask_annotate_{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+struct Run {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+fn rask(dir: &Path, args: &[&str]) -> Run {
+    let out = Command::new(env!("CARGO_BIN_EXE_rask"))
+        .args(args)
+        .current_dir(dir)
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    Run {
+        code: out.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let ok = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap()
+        .status
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+const SPDX: &str = "// SPDX-License-Identifier: (MIT OR Apache-2.0)\n";
+
+const PROGRAM: &str = r#"struct User {
+    name: string
+    age: i32
+}
+
+func keep(take u: User) -> i32 {
+    return u.age
+}
+
+func adder(n: i32) -> func(i32) -> i32 {
+    return |x| x + n
+}
+
+func names(take v: Vec<string>) -> func() -> usize {
+    return || v.len()
+}
+
+func count(x) {
+    return x.len()
+}
+
+func main() {
+    let u = User(name: "a", age: 3)
+    let f = adder(keep(u))
+    let g = names(["x"])
+    println("{f(1)} {g()} {count("ab")} {count([1, 2])}")
+}
+"#;
+
+fn write_program(dir: &Path) -> PathBuf {
+    let file = dir.join("app.rk");
+    std::fs::write(&file, format!("{SPDX}{PROGRAM}")).unwrap();
+    file
+}
+
+/// The labels on the line holding `text`.
+fn labels_on<'a>(report: &'a str, text: &str) -> &'a str {
+    let line = report.lines().find(|l| l.contains(text)).unwrap_or_else(|| panic!("no line with {text:?}:\n{report}"));
+    line.split_once(" « ").map(|(_, l)| l).unwrap_or("")
+}
+
+#[test]
+fn the_source_report_labels_what_the_source_leaves_unsaid() {
+    let dir = scratch();
+    write_program(&dir);
+    let run = rask(&dir, &["annotate", "app.rk"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let out = &run.stdout;
+    assert_eq!(labels_on(out, "let f = adder(keep(u))"), "moves u");
+    assert_eq!(labels_on(out, "return |x| x + n"), "[copies: n (i32)]");
+    assert_eq!(labels_on(out, "return || v.len()"), "[moves: v (Vec<string>)]");
+    assert_eq!(labels_on(out, "func count(x)"), "count: ([i64; 2]) -> usize, (string) -> usize");
+    assert_eq!(labels_on(out, "func main()"), "[blocks]", "a unit function isn't a sketch, and blocking shows");
+    assert_eq!(labels_on(out, "func keep("), "", "`[pure]` is a reading aid, left to --all");
+}
+
+#[test]
+fn all_adds_the_reading_aids() {
+    let dir = scratch();
+    write_program(&dir);
+    let run = rask(&dir, &["annotate", "app.rk", "--all"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(labels_on(&run.stdout, "func keep("), "[pure]");
+    assert_eq!(labels_on(&run.stdout, "func count(x)"), "count: ([i64; 2]) -> usize, (string) -> usize · [pure]");
+}
+
+#[test]
+fn the_report_is_the_same_every_time() {
+    let dir = scratch();
+    write_program(&dir);
+    let first = rask(&dir, &["annotate", "app.rk", "--all"]).stdout;
+    for _ in 0..3 {
+        assert_eq!(rask(&dir, &["annotate", "app.rk", "--all"]).stdout, first);
+    }
+}
+
+#[test]
+fn code_that_does_not_check_gets_no_annotations() {
+    let dir = scratch();
+    std::fs::write(dir.join("bad.rk"), format!("{SPDX}func main() {{\n    let x: i32 = \"no\"\n}}\n")).unwrap();
+    let run = rask(&dir, &["annotate", "bad.rk"]);
+    assert_ne!(run.code, 0);
+    assert!(run.stderr.contains("mismatched types"), "{}", run.stderr);
+    assert!(run.stderr.contains("can't annotate bad.rk: 1 error above"), "{}", run.stderr);
+    assert!(!run.stdout.contains(" « "), "{}", run.stdout);
+}
+
+#[test]
+fn json_has_one_record_per_label() {
+    let dir = scratch();
+    write_program(&dir);
+    let run = rask(&dir, &["annotate", "app.rk", "--json"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let doc: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+    assert_eq!(doc["version"], 1);
+    let annotations = doc["files"][0]["annotations"].as_array().unwrap();
+    let moves = annotations.iter().find(|a| a["text"] == "moves u").expect("moves u");
+    assert_eq!(moves["kind"], "param_mode");
+    assert_eq!(moves["tier"], "review");
+    let span = moves["span"].as_array().unwrap();
+    let source = std::fs::read_to_string(dir.join("app.rk")).unwrap();
+    let (s, e) = (span[0].as_u64().unwrap() as usize, span[1].as_u64().unwrap() as usize);
+    assert_eq!(&source[s..e], "u");
+    assert!(annotations.iter().all(|a| a["tier"] == "review"), "full tier only with --all");
+    assert_eq!(doc["drift"], serde_json::json!([]), "drift is a diff's, and the array is always there");
+}
+
+/// A helper that starts printing makes every caller block. The caller's
+/// line isn't in the diff, so the drift section is the only place it shows.
+#[test]
+fn a_diff_reports_drift_on_lines_it_does_not_show() {
+    let dir = scratch();
+    let before = format!(
+        "{SPDX}func helper(x: i32) -> i32 {{\n    return x * 2\n}}\n\n\n\n\n\nfunc caller(y: i32) -> i32 {{\n    return helper(y) + 1\n}}\n\nfunc main() {{\n    println(\"{{caller(3)}}\")\n}}\n"
+    );
+    std::fs::write(dir.join("a.rk"), &before).unwrap();
+    git(&dir, &["init", "-q"]);
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-qm", "one"]);
+    std::fs::write(dir.join("a.rk"), before.replace("    return x * 2", "    println(\"doubling\")\n    return x * 2")).unwrap();
+
+    let run = rask(&dir, &["annotate", "a.rk", "--diff", "HEAD"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let out = &run.stdout;
+    assert_eq!(labels_on(out, "func helper("), "[pure] → [blocks]");
+    assert!(out.contains(" +3   |     println(\"doubling\")"), "{out}");
+    assert!(!out.contains("func caller(y: i32) -> i32 {"), "the caller is outside the hunk:\n{out}");
+    assert!(out.contains("a.rk:11  caller — [pure] → [blocks]  (via helper)"), "{out}");
+
+    let run = rask(&dir, &["annotate", "a.rk", "--diff", "HEAD", "--json"]);
+    let doc: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+    assert_eq!(
+        doc["drift"],
+        serde_json::json!([{
+            "file": "a.rk", "line": 11, "function": "caller", "kind": "effects",
+            "before": "[pure]", "after": "[blocks]", "via": ["helper"],
+        }])
+    );
+}
+
+/// An edit far below the `func` line changes the function itself: the
+/// change goes on the hunk's header, not in the drift section, which is for
+/// lines nobody edited.
+#[test]
+fn an_edited_function_shows_its_change_at_the_hunk() {
+    let dir = scratch();
+    let before = format!(
+        "{SPDX}func total(xs: Vec<i32>) -> i32 {{\n    mut s = 0\n    for x in xs {{\n        s += x\n    }}\n    s += 1\n    s += 2\n    return s\n}}\n\nfunc main() {{\n    println(\"{{total([1])}}\")\n}}\n"
+    );
+    std::fs::write(dir.join("t.rk"), &before).unwrap();
+    git(&dir, &["init", "-q"]);
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-qm", "one"]);
+    std::fs::write(dir.join("t.rk"), before.replace("    return s\n", "    println(\"{s}\")\n    return s\n")).unwrap();
+
+    let run = rask(&dir, &["annotate", "t.rk", "--diff", "HEAD"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let out = &run.stdout;
+    assert_eq!(labels_on(out, "t.rk @@"), "total: [pure] → [blocks]", "{out}");
+    assert!(!out.contains("drift:"), "{out}");
+}
+
+/// `self` written bare in a method that writes through it takes
+/// `mutate self`, and the call `p.damage(3)` doesn't say so.
+#[test]
+fn an_inferred_receiver_mode_is_labelled() {
+    let dir = scratch();
+    let src = "struct Player {\n    hp: i32\n}\n\nextend Player {\n    func damage(self, amount: i32) {\n        self.hp -= amount\n    }\n\n    func health(self) -> i32 {\n        return self.hp\n    }\n}\n\nfunc main() {\n    mut p = Player(hp: 10)\n    p.damage(3)\n    println(\"{p.health()}\")\n}\n";
+    std::fs::write(dir.join("p.rk"), format!("{SPDX}{src}")).unwrap();
+    let run = rask(&dir, &["annotate", "p.rk"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(labels_on(&run.stdout, "func damage("), "damage: (mutate self, i32)");
+    assert_eq!(labels_on(&run.stdout, "func health("), "", "a read-only receiver is what bare `self` says");
+}
+
+#[test]
+fn a_diff_against_code_that_did_not_check_says_so() {
+    let dir = scratch();
+    std::fs::write(dir.join("a.rk"), format!("{SPDX}func main() {{\n    let x: i32 = \"no\"\n}}\n")).unwrap();
+    git(&dir, &["init", "-q"]);
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-qm", "broken"]);
+    std::fs::write(dir.join("a.rk"), format!("{SPDX}func main() {{\n    let x: i32 = 1\n}}\n")).unwrap();
+    let run = rask(&dir, &["annotate", "a.rk", "--diff", "HEAD"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("drift: not computed: the code at HEAD doesn't check"), "{}", run.stdout);
+}
+
+#[test]
+fn a_diff_needs_a_revision_git_knows() {
+    let dir = scratch();
+    write_program(&dir);
+    git(&dir, &["init", "-q"]);
+    let run = rask(&dir, &["annotate", "app.rk", "--diff", "nope"]);
+    assert_ne!(run.code, 0);
+    assert!(run.stderr.contains("`nope` isn't a git revision"), "{}", run.stderr);
+}
+
+/// Warnings go to stderr, so `--json` stdout is one document.
+#[test]
+fn json_stays_one_document_when_the_check_warns() {
+    let dir = scratch();
+    std::fs::write(dir.join("w.rk"), format!("{SPDX}func main() {{\n    let unused = 3\n    println(\"hi\")\n}}\n")).unwrap();
+    let run = rask(&dir, &["annotate", "w.rk", "--json"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stderr.contains("unused variable"), "{}", run.stderr);
+    let doc: serde_json::Value = serde_json::from_str(&run.stdout).expect("one JSON document");
+    assert_eq!(doc["files"][0]["annotations"][0]["text"], "[blocks]");
+}
+
+/// The label shows the type of the variable the closure captured, not an
+/// earlier variable with the same name.
+#[test]
+fn a_capture_has_the_type_of_the_variable_it_names() {
+    let dir = scratch();
+    let src = "struct Pl {\n    hp: i32\n}\n\nfunc make() -> func() -> i32 {\n    let p = 3\n    println(\"{p}\")\n    let p = Pl(hp: 4)\n    return || p.hp\n}\n\nfunc main() {\n    let f = make()\n    println(\"{f()}\")\n}\n";
+    std::fs::write(dir.join("c.rk"), format!("{SPDX}{src}")).unwrap();
+    let run = rask(&dir, &["annotate", "c.rk"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(labels_on(&run.stdout, "return || p.hp"), "[moves: p (Pl)]");
+}
+
+/// `Shape.Dot` builds a fresh value; there is no variable to move.
+#[test]
+fn a_unit_variant_argument_moves_nothing() {
+    let dir = scratch();
+    let src = "enum Shape {\n    Dot\n    Box(w: i32)\n}\n\nfunc consume(take s: Shape) -> i32 {\n    return match s {\n        Shape.Dot => 0,\n        Shape.Box(w) => w,\n    }\n}\n\nfunc main() {\n    println(\"{consume(Shape.Dot)}\")\n}\n";
+    std::fs::write(dir.join("s.rk"), format!("{SPDX}{src}")).unwrap();
+    let run = rask(&dir, &["annotate", "s.rk"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(labels_on(&run.stdout, "println(\"{consume(Shape.Dot)}\")"), "");
+}
+
+/// A move inside a test block is labelled like one in a function.
+#[test]
+fn a_move_in_a_test_block_is_labelled() {
+    let dir = scratch();
+    let src = "struct Box {\n    v: i32\n}\n\nfunc open(take b: Box) -> i32 {\n    return b.v\n}\n\ntest \"opens\" {\n    let b = Box(v: 2)\n    assert open(b) == 2\n}\n";
+    std::fs::write(dir.join("t.rk"), format!("{SPDX}{src}")).unwrap();
+    let run = rask(&dir, &["annotate", "t.rk"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(labels_on(&run.stdout, "assert open(b) == 2"), "moves b");
+}
+
+/// `or _` leaves the error type to inference, so it is a sketch; a method
+/// that conforms to an interface takes the interface's types and isn't.
+#[test]
+fn an_inferred_error_type_is_labelled_and_a_conformance_method_is_not() {
+    let dir = scratch();
+    let src = "interface Named {\n    func name(self) -> string\n}\n\nstruct Dog {\n    n: string\n}\n\nDog implements Named {\n    func name(self) -> string {\n        return self.n\n    }\n}\n\nstruct Empty {\n}\n\nEmpty implements Displayable {\n    func to_string(self) -> string {\n        return \"empty\"\n    }\n}\n\nfunc parse(s: string) -> i32 or _ {\n    if s == \"\" {\n        return Empty()\n    }\n    return 1\n}\n\nfunc main() {\n    let d = Dog(n: \"rex\")\n    println(\"{d.name()}\")\n    let v = parse(\"x\") catch e => 0\n    println(\"{v}\")\n}\n";
+    std::fs::write(dir.join("e.rk"), format!("{SPDX}{src}")).unwrap();
+    let run = rask(&dir, &["annotate", "e.rk"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(labels_on(&run.stdout, "func parse(").starts_with("parse: "), "{}", run.stdout);
+    assert_eq!(labels_on(&run.stdout, "    func name(self) -> string {"), "", "{}", run.stdout);
+}
+
+fn twice_program(calls: &str) -> String {
+    format!("{SPDX}func twice(x) {{\n    return x\n}}\n\nfunc spare(x) {{\n    return x\n}}\n\nfunc main() {{\n{calls}}}\n")
+}
+
+/// Copies are listed in a fixed order, so swapping two calls isn't drift.
+#[test]
+fn reordering_calls_is_not_drift() {
+    let dir = scratch();
+    std::fs::write(dir.join("g.rk"), twice_program("    let a = twice(1)\n    let b = twice(\"a\")\n    println(\"{a} {b}\")\n")).unwrap();
+    git(&dir, &["init", "-q"]);
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-qm", "one"]);
+    let report = rask(&dir, &["annotate", "g.rk"]).stdout;
+    assert_eq!(labels_on(&report, "func spare(x)"), "spare: no callers", "{report}");
+    std::fs::write(dir.join("g.rk"), twice_program("    let b = twice(\"a\")\n    let a = twice(1)\n    println(\"{a} {b}\")\n")).unwrap();
+    let run = rask(&dir, &["annotate", "g.rk", "--diff", "HEAD"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(!run.stdout.contains("drift:"), "{}", run.stdout);
+}
+
+/// An uncalled sketch that gains a caller gains a copy: that is drift.
+#[test]
+fn a_first_caller_is_drift() {
+    let dir = scratch();
+    std::fs::write(dir.join("g.rk"), twice_program("    println(\"{twice(1)}\")\n")).unwrap();
+    git(&dir, &["init", "-q"]);
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-qm", "one"]);
+    std::fs::write(dir.join("g.rk"), twice_program("    println(\"{twice(1)} {spare(2)}\")\n")).unwrap();
+    let run = rask(&dir, &["annotate", "g.rk", "--diff", "HEAD"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let drift = run.stdout.split_once("drift:").map(|(_, d)| d).unwrap_or_else(|| panic!("no drift:\n{}", run.stdout));
+    assert!(drift.contains("spare") && drift.contains("no callers"), "{}", run.stdout);
+}
+
+/// A diff of one directory still checks the whole package at the old
+/// revision, so drift in a file outside the hunk shows.
+#[test]
+fn a_diff_of_a_subdirectory_checks_the_whole_package() {
+    let dir = scratch();
+    std::fs::create_dir_all(dir.join("a")).unwrap();
+    let helper = format!("{SPDX}public func go(x: i32) -> i32 {{\n    return x\n}}\n");
+    std::fs::write(dir.join("a/h.rk"), &helper).unwrap();
+    std::fs::write(dir.join("a/w.rk"), format!("{SPDX}public func wrap(x: i32) -> i32 {{\n    return go(x) + 1\n}}\n")).unwrap();
+    std::fs::write(dir.join("main.rk"), format!("{SPDX}func main() {{\n    println(\"{{wrap(1)}}\")\n}}\n")).unwrap();
+    git(&dir, &["init", "-q"]);
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-qm", "one"]);
+    std::fs::write(dir.join("a/h.rk"), helper.replace("    return x\n", "    println(\"go\")\n    return x\n")).unwrap();
+    let run = rask(&dir, &["annotate", "a", "--diff", "HEAD"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("wrap — [pure] → [blocks]  (via go)"), "{}", run.stdout);
+}
+
+/// An untyped private method is checked per call like a function; each
+/// copy after the first is filed under a name of its own, and the label
+/// still shows the method's name with every copy.
+#[test]
+fn an_untyped_method_shows_its_copies() {
+    let dir = scratch();
+    let src = "struct Box {\n    v: i32\n}\n\nextend Box {\n    func label(self, x) {\n        return \"{x}\"\n    }\n\n    func unused(self, y) {\n        return y\n    }\n}\n\nfunc main() {\n    let b = Box(v: 2)\n    let n = b.label(1)\n    let s = b.label(\"a\")\n    println(\"{n} {s}\")\n}\n";
+    std::fs::write(dir.join("m.rk"), format!("{SPDX}{src}")).unwrap();
+    let run = rask(&dir, &["annotate", "m.rk"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(labels_on(&run.stdout, "func label("), "label: (i64) -> string, (string) -> string");
+    assert_eq!(labels_on(&run.stdout, "func unused("), "unused: no callers");
+}
