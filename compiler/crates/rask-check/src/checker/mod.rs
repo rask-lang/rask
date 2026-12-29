@@ -2055,4 +2055,4 @@ pub(super) enum BindingReach {
     Nowhere(DeadBinding),
 }
 
-pub use errors::DeadBinding;
+pub use errors::{DeadBinding, Growing};

@@ -31,7 +31,7 @@ use rask_types::Type;
 use std::collections::{HashMap, HashSet};
 
 use super::inference::TypeConstraint;
-use super::{Callee, TypeChecker, TypeError};
+use super::{Callee, Growing, TypeChecker, TypeError};
 
 /// More nested copies than this on one chain, with the function itself on
 /// it, is a recursion that doesn't close even though no type visibly grows:
@@ -321,28 +321,23 @@ impl TypeChecker {
             self.in_code_at(decl.span, |this| this.check_decl(decl));
             return;
         };
-        let settled = copy
-            .and_then(|i| self.gradual.copies[i].receiver.clone())
-            .map(|r| Receiver {
-                self_ty: self.ctx.apply(&r.self_ty),
-                args: r.args.iter().map(|(n, t)| (n.clone(), self.ctx.apply(t))).collect(),
-            })
-            .filter(|r| r.args.iter().all(|(_, t)| settled(t)) && settled(&r.self_ty));
-        let mut decl = decl.clone();
-        let (self_ty, type_params) = match (settled, copy) {
-            (Some(r), Some(i)) => {
-                let written: HashMap<String, rask_ast::ty::TypeExpr> =
-                    r.args.iter().map(|(n, t)| (n.clone(), self.types.written(t))).collect();
-                let mut by_receiver = WriteParams(&written);
-                rewrite::rewrite_decl(&mut decl, &mut by_receiver);
-                self.gradual.copies[i].decl = decl.clone();
-                (r.self_ty, Vec::new())
-            }
-            _ => (self_ty, type_params),
-        };
         let DeclKind::Fn(f) = &decl.kind else { unreachable!("methods are functions") };
-        let outer = self.current_self_type.replace(self_ty);
-        self.in_code_at(decl.span, |this| this.with_type_params(type_params, |this| this.check_fn(f)));
+        // A copy is checked at its receiver's types: the block's `T` reads
+        // as the receiver's argument, settled or still open. An open one
+        // settles with the body, like an open argument does (GC22):
+        // `Holder(value: 5)` then `u.set(0.5)` makes the `5` an `f64`.
+        let receiver = copy.and_then(|i| self.gradual.copies[i].receiver.clone());
+        let Some(r) = receiver else {
+            let outer = self.current_self_type.replace(self_ty);
+            self.in_code_at(decl.span, |this| this.with_type_params(type_params, |this| this.check_fn(f)));
+            self.current_self_type = outer;
+            return;
+        };
+        let bound: Vec<(String, Type)> = r.args.iter().map(|(n, t)| (n.clone(), self.ctx.apply(t))).collect();
+        let outer = self.current_self_type.replace(self.ctx.apply(&r.self_ty));
+        let mark = self.types.bind_type_params(bound);
+        self.in_code_at(decl.span, |this| this.check_fn(f));
+        self.types.pop_type_params(mark);
         self.current_self_type = outer;
     }
 
@@ -460,7 +455,7 @@ impl TypeChecker {
                 let c = &self.gradual.copies[i];
                 let above = with_receiver(self, &c.params, &c.receiver);
                 if let Some(pos) = (0..key.len()).find(|&p| key[p] != above[p] && type_contains(&key[p], &above[p])) {
-                    self.report_growing(of, pos, &above[pos], &key[pos], span);
+                    self.report_growing(of, pos, &receiver, &above[pos], &key[pos], span);
                     return i;
                 }
                 if (0..key.len()).all(|p| self.could_share(&key[p], &above[p])) {
@@ -475,7 +470,7 @@ impl TypeChecker {
             let c = &self.gradual.copies[i];
             let above = with_receiver(self, &c.params, &c.receiver);
             let pos = (0..key.len()).find(|&p| key[p] != above[p]).unwrap_or(0);
-            self.report_growing(of, pos, &above[pos], &key[pos], span);
+            self.report_growing(of, pos, &receiver, &above[pos], &key[pos], span);
             return i;
         }
 
@@ -531,13 +526,30 @@ impl TypeChecker {
         }
     }
 
-    fn report_growing(&mut self, of: SymbolId, pos: usize, from: &Type, to: &Type, span: Span) {
+    /// `pos` indexes a copy's key: the receiver's type arguments, then the
+    /// parameters other than `self`.
+    fn report_growing(
+        &mut self,
+        of: SymbolId,
+        pos: usize,
+        receiver: &Option<Receiver>,
+        from: &Type,
+        to: &Type,
+        span: Span,
+    ) {
         let decl = &self.gradual.fns[&of];
         let DeclKind::Fn(f) = &decl.kind else { unreachable!("functions only") };
-        let param = f.params.iter().filter(|p| p.name != "self").nth(pos).map(|p| p.name.clone()).unwrap_or_default();
+        let ahead = receiver.as_ref().map_or(0, |r| r.args.len());
+        let grows = match receiver.as_ref().and_then(|r| r.args.get(pos)) {
+            Some((name, _)) => Growing::Receiver(name.clone()),
+            None => {
+                let param = f.params.iter().filter(|p| p.name != "self").nth(pos - ahead);
+                Growing::Param(param.map(|p| p.name.clone()).unwrap_or_default())
+            }
+        };
         self.errors.push(TypeError::GrowingRecursion {
             function: f.name.clone(),
-            param,
+            grows,
             from: from.clone(),
             to: to.clone(),
             span,
@@ -645,19 +657,7 @@ impl TypeChecker {
                 }
                 continue;
             }
-            // A method copy waits for its receiver: its body is checked at
-            // the receiver's types once they are settled.
-            let ready = (0..self.gradual.copies.len())
-                .find(|&i| !self.gradual.copies[i].checked && self.receiver_settled(i))
-                .or_else(|| {
-                    if self.settle_copy_receivers() {
-                        return None;
-                    }
-                    self.gradual.copies.iter().position(|c| !c.checked)
-                });
-            if ready.is_none() && self.gradual.copies.iter().any(|c| !c.checked) {
-                continue;
-            }
+            let ready = self.gradual.copies.iter().position(|c| !c.checked);
             if let Some(i) = ready {
                 self.gradual.copies[i].checked = true;
                 let decl = self.gradual.copies[i].decl.clone();
@@ -691,44 +691,6 @@ impl TypeChecker {
             let decl = self.gradual.fns[&sym].clone();
             self.check_gradual_body(sym, None, &decl);
         }
-    }
-
-    fn receiver_settled(&self, i: usize) -> bool {
-        self.gradual.copies[i].receiver.as_ref().is_none_or(|r| {
-            settled(&self.ctx.apply(&r.self_ty)) && r.args.iter().all(|(_, t)| settled(&self.ctx.apply(t)))
-        })
-    }
-
-    /// Copies wait only on their receivers: an unsuffixed literal there
-    /// (`Holder(value: 5)` then `a.set(7)`) has nothing left to settle it
-    /// but its default (type.gradual/GC22), so it takes it now, and the copy
-    /// is checked at `Holder<i64>` rather than generic over `T`. `true` when
-    /// a literal was settled.
-    fn settle_copy_receivers(&mut self) -> bool {
-        let receivers: Vec<Type> = self
-            .gradual
-            .copies
-            .iter()
-            .filter(|c| !c.checked)
-            .filter_map(|c| c.receiver.as_ref())
-            .flat_map(|r| std::iter::once(&r.self_ty).chain(r.args.iter().map(|(_, t)| t)))
-            .map(|t| self.ctx.apply(t))
-            .collect();
-        let open: Vec<rask_types::TypeVarId> = self
-            .ctx
-            .literal_vars
-            .keys()
-            .copied()
-            .filter(|&id| {
-                let tail = self.ctx.apply(&Type::Var(id));
-                matches!(tail, Type::Var(_)) && receivers.iter().any(|r| *r == tail || type_contains(r, &tail))
-            })
-            .collect();
-        if open.is_empty() {
-            return false;
-        }
-        self.ctx.apply_literal_defaults_where(|id| open.contains(&id));
-        true
     }
 
     /// A call that still waits on its receiver once every body is walked,
@@ -905,6 +867,7 @@ impl TypeChecker {
         }
 
         let mut count: HashMap<SymbolId, usize> = HashMap::new();
+        let mut filed: HashMap<(rask_types::TypeId, String), usize> = HashMap::new();
         for i in 0..n {
             if self.gradual.copies[i].merged_into.is_some() {
                 continue;
@@ -916,8 +879,18 @@ impl TypeChecker {
             // The first copy of a function that no longer exists as written
             // can have its name.
             let renamed = k > 1 || self.gradual.kept.contains(&of);
-            if self.gradual.homes.contains_key(&of) {
-                self.file_method_copy(i, renamed.then(|| k));
+            if let Some(home) = self.gradual.homes.get(&of) {
+                // Copies share their type's method table, which two blocks
+                // can each declare a method of one name in (`extend
+                // Holder<i64>` and `extend Holder<string>` both with `lab`):
+                // the suffix counts per type and name, not per declaration.
+                let DeclKind::Fn(f) = &self.gradual.fns[&of].kind else { unreachable!("methods are functions") };
+                let suffix = renamed.then(|| {
+                    let n = filed.entry((home.type_id, f.name.clone())).or_insert(1);
+                    *n += 1;
+                    *n
+                });
+                self.file_method_copy(i, suffix);
                 continue;
             }
             let original = &self.gradual.fns[&of];
@@ -998,29 +971,3 @@ fn type_contains(outer: &Type, inner: &Type) -> bool {
     }
 }
 
-/// Whether a type is settled all the way down: no variable still open and
-/// no type parameter's name.
-fn settled(t: &Type) -> bool {
-    match t {
-        Type::Var(_) | Type::UnresolvedNamed(_) | Type::UnresolvedGeneric { .. } => false,
-        Type::Generic { args, .. } => args.iter().all(|a| match a {
-            rask_types::GenericArg::Type(t) => settled(t.as_ref()),
-        }),
-        Type::Fn { params, ret } => params.iter().all(|p| settled(&p.ty)) && settled(ret),
-        Type::Tuple(items) | Type::Union(items) => items.iter().all(settled),
-        Type::Array { elem, .. } | Type::RawPtr(elem) | Type::SimdVector { elem, .. } => settled(elem),
-        Type::Result { ok, err } => settled(ok) && settled(err),
-        Type::InterfaceObject { args, .. } => args.iter().all(settled),
-        _ => true,
-    }
-}
-
-/// Writes a block's type parameter names in a copy as the types a receiver
-/// binds them to.
-struct WriteParams<'a>(&'a HashMap<String, rask_ast::ty::TypeExpr>);
-
-impl rewrite::Rewrite for WriteParams<'_> {
-    fn ty(&mut self, t: &mut rask_ast::ty::TypeExpr) {
-        *t = t.substitute(&|name| self.0.get(name).cloned());
-    }
-}

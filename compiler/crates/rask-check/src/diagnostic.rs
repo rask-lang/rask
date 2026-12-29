@@ -3518,11 +3518,18 @@ impl ToDiagnostic for crate::TypeError {
                 .with_help(format!("pass a value the body works with, or write the parameter's type ({first} here) so the call is checked against it"))
             }
 
-            GrowingRecursion { function, param, from, to, span } => {
+            GrowingRecursion { function, grows, from, to, span } => {
+                let (what, help) = match grows {
+                    crate::checker::Growing::Param(param) => (format!("`{param}`"), format!("write the type of `{param}`")),
+                    crate::checker::Growing::Receiver(name) => (
+                        format!("the receiver's `{name}`"),
+                        format!("write the types of `{function}`'s parameters, so it is checked once, generic over `{name}`"),
+                    ),
+                };
                 Diagnostic::error(format!("`{function}` calls itself at a growing type"))
                     .with_code("E1008")
-                    .with_primary(*span, format!("`{param}` is `{from}` in the caller and `{to}` here"))
-                    .with_help(format!("write the type of `{param}`"))
+                    .with_primary(*span, format!("{what} is `{from}` in the caller and `{to}` here"))
+                    .with_help(help)
                     .with_why("a parameter without a written type gets a copy of the function per type it's called with; a call to itself with a type that contains the one it got would need copies without end [type.gradual/GC16]")
             }
 

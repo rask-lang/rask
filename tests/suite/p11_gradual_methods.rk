@@ -79,6 +79,14 @@ extend Holder<i64> {
     }
 }
 
+// A second block declaring a method of the same name: each block's copies
+// keep to the receivers that block fits.
+extend Holder<string> {
+    func lab(self, k) -> string {
+        return "{self.value.len()} chars/{k}"
+    }
+}
+
 struct Stack<T> {
     items: Vec<T>
 }
@@ -134,13 +142,32 @@ test "type.gradual/GC1 — a copy is checked at its receiver's type arguments" {
     fill(mutate nums, 2)
     assert words.items.len() == 2
     assert nums.items.len() == 2
-    // The receiver's literal settles to i64 before the copy is checked.
     mut h = Holder(value: 5)
     h.set(7)
     assert h.value == 7
     let g = Holder(value: 5)
     assert g.lab("x") == "5/x"
     assert g.lab(2.5) == "5/2.5"
+    let w = Holder(value: "hello")
+    assert w.lab(2) == "5 chars/2"
+    assert w.lab("y") == "5 chars/y"
+}
+
+test "type.gradual/GC22 — an open receiver settles with the copy's body" {
+    // The `5` becomes an f64: the body stores an f64 into `value`.
+    mut u = Holder(value: 5)
+    let x: f64 = 0.5
+    u.set(x)
+    assert u.value == 0.5
+    // The element type comes from what `push` stores.
+    mut s = Stack(items: Vec.new())
+    s.push("a")
+    s.push("b")
+    assert s.items[1] == "b"
+    mut big = Stack(items: Vec.new())
+    let y: u64 = 18000000000000000000
+    big.push(y)
+    assert big.items[0] == 18000000000000000000
 }
 
 test "type.gradual/GC1 — a method on string" {
