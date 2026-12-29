@@ -12212,3 +12212,23 @@ fn a_generic_variant_is_named_as_written() {
     assert!(out.contains("the new `Duration<Vec<i64>>` would share"), "{out}");
     assert!(!out.contains('$') && !out.contains('#'), "{out}");
 }
+
+/// type.simd/DT1: float arithmetic and integer bit operations on whole
+/// vectors stay one `LaneOp` for codegen to emit as vector instructions;
+/// a checked integer `+` stays one scalar op per lane. Every SIMD result
+/// test passes either way, since both give the same bits, so only the MIR
+/// shows that the vector path is taken (#2198).
+#[test]
+fn whole_vector_ops_reach_codegen_whole() {
+    let out = Command::new(rask_binary())
+        .arg("mir")
+        .arg(fixture("simd_whole_vector_mir.rk"))
+        .env("RASK_RUNTIME_DIR", runtime_dir())
+        .output()
+        .expect("failed to run rask mir");
+    let mir = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{mir}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(mir.contains("lanes<F32 x 8>(Binary(Mul)"), "{mir}");
+    assert!(mir.contains("lanes<I32 x 4>(Binary(BitAnd)"), "{mir}");
+    assert!(!mir.contains("Binary(Add)"), "a checked `+` became a LaneOp:\n{mir}");
+}
