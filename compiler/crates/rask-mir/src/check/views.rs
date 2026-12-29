@@ -413,6 +413,26 @@ impl<'a> Frame<'a> {
                 }
             }
         }
+        // What each unnamed temporary assigned on several paths is given.
+        // One also built in place (`o?.inner` storing its `none`) has a path
+        // that writes its own bytes, which mustn't count as writing the
+        // storage another path read.
+        let built_in_place: HashSet<LocalId> = func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .filter_map(|s| match &s.kind {
+                MirStmtKind::ZeroAggregate { local } => Some(*local),
+                MirStmtKind::Store { addr, .. } => Some(*addr),
+                _ => None,
+            })
+            .collect();
+        let mut arms: HashMap<LocalId, Vec<&MirStmtKind>> = HashMap::new();
+        for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+            if let Some(d) = uses::stmt_def(stmt).filter(|d| !once(*d) && !named(*d) && !built_in_place.contains(d)) {
+                arms.entry(d).or_default().push(&stmt.kind);
+            }
+        }
         // Statements come in program order within a block, and a temporary
         // is defined before it's used, so one sweep in block order settles
         // nearly everything; a second picks up blocks laid out out of order.
@@ -424,6 +444,18 @@ impl<'a> Frame<'a> {
                     // `o.h?.v`. On the path that reads storage, it is
                     // that storage, and it views what that path viewed.
                     MirStmtKind::Assign { dst, rvalue } if !once(*dst) && !named(*dst) => {
+                        // `(w ?? fresh()).tags`: where one path reads
+                        // storage and every other makes a new value, the
+                        // result sits where that path read, so its field is
+                        // that storage's field. Rooted at the temporary,
+                        // `eat((w ?? fresh()).tags)` was refused as taking
+                        // from a value nobody owns, and a later `w!.tags`
+                        // read the moved field (#2599).
+                        if !frame.places.contains_key(dst) {
+                            if let Some(p) = arms.get(dst).and_then(|a| frame.join_place(a, &named)) {
+                                frame.places.insert(*dst, p);
+                            }
+                        }
                         let from = match rvalue {
                             MirRValue::Use(MirOperand::Local(s)) | MirRValue::Field { base: MirOperand::Local(s), .. } => Some(*s),
                             _ => None,
@@ -617,6 +649,30 @@ impl<'a> Frame<'a> {
         p.through
             || matches!(self.ty_of(b), Some(MirType::Heap(_)))
             || (p.loaded && matches!(self.ty_of(b), Some(MirType::Ptr)))
+    }
+
+    /// The storage a join temporary sits in: the one arm that reads
+    /// storage (a payload or field of a variable), when every other arm
+    /// makes a new value.
+    fn join_place(&self, arms: &[&MirStmtKind], named: &impl Fn(LocalId) -> bool) -> Option<Place> {
+        let mut found = None;
+        for arm in arms {
+            let read = match arm {
+                MirStmtKind::Assign { rvalue: rv @ MirRValue::Field { base: MirOperand::Local(b), .. }, .. }
+                    if self.places.contains_key(b) || named(*b) || self.func.params.iter().any(|p| p.id == *b) =>
+                {
+                    self.place_of_rvalue(rv, false)
+                }
+                MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(s)), .. } => self.places.get(s).copied(),
+                _ => None,
+            };
+            if let Some(p) = read {
+                if found.replace(p).is_some() {
+                    return None;
+                }
+            }
+        }
+        found
     }
 
     fn place_of_rvalue(&self, rvalue: &MirRValue, fresh: bool) -> Option<Place> {

@@ -45,6 +45,14 @@ func freed(take o: Circle?) -> usize {
     return t!.len()
 }
 
+func defaulted_whole(take w: Circle?) -> usize {
+    mut w2 = w
+    let t = (w2 ?? Circle(r: 0.0, tags: Vec.new())).tags
+    // ERROR: writing over `w2` frees the tags `t` may view (#2599) [E0958]
+    w2 = none
+    return t.len()
+}
+
 // Fine: the view's last use comes before the write.
 func view_ended() -> usize {
     mut h = Holder(name: "h", o: Circle(r: 1.0, tags: ["a"]))

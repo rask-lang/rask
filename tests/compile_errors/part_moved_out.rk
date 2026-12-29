@@ -183,3 +183,13 @@ func mut_bound() -> usize {
     // ERROR: the `mut` binding took `r.body` [E0959]
     return r.body.len() + body.len()
 }
+
+// `(o ?? fresh).body` is `o`'s field on the path where `o` is there, so
+// handing it on moves it out of `o` (#2599). The later read compiled and
+// natively read the freed vector.
+func defaulted_read_after(mutate keep: Vec<Vec<string>>) -> usize {
+    let o: Request? = mk()
+    keep.push((o ?? mk()).body)
+    // ERROR: `(o ?? …).body` went to `push` [E0959]
+    return o!.body.len()
+}

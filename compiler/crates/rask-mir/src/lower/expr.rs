@@ -3813,6 +3813,7 @@ impl<'a> MirLowerer<'a> {
             ExprKind::Field { object, field, .. } => format!("{}.{field}", Self::place_text(object)),
             ExprKind::OptionalField { object, field } => format!("{}?.{field}", Self::place_text(object)),
             ExprKind::Unwrap { expr: inner, .. } => format!("{}!", Self::place_text(inner)),
+            ExprKind::NullCoalesce { value, .. } => format!("({} ?? …)", Self::place_text(value)),
             ExprKind::Index { object, index } => {
                 let i = match &index.kind {
                     ExprKind::Int(n, _) => n.to_string(),
@@ -3863,6 +3864,12 @@ impl<'a> MirLowerer<'a> {
                 // An unwrapped lookup (`rows.get(i)!.name`) is an element
                 // view of its own, handled below.
                 ExprKind::Unwrap { expr: inner, .. } if self.viewing_local(base).is_none() => {
+                    forced = true;
+                    base = inner;
+                }
+                // `(o ?? x).tags` reads `o`'s storage on the path where `o`
+                // is present, as `o!.tags` does (#2599).
+                ExprKind::NullCoalesce { value: inner, .. } if self.viewing_local(base).is_none() => {
                     forced = true;
                     base = inner;
                 }
