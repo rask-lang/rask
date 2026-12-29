@@ -125,6 +125,10 @@ struct Copy {
 pub struct GradualCopies {
     pub copies: Vec<Decl>,
     pub replaced: HashSet<NodeId>,
+    /// Each copy's `Decl` id against the function it was made from, in the
+    /// order the copies were made. What a reader is shown for an untyped
+    /// function is its copies' signatures (type.gradual/IS3).
+    pub copy_of: Vec<(NodeId, NodeId)>,
 }
 
 impl TypeChecker {
@@ -679,6 +683,7 @@ impl TypeChecker {
 
         let mut count: HashMap<SymbolId, usize> = HashMap::new();
         let mut copies = Vec::new();
+        let mut copy_of = Vec::new();
         for c in self.gradual.copies.iter().filter(|c| c.merged_into.is_none()) {
             let k = count.entry(c.of).or_insert(0);
             *k += 1;
@@ -690,9 +695,10 @@ impl TypeChecker {
             if *k > 1 || self.gradual.kept.contains(&c.of) {
                 self.resolved.link_symbols.insert(c.decl.id, format!("{base}${k}"));
             }
+            copy_of.push((c.decl.id, original.id));
             copies.push(c.decl.clone());
         }
-        GradualCopies { copies, replaced: self.replaced_originals() }
+        GradualCopies { copies, replaced: self.replaced_originals(), copy_of }
     }
 }
 

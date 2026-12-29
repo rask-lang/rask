@@ -162,6 +162,8 @@ pub struct CheckResult {
     pub qualified_names: HashMap<String, HashMap<String, String>>,
     pub source_files: Vec<(PathBuf, String)>,
     pub effects: EffectMap,
+    /// The direct calls effect inference followed.
+    pub effect_calls: rask_effects::CallGraph,
     pub effect_warnings: Vec<EffectWarning>,
     /// Where `format(…)` was called. Desugar compiles each one into string
     /// building, so `decls` has no call left to find (std.fmt/CM5).
@@ -782,7 +784,7 @@ fn check_loaded_scoped(
 
     // --- Effects (non-blocking metadata) ---
     let call_targets = typed.call_targets();
-    let (effects, effect_warnings) =
+    let rask_effects::EffectReport { effects, warnings: effect_warnings, calls: effect_calls } =
         rask_effects::infer_effects(&parse_result.decls, &stdlib_decls, &call_targets, &typed.c_macro_bodies, &config.warn);
     for w in &effect_warnings {
         diags.push(effect_warning_to_diagnostic(w));
@@ -821,6 +823,7 @@ fn check_loaded_scoped(
             qualified_names: exports.clone(),
             source_files: source_files.clone(),
             effects,
+            effect_calls,
             effect_warnings,
             format_calls: desugared.format_calls.clone(),
             cfg: config.cfg.clone(),
@@ -1398,7 +1401,7 @@ fn check_package_scoped(
 
     // --- Effects ---
     let call_targets = typed.call_targets();
-    let (effects, effect_warnings) =
+    let rask_effects::EffectReport { effects, warnings: effect_warnings, calls: effect_calls } =
         rask_effects::infer_effects(&pkg_ctx.all_decls, &stdlib_decls, &call_targets, &typed.c_macro_bodies, &config.warn);
     for w in &effect_warnings {
         diags.push(effect_warning_to_diagnostic(w));
@@ -1436,6 +1439,7 @@ fn check_package_scoped(
             qualified_names: exports.clone(),
             source_files: source_files.clone(),
             effects,
+            effect_calls,
             effect_warnings,
             format_calls: desugared.format_calls.clone(),
             cfg: config.cfg.clone(),
