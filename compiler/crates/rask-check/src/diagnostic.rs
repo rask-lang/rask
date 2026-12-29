@@ -953,6 +953,34 @@ impl ToDiagnostic for crate::TypeError {
                 }
                 diag
             }
+            NotDisplayableInInstance { ty, chain, at, call } => {
+                let made = chain.last().map(String::as_str).unwrap_or("?");
+                let generic = made.split('<').next().unwrap_or(made);
+                let reached = match chain.first() {
+                    Some(outer) if chain.len() > 1 => format!("this call makes `{outer}`, which needs `{made}`"),
+                    _ => format!("this call makes `{made}`"),
+                };
+                let diag = Diagnostic::error(format!("`{ty}` does not implement `Displayable`"));
+                let diag = match call {
+                    Some(call) => diag
+                        .with_primary(*call, format!("{reached}, which renders a `{ty}`"))
+                        .with_secondary(*at, format!("`{ty}` has no `to_string()` for this to run")),
+                    None => diag.with_primary(*at, format!("`{made}` renders a `{ty}`, which has no `to_string()`")),
+                };
+                diag.with_code("E0826")
+                    .with_help(format!(
+                        "`{generic}` renders this value at whatever types its call gives it, \
+                         and the blocks that write `to_string` don't cover `{ty}`"
+                    ))
+                    .with_fix(format!(
+                        "write `to_string` for `{ty}` too, in an `extend` block over it or one \
+                         generic over every argument"
+                    ))
+                    .with_why(
+                        "a generic function is checked again at each call's types, and a block \
+                         written for some type arguments renders only those [type.generics/CC1]",
+                    )
+            }
             UnboundedTypeParamMethod { param, method, bounds, span } => {
                 let bound_list = if bounds.is_empty() {
                     format!("`{}` has no bounds", param)

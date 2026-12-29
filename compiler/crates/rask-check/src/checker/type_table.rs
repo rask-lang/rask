@@ -2060,14 +2060,52 @@ impl TypeTable {
         // string body read an integer. A settled instance takes only a block
         // it fits; an open one (a type parameter, a variable) can't be asked
         // yet and keeps the lone block, as each instantiation asks again.
-        let settled = !args.is_empty()
-            && args.iter().all(|GenericArg::Type(t)| {
-                !t.has_unsolved_var() && !t.contains(&|t| matches!(t, Type::UnresolvedNamed(_)))
-            });
-        if candidates.len() < 2 && !settled {
+        if candidates.len() < 2 && !Self::settled_args(args) {
             return candidates.first().copied();
         }
         candidates.into_iter().find(|m| self.header_fit(m, id, args) == Fit::Yes)
+    }
+
+    /// Type arguments with nothing left open: no type variable, no name
+    /// still waiting to be resolved. `Pair<i64>`, not `Pair<T>` or `Pair<?>`.
+    fn settled_args(args: &[GenericArg]) -> bool {
+        !args.is_empty()
+            && args.iter().all(|GenericArg::Type(t)| {
+                !t.has_unsolved_var() && !t.contains(&|t| matches!(t, Type::UnresolvedNamed(_)))
+            })
+    }
+
+    /// A settled receiver that a block renders, though no block's header
+    /// fits it: `Pair<i64>` asking for the `to_string` only
+    /// `extend Pair<string>` writes. A generic body that renders a `Pair<T>`
+    /// is checked with the header unasked (#1777 leaves the pick to each
+    /// instance), so the instance asks here (type.generics/CC1, #2567).
+    /// An explicit call is refused in the generic body already, and `debug`
+    /// has the derived body to fall back on; rendering has neither.
+    pub fn renders_through_no_block(&self, recv: &Type, package: Option<&str>) -> bool {
+        if self.method_body(recv, "to_string", package).is_some() {
+            return false;
+        }
+        let Type::Generic { args, .. } = recv else { return false };
+        if !Self::settled_args(args) {
+            return false;
+        }
+        let Some(id) = self.conformance_target(recv) else { return false };
+        let methods: &[MethodSig] = match self.get(id) {
+            Some(
+                TypeDef::Struct { methods, .. }
+                | TypeDef::Enum { methods, .. }
+                | TypeDef::NominalAlias { methods, .. }
+                | TypeDef::Primitive { methods, .. },
+            ) => methods,
+            _ => return false,
+        };
+        ["to_string", "message"].iter().any(|name| {
+            let filed = self.filed_methods.get(&(id, name.to_string()));
+            methods
+                .iter()
+                .any(|m| m.decl.is_some() && (m.name == *name || filed.is_some_and(|f| f.contains(&m.name))))
+        })
     }
 
     /// Whether header pattern `p` of `sig`'s block lets in only some

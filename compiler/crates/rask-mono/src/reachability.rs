@@ -119,6 +119,16 @@ pub struct Monomorphizer<'a> {
     /// in it as a person reads them, outermost first. Reachability stops
     /// there.
     pub too_deep: Option<Vec<String>>,
+    /// The call being visited in a body that isn't an instance, the one an
+    /// instance it queues is reached through.
+    call_span: Option<rask_ast::Span>,
+    /// For each generic instance, by symbol, the call outside every
+    /// instance that the chain demanding it starts at: `show(Pair(a: 3))`
+    /// in `main` for `show<i64>` and for each instance `show<i64>` needs.
+    /// A mistake only the instance makes is the caller's (type.generics/G1b).
+    entered_at: HashMap<String, rask_ast::Span>,
+    /// The first value an instance renders that no block renders (#2567).
+    pub unrendered: Option<crate::Unrendered>,
     /// Resulting instantiated functions
     pub results: Vec<MonoFunction>,
     /// The functions something outside the program's own calls runs: the
@@ -445,6 +455,9 @@ impl<'a> Monomorphizer<'a> {
             demanded_by: HashMap::new(),
             shown: HashMap::new(),
             too_deep: None,
+            call_span: None,
+            entered_at: HashMap::new(),
+            unrendered: None,
             results: Vec::new(),
             roots: Vec::new(),
             entry: None,
@@ -936,6 +949,7 @@ impl<'a> Monomorphizer<'a> {
                 key.push_str(crate::STAND_IN_SUFFIX);
             }
             self.current = Some((key.clone(), item.depth));
+            self.call_span = None;
             self.records = crate::InstanceCalls::default();
             self.in_instance = !item.type_args.is_empty();
             self.instance_args = item.type_args.clone();
@@ -971,6 +985,9 @@ impl<'a> Monomorphizer<'a> {
                     self.visit_stmt(stmt);
                 }
                 self.in_test_body = false;
+                if self.in_instance && self.unrendered.is_none() {
+                    self.unrendered = self.render_without_body(&concrete, &key);
+                }
             }
 
             self.results.push(MonoFunction {
@@ -1774,6 +1791,25 @@ impl<'a> Monomorphizer<'a> {
     }
 
 
+    /// The first value instance `key`'s body renders that no block renders
+    /// at this instance, with the chain of instances that reached it and
+    /// the call outside them that started it.
+    fn render_without_body(&self, body: &Decl, key: &str) -> Option<crate::Unrendered> {
+        let inst = self.instance()?;
+        let (ty, at) = body_nodes_with_spans(body)
+            .into_iter()
+            .find_map(|(id, span)| inst.render_without_body(id).map(|ty| (ty, span)))?;
+        let mut chain = Vec::new();
+        let mut k = Some(key.to_string());
+        while let Some(at) = k {
+            chain.extend(self.shown.get(&at).cloned());
+            k = self.demanded_by.get(&at).cloned();
+        }
+        chain.reverse();
+        let ty = self.typed.map_or_else(|| ty.to_string(), |t| t.types.display_type_names(&ty).to_string());
+        Some(crate::Unrendered { ty, at, chain, call: self.entered_at.get(key).copied() })
+    }
+
     /// How many function ids were given out: the next free one.
     pub(crate) fn ids_given(&self) -> u32 {
         self.seen.len() as u32
@@ -1834,11 +1870,18 @@ impl<'a> Monomorphizer<'a> {
             let args: Vec<String> = type_args
                 .iter()
                 .map(|b| match self.typed {
-                    Some(t) => t.types.resolve_type_names(&b.ty).to_string(),
+                    Some(t) => t.types.display_type_names(&b.ty).to_string(),
                     None => b.ty.to_string(),
                 })
                 .collect();
             self.shown.insert(key.clone(), format!("{}<{}>", name, args.join(", ")));
+            let entered = match &self.current {
+                Some((parent, _)) if self.in_instance => self.entered_at.get(parent).copied(),
+                _ => self.call_span,
+            };
+            if let Some(at) = entered {
+                self.entered_at.insert(key.clone(), at);
+            }
         }
         let depth = match (&self.current, type_args.is_empty()) {
             (Some((parent, d)), false) => {
@@ -1977,6 +2020,9 @@ impl<'a> Monomorphizer<'a> {
 
         match &expr.kind {
             ExprKind::Call { func, args } => {
+                if !self.in_instance {
+                    self.call_span = Some(expr.span);
+                }
                 // The checker said what the call runs: a function by its
                 // symbol, or for `sleep(d)` after `import time.sleep` the
                 // module's function (#1359). `make<i32>(2)`'s written
@@ -2003,6 +2049,9 @@ impl<'a> Monomorphizer<'a> {
                 }
             }
             ExprKind::MethodCall { object, method, args, .. } => {
+                if !self.in_instance {
+                    self.call_span = Some(expr.span);
+                }
                 let type_args = self.type_args_at(expr.id);
                 if let [arg] = args.as_slice() {
                     self.note_json_encode(expr.id, arg.expr.id);

@@ -270,6 +270,21 @@ pub enum TypeError {
         fallible_text: Option<String>,
         span: Span,
     },
+    /// A generic instance renders a value that no block renders at its
+    /// types (type.generics/CC1): `show<T>` writes `{p}` with `p: Pair<T>`,
+    /// and only `extend Pair<string>` writes `to_string`. Found by
+    /// monomorphization, which makes the instance (#2567).
+    #[error("`{ty}` does not implement `Displayable`")]
+    NotDisplayableInInstance {
+        ty: String,
+        /// The instances from the outer call down to the one that renders,
+        /// as a person reads them (`show<i64>`).
+        chain: Vec<String>,
+        /// The render in the generic body.
+        at: Span,
+        /// The call outside every instance that started the chain.
+        call: Option<Span>,
+    },
     /// #314: method called on a type param whose bounds don't provide it.
     #[error("no method '{method}' provided by the bounds on `{param}`")]
     UnboundedTypeParamMethod {
@@ -2708,6 +2723,7 @@ impl TypeError {
             | NoSuchModuleMember { .. }
             | PrivateModuleFunction { .. }
             | NotDisplayable { .. }
+            | NotDisplayableInInstance { .. }
             | UnboundedTypeParamMethod { .. }
             | UnknownTypeName { .. }
             | UnknownCScalar { .. }

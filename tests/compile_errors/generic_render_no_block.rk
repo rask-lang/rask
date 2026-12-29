@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a generic function renders a value that no block renders
+// at the types a call gives it (type.generics/CC1, std.fmt/D4).
+//
+// Inside `show`, `Pair<T>` fits no `extend` header yet, so rendering it is
+// left to each instance (#1777 picks the block per instance). Nothing asked
+// the instance afterwards: `show(Pair(a: 3i64))` ran `extend Pair<string>`'s
+// body on an integer and crashed MIR lowering (#2567). The mistake is the
+// call's, so the error points there.
+
+struct Pair<T> { a: T }
+
+extend Pair<string> {
+    public func to_string(self) -> string { return "str-pair {self.a}" }
+}
+
+func show<T>(p: Pair<T>) -> string {
+    return "{p}"
+}
+
+func twice<T>(p: Pair<T>) -> string {
+    return show(p)
+}
+
+func main() {
+    println(show(Pair(a: "s")))
+    // ERROR: `Pair<i64>` does not implement `Displayable` [E0826]
+    println(show(Pair(a: 3i64)))
+}
