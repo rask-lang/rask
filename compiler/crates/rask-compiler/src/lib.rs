@@ -1110,6 +1110,11 @@ fn check_package_scoped(
     // package (modules/PO1), so this is what made the ordinary `src/` layout
     // fail: `func main()` in `src/main.rk` is a private declaration by this
     // rule (#1100).
+    diags.extend(
+        rask_resolve::capabilities::unallowed(&pkg_ctx.registry, pkg_ctx.root_id)
+            .iter()
+            .map(unallowed_capability_diagnostic),
+    );
     let index = rask_resolve::ImportIndex::new(&pkg_ctx.registry, pkg_ctx.root_id);
     // PC4 against the root package's own types.
     diags.extend(package_scope::type_params_named_like_types(
@@ -1767,6 +1772,18 @@ fn private_declaration_named(
 }
 
 /// modules/IM8: an unqualified import and a local declaration want one name.
+fn unallowed_capability_diagnostic(u: &rask_resolve::capabilities::Unallowed) -> Diagnostic {
+    Diagnostic::error(format!(
+        "dependency `{}` uses {} but isn't allowed to",
+        u.package,
+        rask_resolve::capabilities::capability_description(&u.capability)
+    ))
+    .with_code("E0230")
+    .with_primary(u.span, format!("this needs `{}`", u.capability))
+    .with_fix(format!("add `allow = [\"{}\"]` to `{}`'s entry in rask.toml", u.capability, u.package))
+    .with_why("a dependency gets a capability only when the package depending on it allows it [struct.build/PM3]")
+}
+
 fn shadowed_import_diagnostic(s: &package_scope::ShadowedImport) -> Diagnostic {
     let qualified = format!("{}.{}", s.package, s.original);
     // `libpkg` + `Cat` → `LibpkgCat`, so the alias reads as the type it is.

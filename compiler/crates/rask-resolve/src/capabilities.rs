@@ -14,7 +14,10 @@
 use rask_ast::decl::{Decl, DeclKind};
 use rask_ast::expr::{Expr, ExprKind};
 use rask_ast::stmt::{Stmt, StmtKind};
-use std::collections::BTreeSet;
+use rask_ast::Span;
+use std::collections::BTreeMap;
+
+use crate::{PackageId, PackageRegistry};
 
 /// Known import prefixes and their required capabilities.
 const CAPABILITY_MAP: &[(&str, &str)] = &[
@@ -27,45 +30,76 @@ const CAPABILITY_MAP: &[(&str, &str)] = &[
 
 /// Infer capabilities from a list of declarations (one package's AST).
 pub fn infer_capabilities(decls: &[Decl]) -> Vec<String> {
-    let mut caps = BTreeSet::new();
+    capability_uses(decls).into_keys().collect()
+}
+
+/// Each capability the declarations use, against the first declaration
+/// that uses it.
+pub fn capability_uses(decls: &[Decl]) -> BTreeMap<String, Span> {
+    let mut caps = BTreeMap::new();
 
     for decl in decls {
+        let mut use_cap = |cap: &str| {
+            caps.entry(cap.to_string()).or_insert(decl.span);
+        };
         match &decl.kind {
             DeclKind::Import(import) => {
                 let path = import.path.join(".");
                 for &(prefix, cap) in CAPABILITY_MAP {
                     if path.starts_with(prefix) {
-                        caps.insert(cap.to_string());
+                        use_cap(cap);
                     }
                 }
                 if path.starts_with("io.fs") {
-                    caps.insert("write".to_string());
+                    use_cap("write");
                 }
             }
-            DeclKind::Extern(_) => {
-                caps.insert("ffi".to_string());
-            }
+            DeclKind::Extern(_) => use_cap("ffi"),
             DeclKind::Fn(f) => {
-                if f.is_unsafe {
-                    caps.insert("ffi".to_string());
-                }
-                if has_unsafe_in_stmts(&f.body) {
-                    caps.insert("ffi".to_string());
+                if f.is_unsafe || has_unsafe_in_stmts(&f.body) {
+                    use_cap("ffi");
                 }
             }
             DeclKind::Impl(impl_decl) => {
-                // methods is Vec<FnDecl> directly
-                for method in &impl_decl.methods {
-                    if method.is_unsafe || has_unsafe_in_stmts(&method.body) {
-                        caps.insert("ffi".to_string());
-                    }
+                if impl_decl.methods.iter().any(|m| m.is_unsafe || has_unsafe_in_stmts(&m.body)) {
+                    use_cap("ffi");
                 }
             }
             _ => {}
         }
     }
 
-    caps.into_iter().collect()
+    caps
+}
+
+/// A capability an external dependency uses that the root's entry for it
+/// doesn't allow (PM3).
+pub struct Unallowed {
+    pub package: String,
+    pub capability: String,
+    /// The first declaration in the dependency that uses it.
+    pub span: Span,
+}
+
+/// What the build's external dependencies use without the root's `allow`.
+/// A property of the package graph, so every backend refuses the same build.
+pub fn unallowed(registry: &PackageRegistry, root: PackageId) -> Vec<Unallowed> {
+    let allows: BTreeMap<&str, &[String]> = registry
+        .get(root)
+        .and_then(|p| p.manifest.as_ref())
+        .map(|m| m.deps.iter().map(|d| (d.name.as_str(), d.allow.as_slice())).collect())
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for pkg in registry.packages().iter().filter(|p| p.id != root && p.is_external) {
+        let allowed = allows.get(pkg.name.as_str()).copied().unwrap_or_default();
+        let decls: Vec<Decl> = pkg.all_decls().cloned().collect();
+        for (capability, span) in capability_uses(&decls) {
+            if !allowed.contains(&capability) {
+                out.push(Unallowed { package: pkg.name.clone(), capability, span });
+            }
+        }
+    }
+    out
 }
 
 /// Check if any statement contains an unsafe block.
