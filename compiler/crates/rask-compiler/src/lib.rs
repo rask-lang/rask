@@ -771,6 +771,13 @@ fn check_loaded_scoped(
     diags.extend(written.unused_imports(&resolved));
     mark_stage(&mut diags, Stage::Resolve);
     parse_result.decls.extend(rounds.library_copies().iter().cloned());
+    let calls = settle_call_conditions(
+        &resolved,
+        &parse_result.decls,
+        &rounds.operator_calls,
+        config.cfg.target(),
+        &source_files,
+    );
 
     // --- Typecheck (lenient — always returns TypedProgram + errors, so
     //     ownership/effects can still run and show accumulated diagnostics) ---
@@ -780,6 +787,7 @@ fn check_loaded_scoped(
             &mut parse_result.decls,
             &rounds.operator_calls,
             config.cfg.target(),
+            &calls,
         );
     diags.extend(written.type_diagnostics(&type_errors));
     mark_stage(&mut diags, Stage::Typecheck);
@@ -980,6 +988,63 @@ fn has_comptime_length(decls: &[Decl]) -> bool {
         DeclKind::Impl(i) => i.methods.iter().any(fn_has),
         _ => false,
     })
+}
+
+/// The branch each `comptime if` takes whose condition calls a `comptime
+/// func`, so the check skips the one it drops, as it does for a condition on
+/// a const (ctrl.comptime/CT59, #2676).
+///
+/// The condition runs in the interpreter, and the interpreter runs checked
+/// code. So: check a copy of the program with those `comptime if`s' branches
+/// emptied, fold it, and read which branch each took. A `comptime if` inside
+/// a branch is only reached once the one around it is settled, so this goes
+/// again until a round settles nothing new. A condition that doesn't fold
+/// (it failed, or a generic's `comptime` parameter decides it) stays
+/// unsettled, and both its branches are checked, as before.
+pub fn settle_call_conditions(
+    resolved: &rask_resolve::ResolvedProgram,
+    decls: &[Decl],
+    operator_calls: &HashSet<rask_ast::NodeId>,
+    target: rask_ast::Target,
+    source_files: &[(PathBuf, String)],
+) -> rask_check::CallConditions {
+    let mut calls = rask_check::CallConditions::default();
+    if !rask_check::CallConditions::any_to_run(decls, resolved) {
+        return calls;
+    }
+    let sources = source_map(source_files);
+    loop {
+        let mut first = decls.to_vec();
+        let pass = rask_check::CallConditions { settled: calls.settled.clone(), blank_rest: true };
+        let (typed, errors) = rask_check::typecheck(resolved.clone(), &mut first, operator_calls, target, &pass);
+        // What's wrong outside those branches is reported by the real check.
+        if errors.iter().any(|e| e.to_diagnostic().severity == Severity::Error) {
+            break;
+        }
+        let modules = builtin_modules(&first);
+        let mut stdlib = rask_stdlib::StubRegistry::compilable_decls();
+        typed.rewrite_checked_nodes(&mut stdlib);
+        first.extend(stdlib);
+        let Ok(mono) = rask_mono::monomorphize(&typed, &first, Default::default(), rask_mono::Roots::Analysis) else {
+            break;
+        };
+        let (folded, _) = fold_comptime(&first, &typed, &mono, &modules, &sources, false);
+        let before = calls.settled.len();
+        for (id, stmt) in &folded.statements {
+            // Only the ones this pass blanked: the fold settles every
+            // `comptime if` it can run, generic ones too, and those answer
+            // per instance (`const_branches::settleable`).
+            if let rask_mir::FoldedStmt::Branch(taken) = stmt {
+                if typed.blanked_comptime_ifs.contains(id) {
+                    calls.settled.entry(*id).or_insert(*taken);
+                }
+            }
+        }
+        if calls.settled.len() == before {
+            break;
+        }
+    }
+    calls
 }
 
 fn comptime_diagnostics_for(
@@ -1407,6 +1472,13 @@ fn check_package_scoped(
         }
 
         pkg_ctx.all_decls.extend(rounds.library_copies().iter().cloned());
+        let calls = settle_call_conditions(
+            &resolved,
+            &pkg_ctx.all_decls,
+            &rounds.operator_calls,
+            config.cfg.target(),
+            &source_files,
+        );
 
         // --- Typecheck (lenient — always returns TypedProgram + errors) ---
         let (mut typed, type_errors) =
@@ -1415,6 +1487,7 @@ fn check_package_scoped(
                 &mut pkg_ctx.all_decls,
                 &rounds.operator_calls,
                 config.cfg.target(),
+                &calls,
             );
         // The names a dependency's types were declared with, before a
         // template copy spells one for reflection (`Cat`, not `Cat_libpkg`).
