@@ -2632,8 +2632,8 @@ impl Resolver {
     }
 
     /// The interfaces a declaration names outside any type annotation: bounds
-    /// on its type parameters, the interface an `implements` block is for, an
-    /// interface's super-interfaces. An import used only there is still used,
+    /// on its type parameters, the interface an `implements` block is for, a
+    /// `type X = Y implements …` list, an interface's super-interfaces. An import used only there is still used,
     /// and a stdlib one named with no import is an error.
     fn note_interface_uses(&mut self, decl: &Decl) {
         if self.stdlib_mode {
@@ -2647,6 +2647,10 @@ impl Resolver {
             DeclKind::Fn(f) => tys.extend(bounds(&f.type_params)),
             DeclKind::Struct(s) => tys.extend(bounds(&s.type_params)),
             DeclKind::Enum(e) => tys.extend(bounds(&e.type_params)),
+            DeclKind::TypeAlias(a) => {
+                tys.extend(bounds(&a.type_params));
+                tys.extend(a.with_interfaces.iter());
+            }
             DeclKind::Interface(t) => {
                 tys.extend(bounds(&t.type_params));
                 tys.extend(t.super_interfaces.iter());

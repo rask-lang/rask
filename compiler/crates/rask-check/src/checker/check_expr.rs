@@ -5404,9 +5404,15 @@ impl TypeChecker {
                 let (instantiated, result_ty) = if params.is_empty() {
                     // `Shape<i64>.Circle(…)` on an enum with no parameters:
                     // resolving the written type reports the count (E0885).
-                    let result_ty = match (written.is_empty(), object.name()) {
-                        (false, Some(name)) => {
-                            let written_ty = TypeExpr::generic(name, written.clone());
+                    // Resolved by declaration id, so a package-qualified
+                    // receiver (`liba.Plain<i64>.A`) is checked too.
+                    let result_ty = match written.is_empty() {
+                        false => {
+                            let written_ty = TypeExpr::Declared {
+                                id: type_id.0,
+                                name: self.types.type_name(type_id),
+                                args: written.clone(),
+                            };
                             match self.resolve_written(&written_ty, object.span) {
                                 Some(Type::Named(id)) if id == type_id => Type::Named(type_id),
                                 _ => Type::Error,
@@ -5416,10 +5422,9 @@ impl TypeChecker {
                     };
                     (self.instantiate_type_vars(&field_types), result_ty)
                 } else {
-                    let fresh: Vec<Type> = match (written.is_empty(), object.name()) {
-                        (false, Some(name)) => {
-                            let name = name.to_string();
-                            match self.static_receiver(type_id, &name, &written, object.span) {
+                    let fresh: Vec<Type> = match written.is_empty() {
+                        false => {
+                            match self.static_receiver(type_id, &written, object.span) {
                                 Some(Type::Generic { args, .. }) if args.len() == params.len() => args
                                     .into_iter()
                                     .map(|GenericArg::Type(t)| *t)
@@ -5513,7 +5518,7 @@ impl TypeChecker {
         let declared = declared_id
             .or_else(|| self.types.get_type_id(base_name).filter(|_| !Self::resolved_by_name(base_name)))
             .map(|id| {
-                self.static_receiver(id, base_name, type_args, object_span)
+                self.static_receiver(id, type_args, object_span)
                     .unwrap_or(Type::Named(id))
             });
         let obj_ty = if let Some(receiver) = declared {
@@ -5759,7 +5764,7 @@ impl TypeChecker {
                 if self.lookup_local(name).is_none() =>
             {
                 let id = *id;
-                self.static_receiver(id, name, object.written_type_args(), object.span)
+                self.static_receiver(id, object.written_type_args(), object.span)
                     .unwrap_or(obj_ty)
             }
             _ => obj_ty,
@@ -8104,7 +8109,6 @@ impl TypeChecker {
     fn static_receiver(
         &mut self,
         id: rask_types::TypeId,
-        name: &str,
         written: &[TypeExpr],
         span: Span,
     ) -> Option<Type> {
@@ -8120,7 +8124,10 @@ impl TypeChecker {
             return Some(Type::Generic { base: id, args });
         }
         Some(
-            self.resolve_written(&TypeExpr::generic(name, written.to_vec()), span)
+            self.resolve_written(
+                &TypeExpr::Declared { id: id.0, name: self.types.type_name(id), args: written.to_vec() },
+                span,
+            )
                 .unwrap_or(Type::Error),
         )
     }

@@ -664,13 +664,21 @@ impl PackageRegistry {
         dir: &Path,
         dep_name: &str,
     ) -> Result<PackageId, PackageError> {
-        // Check if already discovered under either the dep name or the manifest name
-        if let Some(&id) = self.name_to_id.get(dep_name) {
-            return Ok(id);
-        }
-
         let canonical = dir.canonicalize()
             .unwrap_or_else(|_| dir.to_path_buf());
+
+        // Already discovered under this name. Another entry may point the same
+        // name at a different directory; that one's manifest must still agree,
+        // whichever entry was read first.
+        if let Some(&id) = self.name_to_id.get(dep_name) {
+            if self.packages[id.0 as usize].root_dir != canonical {
+                let (manifest, _) = read_package_dir(&canonical)?;
+                if let Some(name) = manifest.map(|m| m.name).filter(|n| n != dep_name) {
+                    return Err(PackageError::EntryName { entry: dep_name.to_string(), name, dir: canonical });
+                }
+            }
+            return Ok(id);
+        }
 
         // Cycle detection
         if !self.discovering.insert(canonical.clone()) {

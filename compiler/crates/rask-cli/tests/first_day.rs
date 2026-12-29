@@ -444,6 +444,19 @@ fn heap_needs_its_import_and_discard_is_a_use() {
     assert!(bare.all().contains("import memory.Heap"), "{bare:?}");
 }
 
+/// #2717: `type Id = i64 implements Reader` needs `import io.Reader` like
+/// `Pt implements Reader` does, and is a use of it. Before, it compiled
+/// without the import and, with it, warned that the import was unused.
+#[test]
+fn newtype_implements_needs_its_import_and_uses_it() {
+    let body = "type Id = i64 implements Reader\n\nfunc main() {\n    println(\"x\")\n}\n";
+    let run = check_program(&format!("import io.Reader\n\n{body}"));
+    assert!(!run.all().contains("W0201"), "the import is used:\n{run:?}");
+    let bare = check_program(body);
+    assert_ne!(bare.code, 0, "{bare:?}");
+    assert!(bare.all().contains("import io"), "{bare:?}");
+}
+
 /// In a package build a dependency's names reach the resolver renamed
 /// (`libpkg.twice` arrives as `twice_libpkg`), so the import's own name never
 /// shows up. The first W1 called every package import unused. A use through
