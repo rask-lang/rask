@@ -287,8 +287,12 @@ pub struct TypeTable {
     /// Module-level `const` names whose value folds to an integer (`const W
     /// = 4`, `const TWICE = W * 2`, `const NEG = -1`), mapped to that value.
     /// Array lengths read it before any declared type is parsed (#906);
-    /// vector lane indexes read it to catch an out-of-range one.
-    pub(super) const_ints: HashMap<String, i128>,
+    /// vector lane indexes read it to catch an out-of-range one. By the
+    /// package that declares it (`None` for the stdlib's), since two
+    /// packages' `LIMIT` are two consts; and by declaration, for code that
+    /// knows which one it reads.
+    pub(super) const_ints: HashMap<(Option<PackageId>, String), i128>,
+    pub(super) const_ints_by_decl: HashMap<NodeId, i128>,
     /// TypeId for the builtin Option<T> enum.
     pub(super) option_type_id: Option<TypeId>,
     /// TypeId for the builtin Result<T, E> enum.
@@ -449,6 +453,7 @@ impl TypeTable {
             stdlib_aliases: HashMap::new(),
             type_param_scope: Vec::new(),
             const_ints: HashMap::new(),
+            const_ints_by_decl: HashMap::new(),
             option_type_id: None,
             result_type_id: None,
             lang: HashMap::new(),
@@ -4790,19 +4795,26 @@ impl TypeTable {
         out
     }
 
-    /// Record a module-level const's integer value.
-    pub fn register_const_int(&mut self, name: String, value: i128) {
-        self.const_ints.insert(name, value);
+    /// Record the integer value of the const `decl`, named `name` in
+    /// `package`.
+    pub fn register_const_int(&mut self, package: Option<PackageId>, decl: NodeId, name: String, value: i128) {
+        self.const_ints.insert((package, name), value);
+        self.const_ints_by_decl.insert(decl, value);
     }
 
-    /// A module-level const's integer value, negative ones included.
-    pub fn const_int(&self, name: &str) -> Option<i128> {
-        self.const_ints.get(name).copied()
+    /// The integer value of the const `decl`, negative ones included.
+    pub fn const_int_of(&self, decl: NodeId) -> Option<i128> {
+        self.const_ints_by_decl.get(&decl).copied()
     }
 
-    /// The value of a const usable as an array length, if there is one.
+    /// The value of a const usable as an array length, by its name as the
+    /// code being checked reads it: its own package's, else the stdlib's.
     pub fn const_length(&self, name: &str) -> Option<usize> {
-        self.const_int(name).and_then(|n| usize::try_from(n).ok())
+        let package = if self.stdlib_mode { None } else { self.package };
+        self.const_ints
+            .get(&(package, name.to_string()))
+            .or_else(|| self.const_ints.get(&(None, name.to_string())))
+            .and_then(|&n| usize::try_from(n).ok())
     }
 }
 

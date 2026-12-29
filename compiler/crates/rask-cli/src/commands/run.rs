@@ -183,6 +183,7 @@ pub fn build_package_test_binary(
     let mut pkg_ctx = rask_compiler::PackageContext {
         registry: prepared.registry,
         root_id: prepared.root_id,
+        project: prepared.root_id,
         all_decls: root_decls,
     };
     let mut tests = Vec::new();

@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+import absy
+
+claim mag_is_never_negative(x: i64) {
+    assert absy.mag(x % 1000) >= 0
+}

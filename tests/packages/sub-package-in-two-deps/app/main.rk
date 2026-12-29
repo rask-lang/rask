@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+// The app has an `inner` too; each library's `import inner` still means its own.
+import liba
+import libb
+import inner
+func main() {
+    println(liba.go())
+    println(libb.go())
+    println(inner.helper())
+}

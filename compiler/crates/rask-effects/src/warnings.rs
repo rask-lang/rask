@@ -721,7 +721,7 @@ mod tests {
                     kind: ExprKind::Field {
                         object: Box::new(ident(obj)),
                         field: field.into(),
-                        reflected: false,
+                        reflected: false, type_args: Vec::new(),
                     },
                     span: sp(),
                 }),

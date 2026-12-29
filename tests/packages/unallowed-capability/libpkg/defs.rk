@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+extern "C" func labs(x: i64) -> i64
+
+public func magnitude(x: i64) -> i64 {
+    return labs(x)
+}

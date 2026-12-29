@@ -290,15 +290,12 @@ pub fn resolve_and_lock(root: &Path, pins: Pins, verbose: bool) -> Result<Resolv
         return Ok(Resolved { registry, root_ids, lock: None, downloaded, lock_changed: existing_lock.is_some(), capability_warnings: 0 });
     }
 
-    // PM6: what each external package does, recorded in the lock.
-    let mut all_caps: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for pkg in &external {
-        let decls: Vec<_> = pkg.all_decls().cloned().collect();
-        let inferred = rask_resolve::capabilities::infer_capabilities(&decls);
-        if verbose && !inferred.is_empty() {
-            println!("  {} '{}' uses: [{}]", "Capabilities".dimmed(), pkg.name, inferred.join(", "));
+    // PM6: what each dependency does, recorded in the lock.
+    let all_caps = rask_resolve::capabilities::by_dependency(&registry, &root_ids);
+    if verbose {
+        for (name, inferred) in all_caps.iter().filter(|(_, c)| !c.is_empty()) {
+            println!("  {} '{}' uses: [{}]", "Capabilities".dimmed(), name, inferred.join(", "));
         }
-        all_caps.insert(pkg.name.clone(), inferred);
     }
     let capability_warnings = warn_unallowed(&manifests, &all_caps);
 

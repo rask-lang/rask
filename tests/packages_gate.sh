@@ -31,7 +31,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PKG_DIR="$ROOT/tests/packages"
 KNOWN_FAIL="$ROOT/tests/known_fail_packages.txt"
 
-if [ -x "$ROOT/compiler/target/release/rask" ]; then
+# `RASK` from the environment runs the gate against another build.
+if [ -n "${RASK:-}" ]; then
+    :
+elif [ -x "$ROOT/compiler/target/release/rask" ]; then
     RASK="$ROOT/compiler/target/release/rask"
 elif [ -x "$ROOT/compiler/target/debug/rask" ]; then
     RASK="$ROOT/compiler/target/debug/rask"
@@ -94,11 +97,22 @@ for app in "$PKG_DIR"/*/app; do
         if [ $build_rc -eq 0 ]; then
             failed=$((failed + 1))
             failures+=("$name — built, and it is meant to be rejected")
-        elif echo "$build_out" | grep -qF "$(cat "$expected_err")"; then
-            ok=$((ok + 1))
-        else
+        elif ! echo "$build_out" | grep -qF "$(cat "$expected_err")"; then
             failed=$((failed + 1))
             failures+=("$name — rejected, but not with $(cat "$expected_err")")
+        elif [ "$profile" = "release" ]; then
+            ok=$((ok + 1))
+        else
+            # The interpreter has to refuse it too: the capability check
+            # once lived in `rask build` alone, so `rask run --interp`
+            # ran a dependency's FFI nobody had allowed (#2452).
+            interp_out="$(cd "$app" && "$RASK" run --interp . 2>&1)"
+            if echo "$interp_out" | grep -qF "$(cat "$expected_err")"; then
+                ok=$((ok + 1))
+            else
+                failed=$((failed + 1))
+                failures+=("$name — rejected by build, not by run --interp")
+            fi
         fi
         continue
     fi

@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A compiler-provided type reached through its module (#2497).
+//
+// `import sync.Shared` then `Shared.new(10)` worked, but `sync.Shared.new(10)`
+// was refused with "`sync` has no member `Shared`", and `memory.Heap(41)`
+// wasn't an allocation. Both spellings name the same type.
+
+import sync
+import memory
+
+struct Node {
+    v: i64
+}
+
+func peek(s: sync.Shared<i64>) -> i64 {
+    return s.get()
+}
+
+test "sync.Shared through its module" {
+    let s = sync.Shared.new(10)
+    with s.write() as v {
+        v += 5
+    }
+    assert peek(s) == 15
+}
+
+test "memory.Heap through its module allocates" {
+    let h = memory.Heap(41)
+    ensure drop(h)
+    assert *h + 1 == 42
+}
+
+test "memory.Rack through its module" {
+    let m: memory.Rack<Node> = memory.Rack.new()
+    assert m.len() == 0
+}
