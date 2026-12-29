@@ -2567,6 +2567,10 @@ impl<'a> MirLowerer<'a> {
             rvalue: MirRValue::Use(MirOperand::Local(*src)),
         }));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::RcIncContents { local: t, for_hand_off: false }));
+        // A copy with references of its own: `[t; 3]` reads `t` and leaves
+        // it where it was. Counted as a move, the second slot was "use of
+        // moved value" (#2830).
+        self.builder.note_copy_in(t);
         MirOperand::Local(t)
     }
 
