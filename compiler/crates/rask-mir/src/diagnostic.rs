@@ -1682,6 +1682,10 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                             (H::Vec, false) => format!("take the element out first: `let e = {}.remove(i)` — then its fields are yours", c),
                             (H::Map, false) => format!("take the entry out first: `let e = {}.remove(key)` — then its fields are yours", c),
                             (H::Rack, false) => format!("take the node out first: `let n = {}.take(link)` — then its fields are yours", c),
+                            (H::Array, _) => format!(
+                                "hand on a copy: `{}.clone()` — a fixed array frees each element whole, so no part of one can leave it",
+                                path
+                            ),
                             (H::Other, false) => format!(
                                 "take the element out of `{}` first (`remove`, `pop`, or a `consume` walk) — then its fields are yours",
                                 c
@@ -2034,7 +2038,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_why("a closure that outlives its frame carries what it captured (CM1), but a borrow lent by a `with` block or a borrowed parameter isn't the frame's to give, so there is nothing to carry (SL2)")
             }
 
-            PointedAtChanged { changed, holder } => {
+            PointedAtChanged { changed, holder, in_body: false } => {
                 let who = holder.as_ref().map_or("a closure".to_string(), |h| format!("`{h}`"));
                 let fix_who = holder.as_ref().map_or("the closure".to_string(), |h| format!("`{h}`"));
                 Diagnostic::error(format!("`{changed}` changed while {who} still reads it"))
@@ -2044,6 +2048,17 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         "if {fix_who} should see the change, hand it `{changed}` as a parameter instead of capturing it; if it should keep the value from before, finish with it before this line"
                     ))
                     .with_why("a closure that stays in its frame reads what it captured where it lives, and so does a sequence built over a variable: both borrow it (mem.closures/MC1). A borrowed variable can't change while the borrow lasts (mem.borrowing/A2), and this borrow lasts until the closure's last use")
+            }
+
+            PointedAtChanged { changed, holder, in_body: true } => {
+                let who = holder.as_ref().map_or("the sequence".to_string(), |h| format!("`{h}`"));
+                Diagnostic::error(format!("`{changed}` changed in a loop over {who}, which reads it"))
+                    .with_code("E0868")
+                    .with_primary(self.span, format!("this loop's body changes `{changed}`, and {who} reads it to find the next item"))
+                    .with_fix(format!(
+                        "find the items first, then change `{changed}`: for one item, end the chain in `.find(|x| …)` and use what it returns (`if ….find(|x| …)? as x {{ … }}`); for every item, end it in `.to_vec()` and loop over that"
+                    ))
+                    .with_why("a sequence built over a variable reads it where it lives, so it borrows it until the loop ends (mem.closures/MC1), and a borrowed variable can't change (mem.borrowing/A2). A `break` after the change doesn't end the borrow: nothing makes a sequence stop when its body answers `false`, so it may read the variable again")
             }
 
             PointedAtGiven { given, freed, holder } => {

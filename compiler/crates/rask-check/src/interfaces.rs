@@ -1381,7 +1381,7 @@ impl<'a> InterfaceChecker<'a> {
             let decl_params = self.types.get(*base).map(|d| d.type_params().to_vec()).unwrap_or_default();
             methods
                 .iter()
-                .filter(|m| !settled || self.types.header_fits(m, *base, args))
+                .filter(|m| !settled || self.types.header_fit(m, *base, args) == crate::checker::Fit::Yes)
                 .filter(|m| self.meets_owner_bounds(m, &decl_params, args))
                 .map(|m| {
                     // The second of two blocks declaring `to_string` files it
@@ -1529,7 +1529,7 @@ impl<'a> InterfaceChecker<'a> {
     /// Used to print the checker's own `Debug` — `fn scale(self, I64) ->
     /// Named(TypeId(104))` — which names a type by its slot in a table nobody
     /// outside the compiler can see.
-    fn format_signature(&self, sig: &MethodSig) -> String {
+    pub(crate) fn format_signature(&self, sig: &MethodSig) -> String {
         // The separator belongs between the receiver and the first parameter,
         // not after the receiver — `func hash(self, ) -> u64` is what it read
         // for a method that takes nothing else.
@@ -2029,6 +2029,7 @@ mod tests {
         let ring = types.register_type(TypeDef::Struct {
             name: "Ring".to_string(),
             type_params: vec!["T".to_string()],
+            comptime_params: Vec::new(),
             fields: vec![],
             methods: vec![show()],
             is_resource: false,
@@ -2048,6 +2049,7 @@ mod tests {
         let coin = types.register_type(TypeDef::Struct {
             name: "Coin".to_string(),
             type_params: vec![],
+            comptime_params: Vec::new(),
             fields: vec![],
             methods: vec![show()],
             is_resource: false,
@@ -2067,6 +2069,7 @@ mod tests {
         let blob = types.register_type(TypeDef::Struct {
             name: "Blob".to_string(),
             type_params: vec![],
+            comptime_params: Vec::new(),
             fields: vec![],
             methods: vec![],
             is_resource: false,

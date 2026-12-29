@@ -57,21 +57,22 @@ pub struct Closures {
 }
 
 /// The closure facts for every closure literal in `bodies`. `moving_reads`,
-/// `consumed` (the places given away, by the name at their root) and
-/// `ensure_subjects` (each ensure's subject, by symbol) say what a task's
+/// `consumed` (the places given away, by the name at their root),
+/// `payloads` (the names whose payload is handed on) and `ensure_subjects` (each ensure's subject, by symbol) say what a task's
 /// block gives away, which decides whether a task joined where it was
 /// spawned borrows its frame.
 pub fn find(
     typed: &TypedProgram,
     moving_reads: &HashSet<NodeId>,
     consumed: &crate::moving_reads::Consumed,
+    payloads: &crate::moving_reads::Payloads,
     ensure_subjects: &HashMap<NodeId, SymbolId>,
     bodies: &[&[Decl]],
 ) -> Closures {
     let mut out = Closures::default();
     for decls in bodies {
         for body in crate::bodies::bodies(decls, typed) {
-            Frame::run(typed, moving_reads, consumed, ensure_subjects, &body, &mut out);
+            Frame::run(typed, moving_reads, consumed, payloads, ensure_subjects, &body, &mut out);
         }
     }
     out
@@ -88,6 +89,7 @@ struct Frame<'a, 'b> {
     typed: &'a TypedProgram,
     moving_reads: &'b HashSet<NodeId>,
     consumed: &'b crate::moving_reads::Consumed,
+    payloads: &'b crate::moving_reads::Payloads,
     ensure_subjects: &'b HashMap<NodeId, SymbolId>,
     body: &'b Body<'a>,
 }
@@ -97,11 +99,12 @@ impl<'a, 'b> Frame<'a, 'b> {
         typed: &'a TypedProgram,
         moving_reads: &'b HashSet<NodeId>,
         consumed: &'b crate::moving_reads::Consumed,
+    payloads: &'b crate::moving_reads::Payloads,
         ensure_subjects: &'b HashMap<NodeId, SymbolId>,
         body: &'b Body<'a>,
         out: &mut Closures,
     ) {
-        let frame = Frame { typed, moving_reads, consumed, ensure_subjects, body };
+        let frame = Frame { typed, moving_reads, consumed, payloads, ensure_subjects, body };
         let literals = frame.literals();
         let captures: HashMap<NodeId, Vec<Capture<'a>>> =
             literals.iter().map(|c| (c.id, frame.captures_of(c))).collect();
@@ -269,7 +272,7 @@ impl<'a, 'b> Frame<'a, 'b> {
         caps: &[Capture<'a>],
         moved: &HashMap<NodeId, Vec<(String, SymbolId)>>,
     ) -> bool {
-        let symbols: HashSet<SymbolId> = caps.iter().map(|c| c.symbol).collect();
+        let mut symbols: HashSet<SymbolId> = caps.iter().map(|c| c.symbol).collect();
         let ExprKind::Closure { body, .. } = &task.kind else { return false };
 
         // By symbol: an inner `let v` spelled like a capture is the task's own.
@@ -314,8 +317,18 @@ impl<'a, 'b> Frame<'a, 'b> {
         if gives.found {
             return true;
         }
+        let named_payloads = self.bound_parts(body, &mut symbols);
         let mut taken = false;
         visit::walk_expr(body, &mut |e| {
+            // `eat(o!)`, `eat(o ?? fallback)`: the payload is part of `o`.
+            // `let x = o!` isn't: `x` is the payload under another name,
+            // taken only if `x` is (as the MIR check reads it).
+            if self.payloads.contains(&e.id)
+                && !named_payloads.contains(&e.id)
+                && self.local(e).is_some_and(|s| symbols.contains(&s))
+            {
+                taken = true;
+            }
             // The capture, or a part of it: `q.push(b.items)` takes `b`'s
             // `items`, and a task that leaves the rest of `b` behind has
             // still taken `b` from its frame (#2265).
@@ -332,6 +345,90 @@ impl<'a, 'b> Frame<'a, 'b> {
             }
         });
         taken || self.hands_back(body, &symbols)
+    }
+
+    /// Adds to `symbols` the names a pattern binds from one of them: `b` in
+    /// `if o? as b`, `x` in `match p { Pair(x, _) => … }`, and `x` in
+    /// `let x = o!` or `let x = o ?? d`. Handing `b` on hands on part of
+    /// `o`. Returns the `o` of each such `let`, whose payload read alone
+    /// hands nothing on.
+    fn bound_parts(&self, body: &'a Expr, symbols: &mut HashSet<SymbolId>) -> HashSet<NodeId> {
+        struct Bound<'f, 'a, 'b> {
+            frame: &'f Frame<'a, 'b>,
+            symbols: &'f mut HashSet<SymbolId>,
+            named: HashSet<NodeId>,
+            grew: bool,
+        }
+        impl<'a> Bound<'_, '_, '_> {
+            /// `binder` is the pattern, or the `o? as b` test.
+            fn bind(&mut self, from: &Expr, binder: NodeId) {
+                let mut root = from;
+                loop {
+                    match &root.kind {
+                        ExprKind::Field { object, .. } => root = object,
+                        ExprKind::Unwrap { expr, .. } => root = expr,
+                        _ => break,
+                    }
+                }
+                if !self.frame.local(root).is_some_and(|s| self.symbols.contains(&s)) {
+                    return;
+                }
+                let Some(range) = self.frame.typed.pattern_bindings.get(&binder) else { return };
+                for s in range.clone() {
+                    self.grew |= self.symbols.insert(SymbolId(s));
+                }
+            }
+        }
+        impl<'a> Visit<'a> for Bound<'_, '_, '_> {
+            fn expr(&mut self, e: &'a Expr) -> bool {
+                match &e.kind {
+                    ExprKind::IfLet { expr, pattern, .. } | ExprKind::IsPattern { expr, pattern } => {
+                        self.bind(expr, pattern.id)
+                    }
+                    ExprKind::IsPresent { expr, binding: Some(_), .. } => self.bind(expr, e.id),
+                    ExprKind::Match { scrutinee, arms } => arms.iter().for_each(|a| self.bind(scrutinee, a.pattern.id)),
+                    _ => {}
+                }
+                true
+            }
+            fn stmt(&mut self, s: &'a Stmt) -> bool {
+                match &s.kind {
+                    StmtKind::LetPattern { pattern, init, .. } => self.bind(init, pattern.id),
+                    // Not `mut x = o!`: a writable copy, which hands it on.
+                    StmtKind::Let { init, .. } => {
+                        let (ExprKind::Unwrap { expr: inner, .. } | ExprKind::NullCoalesce { value: inner, .. }) =
+                            &init.kind
+                        else {
+                            return true;
+                        };
+                        let mut root = &**inner;
+                        while let ExprKind::Field { object, .. } = &root.kind {
+                            root = object;
+                        }
+                        if !self.frame.local(root).is_some_and(|r| self.symbols.contains(&r)) {
+                            return true;
+                        }
+                        self.named.insert(root.id);
+                        if let Some(x) = self.frame.typed.statement_symbols.get(&s.id) {
+                            self.grew |= self.symbols.insert(*x);
+                        }
+                    }
+                    _ => {}
+                }
+                true
+            }
+        }
+        // A binding from a binding (`if o? as b { if b.next? as c … }`)
+        // shows up once the outer one is in.
+        let mut named = HashSet::new();
+        loop {
+            let mut bound = Bound { frame: self, symbols, named, grew: false };
+            visit::visit_expr(body, &mut bound);
+            named = bound.named;
+            if !bound.grew {
+                return named;
+            }
+        }
     }
 
     /// The block's value, or a `return`'s, is a capture or a field path

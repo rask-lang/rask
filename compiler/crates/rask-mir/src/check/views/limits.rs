@@ -498,36 +498,47 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                         let wrote = footprint(c).0;
                         if !wrote.is_empty() {
                             writers.extend(super::exclusive::holders_of(frame, program, modes, c));
-                            parts.extend(wrote);
+                            parts.extend(wrote.into_iter().map(|r| (r, (c != *closure).then_some(*closure))));
                         }
                     }
                     parts
                 }
-                _ => frame.changes(stmt, replaces, modes),
+                _ => frame.changes(stmt, replaces, modes).into_iter().map(|r| (r, None)).collect(),
             };
-            for part in parts {
+            // `seq`: the change is in a closure handed to the call, a `for`
+            // body the called sequence runs.
+            for (part, seq) in parts {
                 let changed = part.root;
                 let live = &live_after[&b.id][si];
                 let here = crate::analysis::uses::stmt_uses(stmt);
-                let mut holders = state.limits.iter().filter(|(h, lims)| {
+                let mut holders: Vec<_> = state.limits.iter().filter(|(h, lims)| {
                     **h != changed
                         && !writers.contains(h)
                         && !(called_closure && writes(**h, part))
                         && (live.contains(h) || here.contains(h))
                         && lims.iter().any(|lim| lim.0 == changed && !lim.1 && reaches(lim, part))
-                });
-                let Some(first) = holders.next() else { continue };
-                let name = |(h, lims): (&LocalId, &BTreeSet<Limit>)| {
+                }).collect();
+                if holders.is_empty() {
+                    continue;
+                }
+                // The loop wording fits only when the reader is the sequence
+                // being walked; any other reader gets the plain message.
+                let walked = seq.map(|s| super::exclusive::holders_of(frame, program, modes, s)).unwrap_or_default();
+                let in_body = holders.iter().any(|(h, _)| walked.contains(h));
+                if in_body {
+                    holders.sort_by_key(|(h, _)| !walked.contains(h));
+                }
+                let name = |&(h, lims): &(&LocalId, &BTreeSet<Limit>)| {
                     let via = lims.iter().find(|&&(l, ..)| l == changed).and_then(|&(_, _, via, _)| via);
                     frame.name_of(*h).or_else(|| via.and_then(|v| frame.name_of(v)))
                 };
-                let holder = std::iter::once(first).chain(holders).find_map(name);
+                let holder = holders.iter().find_map(name);
                 // Once per variable and holder: every later change is the
                 // same mistake.
                 if !changed_seen.insert((changed, holder.clone())) {
                     continue;
                 }
-                found.push(Finding::PointedAtChanged { changed: frame.name_of(changed).unwrap_or_default(), holder, at: stmt.span });
+                found.push(Finding::PointedAtChanged { changed: frame.name_of(changed).unwrap_or_default(), holder, in_body, at: stmt.span });
             }
             let stored: Vec<(LocalId, LocalId)> = match &stmt.kind {
                 MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) } => vec![(*dst, *v)],

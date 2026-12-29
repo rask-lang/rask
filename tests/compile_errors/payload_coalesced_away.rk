@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: handing on the payload of `o ?? fallback` where `o!` is refused (#2489)
+//
+// `o ?? fallback` reads the payload out of `o` just as `o!` does, so it is
+// part of `o`. A borrowed parameter's payload is the caller's, and a
+// closure's capture is there for the next call: each function below handed
+// on the same value twice, and native freed it twice.
+
+struct Bag { items: Vec<i64> }
+
+func eat(take b: Bag) {
+    println("ate {b.items.len()}")
+}
+
+func borrowed(o: Bag?) {
+    // ERROR: the caller still owns the payload [E0899]
+    eat(o ?? Bag(items: []))
+}
+
+func in_closure() {
+    let o: Bag? = Bag(items: [1])
+    // ERROR: each call would hand on the same `Bag` [E0891]
+    let f = || eat(o ?? Bag(items: []))
+    f()
+    f()
+}
+
+func bound_then_given() {
+    let o: Bag? = Bag(items: [4])
+    let f = || {
+        let x = o ?? Bag(items: [])
+        // ERROR: `x` is the capture's payload under another name [E0891]
+        eat(x)
+    }
+    f()
+    f()
+}
+
+func writable_name() {
+    let o: Bag? = Bag(items: [5])
+    let f = || {
+        // ERROR: a writable copy would share the capture's vector [E0891]
+        mut w = o!
+        w.items.push(1)
+    }
+    f()
+    f()
+}
+
+@resource
+struct Conn { n: i64 }
+
+extend Conn {
+    func close(take self) -> i64 { return self.n }
+}
+
+func resource_fallback() {
+    let o: Conn? = none
+    let f = || {
+        // ERROR: on one path `x` is the capture's `Conn`, closed once per call [E0891]
+        let x = o ?? Conn(n: 7)
+        return x.close()
+    }
+    println("{f()}")
+}
+
+func returned() -> func() -> Bag {
+    let o: Bag? = Bag(items: [2])
+    // ERROR: every caller would get the same `Bag` [E0907]
+    return || o ?? Bag(items: [])
+}
+
+func main() {
+    borrowed(Bag(items: [3]))
+    in_closure()
+    bound_then_given()
+    writable_name()
+    resource_fallback()
+    eat(returned()())
+}

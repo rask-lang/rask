@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A method written for one instance of a generic type (`extend Bx<i64>`)
+// belongs to that instance only. Every other instance keeps the derived
+// method of the same name (#2464).
+
+struct Bx<T> { v: T }
+
+extend Bx<i64> {
+    func debug(self) -> string { return "INTBOX {self.v}" }
+}
+
+enum Pick<T> { One(T), Two(T, T) }
+
+extend Pick<string> {
+    func debug(self) -> string { return "a pick of strings" }
+}
+
+test "a Bx<i64> uses its own debug, a Bx<string> the derived one" {
+    let bi = Bx(v: 4)
+    let bs = Bx(v: "s")
+    assert "{bi:debug}" == "INTBOX 4"
+    assert bi.debug() == "INTBOX 4"
+    assert "{bs:debug}" == "Bx(v: \"s\")"
+    assert bs.debug() == "Bx(v: \"s\")"
+}
+
+test "an enum narrowed to one instance" {
+    let ps: Pick<string> = Pick.One("x")
+    let pi: Pick<i64> = Pick.Two(1, 2)
+    assert "{ps:debug}" == "a pick of strings"
+    assert "{pi:debug}" == "Pick.Two(1, 2)"
+}
+
+struct Cx<T> { v: T }
+
+extend Cx<i64> {
+    func eq(self, other: Cx<i64>) -> bool { return self.v % 10 == other.v % 10 }
+    func compare(self, other: Cx<i64>) -> Ordering {
+        if self.v > other.v { return Ordering.Less }
+        if self.v < other.v { return Ordering.Greater }
+        return Ordering.Equal
+    }
+}
+
+test "eq written for Cx<i64> leaves the derived eq to Cx<string>" {
+    assert Cx(v: 3) == Cx(v: 13)
+    assert Cx(v: 3) != Cx(v: 4)
+    assert Cx(v: "a") != Cx(v: "b")
+    assert Cx(v: "a") == Cx(v: "a")
+}
+
+test "compare written for Cx<i64> leaves the derived compare to Cx<string>" {
+    assert Cx(v: 5) < Cx(v: 1)
+    assert Cx(v: "a") < Cx(v: "b")
+    mut xs = Vec.from([Cx(v: 1), Cx(v: 3), Cx(v: 2)])
+    xs.sort()
+    assert xs[0].v == 3
+}

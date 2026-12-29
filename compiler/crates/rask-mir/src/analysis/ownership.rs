@@ -1579,7 +1579,7 @@ pub fn plan(func: &MirFunction, facts: &Facts) -> Plan {
     // path, the join after `??` took `o` over as `t`'s, and `o` was freed
     // before the write and again with `t`.
     let mut stale: HashSet<usize> = HashSet::new();
-    for (k, bi, si, v) in unguarded_at.into_iter().filter(|_| std::env::var("NOSTALE").is_err()) {
+    for (k, bi, si, v) in unguarded_at {
         let Some(entry) = entries[bi].as_ref().filter(|_| si < facts.events[bi].len()) else { continue };
         let mut st = entry.clone();
         for at in 0..=si {

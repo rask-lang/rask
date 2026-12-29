@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A parameter without a written type takes the type each call passes, and the
+// body is checked once per set of argument types (type.gradual GC1). A body
+// that doesn't work at the type one call passes is reported at that call
+// (GC15), and a call to itself at a type that contains the one it got would
+// need copies without end (GC16).
+
+func first_of(items) {
+    return items.first()
+}
+
+func nest(x, n: i64) -> i64 {
+    if n == 0 { return 0 }
+    // ERROR: `nest` calls itself at a growing type [E1008]
+    return nest([x], n - 1)
+}
+
+func main() {
+    let names: Vec<string> = ["a"]
+    print(first_of(names) ?? "none")
+    let ages: Map<string, i32> = Map.new()
+    // ERROR: `first_of` doesn't check with `items: Map<string, i32>` [E0313]
+    print(first_of(ages))
+    print(nest(1, 3))
+}

@@ -4,8 +4,7 @@
 // clone: the copy would share the box. A struct that writes its own `clone`
 // isn't using that copy, so `w.clone()` calls it (#2436), and so does the
 // clone of a struct, tuple or optional holding one. It used to be refused
-// with E0965. A `Vec<Wrap>` still copies its elements without calling their
-// clone (#2493), so that stays refused.
+// with E0965. A `Vec<Wrap>` clone calls each element's clone too (#2493).
 
 struct Bag {
     public items: Vec<i64>

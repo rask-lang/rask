@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Every type has `Debug`, and a type's own `debug` replaces the derived one,
+// so it has the interface's shape: `func debug(self) -> string`.
+// `{x:debug}` calls it that way. An extra parameter used to render with a
+// garbage value, and a non-string answer crashed (#2463).
+
+struct TakesArg { a: i64 }
+extend TakesArg {
+    // ERROR: an extra parameter [E1009]
+    func debug(self, n: i64) -> string { return "odd{n}" }
+}
+
+struct AnswersInt { a: i64 }
+extend AnswersInt {
+    // ERROR: answers i64 [E1009]
+    func debug(self) -> i64 { return 77 }
+}
+
+struct Mutates { a: i64 }
+extend Mutates {
+    // ERROR: rendering only borrows the value [E1009]
+    func debug(mutate self) -> string { return "m" }
+}
+
+enum Consumes {
+    One
+    Two
+
+    // ERROR: rendering only borrows the value [E1009]
+    func debug(take self) -> string { return "c" }
+}
+
+interface Shows {
+    func debug(self, n: i64) -> string
+}
+
+struct ForOther { a: i64 }
+// A block for an interface of the program's own still writes the type's
+// `debug`. It was let through, and a derived debug of a struct holding a
+// `ForOther` rendered the part as "odd0".
+ForOther implements Shows {
+    // ERROR: an extra parameter [E1009]
+    func debug(self, n: i64) -> string { return "odd{n}" }
+}
+
+struct Fine { a: i64 }
+extend Fine {
+    func debug(self) -> string { return "fine" }
+}
+
+func main() {
+    println("{TakesArg(a: 1):debug} {Fine(a: 1):debug}")
+}

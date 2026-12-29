@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A name that wraps an element of a fixed array of heaps in an optional
+// (`let o: Heap<Item>? = c[0]`) is a view of the element, like `let h =
+// c[0]`: the array frees the box, so the name owes nothing. It used to owe
+// a drop (E0805), the stopgap for #2489; handing it on is refused instead.
+import memory.Heap
+
+struct Item { tag: string, n: i64 }
+
+test "an element wrapped in an optional is read in place" {
+    let c: [Heap<Item>; 2] = [Heap(Item(tag: "one", n: 1)), Heap(Item(tag: "two", n: 2))]
+    let o: Heap<Item>? = c[1]
+    assert o!.n == 2
+    mut seen = 0
+    if o? as h {
+        seen = h.n
+    }
+    assert seen == 2
+    assert c[0].n == 1
+}
+
+test "a string element wrapped in an optional can be handed on" {
+    let c: [string; 2] = ["a".to_uppercase(), "b".to_uppercase()]
+    mut v: Vec<string> = Vec.new()
+    let o: string? = c[0]
+    v.push(o!)
+    assert v.len() == 1
+    assert v[0] == "A"
+    assert c[0] == "A"
+}

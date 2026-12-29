@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A written `eq` cancels the derived `hash` and `compare` (type.generics/OC1).
+//
+// `Pt`'s `eq` looks at `x` only, so it declares a `hash` and `compare` that
+// agree, and works as a Map key and a sort key. A written `hash` alone cancels
+// nothing: `Tag` keeps its derived `eq` and `compare`. Neither touches `clone`.
+// Before, `Pt` kept a `hash` derived from both fields, and two points that
+// compared equal landed as two Map keys (#2554).
+
+struct Pt {
+    x: i64
+    tag: string
+}
+
+extend Pt {
+    func eq(self, other: Pt) -> bool {
+        return self.x == other.x
+    }
+}
+
+Pt implements Hashable {
+    func hash(self) -> u64 {
+        return self.x.hash()
+    }
+}
+
+Pt implements Comparable {
+    func compare(self, other: Pt) -> Ordering {
+        return self.x.compare(other.x)
+    }
+}
+
+struct Tag {
+    n: i64
+    label: string
+}
+
+extend Tag {
+    func hash(self) -> u64 {
+        return self.n.hash()
+    }
+}
+
+test "equal points are one Map key" {
+    mut m: Map<Pt, i64> = Map.new()
+    m.insert(Pt(x: 1, tag: "a"), 10)
+    m.insert(Pt(x: 1, tag: "b"), 20)
+    assert m.len() == 1
+    assert m.get(Pt(x: 1, tag: "z"))! == 20
+}
+
+test "the written order sorts" {
+    mut v = Vec.from([Pt(x: 3, tag: "c"), Pt(x: 1, tag: "a"), Pt(x: 2, tag: "b")])
+    v.sort()
+    assert v[0].tag == "a"
+    assert v[2].tag == "c"
+    assert Pt(x: 1, tag: "a") < Pt(x: 2, tag: "a")
+}
+
+test "a written hash keeps the derived eq and compare" {
+    let a = Tag(n: 1, label: "a")
+    let b = Tag(n: 1, label: "b")
+    assert a != b
+    assert a < b
+    assert a.hash() == b.hash()
+}
+
+test "a written eq keeps the derived clone" {
+    let a = Pt(x: 5, tag: "q")
+    let b = a.clone()
+    assert b.tag == "q"
+}

@@ -440,14 +440,6 @@ jobs:
       if: ${{ !cancelled() && steps.compiler.outcome == 'success' }}
       run: tests/spellings_gate.sh
 
-    # v0.6's number. Every function a stdlib spec promises in its `<!-- surface -->`
-    # blocks has to be declared public with that signature and called by a suite
-    # program that's green on both backends. Open gaps sit in
-    # tests/known_stdlib_gaps.txt; a new one or a closed one fails.
-    - name: Stdlib coverage gate
-      if: ${{ !cancelled() && steps.compiler.outcome == 'success' }}
-      run: tests/stdlib_coverage_gate.sh
-
     # A rule id is a name: CONVENTIONS.md cites rules as `spec-id/RULE` and
     # diagnostics print them (`warning[comp.effects/CW2]`). Two rules sharing
     # one id makes every citation of it ambiguous, and it happens by accident
@@ -763,6 +755,59 @@ jobs:
       run: cargo check -p rask-wasm --target wasm32-unknown-unknown
       working-directory: compiler
 
+  # Split out of gates-names, which had grown to 19 of its 20 minutes; this
+  # gate alone takes about 8.
+  gates-coverage:
+    name: gates-coverage (stdlib surface)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RASK_RUNTIME_DIR: ${{ github.workspace }}/compiler/runtime
+      SCCACHE_GHA_ENABLED: "true"
+    steps:
+    - uses: actions/checkout@v4
+    - name: Setup Rust
+      uses: dtolnay/rust-toolchain@stable
+    - name: Compiler cache (sccache)
+      uses: mozilla-actions/sccache-action@v0.0.11
+    # GitHub's cache store has refused sccache's startup read (503, "egress is
+    # over the account limit") four times in one afternoon, and a server that
+    # can't start fails `cargo build` at `rustc -vV` before compiling anything.
+    # SCCACHE_IGNORE_SERVER_IO_ERROR does not cover that path. So the wrapper
+    # is only turned on once the server is up; otherwise the job builds cold.
+    - name: Start sccache, or build without it
+      run: |
+        if sccache --start-server; then
+          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+        else
+          echo "sccache could not start; building without the cache"
+        fi
+    - name: Cache Cargo
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/bin/
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+          compiler/target/
+        key: ${{ runner.os }}-cargo-gates-${{ hashFiles('**/Cargo.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-cargo-gates-
+    - name: Build compiler (release)
+      id: compiler
+      run: cargo build --release -p rask-cli
+      working-directory: compiler
+
+    # v0.6's number. Every function a stdlib spec promises in its `<!-- surface -->`
+    # blocks has to be declared public with that signature and called by a suite
+    # program that's green on both backends. Open gaps sit in
+    # tests/known_stdlib_gaps.txt; a new one or a closed one fails.
+    - name: Stdlib coverage gate
+      if: ${{ !cancelled() && steps.compiler.outcome == 'success' }}
+      run: tests/stdlib_coverage_gate.sh
+
+
   # Branch protection on main requires a check with this exact name. It used to
   # be the one big gates job; splitting that into four renamed it out of
   # existence, so the required check had nothing reporting it and every PR sat
@@ -782,7 +827,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: ${{ always() }}
-    needs: [gates-suite, gates-matrix, gates-memory, gates-memcheck, gates-target32, gates-names, gates-surface, gates-concurrency]
+    needs: [gates-suite, gates-matrix, gates-memory, gates-memcheck, gates-target32, gates-names, gates-coverage, gates-surface, gates-concurrency]
     steps:
     - name: Every gate passed
       env:
@@ -793,6 +838,7 @@ jobs:
           gates-memcheck=${{ needs.gates-memcheck.result }}
           gates-target32=${{ needs.gates-target32.result }}
           gates-names=${{ needs.gates-names.result }}
+          gates-coverage=${{ needs.gates-coverage.result }}
           gates-surface=${{ needs.gates-surface.result }}
           gates-concurrency=${{ needs.gates-concurrency.result }}
       run: |

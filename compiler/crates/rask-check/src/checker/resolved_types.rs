@@ -15,7 +15,7 @@
 use rask_ast::decl::{Decl, DeclKind};
 use rask_ast::stmt::{Stmt, StmtKind};
 use rask_ast::expr::{Expr, ExprKind};
-use rask_ast::NodeId;
+use rask_ast::{NodeId, Span};
 use std::collections::HashMap;
 
 use super::errors::TypeError;
@@ -71,7 +71,22 @@ impl TypeChecker {
         for decl in decls {
             walk_decl(decl, node_types, &names, &mut found);
         }
-        for err in found {
+        // A binding reported here is the place to say what it is; an
+        // `UnsettledInstance` at a use of it (`o.greet()`) says the same twice.
+        let binding_vars: Vec<rask_types::TypeVarId> = found
+            .iter()
+            .filter_map(|(_, init)| init.as_ref())
+            .flat_map(super::resolve::open_vars)
+            .collect();
+        let dropped: Vec<Span> = std::mem::take(&mut self.unsettled_instance_vars)
+            .into_iter()
+            .filter(|(_, vars)| vars.iter().any(|v| binding_vars.contains(v)))
+            .map(|(span, _)| span)
+            .collect();
+        if !dropped.is_empty() {
+            self.errors.retain(|e| !matches!(e, TypeError::UnsettledInstance { span, .. } if dropped.contains(span)));
+        }
+        for (err, _) in found {
             self.errors.push(err);
         }
         // type.temporary/TM2: nothing keeps a temporary value.
@@ -83,7 +98,7 @@ fn walk_decl(
     decl: &Decl,
     node_types: &HashMap<NodeId, Type>,
     names: &HashMap<crate::TypeId, String>,
-    out: &mut Vec<TypeError>,
+    out: &mut Vec<(TypeError, Option<Type>)>,
 ) {
     match &decl.kind {
         DeclKind::Fn(f) => walk_body(&f.body, node_types, names, out),
@@ -101,7 +116,7 @@ fn walk_body(
     body: &[Stmt],
     node_types: &HashMap<NodeId, Type>,
     names: &HashMap<crate::TypeId, String>,
-    out: &mut Vec<TypeError>,
+    out: &mut Vec<(TypeError, Option<Type>)>,
 ) {
     for stmt in body {
         walk_stmt(stmt, node_types, names, out);
@@ -112,7 +127,7 @@ fn walk_stmt(
     stmt: &Stmt,
     node_types: &HashMap<NodeId, Type>,
     names: &HashMap<crate::TypeId, String>,
-    out: &mut Vec<TypeError>,
+    out: &mut Vec<(TypeError, Option<Type>)>,
 ) {
     match &stmt.kind {
         // An annotated binding already said what it is; if inference still
@@ -124,11 +139,14 @@ fn walk_stmt(
             if let Some(t) = node_types.get(&init.id) {
                 // A type with an error in it was reported where the error is.
                 if t.has_unsolved_var() && !t.contains(&|t| matches!(t, Type::Error)) {
-                    out.push(TypeError::UnresolvedType {
-                        name: name.clone(),
-                        hint: suggest(t, names),
-                        span: *name_span,
-                    });
+                    out.push((
+                        TypeError::UnresolvedType {
+                            name: name.clone(),
+                            hint: suggest(t, names),
+                            span: *name_span,
+                        },
+                        Some(t.clone()),
+                    ));
                 }
             }
             walk_expr(init, node_types, names, out);
@@ -156,7 +174,7 @@ fn walk_expr(
     expr: &Expr,
     node_types: &HashMap<NodeId, Type>,
     names: &HashMap<crate::TypeId, String>,
-    out: &mut Vec<TypeError>,
+    out: &mut Vec<(TypeError, Option<Type>)>,
 ) {
     match &expr.kind {
         ExprKind::Block(body) | ExprKind::Loop { body, .. } => {
