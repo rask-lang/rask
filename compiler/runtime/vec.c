@@ -294,14 +294,16 @@ void rask_owned_release(char *elem, int32_t entry) {
 }
 
 // A copy of an element holding a counted handle takes a reference of its own:
-// a sender and the three `Shared` boxes are counted, so the copy and the
-// original each give one back. Any other handle (a `Random`, an `Atomic`, a
-// receiver) has one owner and isn't copied this way.
+// a sender, a receiver and the three `Shared` boxes are counted, so the copy and the
+// original each give one back. Any other handle (a `Random`, an `Atomic`) has one
+// owner and isn't copied this way.
 static void handle_retain(int64_t index, void *handle) {
     if (!handle || index < 0 || index >= rask_handle_release_count) return;
     void (*release)(void *) = rask_handle_releases[index];
     if (release == (void (*)(void *))rask_sender_drop_i64) {
         rask_sender_clone_i64((int64_t)(intptr_t)handle);
+    } else if (release == (void (*)(void *))rask_recver_drop_i64) {
+        rask_recver_clone_i64((int64_t)(intptr_t)handle);
     } else if (release == (void (*)(void *))rask_shared_drop_i64) {
         rask_shared_clone_i64((int64_t)(intptr_t)handle);
     } else if (release == (void (*)(void *))rask_mutex_drop) {
