@@ -393,7 +393,7 @@ The cost of the generic surface — operation families that vary by payload — 
 
 Users who need an "empty" state add their own sentinel field — visible in the struct definition, checked by their own code.
 
-**C interop:** Atomic types are ABI-compatible with C11 `_Atomic` types and C++ `std::atomic`.
+**C interop:** Atomic types are ABI-compatible with C11 `_Atomic` types and C++ `std::atomic`. Their orders mean what C11's do (`mem.model/MM1`).
 
 ### Patterns & Guidance
 
