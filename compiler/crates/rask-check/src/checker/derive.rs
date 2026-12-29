@@ -608,7 +608,6 @@ impl TypeChecker {
                         // the stdlib does: `Color.Red` in `terminal.Color`'s
                         // `eq` is the stdlib's `Color`, whatever the program
                         // calls `Color`.
-                        let outer = self.current_self_type.replace(Type::Named(id));
                         let outer_mode = self.types.stdlib_mode;
                         let outer_pkg = self.types.package;
                         self.types.stdlib_mode = matches!(self.types.declared_by(id), TypeOwner::Stdlib);
@@ -636,7 +635,9 @@ impl TypeChecker {
                         // method too: `BufferedReader<R: Reader>`'s derived
                         // `eq` still knows `R: Reader`.
                         let declared = self.declared_bounds_for_header(&imp);
-                        self.with_type_params(params, |this| {
+                        let outer = self.with_type_params(params, |this| {
+                            let me = this.own_self_type(id);
+                            let outer = this.current_self_type.replace(me);
                             for (m, mut bounds) in imp.methods.iter().zip(conditions) {
                                 for (p, b) in &declared {
                                     bounds.entry(p.clone()).or_default().extend(b.iter().cloned());
@@ -645,6 +646,7 @@ impl TypeChecker {
                                 this.check_fn(m);
                             }
                             this.current_impl_type_param_bounds = std::collections::HashMap::new();
+                            outer
                         });
                         self.types.stdlib_mode = outer_mode;
                         self.types.package = outer_pkg;

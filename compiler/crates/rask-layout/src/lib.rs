@@ -130,17 +130,25 @@ pub struct LayoutCache {
     /// ABI (`FieldLayout::is_float`).
     float_nominals: std::collections::HashSet<TypeId>,
     target: rask_ast::Target,
+    /// Whether a size that has to be guessed is worth a warning. Codegen's
+    /// is: the guess is in the binary. The copy rule's isn't: it sizes
+    /// generic bodies on purpose, where a `comptime N` length has no number
+    /// and counts as a word just as a type parameter does (`mem.value/VS7a`).
+    /// It warned "array length `i64` is not known yet" on every program
+    /// that moved a `Buf<N>` inside `extend Buf<N>`.
+    warns: bool,
 }
 
 impl LayoutCache {
     /// For the target being compiled for.
     pub fn new(target: rask_ast::Target) -> Self {
-        Self { sizes: HashMap::new(), niches: Default::default(), float_nominals: Default::default(), target }
+        Self { sizes: HashMap::new(), niches: Default::default(), float_nominals: Default::default(), target, warns: true }
     }
 
-    /// For the copy rule and `@copies`: 64-bit pointers whatever the target.
+    /// For the copy rule and `@copies`: 64-bit pointers whatever the target,
+    /// and a guessed size counted as a word without a warning.
     pub fn for_copy_rule() -> Self {
-        Self::new(rask_ast::Target::LP64)
+        Self { warns: false, ..Self::new(rask_ast::Target::LP64) }
     }
 
     /// Bytes in a pointer, and its alignment.
@@ -462,7 +470,7 @@ fn is_niche_word(ty: &Type, cache: &LayoutCache) -> bool {
 /// types with nothing in their bytes to tell them apart, so the index is
 /// stored (#776).
 pub fn wrapper_layout(ty: &Type, cache: &LayoutCache) -> Option<rask_types::abi::WrapperLayout> {
-    wrapper_layout_in(ty, cache, &mut Lenient)
+    wrapper_layout_in(ty, cache, &mut Lenient { warns: cache.warns })
 }
 
 fn wrapper_layout_in(ty: &Type, cache: &LayoutCache, on_unknown: &mut dyn Unknown) -> Option<rask_types::abi::WrapperLayout> {
@@ -499,11 +507,16 @@ trait Unknown {
     fn unknown(&mut self, what: std::fmt::Arguments, word: u32) -> Option<(u32, u32)>;
 }
 
-/// Codegen's answer: a word, with a warning. Laying out has to finish.
-struct Lenient;
+/// Codegen's answer: a word, with a warning where the cache wants one
+/// (`LayoutCache::warns`). Laying out has to finish.
+struct Lenient {
+    warns: bool,
+}
 impl Unknown for Lenient {
     fn unknown(&mut self, what: std::fmt::Arguments, word: u32) -> Option<(u32, u32)> {
-        eprintln!("warning: {what}, defaulting to a word ({word} bytes)");
+        if self.warns {
+            eprintln!("warning: {what}, defaulting to a word ({word} bytes)");
+        }
         Some((word, word))
     }
 }
@@ -520,7 +533,7 @@ impl Unknown for Strict {
 /// Get size and alignment for a type (after monomorphization).
 /// `cache` maps type names to already-computed (size, align) for user-defined types.
 pub fn type_size_align(ty: &Type, cache: &LayoutCache) -> (u32, u32) {
-    size_align_in(ty, cache, &mut Lenient).expect("the lenient layout always answers")
+    size_align_in(ty, cache, &mut Lenient { warns: cache.warns }).expect("the lenient layout always answers")
 }
 
 /// `type_size_align`, or `None` where it would have had to guess.
@@ -1192,7 +1205,10 @@ fn enum_layout(
                 let (field_ty, from_param) = resolve_field_type(field_ty, &subst);
                 let sized = substitute_inside(&field_ty, &subst);
                 let (size, align) = type_size_align(&sized, cache);
-                let field_ty = if record_arguments { sized } else { field_ty };
+                // As for a struct: a length must be a number for the field to
+                // have a shape, so the shared layout of `Shape<comptime N>`
+                // panicked lowering `Full([f32; N])` (#2498).
+                let field_ty = if record_arguments { sized } else { with_lengths(&field_ty, &subst) };
 
                 payload_align = payload_align.max(align);
                 field_offset = align_up(field_offset, align);

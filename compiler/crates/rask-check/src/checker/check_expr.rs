@@ -110,6 +110,26 @@ impl TypeChecker {
             None => Type::Unit,
         }
     }
+    /// A lane literal's count against the slot's. A count still open (the
+    /// `N` of `Shape<comptime N>` in `Shape.Full([1.0, 2.0, 3.0, 4.0])`,
+    /// before the annotation has said `Shape<4>`) is bound to the literal's
+    /// instead of refused (#2498).
+    fn settle_lane_count(&mut self, elem: &Type, lanes: ArrayLen, found: ArrayLen, span: Span) -> ArrayLen {
+        if found == lanes {
+            return lanes;
+        }
+        let want = Type::SimdVector { elem: Box::new(elem.clone()), lanes: lanes.clone() };
+        let open = matches!(&lanes, ArrayLen::Of(t) if matches!(self.ctx.apply(t), Type::Var(_)));
+        if open {
+            let got = Type::SimdVector { elem: Box::new(elem.clone()), lanes: found.clone() };
+            if self.unify(&want, &got, span).is_ok() {
+                return found;
+            }
+        }
+        self.errors.push(TypeError::LaneCountMismatch { ty: want, lanes: lanes.clone(), found, span });
+        lanes
+    }
+
     /// Infer expression type with an expected type hint for unsuffixed literals.
     /// Falls through to normal inference for non-literal or suffixed expressions.
     pub(super) fn infer_expr_expecting(&mut self, expr: &Expr, expected: &Type) -> Type {
@@ -262,15 +282,7 @@ impl TypeChecker {
                             element.span,
                         );
                     }
-                    let found = ArrayLen::Known(elements.len());
-                    if found != lanes {
-                        self.errors.push(TypeError::LaneCountMismatch {
-                            ty: Type::SimdVector { elem: elem.clone(), lanes: lanes.clone() },
-                            lanes: lanes.clone(),
-                            found,
-                            span: expr.span,
-                        });
-                    }
+                    let lanes = self.settle_lane_count(&elem, lanes, ArrayLen::Known(elements.len()), expr.span);
                     let ty = Type::SimdVector { elem, lanes };
                     self.node_types.insert(expr.id, ty.clone());
                     return ty;
@@ -329,12 +341,11 @@ impl TypeChecker {
                 // type.simd/C2: `[x; N]` fills every lane with `x`.
                 if let Type::SimdVector { elem, lanes } = self.ctx.apply(expected) {
                     let got = self.infer_array_repeat(expr, Some(&elem));
-                    let ty = Type::SimdVector { elem, lanes: lanes.clone() };
-                    if let Type::Array { len: found, .. } = self.ctx.apply(&got) {
-                        if found != lanes {
-                            self.errors.push(TypeError::LaneCountMismatch { ty: ty.clone(), lanes, found, span: expr.span });
-                        }
-                    }
+                    let lanes = match self.ctx.apply(&got) {
+                        Type::Array { len: found, .. } => self.settle_lane_count(&elem, lanes, found, expr.span),
+                        _ => lanes,
+                    };
+                    let ty = Type::SimdVector { elem, lanes };
                     self.node_types.insert(expr.id, ty.clone());
                     self.note_node_origin(expr);
                     return ty;
