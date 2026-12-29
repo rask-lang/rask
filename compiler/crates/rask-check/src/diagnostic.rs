@@ -953,6 +953,44 @@ impl ToDiagnostic for crate::TypeError {
                 }
                 diag
             }
+            NotDisplayableInInstance { ty, chain, at, call } => {
+                let made = chain.last().map(String::as_str).unwrap_or("?");
+                // `Pair<i64>.show` is the generic `Pair.show` at `i64`.
+                let mut depth = 0;
+                let generic: String = made
+                    .chars()
+                    .filter(|&c| {
+                        depth += (c == '<') as i32;
+                        let keep = depth == 0;
+                        depth -= (c == '>') as i32;
+                        keep
+                    })
+                    .collect();
+                let reached = match chain.first() {
+                    Some(outer) if chain.len() > 1 => format!("this makes `{outer}`, which needs `{made}`"),
+                    _ => format!("this makes `{made}`"),
+                };
+                let diag = Diagnostic::error(format!("`{ty}` does not implement `Displayable`"));
+                let diag = match call {
+                    Some(call) => diag
+                        .with_primary(*call, format!("{reached}, which renders a `{ty}`"))
+                        .with_secondary(*at, format!("`{ty}` has no `to_string()` for this to run")),
+                    None => diag.with_primary(*at, format!("`{made}` renders a `{ty}`, which has no `to_string()`")),
+                };
+                diag.with_code("E1015")
+                    .with_help(format!(
+                        "`{generic}` renders this value at whatever types its call gives it, \
+                         and the blocks that write `to_string` don't cover `{ty}`"
+                    ))
+                    .with_fix(format!(
+                        "write `to_string` for `{ty}` too, in an `extend` block over it or one \
+                         generic over every argument"
+                    ))
+                    .with_why(
+                        "a generic function is checked again at each call's types, and a block \
+                         written for some type arguments renders only those [type.generics/CC1]",
+                    )
+            }
             UnboundedTypeParamMethod { param, method, bounds, suggest, span } => {
                 let bound_list = if bounds.is_empty() {
                     format!("`{}` has no bounds", param)

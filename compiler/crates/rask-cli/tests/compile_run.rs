@@ -3938,6 +3938,33 @@ fn check_output_with(source: &str, flags: &[&str]) -> String {
     format!("{}{}", stdout, stderr)
 }
 
+// E1015 names where an instance was made (#2567). A function value makes
+// one with no call: the label goes on the name, not on whatever call came
+// before it. A call inside a generic body that renders the same type
+// whatever the body's `T` is that body's mistake, not its caller's.
+#[test]
+fn a_render_no_block_covers_is_blamed_where_the_instance_was_made() {
+    let pair = "struct Pair<T> { a: T }\n\
+                extend Pair<string> {\n    func to_string(self) -> string { return self.a }\n}\n\
+                func show<T>(p: Pair<T>) -> string { return \"{p}\" }\n";
+    let by_value = check_output(&format!(
+        "{pair}func main() {{\n    println(\"unrelated\")\n    \
+         let f: func(Pair<i64>) -> string = show\n    println(f(Pair(a: 3i64)))\n}}\n"
+    ));
+    assert!(by_value.contains("E1015"), "{by_value}");
+    assert!(by_value.contains(":8:40"), "label on `show`, line 8: {by_value}");
+    assert!(!by_value.contains(":7:"), "not on `println(\"unrelated\")`: {by_value}");
+
+    let inner = check_output(&format!(
+        "{pair}func outer<T>(x: T) -> string {{\n    return show(Pair(a: 3i64))\n}}\n\
+         func main() {{\n    println(outer(true))\n}}\n"
+    ));
+    assert!(inner.contains("E1015"), "{inner}");
+    assert!(inner.contains(":7:12"), "label on the call inside `outer`: {inner}");
+    assert!(inner.contains("this makes `show<i64>`"), "{inner}");
+    assert!(!inner.contains("outer<bool>"), "the caller chose no types here: {inner}");
+}
+
 // A boxed value has no single `Self`, so an interface `clone(self) -> Self`
 // can't be called through `any` (TR2). The fix is the interface clone that
 // returns the box itself, so the error has to name it, not only say no (#2550).
