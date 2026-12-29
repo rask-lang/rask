@@ -2096,6 +2096,7 @@ impl<'a> MirContext<'a> {
                 .collect(),
             struct_links: (0..self.struct_layouts.len()).map(|id| self.struct_link_slots(id)).collect(),
             struct_racks: (0..self.struct_layouts.len()).map(|id| self.struct_rack_ranges(id, 0, 0)).collect(),
+            struct_offsets: self.struct_layouts.iter().map(|l| l.fields.iter().map(|f| f.offset).collect()).collect(),
         }
     }
 
