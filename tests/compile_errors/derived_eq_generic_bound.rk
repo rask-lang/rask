@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A generic struct's derived `eq`, `hash` and `compare` hold only where its
+// argument has them: `Bx<T>` compares as `T` does (#2471).
+
+struct Sock {
+    f: func() -> i64
+}
+
+struct Bx<T> {
+    v: T
+}
+
+func same<T: Equal>(a: T, b: T) -> bool {
+    return a == b
+}
+
+func hash_of<T: Hashable>(a: T) -> u64 {
+    return a.hash()
+}
+
+func eq_direct(a: Bx<Sock>, b: Bx<Sock>) -> bool {
+    // ERROR: a closure has no `eq` [E0333]
+    return a == b
+}
+
+func eq_bound(a: Bx<Sock>, b: Bx<Sock>) -> bool {
+    // ERROR: so `Bx<Sock>` is not Equal [E0333]
+    return same(a, b)
+}
+
+func hash_bound(a: Bx<f64>) -> u64 {
+    // ERROR: a float is not Hashable, nor what holds one [E0333]
+    return hash_of(a)
+}
+
+// A comptime length beside `T` asks nothing, but `T` still has to have the
+// method, also when the instance sits inside another type (#2571).
+struct Tg<T, comptime N: usize> {
+    tag: T
+    data: [i64; N]
+}
+
+struct HoldsTg {
+    t: Tg<Sock, 2>
+}
+
+func eq_nested_comptime(a: HoldsTg, b: HoldsTg) -> bool {
+    // ERROR: so what holds a closure beside a length has no `eq` [E0313]
+    return a == b
+}
+
+func hash_comptime(a: Tg<f64, 2>) -> u64 {
+    // ERROR: a float beside a length is still not Hashable [E0333]
+    return hash_of(a)
+}
+
+// Inside a generic body `T` has no bound, so `Bx<T>` has no `eq` there.
+// This compiled, and a `Bx<Sock>` reached a comparison of closures through
+// it (#2471 review).
+func eq_unbounded<T>(a: Bx<T>, b: Bx<T>) -> bool {
+    // ERROR: `T` is not known to be Equal [E0333]
+    return a == b
+}
+
+func ordered_unbounded<T>(a: Bx<T>, b: Bx<T>) -> bool {
+    // ERROR: nor Comparable [E0333]
+    return a < b
+}
+
+func main() {
+    // ERROR: nor a map key [E0834]
+    let _m = Map<Bx<f64>, i64>.new()
+}

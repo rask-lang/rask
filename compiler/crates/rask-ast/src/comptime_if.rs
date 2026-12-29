@@ -77,10 +77,67 @@ pub fn asks_about_codecs(body: &[Stmt]) -> bool {
     find.0
 }
 
-/// A generic function whose body asks about codecs: checked, and its
-/// `comptime` questions answered, for each instance and not as written.
+/// A generic function whose body asks about codecs, or decides a `comptime
+/// if` on one of its own `comptime` parameters: checked, and its `comptime`
+/// questions answered, for each instance and not as written.
 pub fn is_instance_checked(f: &crate::decl::FnDecl) -> bool {
-    !crate::type_params::signature_type_param_names(f).is_empty() && asks_about_codecs(&f.body)
+    !crate::type_params::signature_type_param_names(f).is_empty()
+        && (asks_about_codecs(&f.body) || decides_on_comptime_param(f))
+}
+
+/// Does a `comptime if` in the body read one of the function's own
+/// `comptime` parameters (`comptime if N >= 8`)? `N` is known per instance
+/// and not before (ctrl.comptime/CT4), and the branch not taken can hold
+/// code only some instances can compile (`v[7]` on a four-lane vector), so
+/// the body is written out per instance and decided there (CT59). The
+/// parameter is matched by name: a local shadowing it only costs a check
+/// per instance.
+pub fn decides_on_comptime_param(f: &crate::decl::FnDecl) -> bool {
+    use crate::visit::{self, Visit};
+    let params: Vec<&str> = f.type_params.iter().filter(|p| p.is_comptime).map(|p| p.name.as_str()).collect();
+    if params.is_empty() {
+        return false;
+    }
+    struct Find<'p> {
+        params: &'p [&'p str],
+        found: bool,
+    }
+    impl Find<'_> {
+        fn reads(&mut self, cond: &Expr) {
+            visit::walk_expr_pruned(cond, &mut |e| {
+                if matches!(&e.kind, ExprKind::Ident(n) if self.params.contains(&n.as_str())) {
+                    self.found = true;
+                }
+                !self.found
+            });
+        }
+        /// Every condition of an `if` / `else if` chain.
+        fn chain(&mut self, cond: &Expr, else_branch: Option<&Expr>) {
+            self.reads(cond);
+            if let Some(ExprKind::If { cond, else_branch, .. }) = else_branch.map(|e| &e.kind) {
+                self.chain(cond, else_branch.as_deref());
+            }
+        }
+    }
+    impl<'a> Visit<'a> for Find<'_> {
+        fn expr(&mut self, e: &'a Expr) -> bool {
+            if let ExprKind::Comptime { body } = &e.kind {
+                if let Some((cond, _, else_branch)) = parts_in(body) {
+                    self.chain(cond, else_branch);
+                }
+            }
+            !self.found
+        }
+        fn stmt(&mut self, s: &'a Stmt) -> bool {
+            if let Some((cond, _, else_branch)) = parts(s) {
+                self.chain(cond, else_branch);
+            }
+            !self.found
+        }
+    }
+    let mut find = Find { params: &params, found: false };
+    visit::visit_body(&f.body, &mut find);
+    find.found
 }
 
 /// The statements of whichever branch a decided condition selects. A branch
@@ -224,12 +281,33 @@ pub fn const_facts_keyed<'a, 'k>(
     table
 }
 
+/// The range a written suffix holds a literal to: `100u8` folds as a `u8`,
+/// so `100u8 * 3` overflows rather than folding to 300. A suffix the
+/// lexer chose for a literal too big for `i64`, or a 128-bit one, leaves it
+/// untyped as before.
+fn suffix_range(suffix: crate::token::IntSuffix) -> Option<(i128, i128)> {
+    use crate::token::IntSuffix::*;
+    int_range(match suffix {
+        I8 => "i8",
+        I16 => "i16",
+        I32 => "i32",
+        I64 => "i64",
+        Isize => "isize",
+        U8 => "u8",
+        U16 => "u16",
+        U32 => "u32",
+        U64 => "u64",
+        Usize => "usize",
+        I128 | U128 | U64ByMagnitude | I128ByMagnitude | U128ByMagnitude => return None,
+    })
+}
+
 /// A literal's value. A negative number is `-n` after desugaring, and is
 /// one too.
 pub fn literal(expr: &Expr) -> Option<Fact> {
     match &expr.kind {
         ExprKind::Bool(b) => Some(Fact::Bool(*b)),
-        ExprKind::Int(n, _) => Some(Fact::int(*n)),
+        ExprKind::Int(n, suffix) => Some(Fact::Int(*n, suffix.and_then(suffix_range))),
         ExprKind::Float(x, _) => Some(Fact::Float(*x)),
         ExprKind::String(s) => Some(Fact::Str(s.clone())),
         ExprKind::MethodCall { object, method, args, .. } if method == "neg" && args.is_empty() => {

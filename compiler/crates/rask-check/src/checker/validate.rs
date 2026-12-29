@@ -36,6 +36,9 @@ pub(super) struct BoundObligation {
     /// The type parameters in scope where the obligation arose. It's checked
     /// after every declaration, when that scope has closed.
     pub scope: Vec<super::type_table::ScopedTypeParam>,
+    /// The bounds those parameters were declared with, for an obligation that
+    /// lands on one of them.
+    pub param_bounds: std::collections::HashMap<String, Vec<rask_ast::ty::TypeExpr>>,
 }
 
 /// Gather every `T or E` node in a type as an `(ok, err)` pair.
@@ -107,11 +110,53 @@ impl TypeChecker {
         }
     }
 
+    /// A box made while the value's type arguments were open, asked again
+    /// now that literals have their types. Still open means nothing settles
+    /// it, and the rest of inference reports that.
+    pub(super) fn validate_pending_box_checks(&mut self) {
+        for (found, interface_name, decl, args, span) in std::mem::take(&mut self.pending_box_checks) {
+            let found = self.resolve_named(&self.ctx.apply(&found));
+            let args: Vec<Type> = args.iter().map(|a| self.ctx.apply(a)).collect();
+            if found.has_unsolved_var() {
+                // Inference has had its say. A value nothing settled (`let s:
+                // any Shout = Opt.Nothing`) where the interface's methods come
+                // from per-instance blocks has no one body to box (#2568).
+                let required: Vec<String> = crate::interfaces::InterfaceChecker::new(&self.types)
+                    .interface_object_methods(&interface_name, decl)
+                    .into_iter()
+                    .map(|m| m.name)
+                    .collect();
+                let used_as = format!("`any {interface_name}`'s methods have a body");
+                self.report_unsettled_instance(&found, &required, used_as, span);
+                continue;
+            }
+            if matches!(found, Type::Error) {
+                continue;
+            }
+            if !self.boxes_as(&found, &interface_name, decl, &args) {
+                let err = self.not_boxable(&found, &interface_name, &args, span);
+                self.errors.push(err);
+            }
+        }
+    }
+
     fn check_bound_obligation(&mut self, ob: BoundObligation, reported: &mut Vec<(String, String, Span)>) {
-        let BoundObligation { ty: var, bounds, args, on_type, span, scope: _ } = ob;
+        let BoundObligation { ty: var, bounds, args, on_type, span, scope: _, param_bounds } = ob;
         // Resolve `UnresolvedNamed("Foo")` to `Named(id)` so `check_satisfies`
         // can find the type's methods (an unresolved name reports none).
         let ty = self.resolve_named(&self.ctx.apply(&var));
+        // A type parameter of the body the obligation arose in is one fixed,
+        // unknown type: it meets a bound only through the bounds it was
+        // declared with. `func g<T>(a: Bx<T>, b: Bx<T>) { a == b }` reaches
+        // `Bx`'s `eq`, which needs `T: Equal`, and nothing says `T` has it.
+        // Skipped, every instance compiled, and `g` at `Bx<f64>.hash` failed
+        // in codegen or compared two closures.
+        if let Type::UnresolvedNamed(name) = &ty {
+            if let Some(declared) = param_bounds.get(name) {
+                self.check_param_meets(name, declared, &bounds, &args, span, reported);
+                return;
+            }
+        }
         // Only check concrete, registered types — skip vars, errors, and
         // bare type parameters (unresolved names with no registered type).
         // A `Vec`, `Map` or `Set` still in its written spelling is checked
@@ -135,6 +180,23 @@ impl TypeChecker {
             Type::UnresolvedGeneric { .. } if written_collection.is_some() || copy_only => {}
             Type::UnresolvedNamed(_) | Type::UnresolvedGeneric { .. } => return,
             _ => {}
+        }
+        // A value nothing settled, passed where a bound needs an interface
+        // whose methods come from per-instance blocks: `gen(Pk(a: none))`
+        // with only `Pk<string> implements Shout`. No one body satisfies it
+        // (#2568); the conformance check below admits open arguments.
+        if ty.has_unsolved_var() {
+            for bound in &bounds {
+                let required: Vec<String> = crate::interfaces::InterfaceChecker::new(&self.types)
+                    .interface_methods_written(bound)
+                    .into_iter()
+                    .map(|m| m.name)
+                    .collect();
+                let used_as = format!("`{}`'s methods have a body", self.types.interface_name(bound));
+                if self.report_unsettled_instance(&ty, &required, used_as, span) {
+                    return;
+                }
+            }
         }
         // The bound as this instantiation reads it: every type parameter it
         // names replaced by that parameter's argument. One still unsolved
@@ -210,6 +272,43 @@ impl TypeChecker {
                 }
                 self.errors.push(err);
             }
+        }
+    }
+
+    /// Every method `bounds` require of `param`, the parameters they name
+    /// read through `args`, is one some bound in `declared` gives it.
+    fn check_param_meets(
+        &mut self,
+        param: &str,
+        declared: &[rask_ast::ty::TypeExpr],
+        bounds: &[rask_ast::ty::TypeExpr],
+        args: &[(String, Type)],
+        span: Span,
+        reported: &mut Vec<(String, String, Span)>,
+    ) {
+        let checker = crate::interfaces::InterfaceChecker::new(&self.types);
+        let has: Vec<String> = declared
+            .iter()
+            .flat_map(|b| checker.interface_methods_written(b))
+            .map(|m| m.name)
+            .collect();
+        let missing: Vec<String> = bounds
+            .iter()
+            .filter(|b| !args.iter().any(|(p, t)| t.has_unsolved_var() && b.mentions(&|n| n == p)))
+            .map(|b| b.substitute(&|n| args.iter().find(|(p, _)| p == n).map(|(_, t)| self.types.written(t))))
+            .filter(|b| checker.names_an_interface(b))
+            .filter(|b| checker.interface_methods_written(b).iter().any(|m| !has.contains(&m.name)))
+            .map(|b| self.types.interface_name(&b))
+            .collect();
+        for interface_name in missing {
+            let key = (param.to_string(), interface_name.clone(), span);
+            if reported.contains(&key) {
+                continue;
+            }
+            reported.push(key);
+            let ty = Type::UnresolvedNamed(param.to_string());
+            let err = self.bound_error(&ty, param.to_string(), interface_name, span);
+            self.errors.push(err);
         }
     }
 
@@ -446,7 +545,28 @@ impl TypeChecker {
             if let Some((container, key, fix)) = self.types.find_unhashable_key(&ty) {
                 if !bad_key_reported.contains(&span) {
                     bad_key_reported.push(span);
-                    self.errors.push(TypeError::UnhashableKey { key, container, fix, span });
+                    let what = if container == "Set" { "a Set value" } else { "a Map key" };
+                    let err = match self.types.eq_cancel_cause(&key, "hash") {
+                        Some((cause, eq_at, _)) => TypeError::EqCancelled {
+                            wanted_by: if cause == key {
+                                format!("{} is hashed", what)
+                            } else {
+                                format!(
+                                    "{} is hashed, and `{}` holds a `{}`",
+                                    what,
+                                    self.types.display_type(&key),
+                                    self.types.display_type(&cause)
+                                )
+                            },
+                            ty: cause,
+                            method: "hash",
+                            eq_at,
+                            owner: None,
+                            span,
+                        },
+                        None => TypeError::UnhashableKey { key, container, fix, span },
+                    };
+                    self.errors.push(err);
                 }
             }
         }
@@ -679,6 +799,31 @@ impl TypeChecker {
         interface_name: String,
         span: Span,
     ) -> TypeError {
+        let method = match interface_name.as_str() {
+            "Hashable" => Some("hash"),
+            "Comparable" => Some("compare"),
+            _ => None,
+        };
+        if let Some((cause, eq_at, _)) = method.and_then(|m| self.types.eq_cancel_cause(ty, m)) {
+            let wanted_by = if cause == *ty {
+                format!("this needs `{}` to be `{}`", ty_name, interface_name)
+            } else {
+                format!(
+                    "this needs `{}` to be `{}`, and it holds a `{}`",
+                    ty_name,
+                    interface_name,
+                    self.types.display_type(&cause)
+                )
+            };
+            return TypeError::EqCancelled {
+                ty: cause,
+                method: method.unwrap_or_default(),
+                wanted_by,
+                eq_at,
+                owner: None,
+                span,
+            };
+        }
         // A collection's missing order has its own message: the generic one
         // offers `Vec<i64> implements Comparable`, which XC1 forbids and CO1
         // says has no right answer anyway.

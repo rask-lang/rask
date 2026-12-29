@@ -93,6 +93,9 @@ pub enum TypeDef {
     Struct {
         name: String,
         type_params: Vec<String>,
+        /// The ones of `type_params` declared `comptime` (`comptime N: usize`):
+        /// numbers, bound to a `Type::Len`, never types with methods.
+        comptime_params: Vec<String>,
         fields: Vec<(String, Type)>,
         methods: Vec<MethodSig>,
         is_resource: bool,
@@ -135,6 +138,9 @@ pub enum TypeDef {
     Enum {
         name: String,
         type_params: Vec<String>,
+        /// The ones of `type_params` declared `comptime` (`comptime N: usize`):
+        /// numbers, bound to a `Type::Len`, never types with methods.
+        comptime_params: Vec<String>,
         variants: Vec<(String, Vec<Type>)>,
         methods: Vec<MethodSig>,
         /// ER42/L1 transitive linearity: true if any variant payload contains

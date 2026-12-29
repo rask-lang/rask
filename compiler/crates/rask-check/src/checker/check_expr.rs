@@ -110,6 +110,26 @@ impl TypeChecker {
             None => Type::Unit,
         }
     }
+    /// A lane literal's count against the slot's. A count still open (the
+    /// `N` of `Shape<comptime N>` in `Shape.Full([1.0, 2.0, 3.0, 4.0])`,
+    /// before the annotation has said `Shape<4>`) is bound to the literal's
+    /// instead of refused (#2498).
+    fn settle_lane_count(&mut self, elem: &Type, lanes: ArrayLen, found: ArrayLen, span: Span) -> ArrayLen {
+        if found == lanes {
+            return lanes;
+        }
+        let want = Type::SimdVector { elem: Box::new(elem.clone()), lanes: lanes.clone() };
+        let open = matches!(&lanes, ArrayLen::Of(t) if matches!(self.ctx.apply(t), Type::Var(_)));
+        if open {
+            let got = Type::SimdVector { elem: Box::new(elem.clone()), lanes: found.clone() };
+            if self.unify(&want, &got, span).is_ok() {
+                return found;
+            }
+        }
+        self.errors.push(TypeError::LaneCountMismatch { ty: want, lanes: lanes.clone(), found, span });
+        lanes
+    }
+
     /// Infer expression type with an expected type hint for unsuffixed literals.
     /// Falls through to normal inference for non-literal or suffixed expressions.
     pub(super) fn infer_expr_expecting(&mut self, expr: &Expr, expected: &Type) -> Type {
@@ -262,15 +282,7 @@ impl TypeChecker {
                             element.span,
                         );
                     }
-                    let found = ArrayLen::Known(elements.len());
-                    if found != lanes {
-                        self.errors.push(TypeError::LaneCountMismatch {
-                            ty: Type::SimdVector { elem: elem.clone(), lanes: lanes.clone() },
-                            lanes: lanes.clone(),
-                            found,
-                            span: expr.span,
-                        });
-                    }
+                    let lanes = self.settle_lane_count(&elem, lanes, ArrayLen::Known(elements.len()), expr.span);
                     let ty = Type::SimdVector { elem, lanes };
                     self.node_types.insert(expr.id, ty.clone());
                     return ty;
@@ -329,12 +341,11 @@ impl TypeChecker {
                 // type.simd/C2: `[x; N]` fills every lane with `x`.
                 if let Type::SimdVector { elem, lanes } = self.ctx.apply(expected) {
                     let got = self.infer_array_repeat(expr, Some(&elem));
-                    let ty = Type::SimdVector { elem, lanes: lanes.clone() };
-                    if let Type::Array { len: found, .. } = self.ctx.apply(&got) {
-                        if found != lanes {
-                            self.errors.push(TypeError::LaneCountMismatch { ty: ty.clone(), lanes, found, span: expr.span });
-                        }
-                    }
+                    let lanes = match self.ctx.apply(&got) {
+                        Type::Array { len: found, .. } => self.settle_lane_count(&elem, lanes, found, expr.span),
+                        _ => lanes,
+                    };
+                    let ty = Type::SimdVector { elem, lanes };
                     self.node_types.insert(expr.id, ty.clone());
                     self.note_node_origin(expr);
                     return ty;
@@ -1424,11 +1435,20 @@ impl TypeChecker {
                 if let Some(ty) = as_value {
                     return self.settle_expr_kind(expr, ty);
                 }
-                let ty = self.get_symbol_type(sym_id);
-                if self.callee_ident == Some(expr.id) {
-                    return ty;
+                if self.is_gradual(sym_id) {
+                    let callee = self.callee_ident == Some(expr.id);
+                    let ty = self.gradual_reference(expr.id, sym_id, callee, expr.span);
+                    if callee {
+                        return ty;
+                    }
+                    ty
+                } else {
+                    let ty = self.get_symbol_type(sym_id);
+                    if self.callee_ident == Some(expr.id) {
+                        return ty;
+                    }
+                    self.instantiate_fn_value(expr.id, sym_id, ty, expr.span)
                 }
-                self.instantiate_fn_value(expr.id, sym_id, ty, expr.span)
             } else if let Some(type_id) = self.types.get_type_id(name) {
                 // Imported type name (struct/enum) without resolver entry
                 Type::Named(type_id)
@@ -3775,6 +3795,14 @@ impl TypeChecker {
     }
 
     pub(super) fn check_call(&mut self, call_id: NodeId, func: &Expr, args: &[CallArg], span: Span) -> Type {
+        let ty = self.check_call_inner(call_id, func, args, span);
+        // A function checked per call: the arguments have settled its
+        // instance, so the call can be pointed at its copy.
+        self.finish_gradual_call(call_id, func.id, span);
+        ty
+    }
+
+    fn check_call_inner(&mut self, call_id: NodeId, func: &Expr, args: &[CallArg], span: Span) -> Type {
         let written = func.name().unwrap_or("this function").to_string();
         self.check_argument_lending(&written, None, args);
         self.note_arg_labels(call_id, written, args, span);
@@ -8367,10 +8395,10 @@ impl TypeChecker {
         // A generic type's instance takes what its declaration does:
         // `Quantity<Meters>` through `Quantity<U> implements FromLiteral<f64>`.
         let (Type::Named(id) | Type::Generic { base: id, .. }) = ty else { return None };
-        if kind == LiteralKind::Integer && self.types.builds_from_literal(*id, false) {
+        if kind == LiteralKind::Integer && self.types.builds_from_literal(ty, *id, false) {
             return Some((*id, false));
         }
-        self.types.builds_from_literal(*id, true).then_some((*id, true))
+        self.types.builds_from_literal(ty, *id, true).then_some((*id, true))
     }
 
     /// L9: every unsuffixed literal that settled on a type building itself

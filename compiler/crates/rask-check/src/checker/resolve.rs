@@ -9,7 +9,7 @@ use rask_ast::ty::TypeExpr;
 use super::type_defs::Callee;
 
 use rask_types::{MethodSig, SelfParam, TypeDef};
-use super::type_table::TypeOwner;
+use super::type_table::{Fit, TypeOwner};
 use super::errors::TypeError;
 use super::inference::TypeConstraint;
 use super::TypeChecker;
@@ -645,6 +645,18 @@ impl TypeChecker {
                 let has = |name: &str| {
                     crate::interfaces::implements_interface(&self.types, ty, name)
                 };
+                // `show<T>(p: Pair<T>)` rendering `{p}`, with `to_string` in
+                // `extend Pair<i64>` and `extend Pair<string>`: neither block
+                // holds for `Pair<T>`, and each instantiation picks the one
+                // its argument fits (#1777). The conformance check refuses a
+                // type parameter a concrete header, so rendering asks only
+                // whether some block writes `to_string`.
+                let generic_body = matches!(ty, Type::Generic { args, .. } if args.iter().any(|GenericArg::Type(t)| {
+                    t.contains(&|t| matches!(t, Type::UnresolvedNamed(_)))
+                }));
+                if generic_body && self.types.declares_method_in_any_block(*id, "to_string") {
+                    return true;
+                }
                 has("Displayable") || has("Error")
             }
             // std.fmt/D3: a container has no `to_string`. `{v}` on one used to
@@ -893,7 +905,11 @@ impl TypeChecker {
             }
         }
 
-        if method == "clone" && args.is_empty() {
+        // A box whose interface declares `clone` runs that one, through the
+        // vtable, so the interface's signature decides; one returning `Self`
+        // is refused there (TR2).
+        let boxed_clone = method == "clone" && args.is_empty() && self.types.boxed_clone(&self.ctx.apply(&ty)).is_some();
+        if method == "clone" && args.is_empty() && !boxed_clone {
             let progress = self.unify(&ty, &ret, span)?;
             let settled = self.ctx.apply(&ty);
             let handle = self.types.clone_call_handle(&settled);
@@ -961,7 +977,21 @@ impl TypeChecker {
             // this check had already waved it through: `println("{n.compare(m)}")`
             // compiled and printed the raw enum tag natively, `0` for Less
             // (#729). Come back for it once defaults have landed.
-            if matches!(ty, Type::Var(_)) {
+            //
+            // The same holds for `{Pair(a: 3)}` when only `extend Pair<string>`
+            // writes `to_string`: the instance is `Pair<_>` until the literal
+            // defaults, an open argument fits every header, and the string
+            // block's body was recorded and ran on an integer. `{x:debug}`
+            // looks up `debug` the same way.
+            let open_instance = match &ty {
+                Type::Generic { base, args } => {
+                    args.iter().any(|GenericArg::Type(t)| t.has_unsolved_var())
+                        && (self.types.declares_method_per_instance(*base, "to_string")
+                            || self.types.declares_method_per_instance(*base, "debug"))
+                }
+                _ => false,
+            };
+            if matches!(ty, Type::Var(_)) || open_instance {
                 self.deferred_methods.push(TypeConstraint::HasMethod {
                     ty, method, args, ret, span, call_node,
                 });
@@ -1684,25 +1714,12 @@ impl TypeChecker {
                     // a `Sequence<Vec<i64>>` has no `flatten`, and taking it
                     // anyway left `U` unbound and the items read as sequences
                     // they weren't (#2045).
-                    let settled = generic_args.iter().all(|a| match a {
-                        GenericArg::Type(t) => !self.ctx.apply(t).has_unsolved_var(),
-                    });
-                    // Which block a `Sequence<?U>` fits waits on what `?U`
-                    // turns out to be, often a closure's return type, which is
-                    // settled after the main solve. The retry queue runs then.
-                    if !settled {
-                        self.deferred_methods.push(TypeConstraint::HasMethod {
-                            ty: ty.clone(),
-                            method,
-                            args,
-                            ret,
-                            span,
-                            call_node,
-                        });
-                        return Ok(false);
-                    }
-                    let fits = candidates.iter().copied().find(|m| self.header_fits(m, *base, generic_args));
-                    if fits.is_none() {
+                    let fits: Vec<(&MethodSig, Fit)> = candidates
+                        .iter()
+                        .map(|m| (*m, self.header_fit(m, *base, generic_args)))
+                        .filter(|(_, fit)| *fit != Fit::No)
+                        .collect();
+                    if fits.is_empty() {
                         // The stdlib's runtime table knows the name without
                         // the header, so falling through would accept it.
                         let base_name = self.types.type_name(*base);
@@ -1720,7 +1737,23 @@ impl TypeChecker {
                             span,
                         });
                     }
-                    fits
+                    // Which block a `Sequence<?U>` fits can wait on what `?U`
+                    // turns out to be, often a closure's return type, which is
+                    // settled after the main solve. The retry queue runs then.
+                    // What's known already can decide it: `Two<string, ?>`
+                    // fits `extend Two<string, B>` whatever `?` becomes.
+                    if fits.iter().any(|(_, fit)| *fit == Fit::Open) {
+                        self.deferred_methods.push(TypeConstraint::HasMethod {
+                            ty: ty.clone(),
+                            method,
+                            args,
+                            ret,
+                            span,
+                            call_node,
+                        });
+                        return Ok(false);
+                    }
+                    fits.first().map(|(m, _)| *m)
                 } else {
                     candidates.first().copied()
                 };
@@ -3724,28 +3757,89 @@ impl TypeChecker {
         }
     }
 
+    /// Reports `unsettled_instance` if it applies, remembering the open
+    /// variables so a binding reported for them takes its place. Whether it
+    /// reported.
+    pub(super) fn report_unsettled_instance(&mut self, ty: &Type, names: &[String], used_as: String, span: Span) -> bool {
+        let Some(err) = self.unsettled_instance(ty, names, used_as, span) else { return false };
+        self.errors.push(err);
+        self.unsettled_instance_vars.push((span, open_vars(&self.ctx.apply(ty))));
+        true
+    }
+
+    /// The error for a value whose open type argument still decides which
+    /// block supplies one of `names`: `Opt.Nothing.greet()` with `extend
+    /// Opt<string> { greet }`. Asked once inference is over, so an open
+    /// argument now is an error rather than a pick (#2568). `None` when
+    /// what's known decides it. `used_as` starts the sentence: "`greet` has
+    /// a body".
+    pub(super) fn unsettled_instance(&self, ty: &Type, names: &[String], used_as: String, span: Span) -> Option<TypeError> {
+        let ty = self.resolve_named(&self.ctx.apply(ty));
+        let Type::Generic { base, args } = &ty else { return None };
+        if !ty.has_unsolved_var() || ty.contains(&|t| matches!(t, Type::Error)) {
+            return None;
+        }
+        let (methods, type_params) = match self.types.get(*base) {
+            Some(TypeDef::Struct { methods, type_params, .. })
+            | Some(TypeDef::Enum { methods, type_params, .. })
+            | Some(TypeDef::NominalAlias { methods, type_params, .. }) => (methods, type_params),
+            _ => return None,
+        };
+        let base_name = self.types.type_name(*base).trim().to_string();
+        let mut headers: Vec<(String, bool)> = Vec::new();
+        for name in names {
+            let filed = self.types.filed_methods.get(&(*base, name.clone()));
+            let fits: Vec<(&MethodSig, Fit)> = methods
+                .iter()
+                .filter(|m| m.name == *name || filed.is_some_and(|f| f.contains(&m.name)))
+                .map(|m| (m, self.header_fit(m, *base, args)))
+                .filter(|(_, fit)| *fit != Fit::No)
+                .collect();
+            if !fits.iter().any(|(_, fit)| *fit == Fit::Open) {
+                continue;
+            }
+            for (m, _) in fits {
+                let (pats, concrete) = if m.owner_patterns.is_empty() {
+                    (type_params.clone(), type_params.is_empty())
+                } else {
+                    let is_param = |n: &str| m.header_params.iter().any(|p| p == n) || type_params.iter().any(|p| p == n);
+                    let concrete = !m.owner_patterns.iter().any(|p| p.mentions(&is_param));
+                    (m.owner_patterns.iter().map(|p| p.to_string()).collect(), concrete)
+                };
+                headers.push((format!("{base_name}<{}>", pats.join(", ")), concrete));
+            }
+        }
+        if headers.is_empty() {
+            return None;
+        }
+        headers.sort();
+        headers.dedup();
+        Some(TypeError::UnsettledInstance {
+            ty: base_name,
+            used_as,
+            example: headers.iter().find(|(_, concrete)| *concrete).map(|(h, _)| h.clone()),
+            headers: headers.into_iter().map(|(h, _)| h).collect(),
+            span,
+        })
+    }
+
     /// Does the block's header say more than "any argument" anywhere: a
     /// tuple, a generic, or a concrete type in place of a parameter?
-    fn header_has_shape(sig: &MethodSig) -> bool {
-        sig.owner_patterns.iter().any(|p| match p {
-            TypeExpr::Named { path, args } if args.is_empty() && path.len() == 1 => {
-                !sig.header_params.iter().any(|p| *p == path[0])
-            }
-            _ => true,
-        })
+    pub(super) fn header_has_shape(sig: &MethodSig) -> bool {
+        sig.owner_patterns.iter().any(|p| crate::TypeTable::narrows(sig, p))
     }
 
     /// Does this receiver's type arguments fit the header of the block that
     /// declared `sig`? A concrete leaf has to be the argument; a parameter
     /// binds anything.
-    fn header_fits(&self, sig: &MethodSig, base: crate::TypeId, args: &[GenericArg]) -> bool {
+    fn header_fit(&self, sig: &MethodSig, base: crate::TypeId, args: &[GenericArg]) -> Fit {
         let applied: Vec<GenericArg> = args
             .iter()
             .map(|a| match a {
                 GenericArg::Type(t) => GenericArg::Type(Box::new(self.resolve_named(&self.ctx.apply(t)))),
             })
             .collect();
-        self.types.header_fits(sig, base, &applied)
+        self.types.header_fit(sig, base, &applied)
     }
 }
 
@@ -4068,4 +4162,16 @@ fn mentions_param(ty: &Type, name: &str) -> bool {
 /// The type parameters a method signature declares for itself.
 fn own_params(sig: &MethodSig) -> Vec<String> {
     sig.type_params.iter().map(|(n, _)| n.clone()).collect()
+}
+
+/// The inference variables left in `ty`.
+pub(super) fn open_vars(ty: &Type) -> Vec<TypeVarId> {
+    let found = std::cell::RefCell::new(Vec::new());
+    ty.contains(&|t| {
+        if let Type::Var(v) = t {
+            found.borrow_mut().push(*v);
+        }
+        false
+    });
+    found.into_inner()
 }

@@ -39,15 +39,14 @@ fn literal_fits(kind: super::inference::LiteralKind, ty: &Type) -> bool {
 }
 
 impl TypeChecker {
-    pub(super) fn solve_constraints(&mut self) {
+    /// Solve what can be solved now and keep the rest waiting: no last
+    /// attempts and nothing reported as unsolvable. Copies of functions
+    /// checked per call are picked between rounds of this, once their
+    /// arguments' types have reached the call.
+    pub(super) fn propagate_constraints(&mut self) {
         let mut changed = true;
         let mut iterations = 0;
         const MAX_ITERATIONS: usize = 100;
-
-        for carried in std::mem::take(&mut self.carried_coalesce) {
-            self.ctx.add_constraint(carried);
-        }
-
         while changed && iterations < MAX_ITERATIONS {
             changed = false;
             iterations += 1;
@@ -61,6 +60,14 @@ impl TypeChecker {
                 }
             }
         }
+    }
+
+    pub(super) fn solve_constraints(&mut self) {
+        for carried in std::mem::take(&mut self.carried_coalesce) {
+            self.ctx.add_constraint(carried);
+        }
+
+        self.propagate_constraints();
 
         // One last attempt at the shape constraints that only ever wait on
         // another type settling — `??`, `!`, indexing. A constraint that defers
@@ -589,8 +596,21 @@ impl TypeChecker {
         for (ty, method, candidates, span) in waiting {
             self.errors.push(TypeError::AmbiguousConformanceCall { ty, method, candidates, span });
         }
-        // Anything still deferred has nothing left to wait for. Those were
-        // silently dropped before this existed, and reporting them is a
+        // A call on an instance whose argument nothing settled, where that
+        // argument picks the block the method comes from: no telling which
+        // body runs (#2568).
+        for constraint in std::mem::take(&mut self.deferred_methods) {
+            if let TypeConstraint::HasMethod { ty, method, span, .. } = &constraint {
+                let used_as = format!("`{method}` has a body");
+                let (ty, method, span) = (ty.clone(), method.clone(), *span);
+                if self.report_unsettled_instance(&ty, std::slice::from_ref(&method), used_as, span) {
+                    continue;
+                }
+            }
+            self.deferred_methods.push(constraint);
+        }
+        // Anything else still deferred has nothing left to wait for. Those
+        // were silently dropped before this existed, and reporting them is a
         // separate question from reporting a real no-such-method — leave them.
         self.ctx.constraints.clear();
     }
@@ -2108,6 +2128,13 @@ impl TypeChecker {
             if !matches!(found, Type::InterfaceObject { .. } | Type::Error)
                 && self.boxes_as(&found, &interface_name, decl, &args)
             {
+                // `Wrap(v: 7)` is a `Wrap<_>` here, and an open argument fits
+                // every block header, so `Wrap<string> implements Shout`
+                // answered yes. The literal becomes i64 later, and nothing
+                // asked again: the string block's body ran on an integer.
+                if found.has_unsolved_var() {
+                    self.pending_box_checks.push((found, interface_name, decl, args, span));
+                }
                 return Ok(false);
             }
             // A settled value that doesn't implement the interface: say that,
@@ -2360,9 +2387,7 @@ impl TypeChecker {
                 }
                 let mut progress = false;
                 for (arg1, arg2) in a1.iter().zip(a2.iter()) {
-                    if self.unify_generic_arg(arg1, arg2, span)? {
-                        progress = true;
-                    }
+                    progress |= self.unify_generic_arg(arg1, arg2, span).map_err(|e| lengths_as_whole(e, &t1, &t2))?;
                 }
                 Ok(progress)
             }
@@ -2379,9 +2404,7 @@ impl TypeChecker {
             {
                 let mut progress = false;
                 for (arg1, arg2) in ga.iter().zip(ua.iter()) {
-                    if self.unify_generic_arg(arg1, arg2, span)? {
-                        progress = true;
-                    }
+                    progress |= self.unify_generic_arg(arg1, arg2, span).map_err(|e| lengths_as_whole(e, &t1, &t2))?;
                 }
                 Ok(progress)
             }
@@ -3131,5 +3154,19 @@ impl TypeChecker {
             // Signed into unsigned: negatives have nowhere to go.
             (true, false) => false,
         }
+    }
+}
+
+/// Two lengths that differ are reported as the types that hold them, as
+/// arrays are: "expected `4`, found `3`" named neither `Buf<4>` nor `Buf<3>`.
+fn lengths_as_whole(e: TypeError, whole1: &Type, whole2: &Type) -> TypeError {
+    match e {
+        TypeError::Mismatch { expected: Type::Len(_), found: Type::Len(_), span, .. } => TypeError::Mismatch {
+            expected: whole1.clone(),
+            found: whole2.clone(),
+            span,
+            convert: Default::default(),
+        },
+        e => e,
     }
 }

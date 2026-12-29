@@ -124,6 +124,9 @@ pub struct MonoProgram {
     /// Type -> its own `debug`, where a derived debug renders a value of it
     /// as a part: a field, a payload, an element (std.fmt/G3, #2420).
     pub own_debugs: HashMap<rask_types::Type, FuncId>,
+    /// Element type -> its `clone`, where a fixed array's clone (or a `Vec`
+    /// made from a held array) runs each element's own (type.generics/CL1).
+    pub elem_clones: HashMap<rask_types::Type, FuncId>,
     /// Every vtable the program boxes into, by (concrete type, interface).
     /// The one place a vtable's name and slots are decided; lowering points a
     /// box at an entry and codegen builds the data from it.
@@ -1097,6 +1100,7 @@ pub fn monomorphize(
         custom_decodes: mono.custom_decodes,
         custom_encodes: mono.custom_encodes,
         own_debugs: mono.own_debugs,
+        elem_clones: mono.elem_clones,
         vtables: mono.vtables,
         written_slots: mono.written_slots,
         symbols: mono.symbols,
@@ -1363,6 +1367,7 @@ mod tests {
             c_macro_bodies: std::collections::HashMap::new(),
             resolutions: std::collections::HashMap::new(),
             body_locals: std::collections::HashMap::new(),
+            pattern_bindings: std::collections::HashMap::new(),
             statement_symbols: std::collections::HashMap::new(),
             types: rask_check::TypeTable::new(rask_ast::Target::LP64),
             node_types: std::collections::HashMap::new(),
@@ -1378,6 +1383,8 @@ mod tests {
             catch_block_errors: HashMap::new(),
             arm_widenings: std::collections::HashMap::new(),
             link_symbols: std::collections::HashMap::new(),
+            gradual: Default::default(),
+            comptime_params: std::collections::HashSet::new(),
             entry: None,
             conformance_disambiguation: std::collections::HashMap::new(),
             conformance_interfaces: std::collections::HashMap::new(),

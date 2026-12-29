@@ -94,9 +94,9 @@ impl TypeChecker {
             match &def {
                 // A generic type's methods are written once over its
                 // parameters and instantiated like hand-written ones. Its
-                // derived `eq`, `hash` or `compare` never reads a bare `T`
-                // (`auto_derive_interfaces` gives none to a type whose fields
-                // need it), but a field like `Vec<string>` still needs its own
+                // derived `eq`, `hash` or `compare` reads a bare `T` only
+                // where `T` has one (`derive_bounds`), and a field like
+                // `Vec<string>` still needs its own
                 // `eq`: left structural, codegen compared the vectors by
                 // pointer, and two equal values were unequal. Without a
                 // written `clone`, native copied the value in place and freed
@@ -118,7 +118,7 @@ impl TypeChecker {
                         }
                         if !fields.is_empty() && derived(methods, "compare") {
                             let body = self.struct_compare(fields);
-                            written.push(self.method("compare", true, "Ordering", body));
+                            written.extend(self.compare_family(methods, body));
                         }
                         if derived(methods, "clone") {
                             let body = self.struct_clone(name, fields, params);
@@ -141,7 +141,7 @@ impl TypeChecker {
                         }
                         if variants.iter().any(|(_, tys)| !tys.is_empty()) && derived(methods, "compare") {
                             let body = self.enum_compare(id, name, variants);
-                            written.push(self.method("compare", true, "Ordering", body));
+                            written.extend(self.compare_family(methods, body));
                         }
                         if derived(methods, "clone") {
                             let body = self.enum_clone(id, name, variants, params);
@@ -164,7 +164,7 @@ impl TypeChecker {
                     }
                     if !fields.is_empty() && derived(methods, "compare") {
                         let body = self.struct_compare(fields);
-                        written.push(self.method("compare", true, "Ordering", body));
+                        written.extend(self.compare_family(methods, body));
                     }
                     if has_body && derived(methods, "clone") {
                         let body = self.struct_clone(name, fields, &[]);
@@ -188,7 +188,7 @@ impl TypeChecker {
                     // writes it (#1774).
                     if variants.iter().any(|(_, tys)| !tys.is_empty()) && derived(methods, "compare") {
                         let body = self.enum_compare(id, name, variants);
-                        written.push(self.method("compare", true, "Ordering", body));
+                        written.extend(self.compare_family(methods, body));
                     }
                     if derived(methods, "clone") {
                         let body = self.enum_clone(id, name, variants, &[]);
@@ -200,10 +200,13 @@ impl TypeChecker {
             if written.is_empty() {
                 continue;
             }
-            // `eq`, `hash` and `clone` have a body now, and a call to one is a
+            // Every method written here has a body now, and a call to one is a
             // call: `Structural` is what lowering reads as "no body, do it in
-            // place". `compare` stays structural; `<` on a struct still lowers
-            // through it.
+            // place". That includes `compare` and its four operators, so `<`
+            // on a struct runs the derived `compare`, which asks each field
+            // its own order. Done in place, `<` walked the fields with the
+            // primitive comparison and ignored a field's hand-written
+            // `compare` (#2492).
             let names: Vec<String> = written.iter().map(|f| f.name.clone()).collect();
             if let Some(TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. }) =
                 self.types.get_mut(id)
@@ -211,9 +214,7 @@ impl TypeChecker {
                 for m in methods.iter_mut() {
                     if let Some(f) = written.iter().find(|f| f.name == m.name) {
                         m.decl = Some(f.id);
-                        if m.name != "compare" {
-                            m.origin = rask_types::MethodOrigin::Derived;
-                        }
+                        m.origin = rask_types::MethodOrigin::Derived;
                     }
                 }
             }
@@ -247,6 +248,38 @@ impl TypeChecker {
             self.pending_derived.push((decl, Some(id)));
         }
         self.derive_span = SP;
+    }
+
+    /// The derived `compare` with the body given, and the `lt`, `le`, `gt`
+    /// and `ge` the type derives with it, each asking `compare`:
+    /// `return self.compare(other) == Ordering.Less`. A type that writes any
+    /// of the four keeps its own; `auto_derive_interfaces` gave it no sig.
+    fn compare_family(&mut self, methods: &[rask_types::MethodSig], body: Vec<Stmt>) -> Vec<FnDecl> {
+        let mut family = vec![self.method("compare", true, "Ordering", body)];
+        // `le` is "not Greater": `op` writes `!=` as a bare `eq` call, so the
+        // negation is spelled out here.
+        for (name, negate, answer) in [
+            ("lt", false, "Less"),
+            ("le", true, "Greater"),
+            ("gt", false, "Greater"),
+            ("ge", true, "Less"),
+        ] {
+            if !methods.iter().any(|m| m.name == name && m.origin == rask_types::MethodOrigin::Structural) {
+                continue;
+            }
+            let (a, b) = (self.ident("self"), self.ident("other"));
+            let order = self.method_call(a, "compare", vec![b]);
+            let answer = self.ordering(answer);
+            let same = self.op(order, BinOp::Eq, answer);
+            let test = if negate {
+                self.expr(ExprKind::Unary { op: rask_ast::expr::UnaryOp::Not, operand: Box::new(same) })
+            } else {
+                same
+            };
+            let ret = self.ret(test);
+            family.push(self.method(name, true, "bool", vec![ret]));
+        }
+        family
     }
 
     /// `return self.a == other.a && self.b == other.b`
@@ -304,12 +337,30 @@ impl TypeChecker {
     ///   so a derived `compare` that went through `<` called NaN equal to
     ///   everything and sorted a vector holding one out of order.
     fn compare_step(&mut self, a: Expr, b: Expr, ty: &Type) -> Vec<Stmt> {
+        // A tuple naming the generic type's parameter has no function (see
+        // `eq_of`): its parts are compared in turn, in place.
+        if let Type::Tuple(elems) = ty {
+            if !is_concrete(ty) {
+                let mut steps = Vec::new();
+                for (i, t) in elems.iter().enumerate() {
+                    let (x, y) = (self.field(a.clone(), &i.to_string()), self.field(b.clone(), &i.to_string()));
+                    steps.extend(self.compare_step(x, y, t));
+                }
+                return steps;
+            }
+        }
         let order = match ty {
             Type::Tuple(_) => self
                 .wrapper_fns(ty)
                 .compare
                 .map(|cmp| self.call_wrapper(&cmp, vec![a.clone(), b.clone()])),
             Type::F32 | Type::F64 => Some(self.method_call(a.clone(), "compare", vec![b.clone()])),
+            // A field naming the parameter may be a float at some instance, so
+            // `<`/`>` would read NaN as equal to everything there: its own
+            // `compare` decides, as for a float field.
+            _ if !is_concrete(ty) && !Self::is_wrapper(ty) => {
+                Some(self.method_call(a.clone(), "compare", vec![b.clone()]))
+            }
             _ => None,
         };
         if let Some(order) = order {
@@ -590,16 +641,45 @@ impl TypeChecker {
                         // the stdlib does: `Color.Red` in `terminal.Color`'s
                         // `eq` is the stdlib's `Color`, whatever the program
                         // calls `Color`.
-                        let outer = self.current_self_type.replace(Type::Named(id));
                         let outer_mode = self.types.stdlib_mode;
                         let outer_pkg = self.types.package;
                         self.types.stdlib_mode = matches!(self.types.declared_by(id), TypeOwner::Stdlib);
                         self.types.package = self.types.type_package(id);
                         let params = super::declarations::header_type_params(&imp, &self.types);
-                        self.with_type_params(params, |this| {
-                            for m in &imp.methods {
+                        // A derived `eq` over a `T` field calls `T`'s `eq`,
+                        // which it may: it exists only where `T: Equal`
+                        // (`derive_bounds`). The body is checked under that
+                        // condition, as a written `where` would put it.
+                        let conditions: Vec<_> = match self.types.get(id) {
+                            Some(TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. }) => imp
+                                .methods
+                                .iter()
+                                .map(|f| {
+                                    methods
+                                        .iter()
+                                        .find(|m| m.name == f.name)
+                                        .map(|m| m.owner_bounds.iter().cloned().collect())
+                                        .unwrap_or_default()
+                                })
+                                .collect(),
+                            _ => vec![std::collections::HashMap::new(); imp.methods.len()],
+                        };
+                        // The type's own declared bounds hold in every
+                        // method too: `BufferedReader<R: Reader>`'s derived
+                        // `eq` still knows `R: Reader`.
+                        let declared = self.declared_bounds_for_header(&imp);
+                        let outer = self.with_type_params(params, |this| {
+                            let me = this.own_self_type(id);
+                            let outer = this.current_self_type.replace(me);
+                            for (m, mut bounds) in imp.methods.iter().zip(conditions) {
+                                for (p, b) in &declared {
+                                    bounds.entry(p.clone()).or_default().extend(b.iter().cloned());
+                                }
+                                this.current_impl_type_param_bounds = bounds;
                                 this.check_fn(m);
                             }
+                            this.current_impl_type_param_bounds = std::collections::HashMap::new();
+                            outer
                         });
                         self.types.stdlib_mode = outer_mode;
                         self.types.package = outer_pkg;
@@ -1182,6 +1262,13 @@ impl TypeChecker {
     /// `a == b` for two values of `ty`, as the derived code spells it: through
     /// the wrapper's function when it has one, otherwise the operator.
     fn eq_of(&mut self, a: Expr, b: Expr, ty: &Type) -> Expr {
+        // A wrapper naming the generic type's own parameter (`T?`, `(T,
+        // string)`) has no function: those are written per concrete type. It
+        // is spelled out in place, and each `T` part calls the instance's own
+        // `eq`.
+        if Self::is_wrapper(ty) && !is_concrete(ty) {
+            return self.eq_by_shape(a, b, ty);
+        }
         if Self::is_wrapper(ty) && Self::wrapper_needs_fns(ty) {
             if let Some(eq) = self.wrapper_fns(ty).eq {
                 return self.call_wrapper(&eq, vec![a, b]);
@@ -1197,6 +1284,10 @@ impl TypeChecker {
 
     /// The hash of a value of `ty`. A wrapper has no `.hash()`.
     fn hash_of(&mut self, v: Expr, ty: &Type) -> Expr {
+        // Spelled out in place when it names a parameter, as in `eq_of`.
+        if Self::is_wrapper(ty) && !is_concrete(ty) {
+            return self.hash_by_shape(v, ty);
+        }
         if Self::is_wrapper(ty) {
             if let Some(hash) = self.wrapper_fns(ty).hash {
                 return self.call_wrapper(&hash, vec![v]);

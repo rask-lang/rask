@@ -24,6 +24,46 @@ Circle implements Shape {
     }
 }
 
+// `clone` is no different: one that returns `Self` isn't callable through
+// the box (#2550). One that returns `any Named` is.
+interface Named {
+    func name(self) -> string
+    func clone(self) -> Self
+}
+
+interface Boxed {
+    func name(self) -> string
+    func clone(self) -> any Boxed
+}
+
+struct Dog {
+    n: i64
+}
+
+Dog implements Named {
+    func name(self) -> string {
+        return "dog {self.n}"
+    }
+
+    func clone(self) -> Dog {
+        return Dog(n: self.n)
+    }
+}
+
+struct Cat {
+    n: i64
+}
+
+Cat implements Boxed {
+    func name(self) -> string {
+        return "cat {self.n}"
+    }
+
+    func clone(self) -> any Boxed {
+        return Cat(n: self.n)
+    }
+}
+
 func main() {
     let c = Circle(r: 1.0)
     println(c.scaled(2.0).area())
@@ -31,4 +71,10 @@ func main() {
     println(s.area())
     // ERROR: what type would `bigger` be? [E0332]
     let bigger = s.scaled(2.0)
+
+    let d: any Named = Dog(n: 1)
+    // ERROR: `clone` returns `Self` too [E0332]
+    let other = d.clone()
+    let b: any Boxed = Cat(n: 1)
+    println(b.clone().name())
 }

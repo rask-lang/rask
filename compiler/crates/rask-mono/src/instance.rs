@@ -89,8 +89,28 @@ impl<'a> Instance<'a> {
                 let recv = self.typed.types.dispatch_receiver(&recv, &method);
                 rask_check::Callee::Method { recv, method, package, body }
             }
+            // A call on a type over this function's parameters, `b.clone()`
+            // with `b: Bx<T>`: the checker could only name the body every
+            // `Bx` has, the derived one. This instance's `Bx<i64>` may have
+            // its own, written in `extend Bx<i64>`, and that is the one a
+            // call on a `Bx<i64>` runs anywhere else.
+            rask_check::Callee::Method { recv, method, package, body: Some(body) }
+                if self.receiver_was_generic(id) =>
+            {
+                let body = self.typed.types.method_body(&recv, &method, package.as_deref()).unwrap_or(body);
+                rask_check::Callee::Method { recv, method, package, body: Some(body) }
+            }
             callee => callee,
         })
+    }
+
+    /// The receiver the checker recorded for the call at `id` changes under
+    /// this instance's type arguments.
+    fn receiver_was_generic(&self, id: NodeId) -> bool {
+        match self.typed.call_targets.get(&id) {
+            Some(rask_check::Callee::Method { recv, .. }) => self.ty(recv).is_some_and(|t| t != *recv),
+            _ => false,
+        }
     }
 
     fn dispatch(&self, id: NodeId) -> Option<rask_check::Callee> {

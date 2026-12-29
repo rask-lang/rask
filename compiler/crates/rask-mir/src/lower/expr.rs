@@ -359,20 +359,17 @@ impl<'a> MirLowerer<'a> {
     /// somebody wrote, or one the checker derived and wrote (`eq`, `hash`,
     /// `clone`). A `Structural` method has no body, and the call is answered
     /// in place.
+    ///
+    /// Asked of this instance: a method written in `extend Gx<i64>` is filed
+    /// under a name of its own (`clone__i64`) and is `Gx<i64>`'s alone.
+    /// Matched by plain name across the declaration, `g.clone()` on a
+    /// `Gx<i64>` missed that body and copied the fields (#2464).
     fn receiver_declares_method(&self, call: rask_ast::NodeId, method: &str) -> bool {
-        self.ctx
-            .call_targets
-            .get(&call)
-            .and_then(|target| target.recv_type_id())
-            .and_then(|id| self.ctx.type_defs.get(id))
-            .is_some_and(|def| match def {
-                rask_types::TypeDef::Struct { methods, .. }
-                | rask_types::TypeDef::Enum { methods, .. }
-                | rask_types::TypeDef::NominalAlias { methods, .. } => {
-                    methods.iter().any(|m| m.name == method && m.origin.has_body())
-                }
-                _ => false,
-            })
+        let Some(target) = self.ctx.call_targets.get(&call) else { return false };
+        let rask_check::Callee::Method { recv, .. } = &*target else { return false };
+        target.recv_type_id().is_some()
+            && rask_check::reflect::instance_method(self.ctx.type_defs, recv, method)
+                .is_some_and(|m| m.origin.has_body())
     }
 
     /// Is this receiver a Copy scalar — a number, a bool, a char?
@@ -475,7 +472,20 @@ impl<'a> MirLowerer<'a> {
         if !matches!(elem, MirType::Struct(_) | MirType::Enum(_)) {
             return None;
         }
-        let callee = self.ctx.method_on(&self.ctx.declared_type(&elem)?, "compare")?;
+        // The checked element type names the instance (`Bx<string>`); a
+        // generic layout's key may still read `Bx<T>`.
+        let checked = match self.checked_type_of(object) {
+            Some(Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. }) => match args.first() {
+                Some(rask_types::GenericArg::Type(t)) => Some((**t).clone()),
+                None => None,
+            },
+            _ => None,
+        };
+        let recv = match checked {
+            Some(t) => t,
+            None => self.ctx.declared_type(&elem)?,
+        };
+        let callee = self.ctx.method_on(&recv, "compare")?;
         self.signature(&callee).is_some().then_some(callee)
     }
 
@@ -1472,7 +1482,7 @@ impl<'a> MirLowerer<'a> {
         let mut aggregate_mutate_params = Vec::with_capacity(params.len());
         for p in params {
             let ty = self.ctx.type_to_mir(&p.ty);
-            let (scalar, aggregate) = super::mutate_param_passing(p.mode, "", &ty);
+            let (scalar, aggregate) = super::mutate_param_passing(p.mode, false, &ty);
             scalar_mutate_params.push(scalar);
             aggregate_mutate_params.push(aggregate);
         }
@@ -2405,7 +2415,8 @@ impl<'a> MirLowerer<'a> {
                 .unwrap_or_else(|| crate::fallback::unknown_type("lower/expr:2073"));
             let result_local = self.emit_option_payload(val, payload_ty.clone(), is_niche);
             let checked_payload = self.ctx.lookup_raw_type(expr.id);
-            self.note_forced_part(inner, result_local, checked_payload.as_deref(), expr.span);
+            let shown = format!("{}!", Self::place_text(inner));
+            self.note_forced_part(inner, result_local, checked_payload.as_deref(), expr.span, shown);
             Ok((MirOperand::Local(result_local), payload_ty))
         }
 
@@ -3818,9 +3829,9 @@ impl<'a> MirLowerer<'a> {
             ExprKind::OptionalField { .. } => ty.as_option().unwrap_or(&ty),
             _ => &ty,
         };
-        // A linear field moves out with what it owes, and a link copies. A
-        // field of type `T` is judged by the generic body, which can't tell.
-        if !self.ctx.declared_moves(expr.id) || self.ctx.is_copy(read) || self.ctx.type_defs.is_linear_value(&ty) || self.ctx.is_link_type(&ty) {
+        // A link copies. A field of type `T` is judged by the generic body,
+        // which can't tell.
+        if !self.ctx.declared_moves(expr.id) || self.ctx.is_copy(read) || self.ctx.is_link_type(&ty) {
             return;
         }
         // The receiver of a `.clone()` that is a byte copy stands in for the
@@ -3857,6 +3868,11 @@ impl<'a> MirLowerer<'a> {
                 self.builder.note_view(*t, view);
                 self.expr_views.insert(expr.id, *t);
             }
+            return;
+        }
+        // A linear field of a variable moves out with what it owes. Of an
+        // element it can't: the container still frees it (#2527).
+        if self.ctx.type_defs.is_linear_value(&ty) {
             return;
         }
         // `IoError.Eof` names a variant, not a variable's field.
@@ -5670,11 +5686,22 @@ impl<'a> MirLowerer<'a> {
                 // whichever side it came from. So each side that copies takes
                 // its references here, and the result owns what it holds on
                 // both paths.
+                let inner = self.ctx.lookup_raw_type(value.id).and_then(|t| t.as_option().cloned());
                 if self.reads_borrowed_storage(value) {
-                    let inner = self.ctx.lookup_raw_type(value.id).and_then(|t| t.as_option().cloned());
-                    if let Some(inner) = inner {
-                        self.retain_bound_copy(payload, &inner);
+                    if let Some(inner) = &inner {
+                        self.retain_bound_copy(payload, inner);
                     }
+                }
+                // A payload that isn't Copy has no copy to take: on the
+                // present path the result is the left side's own storage,
+                // as `o!` is. Out of a borrowed `o` that is the caller's,
+                // so returning it or giving it to a `take` is two owners
+                // (`return o ?? fresh()` freed the caller's value at its
+                // second release, #2547).
+                if let Some(inner) = inner.filter(|t| !self.ctx.is_copy(t)) {
+                    // In parentheses, so a fix that appends `.clone()` reads right.
+                    let shown = format!("({} ?? …)", Self::place_text(value));
+                    self.note_forced_part(value, payload, Some(&inner), expr.span, shown);
                 }
                 payload
             };
@@ -6009,6 +6036,8 @@ impl<'a> MirLowerer<'a> {
             // sits, so a write through it is a write to the element.
             let mut placed: Vec<PlacedElement> = Vec::new();
             let mut holds = Vec::new();
+            let mut array_holds = Vec::new();
+            let mut part_holds = Vec::new();
             for binding in bindings {
                 // An element of a value this frame can't write is read-only,
                 // as the checker binds it.
@@ -6054,9 +6083,20 @@ impl<'a> MirLowerer<'a> {
                 // A fixed-array element (`with rs[1]`, `with h.rooms[0]`) is
                 // named where it sits too. Read as a value it was a copy, and
                 // the body's writes never reached the array.
+                // The block holds the array by its own bytes, as a `for mutate`
+                // walk does, so handing the element or a linear part of it on
+                // is caught: `with c[0] as s { v.push(s.h) }` freed the box
+                // once in the vector and again with the array.
                 let array_element = match &binding.source.kind {
                     ExprKind::Index { object, .. } if element.is_none() && self.is_fixed_array(object) => {
-                        self.place_addr(&binding.source)?
+                        let array = self.place_addr(object)?;
+                        let found = self.place_addr(&binding.source)?;
+                        if let (Some((array_addr, array_ty)), Some(_)) = (array, &found) {
+                            let at = self.offset_address(array_addr, MirOperand::Constant(MirConst::Int(0)));
+                            let size = rask_layout::size_of(&array_ty, self.ctx.target());
+                            array_holds.push((at, size));
+                        }
+                        found
                     }
                     _ => None,
                 };
@@ -6076,6 +6116,9 @@ impl<'a> MirLowerer<'a> {
                     }
                     (None, Some((addr, elem_ty))) => {
                         let local = self.builder.alloc_local(binding.name.clone(), elem_ty.clone());
+                        if let Some((at, size)) = array_holds.pop() {
+                            part_holds.push((at, size, Self::held_name(&binding.source), binding.source.span, (local, binding.name.clone())));
+                        }
                         self.locals.insert(binding.name.clone(), (local, elem_ty));
                         if read_only {
                             self.read_only_withs.insert(local);
@@ -6102,10 +6145,14 @@ impl<'a> MirLowerer<'a> {
             self.emit_with_alias_check(&placed);
             let opened = placed.len();
             self.open_with_elements.extend(placed);
-            let holds: Vec<usize> = holds
-                .into_iter()
-                .map(|(c, name, at, b)| self.builder.open_hold(c, None, name, crate::HoldForm::With, at, Some(b)))
-                .collect();
+            let mut opened_holds = Vec::new();
+            for (c, name, at, b) in holds {
+                opened_holds.push(self.builder.open_hold(c, None, name, crate::HoldForm::With, at, Some(b)));
+            }
+            for (c, size, name, at, b) in part_holds {
+                opened_holds.push(self.builder.open_hold(c, Some((0, size)), name, crate::HoldForm::With, at, Some(b)));
+            }
+            let holds = opened_holds;
             let lent = self.lend_captured_elements(bindings, body);
             let value = self.lower_block(body);
             // Leaving normally: stop each cleanup and release here. A body
@@ -7332,10 +7379,25 @@ impl<'a> MirLowerer<'a> {
                                 // the view an array method borrows, cloned.
                                 let (arr_op, arr_ty) = self.lower_expr(&args[0].expr)?;
                                 if let Some((view, _)) = self.array_receiver_as_vec(&arr_op, &arr_ty) {
+                                    // Each element through its own clone where
+                                    // that runs program code: `Vec.clone` on the
+                                    // view, which monomorphization queued
+                                    // (type.generics/CL1). Otherwise the
+                                    // runtime's copy does the same in one call.
+                                    let own = self.ctx.lookup_raw_type(expr.id).and_then(|made| {
+                                        if self.ctx.type_defs.clones_by_runtime_copy(&made) {
+                                            return None;
+                                        }
+                                        self.ctx.elem_clones.get(&self.ctx.type_defs.resolve_type_names(&made)).copied()
+                                    });
+                                    let func = match own {
+                                        Some(own) => self.ctx.call_func(own),
+                                        None => FunctionRef::native("Vec_copy_clone".to_string()),
+                                    };
                                     let vec_local = self.builder.alloc_temp(MirType::Ptr);
                                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                                         dst: Some(vec_local),
-                                        func: FunctionRef::native("Vec_clone".to_string()),
+                                        func,
                                         args: vec![view],
                                     }));
                                     return Ok(Some((MirOperand::Local(vec_local), MirType::Ptr)));
@@ -7785,6 +7847,23 @@ impl<'a> MirLowerer<'a> {
         let program = match self.ctx.call_target(expr.id) {
             Some(crate::Callee::Func(id)) => Some(id),
             _ => None,
+        };
+        // `Vec.clone` and `Map.clone` are Rask loops calling each element's
+        // own clone (type.generics/CL1). Where none of those runs program
+        // code, the runtime's one-pass copy makes the same container: call
+        // that, under the stdlib's `copy_clone`.
+        // Monomorphization queued no `Vec_clone` copy for such an element
+        // type, so inside a generic instance there may be no target at all.
+        let (program, qualified_name) = if method == "clone"
+            && matches!(qualified_name.as_str(), "Vec_clone" | "Map_clone")
+            && self
+                .ctx
+                .lookup_raw_type(object.id)
+                .is_some_and(|ty| self.ctx.type_defs.clones_by_runtime_copy(&ty))
+        {
+            (None, format!("{}_copy_clone", qualified_name.trim_end_matches("_clone")))
+        } else {
+            (program, qualified_name)
         };
         let declared = program.is_none().then(|| rask_stdlib::mir_metadata::lookup(&qualified_name)).flatten();
 
@@ -12280,7 +12359,7 @@ impl<'a> MirLowerer<'a> {
                 obj_op.clone(),
                 MirType::Ptr,
             ))),
-            "clone" => Ok(Some(self.lower_array_clone(object, obj_op, obj_ty))),
+            "clone" => self.lower_array_clone(object, obj_op, obj_ty).map(Some),
             _ => Ok(None),
         }
     }
@@ -12293,7 +12372,12 @@ impl<'a> MirLowerer<'a> {
     /// borrowed view it builds over the source for read-only methods. The
     /// "clone" was then released as if it owned the strings, so the source's
     /// went with it and read back empty (#1453).
-    fn lower_array_clone(&mut self, object: &Expr, obj_op: &MirOperand, obj_ty: &MirType) -> TypedOperand {
+    fn lower_array_clone(
+        &mut self,
+        object: &Expr,
+        obj_op: &MirOperand,
+        obj_ty: &MirType,
+    ) -> Result<TypedOperand, LoweringError> {
         let MirType::Array { elem, len } = obj_ty else {
             unreachable!("try_lower_array_intrinsic matched an array");
         };
@@ -12311,6 +12395,25 @@ impl<'a> MirLowerer<'a> {
             _ => obj_ty.clone(),
         };
         let result = self.builder.alloc_temp(kept_ty.clone());
+        // An element whose clone runs program code is cloned by it, each in
+        // turn (type.generics/CL1): copying its bytes skipped a `clone` the
+        // element's type wrote (#2493).
+        let checked_elem = match self.ctx.node_types.get(&object.id).map(std::borrow::Cow::into_owned) {
+            Some(rask_types::Type::Array { elem, .. }) => Some(*elem),
+            _ => None,
+        };
+        if let (Some(checked), MirType::Array { elem: kept_elem, .. }) = (checked_elem, &kept_ty) {
+            if self.ctx.type_defs.clone_runs_program_code(&checked) {
+                let kept_elem = (**kept_elem).clone();
+                // Filled only by stores of fresh clones, as an array literal
+                // is: zeroed first, which is what tells the free pass the
+                // frame owns the copy. Without it nothing dropped the copy and
+                // every element clone leaked.
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: result }));
+                self.clone_elems_into(obj_op, result, 0, &kept_elem, &checked, *len)?;
+                return Ok((MirOperand::Local(result), kept_ty));
+            }
+        }
         // Copied as raw words wherever the element is word-sized, which is
         // every element that can hold anything: a word local isn't a string
         // to the free pass, so the retain below is the only one taken. Copied
@@ -12337,7 +12440,7 @@ impl<'a> MirLowerer<'a> {
                 }));
             }
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::RcIncContents { local: result, for_hand_off: false }));
-            return (MirOperand::Local(result), kept_ty);
+            return Ok((MirOperand::Local(result), kept_ty));
         }
         // A narrower element is a scalar and owns nothing.
         for i in 0..*len {
@@ -12358,7 +12461,62 @@ impl<'a> MirLowerer<'a> {
                 field: None,
             }));
         }
-        (MirOperand::Local(result), kept_ty)
+        Ok((MirOperand::Local(result), kept_ty))
+    }
+
+    /// Clone `len` elements of the array at `src` into `dst` from byte
+    /// `offset`, each through its own type's `clone`. An element that is an
+    /// array itself is walked the same way. Monomorphization queued each
+    /// element type's clone (`rask_mono::MonoProgram::elem_clones`).
+    fn clone_elems_into(
+        &mut self,
+        src: &MirOperand,
+        dst: crate::LocalId,
+        offset: u32,
+        elem: &MirType,
+        checked: &rask_types::Type,
+        len: u32,
+    ) -> Result<(), LoweringError> {
+        let size = rask_layout::size_of(elem, self.ctx.target());
+        for i in 0..len {
+            let slot = self.builder.alloc_temp(elem.clone());
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: slot,
+                rvalue: MirRValue::Field {
+                    base: src.clone(),
+                    field_index: i,
+                    byte_offset: Some(i * size),
+                    access: FieldAccess::for_field(elem, size),
+                },
+            }));
+            let at = offset + i * size;
+            if let (rask_types::Type::Array { elem: inner, .. }, MirType::Array { elem: inner_mir, len: inner_len }) =
+                (checked, elem)
+            {
+                self.clone_elems_into(&MirOperand::Local(slot), dst, at, inner_mir, inner, *inner_len)?;
+                continue;
+            }
+            let key = self.ctx.type_defs.resolve_type_names(checked);
+            let Some(own) = self.ctx.elem_clones.get(&key).copied() else {
+                return Err(LoweringError::InvalidConstruct(format!(
+                    "array clone: no `clone` was queued for element type `{key:?}`"
+                )));
+            };
+            let cloned = self.builder.alloc_temp(elem.clone());
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: Some(cloned),
+                func: self.ctx.call_func(own),
+                args: vec![MirOperand::Local(slot)],
+            }));
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
+                addr: dst,
+                offset: at,
+                value: MirOperand::Local(cloned),
+                store_size: size,
+                field: None,
+            }));
+        }
+        Ok(())
     }
 
     /// Method call on `any Interface` -> vtable dispatch.
@@ -12408,7 +12566,7 @@ impl<'a> MirLowerer<'a> {
                             .lookup_raw_type(arg.expr.id)
                             .map(|t| self.ctx.type_to_mir(&t))
                             .unwrap_or(MirType::Ptr);
-                        let (scalar, aggregate) = super::mutate_param_passing(mode, "", &ty);
+                        let (scalar, aggregate) = super::mutate_param_passing(mode, false, &ty);
                         sig.scalar_mutate_params.push(scalar);
                         sig.aggregate_mutate_params.push(aggregate);
                         arg_tys.push(ty);

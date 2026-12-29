@@ -52,20 +52,24 @@ impl TypeChecker {
             return Some(Type::Generic { base: type_id, args });
         }
 
-        // Check if the struct/enum has type params
-        let has_type_params = self.types.get(type_id).is_some_and(|def| !def.type_params().is_empty());
+        Some(self.own_self_type(type_id))
+    }
 
-        if has_type_params {
-            // Build generic args from the struct's type params
-            let args = self.types.get(type_id).map(|def| {
-                def.type_params().iter().map(|p| {
-                    GenericArg::Type(Box::new(Type::UnresolvedNamed(p.clone())))
-                }).collect::<Vec<_>>()
-            }).unwrap_or_default();
-            Some(Type::Generic { base: type_id, args })
-        } else {
-            Some(Type::Named(type_id))
+    /// `Self` inside a type's own body: the type over its own parameters,
+    /// `Shape<N>` for `enum Shape<comptime N>`, plain `Named` for a type
+    /// without any. Typed bare `Shape`, an instance had nothing to fill `N`
+    /// from, and a payload `[i64; N]` reached lowering with no length (#2498).
+    /// Built from the id, never the name: the name may be a program type's.
+    pub(super) fn own_self_type(&self, type_id: rask_types::TypeId) -> Type {
+        let params = self.types.get(type_id).map(|def| def.type_params().to_vec()).unwrap_or_default();
+        if params.is_empty() {
+            return Type::Named(type_id);
         }
+        let args = params
+            .into_iter()
+            .map(|p| GenericArg::Type(Box::new(Type::UnresolvedNamed(p))))
+            .collect();
+        Type::Generic { base: type_id, args }
     }
 
     /// The inverse of `resolve_named`, for diagnostics: a `Named(TypeId)`
@@ -404,6 +408,15 @@ impl TypeChecker {
                 on_type,
                 span,
                 scope: self.types.type_param_scope.clone(),
+                param_bounds: self
+                    .types
+                    .type_params_in_scope()
+                    .into_iter()
+                    .map(|p| {
+                        let declared = self.current_type_param_bounds.get(&p).cloned().unwrap_or_default();
+                        (p, declared)
+                    })
+                    .collect(),
             });
         }
     }

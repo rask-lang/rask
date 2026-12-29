@@ -343,6 +343,14 @@ struct Frame<'a> {
     /// value's size. The callee writes through it by vtable, which
     /// `replaces` can't follow, so the call writes all of it.
     lends: HashMap<LocalId, (LocalId, u32)>,
+    /// An optional or result built around a view, mapped to the view it
+    /// wraps: a payload read out of it is that view, still where it was.
+    /// `let o: Heap<Item>? = c[0]` then `v.push(o!)` hands on `c[0]`, which
+    /// `c` still frees (#2489). Not an optional that is itself a view
+    /// (`m.r` of a borrowed `m`): its payload is judged on its own type.
+    wraps_view: HashMap<LocalId, LocalId>,
+    /// A payload read, mapped to the optional or result it reads.
+    payload_of: HashMap<LocalId, LocalId>,
 }
 
 impl<'a> Frame<'a> {
@@ -362,7 +370,8 @@ impl<'a> Frame<'a> {
         }
         let once = |l: LocalId| defs.get(&l) == Some(&1);
         let named = |l: LocalId| func.locals.iter().any(|x| x.id == l && x.name.is_some());
-        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new() };
+        let wraps = |l: LocalId| matches!(func.local_ty(l), Some(MirType::Option(_) | MirType::Result { .. }));
+        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new() };
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
             match &stmt.kind {
                 MirStmtKind::InterfaceLend { dst, addr: MirOperand::Local(a), concrete_size, .. } => {
@@ -377,7 +386,25 @@ impl<'a> Frame<'a> {
                 MirStmtKind::BindPlace { dst, addr } => {
                     frame.place_bound.insert(*dst, *addr);
                 }
+                MirStmtKind::Store { addr, value: MirOperand::Local(x), .. }
+                    if wraps(*addr) && func.views.contains_key(addr) && func.views.contains_key(x) =>
+                {
+                    frame.wraps_view.insert(*addr, *x);
+                }
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base: MirOperand::Local(s), .. } } if wraps(*s) => {
+                    frame.payload_of.insert(*dst, *s);
+                }
                 _ => {}
+            }
+        }
+        // A copy of a payload read is that payload (`if o? as h { let h2 = h }`).
+        for _ in 0..2 {
+            for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+                if let MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(s)) } = &stmt.kind {
+                    if let Some(w) = frame.payload_of.get(s).copied() {
+                        frame.payload_of.entry(*dst).or_insert(w);
+                    }
+                }
             }
         }
         // Statements come in program order within a block, and a temporary
@@ -609,6 +636,9 @@ impl<'a> Frame<'a> {
 
     /// The view `l` holds, directly or as a temporary copied from one.
     fn view_in(&self, l: LocalId) -> Option<LocalId> {
+        if let Some(x) = self.payload_of.get(&l).and_then(|s| self.wrapped_view(*s)) {
+            return self.view_in(x);
+        }
         if let Some(v) = self.lent_view.get(&l) {
             return Some(*v);
         }
@@ -616,6 +646,19 @@ impl<'a> Frame<'a> {
             return Some(l);
         }
         self.copy_of.get(&l).copied()
+    }
+
+    /// The view an optional or result wraps, through any copies of it
+    /// (`let o: Heap<Item>? = c[0]; let o2 = o`).
+    fn wrapped_view(&self, mut s: LocalId) -> Option<LocalId> {
+        let mut seen = HashSet::new();
+        while seen.insert(s) {
+            if let Some(x) = self.wraps_view.get(&s) {
+                return Some(*x);
+            }
+            s = *self.copied_from.get(&s).or_else(|| self.copy_of.get(&s))?;
+        }
+        None
     }
 
     /// Every view `l` may hold: `view_in`'s, and a join's other paths'.
@@ -1264,8 +1307,12 @@ fn kept_whole(frame: &Frame, root: LocalId) -> Option<KeptWhole> {
     // `self` is only ever a method's receiver, so a `take self` one is a
     // method of the resource's own type.
     let own_take_self = param == Some(0) && func.params[0].name.as_deref() == Some("self");
+    // An optional's or result's payload is all it holds, so handing it on
+    // is handing on the value, which the frame may do with its own
+    // (`eat(o!)` with `o: Heap<T>?`); a second read finds it gone.
+    let wrapper = matches!(frame.ty_of(root), Some(MirType::Option(_) | MirType::Result { .. }));
     if let Some(rask_check::MoveCause::Resource { type_name }) = func.moving_locals.get(&root) {
-        if !own_take_self {
+        if !own_take_self && !wrapper {
             return Some(KeptWhole::Resource { ty: type_name.clone() });
         }
     }
@@ -1439,6 +1486,75 @@ fn taker(frame: &Frame, modes: &Modes, t: LocalId) -> Option<Owner> {
     })
 }
 
+/// The parts a variable `l` holds as it's handed on, and the bytes each was
+/// read from. A temporary assigned on several paths holds what each path
+/// assigns it: `eat(o ?? mk(0))` hands on `o`'s payload when `o` is
+/// present, `eat(if c { o! } else { p! })` hands on `o`'s or `p`'s. Missing
+/// one let a second `o ?? …` or `p!` read what the first had given away.
+fn handed_parts<'f>(frame: &Frame<'f>, l: LocalId) -> Vec<(&'f crate::Part, Region, bool)> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    collect_handed_parts(frame, l, &mut seen, &mut out);
+    out
+}
+
+fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<LocalId>, out: &mut Vec<(&'f crate::Part, Region, bool)>) {
+    if !seen.insert(l) {
+        return;
+    }
+    let func = frame.func;
+    let region_of = |p: Place| Region { root: p.root, off: p.off, len: if p.dynamic { u32::MAX } else { p.len } };
+    let part = func.parts.iter().find(|p| p.local == l).filter(|_| func.moving_locals.contains_key(&l));
+    if let Some(part) = part {
+        // `match t { (x, n) => … }` reads `t.0` into a temporary and gives
+        // `x` a copy of it: `x` holds what the temporary read.
+        let held = if frame.region(l).is_some() { l } else { frame.copied_from.get(&l).copied().unwrap_or(l) };
+        if let Some(region) = frame.region(held) {
+            out.push((part, region, frame.place(held).through));
+            return;
+        }
+    }
+    // A name given a new value later (`mut x = o!`, then `x = mk(0)`) holds
+    // whichever it was given last, so only a temporary joins its paths.
+    if !func.locals.iter().any(|x| x.id == l && x.name.is_none()) {
+        return;
+    }
+    let defs: Vec<&MirRValue> = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::Assign { dst, rvalue } if *dst == l => Some(rvalue),
+            _ => None,
+        })
+        .collect();
+    if defs.len() < 2 {
+        return;
+    }
+    for rvalue in defs {
+        match rvalue {
+            MirRValue::Field { .. } => {
+                if let (Some(part), Some(p)) = (part, frame.place_of_rvalue(rvalue, false)) {
+                    out.push((part, region_of(p), p.through));
+                }
+            }
+            MirRValue::Use(MirOperand::Local(s)) => {
+                let before = out.len();
+                collect_handed_parts(frame, *s, seen, out);
+                // A `Heap<T>?` keeps `none` in the pointer, so its payload is
+                // the whole optional.
+                if out.len() == before {
+                    if let Some(part) = part.filter(|p| frame.place(*s).root == p.root) {
+                        let p = frame.place(*s);
+                        out.push((part, region_of(p), p.through));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Parts moved out of a value and then read, or the value used whole,
 /// before the part is assigned again (mem.ownership/O12, O13,
 /// mem.parameters/PM7). The part holds nothing in between.
@@ -1480,19 +1596,15 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
             // a value this frame owns, handed on.
             for (l, into) in handed_on(frame, stmt, modes) {
                 // A part that copies (`let l = t.at!`, a link) leaves the
-                // original where it was.
-                if !func.moving_locals.contains_key(&l) {
-                    continue;
+                // original where it was, so `handed_parts` skips it.
+                for (part, region, through) in handed_parts(frame, l) {
+                    if region.root != part.root || !owns_parts(frame, region.root) || through {
+                        continue;
+                    }
+                    let path = part.shown.clone().or_else(|| frame.name_of(l)).unwrap_or_else(|| part.from.clone());
+                    let named = frame.name_of(l).filter(|n| part.shown.is_some() && *n != path);
+                    here.push(Take { region, path, at: stmt.span, into: Some(into.clone()), named });
                 }
-                let Some(part) = func.parts.iter().find(|p| p.local == l) else { continue };
-                // `match t { (x, n) => … }` reads `t.0` into a temporary
-                // and gives `x` a copy of it: `x` holds what the temporary
-                // read.
-                let held = if frame.region(l).is_some() { l } else { frame.copied_from.get(&l).copied().unwrap_or(l) };
-                let Some(region) = frame.region(held).filter(|r| r.root == part.root && owns_parts(frame, r.root) && !frame.place(held).through) else { continue };
-                let path = part.shown.clone().or_else(|| frame.name_of(l)).unwrap_or_else(|| part.from.clone());
-                let named = frame.name_of(l).filter(|n| part.shown.is_some() && *n != path);
-                here.push(Take { region, path, at: stmt.span, into: Some(into), named });
             }
             for (v, into) in frame.stored(stmt, modes, program) {
                 if moves_a_part(frame, v) && !refilled_by_its_statement(frame, replaces, v) {
@@ -1512,7 +1624,15 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
 
     // What a statement reads, with every argument of a call read whole: a
     // value handed to a call is used whole, whatever the callee then reads.
-    let whole = |l: LocalId| frame.region(l).unwrap_or(Region { root: l, off: 0, len: u32::MAX });
+    // A temporary that holds a part on one path (`o ?? mk(0)`) reads that
+    // part when it's used.
+    let whole = |l: LocalId| -> Vec<Region> {
+        if let Some(r) = frame.region(l) {
+            return vec![r];
+        }
+        let held: Vec<Region> = handed_parts(frame, l).into_iter().map(|(_, r, _)| r).collect();
+        if held.is_empty() { vec![Region { root: l, off: 0, len: u32::MAX }] } else { held }
+    };
     let reads_of = |stmt: &MirStmt| -> Vec<Region> {
         // `discard t` releases what `t` still holds; nothing reads it.
         if matches!(stmt.kind, MirStmtKind::Drop { .. }) {
@@ -1529,15 +1649,15 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
             // what the callee's summary says, which `reads` already has.
             MirStmtKind::Call { func: callee, args, .. } => {
                 let taken = args.iter().enumerate().filter(|(i, _)| keeps_arg(modes, callee, *i));
-                out.extend(taken.filter_map(|(_, a)| uses::operand_local(a)).map(whole));
+                out.extend(taken.filter_map(|(_, a)| uses::operand_local(a)).flat_map(whole));
             }
             MirStmtKind::ClosureCall { args, .. } => {
-                out.extend(args.iter().filter_map(uses::operand_local).map(whole));
+                out.extend(args.iter().filter_map(uses::operand_local).flat_map(whole));
             }
             // What a closure's body reads of a capture isn't known here, so
             // a capture counts as reading all of it.
             MirStmtKind::ClosureCreate { captures, .. } => {
-                out.extend(captures.iter().map(|c| whole(c.local_id)));
+                out.extend(captures.iter().flat_map(|c| whole(c.local_id)));
             }
             _ => {}
         }
@@ -1613,7 +1733,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
             let new: BTreeSet<usize> = made.get(&(bi, si)).into_iter().flatten().copied().collect();
             if !new.is_empty() {
                 // The callee reading the part it's handed is not a second use.
-                let is_part = |op: &MirOperand| uses::operand_local(op).is_some_and(|l| new.iter().any(|t| takes[*t].region == whole(l)));
+                let is_part = |op: &MirOperand| uses::operand_local(op).is_some_and(|l| { let w = whole(l); new.iter().any(|t| w.contains(&takes[*t].region)) });
                 let rest = match &stmt.kind {
                     MirStmtKind::Call { dst, func: callee, args } => {
                         let args = args.iter().map(|a| if is_part(a) { MirOperand::Constant(MirConst::Int(0)) } else { a.clone() }).collect();
@@ -2051,16 +2171,29 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
             found.push(Finding::ViewStored { view: view(v), into: Owner::WithValue(b.clone()), at: w.at, kept: None });
         }
     }
-    for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+    for (block, stmt) in func.blocks.iter().flat_map(|b| b.statements.iter().map(move |s| (b.id, s))) {
         // `o.bag.finish()` with `finish(take self)` and `o` only lent: the
         // call takes a field the caller still owns.
         let mut gave_away = None;
         if let MirStmtKind::Call { func: f, args, .. } = &stmt.kind {
             let field = args.first().and_then(|a| frame.view_op(a)).filter(|&v| !frame.is_element(v));
             if let Some(v) = field.filter(|_| program.consumes_receiver(f) && keeps_arg(modes, f, 0)) {
-                let owner = frame.region(v).and_then(|r| super::lender(func, r.root, true));
+                let owner = frame.region(v).and_then(|r| super::lender(func, r.root, true)).map(|o| match o {
+                    // What's given away is a field: whether the parameter as a
+                    // whole can be cloned says nothing about it.
+                    super::Lender::Param { declared_at, is_mutate, of_closure, captured, .. } => {
+                        super::Lender::Param { declared_at, is_mutate, of_closure, cloneable: false, captured }
+                    }
+                    other => other,
+                });
                 if let Some(owner) = owner {
-                    found.push(Finding::GaveAwayBorrowed { name: func.views[&v].path.clone(), at: stmt.span, owner, to: Some(modes.written(f)) });
+                    found.push(Finding::GaveAwayBorrowed {
+                        name: func.views[&v].path.clone(),
+                        at: stmt.span,
+                        owner,
+                        to: Some(modes.written(f)),
+                        again: super::runs_again(func, block),
+                    });
                     gave_away = Some(v);
                 }
             }

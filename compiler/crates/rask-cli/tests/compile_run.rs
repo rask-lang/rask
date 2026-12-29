@@ -1004,6 +1004,20 @@ fn nominal_hint_only_for_wrapped_type() {
 /// test, so on a field that holds that type and others (`result: IoError` on
 /// `i64 or IoError`) it is a real question and compiles. Only a field of
 /// exactly that type makes the test empty.
+/// E0868 in a `for` loop over a sequence that reads the changed variable says
+/// to find the items first; the same change read by anything else is the
+/// plain "changed while `f` still reads it".
+#[test]
+fn e0868_says_loop_only_when_the_walked_sequence_reads_it() {
+    let (failed, out) = compile_error_output("sequence_loop_change_wording.rk");
+    assert!(failed, "the fixture has to fail to check:\n{out}");
+    assert!(out.contains("error[E0868]: `seen` changed in a loop over the sequence, which reads it"), "{out}");
+    assert!(out.contains(".to_vec()"), "the loop wording names the fix:\n{out}");
+    assert!(out.contains("error[E0868]: `v` changed while `f` still reads it"), "no loop at all:\n{out}");
+    assert!(out.contains("error[E0868]: `u` changed while `g` still reads it"), "the reader isn't the sequence:\n{out}");
+    assert_eq!(out.matches("in a loop over").count(), 1, "{out}");
+}
+
 #[test]
 fn a_type_that_tests_nothing_in_a_field_pattern_is_its_own_error() {
     let (failed, out) = compile_error_output("pattern_field_type.rk");
@@ -3173,6 +3187,19 @@ fn polymorphic_recursion_stops_at_the_depth_limit() {
     }
 }
 
+// The same limit for a derived `eq`: `Grow<i64>` compares a
+// `Vec<Grow<(i64, i64)>>`, whose `eq` needs a bigger `Grow` again. The type
+// doubles each level, so building copies hung `rask check` before the
+// size limit caught it (#2471 review).
+#[test]
+fn derived_eq_on_a_growing_type_stops_at_the_limit() {
+    for backend in ["--native", "--interp"] {
+        let (_stdout, stderr, code) = run_capture(backend, "derived_eq_type_grows.rk");
+        assert_ne!(code, 0, "{backend}: {stderr}");
+        assert!(stderr.contains("E0927"), "{backend}: {stderr}");
+    }
+}
+
 #[test]
 fn error_rack_delete_while_held() {
     let (failed, out) = compile_error_output("rack_delete_while_held.rk");
@@ -3899,6 +3926,24 @@ fn check_output_with(source: &str, flags: &[&str]) -> String {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     format!("{}{}", stdout, stderr)
+}
+
+// A boxed value has no single `Self`, so an interface `clone(self) -> Self`
+// can't be called through `any` (TR2). The fix is the interface clone that
+// returns the box itself, so the error has to name it, not only say no (#2550).
+#[test]
+fn a_self_clone_through_a_box_points_at_the_boxed_clone() {
+    let out = check_output(
+        "interface Named {\n    func name(self) -> string\n    func clone(self) -> Self\n}\n\
+         struct Dog { n: i64 }\n\
+         Dog implements Named {\n    func name(self) -> string { return \"dog\" }\n    func clone(self) -> Dog { return Dog(n: self.n) }\n}\n\
+         func main() {\n    let d: any Named = Dog(n: 1)\n    let e = d.clone()\n}\n",
+    );
+    assert!(out.contains("E0332"), "expected E0332, got:\n{out}");
+    assert!(
+        out.contains("func clone(self) -> any Named"),
+        "the fix should name the boxed clone, got:\n{out}"
+    );
 }
 
 // Starting a thread or handing work to a pool returns at once, but `spawn` was
@@ -8356,7 +8401,7 @@ fn error_closure_consumes_borrowed_capture() {
 fn error_carrying_closure_consumes_capture() {
     let (failed, out) = compile_error_output("closure_consumes_capture.rk");
     assert!(failed, "{}", out);
-    assert_eq!(out.matches("error[E0891]").count(), 2, "{}", out);
+    assert_eq!(out.matches("error[E0891]").count(), 3, "{}", out);
     assert_eq!(out.matches("error[E0907]").count(), 1, "{}", out);
     assert!(out.contains("`b.clone()`"), "a non-linear capture can offer a copy: {}", out);
 }
@@ -12052,4 +12097,68 @@ fn a_bad_read_names_its_address() {
     assert!(protected.contains("(mapped, access not permitted)"), "{protected}");
     assert!(!protected.contains("at 0x0 "), "{protected}");
     assert!(wild.contains("fatal: SIGSEGV (address not reported"), "{wild}");
+}
+
+// E0835 always said `take p: …`. Inside a loop that only moves the error to
+// the second pass, and for a Cloneable type a copy is the simpler fix (#2517).
+// In a loop it now offers only `.clone()`; outside one, `.clone()` with `take`
+// as the alternative; for a type that can't be cloned, `take` as before.
+#[test]
+fn borrowed_param_given_away_suggests_clone() {
+    let looped = check_output(
+        "struct Pet { name: string }\n\
+         func keep(p: Pet, ps: Vec<Pet>) -> Vec<Pet> {\n    mut out: Vec<Pet> = Vec.new()\n    for q in ps {\n        out.push(p)\n    }\n    return out\n}\n\
+         func main() {}\n",
+    );
+    assert!(looped.contains("E0835") && looped.contains("`p.clone()`"), "{looped}");
+    assert!(looped.contains("taking `p` wouldn't help here"), "{looped}");
+    assert!(!looped.contains("this function should own it"), "{looped}");
+
+    let once = check_output(
+        "struct Pet { name: string }\n\
+         func once(p: Pet) -> Vec<Pet> {\n    mut out: Vec<Pet> = Vec.new()\n    out.push(p)\n    return out\n}\n\
+         func main() {}\n",
+    );
+    assert!(once.contains("E0835") && once.contains("`p.clone()`"), "{once}");
+    assert!(once.contains("this function should own it"), "{once}");
+
+    let resource = check_output(
+        "@resource\nstruct Conn { id: i32 }\n\
+         extend Conn {\n    public func close(take self) {}\n}\n\
+         func handle(c: Conn) {\n    c.close()\n}\n\
+         func main() {}\n",
+    );
+    assert!(resource.contains("E0835") && resource.contains("take it"), "{resource}");
+    assert!(!resource.contains(".clone()"), "{resource}");
+
+    // `Box<T>` is Cloneable only when its `T` is: with a bare `T` the
+    // caller's `Box<Conn>` would be closed twice through the copy.
+    let open = check_output(
+        "struct Holder<T> { v: T }\n\
+         func keep<T>(b: Holder<T>) -> Vec<Holder<T>> {\n    mut out: Vec<Holder<T>> = Vec.new()\n    out.push(b)\n    return out\n}\n\
+         func main() {}\n",
+    );
+    assert!(open.contains("E0835") && !open.contains(".clone()"), "{open}");
+
+    // A closure can't take what it captured either, so only the copy is offered.
+    let captured = check_output(
+        "struct Pet { name: string }\n\
+         func twice(f: func()) {\n    f()\n    f()\n}\n\
+         func keep(p: Pet) {\n    mut out: Vec<Pet> = Vec.new()\n    twice(|| {\n        out.push(p)\n    })\n}\n\
+         func main() {}\n",
+    );
+    assert!(captured.contains("`p.clone()`") && captured.contains("wouldn't help here"), "{captured}");
+
+    // A field's own type decides, not the parameter's: `Owner` is Cloneable
+    // by hand, `Bag` isn't.
+    let field = check_output(
+        "interface Speak {\n    func say(self) -> string\n}\n\
+         struct Bag { s: any Speak }\n\
+         extend Bag {\n    public func finish(take self) -> string { return self.s.say() }\n}\n\
+         struct Owner { bag: Bag, n: i64 }\n\
+         Owner implements Cloneable {\n    func clone(self) -> Owner { panic(\"no\") }\n}\n\
+         func handle(o: Owner) -> string {\n    return o.bag.finish()\n}\n\
+         func main() {}\n",
+    );
+    assert!(field.contains("E0835") && !field.contains(".clone()"), "{field}");
 }

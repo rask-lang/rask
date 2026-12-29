@@ -417,7 +417,7 @@ The compiler auto-derives Cloneable where all fields implement Cloneable (G5). A
 
 | Rule | Description |
 |------|-------------|
-| **CL1: Auto-derive** | Primitives, structs with all Cloneable fields, arrays/Vec of Cloneable, `Map<K, V>` and `Set<T>` of Cloneable parts, handles: auto-derived |
+| **CL1: Auto-derive** | Primitives, structs with all Cloneable fields, arrays/Vec of Cloneable, `Map<K, V>` and `Set<T>` of Cloneable parts, handles: auto-derived. A derived clone clones each part by calling that part's own `clone`, in order: a `Vec<Tag>` whose `Tag` writes `clone` runs it once per element, the same as a struct with a `Tag` field. Where no part's clone runs program code, the copy is the runtime's, with the same result |
 
 ```rask
 interface Cloneable {

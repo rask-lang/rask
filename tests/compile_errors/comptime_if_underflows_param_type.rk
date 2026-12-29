@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a `comptime if` test that underflows the comptime parameter's type
+//
+// Spec: type.overflow (CT1), ctrl.comptime
+//
+// With N = 3 as a usize, `N - 5` has no value: it is an overflow at compile
+// time, not -2. The fold must not pick the `then` branch from a negative.
+
+func pick<comptime N: usize>() -> i64 {
+    // ERROR: this arithmetic overflows `usize` [E0430]
+    comptime if N - 5 < 0 {
+        return 1
+    }
+    return 0
+}
+
+func main() {
+    println("{pick<3>()}")
+}
