@@ -1614,6 +1614,17 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                             read_at: *at,
                         }
                     }
+                    // `drop(h)` of a `Heap<T>` still holding the `T` this
+                    // call made a resource.
+                    Blamed::Finding(Finding::HeapDropLoses { at, .. }) if inst.linear => K::ElementLostInGenericInstance {
+                        chain,
+                        param: inst.linear_param.as_ref().map(|p| p.0.clone()).unwrap_or_default(),
+                        type_arg: inst.linear_param.as_ref().map(|p| p.1.clone()).unwrap_or_default(),
+                        method: "drop".to_string(),
+                        kind: rask_ast::decl::ElementLoss::Drops,
+                        holder: rask_mir::LossHolder::Heap,
+                        at: *at,
+                    },
                     // A linear instance blames every mistake on the call, a
                     // move among them; the linear wording says more.
                     Blamed::Finding(f) if moved_by_instance(f) && !inst.linear => {
