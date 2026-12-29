@@ -66,6 +66,28 @@ pub(super) struct Gradual {
     /// A method's signature as declared, kept once its first copy has
     /// taken its place in the type.
     declared_sigs: HashMap<NodeId, rask_types::MethodSig>,
+    /// GC4: for each function whose copies reported errors, the errors its
+    /// body makes whatever its untyped parameters are (`written_type_errors`).
+    written_errors: HashMap<SymbolId, HashSet<ErrorKey>>,
+    /// Errors found in copies' bodies, by copy, held until every copy is
+    /// checked: whether one is the function's own (GC4) or the call's
+    /// (GC15) depends on all of them (`report_copy_errors`).
+    copy_errors: Vec<(usize, TypeError)>,
+    /// A probe copy is being checked: the references it makes don't make
+    /// copies.
+    probing: bool,
+}
+
+/// What tells two reports of an error apart: code, message, and every
+/// label with its text. The labels carry what the message leaves out:
+/// "mismatched types" alone doesn't say which types, and two different
+/// mismatches can sit on the same expression.
+type ErrorKey = (String, String, Vec<(Span, Option<String>)>);
+
+fn error_key(e: &TypeError) -> ErrorKey {
+    let d = e.to_diagnostic();
+    let labels = d.labels.into_iter().map(|l| (l.span, l.message)).collect();
+    (format!("{:?}", d.code), d.message, labels)
 }
 
 /// Where a method checked per call was declared.
@@ -400,6 +422,9 @@ impl TypeChecker {
         call: Option<NodeId>,
         span: Span,
     ) {
+        if self.gradual.probing {
+            return;
+        }
         let within = self.gradual.current;
         let bounds = self.current_type_param_bounds.clone();
         let lengths = self.current_comptime_params.clone();
@@ -740,10 +765,11 @@ impl TypeChecker {
                 self.propagate_constraints();
                 self.gradual.current = outer;
                 let found: Vec<TypeError> = self.errors.drain(before..).collect();
-                for e in found {
-                    let e = self.in_copy(i, e);
-                    self.errors.push(e);
+                if !found.is_empty() {
+                    let of = self.gradual.copies[i].of;
+                    self.written_type_errors(of);
                 }
+                self.gradual.copy_errors.extend(found.into_iter().map(|e| (i, e)));
                 continue;
             }
             if self.settle_gradual_receivers() {
@@ -761,6 +787,81 @@ impl TypeChecker {
             let decl = self.gradual.fns[&sym].clone();
             self.check_gradual_body(sym, None, &decl);
         }
+        self.report_copy_errors();
+    }
+
+    /// GC4: a body that contradicts a written type is wrong at the function,
+    /// whatever the call passed: reported as it is, once
+    /// (`drop_repeated_copy_errors`), not per copy. An error is that kind
+    /// when the probe reports it and so does every copy of the function. One
+    /// that some call escapes depends on what the calls pass (GC15), and is
+    /// reported at each call that hits it, even when the probe reports it
+    /// too: an error type can still take part, as in `x ?? 5`, which is an
+    /// `i64` whatever `x` is.
+    fn report_copy_errors(&mut self) {
+        let found = std::mem::take(&mut self.gradual.copy_errors);
+        let mut by_copy: HashMap<usize, HashSet<ErrorKey>> = HashMap::new();
+        for (i, e) in &found {
+            by_copy.entry(*i).or_default().insert(error_key(e));
+        }
+        for (i, e) in found {
+            let of = self.gradual.copies[i].of;
+            let key = error_key(&e);
+            let written = self.gradual.written_errors.get(&of).is_some_and(|w| w.contains(&key))
+                && self
+                    .gradual
+                    .copies
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| c.of == of)
+                    .all(|(k, _)| by_copy.get(&k).is_some_and(|keys| keys.contains(&key)));
+            let e = if written { e } else { self.in_copy(i, e) };
+            self.errors.push(e);
+        }
+    }
+
+    /// GC4: the errors `of`'s body makes whatever its untyped parameters are.
+    /// A probe copy has an error type for each of them, and the error type
+    /// takes part in nothing: what it touches reports no error. So what the
+    /// probe still reports comes from what was written. The probe is checked
+    /// on the side and thrown away, with its errors; it makes no copies of
+    /// its own, and nothing lowers it.
+    fn written_type_errors(&mut self, of: SymbolId) {
+        if self.gradual.written_errors.contains_key(&of) {
+            return;
+        }
+        let DeclKind::Fn(f) = &self.gradual.fns[&of].kind else { unreachable!("functions only") };
+        let untyped: Vec<bool> = f.params.iter().filter(|p| p.name != "self").map(|p| p.ty.is_none()).collect();
+        let ret_written = f.ret_ty.is_some();
+        let (params, ret) = match self.symbol_types.get(&of) {
+            Some(Type::Fn { params, ret }) => (
+                params
+                    .iter()
+                    .zip(&untyped)
+                    .map(|(p, &open)| if open { Type::Error } else { p.ty.clone() })
+                    .collect(),
+                if ret_written { (**ret).clone() } else { Type::Error },
+            ),
+            _ => return,
+        };
+        let span = self.gradual.fns[&of].span;
+        // Made at no caller's `T`: generic over nothing (GC23). A method's
+        // probe has no receiver: `self` is its block's own type.
+        let probe = self.new_copy(of, params, ret, None, span, None, Vec::new());
+        self.gradual.copies[probe].checked = true;
+        let decl = self.gradual.copies[probe].decl.clone();
+        let outer = self.gradual.current.replace(probe);
+        let was_probing = std::mem::replace(&mut self.gradual.probing, true);
+        let before = self.errors.len();
+        self.check_gradual_body(of, None, &decl);
+        self.propagate_constraints();
+        let keys = self.errors.drain(before..).map(|e| error_key(&e)).collect();
+        self.gradual.probing = was_probing;
+        self.gradual.current = outer;
+        // It made no copies, so it is still the last.
+        debug_assert_eq!(probe, self.gradual.copies.len() - 1);
+        self.gradual.copies.pop();
+        self.gradual.written_errors.insert(of, keys);
     }
 
     /// A call that still waits on its receiver once every body is walked,
@@ -867,7 +968,7 @@ impl TypeChecker {
             let Some(at) = d.labels.iter().find(|l| l.style == rask_diagnostics::LabelStyle::Primary).map(|l| l.span) else {
                 return true;
             };
-            !inside(at) || seen.insert((format!("{:?}", d.code), d.message.clone(), at.file_id, at.start, at.end))
+            !inside(at) || seen.insert(error_key(e))
         });
     }
 
