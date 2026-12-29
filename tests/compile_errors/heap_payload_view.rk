@@ -70,8 +70,8 @@ func taken_from_borrowed(hb: Heap<Big>) -> i64 {
 func view_not_dropped() {
     let hb = make()
     let c = *hb
-    println("{c.n}")
-}                                       // ERROR: `hb` still owes its `drop` [E0837]
+    println("{c.n}")                    // ERROR: `hb` still owes its `drop` [E0837]
+}
 
 // `s.a = *n` would be the walk: the write takes the box away with the old
 // `s.a`. Writing `s.b` leaves the emptied box in `s.a`.

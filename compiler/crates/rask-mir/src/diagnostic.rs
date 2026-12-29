@@ -2406,7 +2406,7 @@ fn kept_whole_note(kept: &crate::check::error::KeptWhole, root: &str, path: &str
             "`{root}` is a `@resource` `{ty}`: it moves whole, and only `{ty}`'s own \
              `take self` methods take it apart"
         ),
-        KeptWhole::Heap => format!("`{root}` is a `Heap`: what it holds is read in place, and leaves the box only by `mut x = *{root}`"),
+        KeptWhole::Heap => format!("`{root}` is a `Heap`: its payload moves out only by `mut x = *{root}`"),
         KeptWhole::Other => return None,
     })
 }
