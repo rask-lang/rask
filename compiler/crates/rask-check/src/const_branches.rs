@@ -23,7 +23,7 @@
 use std::collections::{HashMap, HashSet};
 
 use rask_ast::comptime_if::{self, Fact};
-use rask_ast::decl::{Decl, DeclKind};
+use rask_ast::decl::{Decl, DeclKind, FnDecl};
 use rask_ast::expr::{Expr, ExprKind};
 use rask_ast::stmt::{Stmt, StmtKind};
 use rask_ast::{NodeId, Span};
@@ -40,9 +40,24 @@ pub struct CallConditions {
     /// that runs only so the conditions can be run, with nothing in a branch
     /// to fail it.
     pub blank_rest: bool,
+    /// With `blank_rest`: where an earlier first check failed. Each function,
+    /// test or benchmark holding one of these is cut down to the
+    /// `comptime if`s it holds. `mut v = Vec.new()` whose element type only
+    /// the emptied branch's `v.push(1)` gave fails that check, and so does a
+    /// mistake anywhere; the conditions read neither (`settleable`). A cut
+    /// body ends in `loop {}`, so a condition that runs one stops at the
+    /// fold's quota and stays unsettled, not settled on a wrong answer.
+    pub failed_at: Vec<Span>,
 }
 
 impl CallConditions {
+    /// Did the earlier first check fail inside `span`?
+    fn failed_in(&self, span: Span) -> bool {
+        self.failed_at
+            .iter()
+            .any(|e| e.file_id == span.file_id && span.start <= e.start && e.end <= span.end)
+    }
+
     /// Does any body hold a `comptime if` this would blank: one const facts
     /// can't decide and whose condition calls something? Only then is a
     /// first check worth its cost.
@@ -192,6 +207,18 @@ pub(crate) fn decide(decls: &mut [Decl], resolved: &ResolvedProgram, calls: &Cal
     if facts.is_empty() && calls.settled.is_empty() && !calls.blank_rest {
         return Decided::default();
     }
+    if calls.blank_rest {
+        for d in decls.iter_mut() {
+            if !calls.failed_in(d.span) {
+                continue;
+            }
+            match &mut d.kind {
+                DeclKind::Test(t) => hollow(&mut t.body, resolved),
+                DeclKind::Benchmark(b) => hollow(&mut b.body, resolved),
+                _ => {}
+            }
+        }
+    }
     let mut fold = Fold {
         fact: &mut |e: &Expr| match &e.kind {
             ExprKind::Ident(_) => facts.get(key_at(e.id)?).cloned(),
@@ -222,6 +249,12 @@ impl Fold<'_> {
 }
 
 impl rask_ast::rewrite::Rewrite for Fold<'_> {
+    fn func(&mut self, f: &mut FnDecl) {
+        if self.calls.blank_rest && self.calls.failed_in(f.span) {
+            hollow(&mut f.body, self.resolved);
+        }
+    }
+
     fn body(&mut self, stmts: &mut Vec<Stmt>) {
         for stmt in stmts {
             let StmtKind::ComptimeIf(if_expr) = &stmt.kind else { continue };
@@ -258,6 +291,46 @@ impl rask_ast::rewrite::Rewrite for Fold<'_> {
             }
         }
     }
+}
+
+/// Cut a body down to the settleable `comptime if`s anywhere in it, nested
+/// ones included, side by side and emptied, then `loop {}`: it type-checks
+/// as never falling off the end, and running it never returns a value.
+fn hollow(body: &mut Vec<Stmt>, resolved: &ResolvedProgram) {
+    struct Collect<'r> {
+        resolved: &'r ResolvedProgram,
+        found: Vec<Stmt>,
+    }
+    impl<'a> rask_ast::visit::Visit<'a> for Collect<'_> {
+        fn expr(&mut self, _: &'a Expr) -> bool {
+            true
+        }
+        fn stmt(&mut self, s: &'a Stmt) -> bool {
+            // As in `any_to_run`: lowering settles these per unrolled pass.
+            if matches!(s.kind, StmtKind::ComptimeFor { .. }) {
+                return false;
+            }
+            if let StmtKind::ComptimeIf(if_expr) = &s.kind {
+                if settleable(if_expr, self.resolved) {
+                    let mut kept = s.clone();
+                    if let StmtKind::ComptimeIf(e) = &mut kept.kind {
+                        clear(e);
+                    }
+                    self.found.push(kept);
+                }
+            }
+            true
+        }
+    }
+    let mut collect = Collect { resolved, found: Vec::new() };
+    rask_ast::visit::visit_body(body, &mut collect);
+    let mut kept = collect.found;
+    // The trap takes the id of a statement that's gone, so no two nodes
+    // share one.
+    if let Some(gone) = body.iter().find(|s| !kept.iter().any(|k| k.id == s.id)) {
+        kept.push(Stmt { id: gone.id, kind: StmtKind::Loop { label: None, body: Vec::new() }, span: gone.span });
+    }
+    *body = kept;
 }
 
 /// Empty a `comptime if`'s branches: what's left can't fail on whatever
