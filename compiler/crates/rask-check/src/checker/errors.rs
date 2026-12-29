@@ -1628,9 +1628,9 @@ pub enum TypeError {
         handle: String,
         /// The handle is an `any I` box, which shares rather than frees twice.
         boxed: bool,
-        /// The receiver is an `any I` box whose `I` inherits `clone` from a
-        /// parent: `I`, that parent, and what its `clone` returns.
-        inherited: Option<(String, String, String)>,
+        /// The receiver is an `any I` box whose `I` inherits a `clone` that
+        /// returns another box.
+        inherited: Option<super::type_table::InheritedClone>,
         span: Span,
     },
 

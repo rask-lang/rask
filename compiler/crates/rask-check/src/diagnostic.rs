@@ -3664,11 +3664,11 @@ impl ToDiagnostic for crate::TypeError {
                     .with_fix("move the elements where they're wanted (`pop`, `remove`, `take_all`), or index into the original")
                     .with_why(why)
             }
-            CloneHandle { ty, boxed: true, inherited: Some((own, parent, returns)), span, .. } => {
+            CloneHandle { ty, boxed: true, inherited: Some(found), span, .. } => {
                 Diagnostic::error(format!("`{}` can't be cloned", ty))
                     .with_code("E0965")
-                    .with_primary(*span, format!("`{}` inherits `clone` from `{}`, which returns `{}`", own, parent, returns))
-                    .with_fix(format!("declare `func clone(self) -> {}` in `{}`", ty, own))
+                    .with_primary(*span, format!("`{}` inherits `clone` from `{}`, which returns `{}`", found.own, found.parent, found.returns))
+                    .with_fix(format!("declare `func clone(self) -> {}` in `{}`", found.own_box, found.own))
                     .with_why("a box clones only through a `clone` its own interface declares, returning that same box; the inherited one gives a different type [type.interfaces/TR11]")
             }
             CloneHandle { ty, handle, boxed: true, span, .. } => {

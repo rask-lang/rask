@@ -3,7 +3,8 @@
 // that same box (type.interfaces/TR11). A sub-interface that inherits `clone`
 // gets the parent's box or `Self` back, so cloning `any Sub` is refused. The
 // error said only that the interface "has no `clone`"; it now names the parent
-// the `clone` comes from and says to declare one in `Sub` (#2596).
+// the `clone` comes from and says to declare one in `Sub` (#2596). An inherited
+// `clone -> Self` is refused the way a declared one is: `Self` is erased (TR2).
 
 interface Boxed {
     func name(self) -> string
@@ -21,6 +22,16 @@ interface Named {
 
 interface Tagged: Named {
     func tag(self) -> i64
+}
+
+// Generic: the message reads the way `GSub`'s declaration does.
+interface GBoxed<T> {
+    func get(self) -> T
+    func clone(self) -> any GBoxed<T>
+}
+
+interface GSub<U>: GBoxed<U> {
+    func extra(self) -> i64
 }
 
 // Declaring its own `clone` is the fix.
@@ -52,14 +63,34 @@ Cat implements Tagged {
 
 Cat implements Fixed {}
 
+struct Dog {
+    n: i64
+}
+
+Dog implements GSub<i64> {
+    func get(self) -> i64 {
+        return self.n
+    }
+    func clone(self) -> Dog {
+        return Dog(n: self.n)
+    }
+    func extra(self) -> i64 {
+        return self.n
+    }
+}
+
 func main() {
     let s: any Sub = Cat(n: 1) as any Sub
     // ERROR: `Sub` inherits `clone` from `Boxed`, which returns `any Boxed` [E0965]
     let _a = s.clone()
 
     let t: any Tagged = Cat(n: 2) as any Tagged
-    // ERROR: `Tagged` inherits `clone` from `Named`, which returns `Self` [E0965]
+    // ERROR: returns `Self`, which `any` has erased [E0332]
     let _b = t.clone()
+
+    let g: any GSub<i64> = Dog(n: 4) as any GSub<i64>
+    // ERROR: `GSub` inherits `clone` from `GBoxed<U>`, which returns `any GBoxed<U>` [E0965]
+    let _g = g.clone()
 
     let f: any Fixed = Cat(n: 3) as any Fixed
     let c = f.clone()
