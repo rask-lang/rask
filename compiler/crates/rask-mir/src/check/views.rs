@@ -1015,11 +1015,23 @@ impl<'a> Frame<'a> {
 
     /// Where one statement puts a new value: what it writes over, plus
     /// a plain store, which releases nothing because the old value was
-    /// moved out first (`s.chain = Link(v, Heap(s.chain))`).
+    /// moved out first (`s.chain = Link(v, Heap(s.chain))`), and a store
+    /// into an array element: the one element at a known index, the whole
+    /// array at one only known when it runs.
     fn refills(&self, stmt: &MirStmt, replaces: &Replaces) -> Vec<Region> {
         let mut out = self.writes(stmt, replaces);
-        if let MirStmtKind::Store { addr, offset, store_size, .. } = &stmt.kind {
-            out.push(self.written(*addr, *offset, *store_size));
+        match &stmt.kind {
+            MirStmtKind::Store { addr, offset, store_size, .. } => {
+                out.push(self.written(*addr, *offset, *store_size));
+            }
+            MirStmtKind::ArrayStore { base, index, elem_size, .. } => out.push(match index {
+                MirOperand::Constant(MirConst::Int(i)) => match u32::try_from(*i).ok().and_then(|i| i.checked_mul(*elem_size)) {
+                    Some(at) => self.written(*base, at, *elem_size),
+                    None => self.written(*base, 0, u32::MAX),
+                },
+                _ => self.written(*base, 0, u32::MAX),
+            }),
+            _ => {}
         }
         out
     }
