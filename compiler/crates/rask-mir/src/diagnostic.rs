@@ -731,10 +731,15 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_code("E0904")
                 .with_primary(self.span, format!("this call makes it {}{}", type_args, via))
                 .with_secondary(*inner_span, format!("here, in `{}`: {}", func, inner_message))
-                .with_fix(format!(
-                    "consume it in `{}` on every path (pass it to a `take` parameter, call its consuming method, or return it), or don't pass a linear value here",
-                    func
-                ))
+                .with_fix(match inner.as_ref() {
+                    LinearBoxed { interface, .. } => format!(
+                        "keep the type in `{func}`: return or store the type parameter rather than an `any {interface}`, \
+                         or don't pass a linear value here"
+                    ),
+                    _ => format!(
+                        "consume it in `{func}` on every path (pass it to a `take` parameter, call its consuming method, or return it), or don't pass a linear value here"
+                    ),
+                })
                 .with_why("a generic body is checked again for each type it's called with, and a linear value must be consumed exactly once. Fine for an ordinary `T`, this body isn't for that one [mem.linear/L1, L2, type.generics/G6]")
             }
 

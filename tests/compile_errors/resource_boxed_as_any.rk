@@ -30,6 +30,28 @@ Conn implements Named {
     }
 }
 
+@resource
+struct Lost {
+    id: i64
+}
+
+extend Lost {
+    func close(take self) { }
+}
+
+Lost implements Error {
+    func message(self) -> string {
+        return "lost {self.id}"
+    }
+}
+
+func find(n: i64) -> i64 or Lost {
+    if n > 0 {
+        return Lost(id: n)
+    }
+    return n
+}
+
 struct Pool {
     c: Conn
 }
@@ -63,6 +85,11 @@ func boxed_by_cast() -> any Closer {
 
 func boxed_holder(take p: Pool) -> any Named {
     return p as any Named         // ERROR: a `Pool` can't become an `any Named` [E1016]
+}
+
+func boxed_by_try(n: i64) -> i64 or any Error {
+    let x = try find(n)           // ERROR: a `Lost` can't become an `any Error` [E1016]
+    return x
 }
 
 func boxed_in_generic() {
