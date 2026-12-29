@@ -586,7 +586,9 @@ static void run_inline(RaskTask *t, RaskTaskFn func, void *env);
 static void request_cancel(RaskTask *t);
 
 // A cancelled task's join hands the cancel on to the task it joins
-// (conc.async/CN6): what it waits for is part of its work.
+// (conc.async/CN6): what it waits for is part of its work. `request_cancel`
+// knows this wake by its function and walks on to `w->a` itself, so a chain
+// of joins doesn't cost the canceller a stack frame per task.
 static void cancel_joined(RaskCancelWake *w) {
     request_cancel((RaskTask *)w->a);
 }
@@ -713,21 +715,39 @@ int64_t rask_handle_join(void *h, int64_t *value_out, RaskStr *msg_out) {
     return outcome;
 }
 
-// Raise the cancel flag and wake the task if it's parked (CN3).
+// Raise the cancel flag and wake the task if it's parked (CN3). If it is
+// parked in a join, do the same for the task it joins, and on down (CN6).
 static void request_cancel(RaskTask *t) {
-    atomic_store_explicit(&t->cancel_flag, 1, memory_order_seq_cst);
-    // Wake it if it's parked. The body registers its wake before it last
-    // reads the flag, and this reads the wake after raising the flag, so one
-    // of the two always sees the other.
-    pthread_mutex_lock(&t->wait_lock);
-    RaskCancelWake *w = t->wake;
-    if (w) t->waking++;
-    pthread_mutex_unlock(&t->wait_lock);
-    if (w) {
-        w->wake(w);
+    // The task reached through a join, kept alive by a ref of our own once
+    // its joiner's wake is let go.
+    RaskTask *held = NULL;
+    while (t) {
+        atomic_store_explicit(&t->cancel_flag, 1, memory_order_seq_cst);
+        // Wake it if it's parked. The body registers its wake before it last
+        // reads the flag, and this reads the wake after raising the flag, so
+        // one of the two always sees the other.
+        RaskTask *next = NULL;
         pthread_mutex_lock(&t->wait_lock);
-        if (--t->waking == 0) rask_task_cond_broadcast(&t->wait_idle);
+        RaskCancelWake *w = t->wake;
+        if (w && w->wake == cancel_joined) {
+            // The joiner holds the joined task until its join ends, which it
+            // can't while its wake is registered, so it is live here.
+            next = (RaskTask *)w->a;
+            atomic_fetch_add_explicit(&next->refcount, 1, memory_order_relaxed);
+            w = NULL;
+        } else if (w) {
+            t->waking++;
+        }
         pthread_mutex_unlock(&t->wait_lock);
+        if (w) {
+            w->wake(w);
+            pthread_mutex_lock(&t->wait_lock);
+            if (--t->waking == 0) rask_task_cond_broadcast(&t->wait_idle);
+            pthread_mutex_unlock(&t->wait_lock);
+        }
+        if (held) rask_task_release(held);
+        held = next;
+        t = next;
     }
 }
 
