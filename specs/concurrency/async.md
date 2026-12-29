@@ -346,8 +346,9 @@ that sees `cancelled()` returns like any other; if the caller needs to tell
 |------|-------------|
 | **CH1: Non-linear** | `Sender<T>` and `Receiver<T>` can go out of scope without explicit close |
 | **CH2: Buffered/unbuffered** | `Channel<T>.unbuffered()` (sync) or `Channel<T>.buffered(n)` (async buffer) |
-| **CH3: Close on scope exit** | Sender/receiver going out of scope implicitly closes; errors silently ignored |
-| **CH4: Explicit close** | `tx.close()` / `rx.close()` return `Result` for error handling |
+| **CH3: Close on scope exit** | When the last sender goes out of scope the channel closes for receiving once drained; when the last receiver does, sends fail. Errors are silently ignored |
+| **CH4: Explicit close** | `tx.close()` / `rx.close()` return `Result` for error handling. Closing one clone ends that end only; the channel closes when its last clone on that side is gone |
+| **CH5: A clone competes** | Both ends clone. Every clone of a `Receiver` takes from the same stream: each value goes to exactly one receiver, whichever asks first. A clone never broadcasts. Values leave in the order they were sent; which receiver takes each one is unspecified |
 
 <!-- test: skip -->
 ```rask
@@ -361,8 +362,8 @@ let producer = spawn {
 
 let consumer = spawn {
     loop {
-        let r = rx.receive()
-        if r? as msg { process(msg) } else { break }
+        let msg = rx.receive() catch _ => break    // closed and drained
+        process(msg)
     }
 }
 
@@ -387,8 +388,44 @@ try consumer.join()
 |----------|----------|
 | Sender closed, buffer has items | Items remain — receivers can drain |
 | All senders closed | Channel closed for writing, readable until empty |
-| Receiver closed, buffer has items | Items discarded (lost) |
+| One receiver closed, others remain | The others keep draining |
+| Last receiver closed, buffer has items | Items discarded (lost) |
 | All receivers closed | Senders get a `Closed` error on next send |
+
+**CH5 (a pool of workers on one channel):** Go's most common pool, N workers draining one jobs
+channel, is a clone per worker.
+
+<!-- test: run | 5050 -->
+```rask
+import async.{Channel, Receiver}
+
+func worker(take jobs: Receiver<i64>) -> i64 {
+    mut sum = 0
+    loop {
+        let j = jobs.receive() catch _ => break
+        sum += j
+    }
+    return sum
+}
+
+func main() {
+    using Multitasking {
+        let (tx, rx) = Channel<i64>.buffered(16)
+        let r2 = rx.clone()
+        let a = spawn { return worker(rx) }
+        ensure a.cancel()
+        let b = spawn { return worker(r2) }
+        ensure b.cancel()
+        for i in 1..=100 { tx.send(i)! }
+        tx.close()!
+        println("{a.join()! + b.join()!}")
+    }
+}
+```
+
+A clone is another consumer of the same stream, not a copy of it. That matters for a receiver that
+fires once: cloning `Timer.after(…)` or `os.signals(…)` into N workers wakes one of them. To tell
+every worker to stop, close the jobs channel or cancel the tasks.
 
 ## Error Messages
 
