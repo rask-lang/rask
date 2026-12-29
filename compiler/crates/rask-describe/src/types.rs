@@ -113,9 +113,12 @@ pub struct FieldDesc {
     pub public: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc: Option<String>,
-    /// The default value as written: `port: i32 = 8080`.
+    /// The default value, as `rask fmt` writes it: `port: i32 = 8080`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
+    /// Field annotations: `rename("port_number")`, `no_serialize`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attrs: Option<Vec<String>>,
 }
 
 /// Enum type description.
@@ -133,6 +136,9 @@ pub struct EnumDesc {
     /// written with its `where` condition: `Displayable where T: Displayable`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub implements: Option<Vec<String>>,
+    /// The backing integer type, `u8` in `enum Flag: u8` (type.enums/E14).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backing: Option<String>,
     pub variants: Vec<VariantDesc>,
     pub methods: Vec<FunctionDesc>,
 }
@@ -142,6 +148,9 @@ pub struct EnumDesc {
 pub struct VariantDesc {
     pub name: String,
     pub fields: Vec<FieldDesc>,
+    /// An explicit value, `Top = 0x80` (type.enums/E15).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<i128>,
 }
 
 /// Interface description.
@@ -221,7 +230,10 @@ pub struct ConstantDesc {
     pub public: bool,
     /// The value, when the source writes it as a literal.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub value: Option<String>,
+    pub value: Option<String>,    /// Where the value's expression sits in its file, so a caller holding
+    /// the checked program can ask the type of an unannotated constant.
+    #[serde(skip)]
+    pub init_span: (usize, usize),
 }
 
 /// External function declaration.

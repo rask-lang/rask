@@ -156,3 +156,79 @@ fn publish_needs_a_current_file() {
     assert_eq!(r.code, 1, "{}", r.out);
     assert!(r.out.contains("+ parse: func parse(text: string) -> i64"), "{}", r.out);
 }
+
+/// Assert `rask check` fails, naming `old` as removed and `new` as added.
+fn stale(dir: &Path, old: &str, new: &str) {
+    let r = rask(dir, &["check", "."]);
+    assert_eq!(r.code, 1, "{}", r.out);
+    assert!(r.out.contains(&format!("- parse: {old}")) && r.out.contains(&format!("+ parse: {new}")), "{}", r.out);
+}
+
+#[test]
+fn unsafe_comptime_enum_values_field_annotations_and_constant_types_are_api() {
+    let dir = package();
+    write(
+        &dir,
+        "more.rk",
+        "public unsafe func danger() -> i64 {\n    return 1\n}\n\npublic enum Flag: u8 {\n    A = 1\n    B = 2\n}\n\npublic struct Cfg {\n    @rename(\"port_number\")\n    public port: i64\n}\n\npublic const C = 1 + 1\n",
+    );
+    write_api(&dir);
+    let text = api(&dir);
+    for line in ["parse: unsafe func danger() -> i64", "parse: enum Flag: u8", "parse: Flag.B = 2", "parse: @rename(\"port_number\") Cfg.port: i64", "parse: const C: i64"] {
+        assert!(text.contains(&format!("{line}\n")), "no `{line}` in\n{text}");
+    }
+    let edits = [
+        ("public unsafe func", "public func", "unsafe func danger() -> i64", "func danger() -> i64"),
+        ("B = 2", "B = 4", "Flag.B = 2", "Flag.B = 4"),
+        ("Flag: u8", "Flag: u32", "enum Flag: u8", "enum Flag: u32"),
+        ("\"port_number\"", "\"p\"", "@rename(\"port_number\") Cfg.port", "@rename(\"p\") Cfg.port"),
+        ("1 + 1", "1.5 + 1.0", "const C: i64", "const C: f64"),
+    ];
+    for (from, to, old, new) in edits {
+        edit(&dir, "more.rk", from, to);
+        stale(&dir, old, new);
+        edit(&dir, "more.rk", to, from);
+    }
+}
+
+/// Reformatting, reordering annotations and moving a conformance to another
+/// file change no API line.
+#[test]
+fn reformatting_and_moving_a_conformance_is_no_change() {
+    let dir = package();
+    write(
+        &dir,
+        "more.rk",
+        "import std.cmp\n\n@copies\n@layout(C)\npublic struct Key {\n    public a: i32\n}\n\npublic Key implements cmp.Equal {\n    public func eq(self, other: Key) -> bool {\n        return self.a == other.a\n    }\n}\n\npublic func f(x: i64 = 1+2, y: (i64, i64) = (1,2)) -> i64 {\n    return x\n}\n",
+    );
+    write_api(&dir);
+    let text = api(&dir);
+    assert!(text.contains("parse: func f(x: i64 = 1 + 2, y: (i64, i64) = (1, 2)) -> i64\n"), "{text}");
+    assert!(text.contains("parse: Key implements cmp.Equal\n") && !text.contains("Key derives Equal"), "{text}");
+
+    edit(&dir, "more.rk", "@copies\n@layout(C)\n", "@layout(C)\n@copies\n");
+    let r = rask(&dir, &["fmt", "-w", "more.rk"]);
+    assert_eq!(r.code, 0, "{}", r.out);
+    let src = std::fs::read_to_string(dir.join("more.rk")).unwrap();
+    let block = &src[src.find("public Key implements").unwrap()..src.find("public func f").unwrap()];
+    write(&dir, "eq.rk", &format!("import std.cmp\n\n{block}"));
+    edit(&dir, "more.rk", block, "");
+    let r = rask(&dir, &["check", "."]);
+    assert_eq!(r.code, 0, "{}", r.out);
+}
+
+/// A folder with its own rask.toml is a dependency, not a subpackage.
+#[test]
+fn a_path_dependency_inside_the_folder_is_not_listed() {
+    let dir = package();
+    std::fs::create_dir_all(dir.join("util")).unwrap();
+    std::fs::write(dir.join("util/rask.toml"), "schema = \"rask-package@1\"\n\n[package]\nname = \"util\"\nversion = \"0.1.0\"\n").unwrap();
+    write(&dir, "util/u.rk", "public func helper() -> i64 {\n    return 2\n}\n");
+    let toml = std::fs::read_to_string(dir.join("rask.toml")).unwrap();
+    std::fs::write(dir.join("rask.toml"), format!("{toml}\n[dependencies]\nutil = {{ path = \"util\" }}\n")).unwrap();
+    edit(&dir, "main.rk", "import lexer\n", "import lexer\nimport util\n");
+    edit(&dir, "main.rk", "{lexer.count()}", "{lexer.count() + util.helper()}");
+    write_api(&dir);
+    let text = api(&dir);
+    assert!(!text.contains("helper"), "{text}");
+}

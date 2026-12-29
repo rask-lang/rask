@@ -1534,6 +1534,7 @@ name = "rask-describe"
 version = "0.7.0"
 dependencies = [
  "rask-ast",
+ "rask-fmt",
  "rask-lexer",
  "rask-parser",
  "serde",
