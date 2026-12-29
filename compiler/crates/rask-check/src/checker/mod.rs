@@ -49,7 +49,7 @@ pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSit
 pub use parse_type::resolve_type_expr;
 
 pub use generics::{bind_header_patterns, header_pattern_names};
-pub use declarations::header_type_params;
+pub use declarations::{block_type_param_bounds, header_type_params};
 
 use borrow::ActiveBorrow;
 

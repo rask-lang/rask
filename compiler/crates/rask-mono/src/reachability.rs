@@ -281,11 +281,18 @@ fn operator_filed_name(decl: &Decl, method: &FnDecl, conformance_interfaces: &Ha
 /// `has_comptime_param` comes from the owning type's declaration, by
 /// identity: a program `Wide<comptime N>` shares its name with the stdlib's
 /// `Wide<T>` (#2540).
+///
+/// `types`, once the checker has run, gives an `extend` block the bounds its
+/// type's declaration puts on the header's parameters as well as its `where`
+/// clause (`rask_check::block_type_param_bounds`). Without it, `new`'s first
+/// filing has the `where` clause alone; `bind_methods_by_type` refiles every
+/// method of a checked program.
 fn method_owner(
     target: &TypeExpr,
     parent_decl: &Decl,
     type_params: Option<&[String]>,
     has_comptime_param: bool,
+    types: Option<&rask_check::TypeTable>,
 ) -> Option<MethodOwner> {
     let type_name = target.name()?;
     let header_params = match &parent_decl.kind {
@@ -302,7 +309,10 @@ fn method_owner(
     })?;
     owner.has_comptime_param = has_comptime_param;
     owner.bounds = match &parent_decl.kind {
-        DeclKind::Impl(i) => i.where_bounds.clone(),
+        DeclKind::Impl(i) => match types {
+            Some(types) => rask_check::block_type_param_bounds(i, types),
+            None => i.where_bounds.clone(),
+        },
         DeclKind::Struct(s) => s.type_params.clone(),
         DeclKind::Enum(e) => e.type_params.clone(),
         _ => Vec::new(),
@@ -329,7 +339,7 @@ fn register_method(
         DeclKind::Enum(e) => e.type_params.iter().any(|tp| tp.is_comptime),
         _ => false,
     };
-    if let Some(owner) = method_owner(target, parent_decl, fallback, has_comptime_param) {
+    if let Some(owner) = method_owner(target, parent_decl, fallback, has_comptime_param, None) {
         method_owners.insert(qualified.clone(), owner);
     }
     let wrapped = Decl {
@@ -605,7 +615,7 @@ impl<'a> Monomorphizer<'a> {
                     // `Staged<f64>` finds the parameters to copy the body at.
                     // The owning type's parameters come from the checker: by
                     // name, a program `Staged<T>` and the stdlib's are one.
-                    match method_owner(&target, decl, type_params, has_comptime_param) {
+                    match method_owner(&target, decl, type_params, has_comptime_param, Some(&typed.types)) {
                         Some(owner) => self.symbols.owners.insert(qualified.clone(), owner),
                         None => self.symbols.owners.remove(&qualified),
                     };

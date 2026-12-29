@@ -670,7 +670,7 @@ impl TypeChecker {
                         // The type's own declared bounds hold in every
                         // method too: `BufferedReader<R: Reader>`'s derived
                         // `eq` still knows `R: Reader`.
-                        let declared = self.declared_bounds_for_header(&imp);
+                        let declared = super::declarations::declared_header_bounds(&imp, &self.types);
                         let outer = self.with_type_params(params, |this| {
                             let me = this.own_self_type(id);
                             let outer = this.current_self_type.replace(me);

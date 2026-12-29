@@ -3002,7 +3002,7 @@ impl TypeChecker {
         let self_ty = Type::Named(type_id);
         // A field of a parameter type answers through the parameter's bounds,
         // the header's and the block's `where` (#2159).
-        let mut block_bounds = self.declared_bounds_for_header(i);
+        let mut block_bounds = declared_header_bounds(i, &self.types);
         for tp in &i.where_bounds {
             block_bounds.entry(tp.name.clone()).or_default().extend(tp.bound_types());
         }
@@ -4384,7 +4384,7 @@ impl TypeChecker {
                 // method in the block, so a call like `t.wrapping_add(u)`
                 // inside one of these methods needs to see them the same way
                 // a method's own `where` clause would (#838).
-                self.current_impl_type_param_bounds = self.declared_bounds_for_header(i);
+                self.current_impl_type_param_bounds = declared_header_bounds(i, &self.types);
                 for tp in &i.where_bounds {
                     self.current_impl_type_param_bounds
                         .entry(tp.name.clone())
@@ -4737,41 +4737,69 @@ impl TypeChecker {
             .collect()
     }
 
-    /// The bounds the type's own declaration puts on the parameters an `extend`
-    /// header names. A `Holder<T>` can't exist unless `T: Named`, so every
-    /// method in `extend Holder<U>` may assume `U: Named` (#1364). Matched by
-    /// position, so the header may rename the parameter.
-    pub(super) fn declared_bounds_for_header(
-        &self,
-        i: &ImplDecl,
-    ) -> std::collections::HashMap<String, Vec<TypeExpr>> {
-        let mut out: std::collections::HashMap<String, Vec<TypeExpr>> = std::collections::HashMap::new();
-        let Some(type_id) = i.target_ty.name().and_then(|n| self.types.get_type_id(&n)) else {
-            return out;
-        };
-        let declared = self.types.param_bounds(type_id);
-        let header = i.target_ty.args();
-        let params = header_type_params(i, &self.types);
-        if declared.len() != header.len() {
-            return out;
-        }
-        let rename = |name: &str| {
-            declared
-                .iter()
-                .position(|(p, _)| p == name)
-                .map(|i| header[i].clone())
-        };
-        for ((_, bounds), arg) in declared.iter().zip(header) {
-            let Some(name) = arg.bare_name() else { continue };
-            if bounds.is_empty() || !params.iter().any(|p| p == name) {
-                continue;
-            }
-            out.entry(name.to_string())
-                .or_default()
-                .extend(bounds.iter().map(|b| b.substitute(&rename)));
-        }
-        out
+}
+
+/// The bounds the type's own declaration puts on the parameters an `extend`
+/// header names. A `Holder<T>` can't exist unless `T: Named`, so every
+/// method in `extend Holder<U>` may assume `U: Named` (#1364). Matched by
+/// position, so the header may rename the parameter.
+pub(crate) fn declared_header_bounds(
+i: &ImplDecl,
+types: &crate::TypeTable,
+) -> std::collections::HashMap<String, Vec<TypeExpr>> {
+    let mut out: std::collections::HashMap<String, Vec<TypeExpr>> = std::collections::HashMap::new();
+    let Some(type_id) = i.target_ty.name().and_then(|n| types.get_type_id(&n)) else {
+        return out;
+    };
+    let declared = types.param_bounds(type_id);
+    let header = i.target_ty.args();
+    let params = header_type_params(i, types);
+    if declared.len() != header.len() {
+        return out;
     }
+    let rename = |name: &str| {
+        declared
+            .iter()
+            .position(|(p, _)| p == name)
+            .map(|i| header[i].clone())
+    };
+    for ((_, bounds), arg) in declared.iter().zip(header) {
+        let Some(name) = arg.bare_name() else { continue };
+        if bounds.is_empty() || !params.iter().any(|p| p == name) {
+            continue;
+        }
+        out.entry(name.to_string())
+            .or_default()
+            .extend(bounds.iter().map(|b| b.substitute(&rename)));
+    }
+    out
+}
+
+/// Every bound a block's methods may assume on its parameters: the ones the
+/// type's declaration puts on the parameters the header names, then the
+/// block's `where` clause. `extend Vec3<T>` over `struct Vec3<T: Copy>` has
+/// `T: Copy` in every method, so `r.x = x` copies `x` (#2649).
+pub fn block_type_param_bounds(i: &ImplDecl, types: &crate::TypeTable) -> Vec<rask_ast::decl::TypeParam> {
+    let declared = declared_header_bounds(i, types);
+    // A bound read off the type's declaration points at that declaration.
+    // Every type that declares bounds was registered with its span.
+    let Some(at) = i.target_ty.name().and_then(|n| types.get_type_id(&n)).and_then(|id| types.declared_at(id)) else {
+        return i.where_bounds.clone();
+    };
+    let mut names: Vec<&String> = declared.keys().collect();
+    names.sort();
+    let mut out: Vec<rask_ast::decl::TypeParam> = names
+        .into_iter()
+        .map(|n| rask_ast::decl::TypeParam {
+            name: n.clone(),
+            is_comptime: false,
+            comptime_type: None,
+            bounds: declared[n].iter().map(|b| rask_ast::decl::Bound { ty: b.clone(), span: at }).collect(),
+            default: None,
+        })
+        .collect();
+    out.extend(i.where_bounds.iter().cloned());
+    out
 }
 
 /// The type parameters an `extend` or conformance block brings into scope for
