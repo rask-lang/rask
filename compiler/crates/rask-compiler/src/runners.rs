@@ -160,6 +160,9 @@ pub struct ExpectTextSite {
     pub test: String,
     /// The call, `expect_text(` through `)`.
     pub call: rask_ast::Span,
+    /// The first argument, the text checked. An unwritten call's literal goes
+    /// right after it.
+    pub actual: rask_ast::Span,
     /// The written literal: its source span, quotes included, and the text
     /// it holds. `None` when unwritten.
     pub expected: Option<(rask_ast::Span, String)>,
@@ -198,10 +201,12 @@ pub fn expect_text_sites(
             if !builtin {
                 return;
             }
+            let Some(actual) = args.first() else { return };
             sites.push(ExpectTextSite {
                 id: rask_mir::expect_text_site(e.span),
                 test: t.name.clone(),
                 call: e.span,
+                actual: actual.expr.span,
                 // The checker refuses anything but a plain literal (T24).
                 expected: args.get(1).and_then(|a| match &a.expr.kind {
                     ExprKind::String(text) => Some((a.expr.span, text.clone())),

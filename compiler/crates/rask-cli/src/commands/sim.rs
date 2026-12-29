@@ -92,6 +92,8 @@ struct Run {
     faults: Option<String>,
     output: Vec<String>,
     stderr: String,
+    /// What the test's failed `expect_text` calls were given.
+    texts: Vec<super::expect_text::Text>,
 }
 
 /// Past the step budget a test fails on its own (sim/S5a). A binary still
@@ -130,6 +132,7 @@ fn run_one(bin: &Path, index: usize, seed: u64, max_steps: Option<u64>, trace: O
         faults: None,
         output: vec![],
         stderr: String::new(),
+        texts: vec![],
     };
     let mut child = match cmd.spawn() {
         Ok(child) => child,
@@ -183,14 +186,17 @@ fn run_one(bin: &Path, index: usize, seed: u64, max_steps: Option<u64>, trace: O
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     let mut output = Vec::new();
     let mut record = None;
+    let mut texts = Vec::new();
     for line in stdout.lines() {
         let (printed, rec) = split_record(line);
         if rec.is_none() || !printed.is_empty() {
             output.push(printed.to_string());
         }
         // A kept `expect_text` text follows the result it belongs to.
-        if let Some(rec) = rec.filter(|r| !super::expect_text::is_text_record(r)) {
-            record = Some(rec.to_string());
+        match rec.map(|r| (r, super::expect_text::parse_text_record(r))) {
+            Some((_, Some(text))) => texts.push(text),
+            Some((r, None)) => record = Some(r.to_string()),
+            None => {}
         }
     }
 
@@ -205,6 +211,7 @@ fn run_one(bin: &Path, index: usize, seed: u64, max_steps: Option<u64>, trace: O
             faults: None,
             output,
             stderr,
+            texts,
         };
     };
     // RASK_LEAK_CHECK's verdict comes after the record, as the exit status:
@@ -225,6 +232,7 @@ fn run_one(bin: &Path, index: usize, seed: u64, max_steps: Option<u64>, trace: O
         faults: parse_json_str(&rec, "sim_faults").map(unescape_json_str),
         output,
         stderr,
+        texts,
     }
 }
 
@@ -283,12 +291,15 @@ fn replay_line(seed: u64, max_steps: Option<u64>, name: &str, path: &str) -> Str
     format!("rask test --sim --seed {seed}{budget} -f {} {}", shell_quote(name), shell_quote(path))
 }
 
-fn print_failure(name: &str, run: &Run, seed: u64, max_steps: Option<u64>, path: &str) {
+fn print_failure(name: &str, run: &Run, seed: u64, max_steps: Option<u64>, path: &str, sites: &super::expect_text::Sites) {
     println!("{}: {}", "FAIL".red().bold(), name);
     if let Some(err) = &run.error {
         for line in err.lines() {
             println!("  {}", line.red());
         }
+    }
+    for text in &run.texts {
+        sites.print_mismatch(text);
     }
     if let (Some(step), Some(t)) = (run.step, run.time_ns) {
         println!("  step {step}, virtual time {}", format_virtual_time(t));
@@ -456,8 +467,26 @@ fn run_file(bin: &super::run::TestBinary, path: &str, run_seed: u64, opts: &SimO
                 handles.into_iter().map(|h| h.join().expect("sim run thread")).collect()
             });
             next = end;
-            for (sweep, run) in runs {
+            for (sweep, mut run) in runs {
                 tally.runs += 1;
+                // An unwritten call fails its test even when this seed never
+                // reached it (T22), skipped or not.
+                let unreached: Vec<String> = bin
+                    .expect_texts
+                    .unreached_unwritten(&run.texts)
+                    .into_iter()
+                    .filter(|site| &site.test == name)
+                    .map(|site| bin.expect_texts.place(site))
+                    .collect();
+                if !unreached.is_empty() {
+                    let mut error = run.error.take().map(|e| e + "\n").unwrap_or_default();
+                    for place in &unreached {
+                        error.push_str(&format!("expected text not written at {place} (this seed never reached it)\n"));
+                    }
+                    run.error = Some(error.trim_end().to_string());
+                    run.passed = false;
+                    run.skipped = None;
+                }
                 if let Some(reason) = run.skipped.clone() {
                     skipped = Some(reason);
                     break 'seeds;
@@ -482,7 +511,7 @@ fn run_file(bin: &super::run::TestBinary, path: &str, run_seed: u64, opts: &SimO
             tally.failed += 1;
             println!();
             for (sweep, run) in distinct.values() {
-                print_failure(name, run, *sweep, opts.max_steps, path);
+                print_failure(name, run, *sweep, opts.max_steps, path, &bin.expect_texts);
                 println!();
             }
         }

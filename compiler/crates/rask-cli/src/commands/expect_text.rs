@@ -24,6 +24,9 @@ pub struct Text {
     /// The test called `expect_fail()`, so its texts aren't written (T23).
     pub expects_fail: bool,
     pub text: String,
+    /// The bytes were UTF-8. When they weren't, `text` holds replacement
+    /// characters, and no literal can hold the real bytes.
+    pub utf8: bool,
 }
 
 /// Whether a record is a kept text rather than a test's result.
@@ -43,6 +46,7 @@ pub fn parse_text_record(record: &str) -> Option<Text> {
         site,
         expects_fail: record.contains("\"expects_fail\":true"),
         text: unescape(raw),
+        utf8: !record.contains("\"utf8\":false"),
     })
 }
 
@@ -127,6 +131,12 @@ impl Sites {
         for line in line_diff(expected.unwrap_or(""), &text.text, expected.is_some()) {
             println!("        {line}");
         }
+        if !text.utf8 {
+            println!(
+                "      {}",
+                "the actual text isn't valid UTF-8 (each bad byte shows as \u{fffd}), so no string literal can match it".dimmed()
+            );
+        }
     }
 
     /// Write each text into its call (T23). Returns the report, one line
@@ -140,13 +150,15 @@ impl Sites {
         let mut by_file: HashMap<u16, Vec<(&ExpectTextSite, &str)>> = HashMap::new();
         for text in texts {
             let Some(site) = self.site(text.site) else { continue };
-            if text.expects_fail {
-                lines.push(format!(
-                    "  {} {} {}",
-                    "left alone".yellow(),
-                    output::file_path(&self.place(site)),
-                    "(its test calls expect_fail())".dimmed(),
-                ));
+            let why = if text.expects_fail {
+                Some("(its test calls expect_fail())")
+            } else if !text.utf8 {
+                Some("(the text isn't valid UTF-8, which a string literal can't hold)")
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                lines.push(format!("  {} {} {}", "left alone".yellow(), output::file_path(&self.place(site)), why.dimmed()));
                 continue;
             }
             by_file.entry(site.call.file_id).or_default().push((site, &text.text));
@@ -179,7 +191,7 @@ impl Sites {
             edits.sort_by_key(|(site, _)| site.call.start);
             let mut out = src.clone();
             for (site, text) in edits.iter().rev() {
-                let (at, end, written) = insertion(src, site, text);
+                let (at, end, written) = insertion(site, text);
                 out.replace_range(at..end, &written);
             }
             if let Err(e) = std::fs::write(path, out) {
@@ -190,7 +202,7 @@ impl Sites {
             for (site, text) in &edits {
                 lines.push(format!("  {} {}", "updated".green(), output::file_path(&self.place(site))));
                 let old = &src[site.call.start..site.call.end];
-                let (at, end, written) = insertion(src, site, text);
+                let (at, end, written) = insertion(site, text);
                 let mut new = old.to_string();
                 new.replace_range(at - site.call.start..end - site.call.start, &written);
                 for line in line_diff(old, &new, true) {
@@ -202,20 +214,15 @@ impl Sites {
     }
 }
 
-/// Where the text goes in `src` and what's written there: the range the
-/// written literal covers, or for an unwritten call an empty range before its
-/// closing `)`.
-fn insertion(src: &str, site: &ExpectTextSite, text: &str) -> (usize, usize, String) {
+/// Where the text goes and what's written there: the range the written
+/// literal covers, or for an unwritten call an empty range right after its
+/// first argument, so a comment or trailing comma after it stays where it is.
+fn insertion(site: &ExpectTextSite, text: &str) -> (usize, usize, String) {
     let literal = quote(text);
-    if let Some((span, _)) = &site.expected {
-        return (span.start, span.end, literal);
+    match &site.expected {
+        Some((span, _)) => (span.start, span.end, literal),
+        None => (site.actual.end, site.actual.end, format!(", {literal}")),
     }
-    let call = &src[site.call.start..site.call.end];
-    let close = site.call.start + call.rfind(')').unwrap_or(call.len());
-    let before = src[site.call.start..close].trim_end();
-    let written = if before.ends_with(',') { format!(" {literal}") } else { format!(", {literal}") };
-    let at = site.call.start + before.len();
-    (at, at, written)
 }
 
 /// The literal that reads back as exactly `text` (T23): `"…"` for one line
@@ -265,28 +272,46 @@ fn escaped(text: &str) -> String {
 fn line_diff(old: &str, new: &str, show_old: bool) -> Vec<String> {
     let a: Vec<&str> = if show_old { old.split('\n').collect() } else { Vec::new() };
     let b: Vec<&str> = new.split('\n').collect();
-    // Longest common subsequence over lines; texts here are a screenful.
-    let mut lcs = vec![vec![0usize; b.len() + 1]; a.len() + 1];
-    for i in (0..a.len()).rev() {
-        for j in (0..b.len()).rev() {
-            lcs[i][j] = if a[i] == b[j] { lcs[i + 1][j + 1] + 1 } else { lcs[i + 1][j].max(lcs[i][j + 1]) };
+    let kept = |l: &str| format!("  {l}").dimmed().to_string();
+    let removed = |l: &str| format!("- {l}").red().to_string();
+    let added = |l: &str| format!("+ {l}").green().to_string();
+
+    // Lines the two share at the start and end are kept as they are; the
+    // matching below runs on what's between.
+    let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let suffix = a[prefix..].iter().rev().zip(b[prefix..].iter().rev()).take_while(|(x, y)| x == y).count();
+    let (am, bm) = (&a[prefix..a.len() - suffix], &b[prefix..b.len() - suffix]);
+
+    let mut out: Vec<String> = a[..prefix].iter().map(|l| kept(l)).collect();
+    // Longest common subsequence over lines. Its table grows with the product
+    // of the two lengths, so past a few million cells the middle is shown
+    // whole: every old line removed, then every new line added.
+    if am.len().saturating_mul(bm.len()) > 4_000_000 {
+        out.extend(am.iter().map(|l| removed(l)));
+        out.extend(bm.iter().map(|l| added(l)));
+    } else {
+        let mut lcs = vec![vec![0u32; bm.len() + 1]; am.len() + 1];
+        for i in (0..am.len()).rev() {
+            for j in (0..bm.len()).rev() {
+                lcs[i][j] = if am[i] == bm[j] { lcs[i + 1][j + 1] + 1 } else { lcs[i + 1][j].max(lcs[i][j + 1]) };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < am.len() || j < bm.len() {
+            if i < am.len() && j < bm.len() && am[i] == bm[j] {
+                out.push(kept(am[i]));
+                i += 1;
+                j += 1;
+            } else if i < am.len() && (j == bm.len() || lcs[i + 1][j] >= lcs[i][j + 1]) {
+                out.push(removed(am[i]));
+                i += 1;
+            } else {
+                out.push(added(bm[j]));
+                j += 1;
+            }
         }
     }
-    let mut out = Vec::new();
-    let (mut i, mut j) = (0, 0);
-    while i < a.len() || j < b.len() {
-        if i < a.len() && j < b.len() && a[i] == b[j] {
-            out.push(format!("  {}", a[i]).dimmed().to_string());
-            i += 1;
-            j += 1;
-        } else if i < a.len() && (j == b.len() || lcs[i + 1][j] >= lcs[i][j + 1]) {
-            out.push(format!("- {}", a[i]).red().to_string());
-            i += 1;
-        } else {
-            out.push(format!("+ {}", b[j]).green().to_string());
-            j += 1;
-        }
-    }
+    out.extend(a[a.len() - suffix..].iter().map(|l| kept(l)));
     out
 }
 
