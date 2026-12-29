@@ -38,5 +38,14 @@ tools/fuzz/fuzz.py reduce examples/big.rk           # signature worked out for y
 tools/fuzz/fuzz.py reduce prog.rk --sig leak
 ```
 
+Shrink Ray 26.x calls `tree_sitter_language_pack.downloaded_languages()`,
+which 2.x of that package dropped, so it dies at startup with an
+`AttributeError`. `pip install "tree-sitter-language-pack<2"` fixes it.
+
+A program `rask check` rejects is filed under `out/invalid/`, not reported.
+The generator means every program to be valid, so each one there is either a
+generator bug or a checker that refuses valid code; look through them now and
+then.
+
 It isn't a CI gate. A random seed per push would make CI red for bugs the
 push didn't cause; run it locally and file what it finds.
