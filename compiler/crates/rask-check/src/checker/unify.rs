@@ -2204,6 +2204,16 @@ impl TypeChecker {
         }
     }
 
+    /// The `T or E` inside `slot` when `slot` is `(T or E)?` and `value` is
+    /// a result with an error side: `value` fills it as the present side.
+    fn present_result(value: &Type, slot: &Type) -> Option<Type> {
+        let Type::Result { err: value_err, .. } = value else { return None };
+        let Type::Result { ok, err } = slot else { return None };
+        let inner_is_error_result = matches!(&**ok, Type::Result { err, .. } if !matches!(**err, Type::None | Type::Var(_)));
+        let value_is_error_result = !matches!(**value_err, Type::None | Type::Var(_));
+        (**err == Type::None && inner_is_error_result && value_is_error_result).then(|| (**ok).clone())
+    }
+
     pub(super) fn unify(&mut self, t1: &Type, t2: &Type, span: Span) -> Result<bool, TypeError> {
         let t1 = self.ctx.apply(t1);
         let t2 = self.ctx.apply(t2);
@@ -2263,6 +2273,15 @@ impl TypeChecker {
                 self.ctx.add_constraint(TypeConstraint::Equal(t1, t2, span));
                 return Ok(false);
             }
+        }
+
+        // `T or E` fills a `(T or E)?` slot as its present side. Paired
+        // branch by branch, `T` met `T or E` and the value was refused, so no
+        // `(T or E)?` could be built from one: not by `let`, not by `return`,
+        // and not by the clone a struct holding one derives (#2616).
+        if let Some(present) = Self::present_result(&t1, &t2).or_else(|| Self::present_result(&t2, &t1)) {
+            let value = if Self::present_result(&t1, &t2).is_some() { &t1 } else { &t2 };
+            return self.unify(value, &present, span);
         }
 
         match (&t1, &t2) {

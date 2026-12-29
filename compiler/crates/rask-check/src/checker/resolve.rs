@@ -923,6 +923,17 @@ impl TypeChecker {
                 });
                 return Ok(progress);
             }
+            // A struct or enum clones by the `clone` it derived or wrote. One
+            // with neither was copied in place, and the copy shared the
+            // original's heap blocks (#2616).
+            if let Some(field) = self.missing_clone(&settled) {
+                self.errors.push(TypeError::CloneMissing {
+                    ty: self.types.display_type(&settled),
+                    field,
+                    span,
+                });
+                return Ok(progress);
+            }
             // A clone's result is its receiver's type, so unifying settles both.
             // But this arm answers before the `Var` handling further down, which
             // is what normally files a deferred constraint and records the
