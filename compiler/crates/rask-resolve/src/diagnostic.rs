@@ -305,19 +305,30 @@ impl ToDiagnostic for crate::ResolveError {
             }
 
             ImportClash { name, offers } => {
-                let imports: Vec<String> = offers.iter().map(|(_, written, _)| format!("`import {written}`")).collect();
-                let first = &offers[0].0;
-                let mut d = Diagnostic::error(format!("`{name}` is offered by both {}", imports.join(" and ")))
+                let imports: Vec<String> = offers.iter().map(|o| format!("`import {}`", o.written)).collect();
+                let listed = match imports.split_last() {
+                    Some((last, [only])) => format!("both {only} and {last}"),
+                    Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+                    None => String::new(),
+                };
+                let mut d = Diagnostic::error(format!("`{name}` is offered by {listed}"))
                     .with_code("E0232")
                     .with_primary(self.span, format!("which `{name}`?"));
-                for (module, _, at) in offers {
-                    d = d.with_secondary(*at, format!("`{module}` has a `{name}`"));
+                for offer in offers {
+                    let label = match &offer.module {
+                        Some(module) => format!("`{module}` has a `{name}`"),
+                        None => format!("binds the module `{}`", offer.written),
+                    };
+                    d = d.with_secondary(offer.span, label);
                 }
-                d.with_fix(format!(
-                    "name the module at the use: `import {first}` and write `{first}.{name}`; \
-                     or drop one of the imports"
-                ))
-                .with_why(
+                let fix = match offers.iter().find_map(|o| o.module.as_ref()) {
+                    Some(module) => format!(
+                        "name the module at the use: `import {module}` and write `{module}.{name}`; \
+                         or drop one of the imports"
+                    ),
+                    None => format!("alias one of them: `import {} as other_{name}`", offers[offers.len() - 1].written),
+                };
+                d.with_fix(fix).with_why(
                     "two imports may offer one name, but a use has to mean one item, and \
                      nothing in the source says which [struct.modules/IM6]",
                 )

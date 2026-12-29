@@ -4,6 +4,17 @@
 use rask_ast::Span;
 use thiserror::Error;
 
+/// One import offering a name, for a clash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportOffer {
+    /// The import as written, without `import `: `liba.*`, `libb.who as w`.
+    pub written: String,
+    /// The module the offered item is reached through, or None when the
+    /// import binds a module itself.
+    pub module: Option<String>,
+    pub span: Span,
+}
+
 /// A name resolution error.
 #[derive(Debug, Clone, Error)]
 #[error("{kind}")]
@@ -124,7 +135,7 @@ impl ResolveError {
         }
     }
 
-    pub fn import_clash(name: String, offers: Vec<(String, String, Span)>, span: Span) -> Self {
+    pub fn import_clash(name: String, offers: Vec<ImportOffer>, span: Span) -> Self {
         Self { kind: ResolveErrorKind::ImportClash { name, offers }, span }
     }
 
@@ -271,9 +282,8 @@ pub enum ResolveErrorKind {
     ShadowsImport { name: String, module: Option<String> },
 
     /// IM6/IM8: a use of a name two imports offer with different items.
-    /// `offers` is each import's module, how it's written, and where.
-    #[error("`{name}` could be either of two imports' items")]
-    ImportClash { name: String, offers: Vec<(String, String, Span)> },
+    #[error("`{name}` could be any of several imports' items")]
+    ImportClash { name: String, offers: Vec<ImportOffer> },
 
     #[error("cannot define `{name}` because it shadows a built-in; built-in types and functions cannot be redefined")]
     ShadowsBuiltin { name: String },

@@ -8,7 +8,7 @@ use rask_ast::stmt::{ForBinding, Stmt, StmtKind};
 use rask_ast::expr::{BinOp, Expr, ExprKind, Pattern, PatternKind, UnaryOp};
 use rask_ast::{NodeId, Span};
 
-use crate::error::{ResolveError, ResolveErrorKind};
+use crate::error::{ImportOffer, ResolveError, ResolveErrorKind};
 use crate::scope::{ScopeId, ScopeTree, ScopeKind};
 use crate::symbol::{BuiltinModuleKind, SymbolTable, SymbolId, SymbolKind};
 use crate::package::PackageId;
@@ -68,14 +68,17 @@ enum ImportItem {
     Package(SymbolId),
     /// A stdlib module's member, by module.
     Stdlib(String),
+    /// A dependency or one of its modules, bound whole.
+    PackageModule(PackageId),
+    /// A stdlib module, bound whole.
+    StdlibModule(String),
 }
 
 /// What an imported name binds to in one package.
 #[derive(Debug, Clone)]
 enum ImportPick {
     Bind(ImportItem),
-    /// Different items: each import's module, how it's written, and where.
-    Clash(Vec<(String, String, Span)>),
+    Clash(Vec<ImportOffer>),
 }
 
 pub struct Resolver {
@@ -1162,7 +1165,7 @@ impl Resolver {
     /// order files or import lines come in.
     fn pick_import_names(&mut self, decls: &[&Decl]) {
         let mut taken: HashSet<(ScopeId, String)> = HashSet::new();
-        let mut offers: Vec<((ScopeId, String), ImportItem, String, String, Span)> = Vec::new();
+        let mut offers: Vec<((ScopeId, String), ImportItem, ImportOffer)> = Vec::new();
         for &decl in decls {
             let scope = self.top_level_scope(decl);
             let DeclKind::Import(import) = &decl.kind else {
@@ -1178,19 +1181,22 @@ impl Resolver {
             let path = &import.path;
             if import.from_glob {
                 let (Some(module), Some(name)) = (path.first(), path.get(1)) else { continue };
-                let written = format!("{module}.*");
-                offers.push(((scope, name.clone()), ImportItem::Stdlib(module.clone()), module.clone(), written, decl.span));
+                let offer = ImportOffer { written: format!("{module}.*"), module: Some(module.clone()), span: decl.span };
+                offers.push(((scope, name.clone()), ImportItem::Stdlib(module.clone()), offer));
                 continue;
             }
             if !import.is_glob {
                 if let Some(item) = self.named_import_item(path, decl.span) {
                     let name = import.alias.clone().unwrap_or_else(|| path[path.len() - 1].clone());
-                    let module = path[..path.len() - 1].join(".");
+                    let module = match item {
+                        ImportItem::PackageModule(_) | ImportItem::StdlibModule(_) => None,
+                        _ => Some(path[..path.len() - 1].join(".")),
+                    };
                     let mut written = path.join(".");
                     if let Some(alias) = &import.alias {
                         written = format!("{written} as {alias}");
                     }
-                    offers.push(((scope, name), item, module, written, decl.span));
+                    offers.push(((scope, name), item, ImportOffer { written, module, span: decl.span }));
                 }
                 continue;
             }
@@ -1199,41 +1205,42 @@ impl Resolver {
                 continue;
             };
             let module = path.join(".");
-            let written = format!("{module}.*");
+            let offer = ImportOffer { written: format!("{module}.*"), module: Some(module), span: decl.span };
             for (name, &sym) in self.package_exports.get(&pkg).into_iter().flatten() {
-                offers.push(((scope, name.clone()), ImportItem::Package(sym), module.clone(), written.clone(), decl.span));
+                offers.push(((scope, name.clone()), ImportItem::Package(sym), offer.clone()));
             }
         }
-        let mut by_name: HashMap<(ScopeId, String), Vec<(ImportItem, String, String, Span)>> = HashMap::new();
-        for (key, item, module, written, span) in offers {
+        let mut by_name: HashMap<(ScopeId, String), Vec<(ImportItem, ImportOffer)>> = HashMap::new();
+        for (key, item, offer) in offers {
             if taken.contains(&key) {
                 continue;
             }
             let seen = by_name.entry(key).or_default();
-            if !seen.iter().any(|(i, ..)| *i == item) {
-                seen.push((item, module, written, span));
+            if !seen.iter().any(|(i, _)| *i == item) {
+                seen.push((item, offer));
             }
         }
         for (key, mut items) in by_name {
             let pick = if items.len() == 1 {
                 ImportPick::Bind(items.pop().expect("one item").0)
             } else {
-                items.sort_by_key(|(.., span)| (span.file_id, span.start));
-                ImportPick::Clash(items.into_iter().map(|(_, module, written, span)| (module, written, span)).collect())
+                items.sort_by_key(|(_, o)| (o.span.file_id, o.span.start));
+                ImportPick::Clash(items.into_iter().map(|(_, offer)| offer).collect())
             };
             self.import_picks.insert(key, pick);
         }
     }
 
-    /// The item `import a.b.name` names: a dependency's public declaration or
-    /// a stdlib module's member. None for a whole module, or a path that names
-    /// nothing; those are reported where the import is declared.
+    /// What a non-glob import binds: a dependency's public declaration, a
+    /// stdlib module's member, or a module whole. None for a path that names
+    /// nothing; that's reported where the import is declared.
     fn named_import_item(&self, path: &[String], span: Span) -> Option<ImportItem> {
-        if path.len() < 2 {
-            return None;
-        }
         let importer = self.file_package_ids.get(&span.file_id).copied();
         match self.import_index.package(path, importer) {
+            Some((pkg, n)) if n == path.len() => Some(ImportItem::PackageModule(pkg)),
+            None if path.len() == 1 => {
+                BuiltinModuleKind::from_name(&path[0]).map(|_| ImportItem::StdlibModule(path[0].clone()))
+            }
             Some((pkg, n)) if n == path.len() - 1 => {
                 self.package_exports.get(&pkg)?.get(&path[n]).map(|&sym| ImportItem::Package(sym))
             }
@@ -1254,6 +1261,21 @@ impl Resolver {
     /// Whether imports offer different items under `name` in the current package.
     fn import_clashes(&self, name: &str) -> bool {
         matches!(self.import_picks.get(&(self.scopes.top_level(), name.to_string())), Some(ImportPick::Clash(_)))
+    }
+
+    /// Whether `name` is bound by something other than the global builtins and
+    /// stdlib, which every package sees and an import clash outranks: the
+    /// builtin module `math` is there whether or not it was imported.
+    fn bound_by_program(&self, name: &str) -> bool {
+        self.scopes.lookup(name).is_some_and(|id| {
+            !self.stdlib_symbols.contains(&id)
+                && !self.symbols.get(id).is_some_and(|sym| {
+                    matches!(
+                        sym.kind,
+                        SymbolKind::BuiltinFunction { .. } | SymbolKind::BuiltinType { .. } | SymbolKind::BuiltinModule { .. }
+                    )
+                })
+        })
     }
 
     /// Report a use of a name two imports offer with different items, once per
@@ -1910,6 +1932,9 @@ impl Resolver {
         if path.len() == 1 || names_package.is_some() {
             let pkg_name = path.last().unwrap();
             let binding_name = import_decl.alias.as_ref().unwrap_or(pkg_name).clone();
+            if !import_decl.is_glob && !self.stdlib_mode && self.import_clashes(&binding_name) {
+                return;
+            }
 
             // A dependency the program declared outranks a stdlib module of
             // its name: `import json` with `json` in rask.toml means that
@@ -2584,7 +2609,7 @@ impl Resolver {
         if local {
             return;
         }
-        if self.scopes.lookup(root).is_none() {
+        if !self.bound_by_program(root) {
             self.report_import_clash(root, span);
         }
         self.used_names.insert((pkg, root.to_string()));
@@ -3087,7 +3112,7 @@ impl Resolver {
     /// Report `name` as needing an import, once. True when it did.
     fn report_missing_import(&mut self, name: &str, span: Span) -> bool {
         self.note_use(name, span);
-        if !self.stdlib_mode && self.scopes.lookup(name).is_none() && self.report_import_clash(name, span) {
+        if !self.stdlib_mode && !self.bound_by_program(name) && self.report_import_clash(name, span) {
             return true;
         }
         let Some(module) = self.needs_import_from(name) else { return false };

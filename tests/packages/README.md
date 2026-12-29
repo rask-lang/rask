@@ -45,6 +45,7 @@ links and then prints the wrong number.
 | `two-globs-one-name/` | `import liba.*` and `import libb.*` both offer `who`, `label`, `Tag`, and `math.*` and `libb.*` both offer `sin`: compiles while the clashing names go unused (another file's `import libb.who` too) and `Tag` is written `liba.Tag`; the program's own `label` wins without error | green (#2673) |
 | `two-globs-one-name-used/` | a use of `who` with both globs offering one: refused with E0232 naming both imports | green (#2673) |
 | `named-and-glob-one-name-used/` | `import liba.*` and `import libb.who`, then a use of `who`: refused with E0232, the named import doesn't win | green (#2673) |
+| `glob-and-module-one-name-used/` | `import liba.*` offers a function `math`, `import math` binds the stdlib module, and `math.sqrt` uses the name: refused with E0232 | green (#2673) |
 | `glob-and-stdlib-glob-one-name-used/` | a use of `sin` with `import math.*` and `import libb.*` both offering one: refused with E0232 | green (#2673) |
 | `dependency-import-meets-program-name/` | `liba` imports `libb.common`; the program declares its own `common`. Each package sees its own `common` | green (#2449) |
 | `dependency-cant-import-program-sub-package/` | libpkg writes `import inner`, has no `inner` of its own, and the app has one: refused with "unknown package", since the app's sub-packages are the app's | green (#2451) |
