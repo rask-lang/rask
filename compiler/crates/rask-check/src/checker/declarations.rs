@@ -57,20 +57,21 @@ impl TypeChecker {
             }
         }
         // `import time as tm`, so `tm.Duration` in a signature finds the
-        // module the way `time.Duration` does.
+        // module the way `time.Duration` does, and every import, so a
+        // qualified pattern can tell an imported module from one that isn't.
         let modules: Vec<(String, String)> = self
             .resolved
             .symbols
             .iter()
             .filter_map(|sym| match &sym.kind {
-                rask_resolve::SymbolKind::BuiltinModule { module } if sym.name != module.name() => {
+                rask_resolve::SymbolKind::BuiltinModule { module } => {
                     Some((sym.name.clone(), module.name().to_string()))
                 }
                 _ => None,
             })
             .collect();
         for (alias, module) in modules {
-            self.types.register_module_alias(alias, module);
+            self.types.register_module_import(alias, module);
         }
     }
 

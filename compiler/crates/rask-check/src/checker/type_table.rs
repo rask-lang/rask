@@ -312,8 +312,9 @@ pub struct TypeTable {
     pub(super) result_type_id: Option<TypeId>,
     /// The declarations the compiler needs by identity, filed as they register.
     lang: HashMap<rask_types::LangItem, TypeId>,
-    /// `import time as tm`: `tm` → `time`.
-    module_aliases: HashMap<String, String>,
+    /// Every stdlib module the program imports, by the name it was bound
+    /// to: `time` → `time`, and for `import time as tm`, `tm` → `time`.
+    module_imports: HashMap<String, String>,
     /// Field names of a struct-shaped enum variant, keyed by
     /// `(enum TypeId, variant name)` and in declaration order.
     ///
@@ -470,7 +471,7 @@ impl TypeTable {
             option_type_id: None,
             result_type_id: None,
             lang: HashMap::new(),
-            module_aliases: HashMap::new(),
+            module_imports: HashMap::new(),
             type_method_decls: HashMap::new(),
             method_access: HashMap::new(),
             conformances: HashMap::new(),
@@ -764,12 +765,22 @@ impl TypeTable {
         if rask_stdlib::modules::is_module(spelled) {
             return Some(spelled);
         }
-        self.module_aliases.get(spelled).map(String::as_str)
+        self.module_imports.get(spelled).map(String::as_str)
     }
 
-    /// Record `import m as alias`.
-    pub(super) fn register_module_alias(&mut self, alias: String, module: String) {
-        self.module_aliases.insert(alias, module);
+    /// Record `import m`, or `import m as alias`.
+    pub(super) fn register_module_import(&mut self, bound: String, module: String) {
+        self.module_imports.insert(bound, module);
+    }
+
+    /// `io.IoError` where the program imports `io`. A module it doesn't
+    /// import names nothing here, even one the stdlib has.
+    fn imported_module_type_id(&self, bound: &str, name: &str) -> Option<TypeId> {
+        let module = self.module_imports.get(bound)?;
+        if !rask_stdlib::modules::exports_type(module, name) {
+            return None;
+        }
+        self.stdlib_type_names.get(name).copied()
     }
 
     /// The stdlib's type of this name, when the program declares its own.
@@ -2726,7 +2737,7 @@ impl TypeTable {
         // program is checked, because the bare name means the program's own
         // type when it declares one (#2298).
         let (module, member) = name.split_once('.')?;
-        self.module_type_id(module, member)
+        self.imported_module_type_id(module, member)
     }
 
     /// Check if a type name refers to a `@resource` struct.
