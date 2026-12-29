@@ -69,6 +69,19 @@ impl TypeChecker {
 
         self.propagate_constraints();
 
+        // `return try x` with `x` still open takes the success type the
+        // return expects (#961), now that nothing else settled it.
+        let mut pinned = false;
+        for (got, want, span) in std::mem::take(&mut self.open_try_returns) {
+            if matches!(self.ctx.apply(&got), Type::Var(_)) {
+                let _ = self.unify(&got, &want, span);
+                pinned = true;
+            }
+        }
+        if pinned {
+            self.propagate_constraints();
+        }
+
         // One last attempt at the shape constraints that only ever wait on
         // another type settling — `??`, `!`, indexing. A constraint that defers
         // reports no progress, so if nothing else moved in the same pass the

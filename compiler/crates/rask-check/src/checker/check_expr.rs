@@ -242,6 +242,12 @@ impl TypeChecker {
             // variable that only that same coercion could ever bind. The solver
             // stops when a pass makes no progress and drops what's left without
             // a word, so the binding came out "type is still open here" (#961).
+            //
+            // Only a last resort, once the solver has settled what it can:
+            // pinned at once, `return try read(p).len()` in a `u64 or E`
+            // function bound the deferred `len` call's result to `u64` before
+            // the method said `usize`, and the two have to match exactly. The
+            // `usize` widens into the return like any value does.
             ExprKind::Try { .. } => {
                 let got = self.infer_expr(expr);
                 // `try` peels one branch, so what's expected of it is the
@@ -253,7 +259,7 @@ impl TypeChecker {
                 if matches!(self.ctx.apply(&got), Type::Var(_))
                     && !matches!(self.ctx.apply(&want), Type::Var(_))
                 {
-                    let _ = self.unify(&got, &want, expr.span);
+                    self.open_try_returns.push((got.clone(), want, expr.span));
                 }
                 // An arm of a branch leaves the boxing to the whole branch,
                 // like every other arm: boxed here, a `try` arm next to a

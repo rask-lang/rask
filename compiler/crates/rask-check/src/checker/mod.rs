@@ -575,6 +575,10 @@ pub struct TypeChecker {
     /// ER16a: the step that took the `try`, with the error type it propagates.
     /// Set while a chain is being inferred, taken by the `try` node.
     pub(super) try_chain_unwrapped: Option<(NodeId, Type)>,
+    /// `return try x` with `x` still open: the success type the return
+    /// expects, for `x` to take if nothing else settles it (#961). Settled in
+    /// `solve_constraints`, after everything else has had its say.
+    pub(super) open_try_returns: Vec<(Type, Type, rask_ast::Span)>,
     /// ER16a: `try` node → the chain step it attaches to, when that isn't the
     /// operand itself. Lowering reads this to put the branch in the same place
     /// the checker did.
@@ -982,6 +986,7 @@ impl TypeChecker {
             flat_try_sites: std::collections::HashSet::new(),
             try_chain_steps: std::collections::HashSet::new(),
             try_chain_unwrapped: None,
+            open_try_returns: Vec::new(),
             try_chain_placement: HashMap::new(),
             else_binding_types: HashMap::new(),
             coalesce_index_operands: std::collections::HashSet::new(),
