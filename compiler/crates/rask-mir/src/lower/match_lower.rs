@@ -2024,7 +2024,7 @@ impl<'a> MirLowerer<'a> {
 
     /// Each variant's tag and whether its payload holds something owed;
     /// empty for a type with no variants.
-    fn variant_debts(&self, ty: &Type) -> Vec<(u64, bool)> {
+    pub(super) fn variant_debts(&self, ty: &Type) -> Vec<(u64, bool)> {
         use rask_stdlib::wrappers::{ABSENT_TAG, PRESENT_TAG};
         let linear = |t: &Type| self.ctx.type_defs.is_linear_value(t);
         match ty {

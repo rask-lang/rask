@@ -1555,7 +1555,7 @@ pub enum TypeError {
     #[error("`{function}` calls itself at a growing type")]
     GrowingRecursion {
         function: String,
-        param: String,
+        grows: Growing,
         from: Type,
         to: Type,
         span: Span,
@@ -2951,4 +2951,13 @@ fn quote_names(names: &[String]) -> String {
         [init @ .., last] => format!("{} and {last} are", init.join(", ")),
         [] => "a name is".to_string(),
     }
+}
+
+/// What grows in a call a function checked per call makes to itself.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Growing {
+    /// A parameter without a written type.
+    Param(String),
+    /// A type argument of the method's receiver, by the block's name for it.
+    Receiver(String),
 }

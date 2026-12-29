@@ -1964,6 +1964,14 @@ impl Interpreter {
             // `&x`: a pointer to where `x` lives (mem.unsafe). A write
             // through it is a write to `x`.
             ExprKind::Unary { op: UnaryOp::Ref, operand } => match self.locate(operand)? {
+                // An element of a Vec or fixed array: a pointer into the
+                // buffer at that index, so `p[1]` and `p.offset(1)` step to
+                // the next element the way they do natively (#2457).
+                Located::Place(Slot::Elem(v, i)) => Ok(Value::RawPtr(crate::ptr::RawPtr {
+                    target: crate::ptr::PtrTarget::Elements(v),
+                    index: i as i64,
+                    view: None,
+                })),
                 Located::Place(slot) => Ok(Value::RawPtr(crate::ptr::RawPtr {
                     target: crate::ptr::PtrTarget::Place(slot),
                     index: 0,

@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// type.gradual GC1 holds for methods too: a private method's untyped
+// parameter takes each call's type, one copy per set of argument types
+// (#2585). Before, only operator-only bodies were rewritten into a generic
+// method; anything else kept one type for the whole program, so
+// `b.scaled(3)` then `b.scaled(1.5)` was rejected, and on a generic type the
+// float was silently treated as an integer.
+
+struct Acc {
+    total: i64
+
+    func add(mutate self, n) {
+        self.total = self.total + n
+    }
+
+    func label(self, tag) -> string {
+        return "{tag}:{self.total}"
+    }
+
+    func never_called(self, q) {
+        return q.no_such_method()
+    }
+}
+
+extend Acc {
+    func scaled(self, k) {
+        return self.twice(k) * 2
+    }
+
+    func twice(self, x) {
+        return x + x
+    }
+
+    func count_down(self, x, n: i64) -> i64 {
+        if n == 0 { return 0 }
+        return 1 + self.count_down(x, n - 1)
+    }
+}
+
+enum Shape {
+    Dot
+    Line(i64)
+}
+
+extend Shape {
+    func weight(self, w) {
+        return match self {
+            Shape.Dot => w,
+            Shape.Line => w * 2,
+        }
+    }
+}
+
+struct Util {}
+
+extend Util {
+    func pair(a, b) -> string {
+        return "{a}/{b}"
+    }
+}
+
+struct Holder<T> {
+    value: T
+}
+
+extend Holder<T> {
+    func dbl(self, k) {
+        return k * 2
+    }
+
+    func set(mutate self, take k) {
+        self.value = k
+    }
+}
+
+extend Holder<i64> {
+    func lab(self, k) -> string {
+        return "{self.value}/{k}"
+    }
+}
+
+// A second block declaring a method of the same name: each block's copies
+// keep to the receivers that block fits.
+extend Holder<string> {
+    func lab(self, k) -> string {
+        return "{self.value.len()} chars/{k}"
+    }
+}
+
+struct Stack<T> {
+    items: Vec<T>
+}
+
+extend Stack<T> {
+    func push(mutate self, take x) {
+        self.items.push(x)
+    }
+}
+
+// The receiver is still generic here: the copy is checked with `T`.
+func fill<T>(mutate s: Stack<T>, take x: T) {
+    s.push(x)
+}
+
+func labelled<U>(a: Acc, x: U) -> string {
+    return a.label(x)
+}
+
+extend string {
+    func times(self, k) {
+        return k * 2
+    }
+}
+
+test "type.gradual/GC1 — a method gets a copy per argument type" {
+    mut a = Acc(total: 1)
+    a.add(4)
+    assert a.total == 5
+    assert a.label("n") == "n:5"
+    assert a.label(7) == "7:5"
+    assert a.scaled(3) == 12
+    assert a.scaled(1.5) == 6.0
+    assert a.count_down("x", 3) == 3
+    assert a.count_down(true, 2) == 2
+}
+
+test "type.gradual/GC1 — enum and static methods" {
+    assert Shape.Dot.weight(7) == 7
+    assert Shape.Line(1).weight(2.5) == 5.0
+    assert Util.pair(1, "b") == "1/b"
+    assert Util.pair(true, 2.5) == "true/2.5"
+}
+
+test "type.gradual/GC1 — a method of a generic type" {
+    let h = Holder(value: "s")
+    assert h.dbl(3) == 6
+    assert h.dbl(1.5) == 3.0
+}
+
+test "type.gradual/GC1 — a copy is checked at its receiver's type arguments" {
+    mut words = Stack(items: Vec<string>.new())
+    words.push("a")
+    words.push("b")
+    mut nums = Stack(items: Vec<i64>.new())
+    nums.push(1)
+    fill(mutate nums, 2)
+    assert words.items.len() == 2
+    assert nums.items.len() == 2
+    mut h = Holder(value: 5)
+    h.set(7)
+    assert h.value == 7
+    let g = Holder(value: 5)
+    assert g.lab("x") == "5/x"
+    assert g.lab(2.5) == "5/2.5"
+    let w = Holder(value: "hello")
+    assert w.lab(2) == "5 chars/2"
+    assert w.lab("y") == "5 chars/y"
+}
+
+test "type.gradual/GC22 — an open receiver settles with the copy's body" {
+    // The `5` becomes an f64: the body stores an f64 into `value`.
+    mut u = Holder(value: 5)
+    let x: f64 = 0.5
+    u.set(x)
+    assert u.value == 0.5
+    // The element type comes from what `push` stores.
+    mut s = Stack(items: Vec.new())
+    s.push("a")
+    s.push("b")
+    assert s.items[1] == "b"
+    mut big = Stack(items: Vec.new())
+    let y: u64 = 18000000000000000000
+    big.push(y)
+    assert big.items[0] == 18000000000000000000
+}
+
+test "type.gradual/GC1 — a method on string" {
+    assert "s".times(3) == 6
+    assert "s".times(1.5) == 3.0
+}
+
+test "type.gradual/GC23 — a method called at a caller's `T`" {
+    // `label`'s copy here is generic over `labelled`'s `U`: each instance
+    // of `labelled` renders its own argument type.
+    let a = Acc(total: 4)
+    assert labelled(a, 5) == "5:4"
+    assert labelled(a, "s") == "s:4"
+    assert labelled(a, 1.5) == "1.5:4"
+}
+
+func main() {}

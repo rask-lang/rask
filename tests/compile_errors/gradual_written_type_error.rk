@@ -30,7 +30,21 @@ func fallback(x, k: f64) {
     println(s)
 }
 
+// A method with an untyped parameter is checked per call too (GC22): the
+// error in what was written is reported once, at the method.
+struct Acc { n: i64 }
+extend Acc {
+    func bad(self, x) -> i64 {
+    // ERROR: mismatched types [E0308]
+        let s: string = self.n
+        return x + 1
+    }
+}
+
 func main() {
+    let acc = Acc(n: 1)
+    println(acc.bad(1))
+    println(acc.bad(2.5))
     let a: Vec<i64> = [1]
     let b: Vec<string> = ["x"]
     println(scale(a, 1.0))
