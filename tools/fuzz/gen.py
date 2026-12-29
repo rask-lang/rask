@@ -427,9 +427,11 @@ class Gen:
             if j == 3:
                 return f"({s}.parse<i64>() catch _ => 0)"
             return f"len_i({s}.replace(\"{self.pick(['a', 'b'])}\", \"{self.pick(['', 'zz', 'q'])}\").len())"
-        if self.r(0.1):
-            # overflows for |a| above about 10000: both backends must panic alike
-            return f"({a} * 922337203685477)"
+        ints = self.vars_of(scope, INT)
+        if ints and self.r(0.1):
+            # Overflows for |a + v| above about 10000: both backends must panic
+            # alike. The variable keeps the checker from folding it (E0430).
+            return f"(({a} + {self.pick(ints).name}) * 922337203685477)"
         return f"rec_f({a} % 20)"
 
     def seq_terminal(self, v, scope, depth):
