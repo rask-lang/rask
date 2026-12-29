@@ -243,7 +243,16 @@ let e = Heap(Entry(name: "a", next: none))
 drop(e)  // Releases the string, then frees the block
 ```
 
-There are no destructors, so `drop` can't consume a `@resource` in the box. Dropping a box that holds one is an error, the same as `clear` on a `Vec` of them (`mem.resources/RC5`). Nothing moves a value back out of a box yet, so a resource belongs in a `T?`, a `Vec` or a `Rack`, not in a `Heap`.
+There are no destructors, so `drop` can't consume a `@resource` in the box. Dropping a box that may still hold one is an error, the same as `clear` on a `Vec` of them (`mem.resources/RC5`). Move it out first: `mut c = *hc` leaves the box empty, `drop(hc)` frees the empty block, and `c` is consumed like any resource.
+
+```rask
+let hc = Heap(Conn.open(addr))
+ensure drop(hc)
+mut c = *hc        // the box is empty from here
+c.close()
+```
+
+The check follows the paths: a box emptied on only one branch is still refused at the `drop`.
 
 ## Error Messages
 

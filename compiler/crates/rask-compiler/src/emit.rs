@@ -1371,6 +1371,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     (kind, at)
                 }
                 Finding::BoxTakenFromPart { path, root, at } => (K::BoxTakenFromPart { path, root }, at),
+                Finding::HeapDropLoses { ty, at } => (K::HeapDropLoses { ty }, at),
                 Finding::ViewStored { view, into, at, kept } => {
                     let into = sink_of(into);
                     (

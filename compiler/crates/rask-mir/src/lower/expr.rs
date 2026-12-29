@@ -3459,14 +3459,6 @@ impl<'a> MirLowerer<'a> {
                 if let (Some(payload), Some(op)) = (heap_payload, arg_operands.first().cloned())
                 {
                     let block = self.as_local(op);
-                    // mem.resources/RC5 in a generic copy: the checker passed
-                    // `drop` on a `Heap<T>` where `T` is no resource, and this
-                    // copy makes the block hold one.
-                    if let Some(e) = arg_expr {
-                        if let Some(ty) = self.ctx.lookup_raw_type(e.id) {
-                            self.note_carrier_loss(&ty, "drop", e.span);
-                        }
-                    }
                     // The check rejects a block that came out of a field: the
                     // aggregate's release owns it (#1202).
                     if let Some(e) = arg_expr {
@@ -3475,8 +3467,17 @@ impl<'a> MirLowerer<'a> {
                             .name()
                             .filter(|_| !fields.is_empty())
                             .map(|r| std::iter::once(r).chain(fields).collect::<Vec<_>>().join("."));
-                        let ty = self.ctx.lookup_raw_type(e.id).map(|t| self.ctx.type_defs.display_type_names(&t).to_string()).unwrap_or_default();
-                        self.builder.note_hand_drop(crate::HandDrop { block, path, ty, at: e.span });
+                        let raw = self.ctx.lookup_raw_type(e.id);
+                        let defs = self.ctx.type_defs;
+                        let ty = raw.as_ref().map(|t| defs.display_type_names(t).to_string()).unwrap_or_default();
+                        // Freeing a box still holding a resource loses it;
+                        // the check sees whether `mut c = *h` emptied it first.
+                        let loses = raw
+                            .as_ref()
+                            .and_then(|t| t.heap_payload())
+                            .filter(|p| defs.release_loses(p))
+                            .map(|p| defs.display_type_names(p).to_string());
+                        self.builder.note_hand_drop(crate::HandDrop { block, path, ty, loses, at: e.span });
                     }
                     // One handle in the block — a vector, a map, a closure,
                     // a box — is freed by name; `rask_mono::drop_names` is

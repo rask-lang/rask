@@ -366,6 +366,9 @@ pub enum Finding {
     /// `h.u = *n`: the payload taken out of a box `root` holds, into
     /// something other than the place holding the box (mem.heap/HP3).
     BoxTakenFromPart { path: String, root: String, at: Span },
+    /// `drop(h)` with `h` still holding `ty`, a value that must be
+    /// consumed, on some path (mem.heap/HP3).
+    HeapDropLoses { ty: String, at: Span },
     /// A view into a parameter the caller still owns, returned.
     /// An element a container lends, handed to the caller.
     LentReturned { view: crate::View, at: Span },
@@ -2562,6 +2565,7 @@ fn check_moves(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> V
         | Finding::BoxHolderChanged { at, .. }
         | Finding::PartMissing { at, .. }
         | Finding::BoxTakenFromPart { at, .. }
+        | Finding::HeapDropLoses { at, .. }
         | Finding::EnsureNeedsMoved { at, .. }
         | Finding::ViewReturned { at, .. }
         | Finding::LentReturned { at, .. }

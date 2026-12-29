@@ -123,6 +123,12 @@ pub enum OwnershipErrorKind {
         root: String,
     },
 
+    /// mem.heap/HP3: `drop(h)` with a resource still in the box. Freeing
+    /// the box can't consume it; `mut c = *h` takes it out first.
+    HeapDropLoses {
+        ty: String,
+    },
+
     /// mem.borrowing/S1, S3: a non-Copy field read handed to something that
     /// owns what it holds: `out.items = src.items`, `Bag(items: src.items)`,
     /// `v.push(src.items)`. The read is a view, so the two would be one value

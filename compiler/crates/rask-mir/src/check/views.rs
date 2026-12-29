@@ -1678,8 +1678,15 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
             }
         }
     }
+    // `drop(h)` of a box that holds a resource: freeing it would lose the
+    // resource, unless every path got here having moved it out.
+    let losing = |l: LocalId| func.hand_drops.iter().position(|d| d.block == l && d.loses.is_some());
     if takes.is_empty() {
-        return walks_astray;
+        let mut found = walks_astray;
+        found.extend(func.hand_drops.iter().filter_map(|d| {
+            Some(Finding::HeapDropLoses { ty: d.loses.clone()?, at: d.at })
+        }));
+        return found;
     }
 
     // What a statement reads, with every argument of a call read whole: a
@@ -1749,7 +1756,10 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
         may: BTreeSet<usize>,
         must: BTreeSet<usize>,
     }
-    let run = |bi: usize, live: &mut Live, report: &mut dyn FnMut(usize, &Region, Span, bool, Option<String>, bool)| {
+    let run = |bi: usize,
+               live: &mut Live,
+               report: &mut dyn FnMut(usize, &Region, Span, bool, Option<String>, bool),
+               lost: &mut dyn FnMut(usize)| {
         let block = &func.blocks[bi];
         let mut check = |reads: Vec<Region>, at: Span, readers: &[(LocalId, String)], live: &Live, write: bool| {
             // One report per read: of the whole value when any of its
@@ -1774,6 +1784,21 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
                 }
                 _ => None,
             };
+            // The box's release: a resource still in it is lost. A move out
+            // empties the box's whole slot (`taken_from`).
+            let released = match &stmt.kind {
+                MirStmtKind::ReleaseSlot { addr, offset: 0, .. } => losing(*addr).map(|d| (d, *addr)),
+                MirStmtKind::Assign { rvalue: MirRValue::Deref(MirOperand::Local(b)), .. } if frees_slot.is_some() => {
+                    losing(*b).map(|d| (d, *b))
+                }
+                _ => None,
+            };
+            if let Some((d, b)) = released {
+                let slot = taken_from(frame, b, 0);
+                if !live.must.iter().any(|t| takes[*t].region.covers(slot)) {
+                    lost(d);
+                }
+            }
             if let Some(slot) = frees_slot {
                 live.may.retain(|t| !slot.covers(takes[*t].region));
                 live.must.retain(|t| !slot.covers(takes[*t].region));
@@ -1837,7 +1862,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
     while let Some(b) = work.pop() {
         let bi = index[&b];
         let Some(mut live) = entry[bi].clone() else { continue };
-        run(bi, &mut live, &mut |_, _, _, _, _, _| {});
+        run(bi, &mut live, &mut |_, _, _, _, _, _| {}, &mut |_| {});
         for s in cfg::successors(&func.blocks[bi].terminator) {
             let Some(&si) = index.get(&s) else { continue };
             let next = match &entry[si] {
@@ -1864,9 +1889,13 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
     };
     let mut seen = BTreeSet::new();
     let mut found = Vec::new();
+    let mut lost_at = BTreeSet::new();
     for (bi, e) in entry.iter().enumerate() {
         let Some(e) = e else { continue };
         let mut live = e.clone();
+        let mut lost = |d: usize| {
+            lost_at.insert(d);
+        };
         run(bi, &mut live, &mut |t, read, at, must, reader, write| {
             if !seen.insert((at.start, at.end)) {
                 return;
@@ -1896,7 +1925,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
                 at,
                 by_instance: take.by_instance,
             });
-        });
+        }, &mut lost);
     }
     // `o!.1.len()` reads `o` to unwrap it, then `.1`: one read as written,
     // reported once, at the outermost.
@@ -1917,6 +1946,10 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
     let mut keep = inner.into_iter().map(|i| !i);
     found.retain(|_| keep.next().unwrap_or(true));
     found.extend(walks_astray);
+    found.extend(lost_at.into_iter().filter_map(|d| {
+        let d = &func.hand_drops[d];
+        Some(Finding::HeapDropLoses { ty: d.loses.clone()?, at: d.at })
+    }));
     found
 }
 

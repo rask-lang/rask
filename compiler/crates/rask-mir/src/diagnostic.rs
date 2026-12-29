@@ -242,6 +242,14 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 )
             }
 
+            HeapDropLoses { ty } => Diagnostic::error(format!("dropping this `Heap` would lose the `{ty}` in it"))
+                .with_code("E0823")
+                .with_primary(self.span, format!("the box still holds a `{ty}` here, on at least one path"))
+                .with_fix("move it out first and consume it: `mut c = *h`, then `drop(h)` frees the empty box")
+                .with_why(format!(
+                    "`{ty}` must be consumed, and there are no destructors: freeing the box can't consume what it holds [mem.resource-types/RC5]"
+                )),
+
             BoxTakenFromPart { path, root } => {
                 let copy = if path.starts_with('*') { format!("({path}).clone()") } else { format!("{path}.clone()") };
                 Diagnostic::error(format!("`{path}` can't move out: the box belongs to `{root}`"))
@@ -652,10 +660,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_code("E0849")
                 .with_primary(self.span, format!("`{}` = `{}` here", param, type_arg))
                 .with_secondary(*at, format!("`{}` frees the block and what it holds, in `{}`", method, func))
-                .with_fix(format!(
-                    "nothing takes a value back out of a `Heap`, so keep the `{}` where it can be taken from: a `{}?` field, a `Vec` or a `Rack`",
-                    type_arg, type_arg
-                ))
+                .with_fix(format!("move it out of the box first in `{}` (`mut t = *h`) and hand it on", func))
                 .with_why(format!(
                     "`{}` must be consumed, and there are no destructors: freeing the box can't consume what it holds. A generic body is checked against each type it's called with [mem.resource-types/RC5]",
                     type_arg

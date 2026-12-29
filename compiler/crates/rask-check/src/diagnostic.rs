@@ -4630,19 +4630,6 @@ impl ToDiagnostic for crate::TypeError {
                          back and consume it"
                             .to_string(),
                     ),
-                    L::Drops if container == "Heap" => (
-                        format!("dropping this `Heap` would lose the `{}` in it", elem),
-                        format!(
-                            "`{}` must be consumed, and there are no destructors: freeing the box \
-                             can't consume what it holds [mem.resource-types/RC5]",
-                            elem
-                        ),
-                        format!(
-                            "nothing takes a value back out of a `Heap`, so keep the `{}` where it \
-                             can be taken from: a `{}?` field, a `Vec` or a `Rack`",
-                            elem, elem
-                        ),
-                    ),
                     L::Drops => {
                         let what = if method == "=" {
                             "assigning over an element".to_string()
@@ -4660,14 +4647,6 @@ impl ToDiagnostic for crate::TypeError {
                                 "take the old one out first and consume it: `let old = v.remove(i)`, \
                                  then `v.insert(i, new)`"
                                     .to_string()
-                            } else if container == "Heap" {
-                                // Nothing moves a value back out of a box yet
-                                // (mem.heap, Drop Behavior).
-                                format!(
-                                    "a box can't hand its `{}` back, so keep it where it can come \
-                                     out: a `{}?`, a `Vec` or a `Rack`",
-                                    elem, elem
-                                )
                             } else if rack {
                                 "take the node out and consume it: `rack.take(n)` hands it back, \
                                  and `rack.consume(|take x| …)` hands back all of them"

@@ -242,6 +242,9 @@ pub struct HandDrop {
     pub path: Option<String>,
     /// The argument's type, for messages.
     pub ty: String,
+    /// The payload, when freeing it would lose a value that must be
+    /// consumed: the box has to be emptied (`mut c = *h`) before the drop.
+    pub loses: Option<String>,
     pub at: rask_ast::Span,
 }
 

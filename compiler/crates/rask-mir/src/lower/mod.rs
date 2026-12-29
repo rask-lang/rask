@@ -5424,7 +5424,13 @@ impl<'a> MirLowerer<'a> {
             thunk_builder.terminate(MirTerminator::dummy(MirTerminatorKind::Return { value: None }));
         }
 
-        let thunk_fn = thunk_builder.finish();
+        let mut thunk_fn = thunk_builder.finish();
+        // The hook runs only on a panic, which ends resources unconsumed
+        // anyway; the frame's own copy of the body is the drop checked for
+        // a resource left in the box.
+        for d in &mut thunk_fn.hand_drops {
+            d.loses = None;
+        }
         self.synthesized_functions.push(thunk_fn);
 
         Some((thunk_id, captures))
