@@ -945,9 +945,16 @@ impl Frame<'_> {
         }
     }
 
-    /// Where linear variable `l` first gets its value.
+    /// Where linear variable `l` first gets its value: a statement that
+    /// assigns it, or the clearing of its storage that starts a struct
+    /// literal built in place (`run_block`).
     fn acquired_at(&self, l: LocalId) -> Option<Span> {
-        self.func.blocks.iter().flat_map(|b| &b.statements).find(|s| uses::stmt_def(s) == Some(l)).map(|s| s.span)
+        self.func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .find(|s| uses::stmt_def(s) == Some(l) || matches!(&s.kind, MirStmtKind::ZeroAggregate { local } if *local == l))
+            .map(|s| s.span)
     }
 
     /// At a return: each `mutate` parameter that is still empty.
@@ -2822,6 +2829,14 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
         if let MirStmtKind::ZeroAggregate { local } = &stmt.kind {
             if let Some(v) = frame.variable(*local) {
                 state.remove(&v);
+                continue;
+            }
+            // A struct literal is built the same way, in a temp nothing
+            // names: no statement assigns the temp whole, so a linear one
+            // counted as never made, and a resource literal dropped as a
+            // statement (`Conn(id: 1)`) went unreported (#2425).
+            if frame.func.linear_locals.contains_key(local) {
+                state.remove(local);
                 continue;
             }
         }
