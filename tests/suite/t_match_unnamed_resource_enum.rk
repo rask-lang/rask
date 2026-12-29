@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A `match` straight on an enum value nothing names, from a call, a block
+// or an `if`, consumes it: the arm that binds the resource takes it, and
+// an arm whose variant holds nothing owes nothing. Each of these was a
+// false E0840 ("dropped as soon as it's made").
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+}
+
+enum Holder {
+    One(Conn)
+    Empty
+}
+
+func make_holder(n: i64) -> Holder {
+    return Holder.One(Conn(id: n))
+}
+
+test "a match on a call's enum takes the resource" {
+    mut total = 0
+    match make_holder(1) {
+        Holder.One(c) => { total += c.close() }
+        Holder.Empty => {}
+    }
+    assert total == 1
+}
+
+test "a match on a block or an if that builds the enum" {
+    mut total = 0
+    let k = total == 0
+    match { Holder.One(Conn(id: 3)) } {
+        Holder.One(c) => { total += c.close() }
+        Holder.Empty => {}
+    }
+    match if k { Holder.One(Conn(id: 4)) } else { Holder.Empty } {
+        Holder.One(c) => { total += c.close() }
+        Holder.Empty => {}
+    }
+    match { Holder.Empty } {
+        Holder.One(c) => { total += c.close() }
+        Holder.Empty => {}
+    }
+    assert total == 7
+}
+
+test "let-else and if-is on a block-built enum" {
+    mut total = 0
+    let Holder.One(c) = { Holder.One(Conn(id: 2)) } else { return }
+    total += c.close()
+    if { Holder.One(Conn(id: 5)) } is Holder.One(d) {
+        total += d.close()
+    }
+    assert total == 7
+}

@@ -792,7 +792,8 @@ impl<'a> Monomorphizer<'a> {
             }
         }
         // Methods too, from type declarations and `extend` blocks alike. One
-        // on a generic owner (`extend Box<T>`) is generic itself.
+        // on a generic owner (`extend Box<T>`) is generic itself, and one
+        // with untyped parameters no call reached is skipped like a function.
         let mut methods: Vec<String> = self
             .method_table
             .iter()
@@ -800,6 +801,7 @@ impl<'a> Monomorphizer<'a> {
             .filter(|(_, d)| {
                 !rask_stdlib::is_stdlib_span(d.span)
                     && matches!(&d.kind, DeclKind::Fn(f) if !f.body_lives_elsewhere()
+                    && !self.typed.is_some_and(|t| t.waiting_for_a_call.contains(&f.id))
                     && rask_ast::type_params::signature_type_param_names(f).is_empty())
             })
             .map(|(name, _)| name.clone())

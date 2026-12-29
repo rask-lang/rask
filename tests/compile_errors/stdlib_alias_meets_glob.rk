@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a use of a name two imports from one stdlib module offer differently
+// Expected: E0232 a name two imports offer
+//
+// `import math.cos as sin` and `import math.*` both offer a `sin`: one is
+// `cos`, the other is `math.sin`. Both come from `math`, which once made them
+// look like the same offer, so `sin(0.0)` quietly called `cos` and printed 1.
+
+import math.cos as sin
+import math.*
+
+func main() {
+    // ERROR: `sin` is cos through the alias and math.sin through the glob [E0232]
+    println("{sin(0.0)}")
+}

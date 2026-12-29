@@ -304,18 +304,35 @@ impl ToDiagnostic for crate::ResolveError {
                 }
             }
 
-            ImportedTwice { name, first, second, first_span } => Diagnostic::error(format!(
-                "`{name}` is imported from both `{first}` and `{second}`"
-            ))
-            .with_code("E0231")
-            .with_primary(self.span, format!("a second `{name}`"))
-            .with_secondary(*first_span, format!("`{name}` from `{first}`"))
-            .with_fix(format!("import {second}.{name} as Other{name}"))
-            .with_why(format!(
-                "one name, one meaning: with both in scope nothing in the source \
-                 says which `{name}` a use means, and the compiler would be picking for \
-                 you [struct.modules/IM8]"
-            )),
+            ImportClash { name, offers } => {
+                let imports: Vec<String> = offers.iter().map(|o| format!("`import {}`", o.written)).collect();
+                let listed = match imports.split_last() {
+                    Some((last, [only])) => format!("both {only} and {last}"),
+                    Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+                    None => String::new(),
+                };
+                let mut d = Diagnostic::error(format!("`{name}` is offered by {listed}"))
+                    .with_code("E0232")
+                    .with_primary(self.span, format!("which `{name}`?"));
+                for offer in offers {
+                    let label = match &offer.module {
+                        Some(module) => format!("`{module}` has a `{name}`"),
+                        None => format!("binds the module `{}`", offer.written),
+                    };
+                    d = d.with_secondary(offer.span, label);
+                }
+                let fix = match offers.iter().find_map(|o| o.module.as_ref()) {
+                    Some(module) => format!(
+                        "name the module at the use: `import {module}` and write `{module}.{name}`; \
+                         or drop one of the imports"
+                    ),
+                    None => format!("alias one of them: `import {} as other_{name}`", offers[offers.len() - 1].written),
+                };
+                d.with_fix(fix).with_why(
+                    "two imports may offer one name, but a use has to mean one item, and \
+                     nothing in the source says which [struct.modules/IM6]",
+                )
+            }
 
             TwoEntryPoints { first, first_span, second } => {
                 Diagnostic::error(format!("two entry points: `{first}` and `{second}`"))
