@@ -4127,8 +4127,10 @@ impl TypeChecker {
                         .iter()
                         .filter_map(|f| Some((self.resolve_written(&f.ty, f.name_span)?, f.name_span)))
                         .collect();
+                    let own = self.types.get_type_id(&s.name).map(|id| self.types.param_bounds(id).to_vec()).unwrap_or_default();
                     for (ty, span) in fields {
                         self.reject_non_optional_link(&ty, span);
+                        self.note_declared_type_bounds(&ty, span, &own);
                     }
                 }
                 self.current_self_type = self.types.get_type_id(&s.name).map(|id| self.own_self_type(id));
@@ -4151,8 +4153,10 @@ impl TypeChecker {
                     .flat_map(|v| v.fields.iter())
                     .filter_map(|f| Some((self.resolve_written(&f.ty, f.name_span)?, f.name_span)))
                     .collect();
+                let own = self.types.get_type_id(&e.name).map(|id| self.types.param_bounds(id).to_vec()).unwrap_or_default();
                 for (ty, span) in payloads {
                     self.reject_non_optional_link(&ty, span);
+                    self.note_declared_type_bounds(&ty, span, &own);
                 }
                 self.current_self_type = self.types.get_type_id(&e.name).map(|id| self.own_self_type(id));
                 self.current_impl_type_param_bounds = self.own_declared_bounds(&e.name);

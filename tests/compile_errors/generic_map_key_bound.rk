@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A Map keyed on a type parameter needs the parameter bounded `Hashable`
+// (type.generics/GF6a, HA4, #2592).
+//
+// `Map`, `Set` and `OrderedMap` declare the bound on their key, and the
+// generic body is checked once against its own bounds. Without that check,
+// `fill(0.0, -0.0)` hashed two floats that compare equal and printed 2.
+
+import collections.OrderedMap
+
+struct Pt {
+    public x: i64
+    public y: i64
+}
+
+// `eq` written by hand takes away the derived `hash` (OC1).
+extend Pt {
+    public func eq(self, other: Pt) -> bool {
+        return self.x == other.x
+    }
+}
+
+// ERROR: the key type is a bare parameter [E0333, GF6a]
+func fill<K>(take a: K, take b: K) -> i64 {
+    mut m: Map<K, i64> = Map.new()
+    m.insert(a, 1)
+    m.insert(b, 2)
+    return m.len().to<i64>()!
+}
+
+// ERROR: a field's type meets its bounds too [E0333, GF6a]
+struct Cache<K> {
+    m: Map<K, i64>
+}
+
+// ERROR: so does a parameter's [E0333, GF6a]
+func size<K>(m: Map<K, i64>) -> usize {
+    return m.len()
+}
+
+struct Keyed<K: Hashable> {
+    m: Map<K, i64>
+}
+
+func main() {
+    // ERROR: OrderedMap's key is bounded the same way [E0834, HA4]
+    let o: OrderedMap<f64, i64> = OrderedMap.new()
+    // ERROR: and so is a program's own type's [E0834, HA4]
+    let k: Keyed<f32> = Keyed(m: Map.new())
+    // ERROR: Pt's `eq` cancelled its `hash` [E1010, OC1]
+    let p: Keyed<Pt> = Keyed(m: Map.new())
+    println("{fill(1, 2)} {o.len()} {k.m.len()} {p.m.len()}")
+}

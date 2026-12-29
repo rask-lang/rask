@@ -386,14 +386,14 @@ impl TypeChecker {
         bounds: impl IntoIterator<Item = (&'b String, &'b Vec<TypeExpr>)>,
         span: rask_ast::Span,
     ) {
-        self.note_bounds(pairs, bounds, false, span);
+        self.note_bounds(pairs, bounds, None, span);
     }
 
     fn note_bounds<'b>(
         &mut self,
         pairs: &[(String, Type)],
         bounds: impl IntoIterator<Item = (&'b String, &'b Vec<TypeExpr>)>,
-        on_type: bool,
+        on_type: Option<String>,
         span: rask_ast::Span,
     ) {
         for (name, param_bounds) in bounds {
@@ -405,7 +405,7 @@ impl TypeChecker {
                 ty: ty.clone(),
                 bounds: param_bounds.clone(),
                 args: pairs.to_vec(),
-                on_type,
+                on_type: on_type.clone(),
                 span,
                 scope: self.types.type_param_scope.clone(),
                 param_bounds: self
@@ -424,6 +424,26 @@ impl TypeChecker {
     /// A struct or enum's bounds on its parameters hold for every type it's
     /// instantiated with — `struct Holder<T: Named>` means no `Holder<i64>`
     /// (#1462). Walks `ty` so a bounded type nested in another counts too.
+    /// A type written in a declaration's field or payload meets the bounds
+    /// its own type declares, read against the declaration's parameters:
+    /// `struct Cache<K> { m: Map<K, i64> }` needs `K: Hashable` written, as
+    /// a generic body does. Checked once here, so no instance of `Cache` has
+    /// to be (type.generics/G1).
+    pub(super) fn note_declared_type_bounds(
+        &mut self,
+        ty: &Type,
+        span: rask_ast::Span,
+        own: &[(String, Vec<TypeExpr>)],
+    ) {
+        let from = self.pending_bound_checks.len();
+        self.note_type_bounds(ty, span);
+        for ob in &mut self.pending_bound_checks[from..] {
+            for (p, b) in own {
+                ob.param_bounds.entry(p.clone()).or_default().extend(b.iter().cloned());
+            }
+        }
+    }
+
     pub(super) fn note_type_bounds(&mut self, ty: &Type, span: rask_ast::Span) {
         let walk_args = |this: &mut Self, args: &[GenericArg]| {
             for a in args {
@@ -443,7 +463,8 @@ impl TypeChecker {
                             GenericArg::Type(t) => Some((name.clone(), (**t).clone())),
                         })
                         .collect();
-                    self.note_bounds(&pairs, bounds.iter().map(|(n, b)| (n, b)), true, span);
+                    let owner = self.types.type_name(*base);
+                    self.note_bounds(&pairs, bounds.iter().map(|(n, b)| (n, b)), Some(owner), span);
                 }
                 walk_args(self, args);
             }

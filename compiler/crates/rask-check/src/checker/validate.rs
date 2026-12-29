@@ -30,8 +30,9 @@ pub(super) struct BoundObligation {
     pub ty: Type,
     pub bounds: Vec<rask_ast::ty::TypeExpr>,
     pub args: Vec<(String, Type)>,
-    /// The bound is a type's, met by building a value of it, not a callee's.
-    pub on_type: bool,
+    /// The bound is this type's, met by building or naming a value of it,
+    /// not a callee's.
+    pub on_type: Option<String>,
     pub span: Span,
     /// The type parameters in scope where the obligation arose. It's checked
     /// after every declaration, when that scope has closed.
@@ -257,8 +258,19 @@ impl TypeChecker {
                     });
                     continue;
                 }
+                // A type's `Hashable` bound on its key: the key's own advice
+                // (the float, the newtype, the box, the cancelling `eq`), the
+                // same error the place it's written gets.
+                if interface_name == "Hashable" {
+                    if let Some(owner) = &on_type {
+                        if let Some(err) = self.unhashable_key_error(&ty, owner.clone(), span) {
+                            self.errors.push(err);
+                            continue;
+                        }
+                    }
+                }
                 let mut err = self.bound_error(&ty, ty_name, interface_name, span);
-                if on_type {
+                if on_type.is_some() {
                     if let TypeError::InterfaceNotSatisfied { context, .. } = &mut err {
                         let declarable = match context {
                             super::InterfaceBoundContext::GenericBound => Some(true),
@@ -307,7 +319,12 @@ impl TypeChecker {
             }
             reported.push(key);
             let ty = Type::UnresolvedNamed(param.to_string());
-            let err = self.bound_error(&ty, param.to_string(), interface_name, span);
+            let mut err = self.bound_error(&ty, param.to_string(), interface_name, span);
+            if let TypeError::InterfaceNotSatisfied { context, .. } = &mut err {
+                if !matches!(context, super::InterfaceBoundContext::NumericBound | super::InterfaceBoundContext::CopyBound) {
+                    *context = super::InterfaceBoundContext::ParamLacksBound;
+                }
+            }
             self.errors.push(err);
         }
     }
@@ -520,6 +537,38 @@ impl TypeChecker {
     /// until the inserts have been seen. `Map<f64, V>` was accepted once, and
     /// a NaN key found its own entry natively and missed on the interpreter
     /// (#306).
+    /// `key` can't be hashed, as the key of `container`: the eq that
+    /// cancelled its `hash` if one did, else which kind of key it is. `None`
+    /// when `key` is Hashable or not settled.
+    fn unhashable_key_error(&self, key: &Type, container: String, span: Span) -> Option<TypeError> {
+        let (key, fix) = self.types.key_unhashable(key)?;
+        let what = match container.as_str() {
+            "Set" => "a Set value".to_string(),
+            "Map" => "a Map key".to_string(),
+            c => format!("a key of `{}`", c),
+        };
+        Some(match self.types.eq_cancel_cause(&key, "hash") {
+            Some((cause, eq_at, _)) => TypeError::EqCancelled {
+                wanted_by: if cause == key {
+                    format!("{} is hashed", what)
+                } else {
+                    format!(
+                        "{} is hashed, and `{}` holds a `{}`",
+                        what,
+                        self.types.display_type(&key),
+                        self.types.display_type(&cause)
+                    )
+                },
+                ty: cause,
+                method: "hash",
+                eq_at,
+                owner: None,
+                span,
+            },
+            None => TypeError::UnhashableKey { key, container, fix, span },
+        })
+    }
+
     pub(super) fn validate_pending_container_sites(&mut self) {
         let pending = std::mem::take(&mut self.pending_container_sites);
         let mut bad_key_reported: Vec<Span> = Vec::new();
@@ -542,31 +591,17 @@ impl TypeChecker {
                     self.errors.push(TypeError::MethodlessBox { interface, span });
                 }
             }
-            if let Some((container, key, fix)) = self.types.find_unhashable_key(&ty) {
+            if let Some((container, key, _)) = self.types.find_unhashable_key(&ty) {
                 if !bad_key_reported.contains(&span) {
                     bad_key_reported.push(span);
-                    let what = if container == "Set" { "a Set value" } else { "a Map key" };
-                    let err = match self.types.eq_cancel_cause(&key, "hash") {
-                        Some((cause, eq_at, _)) => TypeError::EqCancelled {
-                            wanted_by: if cause == key {
-                                format!("{} is hashed", what)
-                            } else {
-                                format!(
-                                    "{} is hashed, and `{}` holds a `{}`",
-                                    what,
-                                    self.types.display_type(&key),
-                                    self.types.display_type(&cause)
-                                )
-                            },
-                            ty: cause,
-                            method: "hash",
-                            eq_at,
-                            owner: None,
-                            span,
-                        },
-                        None => TypeError::UnhashableKey { key, container, fix, span },
-                    };
-                    self.errors.push(err);
+                    // The type's `Hashable` bound failed at the same place
+                    // and was reported the same way (`check_bound_obligation`).
+                    self.errors.retain(|e| !match e {
+                        TypeError::EqCancelled { method, span: at, .. } => *method == "hash" && *at == span,
+                        TypeError::UnhashableKey { span: at, .. } => *at == span,
+                        _ => false,
+                    });
+                    self.errors.extend(self.unhashable_key_error(&key, container, span));
                 }
             }
         }

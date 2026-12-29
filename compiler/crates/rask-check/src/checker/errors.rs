@@ -2206,8 +2206,9 @@ pub enum TypeError {
     #[error("`{key}` can't key a {container}")]
     UnhashableKey {
         key: Type,
-        /// `Map` or `Set`.
-        container: &'static str,
+        /// The type whose parameter is declared `Hashable`: `Map`, `Set`,
+        /// `OrderedMap`, or one the program declares.
+        container: String,
         /// Which way out to offer — the advice differs per kind of type.
         fix: KeyFix,
         span: Span,
@@ -2449,6 +2450,10 @@ pub enum InterfaceBoundContext {
     /// argument at the call" named nothing the author wrote (#1462).
     /// `declarable` is false where no conformance block can be written.
     TypeParamBound { declarable: bool },
+    /// The type that falls short is a type parameter of the body itself:
+    /// `func fill<K>(…)` building a `Map<K, i64>`. Nothing can be passed or
+    /// declared; the parameter needs the bound written where it is declared.
+    ParamLacksBound,
 }
 
 /// Why an `as` cast is rejected — drives the diagnostic and suggested fix.
