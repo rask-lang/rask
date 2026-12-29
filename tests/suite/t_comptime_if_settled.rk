@@ -6,7 +6,8 @@
 // An `else if` chain keeps the arm of the first condition that holds. The
 // fold used to answer one bool per statement, so a chain whose first
 // condition was false had "the else", which was another `if`, and lowering
-// stopped with an internal error.
+// stopped with an internal error. The arms a chain drops aren't
+// type-checked, as for a single `comptime if`: each one here would fail.
 //
 // A `comptime if` inside a `comptime func` is an ordinary `if`: the whole
 // body runs while compiling. Lowering the function found no answer for it.
@@ -28,11 +29,11 @@ comptime func always() -> bool {
 func chain_second() -> i64 {
     mut picked = 0
     comptime if never() {
-        picked = 1
+        picked = "one"
     } else if always() {
         picked = 2
     } else {
-        picked = 3
+        let b: bool = 3
     }
     return picked
 }
@@ -40,9 +41,9 @@ func chain_second() -> i64 {
 func chain_else() -> i64 {
     mut picked = 0
     comptime if never() {
-        picked = 1
+        picked = "one"
     } else if never() {
-        picked = 2
+        let b: bool = 2
     } else {
         picked = 3
     }
@@ -52,9 +53,9 @@ func chain_else() -> i64 {
 func chain_none() -> i64 {
     mut picked = 0
     comptime if never() {
-        picked = 1
+        picked = "one"
     } else if never() {
-        picked = 2
+        let b: bool = 2
     }
     return picked
 }
