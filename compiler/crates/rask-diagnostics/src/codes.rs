@@ -670,7 +670,7 @@ impl Default for ErrorCodeRegistry {
                 "E0965" => ("`clone` on a value holding a handle that can't be copied", Type,
                     "Some stdlib types are a pointer to state the runtime owns and frees: `Random`, `Atomic<T>`, `cstring`, `Staged<T>`. They have no `clone`, so neither does anything holding one — a `Vec<Random>`, a struct with an `Atomic` field. A clone would copy the pointer, and the copy and the original would both free the same block.\n\nAn `any I` box is the same: a `Vec<any Shape>` copy would share each boxed value, so a change through one copy shows in the other.\n\nMove the value, or borrow it.",
                     "let rngs: Vec<Random> = make_rngs()\nlet copy = rngs.clone()      // error: two owners of each Random\n// fix: borrow `rngs`, or move it"),
-                "E1015" => ("`clone` on a struct or enum that has none", Type,
+                "E1016" => ("`clone` on a struct or enum that has none", Type,
                     "A struct or enum derives `clone` when every field (or variant payload) can be cloned, and a type can write its own `func clone(self) -> Self`. One with neither has no `clone`: calling it would copy the value's bytes, and the copy would share the original's `Vec`s and strings.\n\nWrite the `clone` the type should have, or move the value.",
                     "struct Conn { sock: Socket, log: Vec<string> }\nlet c2 = c.clone()          // error: a `Socket` can't be cloned\n// fix: move `c`, or write\nextend Conn {\n    func clone(self) -> Conn { … }\n}"),
                 "E1002" => ("a generic body copies a value, and a call makes it one that can't be copied", Type,
