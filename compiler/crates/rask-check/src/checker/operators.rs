@@ -496,7 +496,7 @@ impl TypeChecker {
                 // After literal defaulting, not with the ordinary constraints:
                 // what this is waiting for is an unsuffixed literal getting a
                 // type, and that lands at the very end.
-                self.deferred_methods.push(super::TypeConstraint::HasMethod {
+                self.defer_method(super::TypeConstraint::HasMethod {
                     ty: recv.clone(),
                     method: method.to_string(),
                     args: args.to_vec(),

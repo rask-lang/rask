@@ -822,7 +822,7 @@ pub enum OwnershipErrorKind {
         /// What gets copied, here.
         ty: String,
         handle: String,
-        boxed: bool,
+        kind: crate::CopiedKind,
         at: Span,
     },
 

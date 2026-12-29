@@ -68,7 +68,7 @@ fn link_deleted_diagnostic(
                 ),
             )
             .with_fix("read what you need before the element is replaced, or keep the rack out of the container until the last read")
-            .with_why("a rack owns its nodes, so freeing it frees them all. Which element a write replaces is only known when both indexes are the same constant or both are different ones, so a rack pushed or stored at any other index may be the one freed [mem.racks/RK9]");
+            .with_why("a rack owns its nodes, so freeing it frees them all. Where a rack moved into a vector sits is followed through pushes, pops, and inserts, removes and writes at constant indexes; past any other call, or at an index known only at run time, it may be the element freed [mem.racks/RK9]");
     }
     if matches!(reason, MoveReason::LinkRackFreed) {
         let primary = if maybe {
@@ -567,7 +567,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 )
             }
 
-            CopyHandleInGenericInstance { chain, method, ty, handle, boxed, at } => {
+            CopyHandleInGenericInstance { chain, method, ty, handle, kind, at } => {
                 let func = chain.last().map(String::as_str).unwrap_or("?");
                 let via = if chain.len() > 1 {
                     format!(" (reached through {})", chain.iter().map(|c| format!("`{}`", c)).collect::<Vec<_>>().join(" → "))
@@ -579,10 +579,10 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 } else {
                     format!("copies the elements of `{}` with `{}`", ty, method)
                 };
-                let why = if *boxed {
-                    "each copy would share the boxed value with the original, so a change through one would show in the other, and two tasks could write it at once. The body is checked against each type it's called with [type.interfaces/TR11, type.generics/G6]"
-                } else {
-                    "a copy duplicates the handle's pointer, and then both copies would free the same block. The body is checked against each type it's called with [type.generics/G6]"
+                let why = match kind {
+                    crate::CopiedKind::Boxed => "each copy would share the boxed value with the original, so a change through one would show in the other, and two tasks could write it at once. The body is checked against each type it's called with [type.interfaces/TR11, type.generics/G6]",
+                    crate::CopiedKind::Freed => "a copy duplicates the handle's pointer, and then both copies would free the same block. The body is checked against each type it's called with [type.generics/G6]",
+                    crate::CopiedKind::Linear => "it is, or holds, a `@resource`, which is consumed exactly once; a copy would be consumed too, so the same handle would be closed twice. The body is checked against each type it's called with [mem.linear/L8, type.generics/G6]",
                 };
                 Diagnostic::error(format!("`{}` {}, and `{}` has no `clone`", func, what, handle))
                     .with_code("E1002")

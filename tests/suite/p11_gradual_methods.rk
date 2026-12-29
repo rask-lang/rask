@@ -102,6 +102,10 @@ func fill<T>(mutate s: Stack<T>, take x: T) {
     s.push(x)
 }
 
+func labelled<U>(a: Acc, x: U) -> string {
+    return a.label(x)
+}
+
 extend string {
     func times(self, k) {
         return k * 2
@@ -173,6 +177,15 @@ test "type.gradual/GC22 — an open receiver settles with the copy's body" {
 test "type.gradual/GC1 — a method on string" {
     assert "s".times(3) == 6
     assert "s".times(1.5) == 3.0
+}
+
+test "type.gradual/GC23 — a method called at a caller's `T`" {
+    // `label`'s copy here is generic over `labelled`'s `U`: each instance
+    // of `labelled` renders its own argument type.
+    let a = Acc(total: 4)
+    assert labelled(a, 5) == "5:4"
+    assert labelled(a, "s") == "s:4"
+    assert labelled(a, 1.5) == "1.5:4"
 }
 
 func main() {}
