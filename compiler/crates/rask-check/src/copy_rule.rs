@@ -30,6 +30,19 @@ impl CopyVerdict {
         out
     }
 
+    /// All-Copy parts still move inside a generic body when one of them
+    /// names a parameter of that body: `Pair<T>` copies at `Pair<i32>` and
+    /// moves at `Pair<i128>`, so a body generic over `T` can't know which,
+    /// and a second use of one there would compile for some callers and not
+    /// others (type.generics/G1b).
+    fn within_body(self, fields: &[Type], is_param: rask_layout::IsParam) -> CopyVerdict {
+        if self == CopyVerdict::Copy && fields.iter().any(|t| t.mentions_type_param(is_param)) {
+            CopyVerdict::Move
+        } else {
+            self
+        }
+    }
+
     /// All-Copy parts still move once the whole is wider than 16 bytes.
     fn within(self, size: usize) -> CopyVerdict {
         if self == CopyVerdict::Copy && size > 16 { CopyVerdict::Move } else { self }
@@ -296,8 +309,9 @@ impl TypeTable {
                             return Move;
                         }
                         let subst = Self::generic_field_subst(type_params, args);
-                        CopyVerdict::all(fields.iter().map(|(_, t)| plain(&Self::substitute_generic_field(t, &subst))))
-                            .within(size())
+                        let fields: Vec<Type> =
+                            fields.iter().map(|(_, t)| Self::substitute_generic_field(t, &subst)).collect();
+                        CopyVerdict::all(fields.iter().map(plain)).within_body(&fields, is_param).within(size())
                     }
                     Some(rask_types::TypeDef::Enum { type_params, variants, copies, .. }) => {
                         if variants.iter().all(|(_, data)| data.is_empty()) {
@@ -307,10 +321,11 @@ impl TypeTable {
                             return Move;
                         }
                         let subst = Self::generic_field_subst(type_params, args);
-                        CopyVerdict::all(variants.iter().flat_map(|(_, data)| {
-                            data.iter().map(|t| plain(&Self::substitute_generic_field(t, &subst)))
-                        }))
-                        .within(size())
+                        let fields: Vec<Type> = variants
+                            .iter()
+                            .flat_map(|(_, data)| data.iter().map(|t| Self::substitute_generic_field(t, &subst)))
+                            .collect();
+                        CopyVerdict::all(fields.iter().map(plain)).within_body(&fields, is_param).within(size())
                     }
                     Some(rask_types::TypeDef::Primitive { .. }) => Copy,
                     Some(rask_types::TypeDef::Interface { .. }) => Move,
@@ -395,9 +410,12 @@ pub enum MoveCause {
     /// that can't be `@copies`, a `@copies` generic at a big argument, a
     /// wide `Lanes`.
     SizeExceedsThreshold { type_name: String, size: usize },
-    /// A `Lanes<T, N>` inside a body generic over `T` or `N`: its size, and so
-    /// whether it copies, depends on the call.
-    GenericVectorSize { type_name: String },
+    /// A type whose copy-ness depends on a parameter of the generic body it
+    /// sits in: a `Lanes<T, N>` in a body generic over `T` or `N`, a `@copies`
+    /// `Pair<T>` in one generic over `T`. Whether it copies depends on the
+    /// call, so the body treats it as moving (type.generics/G1b). `vector`
+    /// picks the wording.
+    ParamDependent { type_name: String, vector: bool },
     /// A tuple always moves (VS5c). `fits` says a `@copies` struct with
     /// these field types would copy; `parts` names them for the suggestion.
     Tuple { type_name: String, parts: Vec<String>, fits: bool },
@@ -456,7 +474,7 @@ impl TypeTable {
             Type::SimdVector { elem, lanes: rask_types::ArrayLen::Known(_) } if !elem.mentions_type_param(is_param) => {
                 return MoveCause::SizeExceedsThreshold { type_name, size: size() }
             }
-            Type::SimdVector { .. } => return MoveCause::GenericVectorSize { type_name },
+            Type::SimdVector { .. } => return MoveCause::ParamDependent { type_name, vector: true },
             _ => return MoveCause::Unknown,
         };
         // The compiler-provided generics have no fields to blame.
@@ -484,6 +502,9 @@ impl TypeTable {
             } else {
                 MoveCause::NotDeclaredCopies { type_name, fits: None }
             };
+        }
+        if copies && field_types.iter().any(|t| Self::substitute_generic_field(t, &subst).mentions_type_param(is_param)) {
+            return MoveCause::ParamDependent { type_name, vector: false };
         }
         let size = size();
         match (copies, size <= 16) {
@@ -517,9 +538,15 @@ impl MoveCause {
                 ),
                 clone,
             ),
-            MoveCause::GenericVectorSize { type_name } => (
+            MoveCause::ParamDependent { type_name, vector: true } => (
                 format!(
                     "`{type_name}` moves here: its lane type or lane count is a parameter of this body, so the body can't know it fits in 16 bytes"
+                ),
+                clone,
+            ),
+            MoveCause::ParamDependent { type_name, vector: false } => (
+                format!(
+                    "`{type_name}` moves here: its fields use a parameter of this body, so whether it copies depends on the call"
                 ),
                 clone,
             ),

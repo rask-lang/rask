@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `@copies` generic type moves in a body generic over the parameter its
+// fields use, and copies where its type arguments are written (#2518).
+
+@copies
+struct Pair<T> {
+    a: T
+    b: T
+}
+
+func sum_twice<T: Numeric>(x: T) -> T {
+    let p = Pair<T>(a: x, b: x)
+    // Reading fields doesn't move the pair.
+    let first = p.a + p.b
+    let q = p.clone()
+    let r = p
+    return first + q.a + r.b
+}
+
+func concrete(p: Pair<i32>) -> i32 {
+    let q = p
+    let r = p
+    return q.a + r.b
+}
+
+test "a generic body clones where it would copy" {
+    let k: i32 = 2
+    assert sum_twice(k) == 8
+    let w: i128 = 3
+    assert sum_twice(w) == 12
+    assert sum_twice(1.5) == 6.0
+}
+
+test "a written instantiation still copies" {
+    assert concrete(Pair<i32>(a: 1, b: 2)) == 3
+}
