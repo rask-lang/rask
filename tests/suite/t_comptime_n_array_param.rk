@@ -51,7 +51,7 @@ struct Bag<T> {
     items: Vec<T>
 }
 
-extend Bag<T> {
+extend Bag<T> where T: Cloneable {
     func from<comptime N: usize>(arr: [T; N]) -> Bag<T> {
         mut v = Vec.new()
         for x in arr {

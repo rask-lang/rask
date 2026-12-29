@@ -4958,7 +4958,7 @@ impl Parser {
                     let field = n.to_string();
                     self.advance();
                     let end = self.tokens[self.pos - 1].span.end;
-                    return Ok(Expr { id: self.next_id(), kind: ExprKind::Field { object: Box::new(lhs), field, reflected: false }, span: self.span(start, end) });
+                    return Ok(Expr { id: self.next_id(), kind: ExprKind::Field { object: Box::new(lhs), field, reflected: false, type_args: Vec::new() }, span: self.span(start, end) });
                 }
 
                 let field = self.expect_ident_or_keyword()?;
@@ -4985,6 +4985,27 @@ impl Parser {
                         };
                         return self.parse_spawn_block(target, Some(Box::new(lhs)), args, start);
                     }
+                }
+
+                // `collections.Vec<f64>.new()`: a type reached through its
+                // module, with type arguments, as `Vec<f64>.new()` is bare.
+                if Self::is_type_name(&field)
+                    && self.check(&TokenKind::Lt)
+                    && self.looks_like_generic_type_with_static_method()
+                {
+                    self.advance();
+                    let mut type_args = Vec::new();
+                    loop {
+                        type_args.push(self.parse_type_name()?);
+                        if !self.match_token(&TokenKind::Comma) { break; }
+                    }
+                    self.expect_gt_in_generic()?;
+                    let end = self.tokens[self.pos - 1].span.end;
+                    return Ok(Expr {
+                        id: self.next_id(),
+                        kind: ExprKind::Field { object: Box::new(lhs), field, reflected: false, type_args },
+                        span: self.span(start, end),
+                    });
                 }
 
                 let type_args = if self.check(&TokenKind::Lt) && self.looks_like_generic_method_call() {
@@ -5019,7 +5040,7 @@ impl Parser {
                     ).with_hint("Generic type arguments must be followed by ()"))
                 } else {
                     let end = self.tokens[self.pos - 1].span.end;
-                    Ok(Expr { id: self.next_id(), kind: ExprKind::Field { object: Box::new(lhs), field, reflected: false }, span: self.span(start, end) })
+                    Ok(Expr { id: self.next_id(), kind: ExprKind::Field { object: Box::new(lhs), field, reflected: false, type_args: Vec::new() }, span: self.span(start, end) })
                 }
             }
 
@@ -5625,7 +5646,7 @@ impl Parser {
                     let end = self.tokens[self.pos - 1].span.end;
                     expr = Expr {
                         id: self.next_id(),
-                        kind: ExprKind::Field { object: Box::new(expr), field, reflected: false },
+                        kind: ExprKind::Field { object: Box::new(expr), field, reflected: false, type_args: Vec::new() },
                         span: self.span(start, end),
                     };
                     continue;
@@ -5652,7 +5673,7 @@ impl Parser {
                     let end = self.tokens[self.pos - 1].span.end;
                     expr = Expr {
                         id: self.next_id(),
-                        kind: ExprKind::Field { object: Box::new(expr), field, reflected: false },
+                        kind: ExprKind::Field { object: Box::new(expr), field, reflected: false, type_args: Vec::new() },
                         span: self.span(start, end),
                     };
                 }

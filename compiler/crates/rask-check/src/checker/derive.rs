@@ -688,6 +688,10 @@ impl TypeChecker {
                         self.types.package = outer_pkg;
                         self.current_self_type = outer;
                         name_self(&mut imp);
+                        // Filed with its type, so mono reads the owner by
+                        // identity: by name, a program `Wide<comptime N>`'s
+                        // `clone` was taken for the stdlib `Wide<T>`'s (#2540).
+                        self.types.record_method_decl(id, decl.id);
                         Decl { id: decl.id, kind: DeclKind::Impl(imp), span: decl.span }
                     }
                     (_, kind) => {
@@ -777,12 +781,19 @@ impl TypeChecker {
         let pending = std::mem::take(&mut self.pending_wrapper_clone);
         for (call, recv) in pending {
             let Some(ty) = self.node_types.get(&recv).map(|t| self.ctx.apply(t)) else { continue };
-            if !Self::is_wrapper(&ty) || !is_concrete(&ty) {
+            // A newtype that writes no `clone` clones as what it wraps, so
+            // `Id(4).clone()` over an `i64` is the value and a `Pair` over a
+            // tuple runs the tuple's function.
+            let ty = self.types.clone_as(&ty);
+            if !is_concrete(&ty) {
                 continue;
             }
             if self.clone_is_the_value(&ty) {
                 self.copied_clones.insert(call);
                 self.copied_reads.insert(recv);
+                continue;
+            }
+            if !Self::is_wrapper(&ty) {
                 continue;
             }
             let Some(name) = self.wrapper_fns(&ty).clone else { continue };
@@ -822,6 +833,13 @@ impl TypeChecker {
             .flat_map(|(_, vars)| vars.iter().map(|(_, t)| self.ctx.apply(t)))
             .collect();
         for ty in call_args {
+            // A newtype bound to `T` clones as what it wraps: `dup(pair)`
+            // with `type Pair = (Names, i64)` runs the tuple's clone.
+            let peeled = self.types.clone_as(&ty);
+            if Self::is_wrapper(&peeled) && !args.contains(&peeled) {
+                collect_wrapper_args(&peeled, &mut args);
+                args.push(peeled);
+            }
             collect_wrapper_args(&ty, &mut args);
             if Self::is_wrapper(&ty) && !args.contains(&ty) {
                 args.push(ty);
@@ -1055,6 +1073,34 @@ impl TypeChecker {
     /// Not `if v? as x { x.clone() } else { none }`: an `if` doesn't widen its
     /// branches to `T?`. A `T or E` goes through `generic_result_clone`.
     fn clone_of(&mut self, v: Expr, ty: &Type, params: &[String], prelude: &mut Vec<Stmt>) -> Expr {
+        // A newtype that writes no `clone` clones as what it wraps. Over a
+        // scalar the value is its copy; over a tuple or optional the copy is
+        // the wrapped value's, wrapped again: `Pair(v.value…)`. Called as a
+        // method, the call named an `i64_clone` or a tuple's derived clone
+        // that nothing emits. Over anything else the method call reaches the
+        // wrapped type's `clone` (`dispatch_receiver`).
+        let peeled = self.types.clone_as(ty);
+        if self.clone_is_the_value(&peeled) {
+            return v;
+        }
+        if Self::is_wrapper(&peeled) {
+            if let Some((name, args, inner)) = self.newtype_layer(ty) {
+                let x = self.field(v, "value");
+                let value = self.clone_of(x, &inner, params, prelude);
+                // A generic newtype is rebuilt at its own arguments: a bare
+                // `P2(…)` would type as `P2` with none (E0308).
+                let type_args = args.iter().map(|a| self.written(a)).collect();
+                return self.expr(ExprKind::StructLit {
+                    name,
+                    type_args,
+                    fields: vec![rask_ast::expr::FieldInit { name: "value".to_string(), value }],
+                    spread: None,
+                    comptime_fields: Vec::new(),
+                    declared: None,
+                    reflected: Vec::new(),
+                });
+            }
+        }
         if self.clone_is_the_value(ty) {
             return v;
         }
@@ -1109,6 +1155,25 @@ impl TypeChecker {
             }
         }
         self.method_call(v, "clone", vec![])
+    }
+
+    /// A newtype that writes no `clone`, one layer down: its name and the
+    /// arguments, and the type it wraps at those arguments. `None` for
+    /// anything else.
+    fn newtype_layer(&self, ty: &Type) -> Option<(String, Vec<Type>, Type)> {
+        let (id, args) = match ty {
+            Type::Named(id) => (*id, &[][..]),
+            Type::Generic { base, args } => (*base, &args[..]),
+            _ => return None,
+        };
+        let Some(TypeDef::NominalAlias { name, type_params, underlying, methods, .. }) = self.types.get(id) else {
+            return None;
+        };
+        if methods.iter().any(|m| m.name == "clone") {
+            return None;
+        }
+        let subst = super::TypeTable::generic_field_subst(type_params, args);
+        Some((name.clone(), args.iter().map(|rask_types::GenericArg::Type(t)| (**t).clone()).collect(), super::TypeTable::substitute_generic_field(underlying, &subst)))
     }
 
     /// Whether `ty` mentions one of a generic type's own parameters.
@@ -1486,7 +1551,7 @@ impl TypeChecker {
     }
 
     fn field(&mut self, object: Expr, name: &str) -> Expr {
-        self.expr(ExprKind::Field { object: Box::new(object), field: name.to_string(), reflected: false })
+        self.expr(ExprKind::Field { object: Box::new(object), field: name.to_string(), reflected: false, type_args: Vec::new() })
     }
 
     /// An operator in its desugared form, marked as one.

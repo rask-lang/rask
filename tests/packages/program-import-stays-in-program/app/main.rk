@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+import liba
+import thread.Thread
+func main() {
+    println(liba.via_spawn())
+}

@@ -124,6 +124,11 @@ impl ResolveError {
         }
     }
 
+    /// `first` and `second` are the modules the two imports name.
+    pub fn imported_twice(name: String, first: String, second: String, first_span: Span, span: Span) -> Self {
+        Self { kind: ResolveErrorKind::ImportedTwice { name, first, second, first_span }, span }
+    }
+
     pub fn no_such_stdlib_export(
         module: String,
         symbol: String,
@@ -265,6 +270,9 @@ pub enum ResolveErrorKind {
 
     #[error("cannot define `{name}` because it shadows an imported name; consider using a different name or aliasing the import")]
     ShadowsImport { name: String, module: Option<String> },
+
+    #[error("`{name}` is imported twice")]
+    ImportedTwice { name: String, first: String, second: String, first_span: Span },
 
     #[error("cannot define `{name}` because it shadows a built-in; built-in types and functions cannot be redefined")]
     ShadowsBuiltin { name: String },

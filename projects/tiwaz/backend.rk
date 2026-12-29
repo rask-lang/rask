@@ -25,7 +25,7 @@ extend BackendPool {
                     let healthy = s.get(backend.url)
                     // Treat unknown backends as healthy until a health check runs.
                     if healthy is none || healthy == true {
-                        return backend
+                        return backend.clone()
                     }
                 }
             }

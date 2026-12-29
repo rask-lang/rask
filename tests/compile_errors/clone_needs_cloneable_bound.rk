@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: `.clone()` on a type parameter its bounds don't make Cloneable
+// Rejects: `p.clone()` on an unbounded `T`, in a function and in a method of a generic type
+//
+// A body has only what its bounds give it. `clone` used to answer on every
+// `T`, so `dup(conn)` with a `@resource` copied the handle and the same
+// connection was closed twice (#2552).
+
+import random.Random
+
+@resource
+struct Conn {
+    id: i32
+}
+
+extend Conn {
+    public func close(take self) {
+        print("close {self.id}\n")
+    }
+}
+
+func dup<T>(p: T) -> T {
+// ERROR: `T` has no bounds, so nothing gives it `clone` [E0301]
+    return p.clone()
+}
+
+struct Holder<T> {
+    item: T
+}
+
+extend Holder<T> {
+    func copy_item(self) -> T {
+// ERROR: the same through a generic type's parameter [E0301]
+        return self.item.clone()
+    }
+}
+
+// Legal: a bound that is, or extends, Cloneable gives `clone`.
+func dup_ok<T: Cloneable>(p: T) -> T {
+    return p.clone()
+}
+
+func dup_ok2<T: Hashable + Cloneable>(p: T) -> T {
+    return p.clone()
+}
+
+// Legal: a method written inside the struct body sees the struct's bounds,
+// the same as one in `extend` (#2615).
+struct Boxed<T: Cloneable> {
+    item: T
+
+    func copy_item(self) -> T {
+        return self.item.clone()
+    }
+}
+
+// Legal: `T: Copy` admits only types that copy, so they clone too.
+func dup_copy<T: Copy>(p: T) -> T {
+    return p.clone()
+}
+
+// Legal: an enum's inline methods see its bounds too.
+enum Slot<T: Cloneable> {
+    Full(T)
+    Empty
+
+    func peek(self) -> T? {
+        match self {
+            Slot.Full(v) => return v.clone()
+            Slot.Empty => return none
+        }
+    }
+}
+
+func each_ok<T: Cloneable>(items: Vec<T>) -> Vec<T> {
+    mut out: Vec<T> = Vec.new()
+    out.push_all(items)
+    return out
+}
+
+// The bound moves the refusal to the call: a `@resource` or a handle the
+// runtime frees is not Cloneable.
+func calls() {
+    let k = Conn(id: 2)
+    ensure k.close()
+// ERROR: a `@resource` is not Cloneable [E0333]
+    let k2 = dup_ok(k)
+    ensure k2.close()
+// ERROR: nor is a `Random`, a handle the runtime frees [E0333]
+    let r = dup_ok(Random.from_seed(1))
+    mut v: Vec<Random> = Vec.new()
+    v.push(Random.from_seed(2))
+// ERROR: `push_all` copies elements, so it needs Cloneable too [E0333]
+    let w = each_ok(v)
+}
+
+func main() {
+    let b = Conn(id: 1)
+    ensure b.close()
+    let c = dup(b)
+    ensure c.close()
+    print("{dup_ok(3)} {dup_ok2(4)} {Boxed(item: 5).copy_item()} {dup_copy(6)} {Slot.Full(7).peek()!}\n")
+    calls()
+}

@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+import liba
+import libb
+
+const LIMIT: string = "mine"
+const N: usize = 5
+
+func main() {
+    let a = [2; N]
+    println("{liba.twice()} {libb.shout()} {LIMIT}")
+    println("{liba.count()} {libb.count()} {a.len()}")
+}

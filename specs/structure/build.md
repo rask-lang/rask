@@ -95,7 +95,7 @@ I chose compile-time capability inference over author annotations — the compil
 | **PM1: Inferred** | Capabilities are inferred from stdlib imports and `unsafe` blocks, not declared by package authors |
 | **PM2: Root unrestricted** | Root package has no capability restrictions — only dependencies are gated |
 | **PM3: Consumer consent** | `allow = ["net", "read"]` on the dependency — explicit opt-in |
-| **PM4: Build enforcement** | `rask build` errors if a dep uses capabilities not covered by `allow` |
+| **PM4: Build enforcement** | Compiling errors if a dep uses capabilities not covered by `allow`, on every command and backend (`build`, `run`, `test`, `check`, `--interp`) |
 | **PM5: Lock file tracking** | `rask.lock` records inferred capabilities per package (struct.packages/LK5) |
 | **PM6: Update detection** | `rask update` warns if a dependency's capabilities changed |
 | **PM7: Transitive** | A dep's capabilities include its transitive deps' capabilities |
@@ -120,9 +120,12 @@ protobuf-gen = { registry = "^2.0", allow = ["build_exec"] }  # build script cal
 ```
 
 ```
-ERROR [struct.build/PM4]: capability violation
-   dependency 'sketchy-lib' uses network access (io.net, http) but is not allowed
-   add `allow = ["net"]` to sketchy-lib in rask.toml
+error[E0230]: dependency `sketchy-lib` uses network access (io.net, http) but isn't allowed to
+  --> sketchy-lib/src/client.rk:3:1
+    |
+  3 | import io.net
+    | ^^^^^^^^^^^^^ this needs `net`
+    = fix: add `allow = ["net"]` to `sketchy-lib`'s entry in rask.toml
 ```
 
 ```
