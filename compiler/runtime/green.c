@@ -629,7 +629,13 @@ static void preempt_timer_start(GreenScheduler *s) {
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = preempt_tick;
     // Restarted, so a read the tick interrupts carries on instead of failing.
-    sa.sa_flags = SA_RESTART | SA_ONSTACK;
+    // On the interrupted stack, not the signal stack: the handler is a few
+    // loads and stores, well inside a fiber's reserve. On the signal stack,
+    // which valgrind doesn't know about, a thread switch inside the handler
+    // left valgrind thinking another thread's stack was live, and the next
+    // large frame on this fiber went unmarked and was reported as an invalid
+    // write (#2378, #2163, #2191, #2239).
+    sa.sa_flags = SA_RESTART;
     sigemptyset(&sa.sa_mask);
     if (sigaction(SIGURG, &sa, NULL) != 0) return;
     atomic_store_explicit(&preempt_sched, s, memory_order_release);
