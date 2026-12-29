@@ -4325,12 +4325,11 @@ impl<'a> MirLowerer<'a> {
             }
 
             let (obj_op, obj_ty) = self.lower_expr(object)?;
-            // `make().id`: a resource a call handed back and nobody named is
+            // `make().id`, `Conn(id: 1).id`: a resource nobody named is
             // dropped right after the read, so it owes a consume like a
-            // discarded statement's value does.
-            if matches!(object.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) {
-                self.note_unnamed_linear(object, &obj_op);
-            }
+            // discarded statement's value does (#2708). A variable's field
+            // is owed by the variable.
+            self.note_unnamed_linear(object, &obj_op);
 
             // Resolve field index, type, and byte offset from struct layout.
             // byte_offset is passed to codegen so it doesn't need to re-derive
@@ -7168,6 +7167,12 @@ impl<'a> MirLowerer<'a> {
             (None, None) if taken_handle => self.lower_field_move_out(object, false)?,
             (None, None) => self.lower_expr(object)?,
         };
+        // `Conn(id: 2).peek()`, `mk(2).peek()`: a resource nobody named that
+        // a method only borrows is dropped after the call, so it owes a
+        // consume like `Conn(id: 1).id` does (#2708).
+        if self.callee_sig(expr.id).is_some_and(|s| !s.take_self) {
+            self.note_unnamed_linear(object, &obj_op);
+        }
 
         if let Some(r) = self.try_lower_raw_ptr_method(object, method, args, &obj_op, &obj_ty)? {
             return Ok(r);

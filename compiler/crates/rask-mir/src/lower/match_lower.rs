@@ -366,6 +366,10 @@ impl<'a> MirLowerer<'a> {
         // block rather than the enum, so no layout was found and every payload
         // binding fell back to a word.
         let (scrutinee_op, scrutinee_ty) = self.lower_expr(scrutinee)?;
+        // `match Conn(id: 3) { Conn(id) => … }`: a resource nobody named owes
+        // a consume, which an arm that only takes it apart never pays
+        // (#2708). An arm that moves its payload on settles it.
+        self.note_unnamed_linear(scrutinee, &scrutinee_op);
         let (scrutinee_op, scrutinee_ty) = self.peel_heap_value(scrutinee_op, scrutinee_ty);
 
         // String match

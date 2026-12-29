@@ -261,6 +261,7 @@ go down.
 | [resource_discard_fix.rk](resource_discard_fix.rk) | The E0389 fix names the type's own consuming calls (#2483) |
 | [resource_branch_value_read.rk](resource_branch_value_read.rk) | A resource made by an `if` or a block and only read (`.id`, lent to a borrowing call) is still owed (E0840) |
 | [resource_call_field_read.rk](resource_call_field_read.rk) | A resource a call hands back and nobody names, read for one field (`make().id`, `v.remove(0).id`), is dropped after the read (E0840) |
+| [resource_unnamed_only_read.rk](resource_unnamed_only_read.rk) | A resource nobody named that is only read (`Conn(id: 1).id`, `Conn(id: 2).peek()`, `mk(2).peek()`, `match Conn(id: 3) { Conn(id) => … }`, `"{Conn(id: 4).id}"`) is dropped afterwards (#2708). A `take self` method or a match arm that moves the payload on pays the debt |
 | [module_function_value_type.rk](module_function_value_type.rk) | A stdlib module's function used as a value (`fs.exists`, or `exists` after `import fs.exists`) has a function's type, so storing it as an `i64` is E0308. The imported bare name had no type of its own and this compiled (#1783) |
 | [heap_drop_resource.rk](heap_drop_resource.rk) | `drop` on a `Heap` holding a resource frees the resource without consuming it (E0823) |
 | [noreturn.rk](noreturn.rk) | A `@noreturn` body that can finish (E0809) or has a `return` (E0850), and `Never`, which isn't a type you can write any more (E0356) |
