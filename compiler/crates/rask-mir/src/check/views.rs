@@ -355,6 +355,10 @@ struct Frame<'a> {
     /// to the field's bytes: what its view reads. Kept apart from `places`
     /// because filling the optional writes its own bytes, not the field's.
     wraps_field: HashMap<LocalId, Place>,
+    /// A join temporary also built in place (`o.inner?.o`, whose absent
+    /// path stores its own `none`), mapped to the storage its other path
+    /// read. Only reads through it use this: its own writes stay its own.
+    in_place_read: HashMap<LocalId, Place>,
 }
 
 impl<'a> Frame<'a> {
@@ -375,7 +379,7 @@ impl<'a> Frame<'a> {
         let once = |l: LocalId| defs.get(&l) == Some(&1);
         let named = |l: LocalId| func.locals.iter().any(|x| x.id == l && x.name.is_some());
         let wraps = |l: LocalId| matches!(func.local_ty(l), Some(MirType::Option(_) | MirType::Result { .. }));
-        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new(), wraps_field: HashMap::new() };
+        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new(), wraps_field: HashMap::new(), in_place_read: HashMap::new() };
         // Locals read out of a struct field, as opposed to an element.
         let mut field_reads: HashSet<LocalId> = HashSet::new();
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
@@ -428,9 +432,16 @@ impl<'a> Frame<'a> {
             })
             .collect();
         let mut arms: HashMap<LocalId, Vec<&MirStmtKind>> = HashMap::new();
+        let mut in_place_arms: HashMap<LocalId, Vec<&MirStmtKind>> = HashMap::new();
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
-            if let Some(d) = uses::stmt_def(stmt).filter(|d| !once(*d) && !named(*d) && !built_in_place.contains(d)) {
-                arms.entry(d).or_default().push(&stmt.kind);
+            if let Some(d) = uses::stmt_def(stmt).filter(|d| !once(*d) && !named(*d)) {
+                if built_in_place.contains(&d) {
+                    if matches!(stmt.kind, MirStmtKind::Assign { .. }) {
+                        in_place_arms.entry(d).or_default().push(&stmt.kind);
+                    }
+                } else {
+                    arms.entry(d).or_default().push(&stmt.kind);
+                }
             }
         }
         // Statements come in program order within a block, and a temporary
@@ -454,6 +465,14 @@ impl<'a> Frame<'a> {
                         if !frame.places.contains_key(dst) {
                             if let Some(p) = arms.get(dst).and_then(|a| frame.join_place(a, &named)) {
                                 frame.places.insert(*dst, p);
+                            }
+                        }
+                        // `o.inner?.o?.tags`: the payload of `o.inner?.o` is
+                        // `o`'s storage on the path that read it, so the
+                        // second `?.` reads `o` too (#2665).
+                        if !frame.in_place_read.contains_key(dst) {
+                            if let Some(p) = in_place_arms.get(dst).and_then(|a| frame.join_place(a, &named)) {
+                                frame.in_place_read.insert(*dst, p);
                             }
                         }
                         let from = match rvalue {
@@ -625,6 +644,20 @@ impl<'a> Frame<'a> {
                         Some(r) => (*dst, *r),
                         None => continue,
                     },
+                    // `hs[0].o?.tags` stores the element's field into the
+                    // optional's payload: the optional reads the same
+                    // container (#2664).
+                    MirStmtKind::Store { addr, offset, value: MirOperand::Local(u), .. }
+                        if func.views.contains_key(addr)
+                            && func.local_ty(*addr).is_some_and(|t| {
+                                matches!(t, MirType::Option(_)) && rask_layout::payload_offset_of(t, target) == *offset
+                            }) =>
+                    {
+                        match frame.containers.get(u) {
+                            Some(r) => (*addr, *r),
+                            None => continue,
+                        }
+                    }
                     _ => continue,
                 };
                 frame.containers.entry(dst).or_insert(from);
@@ -678,7 +711,8 @@ impl<'a> Frame<'a> {
     fn place_of_rvalue(&self, rvalue: &MirRValue, fresh: bool) -> Option<Place> {
         match rvalue {
             MirRValue::Field { base: MirOperand::Local(b), byte_offset, access, .. } => {
-                let p = Place { through: self.derefs(*b), ..self.place(*b) };
+                let base = self.places.get(b).or_else(|| self.in_place_read.get(b)).copied();
+                let p = Place { through: self.derefs(*b), ..base.unwrap_or_else(|| self.place(*b)) };
                 let len = match access {
                     FieldAccess::Word => 8,
                     FieldAccess::Sized(n) | FieldAccess::InPlace(n) | FieldAccess::InRegister(n) => *n,

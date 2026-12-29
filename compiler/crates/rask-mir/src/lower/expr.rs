@@ -3863,13 +3863,13 @@ impl<'a> MirLowerer<'a> {
                 }
                 // An unwrapped lookup (`rows.get(i)!.name`) is an element
                 // view of its own, handled below.
-                ExprKind::Unwrap { expr: inner, .. } if self.viewing_local(base).is_none() => {
+                ExprKind::Unwrap { expr: inner, .. } if !self.views_an_element(base) => {
                     forced = true;
                     base = inner;
                 }
                 // `(o ?? x).tags` reads `o`'s storage on the path where `o`
                 // is present, as `o!.tags` does (#2599).
-                ExprKind::NullCoalesce { value: inner, .. } if self.viewing_local(base).is_none() => {
+                ExprKind::NullCoalesce { value: inner, .. } if !self.views_an_element(base) => {
                     forced = true;
                     base = inner;
                 }
@@ -3923,6 +3923,15 @@ impl<'a> MirLowerer<'a> {
         };
         self.builder.note_view(*t, view);
         self.expr_views.insert(expr.id, *t);
+    }
+
+    /// `expr` reads an element a container lends (`rows.get(i)!`), not a
+    /// field: `h.o!` carries `h.o`'s field view, and its fields are `h`'s
+    /// (#2638).
+    fn views_an_element(&self, expr: &Expr) -> bool {
+        self.viewing_local(expr)
+            .and_then(|v| self.builder.view(v))
+            .is_some_and(|v| !matches!(v.kind, crate::ViewKind::Field))
     }
 
     /// `rows[i]`, `rows.get(i)`: a lookup whose call hands back what the
