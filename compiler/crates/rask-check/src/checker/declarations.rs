@@ -2553,6 +2553,34 @@ impl TypeChecker {
                     }
                 });
             }
+            self.check_box_clone_names_own_box(t);
+        }
+    }
+
+    /// TR11: a `clone` that returns this interface's box returns it at the
+    /// interface's own parameters. `any Sub<i64>` in `interface Sub<U>` let a
+    /// `Sub<string>` box's copy come back as a `Sub<i64>`, and reading it
+    /// crashed (#2687).
+    fn check_box_clone_names_own_box(&mut self, t: &InterfaceDecl) {
+        let Some(id) = self.types.get_type_id(t.name.as_str()) else { return };
+        let Some(TypeDef::Interface { methods, type_params, .. }) = self.types.get(id).cloned() else { return };
+        for m in &methods {
+            let Type::InterfaceObject { decl: Some(d), interface_name, .. } = &m.ret else { continue };
+            if m.name != "clone" || *d != id || self.types.is_box_clone(m, id) {
+                continue;
+            }
+            let Some(written) = t.methods.iter().find(|w| w.name == "clone") else { continue };
+            let own = Type::InterfaceObject {
+                interface_name: interface_name.clone(),
+                decl: Some(id),
+                args: type_params.iter().map(|p| Type::UnresolvedNamed(p.name.clone())).collect(),
+            };
+            self.errors.push(TypeError::InterfaceCloneOtherBox {
+                interface: self.types.display_type(&own).trim_start_matches("any ").to_string(),
+                found: self.types.display_type(&m.ret),
+                own: self.types.display_type(&own),
+                span: written.span,
+            });
         }
     }
 

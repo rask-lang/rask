@@ -1643,6 +1643,17 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// type.interfaces/TR11: an interface's `clone` returning its own box at
+    /// other arguments (`any Sub<i64>` in `interface Sub<U>`). A box's clone
+    /// hands back a box of the same type, so it names the box it is in.
+    #[error("`clone` in `{interface}` returns `{found}`, not its own box `{own}`")]
+    InterfaceCloneOtherBox {
+        interface: String,
+        found: String,
+        own: String,
+        span: Span,
+    },
+
     /// `clone` on a value holding a handle that frees itself and has no
     /// `clone` of its own: the copy would be a second owner of one block.
     /// Also a method that copies a container's elements into something that
@@ -2870,6 +2881,7 @@ impl TypeError {
             | NotAPlace { .. }
             | CloneLinear { .. }
             | CloneNewtypePart { .. }
+            | InterfaceCloneOtherBox { .. }
             | CloneHandle { .. }
             | TakeFromSharedBox { .. }
             | MultipleSyncAccesses { .. }

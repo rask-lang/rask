@@ -1456,20 +1456,28 @@ impl<'a> InterfaceChecker<'a> {
         primitive_conformances(ty).iter().any(|i| interface_requires(i, method))
     }
 
-    /// Check if two method signatures match.
     /// Is `required` an interface's `func clone(self) -> any I`, and does
     /// `ty` have its own `func clone(self) -> Self` to fill it
     /// (type.interfaces/TR11)? A derived clone fills it as well as a written
     /// one. A type with no clone at all doesn't conform.
     fn fills_box_clone(&self, required: &MethodSig, found: &[&MethodSig], ty: &Type) -> bool {
-        let Type::InterfaceObject { decl: Some(iface), .. } = &required.ret else { return false };
-        if !TypeTable::is_box_clone(required, *iface) {
+        if !matches!(&required.ret, Type::InterfaceObject { decl: Some(_), .. }) {
+            return false;
+        }
+        // Its arguments aren't compared: `required` is already at this
+        // conformance's, and a declaration naming its box at other ones is
+        // refused where it is written (E1016), not at every conformer.
+        let own_box = required.name == "clone"
+            && required.self_param == rask_types::SelfParam::Value
+            && required.params.is_empty();
+        if !own_box {
             return false;
         }
         let Some(owner) = self.types.conformance_target(ty) else { return false };
         found.iter().any(|m| self.types.clone_shaped(m, owner))
     }
 
+    /// Check if two method signatures match.
     fn signatures_match(&self, required: &MethodSig, found: &MethodSig) -> bool {
         if required.self_param != found.self_param {
             return false;

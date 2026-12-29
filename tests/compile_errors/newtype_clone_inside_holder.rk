@@ -11,18 +11,18 @@ enum Pick { One(Names), Zero }
 
 func main() {
     let h = Holder(n: Names(Vec.from(["a"])))
-    // ERROR: Holder holds a Names [E0313]
+    // ERROR: Holder holds a Names [E1017]
     let h2 = h.clone()
     let b = Box2(v: Names(Vec.from(["a"])))
-    // ERROR: Box2<Names> holds a Names [E0313]
+    // ERROR: Box2<Names> holds a Names [E1017]
     let b2 = b.clone()
     let e = Pick.One(Names(Vec.from(["a"])))
-    // ERROR: Pick holds a Names [E0313]
+    // ERROR: Pick holds a Names [E1017]
     let e2 = e.clone()
     let v: Vec<Names> = Vec.new()
-    // ERROR: a Vec of them [E0313]
+    // ERROR: a Vec of them [E1017]
     let v2 = v.clone()
     let m: Map<string, Names> = Map.new()
-    // ERROR: a Map of them [E0313]
+    // ERROR: a Map of them [E1017]
     let m2 = m.clone()
 }
