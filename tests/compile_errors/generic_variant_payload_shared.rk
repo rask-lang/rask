@@ -2,7 +2,9 @@
 // Moving a match binding into a new variant of the same place would leave the
 // old and new payload pointing at one array (E0909). For a generic or
 // comptime-sized enum the message named the compiled instance, `Gg$arr8$i64.Two`,
-// a name nobody wrote; it now says `Gg.Two` (#2557).
+// a name nobody wrote; it now says `Gg.Two` (#2557). A type named like a
+// stdlib one (`ParseError`, `Duration`) is named as written too, without the
+// checker's internal `#id` that tells the two apart.
 
 enum Gg<T> {
     E
@@ -32,9 +34,36 @@ func grow(mutate s: Shape<8>) {
     }
 }
 
+enum ParseError<T> {
+    E
+    Full(T)
+    Two(i8, T, i64)
+}
+
+func redo(mutate s: ParseError<[i64; 8]>) {
+    match s {
+        // ERROR: `ParseError.Two` would share its payload with `v` [E0909]
+        ParseError.Full(v) => s = ParseError.Two(1, v, 99)
+        _ => s = ParseError.E
+    }
+}
+
+struct Duration<T> {
+    items: T
+    count: i64
+}
+
+func again(src: Duration<Vec<i64>>) -> Duration<Vec<i64>> {
+    // ERROR: the new `Duration<Vec<i64>>` would share its `items` with `src.items` [E0909]
+    return Duration(items: src.items, count: 0)
+}
+
 func main() {
     mut g: Gg<[i64; 8]> = Gg.Full([1, 2, 3, 4, 5, 6, 7, 8])
     bump(mutate g)
     mut h: Shape<8> = Shape.Full([1, 2, 3, 4, 5, 6, 7, 8])
     grow(mutate h)
+    mut p: ParseError<[i64; 8]> = ParseError.Full([1, 2, 3, 4, 5, 6, 7, 8])
+    redo(mutate p)
+    let _d = again(Duration(items: Vec.new(), count: 1))
 }

@@ -12181,5 +12181,7 @@ fn a_generic_variant_is_named_as_written() {
     assert!(failed, "{out}");
     assert!(out.contains("`Gg.Two` would share its payload"), "{out}");
     assert!(out.contains("`Shape.Two` would share its payload"), "{out}");
-    assert!(!out.contains('$'), "{out}");
+    assert!(out.contains("`ParseError.Two` would share its payload"), "{out}");
+    assert!(out.contains("the new `Duration<Vec<i64>>` would share"), "{out}");
+    assert!(!out.contains('$') && !out.contains('#'), "{out}");
 }

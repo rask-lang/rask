@@ -1007,7 +1007,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                             args: k.args.iter().map(|a| rask_types::GenericArg::Type(Box::new(a.clone()))).collect(),
                         }
                     };
-                    input.typed.types.resolve_type_names(&ty).to_string()
+                    input.typed.types.display_type_names(&ty).to_string()
                 }
                 None => l.name.clone(),
             });
@@ -1035,7 +1035,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         // instance's mangled `Gg$arr8$i64` (#2557).
                         let name = e
                             .map(|e| match &e.key {
-                                Some(k) => input.typed.types.resolve_type_names(&rask_types::Type::Named(k.id)).to_string(),
+                                Some(k) => input.typed.types.display_type_names(&rask_types::Type::Named(k.id)).to_string(),
                                 None => e.name.clone(),
                             })
                             .unwrap_or_default();
