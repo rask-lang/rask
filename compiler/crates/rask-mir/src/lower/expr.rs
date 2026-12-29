@@ -1995,7 +1995,13 @@ impl<'a> MirLowerer<'a> {
             ExprKind::Unary { op, operand } => match self.tail_reads.remove(&expr.id) {
                 Some(TailRead::View) => self.lower_payload_view(expr),
                 Some(TailRead::Move(into)) => self.lower_moved_value(expr, into.as_deref()),
-                None => self.lower_unary(*op, operand),
+                None => {
+                    let lowered = self.lower_unary(*op, operand)?;
+                    if let (UnaryOp::Deref, MirOperand::Local(dst)) = (op, &lowered.0) {
+                        self.note_pointee_view(expr, operand, *dst);
+                    }
+                    Ok(lowered)
+                }
             },
 
             // Function call — direct or through closure
@@ -4116,6 +4122,31 @@ impl<'a> MirLowerer<'a> {
         self.builder.note_view(dst, view);
         self.expr_views.insert(expr.id, dst);
         Ok((MirOperand::Local(dst), payload))
+    }
+
+    /// `*p` on a raw pointer to a value that moves reads it where it lies:
+    /// whatever `p` points at still owns it and frees it. So the read is a
+    /// view, and handing it to a `take`, binding it `mut` or returning it
+    /// is refused, as for an element a container lends. Taken as an owned
+    /// value, `ns.push(unsafe *p)` left two owners of one buffer (#2805).
+    fn note_pointee_view(&mut self, expr: &Expr, operand: &Expr, dst: LocalId) {
+        let Some(rask_types::Type::RawPtr(inner)) = self.ctx.lookup_raw_type(operand.id).as_deref().cloned() else { return };
+        if self.ctx.is_copy(&inner) {
+            return;
+        }
+        let pointer = Self::place_text(operand);
+        let view = crate::View {
+            path: format!("*{pointer}"),
+            root: pointer,
+            ty: self.ctx.type_defs.display_type_names(&inner).to_string(),
+            at: expr.span,
+            bound: None,
+            mutable: false,
+            kind: crate::ViewKind::Pointee,
+            by_instance: self.ctx.moves_by_instance(expr.id),
+        };
+        self.builder.note_view(dst, view);
+        self.expr_views.insert(expr.id, dst);
     }
 
     /// `expr` is a field read that landed in temporary `op`: when the

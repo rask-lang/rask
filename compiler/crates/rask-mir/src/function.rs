@@ -289,6 +289,10 @@ pub enum ViewKind {
     /// Held to the same rules as a field; only the messages differ, since
     /// `mut c = *hb` moves the payload out.
     Payload,
+    /// What a raw pointer points at, read through it (`unsafe *p`,
+    /// mem.unsafe). Lent the way an element is: the value stays where the
+    /// pointer found it, and its owner there frees it.
+    Pointee,
 }
 
 /// `let found = with rows[0] as r { r.tags.get(0) }`: the local the block's

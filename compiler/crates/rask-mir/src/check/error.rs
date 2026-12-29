@@ -199,6 +199,19 @@ pub enum OwnershipErrorKind {
         lent_at: Span,
     },
 
+    /// A value that moves, read through a raw pointer (`unsafe *p`) and given
+    /// an owner of its own: handed to a `take`, returned, stored, or bound
+    /// `mut`. It still lives where `p` points and its owner there frees it,
+    /// so the new owner would free it a second time (#2805).
+    PointeeTaken {
+        /// `pn`, as written.
+        pointer: String,
+        ty: String,
+        into: Sink,
+        /// The read, which may be lines above the use.
+        read_at: Span,
+    },
+
     /// mem.borrowing/S3 at a `take`: a value a container lent, handed to a
     /// `take self` method or a `take` parameter. `obj.get(k)!.as_array()` gave
     /// the method a value the map still holds, so two owners freed one buffer.

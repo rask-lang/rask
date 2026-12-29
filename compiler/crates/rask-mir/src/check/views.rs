@@ -542,7 +542,7 @@ impl<'a> Frame<'a> {
                                 // nothing can move out of `b` (#2314).
                                 if !named(*dst)
                                     || !once(*s)
-                                    || matches!(func.views[&v].kind, ViewKind::Element { .. })
+                                    || matches!(func.views[&v].kind, ViewKind::Element { .. } | ViewKind::Pointee)
                                     || frame.owner_of(v).is_some()
                                 {
                                     frame.copy_of.insert(*dst, v);
@@ -2427,12 +2427,12 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     let view = |v: LocalId| func.views[&v].clone();
 
     for view in func.views.values() {
-        if view.mutable && matches!(view.kind, ViewKind::Element { .. } | ViewKind::Field | ViewKind::Payload) {
+        if view.mutable && matches!(view.kind, ViewKind::Element { .. } | ViewKind::Field | ViewKind::Payload | ViewKind::Pointee) {
             found.push(Finding::ViewMutable { view: view.clone(), kept: None });
         }
     }
     for (l, name, at) in &func.mut_joins {
-        let Some(v) = frame.views_in(*l).into_iter().find(|v| matches!(func.views[v].kind, ViewKind::Element { .. } | ViewKind::Field | ViewKind::Payload)) else { continue };
+        let Some(v) = frame.views_in(*l).into_iter().find(|v| matches!(func.views[v].kind, ViewKind::Element { .. } | ViewKind::Field | ViewKind::Payload | ViewKind::Pointee)) else { continue };
         let mut view = view(v);
         view.bound = Some((name.clone(), *at));
         view.mutable = true;
@@ -2510,8 +2510,9 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
         if returned.is_some_and(|l| func.parts.iter().any(|p| p.local == l) && super::lender(func, l, false).is_some()) {
             continue;
         }
-        // A container's element is its own, whoever owns the container.
-        if frame.is_element(v) {
+        // A container's element is its own, whoever owns the container, and
+        // a pointee is whoever's it is where the pointer points.
+        if frame.is_element(v) || func.views[&v].kind == ViewKind::Pointee {
             found.push(Finding::LentReturned { view: view(v), at: b.terminator.span });
             continue;
         }

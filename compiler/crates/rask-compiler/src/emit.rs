@@ -1222,7 +1222,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         payload: matches!(view.kind, ViewKind::Payload),
                         path: match view.kind {
                             ViewKind::Element { holder, .. } => holder,
-                            ViewKind::Field | ViewKind::Payload | ViewKind::Box { .. } => view.path,
+                            ViewKind::Field | ViewKind::Payload | ViewKind::Box { .. } | ViewKind::Pointee => view.path,
                         },
                     },
                     at,
@@ -1230,6 +1230,15 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 Finding::ViewMutable { view, kept } => {
                     let (binding, at) = view.bound.clone().unwrap_or((view.path.clone(), view.at));
                     match view.kind {
+                        ViewKind::Pointee => (
+                            K::PointeeTaken {
+                                pointer: view.root,
+                                ty: view.ty,
+                                into: rask_mir::check::error::Sink::Place { place: binding.clone(), root: binding },
+                                read_at: view.at,
+                            },
+                            at,
+                        ),
                         ViewKind::Field | ViewKind::Payload => (K::MutableFieldView { binding, path: view.path, field_ty: view.ty, root: view.root, kept }, at),
                         _ => (K::MutableElementView { binding, elem_ty: view.ty, call: view.path }, at),
                     }
@@ -1292,6 +1301,10 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (kind, at)
                 }
+                Finding::LentReturned { view, at } if view.kind == ViewKind::Pointee => (
+                    K::PointeeTaken { pointer: view.root, ty: view.ty, into: rask_mir::check::error::Sink::Return, read_at: view.at },
+                    at,
+                ),
                 Finding::LentReturned { view, at } => {
                     let ViewKind::Element { holder, lender } = view.kind else { unreachable!("a field view is no lent value") };
                     (
@@ -1343,6 +1356,9 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         None => holder,
                     };
                     (K::PartOwnerChanged { owner: holder, operation: operation.to_string(), part, from: view.path, part_at }, at)
+                }
+                Finding::ViewStored { view, into, at, .. } if view.kind == ViewKind::Pointee => {
+                    (K::PointeeTaken { pointer: view.root, ty: view.ty, into: sink_of(into), read_at: view.at }, at)
                 }
                 Finding::ViewStored { view, into, at, .. } if matches!(view.kind, ViewKind::Element { .. }) => {
                     use rask_mir::check::views::Owner;
