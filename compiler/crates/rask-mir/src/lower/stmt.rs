@@ -2324,9 +2324,19 @@ impl<'a> MirLowerer<'a> {
             self.emit_pointer_check(&addr, true, rask_layout::size_of(&ty, self.ctx.target()) as i64);
             return Ok(Some((addr, ty)));
         }
-        let peeled = self.peel_owned_deref(expr);
-        if !std::ptr::eq(peeled, expr) {
-            return self.place_addr(peeled);
+        if let ExprKind::Unary { op: rask_ast::expr::UnaryOp::Deref, operand } = &expr.kind {
+            if !std::ptr::eq(self.peel_owned_deref(expr), expr) {
+                // A box already names its payload here (`h` and `*h` are the
+                // same place), so a deref adds a step only when what it
+                // reaches is itself a box or link: in `**hh` the outer box's
+                // payload is a word that has to be loaded to reach the inner
+                // one. Peeling both derefs handed `mutate **hh` the outer
+                // block, and the callee wrote past it (#2522).
+                if self.deref_reaches_word(expr) {
+                    return Ok(self.place_slot(expr)?.map(|(at, ty)| self.held_value(at, ty)));
+                }
+                return self.place_addr(operand);
+            }
         }
         match &expr.kind {
             ExprKind::Ident(name) => {
@@ -2356,12 +2366,32 @@ impl<'a> MirLowerer<'a> {
                     _ => None,
                 })
             }
+            ExprKind::Field { .. } | ExprKind::Index { .. } => {
+                Ok(self.place_slot(expr)?.map(|(at, ty)| self.held_value(at, ty)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Where a field or element is kept, and its declared type. For a `Heap`
+    /// or link that is the word holding it, not the value it points at, which
+    /// is what `place_addr` names: `mutate o.h` lends the word, so the callee
+    /// can put a new box in it, while `o.h.x = 5` writes the value.
+    ///
+    /// A place reached through a raw pointer isn't one this answers:
+    /// `place_addr` takes those first.
+    pub(crate) fn place_slot(&mut self, expr: &Expr) -> Result<Option<(crate::LocalId, MirType)>, LoweringError> {
+        match &expr.kind {
+            // `*hh` keeps its value in the payload of `hh`.
+            ExprKind::Unary { op: rask_ast::expr::UnaryOp::Deref, operand } => {
+                Ok(self.place_addr(operand)?.map(|(at, ty)| (self.operand_local(at, MirType::Ptr), ty)))
+            }
             ExprKind::Field { object, field, .. } => {
                 let Some((base, base_ty)) = self.place_addr(object)? else { return Ok(None) };
                 let Some((foff, fty, fsize)) = self.field_offset_ty_size(&base_ty, field) else { return Ok(None) };
                 let at = self.offset_address(base, MirOperand::Constant(MirConst::Int(foff as i64)));
                 self.builder.note_field_addr(at, fsize);
-                Ok(Some(self.held_value(at, fty)))
+                Ok(Some((at, fty)))
             }
             ExprKind::Index { object, index } if self.is_fixed_array(object) => {
                 let Some((base, base_ty)) = self.place_addr(object)? else { return Ok(None) };
@@ -2378,7 +2408,7 @@ impl<'a> MirLowerer<'a> {
                     },
                 }));
                 let at = self.offset_address(base, MirOperand::Local(scaled));
-                Ok(Some(self.held_value(at, *elem)))
+                Ok(Some((at, *elem)))
             }
             ExprKind::Index { object, index } => {
                 let map = if self.is_vec_expr(object) {
@@ -2399,7 +2429,7 @@ impl<'a> MirLowerer<'a> {
                 let (coll_op, _) = self.lower_expr(object)?;
                 let idx_op = self.lower_index_of(object, index)?;
                 let slot = self.emit_element_slot(coll_op, idx_op, map);
-                Ok(Some(self.held_value(slot, elem_ty)))
+                Ok(Some((slot, elem_ty)))
             }
             _ => Ok(None),
         }
@@ -2408,6 +2438,24 @@ impl<'a> MirLowerer<'a> {
     /// A `Heap` or link stored in a field or element is a word pointing at
     /// the value, and the place names the value (`o.h.x = 5` writes the
     /// `Inner` the field points at), the same as a `Heap` or link local does.
+    /// True when `*e` reaches a box or link rather than plain data.
+    fn deref_reaches_word(&self, deref: &Expr) -> bool {
+        matches!(
+            self.ctx.lookup_raw_type(deref.id).map(|t| self.ctx.type_to_mir(&t)),
+            Some(MirType::Heap(_) | MirType::Link(_))
+        )
+    }
+
+    /// `op` as a local, copying a constant into a temp.
+    fn operand_local(&mut self, op: MirOperand, ty: MirType) -> crate::LocalId {
+        if let MirOperand::Local(id) = op {
+            return id;
+        }
+        let dst = self.builder.alloc_temp(ty);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) }));
+        dst
+    }
+
     fn held_value(&mut self, slot: crate::LocalId, ty: MirType) -> (MirOperand, MirType) {
         let ty = match ty {
             MirType::Heap(inner) => *inner,

@@ -3719,7 +3719,7 @@ impl ToDiagnostic for crate::TypeError {
                     .with_fix(fix)
                     .with_why("a newtype has only the interfaces it lists, so it can't be cloned unless it says so, and neither can what holds it [type.aliases/T10]")
             }
-            CloneHandle { ty, method, handle, boxed, span } if method != "clone" => {
+            CloneHandle { ty, method, handle, boxed, span, .. } if method != "clone" => {
                 let why = if *boxed {
                     "each copy would share the boxed value with the original, so a change through one would show in the other, and two tasks could write it at once [type.interfaces/TR11]"
                 } else {
@@ -3730,6 +3730,13 @@ impl ToDiagnostic for crate::TypeError {
                     .with_primary(*span, format!("`{}` has no `clone`, and the elements hold it", handle))
                     .with_fix("move the elements where they're wanted (`pop`, `remove`, `take_all`), or index into the original")
                     .with_why(why)
+            }
+            CloneHandle { ty, boxed: true, inherited: Some(found), span, .. } => {
+                Diagnostic::error(format!("`{}` can't be cloned", ty))
+                    .with_code("E0965")
+                    .with_primary(*span, format!("`{}` inherits `clone` from `{}`, which returns `{}`", found.own, found.parent, found.returns))
+                    .with_fix(format!("declare `func clone(self) -> {}` in `{}`", found.own_box, found.own))
+                    .with_why("a box clones only through a `clone` its own interface declares, returning that same box; the inherited one gives a different type [type.interfaces/TR11]")
             }
             CloneHandle { ty, handle, boxed: true, span, .. } => {
                 let label = if ty == handle {

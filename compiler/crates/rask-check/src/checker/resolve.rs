@@ -1049,11 +1049,25 @@ impl TypeChecker {
             let settled = self.ctx.apply(&ty);
             let handle = self.types.clone_call_handle(&settled);
             if let Some(handle) = handle {
+                let inherited = self.types.inherited_clone(&settled);
+                // An inherited `clone -> Self` is refused for the reason a
+                // declared one is: the box has erased `Self` (TR2).
+                if let Some(found) = inherited.as_ref().filter(|i| i.returns_self) {
+                    self.errors.push(TypeError::InterfaceObjectSelfMethod {
+                        interface_name: found.own.clone(),
+                        method,
+                        returns: true,
+                        operator: false,
+                        span,
+                    });
+                    return Ok(progress);
+                }
                 self.errors.push(TypeError::CloneHandle {
                     ty: self.types.display_type(&settled),
                     method,
                     handle: self.types.display_type(&handle),
                     boxed: matches!(handle, Type::InterfaceObject { .. }),
+                    inherited,
                     span,
                 });
                 return Ok(progress);
