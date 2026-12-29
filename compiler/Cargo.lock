@@ -1405,6 +1405,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rask-annotate"
+version = "0.7.0"
+dependencies = [
+ "rask-ast",
+ "rask-check",
+ "rask-effects",
+ "rask-resolve",
+ "rask-types",
+]
+
+[[package]]
 name = "rask-ast"
 version = "0.7.0"
 dependencies = [
@@ -1439,6 +1450,7 @@ version = "0.7.0"
 dependencies = [
  "colored",
  "libc",
+ "rask-annotate",
  "rask-ast",
  "rask-c-parse",
  "rask-check",
@@ -1447,6 +1459,7 @@ dependencies = [
  "rask-describe",
  "rask-desugar",
  "rask-diagnostics",
+ "rask-effects",
  "rask-fmt",
  "rask-lexer",
  "rask-lint",
@@ -1623,6 +1636,7 @@ dependencies = [
 name = "rask-lsp"
 version = "0.7.0"
 dependencies = [
+ "rask-annotate",
  "rask-ast",
  "rask-check",
  "rask-compiler",
@@ -1750,13 +1764,10 @@ name = "rask-spec-test"
 version = "0.7.0"
 dependencies = [
  "rask-ast",
- "rask-check",
  "rask-compiler",
- "rask-desugar",
  "rask-diagnostics",
  "rask-lexer",
  "rask-parser",
- "rask-resolve",
  "rask-stdlib",
 ]
 

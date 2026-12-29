@@ -652,28 +652,61 @@ static int would_block(void) {
     return errno == EAGAIN || errno == EWOULDBLOCK;
 }
 
-// A cancel ended the wait (conc.async/CN3): fail the call the way the OS
-// would, so it reaches Rask as `IoError.Cancelled`.
-static ssize_t io_cancelled(void) {
-    errno = ECANCELED;
-    return -1;
+// A socket's timeout (net/N11) is kept in the kernel's SO_RCVTIMEO and
+// SO_SNDTIMEO. Those do nothing on a non-blocking socket, so they are only
+// storage here: read back when a call is about to wait, which costs one
+// syscall on the slow path and none on the fast one, and every dup of the
+// socket sees the same value. 0 means no limit.
+static int64_t sock_timeout_ns(int64_t fd, int want_write) {
+    struct timeval tv;
+    socklen_t len = sizeof tv;
+    if (getsockopt((int)fd, SOL_SOCKET, want_write ? SO_SNDTIMEO : SO_RCVTIMEO, &tv, &len) < 0) {
+        return 0;
+    }
+    if (tv.tv_sec >= INT64_MAX / 1000000000LL) return INT64_MAX;
+    return (int64_t)tv.tv_sec * 1000000000LL + (int64_t)tv.tv_usec * 1000LL;
 }
 
-static ssize_t sock_read(int64_t fd, void *buf, size_t n) {
+// When a wait that starts now must end, or 0 for never. A `limit_ns` above
+// 0 is this call's own and overrides the socket's.
+static int64_t sock_deadline(int64_t fd, int want_write, int64_t limit_ns) {
+    int64_t limit = limit_ns > 0 ? limit_ns : sock_timeout_ns(fd, want_write);
+    return limit > 0 ? rask_io_deadline_after(limit) : 0;
+}
+
+// Wait for `fd`, failing the call as the OS would when the wait ends without
+// it: ECANCELED reaches Rask as `IoError.Cancelled`, ETIMEDOUT as
+// `IoError.TimedOut`. 0 when ready.
+static int sock_wait(int64_t fd, int want_write, int64_t deadline_ns) {
+    switch (rask_io_wait(fd, want_write, deadline_ns)) {
+    case RASK_IO_READY: return 0;
+    case RASK_IO_CANCELLED: errno = ECANCELED; return -1;
+    default: errno = ETIMEDOUT; return -1;
+    }
+}
+
+// One read, waiting at most `limit_ns`, or with 0 the socket's own timeout.
+// `*deadline` is shared by every sock_read of one call, as sock_write's is:
+// -1 until the first wait sets it, then when the call must end (0: never).
+static ssize_t sock_read(int64_t fd, void *buf, size_t n, int64_t limit_ns, int64_t *deadline) {
 #ifdef RASK_SIM
-    if (rask_sim_net_owns(fd)) return (ssize_t)rask_sim_net_read(fd, buf, n);
+    if (rask_sim_net_owns(fd)) return (ssize_t)rask_sim_net_read(fd, buf, n, limit_ns, deadline);
 #endif
     for (;;) {
         ssize_t got = read((int)fd, buf, n);
         if (got >= 0 || !would_block()) return got;
-        if (rask_io_wait(fd, 0)) return io_cancelled();
+        if (*deadline < 0) *deadline = sock_deadline(fd, 0, limit_ns);
+        if (sock_wait(fd, 0, *deadline)) return -1;
     }
 }
 
 // All of it, as a blocking write would: a non-blocking one can stop part way.
-static ssize_t sock_write(int64_t fd, const void *buf, size_t n) {
+// `*deadline` is shared by every sock_write of one call, so a peer that drains
+// slowly can't stretch the call past its limit: -1 until the first wait sets
+// it, then when the call must end (0 for never).
+static ssize_t sock_write(int64_t fd, const void *buf, size_t n, int64_t *deadline) {
 #ifdef RASK_SIM
-    if (rask_sim_net_owns(fd)) return (ssize_t)rask_sim_net_write(fd, buf, n);
+    if (rask_sim_net_owns(fd)) return (ssize_t)rask_sim_net_write(fd, buf, n, deadline);
 #endif
     size_t done = 0;
     while (done < n) {
@@ -681,7 +714,8 @@ static ssize_t sock_write(int64_t fd, const void *buf, size_t n) {
         if (put >= 0) {
             done += (size_t)put;
         } else if (would_block()) {
-            if (rask_io_wait(fd, 1)) return done > 0 ? (ssize_t)done : io_cancelled();
+            if (*deadline < 0) *deadline = sock_deadline(fd, 1, 0);
+            if (sock_wait(fd, 1, *deadline)) return done > 0 ? (ssize_t)done : -1;
         } else {
             return done > 0 ? (ssize_t)done : -1;
         }
@@ -726,7 +760,7 @@ static int sock_accept(int64_t listen_fd) {
             return client;
         }
         if (!would_block()) return -1;
-        if (rask_io_wait(listen_fd, 0)) return (int)io_cancelled();
+        if (sock_wait(listen_fd, 0, 0)) return -1;
     }
 }
 
@@ -744,11 +778,13 @@ int64_t rask_io_close(int64_t fd) {
 }
 
 int64_t rask_io_read(int64_t fd, void *buf, int64_t len) {
-    return (int64_t)sock_read(fd, buf, (size_t)len);
+    int64_t deadline = -1;
+    return (int64_t)sock_read(fd, buf, (size_t)len, 0, &deadline);
 }
 
 int64_t rask_io_write(int64_t fd, const void *buf, int64_t len) {
-    return (int64_t)sock_write(fd, buf, (size_t)len);
+    int64_t deadline = -1;
+    return (int64_t)sock_write(fd, buf, (size_t)len, &deadline);
 }
 
 
@@ -1349,11 +1385,13 @@ int64_t rask_net_tcp_accept(int64_t listen_fd) {
     return (int64_t)client;
 }
 
-// Connect to host:port. The fd, or -1 with errno set; as with listen, a name
-// that doesn't resolve was caught by `rask_net_resolves` before this.
-static int64_t net_connect_fd(const char *host, const char *port_str) {
+// Connect to host:port, giving up at `deadline_ns` (0: never). The fd, or -1
+// with errno set; as with listen, a name that doesn't resolve was caught by
+// `rask_net_resolves` before this. The name lookup itself is not bounded:
+// getaddrinfo blocks and takes no timeout.
+static int64_t net_connect_fd(const char *host, const char *port_str, int64_t deadline_ns) {
 #ifdef RASK_SIM
-    if (rask_sim_active()) return rask_sim_net_connect(host, port_str);
+    if (rask_sim_active()) return rask_sim_net_connect(host, port_str, deadline_ns);
 #endif
     // Resolve hostname via getaddrinfo (handles both IPs and DNS names)
     struct addrinfo hints, *result;
@@ -1383,10 +1421,11 @@ static int64_t net_connect_fd(const char *host, const char *port_str) {
             errno = saved;
             return -1;
         }
-        if (rask_io_wait(fd, 1)) {
+        if (sock_wait(fd, 1, deadline_ns)) {
+            int saved = errno;
             close(fd);
             freeaddrinfo(result);
-            errno = ECANCELED;
+            errno = saved;
             return -1;
         }
         int err = 0;
@@ -1410,7 +1449,36 @@ int64_t rask_net_tcp_connect(const RaskStr *addr) {
         errno = EINVAL;
         return -1;
     }
-    return net_connect_fd(host, port_str);
+    return net_connect_fd(host, port_str, 0);
+}
+
+// `rask_net_tcp_connect`, failing with ETIMEDOUT once `limit_ns` has passed.
+int64_t rask_net_tcp_connect_within(const RaskStr *addr, int64_t limit_ns) {
+    char host[256];
+    char port_str[16];
+    if (!net_split_addr(addr, host, sizeof(host), port_str, sizeof(port_str))) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (limit_ns <= 0) {
+        errno = ETIMEDOUT;
+        return -1;
+    }
+    return net_connect_fd(host, port_str, rask_io_deadline_after(limit_ns));
+}
+
+// How long each read or write on `fd` may wait, 0 for no limit (net/N11).
+int64_t rask_net_set_timeout(int64_t fd, int64_t limit_ns) {
+    if (limit_ns < 0) limit_ns = 0;
+#ifdef RASK_SIM
+    if (rask_sim_net_owns(fd)) return rask_sim_net_set_timeout(fd, limit_ns);
+#endif
+    struct timeval tv = { .tv_sec = (time_t)(limit_ns / 1000000000LL),
+                          .tv_usec = (suseconds_t)((limit_ns % 1000000000LL + 999) / 1000) };
+    if (tv.tv_usec >= 1000000) { tv.tv_sec += 1; tv.tv_usec -= 1000000; }
+    if (setsockopt((int)fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv) < 0) return -1;
+    if (setsockopt((int)fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv) < 0) return -1;
+    return 0;
 }
 
 // ─── Socket I/O ───────────────────────────────────────────────────
@@ -1419,11 +1487,15 @@ int64_t rask_net_tcp_connect(const RaskStr *addr) {
 // `Vec<u8>` cast to i64: empty at the end of the stream, -1 with errno set when
 // the read failed. stdlib/http.rk frames its messages on top of this, so the
 // framing is Rask both backends run rather than a C copy of it here.
-int64_t rask_net_read_some(int64_t fd, int64_t max) {
+// A `limit_ns` above 0 bounds this read's wait in place of the socket's
+// timeout (net/N11), so a caller with a deadline of its own needn't change
+// the socket's setting each time.
+int64_t rask_net_read_some(int64_t fd, int64_t max, int64_t limit_ns) {
     if (max <= 0) max = 1;
     if (max > 65536) max = 65536;
     char buf[65536];
-    ssize_t n = sock_read(fd, buf, (size_t)max);
+    int64_t deadline = -1;
+    ssize_t n = sock_read(fd, buf, (size_t)max, limit_ns, &deadline);
     if (n < 0) return -1;
     RaskVec *v = rask_vec_from_bytes(buf, n);
     return (int64_t)(uintptr_t)v;
@@ -1436,8 +1508,9 @@ int64_t rask_io_write_string(int64_t fd, int64_t str_ptr) {
     const char *data = rask_string_ptr(s);
     int64_t len = rask_string_len(s);
     int64_t written = 0;
+    int64_t deadline = -1;
     while (written < len) {
-        ssize_t n = sock_write(fd, data + written, (size_t)(len - written));
+        ssize_t n = sock_write(fd, data + written, (size_t)(len - written), &deadline);
         if (n < 0) return -1;
         written += n;
     }
@@ -1522,36 +1595,15 @@ int64_t rask_net_shutdown_write(int64_t fd) {
     return (int64_t)sock_shutdown_write(fd);
 }
 
-// Read all available data from a TCP connection into a string.
-// Reads until EOF or error. Returns Result-encoded value:
-// >=0 = success (string written to out), <0 = error.
-int64_t rask_net_read_all(int64_t fd, int64_t out_ptr) {
-    RaskStr *out = (RaskStr *)(intptr_t)out_ptr;
-    char *buf = (char *)rask_alloc(65536);
-    int64_t total = 0;
-    int64_t cap = 65536;
-    for (;;) {
-        ssize_t n = sock_read(fd, buf + total, (size_t)(cap - total));
-        if (n <= 0) break;
-        total += n;
-        if (total >= cap) {
-            cap *= 2;
-            buf = (char *)rask_realloc(buf, cap / 2, cap);
-        }
-    }
-    rask_string_from_bytes(out, buf, total);
-    rask_free(buf);
-    return 0;
-}
-
 // Write all data to a TCP connection. Returns 0 on success, -1 on error.
 int64_t rask_net_write_all(int64_t fd, int64_t str_ptr) {
     const RaskStr *s = (const RaskStr *)(intptr_t)str_ptr;
     const char *data = rask_string_ptr(s);
     int64_t len = rask_string_len(s);
     int64_t written = 0;
+    int64_t deadline = -1;
     while (written < len) {
-        ssize_t n = sock_write(fd, data + written, (size_t)(len - written));
+        ssize_t n = sock_write(fd, data + written, (size_t)(len - written), &deadline);
         if (n < 0) return -1;
         written += n;
     }
@@ -1559,12 +1611,14 @@ int64_t rask_net_write_all(int64_t fd, int64_t str_ptr) {
 }
 
 // Read until the peer closes into a fresh Vec<u8>, or -1 with errno set.
+// The socket's limit covers the whole call (net/N11).
 int64_t rask_net_read_bytes(int64_t fd) {
     char *buf = (char *)rask_alloc(65536);
     int64_t total = 0;
     int64_t cap = 65536;
+    int64_t deadline = -1;
     for (;;) {
-        ssize_t n = sock_read(fd, buf + total, (size_t)(cap - total));
+        ssize_t n = sock_read(fd, buf + total, (size_t)(cap - total), 0, &deadline);
         if (n == 0) break;
         // A failed read isn't the end of the stream: what arrived so far is
         // not the message, and handing it back as one hid a reset connection.
@@ -1592,8 +1646,9 @@ int64_t rask_net_write_bytes(int64_t fd, int64_t vec_ptr) {
     if (len <= 0) return 0;
     const char *bytes = (const char *)rask_vec_get(v, 0);
     int64_t written = 0;
+    int64_t deadline = -1;
     while (written < len) {
-        ssize_t n = sock_write(fd, bytes + written, (size_t)(len - written));
+        ssize_t n = sock_write(fd, bytes + written, (size_t)(len - written), &deadline);
         if (n < 0) return -1;
         written += n;
     }
@@ -1747,8 +1802,7 @@ int64_t rask_net_udp_send_to(int64_t fd, int64_t vec_ptr, const RaskStr *addr) {
             result = -1;
             break;
         }
-        if (rask_io_wait(fd, 1)) {
-            errno = ECANCELED;
+        if (sock_wait(fd, 1, 0)) {
             result = -1;
             break;
         }
@@ -1784,10 +1838,7 @@ static int64_t udp_receive(int64_t fd, int wait) {
         }
         if (!would_block()) return -1;
         if (!wait) return (int64_t)(uintptr_t)rask_vec_from_bytes(buf, 0);
-        if (rask_io_wait(fd, 0)) {
-            errno = ECANCELED;
-            return -1;
-        }
+        if (sock_wait(fd, 0, 0)) return -1;
     }
 #ifdef RASK_SIM
 got:

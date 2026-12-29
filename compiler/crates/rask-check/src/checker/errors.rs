@@ -273,6 +273,21 @@ pub enum TypeError {
         type_param: bool,
         span: Span,
     },
+    /// A generic instance renders a value that no block renders at its
+    /// types (type.generics/CC1): `show<T>` writes `{p}` with `p: Pair<T>`,
+    /// and only `extend Pair<string>` writes `to_string`. Found by
+    /// monomorphization, which makes the instance (#2567).
+    #[error("`{ty}` does not implement `Displayable`")]
+    NotDisplayableInInstance {
+        ty: String,
+        /// The instances from the outer call down to the one that renders,
+        /// as a person reads them (`show<i64>`).
+        chain: Vec<String>,
+        /// The render in the generic body.
+        at: Span,
+        /// The call outside every instance that started the chain.
+        call: Option<Span>,
+    },
     /// #314: method called on a type param whose bounds don't provide it.
     #[error("no method '{method}' provided by the bounds on `{param}`")]
     UnboundedTypeParamMethod {
@@ -1543,7 +1558,7 @@ pub enum TypeError {
     #[error("`{function}` calls itself at a growing type")]
     GrowingRecursion {
         function: String,
-        param: String,
+        grows: Growing,
         from: Type,
         to: Type,
         span: Span,
@@ -1633,6 +1648,18 @@ pub enum TypeError {
         handle: String,
         /// The handle is an `any I` box, which shares rather than frees twice.
         boxed: bool,
+        /// The receiver is an `any I` box whose `I` inherits a `clone` that
+        /// returns another box.
+        inherited: Option<super::type_table::InheritedClone>,
+        span: Span,
+    },
+
+    /// `clone` on a struct or enum that derived none and wrote none.
+    #[error("`{ty}` has no `clone`")]
+    CloneMissing {
+        ty: String,
+        /// The field (or variant) and its type that has no `clone`.
+        field: Option<(String, String)>,
         span: Span,
     },
 
@@ -2720,6 +2747,7 @@ impl TypeError {
             | NoSuchModuleMember { .. }
             | PrivateModuleFunction { .. }
             | NotDisplayable { .. }
+            | NotDisplayableInInstance { .. }
             | UnboundedTypeParamMethod { .. }
             | UnknownTypeName { .. }
             | UnknownCScalar { .. }
@@ -2843,6 +2871,7 @@ impl TypeError {
             | NotAPlace { .. }
             | CloneLinear { .. }
             | CloneHandle { .. }
+            | CloneMissing { .. }
             | TakeFromSharedBox { .. }
             | MultipleSyncAccesses { .. }
             | BadFieldAnnotation { .. }
@@ -2935,4 +2964,13 @@ fn quote_names(names: &[String]) -> String {
         [init @ .., last] => format!("{} and {last} are", init.join(", ")),
         [] => "a name is".to_string(),
     }
+}
+
+/// What grows in a call a function checked per call makes to itself.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Growing {
+    /// A parameter without a written type.
+    Param(String),
+    /// A type argument of the method's receiver, by the block's name for it.
+    Receiver(String),
 }

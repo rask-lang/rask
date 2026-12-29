@@ -96,6 +96,12 @@ void rask_fiber_park(const void *key, const char *what) {
     (void)what;
     abort();
 }
+void rask_fiber_park_until(const void *key, const char *what, int64_t deadline_ns) {
+    (void)key;
+    (void)what;
+    (void)deadline_ns;
+    abort();
+}
 
 // No scheduler, so no per-thread state of its own for sim to carry.
 size_t rask_green_thread_tls_size(void) { return 0; }
@@ -110,8 +116,8 @@ size_t rask_green_describe_waits(char *buf, size_t cap) {
 #endif
 
 // No fibers to park, so waiting on a socket blocks the thread.
-int rask_io_wait(int64_t fd, int64_t want_write) {
-    return rask_thread_io_wait(fd, want_write);
+int rask_io_wait(int64_t fd, int64_t want_write, int64_t deadline_ns) {
+    return rask_thread_io_wait(fd, want_write, deadline_ns);
 }
 
 // No green scheduler, so no fiber to take off the CPU: a task is an OS thread

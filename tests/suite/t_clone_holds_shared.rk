@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// Cloning a struct or enum that holds a `Shared` gives a second handle on
+// the same box: one more reference, released with the copy. The derived
+// `clone` was missing for such a type, so `.clone()` copied the handle in
+// place without a reference and neither copy was released: the box leaked
+// (#2490).
+
+import sync.{Shared, Mutex, Local}
+
+struct Inner { v: Vec<string> }
+
+struct Sx { s: Shared<Inner>, n: i64 }
+
+struct Counter { c: Shared<i64, Mutex>, l: Shared<i64, Local> }
+
+enum Slot {
+    Empty
+    Held(Shared<i64>)
+}
+
+func held(s: Slot) -> i64 {
+    match s {
+        Slot.Empty => return -1
+        Slot.Held(h) => return with h.read() as v { v }
+    }
+}
+
+test "a clone shares the box" {
+    let s = Sx(s: Shared.new(Inner(v: Vec.new())), n: 1)
+    let t = s.clone()
+    with t.s.write() as inner { inner.v.push("long-enough-to-allocate-a-buffer") }
+    assert with s.s.read() as inner { inner.v.len() } == 1
+    assert t.n == 1
+}
+
+test "the other strategies clone too" {
+    let a = Counter(c: Shared.mutex(1), l: Shared.local(2))
+    let b = a.clone()
+    with b.c.write() as v { v += 10 }
+    with b.l.write() as v { v += 20 }
+    assert with a.c.read() as v { v } == 11
+    assert with a.l.read() as v { v } == 22
+}
+
+test "an enum payload and a vector of holders" {
+    let e = Slot.Held(Shared.new(7))
+    let f = e.clone()
+    assert held(f) == 7
+    assert held(e) == 7
+    mut xs: Vec<Sx> = Vec.new()
+    xs.push(Sx(s: Shared.new(Inner(v: Vec.new())), n: 2))
+    let ys = xs.clone()
+    assert ys[0].n == 2
+}

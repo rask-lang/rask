@@ -3812,6 +3812,13 @@ impl TypeChecker {
 
     pub(super) fn check_call(&mut self, call_id: NodeId, func: &Expr, args: &[CallArg], span: Span) -> Type {
         let ty = self.check_call_inner(call_id, func, args, span);
+        // type.simd/MM1: `min(a, b)` on two vectors is `min` on each pair of
+        // lanes. The arguments met a variable of their own, so a vector there
+        // makes the type argument its lane type, which the bounds are checked
+        // against; anything else is the type argument itself.
+        if let Some((param, arg)) = self.lanewise_pending.remove(&call_id) {
+            self.ctx.add_constraint(TypeConstraint::Lanewise { param, arg, call: call_id, span });
+        }
         // A function checked per call: the arguments have settled its
         // instance, so the call can be pointed at its copy.
         self.finish_gradual_call(call_id, func.id, span);
@@ -4167,6 +4174,15 @@ impl TypeChecker {
                         self.note_bound_obligations(&pairs, bounds, span);
                     }
                     self.pending_call_type_args.push((call_id, pairs.clone()));
+                    // A `@lanewise` function's parameters are checked against
+                    // a variable of their own, settled in `check_call`.
+                    if let [(name, param)] = pairs.as_slice() {
+                        if self.lanewise_fns.contains(&sym_id) {
+                            let arg = self.ctx.fresh_var();
+                            self.lanewise_pending.insert(call_id, (param.clone(), arg.clone()));
+                            return vec![(name.clone(), arg)];
+                        }
+                    }
                     pairs
                 })
         } else {
@@ -4579,16 +4595,11 @@ impl TypeChecker {
     /// the binding at its root, and the field and index steps on the way.
     fn mutate_target_of(&self, arg: &Expr) -> Option<super::PendingMutation> {
         let root = Self::root_ident_name(arg)?;
-        if !matches!(arg.kind, ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Index { .. }) {
+        if !matches!(arg.kind, ExprKind::Ident(_)) && Self::place_object(arg).is_none() {
             return None;
         }
         let kind = self.lookup_binding_kind(&root)?;
-        let mut steps = Vec::new();
-        let mut place: &Expr = arg;
-        while let ExprKind::Field { object, .. } | ExprKind::Index { object, .. } = &place.kind {
-            steps.push(object.id);
-            place = object;
-        }
+        let steps = Self::place_steps(arg);
         Some(super::PendingMutation {
             ty: self.lookup_local(&root).unwrap_or(Type::Error),
             root,
@@ -4651,15 +4662,10 @@ impl TypeChecker {
     /// a field assignment, because whether a link or a pointer sits on the way
     /// depends on types that aren't settled yet.
     fn check_mutate_target(&mut self, arg: &Expr, arg_is_link: bool) {
-        if matches!(arg.kind, ExprKind::Field { .. } | ExprKind::Index { .. }) {
+        if Self::place_object(arg).is_some() {
             let Some(root) = Self::root_ident_name(arg) else { return };
             let Some(kind) = self.lookup_binding_kind(&root) else { return };
-            let mut steps = Vec::new();
-            let mut place: &Expr = arg;
-            while let ExprKind::Field { object, .. } | ExprKind::Index { object, .. } = &place.kind {
-                steps.push(object.id);
-                place = object;
-            }
+            let steps = Self::place_steps(arg);
             self.pending_mutations.push(super::PendingMutation {
                 root: root.clone(),
                 ty: self.lookup_local(&root).unwrap_or(Type::Error),
@@ -8139,7 +8145,19 @@ impl TypeChecker {
         let (id, type_args): (_, &[GenericArg]) = match &applied {
             // type.simd/A2: a lane-wise operator's operand is the vector
             // itself, so `v + [1.0, 2.0, 3.0, 4.0]` is a lane literal.
-            Type::SimdVector { .. } if matches!(method, "add" | "sub" | "mul" | "div" | "rem" | "eq" | "ne" | "lt" | "le" | "gt" | "ge") => return Some(vec![applied]),
+            Type::SimdVector { .. } if matches!(method, "add" | "sub" | "mul" | "div" | "rem" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "bit_and" | "bit_or" | "bit_xor") => return Some(vec![applied]),
+            // A method the stdlib declares on `Lanes<T, N>`: its parameters
+            // at this vector, so `else: [0.0, 0.0, 0.0, 0.0]` in `.where()` is
+            // a lane literal too.
+            Type::SimdVector { elem, lanes } => {
+                let (sig, bound) = self.lanes_method(elem, lanes, method)?;
+                let mut subst: std::collections::HashMap<&str, Type> =
+                    bound.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+                for (name, _) in &sig.type_params {
+                    subst.insert(name.as_str(), self.ctx.fresh_var());
+                }
+                return Some(sig.params.iter().map(|(t, _)| Self::substitute_type_params(t, &subst)).collect());
+            }
             Type::Named(id) => (*id, &[]),
             Type::Generic { base, args } => (*base, args.as_slice()),
             _ => return None,

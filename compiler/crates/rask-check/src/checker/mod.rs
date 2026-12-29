@@ -433,6 +433,9 @@ pub struct TypeChecker {
     /// was (`const_branches`). One that leaves the function doesn't make
     /// the code after it dead: the source holds the other branch too.
     pub(super) decided_branches: std::collections::HashSet<NodeId>,
+    /// The `comptime if`s emptied for the driver's first check
+    /// (`const_branches::Decided::blanked`).
+    pub(super) blanked_branches: std::collections::HashSet<NodeId>,
     /// A `x?.m(…)` receiver binding → how `x` was written, when it's a path.
     pub(super) chain_receivers: HashMap<String, Option<String>>,
     /// SymbolId → type param names for generic functions.
@@ -448,6 +451,14 @@ pub struct TypeChecker {
     /// SymbolId → (type param name → interface bounds) for generic functions.
     /// Used to check bound satisfaction at call sites (#314).
     pub(super) fn_type_param_bounds: HashMap<SymbolId, HashMap<String, Vec<TypeExpr>>>,
+    /// The stdlib's `@lanewise` functions (type.simd/MM1).
+    pub(super) lanewise_fns: HashSet<SymbolId>,
+    /// A call to one of them being checked: its type parameter's variable,
+    /// and the variable its parameters were checked against, which is a
+    /// vector when the call is lane by lane.
+    pub(super) lanewise_pending: HashMap<NodeId, (Type, Type)>,
+    /// `TypedProgram::lanewise_calls`.
+    pub(super) lanewise_calls: HashSet<NodeId>,
     /// Call-site bound obligations, verified after constraint solving resolves
     /// the type args to concrete types.
     pub(super) pending_bound_checks: Vec<validate::BoundObligation>,
@@ -934,11 +945,15 @@ impl TypeChecker {
             waiting_conformance_calls: HashMap::new(),
             operator_calls: std::collections::HashSet::new(),
             decided_branches: std::collections::HashSet::new(),
+            blanked_branches: std::collections::HashSet::new(),
             chain_receivers: HashMap::new(),
             fn_type_params: HashMap::new(),
             fn_comptime_params: HashMap::new(),
             fn_defaults: HashMap::new(),
             fn_type_param_bounds: HashMap::new(),
+            lanewise_fns: HashSet::new(),
+            lanewise_pending: HashMap::new(),
+            lanewise_calls: HashSet::new(),
             pending_bound_checks: Vec::new(),
             pending_inferred_bounds: Vec::new(),
             pending_box_checks: Vec::new(),
@@ -1594,6 +1609,7 @@ impl TypeChecker {
             call_targets,
             module_function_values: std::mem::take(&mut self.module_function_values),
             operator_targets: std::mem::take(&mut self.operator_targets),
+            lanewise_calls: std::mem::take(&mut self.lanewise_calls),
             literal_conversions: std::mem::take(&mut self.literal_conversions),
             conformance_calls: std::mem::take(&mut self.conformance_calls),
             interface_coercions,
@@ -1608,6 +1624,7 @@ impl TypeChecker {
                 .collect(),
             arm_widenings,
             c_fn_pointers: std::mem::take(&mut self.c_fn_pointers).into_keys().collect(),
+            blanked_comptime_ifs: std::mem::take(&mut self.blanked_branches),
             c_contexts: std::mem::take(&mut self.c_contexts),
             c_macro_calls: std::mem::take(&mut self.c_macro_calls),
             c_macro_bodies: self
@@ -1976,13 +1993,15 @@ pub fn typecheck(
     decls: &mut Vec<Decl>,
     operator_calls: &std::collections::HashSet<NodeId>,
     target: rask_ast::Target,
+    calls: &crate::CallConditions,
 ) -> (TypedProgram, Vec<TypeError>) {
     let resolved = drop_module_qualifiers(resolved, decls);
     write_header_params(&resolved, decls);
-    let decided_branches = crate::const_branches::decide(decls, &resolved);
+    let decided = crate::const_branches::decide(decls, &resolved, calls);
     let mut checker = TypeChecker::new(resolved, target);
     checker.operator_calls = operator_calls.clone();
-    checker.decided_branches = decided_branches;
+    checker.decided_branches = decided.taken;
+    checker.blanked_branches = decided.blanked;
     // Stdlib types register first so a program declaration of the same name
     // shadows rather than overwrites.
     let mut stdlib_decls = rask_stdlib::StubRegistry::checked_decls();
@@ -2016,10 +2035,9 @@ pub fn typecheck(
             rask_ast::decl::DeclKind::Fn(_) | rask_ast::decl::DeclKind::Impl(_) | rask_ast::decl::DeclKind::Extern(_))))
         .collect();
     let (mut typed, mut errors) = checker.check_lenient_with_stdlib(&bodies, decls);
-    // Functions checked per call are compiled as their copies.
-    let gradual = std::mem::take(&mut typed.gradual);
-    decls.retain(|d| !gradual.replaced.contains(&d.id));
-    decls.extend(gradual.copies);
+    // Functions checked per call are compiled as their copies. Which copy
+    // came from which function stays on `typed` for the tools that show it.
+    typed.gradual.place(decls);
     errors.extend(crate::unused_results::unused_results(decls, &typed));
     errors.extend(crate::unused_results::unused_results(&bodies, &typed));
     typed.item_terminals = crate::lent_items::item_terminals(&[stdlib_decls, decls]);
@@ -2079,4 +2097,4 @@ pub(super) enum BindingReach {
     Nowhere(DeadBinding),
 }
 
-pub use errors::DeadBinding;
+pub use errors::{DeadBinding, Growing};

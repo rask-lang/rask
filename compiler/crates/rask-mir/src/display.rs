@@ -329,6 +329,14 @@ impl fmt::Display for MirStmt {
                 write!(f, "release_slot(_{}+{}: {})", addr.0, offset, ty)
             }
             MirStmtKind::ZeroAggregate { local } => write!(f, "zero_aggregate(_{})", local.0),
+            MirStmtKind::LaneOp { dst, op, left, right, elem, lanes } => {
+                write!(f, "_{} = lanes<{:?} x {}>({:?}, {}", dst.0, elem, lanes, op, left)?;
+                match right {
+                    Some(crate::LaneRight::Vector(r)) => write!(f, ", {})", r),
+                    Some(crate::LaneRight::Scalar(r)) => write!(f, ", splat {})", r),
+                    None => write!(f, ")"),
+                }
+            }
             MirStmtKind::MovedOut { local } => write!(f, "moved_out(_{})", local.0),
             MirStmtKind::Guarded { flag, body } => {
                 write!(f, "if _{} {{ ", flag.0)?;

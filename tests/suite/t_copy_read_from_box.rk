@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Reading a copying payload out of a box (`let c = *hp` on a `@copies`
+// struct or a string) makes a copy; the box stays with its owner. Before
+// #2523 and #2662 the read was the box under another type, so a second read,
+// or wrapping the read in an optional, was refused as handing the box away.
+// A `mutate self` method called on the payload still writes the box itself.
+import memory.Heap
+
+@copies
+struct Pt {
+    x: i64
+    y: i64
+}
+
+extend Pt {
+    func shift(mutate self) {
+        self.x += 100
+    }
+}
+
+struct Holder {
+    h: Heap<Pt>
+    s: Heap<string>
+}
+
+func shift_in(mutate h: Heap<Pt>) {
+    (*h).shift()
+}
+
+func sum(p: Pt?) -> i64 {
+    if p? as q {
+        return q.x + q.y
+    }
+    return -1
+}
+
+test "a struct payload can be read twice from a local box" {
+    let hp = Heap(Pt(x: 1, y: 2))
+    ensure drop(hp)
+    let c = *hp
+    let d = *hp
+    assert c.x + d.y == 3
+}
+
+test "a string payload can be read twice from a local box" {
+    let hs = Heap("a string long enough to allocate")
+    ensure drop(hs)
+    let e = *hs
+    let f = *hs
+    assert e == f
+}
+
+test "a payload read into an optional leaves the box" {
+    let hp = Heap(Pt(x: 3, y: 4))
+    ensure drop(hp)
+    let o: Pt? = *hp
+    assert sum(o) == 7
+    assert sum(*hp) == 7
+}
+
+test "the copy is independent of the payload" {
+    mut hp = Heap(Pt(x: 1, y: 2))
+    ensure drop(hp)
+    let c = *hp
+    (*hp).x = 9
+    mut m = *hp
+    m.x = 5
+    assert c.x == 1
+    assert m.x == 5
+    assert hp.x == 9
+}
+
+test "payloads read from boxes in fields" {
+    let w = Holder(h: Heap(Pt(x: 3, y: 4)), s: Heap("held string long enough to allocate"))
+    let c = *w.h
+    let s = *w.s
+    assert c.x == 3
+    assert s == *w.s
+}
+
+test "payloads read from boxes in a Vec" {
+    mut v: Vec<Heap<Pt>> = Vec.new()
+    ensure v.consume(|take x| drop(x))
+    v.push(Heap(Pt(x: 7, y: 8)))
+    let c = *v[0]
+    let o: Pt? = *v[0]
+    assert c.y == 8
+    assert sum(o) == 15
+    assert v[0].y == 8
+}
+
+test "a mutate self method on the payload writes the box" {
+    mut hp = Heap(Pt(x: 1, y: 2))
+    ensure drop(hp)
+    (*hp).shift()
+    assert hp.x == 101
+    shift_in(mutate hp)
+    assert hp.x == 201
+    mut v: Vec<Heap<Pt>> = Vec.new()
+    ensure v.consume(|take x| drop(x))
+    v.push(Heap(Pt(x: 7, y: 8)))
+    (*v[0]).shift()
+    assert v[0].x == 107
+    mut w = Holder(h: Heap(Pt(x: 3, y: 4)), s: Heap("held string long enough to allocate"))
+    (*w.h).shift()
+    assert w.h.x == 103
+}

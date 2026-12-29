@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Spec: specs/types/simd.md — K1 `.where()` select, K2 mask operations,
+// BW1/BW2 bitwise and shift operators on integer lanes, MM1 lane-wise min
+// and max by the total order.
+
+import math.f32x4
+import math.i32x4
+import math.u8x4
+import async.JoinError
+
+test "type.simd/K1 — where picks lane by lane" {
+    let a: f32x4 = [1.0, 5.0, 3.0, 0.0]
+    let b: f32x4 = [2.0, 2.0, 2.0, 2.0]
+    let c = a.where(a > b, else: b)
+    assert c[0] == 2.0
+    assert c[1] == 5.0
+    assert c[2] == 3.0
+    assert c[3] == 2.0
+    let x: i32x4 = [1, 2, 3, 4]
+    let y: i32x4 = [9, 9, 9, 9]
+    let z = x.where(x > 2, else: y)
+    assert z[0] == 9
+    assert z[3] == 4
+}
+
+test "type.simd/K1 — both sides are computed in full, whichever lane is picked" {
+    let num: f32x4 = [1.0, 2.0, 3.0, 4.0]
+    let den: f32x4 = [2.0, 0.0, 4.0, 0.0]
+    // Through a local: an operator result beside a lane literal is #2724.
+    let q = num / den
+    let safe = q.where(den != 0.0, else: [0.0, 0.0, 0.0, 0.0])
+    assert safe[0] == 0.5
+    assert safe[1] == 0.0
+    assert safe[2] == 0.75
+    assert safe[3] == 0.0
+}
+
+test "type.simd/K2 — any, all, none and count on a mask" {
+    let a: f32x4 = [1.0, 5.0, 3.0, 0.0]
+    let m = a > 2.0
+    assert m.any()
+    assert !m.all()
+    assert !m.none()
+    assert m.count() == 2
+    let empty = a > 10.0
+    assert !empty.any()
+    assert empty.none()
+    assert empty.count() == 0
+    let all = a >= 0.0
+    assert all.all()
+    assert all.count() == 4
+}
+
+test "type.simd/K2 — &, | and ! between masks" {
+    let v: i32x4 = [1, 2, 3, 4]
+    let both = (v > 1) & (v < 4)
+    assert !both[0]
+    assert both[1]
+    assert both[2]
+    assert !both[3]
+    let either = (v < 2) | (v > 3)
+    assert either[0]
+    assert !either[1]
+    assert either[3]
+    let flipped = !either
+    assert flipped[1]
+    assert !flipped[0]
+}
+
+test "type.simd/BW1 — &, |, ^ and ~ on integer lanes" {
+    let x: i32x4 = [1, 2, 3, -4]
+    let a = x & 1
+    assert a[0] == 1
+    assert a[1] == 0
+    let o = x | [8, 8, 8, 8]
+    assert o[0] == 9
+    assert o[2] == 11
+    let e = x ^ x
+    assert e[3] == 0
+    let n = ~x
+    assert n[0] == -2
+    assert n[3] == 3
+    let left = 1 & x
+    assert left[2] == 1
+    let b: u8x4 = [0, 1, 254, 255]
+    let nb = ~b
+    assert nb[0] == 255
+    assert nb[3] == 0
+}
+
+test "type.simd/BW2 — shifts take a scalar amount" {
+    let x: i32x4 = [1, 2, 3, -8]
+    let l = x << 1
+    assert l[0] == 2
+    assert l[3] == -16
+    let r = x >> 1
+    assert r[1] == 1
+    assert r[3] == -4
+    let b: u8x4 = [1, 2, 128, 255]
+    let lb = b << 1
+    assert lb[2] == 0
+    assert lb[3] == 254
+}
+
+test "type.simd/BW2 — wrapping shifts mask the amount" {
+    let x: i32x4 = [1, 2, 3, 4]
+    let l = x.wrapping_shl(33)
+    assert l[0] == 2
+    assert l[3] == 8
+    let r = x.wrapping_shr(32)
+    assert r[3] == 4
+}
+
+func shifted(v: i32x4, n: i32) -> i32x4 {
+    return v << n
+}
+
+test "type.simd/BW2 — an amount at the bit width panics" {
+    using Multitasking {
+        let r = spawn { return shifted([1, 2, 3, 4], 32) }.join()
+        match r {
+            i32x4 as _ => { assert false },
+            JoinError.Panicked(msg) => { assert msg.contains("shift") },
+            JoinError as _ => { assert false },
+        }
+    }
+}
+
+test "type.simd/MM1 — min and max on integer lanes" {
+    let a: i32x4 = [1, 5, 3, 0]
+    let b: i32x4 = [4, 2, 2, 7]
+    let lo = min(a, b)
+    let hi = max(a, b)
+    assert lo[0] == 1
+    assert lo[1] == 2
+    assert lo[2] == 2
+    assert lo[3] == 0
+    assert hi[0] == 4
+    assert hi[1] == 5
+    assert hi[3] == 7
+}
+
+test "type.simd/MM1 — float lanes order by the total order" {
+    let nan: f32 = 0.0 / 0.0
+    let x: f32x4 = [-0.0, 1.0, nan, 2.0]
+    let y: f32x4 = [0.0, nan, 3.0, 2.0]
+    let lo = min(x, y)
+    let hi = max(x, y)
+    // -0.0 is below 0.0
+    assert lo[0].to_bits() == (-0.0f32).to_bits()
+    assert hi[0].to_bits() == (0.0f32).to_bits()
+    // min keeps the number, max keeps the NaN
+    assert lo[1] == 1.0
+    assert lo[2] == 3.0
+    assert hi[1].is_nan()
+    assert hi[2].is_nan()
+    assert lo[3] == 2.0
+}
+
+test "type.simd/MM1 — min and max on scalars are unchanged" {
+    assert min(3, 4) == 3
+    assert max(2.5, 1.0) == 2.5
+    assert min("b", "a") == "a"
+}
+
+test "type.simd/A4 — a guarded division with scalar else values" {
+    let a: i32x4 = [10, 20, 30, 40]
+    let b: i32x4 = [2, 0, 5, 0]
+    let q = (a / b.where(b != 0, else: 1)).where(b != 0, else: 0)
+    assert q[0] == 5
+    assert q[1] == 0
+    assert q[2] == 6
+    assert q[3] == 0
+}
+
+test "type.simd/K1 — a scalar else fills every lane" {
+    let f: f32x4 = [1.0, -2.0, 3.0, -4.0]
+    let fill: f32 = 9.5
+    let g = f.where(f > 0.0, else: fill)
+    assert g[0] == 1.0
+    assert g[1] == 9.5
+    assert g[3] == 9.5
+}
+
+test "type.simd/MM1 — arguments whose type settles later" {
+    // The element type of `vs` is known only from the pushes below the call.
+    mut vs = Vec.new()
+    mut out = Vec.new()
+    for i in 0..2 {
+        if vs.len() == 2 {
+            out.push(min(vs[0], vs[1]))
+        }
+        let x: f32x4 = [1.0, 9.0, 1.0, 9.0]
+        let y: f32x4 = [5.0, 5.0, 5.0, 5.0]
+        vs.push(x)
+        vs.push(y)
+    }
+    let r: f32x4 = out[0]
+    assert r[0] == 1.0
+    assert r[1] == 5.0
+}
+
+test "type.simd/MM1 — through a closure's parameters" {
+    let v1: f32x4 = [1.0, 9.0, 1.0, 9.0]
+    let v2: f32x4 = [5.0, 5.0, 5.0, 5.0]
+    let f = |p, q| max(p, q)
+    let r = f(v1, v2)
+    assert r[0] == 5.0
+    assert r[1] == 9.0
+}

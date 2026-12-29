@@ -3938,6 +3938,33 @@ fn check_output_with(source: &str, flags: &[&str]) -> String {
     format!("{}{}", stdout, stderr)
 }
 
+// E1015 names where an instance was made (#2567). A function value makes
+// one with no call: the label goes on the name, not on whatever call came
+// before it. A call inside a generic body that renders the same type
+// whatever the body's `T` is that body's mistake, not its caller's.
+#[test]
+fn a_render_no_block_covers_is_blamed_where_the_instance_was_made() {
+    let pair = "struct Pair<T> { a: T }\n\
+                extend Pair<string> {\n    func to_string(self) -> string { return self.a }\n}\n\
+                func show<T>(p: Pair<T>) -> string { return \"{p}\" }\n";
+    let by_value = check_output(&format!(
+        "{pair}func main() {{\n    println(\"unrelated\")\n    \
+         let f: func(Pair<i64>) -> string = show\n    println(f(Pair(a: 3i64)))\n}}\n"
+    ));
+    assert!(by_value.contains("E1015"), "{by_value}");
+    assert!(by_value.contains(":8:40"), "label on `show`, line 8: {by_value}");
+    assert!(!by_value.contains(":7:"), "not on `println(\"unrelated\")`: {by_value}");
+
+    let inner = check_output(&format!(
+        "{pair}func outer<T>(x: T) -> string {{\n    return show(Pair(a: 3i64))\n}}\n\
+         func main() {{\n    println(outer(true))\n}}\n"
+    ));
+    assert!(inner.contains("E1015"), "{inner}");
+    assert!(inner.contains(":7:12"), "label on the call inside `outer`: {inner}");
+    assert!(inner.contains("this makes `show<i64>`"), "{inner}");
+    assert!(!inner.contains("outer<bool>"), "the caller chose no types here: {inner}");
+}
+
 // A boxed value has no single `Self`, so an interface `clone(self) -> Self`
 // can't be called through `any` (TR2). The fix is the interface clone that
 // returns the box itself, so the error has to name it, not only say no (#2550).
@@ -8319,7 +8346,7 @@ fn parts_move_out_of_owned_values() {
 fn error_part_moved_out() {
     let (failed, out) = compile_error_output("part_moved_out.rk");
     assert!(failed, "a read of a moved-out part must be rejected: {}", out);
-    assert_eq!(out.matches("error[E0959]").count(), 17, "seventeen sites, no more: {}", out);
+    assert_eq!(out.matches("error[E0959]").count(), 19, "nineteen sites, no more: {}", out);
     for said in [
         "`r.body` was moved out, so there's nothing to read",
         "`r` is used whole, but `r.body` was moved out of it",
@@ -12173,6 +12200,20 @@ fn borrowed_param_given_away_suggests_clone() {
     assert!(field.contains("E0835") && !field.contains(".clone()"), "{field}");
 }
 
+/// Cloning `any Sub` when `Sub` inherits `clone` names the parent it comes
+/// from and says to declare one in `Sub`, spelled as `Sub`'s declaration
+/// reads. An inherited `clone -> Self` is E0332, like a declared one (#2596).
+#[test]
+fn an_inherited_clone_says_where_it_comes_from() {
+    let (failed, out) = compile_error_output("sub_interface_inherited_clone.rk");
+    assert!(failed, "{out}");
+    assert_eq!(out.matches("error[E0965]").count(), 2, "{out}");
+    assert!(out.contains("declare `func clone(self) -> any Sub` in `Sub`"), "{out}");
+    assert!(out.contains("declare `func clone(self) -> any GSub<U>` in `GSub`"), "{out}");
+    assert!(out.contains("error[E0332]: `clone` can't be called through `any Tagged`"), "{out}");
+    assert!(out.contains("declare it in `Tagged` as `func clone(self) -> any Tagged`"), "{out}");
+}
+
 /// A generic or comptime-sized enum's variant is named as the program writes
 /// it, not by its compiled instance (`Gg$arr8$i64.Two`) (#2557).
 #[test]
@@ -12184,4 +12225,24 @@ fn a_generic_variant_is_named_as_written() {
     assert!(out.contains("`ParseError.Two` would share its payload"), "{out}");
     assert!(out.contains("the new `Duration<Vec<i64>>` would share"), "{out}");
     assert!(!out.contains('$') && !out.contains('#'), "{out}");
+}
+
+/// type.simd/DT1: float arithmetic and integer bit operations on whole
+/// vectors stay one `LaneOp` for codegen to emit as vector instructions;
+/// a checked integer `+` stays one scalar op per lane. Every SIMD result
+/// test passes either way, since both give the same bits, so only the MIR
+/// shows that the vector path is taken (#2198).
+#[test]
+fn whole_vector_ops_reach_codegen_whole() {
+    let out = Command::new(rask_binary())
+        .arg("mir")
+        .arg(fixture("simd_whole_vector_mir.rk"))
+        .env("RASK_RUNTIME_DIR", runtime_dir())
+        .output()
+        .expect("failed to run rask mir");
+    let mir = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{mir}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(mir.contains("lanes<F32 x 8>(Binary(Mul)"), "{mir}");
+    assert!(mir.contains("lanes<I32 x 4>(Binary(BitAnd)"), "{mir}");
+    assert!(!mir.contains("Binary(Add)"), "a checked `+` became a LaneOp:\n{mir}");
 }

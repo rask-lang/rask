@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A tuple literal's element widens to `T?` where the tuple's type says
+// so, as an array element does: `let t: (i64?, i64) = (3, 1)` was E0308
+// (#2455). The expected type now reaches each element.
+
+func pair() -> (i64?, i64) {
+    return (3, 1)
+}
+
+func first(t: (string?, i64)) -> string {
+    return t.0 ?? "none"
+}
+
+struct Slot {
+    p: (i64?, bool)
+}
+
+test "a tuple literal widens an element in a binding and a return" {
+    let t: (i64?, i64) = (3, 1)
+    assert (t.0 ?? -1) == 3
+    assert t.1 == 1
+    let p = pair()
+    assert (p.0 ?? -1) == 3
+}
+
+test "a tuple literal widens an element as an argument and a field" {
+    assert first(("a", 1)) == "a"
+    assert first((none, 1)) == "none"
+    let s = Slot(p: (7, true))
+    assert (s.p.0 ?? -1) == 7
+}
+
+test "a nested tuple literal widens at every level" {
+    let n: ((i64?, string?), i64?) = ((1, "x"), none)
+    assert (n.0.0 ?? -1) == 1
+    assert (n.0.1 ?? "") == "x"
+    assert n.1 == none
+}
+
+test "a tuple of optionals reassigned from a literal" {
+    mut t: (i64?, i64?) = (none, none)
+    t = (5, none)
+    assert (t.0 ?? -1) == 5
+    assert t.1 == none
+}

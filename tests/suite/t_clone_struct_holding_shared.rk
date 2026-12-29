@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A struct holding a `Shared` derives `clone`: the `Shared` clones as
+// another handle to the same value, every other field clones as usual.
+// The derive once asked the `Shared`'s state marker for a clone, found
+// none, and the struct was copied in place, sharing its Vec.
+
+import sync.Shared
+
+struct Conn {
+    sock: Shared<i64>
+    log: Vec<string>
+}
+
+test "a struct holding a Shared clones its other fields" {
+    let c = Conn(sock: Shared.new(1), log: ["a"])
+    mut d = c.clone()
+    d.log.push("b")
+    assert c.log.len() == 1
+    assert d.log.len() == 2
+}
+
+test "a vector of them clones each one" {
+    let v = Vec.from([Conn(sock: Shared.new(2), log: Vec.new())])
+    mut w = v.clone()
+    w[0].log.push("x")
+    assert v[0].log.len() == 0
+    assert w[0].log.len() == 1
+}

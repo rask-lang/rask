@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A callee that puts a new box in its `mutate` parameter writes it back into
+// the array element it was handed, through a field and a nested array too.
+// The element used to keep the old, freed box (#2479).
+
+import memory.Heap
+
+struct Item { tag: string, n: i64 }
+
+struct Bag { items: [Heap<Item>; 2], k: i64 }
+
+func mk(n: i64) -> Heap<Item> { return Heap(Item(tag: "tag-long-enough-to-allocate-{n}", n: n)) }
+
+func reset(mutate h: Heap<Item>, n: i64) { h = mk(n) }
+
+test "a box replaced through a mutate element" {
+    mut c: [Heap<Item>; 2] = [mk(1), mk(2)]
+    reset(mutate c[0], 9)
+    assert (*c[0]).n == 9
+    assert (*c[0]).tag == "tag-long-enough-to-allocate-9"
+    assert (*c[1]).n == 2
+}
+
+test "every element replaced in a loop" {
+    mut c: [Heap<Item>; 2] = [mk(1), mk(2)]
+    for i in 0..2 {
+        reset(mutate c[i], i + 20)
+    }
+    assert (*c[0]).n == 20
+    assert (*c[1]).tag == "tag-long-enough-to-allocate-21"
+}
+
+test "an element behind a field, and in a nested array" {
+    mut b = Bag(items: [mk(3), mk(4)], k: 1)
+    reset(mutate b.items[b.k], 40)
+    assert (*b.items[1]).n == 40
+    assert (*b.items[0]).n == 3
+    mut g: [[Heap<Item>; 2]; 2] = [[mk(5), mk(6)], [mk(7), mk(8)]]
+    reset(mutate g[1][0], 70)
+    assert (*g[1][0]).tag == "tag-long-enough-to-allocate-70"
+    assert (*g[0][1]).n == 6
+}

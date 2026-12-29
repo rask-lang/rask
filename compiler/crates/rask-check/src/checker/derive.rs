@@ -1738,6 +1738,9 @@ fn result_branches(ty: &Type) -> Vec<Branch> {
         } else if let Some(inner) = side.as_option() {
             push(inner, out, void);
             out.push(Branch::None);
+        } else if let Type::Union(members) = side {
+            // `T or (A | B)` has three branches: `A` and `B` are each one.
+            members.iter().for_each(|m| push(m, out, void));
         } else {
             out.push(Branch::Value(side.clone()));
         }
@@ -1786,6 +1789,13 @@ fn collect_wrapper_args(ty: &Type, out: &mut Vec<Type>) {
 /// still standing for itself (`(K, V)` inside a generic body). Those are
 /// written per instantiation or not at all.
 fn is_concrete(ty: &Type) -> bool {
+    // `Heap<T>` stays an unresolved generic on purpose (`heap_payload`), so
+    // it is settled when its payload is. Read as unsettled, a tuple holding
+    // one got no `clone` and `.clone()` on it reached MIR with nothing to
+    // call (#2468).
+    if let Some(payload) = ty.heap_payload() {
+        return is_concrete(payload);
+    }
     match ty {
         Type::Var(_) | Type::UnresolvedNamed(_) | Type::UnresolvedGeneric { .. } | Type::Error => false,
         Type::Generic { args, .. } => args.iter().all(|a| match a {

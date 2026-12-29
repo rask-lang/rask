@@ -15,8 +15,14 @@
 //!
 //! A function nothing calls is checked as written, the way it was before
 //! copies existed (GC17).
+//!
+//! A private method is the same (GC1 names no exception). It has no resolver
+//! symbol, so it gets one here, and its copies go back into the block that
+//! declared it: a call dispatches by the method's name under the receiver's
+//! type, so each copy after the first is filed under a name of its own
+//! (`dbl$copy2`) and its calls are pointed at that name.
 
-use rask_ast::decl::{Decl, DeclKind};
+use rask_ast::decl::{Decl, DeclKind, EnumDecl, FnDecl, StructDecl};
 use rask_ast::ty::TypeExpr;
 use rask_ast::rewrite::{self, FreshIds};
 use rask_ast::{NodeId, Span};
@@ -25,7 +31,8 @@ use rask_diagnostics::ToDiagnostic;
 use rask_types::Type;
 use std::collections::{HashMap, HashSet};
 
-use super::{Callee, TypeChecker, TypeError};
+use super::inference::TypeConstraint;
+use super::{Callee, Growing, TypeChecker, TypeError};
 
 /// More nested copies than this on one chain, with the function itself on
 /// it, is a recursion that doesn't close even though no type visibly grows:
@@ -49,6 +56,16 @@ pub(super) struct Gradual {
     current: Option<usize>,
     /// Functions checked as written because no call reached them (GC17).
     kept: HashSet<SymbolId>,
+    /// The methods among `fns`, by symbol: where each was declared.
+    homes: HashMap<SymbolId, Home>,
+    /// A method checked per call, by its declaration.
+    methods: HashMap<NodeId, SymbolId>,
+    /// A call to such a method and its instance. A method call can be
+    /// checked again while its receiver settles; it waits for a copy once.
+    method_calls: HashMap<NodeId, Type>,
+    /// A method's signature as declared, kept once its first copy has
+    /// taken its place in the type.
+    declared_sigs: HashMap<NodeId, rask_types::MethodSig>,
     /// GC4: for each function whose copies reported errors, the errors its
     /// body makes whatever its untyped parameters are (`written_type_errors`).
     written_errors: HashMap<SymbolId, HashSet<ErrorKey>>,
@@ -73,9 +90,35 @@ fn error_key(e: &TypeError) -> ErrorKey {
     (format!("{:?}", d.code), d.message, labels)
 }
 
+/// Where a method checked per call was declared.
+#[derive(Clone)]
+struct Home {
+    /// The struct, enum or `extend` block holding it.
+    block: NodeId,
+    /// The type whose method table it is filed in: a program type, or a
+    /// primitive's stand-in for `extend string`.
+    type_id: rask_types::TypeId,
+    /// The type `self` is in its body.
+    self_ty: Type,
+    /// The block's type parameters, in scope in the body.
+    type_params: Vec<String>,
+}
+
+/// A method call's receiver, when its home has type parameters: the type
+/// `self` is at the call, and what each of the block's names is bound to.
+/// A copy is made per receiver as well as per argument types, so a body
+/// storing an untyped parameter into a `T` field is checked with `T` as
+/// the receiver has it.
+#[derive(Clone)]
+struct Receiver {
+    self_ty: Type,
+    args: Vec<(String, Type)>,
+}
+
 struct Waiting {
     of: SymbolId,
     instance: Type,
+    receiver: Option<Receiver>,
     ident: NodeId,
     call: Option<NodeId>,
     span: Span,
@@ -105,6 +148,7 @@ struct Copy {
     /// The instance's parameter types, in declaration order.
     params: Vec<Type>,
     ret: Type,
+    receiver: Option<Receiver>,
     /// The copy whose body made this one, for the recursion rule and for
     /// naming the outermost call in an error.
     parent: Option<usize>,
@@ -124,22 +168,61 @@ struct Copy {
 #[derive(Debug, Clone, Default)]
 pub struct GradualCopies {
     pub copies: Vec<Decl>,
+    /// Copies of methods, each with the declaration of the block it goes in.
+    pub methods: Vec<(NodeId, FnDecl)>,
+    /// The functions and methods that only exist as copies.
     pub replaced: HashSet<NodeId>,
+    /// Each copy's `FnDecl` id against the function or method it was made
+    /// from, in the order the copies were made. What a reader is shown for an untyped
+    /// function is its copies' signatures (type.gradual/IS3).
+    pub copy_of: Vec<(NodeId, NodeId)>,
+}
+
+impl GradualCopies {
+    /// The program as compiled: the originals that only exist as copies
+    /// taken out, the copies put in.
+    /// `copy_of` stays, for the tools that show which copy came from where.
+    pub fn place(&mut self, decls: &mut Vec<Decl>) {
+        let methods = std::mem::take(&mut self.methods);
+        place_copies(decls, &std::mem::take(&mut self.replaced), std::mem::take(&mut self.copies), &methods);
+    }
+}
+
+fn place_copies(decls: &mut Vec<Decl>, replaced: &HashSet<NodeId>, copies: Vec<Decl>, methods: &[(NodeId, FnDecl)]) {
+    decls.retain(|d| !replaced.contains(&d.id));
+    if !methods.is_empty() {
+        for decl in decls.iter_mut() {
+            let list = match &mut decl.kind {
+                DeclKind::Struct(s) => &mut s.methods,
+                DeclKind::Enum(e) => &mut e.methods,
+                DeclKind::Impl(i) => &mut i.methods,
+                _ => continue,
+            };
+            list.retain(|m| !replaced.contains(&m.id));
+            list.extend(methods.iter().filter(|(block, _)| *block == decl.id).map(|(_, m)| m.clone()));
+        }
+    }
+    decls.extend(copies);
+}
+
+/// Whether a function or method is checked per call: a parameter other
+/// than `self` has no written type, and nothing else fixes its signature.
+fn checked_per_call(f: &FnDecl) -> bool {
+    let untyped = f.params.iter().any(|p| p.name != "self" && p.ty.is_none());
+    let generic =
+        !f.type_params.is_empty() || !rask_ast::type_params::signature_type_param_names(f).is_empty();
+    untyped && !generic && !f.is_pub && !f.is_comptime && f.abi.is_none() && !f.body_lives_elsewhere()
 }
 
 impl TypeChecker {
     /// Record which of the program's functions are checked per call.
     pub(super) fn collect_gradual_fns(&mut self, decls: &[Decl]) {
         for decl in decls {
-            let DeclKind::Fn(f) = &decl.kind else { continue };
-            let untyped = f.params.iter().any(|p| p.name != "self" && p.ty.is_none());
-            let has_self = f.params.iter().any(|p| p.name == "self");
-            let generic = !f.type_params.is_empty()
-                || !rask_ast::type_params::signature_type_param_names(f).is_empty();
-            if !untyped || has_self || generic || f.is_pub || f.is_comptime || f.abi.is_some() {
+            let DeclKind::Fn(f) = &decl.kind else {
+                self.collect_gradual_methods(decl);
                 continue;
-            }
-            if f.body_lives_elsewhere() {
+            };
+            if !checked_per_call(f) || f.params.iter().any(|p| p.name == "self") {
                 continue;
             }
             let Some(&sym) = self.resolved.decl_symbols.get(&decl.id) else { continue };
@@ -149,6 +232,160 @@ impl TypeChecker {
             self.gradual.fns.insert(sym, decl.clone());
             self.gradual.order.push(sym);
         }
+    }
+
+    /// The methods of a type's declaration or `extend` block checked per
+    /// call. Not in a conformance block, whose methods answer an interface's
+    /// signature. On a generic type a copy is still generic over the type's
+    /// parameters, and mono makes one body per instance of the type as for
+    /// any of its methods.
+    fn collect_gradual_methods(&mut self, decl: &Decl) {
+        // The names in a dependency's block are its own: run where it was
+        // written, so `extend Acc` finds the dependency's `Acc`, not an
+        // app's type of the same name.
+        self.in_code_at(decl.span, |this| {
+            let type_params = super::declarations::owner_type_params(&decl.kind, &this.types);
+            this.with_type_params(type_params.clone(), |this| this.collect_gradual_methods_in(decl, type_params));
+        });
+    }
+
+    fn collect_gradual_methods_in(&mut self, decl: &Decl, type_params: Vec<String>) {
+        let (methods, type_id, self_ty) = match &decl.kind {
+            DeclKind::Struct(StructDecl { methods, .. }) | DeclKind::Enum(EnumDecl { methods, .. }) => {
+                let Some(id) = self.types.declared_type(decl.id) else { return };
+                (methods, id, Some(self.own_self_type(id)))
+            }
+            DeclKind::Impl(i) if i.interface.is_none() => {
+                let Some(id) = self.impl_target_id(&i.target_ty) else { return };
+                (&i.methods, id, self.resolve_impl_self_type(&i.target_ty))
+            }
+            _ => return,
+        };
+        let Some(self_ty) = self_ty else { return };
+        for m in methods.iter().filter(|m| checked_per_call(m)) {
+            if !self.inferred_fn_types.contains_key(&m.id) {
+                let sig = self.inferred_fn_signature(m);
+                self.inferred_fn_types.insert(m.id, sig);
+            }
+            let (params, ret) = self.inferred_fn_types[&m.id].clone();
+            let params = m
+                .params
+                .iter()
+                .filter(|p| p.name != "self")
+                .zip(params)
+                .map(|(p, (_, ty))| rask_types::FnParam { mode: rask_ast::ty::ParamMode::from_flags(p.is_take, p.is_mutate), ty })
+                .collect();
+            let kind = SymbolKind::Function { params: Vec::new(), ret_ty: m.ret_ty.clone(), is_unsafe: m.is_unsafe, decl: m.id };
+            let sym = self.resolved.symbols.insert(m.name.clone(), kind, None, m.span, false);
+            self.symbol_types.insert(sym, Type::Fn { params, ret: Box::new(ret) });
+            self.gradual.fns.insert(sym, Decl { id: m.id, kind: DeclKind::Fn(m.clone()), span: m.span });
+            self.gradual.order.push(sym);
+            self.gradual.homes.insert(sym, Home { block: decl.id, type_id, self_ty: self_ty.clone(), type_params: type_params.clone() });
+            self.gradual.methods.insert(m.id, sym);
+        }
+    }
+
+    /// The signature registered for a method declaration, as declared:
+    /// before a copy took its place.
+    fn method_sig_declared(&mut self, type_id: rask_types::TypeId, decl: NodeId) -> Option<rask_types::MethodSig> {
+        if let Some(sig) = self.gradual.declared_sigs.get(&decl) {
+            return Some(sig.clone());
+        }
+        let sig = match self.types.get(type_id)? {
+            rask_types::TypeDef::Struct { methods, .. }
+            | rask_types::TypeDef::Enum { methods, .. }
+            | rask_types::TypeDef::NominalAlias { methods, .. }
+            | rask_types::TypeDef::Primitive { methods, .. } => methods.iter().find(|m| m.decl == Some(decl))?.clone(),
+            _ => return None,
+        };
+        self.gradual.declared_sigs.insert(decl, sig.clone());
+        Some(sig)
+    }
+
+    /// A method whose body is only checked in its copies.
+    pub(super) fn is_gradual_method(&self, method: NodeId) -> bool {
+        self.gradual.methods.contains_key(&method)
+    }
+
+    /// A call to a method checked per call: its arguments settle a fresh
+    /// instance of the method's signature, and once they have, the call is
+    /// pointed at the copy for those types. `None` for any other method.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn gradual_method_call(
+        &mut self,
+        decl: Option<NodeId>,
+        receiver: &Type,
+        subst: &HashMap<&str, Type>,
+        args: &[Type],
+        ret: &Type,
+        call: Option<NodeId>,
+        span: Span,
+    ) -> Option<Result<bool, TypeError>> {
+        let sym = *self.gradual.methods.get(&decl?)?;
+        let call = call?;
+        let instance = match self.gradual.method_calls.get(&call) {
+            Some(instance) => instance.clone(),
+            None => {
+                // The receiver's arguments bind the block's names in the
+                // signature, as for any method.
+                let instance = Self::substitute_type_params(&self.gradual_instance(sym), subst);
+                let names = &self.gradual.homes[&sym].type_params;
+                let receiver = (!names.is_empty()).then(|| {
+                    let mut args: Vec<(String, Type)> = subst
+                        .iter()
+                        .filter(|(name, _)| names.iter().any(|n| n == *name))
+                        .map(|(name, ty)| (name.to_string(), ty.clone()))
+                        .collect();
+                    args.sort_by(|a, b| a.0.cmp(&b.0));
+                    Receiver { self_ty: receiver.clone(), args }
+                });
+                self.gradual.method_calls.insert(call, instance.clone());
+                self.gradual_wait(sym, instance.clone(), receiver, call, Some(call), span);
+                instance
+            }
+        };
+        let Type::Fn { params, ret: theirs } = instance else { unreachable!("methods checked per call are functions") };
+        let mut progress = false;
+        for (i, (param, arg)) in params.iter().zip(args).enumerate() {
+            let node = self.method_arg(Some(call), i);
+            match self.coerce_arg(&param.ty, arg, node, span) {
+                Ok(moved) => progress |= moved,
+                Err(e) => return Some(Err(e)),
+            }
+        }
+        match self.unify(&theirs, ret, span) {
+            Ok(moved) => Some(Ok(progress | moved)),
+            Err(e) => Some(Err(e)),
+        }
+    }
+
+    /// Check a copy's body, or a function no call reached. A method's body
+    /// sees `self` as its type: the receiver's, once the call settled every
+    /// argument of it, with the block's names in the copy written as those
+    /// types; otherwise the block's own, generic over its names.
+    fn check_gradual_body(&mut self, of: SymbolId, copy: Option<usize>, decl: &Decl) {
+        let Some(Home { self_ty, type_params, .. }) = self.gradual.homes.get(&of).cloned() else {
+            self.in_code_at(decl.span, |this| this.check_decl(decl));
+            return;
+        };
+        let DeclKind::Fn(f) = &decl.kind else { unreachable!("methods are functions") };
+        // A copy is checked at its receiver's types: the block's `T` reads
+        // as the receiver's argument, settled or still open. An open one
+        // settles with the body, like an open argument does (GC22):
+        // `Holder(value: 5)` then `u.set(0.5)` makes the `5` an `f64`.
+        let receiver = copy.and_then(|i| self.gradual.copies[i].receiver.clone());
+        let Some(r) = receiver else {
+            let outer = self.current_self_type.replace(self_ty);
+            self.in_code_at(decl.span, |this| this.with_type_params(type_params, |this| this.check_fn(f)));
+            self.current_self_type = outer;
+            return;
+        };
+        let bound: Vec<(String, Type)> = r.args.iter().map(|(n, t)| (n.clone(), self.ctx.apply(t))).collect();
+        let outer = self.current_self_type.replace(self.ctx.apply(&r.self_ty));
+        let mark = self.types.bind_type_params(bound);
+        self.in_code_at(decl.span, |this| this.check_fn(f));
+        self.types.pop_type_params(mark);
+        self.current_self_type = outer;
     }
 
     pub(super) fn is_gradual_original(&self, decl: &Decl) -> bool {
@@ -170,7 +407,7 @@ impl TypeChecker {
         if callee {
             self.gradual.callees.insert(ident, instance.clone());
         } else {
-            self.gradual_wait(sym, instance.clone(), ident, None, span);
+            self.gradual_wait(sym, instance.clone(), None, ident, None, span);
         }
         instance
     }
@@ -179,17 +416,25 @@ impl TypeChecker {
     pub(super) fn finish_gradual_call(&mut self, call: NodeId, func: NodeId, span: Span) {
         let Some(instance) = self.gradual.callees.remove(&func) else { return };
         let Some(&sym) = self.resolved.resolutions.get(&func) else { return };
-        self.gradual_wait(sym, instance, func, Some(call), span);
+        self.gradual_wait(sym, instance, None, func, Some(call), span);
     }
 
-    fn gradual_wait(&mut self, of: SymbolId, instance: Type, ident: NodeId, call: Option<NodeId>, span: Span) {
+    fn gradual_wait(
+        &mut self,
+        of: SymbolId,
+        instance: Type,
+        receiver: Option<Receiver>,
+        ident: NodeId,
+        call: Option<NodeId>,
+        span: Span,
+    ) {
         if self.gradual.probing {
             return;
         }
         let within = self.gradual.current;
         let bounds = self.current_type_param_bounds.clone();
         let lengths = self.current_comptime_params.clone();
-        self.gradual.waiting.push(Waiting { of, instance, ident, call, span, within, bounds, lengths });
+        self.gradual.waiting.push(Waiting { of, instance, receiver, ident, call, span, within, bounds, lengths });
     }
 
     fn gradual_instance(&mut self, sym: SymbolId) -> Type {
@@ -202,18 +447,24 @@ impl TypeChecker {
     fn gradual_use(&mut self, k: usize, ident: NodeId, call: Option<NodeId>) {
         let copy = &mut self.gradual.copies[k];
         copy.uses.push((ident, call));
-        let sym = copy.sym;
-        // A copy generic over the caller's `T` (GC23) takes that same `T`.
+        let (sym, of) = (copy.sym, copy.of);
+        // A copy generic over the caller's `T` (GC23) takes that same `T`, a
+        // method's copy included. A call's type arguments are recorded at the
+        // call, a function value's at its name; lowering and mono read them
+        // there.
         let passed: Vec<(String, Type)> =
             copy.generics.iter().map(|g| (g.name.clone(), Type::UnresolvedNamed(g.name.clone()))).collect();
+        if !passed.is_empty() {
+            self.pending_call_type_args.push((call.unwrap_or(ident), passed));
+        }
+        // A method's calls are pointed at their copy by name once copies
+        // settle (`settle_gradual_copies`).
+        if self.gradual.homes.contains_key(&of) {
+            return;
+        }
         self.resolved.resolutions.insert(ident, sym);
         if let Some(call) = call {
             self.call_targets.insert(call, Callee::Free(sym));
-        }
-        // A call's type arguments are recorded at the call, a function
-        // value's at its name; lowering and mono read them there.
-        if !passed.is_empty() {
-            self.pending_call_type_args.push((call.unwrap_or(ident), passed));
         }
     }
 
@@ -224,6 +475,7 @@ impl TypeChecker {
         &mut self,
         of: SymbolId,
         instance: &Type,
+        receiver: Option<Receiver>,
         span: Span,
         within: Option<usize>,
         caller_bounds: &HashMap<String, Vec<TypeExpr>>,
@@ -233,7 +485,13 @@ impl TypeChecker {
             unreachable!("collect_gradual_fns takes functions only")
         };
         let params: Vec<Type> = params.iter().map(|p| p.ty.clone()).collect();
-        let key: Vec<Type> = params.iter().map(|t| self.ctx.apply(t)).collect();
+        // A method's receiver arguments come first: they are part of what
+        // the body is checked with.
+        let with_receiver = |this: &Self, params: &[Type], receiver: &Option<Receiver>| -> Vec<Type> {
+            let args = receiver.iter().flat_map(|r| r.args.iter().map(|(_, t)| t));
+            args.chain(params).map(|t| this.ctx.apply(t)).collect()
+        };
+        let key = with_receiver(self, &params, &receiver);
         // GC23: a `T` means what its function's bounds say, so two generic
         // callers' `Vec<T>` are one copy only when their bounds agree.
         let mut named = Vec::new();
@@ -254,7 +512,10 @@ impl TypeChecker {
         // GC18: the same argument types share a copy.
         let same = (0..self.gradual.copies.len()).find(|&i| {
             let c = &self.gradual.copies[i];
-            c.of == of && c.merged_into.is_none() && c.generics == generics && self.applied(&c.params) == key
+            c.of == of
+                && c.merged_into.is_none()
+                && c.generics == generics
+                && with_receiver(self, &c.params, &c.receiver) == key
         });
         if let Some(i) = same {
             self.join_copy(i, &params, ret, span);
@@ -273,9 +534,10 @@ impl TypeChecker {
             let (c_of, parent) = (c.of, c.parent);
             if c_of == of {
                 nearest_self.get_or_insert(i);
-                let above = self.applied(&self.gradual.copies[i].params);
+                let c = &self.gradual.copies[i];
+                let above = with_receiver(self, &c.params, &c.receiver);
                 if let Some(pos) = (0..key.len()).find(|&p| key[p] != above[p] && type_contains(&key[p], &above[p])) {
-                    self.report_growing(of, pos, &above[pos], &key[pos], span);
+                    self.report_growing(of, pos, &receiver, &above[pos], &key[pos], span);
                     return i;
                 }
                 if (0..key.len()).all(|p| self.could_share(&key[p], &above[p])) {
@@ -287,13 +549,14 @@ impl TypeChecker {
         }
         // A long chain only means recursion when the function is on it.
         if let Some(i) = nearest_self.filter(|_| depth >= COPY_DEPTH_LIMIT) {
-            let above = self.applied(&self.gradual.copies[i].params);
+            let c = &self.gradual.copies[i];
+            let above = with_receiver(self, &c.params, &c.receiver);
             let pos = (0..key.len()).find(|&p| key[p] != above[p]).unwrap_or(0);
-            self.report_growing(of, pos, &above[pos], &key[pos], span);
+            self.report_growing(of, pos, &receiver, &above[pos], &key[pos], span);
             return i;
         }
 
-        self.new_copy(of, params, (**ret).clone(), span, within, generics)
+        self.new_copy(of, params, (**ret).clone(), receiver, span, within, generics)
     }
 
     /// Whether a recursive call's argument type and the type of the same
@@ -345,13 +608,30 @@ impl TypeChecker {
         }
     }
 
-    fn report_growing(&mut self, of: SymbolId, pos: usize, from: &Type, to: &Type, span: Span) {
+    /// `pos` indexes a copy's key: the receiver's type arguments, then the
+    /// parameters other than `self`.
+    fn report_growing(
+        &mut self,
+        of: SymbolId,
+        pos: usize,
+        receiver: &Option<Receiver>,
+        from: &Type,
+        to: &Type,
+        span: Span,
+    ) {
         let decl = &self.gradual.fns[&of];
         let DeclKind::Fn(f) = &decl.kind else { unreachable!("functions only") };
-        let param = f.params.iter().filter(|p| p.name != "self").nth(pos).map(|p| p.name.clone()).unwrap_or_default();
+        let ahead = receiver.as_ref().map_or(0, |r| r.args.len());
+        let grows = match receiver.as_ref().and_then(|r| r.args.get(pos)) {
+            Some((name, _)) => Growing::Receiver(name.clone()),
+            None => {
+                let param = f.params.iter().filter(|p| p.name != "self").nth(pos - ahead);
+                Growing::Param(param.map(|p| p.name.clone()).unwrap_or_default())
+            }
+        };
         self.errors.push(TypeError::GrowingRecursion {
             function: f.name.clone(),
-            param,
+            grows,
             from: from.clone(),
             to: to.clone(),
             span,
@@ -363,6 +643,7 @@ impl TypeChecker {
         of: SymbolId,
         params: Vec<Type>,
         ret: Type,
+        receiver: Option<Receiver>,
         span: Span,
         within: Option<usize>,
         generics: Vec<CopyParam>,
@@ -447,6 +728,7 @@ impl TypeChecker {
             decl,
             params,
             ret,
+            receiver,
             parent: within,
             call: span,
             checked: false,
@@ -471,17 +753,19 @@ impl TypeChecker {
             self.propagate_constraints();
             if !self.gradual.waiting.is_empty() {
                 for w in std::mem::take(&mut self.gradual.waiting) {
-                    let k = self.gradual_copy(w.of, &w.instance, w.span, w.within, &w.bounds, &w.lengths);
+                    let k = self.gradual_copy(w.of, &w.instance, w.receiver, w.span, w.within, &w.bounds, &w.lengths);
                     self.gradual_use(k, w.ident, w.call);
                 }
                 continue;
             }
-            if let Some(i) = self.gradual.copies.iter().position(|c| !c.checked) {
+            let ready = self.gradual.copies.iter().position(|c| !c.checked);
+            if let Some(i) = ready {
                 self.gradual.copies[i].checked = true;
                 let decl = self.gradual.copies[i].decl.clone();
+                let of = self.gradual.copies[i].of;
                 let outer = self.gradual.current.replace(i);
                 let before = self.errors.len();
-                self.in_code_at(decl.span, |this| this.check_decl(&decl));
+                self.check_gradual_body(of, Some(i), &decl);
                 // What the body's own constraints say about it is part of
                 // checking it at these types.
                 self.propagate_constraints();
@@ -494,6 +778,9 @@ impl TypeChecker {
                 self.gradual.copy_errors.extend(found.into_iter().map(|e| (i, e)));
                 continue;
             }
+            if self.settle_gradual_receivers() {
+                continue;
+            }
             let called: HashSet<SymbolId> = self.gradual.copies.iter().map(|c| c.of).collect();
             let uncalled = self
                 .gradual
@@ -504,7 +791,7 @@ impl TypeChecker {
             let Some(sym) = uncalled else { break };
             self.gradual.kept.insert(sym);
             let decl = self.gradual.fns[&sym].clone();
-            self.in_code_at(decl.span, |this| this.check_decl(&decl));
+            self.check_gradual_body(sym, None, &decl);
         }
         self.report_copy_errors();
     }
@@ -564,14 +851,15 @@ impl TypeChecker {
             _ => return,
         };
         let span = self.gradual.fns[&of].span;
-        // Made at no caller's `T`: generic over nothing (GC23).
-        let probe = self.new_copy(of, params, ret, span, None, Vec::new());
+        // Made at no caller's `T`: generic over nothing (GC23). A method's
+        // probe has no receiver: `self` is its block's own type.
+        let probe = self.new_copy(of, params, ret, None, span, None, Vec::new());
         self.gradual.copies[probe].checked = true;
         let decl = self.gradual.copies[probe].decl.clone();
         let outer = self.gradual.current.replace(probe);
         let was_probing = std::mem::replace(&mut self.gradual.probing, true);
         let before = self.errors.len();
-        self.in_code_at(decl.span, |this| this.check_decl(&decl));
+        self.check_gradual_body(of, None, &decl);
         self.propagate_constraints();
         let keys = self.errors.drain(before..).map(|e| error_key(&e)).collect();
         self.gradual.probing = was_probing;
@@ -580,6 +868,64 @@ impl TypeChecker {
         debug_assert_eq!(probe, self.gradual.copies.len() - 1);
         self.gradual.copies.pop();
         self.gradual.written_errors.insert(of, keys);
+    }
+
+    /// A call that still waits on its receiver once every body is walked,
+    /// to a method that may be checked per call: `let a = Holder(value: 5)`
+    /// then `a.dbl(1.5)`, with `dbl` in an `extend Holder<i64>` block. Which
+    /// block the call reaches turns on the `5`, which nothing settles, so the
+    /// call was resolved only after literal defaulting: long after the copies
+    /// were made, and `dbl` had been checked as uncalled, as written. Nothing
+    /// is left to settle the receiver but its default (type.gradual/GC22), so
+    /// it takes it here and the call makes its copy like any other. `true`
+    /// when a receiver was settled.
+    fn settle_gradual_receivers(&mut self) -> bool {
+        let names: HashSet<String> = self
+            .gradual
+            .methods
+            .values()
+            .filter_map(|sym| match &self.gradual.fns.get(sym)?.kind {
+                DeclKind::Fn(f) => Some(f.name.clone()),
+                _ => None,
+            })
+            .collect();
+        if names.is_empty() {
+            return false;
+        }
+        let receivers: Vec<Type> = self
+            .ctx
+            .constraints
+            .iter()
+            .chain(&self.deferred_methods)
+            .filter_map(|c| match c {
+                TypeConstraint::HasMethod { ty, method, .. } if names.contains(method) => Some(self.ctx.apply(ty)),
+                _ => None,
+            })
+            .collect();
+        let open: Vec<rask_types::TypeVarId> = self
+            .ctx
+            .literal_vars
+            .keys()
+            .copied()
+            .filter(|&id| {
+                let tail = self.ctx.apply(&Type::Var(id));
+                matches!(tail, Type::Var(_)) && receivers.iter().any(|r| *r == tail || type_contains(r, &tail))
+            })
+            .collect();
+        if open.is_empty() {
+            return false;
+        }
+        self.ctx.apply_literal_defaults_where(|id| open.contains(&id));
+        // A call that deferred itself waits for the retry after defaulting;
+        // its receiver is settled now, so it goes round with the rest.
+        let (retry, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.deferred_methods)
+            .into_iter()
+            .partition(|c| matches!(c, TypeConstraint::HasMethod { method, .. } if names.contains(method)));
+        self.deferred_methods = keep;
+        for c in retry {
+            self.ctx.add_constraint(c);
+        }
+        true
     }
 
     /// GC15: an error inside a copy is reported at the outermost call that
@@ -638,10 +984,24 @@ impl TypeChecker {
         if self.gradual.copies.is_empty() {
             return None;
         }
-        let replaced = self.replaced_originals();
-        let mut out: Vec<Decl> = decls.iter().filter(|d| !replaced.contains(&d.id)).cloned().collect();
-        out.extend(self.gradual.copies.iter().map(|c| c.decl.clone()));
+        let mut out = decls.to_vec();
+        let (copies, methods) = self.copies_by_home(self.gradual.copies.iter().filter(|c| c.merged_into.is_none()));
+        place_copies(&mut out, &self.replaced_originals(), copies, &methods);
         Some(out)
+    }
+
+    /// Free functions' copies, and methods' copies with the block each goes
+    /// in.
+    fn copies_by_home<'c>(&self, copies: impl Iterator<Item = &'c Copy>) -> (Vec<Decl>, Vec<(NodeId, FnDecl)>) {
+        let mut free = Vec::new();
+        let mut methods = Vec::new();
+        for c in copies {
+            match (self.gradual.homes.get(&c.of), &c.decl.kind) {
+                (Some(home), DeclKind::Fn(f)) => methods.push((home.block, f.clone())),
+                _ => free.push(c.decl.clone()),
+            }
+        }
+        (free, methods)
     }
 
     /// The functions no call reached, checked as written (GC17).
@@ -663,7 +1023,13 @@ impl TypeChecker {
     /// a symbol name of its own.
     pub(super) fn settle_gradual_copies(&mut self) -> GradualCopies {
         let n = self.gradual.copies.len();
-        let keys: Vec<Vec<Type>> = (0..n).map(|i| self.applied(&self.gradual.copies[i].params)).collect();
+        let keys: Vec<Vec<Type>> = (0..n)
+            .map(|i| {
+                let c = &self.gradual.copies[i];
+                let receiver = c.receiver.iter().flat_map(|r| r.args.iter().map(|(_, t)| t.clone()));
+                receiver.chain(self.applied(&c.params)).map(|t| self.ctx.apply(&t)).collect()
+            })
+            .collect();
         for i in 0..n {
             let of = self.gradual.copies[i].of;
             if let Some(j) = (0..i).find(|&j| {
@@ -678,21 +1044,101 @@ impl TypeChecker {
         }
 
         let mut count: HashMap<SymbolId, usize> = HashMap::new();
-        let mut copies = Vec::new();
-        for c in self.gradual.copies.iter().filter(|c| c.merged_into.is_none()) {
-            let k = count.entry(c.of).or_insert(0);
+        let mut filed: HashMap<(rask_types::TypeId, String), usize> = HashMap::new();
+        for i in 0..n {
+            if self.gradual.copies[i].merged_into.is_some() {
+                continue;
+            }
+            let of = self.gradual.copies[i].of;
+            let k = count.entry(of).or_insert(0);
             *k += 1;
-            let original = &self.gradual.fns[&c.of];
-            let DeclKind::Fn(f) = &original.kind else { unreachable!("functions only") };
-            let base = self.resolved.link_symbols.get(&original.id).cloned().unwrap_or_else(|| f.name.clone());
+            let k = *k;
             // The first copy of a function that no longer exists as written
             // can have its name.
-            if *k > 1 || self.gradual.kept.contains(&c.of) {
-                self.resolved.link_symbols.insert(c.decl.id, format!("{base}${k}"));
+            let renamed = k > 1 || self.gradual.kept.contains(&of);
+            if let Some(home) = self.gradual.homes.get(&of) {
+                // Copies share their type's method table, which two blocks
+                // can each declare a method of one name in (`extend
+                // Holder<i64>` and `extend Holder<string>` both with `lab`):
+                // the suffix counts per type and name, not per declaration.
+                let DeclKind::Fn(f) = &self.gradual.fns[&of].kind else { unreachable!("methods are functions") };
+                let suffix = renamed.then(|| {
+                    let n = filed.entry((home.type_id, f.name.clone())).or_insert(1);
+                    *n += 1;
+                    *n
+                });
+                self.file_method_copy(i, suffix);
+                continue;
             }
-            copies.push(c.decl.clone());
+            let original = &self.gradual.fns[&of];
+            let DeclKind::Fn(f) = &original.kind else { unreachable!("functions only") };
+            let base = self.resolved.link_symbols.get(&original.id).cloned().unwrap_or_else(|| f.name.clone());
+            if renamed {
+                let id = self.gradual.copies[i].decl.id;
+                self.resolved.link_symbols.insert(id, format!("{base}${k}"));
+            }
         }
-        GradualCopies { copies, replaced: self.replaced_originals() }
+        let kept = || self.gradual.copies.iter().filter(|c| c.merged_into.is_none());
+        let copy_of = kept()
+            .filter_map(|c| match (&c.decl.kind, &self.gradual.fns[&c.of].kind) {
+                (DeclKind::Fn(copy), DeclKind::Fn(original)) => Some((copy.id, original.id)),
+                _ => None,
+            })
+            .collect();
+        let (copies, methods) = self.copies_by_home(kept());
+        GradualCopies { copies, methods, replaced: self.replaced_originals(), copy_of }
+    }
+
+    /// A method's copy, once its types are settled: the signature calls
+    /// dispatch on, filed under the copy's own name when it has one
+    /// (`dbl$copy2`), and its calls pointed at it.
+    fn file_method_copy(&mut self, i: usize, number: Option<usize>) {
+        let c = &self.gradual.copies[i];
+        let (of, params, ret) = (c.of, self.applied(&c.params), self.ctx.apply(&c.ret));
+        let generics = c.generics.clone();
+        let original = self.gradual.fns[&of].id;
+        let type_id = self.gradual.homes[&of].type_id;
+        let DeclKind::Fn(f) = &mut self.gradual.copies[i].decl.kind else { unreachable!("methods are functions") };
+        if let Some(k) = number {
+            f.name = format!("{}$copy{k}", f.name);
+        }
+        let (name, body) = (f.name.clone(), f.id);
+        let filed = number.is_some();
+        let Some(mut sig) = self.method_sig_declared(type_id, original) else {
+            unreachable!("a declared method has a signature")
+        };
+        let Some(
+            rask_types::TypeDef::Struct { methods, .. }
+            | rask_types::TypeDef::Enum { methods, .. }
+            | rask_types::TypeDef::NominalAlias { methods, .. }
+            | rask_types::TypeDef::Primitive { methods, .. },
+        ) = self.types.get_mut(type_id)
+        else {
+            unreachable!("a method's home is a type with methods")
+        };
+        sig.name = name.clone();
+        sig.decl = Some(body);
+        for ((ty, _), settled) in sig.params.iter_mut().zip(params) {
+            *ty = settled;
+        }
+        sig.ret = ret;
+        // A copy made at a caller's `T` (GC23) is a method generic over it.
+        sig.type_params = generics.iter().map(|g| (g.name.clone(), g.bounds.clone())).collect();
+        match methods.iter().position(|m| m.decl == Some(original)).filter(|_| !filed) {
+            // The first copy takes the method's place.
+            Some(at) => methods[at] = sig,
+            None => methods.push(sig),
+        }
+        for (_, call) in self.gradual.copies[i].uses.clone() {
+            let Some(call) = call else { continue };
+            if let Some(Callee::Method { method, body: runs, .. }) = self.call_targets.get_mut(&call) {
+                *method = name.clone();
+                *runs = Some(body);
+            }
+            if filed {
+                self.filed_methods.calls.insert(call, name.clone());
+            }
+        }
     }
 }
 
@@ -724,3 +1170,4 @@ fn type_contains(outer: &Type, inner: &Type) -> bool {
         _ => false,
     }
 }
+
