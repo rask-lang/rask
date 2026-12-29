@@ -32,10 +32,15 @@ use crate::{CopyVerdict, TypeTable, TypedProgram};
 /// is `p` → `(["a"], eat(p.a))`; `let d = c` is `c` → `([], c)`.
 pub type Consumed = HashMap<NodeId, Vec<(Vec<String>, NodeId)>>;
 
-/// Every read in `bodies` that hands its value on, and every place given
-/// away. Run on the rewritten declarations: placed arguments are in parameter
-/// order there, which is the order `call_modes` lists.
-pub fn find(typed: &TypedProgram, bodies: &[&[Decl]]) -> (HashSet<NodeId>, Consumed) {
+/// Identifiers whose optional or result payload is handed on while the
+/// binding stays: `o` in `eat(o!)`, `let b = o ?? fallback`, `eat(p.o!)`.
+pub type Payloads = HashSet<NodeId>;
+
+/// Every read in `bodies` that hands its value on, every place given away,
+/// and every payload handed on. Run on the rewritten declarations: placed
+/// arguments are in parameter order there, which is the order `call_modes`
+/// lists.
+pub fn find(typed: &TypedProgram, bodies: &[&[Decl]]) -> (HashSet<NodeId>, Consumed, Payloads) {
     let mut found = Found {
         typed,
         params: Vec::new(),
@@ -43,6 +48,7 @@ pub fn find(typed: &TypedProgram, bodies: &[&[Decl]]) -> (HashSet<NodeId>, Consu
         scrutinees: HashSet::new(),
         out: HashSet::new(),
         consumed: HashMap::new(),
+        payloads: HashSet::new(),
         valueless_breaks: HashSet::new(),
     };
     for decls in bodies {
@@ -69,7 +75,7 @@ pub fn find(typed: &TypedProgram, bodies: &[&[Decl]]) -> (HashSet<NodeId>, Consu
             }
         }
     }
-    (found.out, found.consumed)
+    (found.out, found.consumed, found.payloads)
 }
 
 struct Found<'a> {
@@ -82,6 +88,7 @@ struct Found<'a> {
     scrutinees: HashSet<NodeId>,
     out: HashSet<NodeId>,
     consumed: Consumed,
+    payloads: Payloads,
     /// `break v` out of a loop used as a statement: the loop has no value,
     /// so `v` goes nowhere and its variable keeps it (#2416).
     valueless_breaks: HashSet<NodeId>,
@@ -131,6 +138,20 @@ impl Found<'_> {
             // `make() catch e => fallback`: the fallback is the value when
             // the call fails.
             ExprKind::Catch { clause, .. } => self.hand_on(&clause.body, at),
+            // `eat(o!)`, `eat(o ?? fallback)`: the payload leaves `o`, which
+            // stays bound. The fallback isn't recorded: it moves only when
+            // `o` is empty.
+            ExprKind::Unwrap { expr: inner, .. } | ExprKind::NullCoalesce { value: inner, .. } => {
+                if self.moves(e) {
+                    let mut root = &**inner;
+                    while let ExprKind::Field { object, .. } = &root.kind {
+                        root = object;
+                    }
+                    if matches!(root.kind, ExprKind::Ident(_)) {
+                        self.payloads.insert(root.id);
+                    }
+                }
+            }
             _ => {}
         }
     }

@@ -8401,7 +8401,7 @@ fn error_closure_consumes_borrowed_capture() {
 fn error_carrying_closure_consumes_capture() {
     let (failed, out) = compile_error_output("closure_consumes_capture.rk");
     assert!(failed, "{}", out);
-    assert_eq!(out.matches("error[E0891]").count(), 2, "{}", out);
+    assert_eq!(out.matches("error[E0891]").count(), 3, "{}", out);
     assert_eq!(out.matches("error[E0907]").count(), 1, "{}", out);
     assert!(out.contains("`b.clone()`"), "a non-linear capture can offer a copy: {}", out);
 }

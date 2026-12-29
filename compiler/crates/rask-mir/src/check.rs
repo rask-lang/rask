@@ -122,6 +122,12 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
         if let Some(h) = func.loop_items.iter().find(|h| h.local == p.root) {
             return Some(Lender::LoopItem { collection: h.collection.clone(), loop_at: h.at });
         }
+        // `o!` or `o ?? x` of a capture is the capture's: the frame that
+        // built the closure still holds it (`|mutate w| w.push(o!)`). A task
+        // that hands it on carries `o` instead, so its captures aren't here.
+        if func.borrowed_captures.iter().any(|c| c.local == p.root) {
+            return lender(func, p.root, handing_on);
+        }
         // A resource bound out of a `mutate` parameter may be given away
         // if a new one is put back on every path; `lent_parts`
         // checks that (E0994). So may the whole value under a second name
@@ -721,9 +727,23 @@ impl Frame<'_> {
         let l = uses::operand_local(op)?;
         let l = self.root.get(&l).copied().unwrap_or(l);
         let part = self.rebound.get(&l).copied().unwrap_or(l);
-        // Only a part a pattern named (`Bag(items, n)`). What `r!` or
-        // `s.c!` reads out is handed on where it is bound: `mut w = r!`
-        // would be a writable copy sharing the caller's heap fields (#2150).
+        // A capture's payload read inside the closure (`let x = o!`, `let x
+        // = o ?? d`) is the capture's under a new name, as `let x = h.v` is
+        // a view of `h`: reading it hands nothing on, handing `x` on later
+        // is reported as handing on `o`. `mut w = o!` isn't rebound
+        // (`mut_joins`), so it still hands the payload on. Not a resource:
+        // `x` would be one the closure must consume, and `let x = o ?? Conn(…)`
+        // is the capture's on one path and a fresh one on the other.
+        let resource = matches!(self.func.moving_locals.get(&part), Some(rask_check::MoveCause::Resource { .. }));
+        let of_capture = !resource
+            && self.func.parts.iter().any(|p| p.local == part && self.func.borrowed_captures.iter().any(|c| c.local == p.root));
+        if of_capture {
+            return lender(self.func, part, true).is_some().then_some(part);
+        }
+        // Otherwise only a part a pattern named (`Bag(items, n)`). What `r!`
+        // or `s.c!` of a loop item or parameter reads out is handed on where
+        // it is bound: `mut w = r!` would be a writable copy sharing the
+        // caller's heap fields (#2150).
         if !self.named(part) {
             return None;
         }
