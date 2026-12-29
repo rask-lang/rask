@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a scalar `bool` as `.where()`'s mask. Only `else:` fills every
+// lane from a scalar (type.simd/A3, K1); a mask stays a vector, so this is a
+// type error and not a broadcast.
+
+import math.boolx4
+
+func main() {
+    let m: boolx4 = [true, false, true, false]
+    let all_false: boolx4 = [false, false, false, false]
+    let c = true
+    // ERROR: expected `boolx4`, found `bool` [E0308]
+    let r = m.where(c, else: all_false)
+    println("{r[0]} {r[1]}")
+}

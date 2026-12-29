@@ -3757,6 +3757,17 @@ impl ToDiagnostic for crate::TypeError {
                     .with_fix("move it, or borrow it where a copy was wanted")
                     .with_why("a clone copies the handle's pointer, and then both copies would free the same block")
             }
+            CloneMissing { ty, field, span } => {
+                let label = match field {
+                    Some((name, fty)) => format!("`{}` has no `clone` because `{}` is a `{}`, which can't be cloned", ty, name, fty),
+                    None => format!("`{}` has no `clone`", ty),
+                };
+                Diagnostic::error(format!("`{}` can't be cloned", ty))
+                    .with_code("E1016")
+                    .with_primary(*span, label)
+                    .with_fix(format!("write `func clone(self) -> {}` in an `extend {}` block, or move the value instead", ty, ty))
+                    .with_why("a struct or enum derives `clone` only when every field can be cloned; without one, a copy would share the original's heap memory")
+            }
             TakeFromSharedBox { payload, span } => {
                 Diagnostic::error(format!("`take` on a `Shared<{}>`", payload))
                     .with_code("E0918")
