@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// type.gradual GC4: a body that contradicts a written parameter type is wrong
+// at the function, whatever the calls pass. It is reported once, where it is
+// written, not once per copy at each call (#2588). An error that does depend
+// on what a call passed is still reported at that call.
+
+func scale(xs, k: f64) -> i64 {
+    let n: i64 = xs[0]
+    // ERROR: mismatched types [E0308]
+    let w: string = k
+    return n
+}
+
+func main() {
+    let a: Vec<i64> = [1]
+    let b: Vec<string> = ["x"]
+    println(scale(a, 1.0))
+    // ERROR: `scale` doesn't check with `xs: Vec<string>` [E0308]
+    println(scale(b, 2.0))
+}
