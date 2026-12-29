@@ -1992,10 +1992,12 @@ pub fn typecheck(
             rask_ast::decl::DeclKind::Fn(_) | rask_ast::decl::DeclKind::Impl(_) | rask_ast::decl::DeclKind::Extern(_))))
         .collect();
     let (mut typed, mut errors) = checker.check_lenient_with_stdlib(&bodies, decls);
-    // Functions checked per call are compiled as their copies.
+    // Functions checked per call are compiled as their copies; one no call
+    // reached is compiled nowhere.
     let gradual = std::mem::take(&mut typed.gradual);
     decls.retain(|d| !gradual.replaced.contains(&d.id));
     decls.extend(gradual.copies);
+    errors.extend(crate::unused_results::unused_results(&gradual.checked_as_written, &typed));
     errors.extend(crate::unused_results::unused_results(decls, &typed));
     errors.extend(crate::unused_results::unused_results(&bodies, &typed));
     typed.item_terminals = crate::lent_items::item_terminals(&[stdlib_decls, decls]);
