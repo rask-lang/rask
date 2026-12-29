@@ -10,19 +10,19 @@ struct Point { x: i64, y: i64 }
 
 func deref_store(p: *string) {
     unsafe {
-        *p = "x".to_uppercase()          // ERROR: plain store of a string [E1009]
+        *p = "x".to_uppercase()          // ERROR: plain store of a string [E1012]
     }
 }
 
 func field_store(p: *Bag) {
     unsafe {
-        p.items = Vec.new()              // ERROR: plain store of a Vec field [E1009]
+        p.items = Vec.new()              // ERROR: plain store of a Vec field [E1012]
     }
 }
 
 func index_store(p: *Bag) {
     unsafe {
-        p[0] = Bag(a: 1, items: Vec.new())   // ERROR: plain store of a struct with a Vec [E1009]
+        p[0] = Bag(a: 1, items: Vec.new())   // ERROR: plain store of a struct with a Vec [E1012]
     }
 }
 

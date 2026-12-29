@@ -492,12 +492,24 @@ extend Vec<T> {
 //
 // Its own block because a `where` clause covers the whole one (type.generics/CC3).
 extend Vec<T> where T: Cloneable {
-    /// Clone the vector. Each element is copied as its bytes, so an element
-    /// type that can't be cloned (a handle that frees itself) can't be either:
-    /// the copy and the original would both free it (CL1).
+    /// Clone the vector: each element through its own `clone`, in order
+    /// (type.generics/CL1). An element type whose clone runs no program code
+    /// gets `copy_clone` from the compiler instead, which is the same vector
+    /// made in one runtime call.
+    public func clone(self) -> Vec<T> {
+        mut out: Vec<T> = Vec.with_capacity(self.len())
+        for x in self {
+            out.push(x.clone())
+        }
+        return out
+    }
+
+    /// `clone` for an element type whose clone is a copy of its bytes, a
+    /// refcount bump and the same of what it holds: the runtime does all of
+    /// it in one pass. Called only by the compiler, in place of `clone`.
     @native("rask_vec_clone")
     @copies_elements
-    public func clone(self) -> Vec<T> {}
+    func copy_clone(self) -> Vec<T> {}
 
     /// Stage this data as a `Wide` plan (conc.data-parallel). The lanes are
     /// copied here, so a later change to the Vec doesn't reach the plan.
@@ -860,6 +872,26 @@ extend Map<K, V> {
     }
 }
 
+// Its own block: a key is cloned too, so both need to be Cloneable.
+extend Map<K, V> where K: Cloneable, V: Cloneable {
+    /// Clone the map: each key and value through its own `clone`
+    /// (type.generics/CL1). As with `Vec.clone`, the compiler calls
+    /// `copy_clone` instead where neither clone runs program code.
+    public func clone(self) -> Map<K, V> {
+        mut out: Map<K, V> = Map.with_capacity(self.len())
+        for (key, value) in self {
+            out.insert(key.clone(), value.clone())
+        }
+        return out
+    }
+
+    /// `clone` done by the runtime in one pass, for keys and values whose
+    /// clone is a copy. Called only by the compiler, in place of `clone`.
+    @native("rask_map_clone")
+    @copies_elements
+    func copy_clone(self) -> Map<K, V> {}
+}
+
 // Two maps are equal when they hold the same keys with equal values (EQ4a).
 // Insertion order doesn't count: a map has none to promise. The keys are
 // already Equal, since a map finds them by `eq` (HA3c).
@@ -884,12 +916,6 @@ extend Map<K, V> where V: Equal {
 // The copying read, for the same reason `Vec.get_clone` exists: `get` lends the
 // value for the expression, and past the 16-byte threshold that isn't enough.
 extend Map<K, V> where V: Cloneable {
-    /// Clone the map. A value type that can't be cloned can't be copied here
-    /// either, for the reason `Vec.clone` gives.
-    @native("rask_map_clone")
-    @copies_elements
-    public func clone(self) -> Map<K, V> {}
-
     /// A clone of the value under `key`, or `none` when the key is absent.
     public func get_clone(self, key: K) -> Option<V> {
         if self.get(key)? as v {

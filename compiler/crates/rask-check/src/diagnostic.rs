@@ -1014,7 +1014,7 @@ impl ToDiagnostic for crate::TypeError {
                 }
             }
 
-            UnresolvedType { name, hint, span } => {
+            UnresolvedType { name: Some(name), hint, span, .. } => {
                 let shown = hint.as_deref().unwrap_or("SomeType");
                 Diagnostic::error(format!("couldn't work out the type of `{}`", name))
                     .with_code("E0361")
@@ -1027,6 +1027,20 @@ impl ToDiagnostic for crate::TypeError {
                          worth reporting.",
                         name, shown
                     ))
+                    .with_why("every value needs a known type before it can be compiled — guessing one would silently pick the wrong size for a float, a string, or a struct")
+            }
+
+            UnresolvedType { name: None, ty, hint, span } => {
+                let shown = hint.as_deref().unwrap_or("SomeType");
+                Diagnostic::error("couldn't work out the type of this value")
+                    .with_code("E0361")
+                    .with_primary(*span, format!("this is a `{ty}`, and the `_` is still open"))
+                    .with_fix(format!("name it with a type first: `let v: {shown} = …`, then use `v`"))
+                    .with_help(
+                        "nothing around this value pins its type down, and it has no name to \
+                         annotate. Binding it with a type settles it. If you think it should \
+                         have been inferable, that's a compiler bug worth reporting.",
+                    )
                     .with_why("every value needs a known type before it can be compiled — guessing one would silently pick the wrong size for a float, a string, or a struct")
             }
 
@@ -2100,7 +2114,7 @@ impl ToDiagnostic for crate::TypeError {
 
             OwningStoreThroughPointer { ty, span } => {
                 Diagnostic::error(format!("a plain store through a pointer can't write a `{ty}`"))
-                    .with_code("E1009")
+                    .with_code("E1012")
                     .with_primary(*span, format!("`{ty}` holds something a store over it would lose"))
                     .with_fix("say which memory it is:\n    p.init(v)              // nothing lives there yet (malloc, a C buffer)\n    let old = p.replace(v) // a live value: it comes back and drops normally\nfor a field or element, point at it first: `let f = &p.items`, then `f.replace(v)`")
                     .with_why("`=` through a pointer writes the bytes and drops nothing, so the value it writes over would never be freed or consumed. A plain store is only for a type that holds nothing: numbers, pointers, and structs, enums, tuples and arrays made only of those [mem.unsafe/PT9]")
@@ -2768,6 +2782,14 @@ impl ToDiagnostic for crate::TypeError {
                     .with_primary(*span, format!("this is `{}`", found))
                     .with_fix(format!("the interface asks for `{}`", expected))
                     .with_why("the header is the claim and the block is the evidence — a signature that differs answers a different question than the one the interface asked [type.generics/G1]")
+            }
+
+            DebugSignatureMismatch { ty, found, span } => {
+                Diagnostic::error(format!("`{}.debug` doesn't match what `Debug` requires", ty))
+                    .with_code("E1009")
+                    .with_primary(*span, format!("this is `{}`", found))
+                    .with_fix("write it as `func debug(self) -> string`, or give the method another name")
+                    .with_why("every type has `Debug`, and a type's own `debug` replaces the derived one, so `{x:debug}` calls it as `func debug(self) -> string` [stdlib.fmt/G1]")
             }
 
             OverlappingInterfaceConformance { ty, first, second, method, span } => {

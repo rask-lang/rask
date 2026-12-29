@@ -108,13 +108,19 @@ pub enum TypeError {
         index: usize,
         span: Span,
     },
-    /// Inference finished and this binding's type is still open. Either nothing
+    /// Inference finished and this value's type is still open. Either nothing
     /// in scope pinned it down (the program needs an annotation) or inference
     /// has a gap (our bug) — the message says both, because the compiler can't
     /// tell which from here.
-    #[error("couldn't work out the type of `{name}`")]
+    ///
+    /// `name` is the binding, the place an annotation goes. A value nothing
+    /// names (`Vec.new().len()`) has none, and is reported at the smallest
+    /// expression holding the open part (#2569); `ty` shows how much is known.
+    #[error("couldn't work out the type of {}", name.as_ref().map_or("this value".to_string(), |n| format!("`{n}`")))]
     UnresolvedType {
-        name: String,
+        name: Option<String>,
+        /// The type as far as it's known, `_` for the open part.
+        ty: String,
         /// A concrete type worth suggesting, when the shape is known enough to
         /// guess at one — `Vec<…>` for a `Vec` whose element is open.
         hint: Option<String>,
@@ -124,8 +130,8 @@ pub enum TypeError {
     /// which body runs depends on it: the method (or the interface's
     /// methods) comes from blocks written for particular instances
     /// (`extend Opt<string>`). A named binding gets `UnresolvedType` instead,
-    /// at the binding; this is for a temporary, which nothing else reports
-    /// (#2568).
+    /// at the binding; for a value nothing names this one wins, because it
+    /// says why the type matters there (#2568).
     #[error("couldn't work out which `{ty}` this is")]
     UnsettledInstance {
         /// The type's name, without the open argument.
@@ -1073,6 +1079,17 @@ pub enum TypeError {
         interface_name: String,
         method: String,
         expected: String,
+        found: String,
+        span: Span,
+    },
+
+    /// fmt/G1: a type's own `debug` is its `Debug` conformance, since every
+    /// type has one (G2), so it has the interface's shape. `{x:debug}` calls
+    /// it as `func debug(self) -> string`; any other shape read garbage or
+    /// crashed (#2463).
+    #[error("`{ty}.debug` doesn't match what `Debug` requires")]
+    DebugSignatureMismatch {
+        ty: String,
         found: String,
         span: Span,
     },
@@ -2737,6 +2754,7 @@ impl TypeError {
             | InterfaceNotSatisfied { .. }
             | NoSuchInterface { .. }
             | ConformanceSignatureMismatch { .. }
+            | DebugSignatureMismatch { .. }
             | OverlappingInterfaceConformance { .. }
             | MethodOutsideInterface { .. }
             | StaticCallOnInterface { .. }

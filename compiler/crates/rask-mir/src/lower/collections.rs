@@ -1121,8 +1121,11 @@ impl<'a> MirLowerer<'a> {
         match ty {
             rask_types::Type::String | rask_types::Type::Bytes => Some(crate::runtime_ops::STRING_SHARE),
             rask_types::Type::UnresolvedNamed(n) if n == "string" => Some(crate::runtime_ops::STRING_SHARE),
-            rask_types::Type::UnresolvedGeneric { name, .. } if name == "Vec" => Some("Vec_clone"),
-            rask_types::Type::UnresolvedGeneric { name, .. } if name == "Map" => Some("Map_clone"),
+            // The runtime's copy: this in-place clone is only for a stdlib
+            // type whose name the program reuses (`lower_method_call`), and
+            // reads no element types to call their clone with.
+            rask_types::Type::UnresolvedGeneric { name, .. } if name == "Vec" => Some("Vec_copy_clone"),
+            rask_types::Type::UnresolvedGeneric { name, .. } if name == "Map" => Some("Map_copy_clone"),
             // A closure is one pointer, and its clone is a new environment.
             rask_types::Type::Fn { .. } => Some("rask_closure_clone"),
             _ => None,
