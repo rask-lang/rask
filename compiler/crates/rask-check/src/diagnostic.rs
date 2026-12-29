@@ -3694,7 +3694,7 @@ impl ToDiagnostic for crate::TypeError {
                     None => format!("`{}` has no `clone`", ty),
                 };
                 Diagnostic::error(format!("`{}` can't be cloned", ty))
-                    .with_code("E1014")
+                    .with_code("E1015")
                     .with_primary(*span, label)
                     .with_fix(format!("write `func clone(self) -> {}` in an `extend {}` block, or move the value instead", ty, ty))
                     .with_why("a struct or enum derives `clone` only when every field can be cloned; without one, a copy would share the original's heap memory")
