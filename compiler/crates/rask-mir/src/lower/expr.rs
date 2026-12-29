@@ -4034,15 +4034,17 @@ impl<'a> MirLowerer<'a> {
                     base = object;
                 }
                 // An unwrapped lookup (`rows.get(i)!.name`) is an element
-                // view of its own, handled below.
-                ExprKind::Unwrap { expr: inner, .. } if self.viewing_local(base).is_none() => {
+                // view of its own, handled below. An unwrapped field
+                // (`h.o!.tags`) is still `h`'s storage: missed, `h.o = none`
+                // freed the tags a later read used (#2692).
+                ExprKind::Unwrap { expr: inner, .. } if !self.views_element(base) => {
                     forced = true;
                     base = inner;
                 }
                 // `(o ?? p!).tags` reads `o`'s storage on the path where `o`
                 // is present, as `o!.tags` does (#2691). On the other path
                 // it reads the fallback's; blaming `o` there too errs safe.
-                ExprKind::NullCoalesce { value, .. } if self.viewing_local(base).is_none() => {
+                ExprKind::NullCoalesce { value, .. } if !self.views_element(base) => {
                     forced = true;
                     base = value;
                 }
@@ -4115,6 +4117,12 @@ impl<'a> MirLowerer<'a> {
         }
         let ExprKind::Ident(name) = &expr.kind else { return None };
         self.locals.get(name).map(|(l, _)| *l).filter(|l| self.builder.view(*l).is_some())
+    }
+
+    /// Whether `expr` reads an element a container lends (`rows.get(i)!`),
+    /// not a field of a variable (`h.o!`, which is still `h`'s storage).
+    fn views_element(&self, expr: &Expr) -> bool {
+        self.viewing_local(expr).and_then(|v| self.builder.view(v)).is_some_and(|v| matches!(v.kind, crate::ViewKind::Element { .. }))
     }
 
     fn note_element_view(&mut self, expr: &Expr, op: &MirOperand) {

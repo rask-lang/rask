@@ -355,6 +355,11 @@ struct Frame<'a> {
     /// to the field's bytes: what its view reads. Kept apart from `places`
     /// because filling the optional writes its own bytes, not the field's.
     wraps_field: HashMap<LocalId, Place>,
+    /// A temporary assigned on several paths, mapped to the bytes each
+    /// path read it from. `(o.inner ?? mk()).o!.tags` reads `o.inner`'s
+    /// storage on the path where `o.inner` is there, so `o.inner = none`
+    /// writes over it there (#2692).
+    join_places: HashMap<LocalId, Vec<Place>>,
 }
 
 impl<'a> Frame<'a> {
@@ -375,7 +380,7 @@ impl<'a> Frame<'a> {
         let once = |l: LocalId| defs.get(&l) == Some(&1);
         let named = |l: LocalId| func.locals.iter().any(|x| x.id == l && x.name.is_some());
         let wraps = |l: LocalId| matches!(func.local_ty(l), Some(MirType::Option(_) | MirType::Result { .. }));
-        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new(), wraps_field: HashMap::new() };
+        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new(), wraps_field: HashMap::new(), join_places: HashMap::new() };
         // Locals read out of a struct field, as opposed to an element.
         let mut field_reads: HashSet<LocalId> = HashSet::new();
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
@@ -600,7 +605,43 @@ impl<'a> Frame<'a> {
                 frame.containers.entry(dst).or_insert(from);
             }
         }
+        for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+            if let MirStmtKind::Assign { dst, rvalue: rvalue @ (MirRValue::Use(MirOperand::Local(_)) | MirRValue::Field { .. }) } = &stmt.kind {
+                if !once(*dst) && !named(*dst) {
+                    if let Some(p) = frame.place_of_rvalue(rvalue, false) {
+                        frame.join_places.entry(*dst).or_default().push(p);
+                    }
+                }
+            }
+        }
         frame
+    }
+
+    /// The bytes `v` reads on each path of a temporary its place is rooted
+    /// in, when that temporary joins paths: `(o.inner ?? mk()).o!.tags`
+    /// reads `o.inner`'s bytes on one of them.
+    fn joined_regions(&self, v: LocalId) -> Vec<Region> {
+        let mut out = Vec::new();
+        let mut todo: Vec<Region> = [self.region(v), self.slot_region(v)].into_iter().flatten().collect();
+        let mut seen = HashSet::new();
+        while let Some(r) = todo.pop() {
+            let Some(paths) = self.join_places.get(&r.root) else { continue };
+            if !seen.insert(r.root) {
+                continue;
+            }
+            for p in paths {
+                let len = match (p.dynamic, r.len) {
+                    (true, _) => u32::MAX,
+                    (false, u32::MAX) => p.len,
+                    (false, n) => n,
+                };
+                let off = if p.dynamic { p.off } else { p.off.saturating_add(r.off) };
+                let joined = Region { root: p.root, off, len };
+                out.push(joined);
+                todo.push(joined);
+            }
+        }
+        out
     }
 
     fn is_element(&self, v: LocalId) -> bool {
@@ -2492,14 +2533,17 @@ fn run_block(
         }
         for w in frame.refills(stmt, replaces) {
             for &v in frame.func.views.keys() {
-                if frame.region(v).is_some_and(|r| r.overlaps(w)) || frame.slot_region(v).is_some_and(|r| r.overlaps(w)) {
+                if frame.region(v).is_some_and(|r| r.overlaps(w))
+                    || frame.slot_region(v).is_some_and(|r| r.overlaps(w))
+                    || frame.joined_regions(v).iter().any(|r| r.overlaps(w))
+                {
                     note_write(state, v, stmt.span);
                 }
             }
         }
         for g in frame.gives_whole(stmt, modes) {
             for &v in frame.func.views.keys() {
-                if frame.roots(v).contains(&g) {
+                if frame.roots(v).contains(&g) || frame.joined_regions(v).iter().any(|r| r.root == g) {
                     note_write(state, v, stmt.span);
                 }
             }
