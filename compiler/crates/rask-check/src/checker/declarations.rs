@@ -3732,6 +3732,15 @@ impl TypeChecker {
                 && self.type_has_method_in(payload, method, params)
                 && self.types.heap_payload_clones(payload);
         }
+        // A `Shared` clones as one more handle on the same box, whatever it
+        // holds and whatever its strategy (conc.sync). It has no declaration
+        // to ask: the compiler provides it. Answered `false`, a struct
+        // holding one derived no `clone`, and its `.clone()` copied the
+        // handle in place without a reference; neither copy was released,
+        // and the box leaked (#2490).
+        if self.is_shared_box(ty) {
+            return method == "clone";
+        }
         match ty {
             // Primitives: what their conformances require (CO4 makes floats
             // Comparable, HA4 keeps them out of Hashable). A raw pointer is
