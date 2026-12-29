@@ -293,24 +293,27 @@ void rask_owned_release(char *elem, int32_t entry) {
     }
 }
 
-// A copy of an element holding a counted handle takes a reference of its own:
-// a sender, a receiver and the three `Shared` boxes are counted, so the copy and the
-// original each give one back. Any other handle (a `Random`, an `Atomic`) has one
-// owner and isn't copied this way.
-static void handle_retain(int64_t index, void *handle) {
-    if (!handle || index < 0 || index >= rask_handle_release_count) return;
+// The handle a copy of an element holds. A `Shared` box is one counted pointer,
+// so its clone is the same pointer with one more reference. A channel end is an
+// allocation per end, so its clone is a new pointer, and the copy's slot must
+// hold that one, or both copies give back the original. Any other handle (a
+// `Random`, an `Atomic`) has one owner and isn't copied this way.
+static void *handle_retain(int64_t index, void *handle) {
+    if (!handle || index < 0 || index >= rask_handle_release_count) return handle;
     void (*release)(void *) = rask_handle_releases[index];
+    int64_t h = (int64_t)(intptr_t)handle;
     if (release == (void (*)(void *))rask_sender_drop_i64) {
-        rask_sender_clone_i64((int64_t)(intptr_t)handle);
+        h = rask_sender_clone_i64(h);
     } else if (release == (void (*)(void *))rask_recver_drop_i64) {
-        rask_recver_clone_i64((int64_t)(intptr_t)handle);
+        h = rask_recver_clone_i64(h);
     } else if (release == (void (*)(void *))rask_shared_drop_i64) {
-        rask_shared_clone_i64((int64_t)(intptr_t)handle);
+        h = rask_shared_clone_i64(h);
     } else if (release == (void (*)(void *))rask_mutex_drop) {
-        rask_mutex_clone((int64_t)(intptr_t)handle);
+        h = rask_mutex_clone(h);
     } else if (release == (void (*)(void *))rask_cell_free) {
-        rask_cell_clone((int64_t)(intptr_t)handle);
+        h = rask_cell_clone(h);
     }
+    return (void *)(intptr_t)h;
 }
 
 void rask_owned_retain(char *elem, int32_t entry) {
@@ -319,7 +322,7 @@ void rask_owned_retain(char *elem, int32_t entry) {
         case RASK_OWNED_HANDLE: {
             int32_t bits = entry & RASK_OWNED_OFFSET_MASK;
             void **slot = (void **)(elem + (bits & RASK_OWNED_HANDLE_OFFSET_MASK));
-            handle_retain(bits >> RASK_OWNED_HANDLE_INDEX_SHIFT, *slot);
+            *slot = handle_retain(bits >> RASK_OWNED_HANDLE_INDEX_SHIFT, *slot);
             break;
         }
         case RASK_OWNED_STRING:

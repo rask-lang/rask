@@ -12244,3 +12244,17 @@ fn a_field_capture_names_its_field() {
     assert!(out.contains("`w.physics` is already captured for writing by `a`"), "{out}");
     assert_eq!(out.matches("error[E0878]").count(), 4, "{out}");
 }
+
+#[test]
+fn cloned_channel_ends_free_once() {
+    for mode in ["--native", "--interp"] {
+        let (out, err, code) = run_capture(mode, "cloned_channel_ends.rk");
+        assert_eq!((out.as_str(), code), ("a1 b1\n", 0), "{mode}: {err}");
+    }
+}
+
+#[test]
+fn a_field_capture_leaves_sibling_fields_free() {
+    let (out, err, code) = run_capture("--native", "field_capture_beside_writes.rk");
+    assert_eq!((out.as_str(), code), ("2\n2 3\n", 0), "{err}");
+}

@@ -102,7 +102,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 let own = lent_by_call
                     && stmt.span.start >= captured_at.start && stmt.span.end <= captured_at.end;
                 if holding && !own {
-                    let touched = used.iter().copied().chain(def).find(|&l| {
+                    // A projection out of a held variable (`_t = _w.0`,
+                    // then `_u = _t.1`) counts against that variable.
+                    let touched = used.iter().copied().chain(def).map(|l| root_of(frame, l)).find(|&l| {
                         held.iter().any(|h| h.root == l) && reached(frame, program, stmt, l).iter().any(|a| held.iter().any(|h| h.overlaps(*a)))
                     });
                     if let Some(var) = touched {
@@ -143,9 +145,10 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
 }
 
 /// The bytes of `var` that `stmt` reaches. Reading a field out of it
-/// (`_t = w.meshes`) reaches that field; a closure built over it reaches
-/// what its body reads and writes there, or all of it when it copies `var`
-/// in; anything else reaches the whole variable.
+/// (`_t = w.meshes`) reaches that field, and so does storing into one or
+/// using a value read out of one; a closure built over it reaches what its
+/// body reads and writes there, or all of it when it copies `var` in;
+/// anything else reaches the whole variable.
 fn reached(frame: &Frame, program: &Program, stmt: &crate::MirStmt, var: LocalId) -> Vec<Region> {
     let whole = vec![Region { root: var, off: 0, len: u32::MAX }];
     match &stmt.kind {
@@ -156,18 +159,69 @@ fn reached(frame: &Frame, program: &Program, stmt: &crate::MirStmt, var: LocalId
             let (w, r) = tasks::footprint(frame, program, *dst);
             w.into_iter().chain(r).filter(|x| x.root == var).collect()
         }
+        // A store into a field (`w.count = 3`) reaches that field.
+        // The stored value is read where it was made.
+        MirStmtKind::Store { addr, offset, store_size, .. } if root_of(frame, *addr) == var => {
+            vec![frame.written(*addr, *offset, *store_size)]
+        }
         _ => match uses::stmt_def(stmt) {
             Some(d) if d != var => {
                 let p = frame.place(d);
                 if p.root == var && !p.dynamic {
+                    // Read only to project further (`w.p` on the way to
+                    // `w.p.y`): judged where the narrower read happens.
+                    if only_projected(frame, d, var) {
+                        return Vec::new();
+                    }
                     vec![frame.written(d, 0, u32::MAX)]
                 } else {
-                    whole
+                    parts_used(frame, stmt, var).unwrap_or(whole)
                 }
             }
-            _ => whole,
+            _ => parts_used(frame, stmt, var).unwrap_or(whole),
         },
     }
+}
+
+/// The parts of `var` that `stmt` reads through projections of it
+/// (`to_string(_y)` with `_y = w.p.y`), or `None` when it names `var` itself.
+fn parts_used(frame: &Frame, stmt: &crate::MirStmt, var: LocalId) -> Option<Vec<Region>> {
+    let used = uses::stmt_uses(stmt);
+    if used.contains(&var) {
+        return None;
+    }
+    let parts: Vec<Region> = used
+        .iter()
+        .filter(|&&l| root_of(frame, l) == var)
+        .map(|&l| frame.written(l, 0, u32::MAX))
+        .collect();
+    (!parts.is_empty()).then_some(parts)
+}
+
+/// The variable `l` is a fixed part of, or `l` itself.
+fn root_of(frame: &Frame, l: LocalId) -> LocalId {
+    let p = frame.place(l);
+    if p.dynamic || frame.derefs(l) { l } else { p.root }
+}
+
+/// Whether every use of `d` defines a further fixed part of `var`.
+fn only_projected(frame: &Frame, d: LocalId, var: LocalId) -> bool {
+    let mut any = false;
+    for stmt in frame.func.blocks.iter().flat_map(|b| &b.statements) {
+        if !uses::stmt_uses(stmt).contains(&d) {
+            continue;
+        }
+        any = true;
+        let projects = matches!(stmt.kind, MirStmtKind::Assign { .. })
+            && uses::stmt_def(stmt).is_some_and(|e| {
+                let p = frame.place(e);
+                p.root == var && !p.dynamic
+            });
+        if !projects {
+            return false;
+        }
+    }
+    any && !frame.func.blocks.iter().any(|b| uses::terminator_uses(&b.terminator).contains(&d))
 }
 
 /// `closure` and every value that may carry it on: a copy, a struct, tuple

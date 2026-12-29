@@ -1575,8 +1575,16 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
     // Each error with the unit that found it: a function, or a caller's
     // blame of an instance it calls.
     let mut errors: Vec<(rask_mir::check::error::OwnershipErrorKind, Span, (usize, Option<usize>))> = Vec::new();
+    // One E0878 per closure: each instance of a generic body finds the same
+    // clash, at a statement whose span can differ with the type.
+    let mut held_by = HashSet::new();
     for (i, found) in findings.iter().enumerate() {
         for f in found.iter().filter(|f| !blamed_on_caller(&functions[i], f)) {
+            if let rask_mir::check::Finding::CaptureHeld { holder, captured_at, .. } = f {
+                if !held_by.insert((holder.clone(), *captured_at)) {
+                    continue;
+                }
+            }
             if seen.insert(f.clone()) {
                 let (kind, span) = convert(f.clone());
                 errors.push((kind, span, (i, None)));
