@@ -40,7 +40,7 @@ func biggest<T>(items: Vec<T>) -> T? where T: Comparable + Cloneable {
     return best
 }
 
-func keys_of<K, V>(m: Map<K, V>) -> u64 {
+func keys_of<K: Hashable, V>(m: Map<K, V>) -> u64 {
     return m.len()
 }
 

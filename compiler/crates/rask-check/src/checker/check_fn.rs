@@ -309,7 +309,11 @@ impl TypeChecker {
             self.span_types.insert((param.name_span.start, param.name_span.end, param.name_span.file_id), ty.clone());
             sig_params.push((param.name.clone(), ty.clone()));
             // RC1/RC3: a `Vec`/`Map` parameter can't hold linear elements.
-            self.note_container_site(param.name_span, ty);
+            self.note_container_site(param.name_span, ty.clone());
+            // The parameter's type meets the bounds its type declares, read
+            // against this function's own: `func f<K>(m: Map<K, i64>)` needs
+            // `K: Hashable`.
+            self.note_type_bounds(&ty, param.name_span);
         }
         // A written `Self` is still the bare name here; the signature says
         // which type it is.
@@ -386,6 +390,7 @@ impl TypeChecker {
 
         // RC1/RC3: a `Vec`/`Map` return type can't hold linear elements.
         self.note_container_site(f.span, resolved_ret_ty.clone());
+        self.note_type_bounds(&resolved_ret_ty, f.span);
 
         // Empty body with non-Unit return type is a missing return (unless it's
         // an interface method declaration with no body — those are handled separately).

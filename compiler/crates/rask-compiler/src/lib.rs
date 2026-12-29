@@ -875,6 +875,14 @@ pub(crate) fn mono_error_diagnostic(e: &rask_mono::MonomorphizeError, typed: &Ty
         rask_mono::MonomorphizeError::LaneTypeInvalid { ty, elem, span } => {
             checker_error(rask_check::TypeError::LaneTypeInvalid { ty: ty.clone(), elem: elem.clone(), span: *span })
         }
+        rask_mono::MonomorphizeError::NotDisplayableInInstance(u) => {
+            checker_error(rask_check::TypeError::NotDisplayableInInstance {
+                ty: u.ty.clone(),
+                chain: u.chain.clone(),
+                at: u.at,
+                call: u.call,
+            })
+        }
         _ => Diagnostic::error(e.to_string()),
     }
 }
@@ -973,7 +981,8 @@ fn comptime_diagnostics_for(
         Err(
             e @ (rask_mono::MonomorphizeError::ValueTooLarge { .. }
             | rask_mono::MonomorphizeError::LaneCountInvalid { .. }
-            | rask_mono::MonomorphizeError::LaneTypeInvalid { .. }),
+            | rask_mono::MonomorphizeError::LaneTypeInvalid { .. }
+            | rask_mono::MonomorphizeError::NotDisplayableInInstance(_)),
         ) => {
             diags.push(mono_error_diagnostic(&e, typed));
             return diags;

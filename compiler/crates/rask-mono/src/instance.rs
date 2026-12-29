@@ -104,6 +104,21 @@ impl<'a> Instance<'a> {
         })
     }
 
+    /// The receiver a render at `id` reaches when no block renders it at
+    /// this instance: `{p}` with `p: Pair<T>` in a copy where `T` is `i64`
+    /// and only `extend Pair<string>` writes `to_string` (#2567). The
+    /// generic body passed with the header unasked; this copy can't.
+    pub fn render_without_body(&self, id: NodeId) -> Option<Type> {
+        let rask_check::Callee::Method { recv, method, package, .. } = self.typed.call_targets.get(&id)? else {
+            return None;
+        };
+        if !matches!(method.as_str(), "to_string" | "__fmt") || !self.receiver_was_generic(id) {
+            return None;
+        }
+        let recv = self.ty(recv)?;
+        self.typed.types.renders_through_no_block(&recv, package.as_deref()).then_some(recv)
+    }
+
     /// The receiver the checker recorded for the call at `id` changes under
     /// this instance's type arguments.
     fn receiver_was_generic(&self, id: NodeId) -> bool {

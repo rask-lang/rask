@@ -953,6 +953,44 @@ impl ToDiagnostic for crate::TypeError {
                 }
                 diag
             }
+            NotDisplayableInInstance { ty, chain, at, call } => {
+                let made = chain.last().map(String::as_str).unwrap_or("?");
+                // `Pair<i64>.show` is the generic `Pair.show` at `i64`.
+                let mut depth = 0;
+                let generic: String = made
+                    .chars()
+                    .filter(|&c| {
+                        depth += (c == '<') as i32;
+                        let keep = depth == 0;
+                        depth -= (c == '>') as i32;
+                        keep
+                    })
+                    .collect();
+                let reached = match chain.first() {
+                    Some(outer) if chain.len() > 1 => format!("this makes `{outer}`, which needs `{made}`"),
+                    _ => format!("this makes `{made}`"),
+                };
+                let diag = Diagnostic::error(format!("`{ty}` does not implement `Displayable`"));
+                let diag = match call {
+                    Some(call) => diag
+                        .with_primary(*call, format!("{reached}, which renders a `{ty}`"))
+                        .with_secondary(*at, format!("`{ty}` has no `to_string()` for this to run")),
+                    None => diag.with_primary(*at, format!("`{made}` renders a `{ty}`, which has no `to_string()`")),
+                };
+                diag.with_code("E1015")
+                    .with_help(format!(
+                        "`{generic}` renders this value at whatever types its call gives it, \
+                         and the blocks that write `to_string` don't cover `{ty}`"
+                    ))
+                    .with_fix(format!(
+                        "write `to_string` for `{ty}` too, in an `extend` block over it or one \
+                         generic over every argument"
+                    ))
+                    .with_why(
+                        "a generic function is checked again at each call's types, and a block \
+                         written for some type arguments renders only those [type.generics/CC1]",
+                    )
+            }
             UnboundedTypeParamMethod { param, method, bounds, suggest, span } => {
                 let bound_list = if bounds.is_empty() {
                     format!("`{}` has no bounds", param)
@@ -2706,6 +2744,7 @@ impl ToDiagnostic for crate::TypeError {
                     .with_primary(*span, match (context, missing) {
                         (Ctx::CopyBound, _) => format!("this needs a value that copies, and `{}` moves", ty),
                         (Ctx::NumericBound, _) => format!("`{}` is not one of the types `{}` covers", ty, interface_name),
+                        (Ctx::ParamLacksBound { .. }, _) => format!("`{}` is declared without a `{}` bound", ty, interface_name),
                         // Name it. An interface can require more than the one method
                         // its name suggests — `Hashable` needs `eq` too — and
                         // "missing methods" sent the author back through a block
@@ -2736,6 +2775,16 @@ impl ToDiagnostic for crate::TypeError {
                             format!("use a type that implements `{}`", interface_name)
                         })
                         .with_why("a type's bound on its parameter holds for every value of the type: each method in its `extend` blocks may rely on it, so no instance may break it [type.generics/GF6]"),
+                    Ctx::ParamLacksBound { where_ok } => d
+                        .with_fix(if *where_ok {
+                            format!(
+                                "add the bound where `{1}` is declared:\n    <{1}: {0}>    or    where {1}: {0}",
+                                interface_name, ty
+                            )
+                        } else {
+                            format!("add the bound where `{1}` is declared:\n    <{1}: {0}>", interface_name, ty)
+                        })
+                        .with_why("a type parameter is one unknown type, and the body is checked once for every type it may stand for: it has only the conformances its bounds give it [type.generics/G1]"),
                     Ctx::GenericBound => d
                         .with_fix(format!(
                             "pass a type that implements `{0}`, or declare the conformance:\n    {1} implements {0} {{ … }}",
@@ -3524,11 +3573,18 @@ impl ToDiagnostic for crate::TypeError {
                 .with_help(format!("pass a value the body works with, or write the parameter's type ({first} here) so the call is checked against it"))
             }
 
-            GrowingRecursion { function, param, from, to, span } => {
+            GrowingRecursion { function, grows, from, to, span } => {
+                let (what, help) = match grows {
+                    crate::checker::Growing::Param(param) => (format!("`{param}`"), format!("write the type of `{param}`")),
+                    crate::checker::Growing::Receiver(name) => (
+                        format!("the receiver's `{name}`"),
+                        format!("write the types of `{function}`'s parameters, so it is checked once, generic over `{name}`"),
+                    ),
+                };
                 Diagnostic::error(format!("`{function}` calls itself at a growing type"))
                     .with_code("E1008")
-                    .with_primary(*span, format!("`{param}` is `{from}` in the caller and `{to}` here"))
-                    .with_help(format!("write the type of `{param}`"))
+                    .with_primary(*span, format!("{what} is `{from}` in the caller and `{to}` here"))
+                    .with_help(help)
                     .with_why("a parameter without a written type gets a copy of the function per type it's called with; a call to itself with a type that contains the one it got would need copies without end [type.gradual/GC16]")
             }
 
@@ -3658,7 +3714,7 @@ impl ToDiagnostic for crate::TypeError {
                     .with_fix(fix)
                     .with_why("a value that must be consumed exactly once can't have two copies: one of them would be closed twice or never [mem.linear/L8]")
             }
-            CloneHandle { ty, method, handle, boxed, span } if method != "clone" => {
+            CloneHandle { ty, method, handle, boxed, span, .. } if method != "clone" => {
                 let why = if *boxed {
                     "each copy would share the boxed value with the original, so a change through one would show in the other, and two tasks could write it at once [type.interfaces/TR11]"
                 } else {
@@ -3669,6 +3725,13 @@ impl ToDiagnostic for crate::TypeError {
                     .with_primary(*span, format!("`{}` has no `clone`, and the elements hold it", handle))
                     .with_fix("move the elements where they're wanted (`pop`, `remove`, `take_all`), or index into the original")
                     .with_why(why)
+            }
+            CloneHandle { ty, boxed: true, inherited: Some(found), span, .. } => {
+                Diagnostic::error(format!("`{}` can't be cloned", ty))
+                    .with_code("E0965")
+                    .with_primary(*span, format!("`{}` inherits `clone` from `{}`, which returns `{}`", found.own, found.parent, found.returns))
+                    .with_fix(format!("declare `func clone(self) -> {}` in `{}`", found.own_box, found.own))
+                    .with_why("a box clones only through a `clone` its own interface declares, returning that same box; the inherited one gives a different type [type.interfaces/TR11]")
             }
             CloneHandle { ty, handle, boxed: true, span, .. } => {
                 let label = if ty == handle {
@@ -4494,7 +4557,7 @@ impl ToDiagnostic for crate::TypeError {
             }
             UnhashableKey { key, container, fix, span } => {
                 use crate::KeyFix;
-                let what = if *container == "Set" { "Set value" } else { "Map key" };
+                let what = if container == "Set" { "Set value".to_string() } else { match container.as_str() { "Map" => "Map key".to_string(), c => format!("key of `{}`", c) } };
                 let d = Diagnostic::error(format!("`{}` can't be a {}", key, what))
                     .with_code("E0834")
                     .with_primary(*span, format!("`{}` is not Hashable", key));

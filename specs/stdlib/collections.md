@@ -26,8 +26,8 @@ Vec, Map, Set and OrderedMap with optional capacity constraints, inline element 
 <!-- surface -->
 ```rask
 struct Vec<T> { }
-struct Map<K, V> { }
-struct Set<T> { }
+struct Map<K: Hashable, V> { }
+struct Set<T: Hashable> { }
 
 extend Vec<T> {
     func new() -> Vec<T>

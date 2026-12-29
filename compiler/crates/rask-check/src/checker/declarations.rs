@@ -695,38 +695,14 @@ impl TypeChecker {
                     continue;
                 }
 
-                // Build param type list, creating fresh vars for empty-typed params
-                let mut param_vars = Vec::new();
-                let mut param_types = Vec::new();
-                for p in &f.params {
-                    if p.name == "self" {
-                        continue;
-                    }
-                    let ty = match &p.ty {
-                        None => self.ctx.fresh_var(),
-                        Some(t) => resolve_type_expr(t, &self.types).unwrap_or(Type::Error),
-                    };
-                    param_vars.push((p.name.clone(), ty.clone()));
-                    param_types.push(rask_types::FnParam {
-                        mode: ParamMode::from_flags(p.is_take, p.is_mutate),
-                        ty,
-                    });
-                }
-
-                let ret_ty = if let Some(ok) = inferred_error_ok {
-                    // `Config or _` → Result { ok: Config, err: fresh_var }
-                    let ok_ty = resolve_type_expr(ok, &self.types).unwrap_or(Type::Error);
-                    Type::Result {
-                        ok: Box::new(ok_ty),
-                        err: Box::new(self.ctx.fresh_var()),
-                    }
-                } else if has_inferred_return {
-                    self.ctx.fresh_var()
-                } else if let Some(t) = &f.ret_ty {
-                    resolve_type_expr(t, &self.types).unwrap_or(Type::Error)
-                } else {
-                    Type::Unit
-                };
+                let (param_vars, ret_ty) = self.inferred_fn_signature(f);
+                let param_types = f
+                    .params
+                    .iter()
+                    .filter(|p| p.name != "self")
+                    .zip(&param_vars)
+                    .map(|(p, (_, ty))| rask_types::FnParam { mode: ParamMode::from_flags(p.is_take, p.is_mutate), ty: ty.clone() })
+                    .collect();
 
                 // Register in symbol_types so callers see the right type.
                 if let Some(sym_id) = sym {
@@ -740,6 +716,40 @@ impl TypeChecker {
                 self.inferred_fn_types.insert(f.id, (param_vars, ret_ty));
             }
         }
+    }
+
+    /// The signature of a function whose parameter or return types are
+    /// left to inference: a fresh variable for each one not written.
+    pub(super) fn inferred_fn_signature(&mut self, f: &FnDecl) -> (Vec<(String, Type)>, Type) {
+        let inferred_error_ok = match &f.ret_ty {
+            Some(TypeExpr::Result { ok, err }) if err.is_name("_") => Some(ok.as_ref()),
+            _ => None,
+        };
+        let has_inferred_return =
+            f.ret_ty.is_none() && !f.is_pub && Self::body_returns_a_value(&f.body);
+        let mut param_vars = Vec::new();
+        for p in &f.params {
+            if p.name == "self" {
+                continue;
+            }
+            let ty = match &p.ty {
+                None => self.ctx.fresh_var(),
+                Some(t) => resolve_type_expr(t, &self.types).unwrap_or(Type::Error),
+            };
+            param_vars.push((p.name.clone(), ty));
+        }
+        let ret_ty = if let Some(ok) = inferred_error_ok {
+            // `Config or _` → Result { ok: Config, err: fresh_var }
+            let ok_ty = resolve_type_expr(ok, &self.types).unwrap_or(Type::Error);
+            Type::Result { ok: Box::new(ok_ty), err: Box::new(self.ctx.fresh_var()) }
+        } else if has_inferred_return {
+            self.ctx.fresh_var()
+        } else if let Some(t) = &f.ret_ty {
+            resolve_type_expr(t, &self.types).unwrap_or(Type::Error)
+        } else {
+            Type::Unit
+        };
+        (param_vars, ret_ty)
     }
 
     /// PC3: single uppercase letters are reserved for type parameters —
@@ -2672,6 +2682,11 @@ impl TypeChecker {
             // RC1/RC3: `alias Files = Vec<File>` is itself a rejected type.
             if self.types.alias_target(&a.name).is_some() {
                 if let Ok(target) = resolve_type_expr(&a.target, &self.types) {
+                    // A Map key or a bounded argument: checked here when the
+                    // alias names no parameters, at each use when it does.
+                    if a.type_params.is_empty() {
+                        self.note_type_bounds(&target, span);
+                    }
                     self.note_container_site(span, target);
                 }
             }
@@ -2682,6 +2697,9 @@ impl TypeChecker {
             self.pending_result_validations.push((underlying.clone(), span));
             // RC1/RC3: a nominal alias to a `Vec`/`Map` of linear values.
             self.note_container_site(span, underlying.clone());
+            if a.type_params.is_empty() {
+                self.note_type_bounds(&underlying, span);
+            }
             self.types.register_type(TypeDef::NominalAlias {
                 name: a.name.clone(),
                 type_params: a.type_params.iter().map(|p| p.name.clone()).collect(),
@@ -4199,8 +4217,10 @@ impl TypeChecker {
                         .iter()
                         .filter_map(|f| Some((self.resolve_written(&f.ty, f.name_span)?, f.name_span)))
                         .collect();
+                    let own = self.types.get_type_id(&s.name).map(|id| self.types.param_bounds(id).to_vec()).unwrap_or_default();
                     for (ty, span) in fields {
                         self.reject_non_optional_link(&ty, span);
+                        self.note_declared_type_bounds(&ty, span, &own);
                     }
                 }
                 self.current_self_type = self.types.get_type_id(&s.name).map(|id| self.own_self_type(id));
@@ -4210,7 +4230,9 @@ impl TypeChecker {
                 // `func get(self) { self.v.name() }` failed (#2615).
                 self.current_impl_type_param_bounds = self.own_declared_bounds(&s.name);
                 for method in &s.methods {
-                    self.check_fn(method);
+                    if !self.is_gradual_method(method.id) {
+                        self.check_fn(method);
+                    }
                 }
                 self.current_impl_type_param_bounds = std::collections::HashMap::new();
                 self.current_self_type = None;
@@ -4223,13 +4245,17 @@ impl TypeChecker {
                     .flat_map(|v| v.fields.iter())
                     .filter_map(|f| Some((self.resolve_written(&f.ty, f.name_span)?, f.name_span)))
                     .collect();
+                let own = self.types.get_type_id(&e.name).map(|id| self.types.param_bounds(id).to_vec()).unwrap_or_default();
                 for (ty, span) in payloads {
                     self.reject_non_optional_link(&ty, span);
+                    self.note_declared_type_bounds(&ty, span, &own);
                 }
                 self.current_self_type = self.types.get_type_id(&e.name).map(|id| self.own_self_type(id));
                 self.current_impl_type_param_bounds = self.own_declared_bounds(&e.name);
                 for method in &e.methods {
-                    self.check_fn(method);
+                    if !self.is_gradual_method(method.id) {
+                        self.check_fn(method);
+                    }
                 }
                 self.current_impl_type_param_bounds = std::collections::HashMap::new();
                 self.current_self_type = None;
@@ -4386,7 +4412,7 @@ impl TypeChecker {
                 for method in &i.methods {
                     let is_adapter = method.name == rask_ast::decl::field_attrs::DECODE_ADAPTER
                         || method.name == rask_ast::decl::field_attrs::ENCODE_ADAPTER;
-                    if !check_adapter && is_adapter {
+                    if (!check_adapter && is_adapter) || self.is_gradual_method(method.id) {
                         continue;
                     }
                     self.check_fn(method);

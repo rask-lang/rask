@@ -176,6 +176,19 @@ pub struct Alias {
     pub target: TypeExpr,
 }
 
+/// What `TypeTable::inherited_clone` found: the box's interface `own`, its
+/// box as declared (`any Sub<U>`), the `parent` that declares the `clone`,
+/// and what that `clone` returns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InheritedClone {
+    pub own: String,
+    pub own_box: String,
+    pub parent: String,
+    pub returns: String,
+    /// The inherited `clone` returns `Self`, which a box has erased (TR2).
+    pub returns_self: bool,
+}
+
 /// Central registry of all types in the program.
 #[derive(Debug, Default, Clone)]
 pub struct TypeTable {
@@ -2065,14 +2078,52 @@ impl TypeTable {
         // string body read an integer. A settled instance takes only a block
         // it fits; an open one (a type parameter, a variable) can't be asked
         // yet and keeps the lone block, as each instantiation asks again.
-        let settled = !args.is_empty()
-            && args.iter().all(|GenericArg::Type(t)| {
-                !t.has_unsolved_var() && !t.contains(&|t| matches!(t, Type::UnresolvedNamed(_)))
-            });
-        if candidates.len() < 2 && !settled {
+        if candidates.len() < 2 && !Self::settled_args(args) {
             return candidates.first().copied();
         }
         candidates.into_iter().find(|m| self.header_fit(m, id, args) == Fit::Yes)
+    }
+
+    /// Type arguments with nothing left open: no type variable, no name
+    /// still waiting to be resolved. `Pair<i64>`, not `Pair<T>` or `Pair<?>`.
+    fn settled_args(args: &[GenericArg]) -> bool {
+        !args.is_empty()
+            && args.iter().all(|GenericArg::Type(t)| {
+                !t.has_unsolved_var() && !t.contains(&|t| matches!(t, Type::UnresolvedNamed(_)))
+            })
+    }
+
+    /// A settled receiver that a block renders, though no block's header
+    /// fits it: `Pair<i64>` asking for the `to_string` only
+    /// `extend Pair<string>` writes. A generic body that renders a `Pair<T>`
+    /// is checked with the header unasked (#1777 leaves the pick to each
+    /// instance), so the instance asks here (type.generics/CC1, #2567).
+    /// An explicit call is refused in the generic body already, and `debug`
+    /// has the derived body to fall back on; rendering has neither.
+    pub fn renders_through_no_block(&self, recv: &Type, package: Option<&str>) -> bool {
+        if self.method_body(recv, "to_string", package).is_some() {
+            return false;
+        }
+        let Type::Generic { args, .. } = recv else { return false };
+        if !Self::settled_args(args) {
+            return false;
+        }
+        let Some(id) = self.conformance_target(recv) else { return false };
+        let methods: &[MethodSig] = match self.get(id) {
+            Some(
+                TypeDef::Struct { methods, .. }
+                | TypeDef::Enum { methods, .. }
+                | TypeDef::NominalAlias { methods, .. }
+                | TypeDef::Primitive { methods, .. },
+            ) => methods,
+            _ => return false,
+        };
+        ["to_string", "message"].iter().any(|name| {
+            let filed = self.filed_methods.get(&(id, name.to_string()));
+            methods
+                .iter()
+                .any(|m| m.decl.is_some() && (m.name == *name || filed.is_some_and(|f| f.contains(&m.name))))
+        })
     }
 
     /// Whether header pattern `p` of `sig`'s block lets in only some
@@ -3310,6 +3361,64 @@ impl TypeTable {
         methods.iter().find(|m| m.name == "clone" && m.params.is_empty())
     }
 
+    /// The `clone` an `any I` box's interface inherits, when `I` declares none
+    /// itself. That `clone` gives the parent's box or `Self`, never `any I`,
+    /// so it can't clone this box (TR11); `I` has to declare its own.
+    ///
+    /// Everything is spelled the way `I`'s declaration reads, since that is
+    /// where the fix goes: for `interface Sub<U>: Boxed<U>` the parent is
+    /// `Boxed<U>` and its clone returns `any Boxed<U>`, whatever `U` the box
+    /// at hand was made with.
+    pub fn inherited_clone(&self, ty: &Type) -> Option<InheritedClone> {
+        let Type::InterfaceObject { decl: Some(id), .. } = ty else { return None };
+        if self.boxed_clone(ty).is_some() {
+            return None;
+        }
+        let Some(TypeDef::Interface { type_params, .. }) = self.get(*id) else { return None };
+        let own_args = type_params.iter().map(|p| Type::UnresolvedNamed(p.name.clone())).collect();
+        let own = self.shown_name(*id);
+        let own_box = self.display_type(&Type::InterfaceObject { interface_name: own.clone(), decl: Some(*id), args: own_args });
+        // Each interface reached, with its parameters in `I`'s terms.
+        let mut seen = vec![*id];
+        let mut work = vec![(*id, HashMap::new())];
+        while let Some((at, at_args)) = work.pop() {
+            let Some(TypeDef::Interface { super_interfaces, .. }) = self.get(at) else { continue };
+            for p in super_interfaces {
+                let Some(pid) = self.parent_interface(at, p) else { continue };
+                if seen.contains(&pid) {
+                    continue;
+                }
+                seen.push(pid);
+                let written: &[TypeExpr] = match p {
+                    TypeExpr::Named { args, .. } => args,
+                    _ => &[],
+                };
+                let args: Vec<Type> = written
+                    .iter()
+                    .map(|a| {
+                        let t = super::parse_type::resolve_type_expr(a, self).unwrap_or_else(|_| Type::UnresolvedNamed(a.to_string()));
+                        crate::interfaces::substitute_type(&t, &at_args)
+                    })
+                    .collect();
+                let parent_args = self.interface_arg_map(pid, &args);
+                let Some(TypeDef::Interface { methods, .. }) = self.get(pid) else { continue };
+                if let Some(m) = methods.iter().find(|m| m.name == "clone" && m.params.is_empty()) {
+                    let parent_box = Type::InterfaceObject { interface_name: self.shown_name(pid), decl: Some(pid), args };
+                    let parent = self.display_type(&parent_box);
+                    return Some(InheritedClone {
+                        own,
+                        own_box,
+                        parent: parent.strip_prefix("any ").unwrap_or(&parent).to_string(),
+                        returns: self.display_type(&crate::interfaces::substitute_type(&m.ret, &parent_args)),
+                        returns_self: m.ret.contains(&|t: &Type| matches!(t, Type::UnresolvedNamed(n) if n == "Self")),
+                    });
+                }
+                work.push((pid, parent_args));
+            }
+        }
+        None
+    }
+
     /// A `clone` the type wrote itself, shaped the way a holder's clone calls
     /// it: `func clone(self) -> Self`. One that takes or mutates `self`,
     /// wants more arguments or returns something else isn't the copy a
@@ -4081,6 +4190,10 @@ impl TypeTable {
     /// A key whose type isn't settled yet is left alone: an inference variable or
     /// an unresolved name (an open type parameter) says nothing either way, and
     /// reporting one would flag every generic container.
+    pub(super) fn key_unhashable(&self, key: &Type) -> Option<(Type, KeyFix)> {
+        self.unhashable_key(key)
+    }
+
     fn unhashable_key(&self, key: &Type) -> Option<(Type, KeyFix)> {
         match key {
             Type::Var(_)
@@ -4202,49 +4315,6 @@ impl TypeTable {
             Some(TypeDef::NominalAlias { .. }) => KeyFix::NominalClause,
             _ => KeyFix::ExtendBlock,
         }
-    }
-
-    /// The first Map key or Set value inside `ty` that isn't Hashable, with
-    /// which container it's in. A `Set<T>` keeps its values as the keys of a
-    /// map, so it needs the same of `T`; that map lives in a generic body this
-    /// checker never sees instantiated, so it's checked here, where the Set
-    /// type is written.
-    pub fn find_unhashable_key(&self, ty: &Type) -> Option<(&'static str, Type, KeyFix)> {
-        let (name, args) = match ty {
-            Type::Generic { base, args } => (Some(self.type_name(*base)), Some(args)),
-            Type::UnresolvedGeneric { name, args } => (Some(name.clone()), Some(args)),
-            _ => (None, None),
-        };
-        let container = match name.as_deref() {
-            Some("Map") => Some("Map"),
-            Some("Set") => Some("Set"),
-            _ => None,
-        };
-        if let (Some(container), Some(GenericArg::Type(k))) = (container, args.and_then(|a| a.first())) {
-            if let Some((key, fix)) = self.unhashable_key(k) {
-                return Some((container, key, fix));
-            }
-        }
-        // Nested: a Vec of Maps, a Map whose value is a Map, a tuple of them.
-        let mut nested: Vec<&Type> = Vec::new();
-        if let Some(args) = args {
-            for a in args {
-                if let GenericArg::Type(t) = a {
-                    nested.push(t);
-                }
-            }
-        }
-        match ty {
-            Type::Tuple(elems) | Type::Union(elems) => nested.extend(elems.iter()),
-            Type::RawPtr(inner) => nested.push(inner),
-            Type::Array { elem, .. } => nested.push(elem),
-            Type::Result { ok, err } => {
-                nested.push(ok);
-                nested.push(err);
-            }
-            _ => {}
-        }
-        nested.into_iter().find_map(|t| self.find_unhashable_key(t))
     }
 
     /// type.interfaces/TR2: an `any I` inside `ty` whose interface declares
@@ -4632,7 +4702,16 @@ impl TypeTable {
                 name: name.clone(),
             },
             Type::RawPtr(inner) => Type::RawPtr(Box::new(self.named(inner, spelling))),
-            t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| self.named(a, spelling)),
+            Type::InterfaceObject { interface_name, decl, args } => Type::InterfaceObject {
+                // A message names the interface as declared, never by the
+                // `Name#id` symbol a same-named one from another package gets.
+                interface_name: match decl {
+                    Some(id) if spelling != Spelling::Symbol => self.name_of(*id, spelling),
+                    _ => interface_name.clone(),
+                },
+                decl: *decl,
+                args: args.iter().map(|a| self.named(a, spelling)).collect(),
+            },
             Type::SimdVector { elem, lanes } => Type::SimdVector {
                 elem: Box::new(self.named(elem, spelling)),
                 lanes: lanes.map(|t| self.named(t, spelling)),
@@ -4718,6 +4797,10 @@ pub struct ScopedTypeParam {
     /// Written in a `<…>` list or an owner's header, rather than implied by
     /// a single letter in a function's signature (PC1).
     declared: bool,
+    /// The type the name stands for here, when it isn't generic: a method
+    /// checked per call reads its owner's `T` as the receiver's type
+    /// argument, settled or not (type.gradual/GC22).
+    bound: Option<Type>,
 }
 
 /// Where the scope stood before a push; `pop_type_params` returns to it.
@@ -4744,14 +4827,30 @@ impl TypeTable {
     fn push_scoped(&mut self, names: impl IntoIterator<Item = String>, declared: bool) -> TypeParamMark {
         let mark = TypeParamMark(self.type_param_scope.len());
         self.type_param_scope
-            .extend(names.into_iter().map(|name| ScopedTypeParam { name, declared }));
+            .extend(names.into_iter().map(|name| ScopedTypeParam { name, declared, bound: None }));
         mark
+    }
+
+    /// Read each name as the type it is paired with, not as a parameter.
+    pub fn bind_type_params(&mut self, bound: impl IntoIterator<Item = (String, Type)>) -> TypeParamMark {
+        let mark = TypeParamMark(self.type_param_scope.len());
+        self.type_param_scope.extend(
+            bound
+                .into_iter()
+                .map(|(name, ty)| ScopedTypeParam { name, declared: true, bound: Some(ty) }),
+        );
+        mark
+    }
+
+    /// The type a name was bound to by `bind_type_params`, innermost first.
+    pub fn bound_type_param(&self, name: &str) -> Option<&Type> {
+        self.type_param_scope.iter().rev().find(|p| p.name == name).and_then(|p| p.bound.as_ref())
     }
 
     /// The type parameters in scope now, for a check that runs after the
     /// scope has closed.
     pub fn type_params_in_scope(&self) -> Vec<String> {
-        self.type_param_scope.iter().map(|p| p.name.clone()).collect()
+        self.type_param_scope.iter().filter(|p| p.bound.is_none()).map(|p| p.name.clone()).collect()
     }
 
     /// Drop everything pushed since `mark`.
@@ -4773,14 +4872,14 @@ impl TypeTable {
 
     /// Is this name a type parameter of whatever is being checked?
     pub fn is_type_param_in_scope(&self, name: &str) -> bool {
-        self.type_param_scope.iter().any(|p| p.name == name)
+        self.type_param_scope.iter().any(|p| p.bound.is_none() && p.name == name)
     }
 
     /// Is this name a parameter something encloses by writing it out: the
     /// owner's, or one in the function's `<…>` list? Implied letters don't
     /// count.
     pub fn is_declared_type_param(&self, name: &str) -> bool {
-        self.type_param_scope.iter().any(|p| p.declared && p.name == name)
+        self.type_param_scope.iter().any(|p| p.bound.is_none() && p.declared && p.name == name)
     }
 
     /// The names `is_type_param_in_scope` answers yes to, outermost first,

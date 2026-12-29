@@ -57,7 +57,7 @@ test "a method returning Sequence<T> can be iterated" {
 
 // The generic receiver is the case that carried `Wrap<i64>` on the call node —
 // a `Generic` rather than a `Named`, resolving to a head with no element arm.
-struct Wrap<T> {
+struct Wrap<T: Hashable> {
     m: Map<T, bool>
 }
 

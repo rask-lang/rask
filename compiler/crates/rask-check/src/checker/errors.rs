@@ -270,6 +270,21 @@ pub enum TypeError {
         fallible_text: Option<String>,
         span: Span,
     },
+    /// A generic instance renders a value that no block renders at its
+    /// types (type.generics/CC1): `show<T>` writes `{p}` with `p: Pair<T>`,
+    /// and only `extend Pair<string>` writes `to_string`. Found by
+    /// monomorphization, which makes the instance (#2567).
+    #[error("`{ty}` does not implement `Displayable`")]
+    NotDisplayableInInstance {
+        ty: String,
+        /// The instances from the outer call down to the one that renders,
+        /// as a person reads them (`show<i64>`).
+        chain: Vec<String>,
+        /// The render in the generic body.
+        at: Span,
+        /// The call outside every instance that started the chain.
+        call: Option<Span>,
+    },
     /// #314: method called on a type param whose bounds don't provide it.
     #[error("no method '{method}' provided by the bounds on `{param}`")]
     UnboundedTypeParamMethod {
@@ -1540,7 +1555,7 @@ pub enum TypeError {
     #[error("`{function}` calls itself at a growing type")]
     GrowingRecursion {
         function: String,
-        param: String,
+        grows: Growing,
         from: Type,
         to: Type,
         span: Span,
@@ -1630,6 +1645,9 @@ pub enum TypeError {
         handle: String,
         /// The handle is an `any I` box, which shares rather than frees twice.
         boxed: bool,
+        /// The receiver is an `any I` box whose `I` inherits a `clone` that
+        /// returns another box.
+        inherited: Option<super::type_table::InheritedClone>,
         span: Span,
     },
 
@@ -2215,8 +2233,9 @@ pub enum TypeError {
     #[error("`{key}` can't key a {container}")]
     UnhashableKey {
         key: Type,
-        /// `Map` or `Set`.
-        container: &'static str,
+        /// The type whose parameter is declared `Hashable`: `Map`, `Set`,
+        /// `OrderedMap`, or one the program declares.
+        container: String,
         /// Which way out to offer — the advice differs per kind of type.
         fix: KeyFix,
         span: Span,
@@ -2458,6 +2477,12 @@ pub enum InterfaceBoundContext {
     /// argument at the call" named nothing the author wrote (#1462).
     /// `declarable` is false where no conformance block can be written.
     TypeParamBound { declarable: bool },
+    /// The type that falls short is a type parameter of the body itself:
+    /// `func fill<K>(…)` building a `Map<K, i64>`. Nothing can be passed or
+    /// declared; the parameter needs the bound written where it is declared.
+    /// `where_ok` is false for a struct's or enum's parameter, whose bound
+    /// is only written inline.
+    ParamLacksBound { where_ok: bool },
 }
 
 /// Why an `as` cast is rejected — drives the diagnostic and suggested fix.
@@ -2719,6 +2744,7 @@ impl TypeError {
             | NoSuchModuleMember { .. }
             | PrivateModuleFunction { .. }
             | NotDisplayable { .. }
+            | NotDisplayableInInstance { .. }
             | UnboundedTypeParamMethod { .. }
             | UnknownTypeName { .. }
             | UnknownCScalar { .. }
@@ -2935,4 +2961,13 @@ fn quote_names(names: &[String]) -> String {
         [init @ .., last] => format!("{} and {last} are", init.join(", ")),
         [] => "a name is".to_string(),
     }
+}
+
+/// What grows in a call a function checked per call makes to itself.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Growing {
+    /// A parameter without a written type.
+    Param(String),
+    /// A type argument of the method's receiver, by the block's name for it.
+    Receiver(String),
 }
