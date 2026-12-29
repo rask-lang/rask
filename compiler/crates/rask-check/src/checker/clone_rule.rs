@@ -15,8 +15,16 @@ use rask_types::{INSTANTIATION_LIMIT, INSTANTIATION_SIZE_LIMIT};
 use rask_types::{MethodOrigin, TypeDef};
 
 impl TypeTable {
-    /// Does `.clone()` on a value of this type run a `clone` the program
-    /// declared, on the value itself or on anything a derived clone reaches?
+    /// Does `.clone()` on a value of this type run code the program wrote:
+    /// a `clone` it declared, on the value itself or on anything a derived
+    /// clone reaches?
+    ///
+    /// A closure anywhere inside answers yes. Its clone runs the clone
+    /// function of whatever it carries (mem.closures/CV2), which the type
+    /// doesn't show. That also sends a container of closures through the
+    /// compiled clone that copies one element at a time, where a panic in
+    /// one gives back the ones already copied; the runtime's one-pass copy
+    /// leaked them.
     ///
     /// A type the table can't place answers yes: the safe direction, since
     /// the answer only ever stops an optimisation.
@@ -40,6 +48,32 @@ impl TypeTable {
         container && !self.clone_runs_program_code(ty)
     }
 
+    /// The type whose clone `.clone()` on this one runs. A newtype has no
+    /// layout of its own, so one that doesn't write its own `clone` clones as
+    /// what it wraps: `type Cb = func() -> i64` clones as the closure, and
+    /// `type Cbs = Vec<func() -> i64>` as that `Vec`. Anything else is itself.
+    pub fn clone_as(&self, ty: &Type) -> Type {
+        let mut ty = ty.clone();
+        // A newtype over a newtype peels again; the checker refused cycles,
+        // and the bound keeps a missed one from spinning.
+        for _ in 0..8 {
+            let (id, args) = match &ty {
+                Type::Named(id) => (*id, &[][..]),
+                Type::Generic { base, args } => (*base, &args[..]),
+                _ => break,
+            };
+            let Some(TypeDef::NominalAlias { type_params, underlying, .. }) = self.get(id) else { break };
+            if crate::reflect::instance_method(self, &ty, "clone")
+                .is_some_and(|m| m.origin == MethodOrigin::Declared)
+            {
+                break;
+            }
+            let subst = Self::generic_field_subst(type_params, args);
+            ty = Self::substitute_generic_field(underlying, &subst);
+        }
+        ty
+    }
+
     fn clone_runs_program_code_in(&self, ty: &Type, seen: &mut HashSet<Type>, depth: usize) -> bool {
         let any = |tys: &mut dyn Iterator<Item = &Type>, seen: &mut HashSet<Type>| {
             for t in tys {
@@ -54,13 +88,18 @@ impl TypeTable {
             | Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128 | Type::Isize
             | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::U128 | Type::Usize
             | Type::F32 | Type::F64
-            | Type::RawPtr(_) | Type::Fn { .. } | Type::SimdVector { .. } | Type::Len(_) | Type::Error => false,
+            | Type::RawPtr(_) | Type::SimdVector { .. } | Type::Len(_) | Type::Error => false,
+            Type::Fn { .. } => true,
             Type::Array { elem, .. } => self.clone_runs_program_code_in(elem, seen, depth),
             Type::Tuple(elems) => any(&mut elems.iter(), seen),
             Type::Result { ok, err } => any(&mut [ok.as_ref(), err.as_ref()].into_iter(), seen),
             Type::Union(members) => any(&mut members.iter(), seen),
             Type::Named(id) => self.def_clone_runs_program_code(ty, *id, &[], seen, depth),
             Type::Generic { base, args } => self.def_clone_runs_program_code(ty, *base, args, seen, depth),
+            // A `Shared` clone hands back another reference to the same
+            // cell: nothing inside is cloned, and its mode argument
+            // (`Readers`, `Mutex`) isn't a value at all.
+            Type::UnresolvedGeneric { name, .. } if name == "Shared" => false,
             // A stdlib container named but not entered in the table: its clone
             // is the runtime's, and what it holds decides the rest.
             Type::UnresolvedGeneric { args, .. } => {

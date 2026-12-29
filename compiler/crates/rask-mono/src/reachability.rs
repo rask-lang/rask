@@ -599,7 +599,31 @@ impl<'a> Monomorphizer<'a> {
         let Some(methods) = self.interface_methods.get(interface_name).cloned() else { return };
         let name = format!(".vtable.{}.{}", self.vtables.len(), interface_name);
         let mut slots = Vec::with_capacity(methods.len());
+        let box_clone = boxed.decl.is_some_and(|d| typed.types.box_clones(d));
         for method in methods {
+            // TR11: the slot runs the type's own `clone(self) -> Self` and
+            // boxes the copy, so the compiler writes it around that body.
+            if method == "clone" && box_clone {
+                let own = typed
+                    .types
+                    .boxed_method_body(ty, &method, boxed)
+                    .and_then(|decl| self.symbols.by_decl.get(&decl).cloned())
+                    .and_then(|qualified| {
+                        let bindings = self.bindings_for(ty, &qualified);
+                        self.enqueue(qualified, bindings)
+                    });
+                let symbol = format!("{name}.{method}");
+                let id = self.new_id(symbol.clone());
+                self.written_slots.push(crate::WrittenSlot {
+                    id,
+                    symbol,
+                    ty: ty.clone(),
+                    method: method.clone(),
+                    reboxed: Some((boxed.clone(), own)),
+                });
+                slots.push(crate::VTableSlot { method, func: Some(id) });
+                continue;
+            }
             let Some(qualified) = typed
                 .types
                 .boxed_method_body(ty, &method, boxed)
@@ -1551,21 +1575,50 @@ impl<'a> Monomorphizer<'a> {
         self.note_debug_parts(ty, &mut HashSet::new());
     }
 
+    /// Queue the clones a closure's clone calls for a carried value of type
+    /// `ty`. The closure's clone takes a tuple, optional, result or array
+    /// apart and clones each part where it lies, so only the parts that
+    /// declare a `clone` get one queued.
+    fn note_capture_clone(&mut self, ty: &Type) {
+        match ty {
+            Type::Tuple(parts) => parts.iter().for_each(|p| self.note_capture_clone(p)),
+            Type::Array { elem, .. } => self.note_capture_clone(elem),
+            Type::Result { ok, err } => {
+                self.note_capture_clone(ok);
+                self.note_capture_clone(err);
+            }
+            _ => self.note_elem_clone(ty),
+        }
+    }
+
     /// Queue `ty`'s own `clone` for an array or `Vec.from` that clones each
     /// element through it, and record it by type for lowering
     /// (`MonoProgram::elem_clones`). An array element is walked into: its
     /// elements are cloned one by one too.
     fn note_elem_clone(&mut self, ty: &Type) {
         let Some(typed) = self.typed else { return };
+        let ty = &typed.types.clone_as(ty);
         if let Type::Array { elem, .. } = ty {
             let elem = (**elem).clone();
             return self.note_elem_clone(&elem);
         }
-        if !typed.types.clone_runs_program_code(ty) {
+        // A closure's clone is the runtime's copy, which lowering calls
+        // itself (`clone_one`).
+        if matches!(ty, Type::Fn { .. }) || !typed.types.clone_runs_program_code(ty) {
             return;
         }
         let key = typed.types.resolve_type_names(ty);
         if self.elem_clones.contains_key(&key) {
+            return;
+        }
+        // A tuple or optional declares no `clone`: it runs the one the
+        // checker wrote for it.
+        if let Some(rask_check::WrapperMethod::Runs(sym)) = typed.wrapper_method(ty, "clone") {
+            if let Some(call) = self.symbols.free_call(&Callee::Free(sym), Vec::new(), typed) {
+                if let Some(f) = self.enqueue(call.qualified, call.type_args) {
+                    self.elem_clones.insert(key, f);
+                }
+            }
             return;
         }
         let callee = Callee::Method {
@@ -1724,7 +1777,7 @@ impl<'a> Monomorphizer<'a> {
     /// (`WrittenSlot`), emitted as `symbol`.
     fn written_slot(&mut self, ty: &Type, method: &str, symbol: String) -> crate::FuncId {
         let id = self.new_id(symbol.clone());
-        self.written_slots.push(crate::WrittenSlot { id, symbol, ty: ty.clone(), method: method.to_string() });
+        self.written_slots.push(crate::WrittenSlot { id, symbol, ty: ty.clone(), method: method.to_string(), reboxed: None });
         id
     }
 
@@ -2211,6 +2264,19 @@ impl<'a> Monomorphizer<'a> {
                 }
             }
             ExprKind::Closure { body, .. } | ExprKind::Spawn { body, .. } => {
+                // A carrying closure's clone clones what it carries, each
+                // value through its own `clone` where that runs program code
+                // (mem.closures/CV4). No call node names those bodies.
+                let firsts: Vec<NodeId> = self
+                    .typed
+                    .and_then(|t| t.moved_captures.get(&expr.id))
+                    .map(|caps| caps.iter().map(|(_, first)| *first).collect())
+                    .unwrap_or_default();
+                for id in firsts {
+                    if let Some(ty) = self.node_type(id) {
+                        self.note_capture_clone(&ty);
+                    }
+                }
                 self.visit_expr(body);
             }
             ExprKind::Cast { expr: inner, .. } => {

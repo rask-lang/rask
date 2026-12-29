@@ -2792,6 +2792,14 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("every type has `Debug`, and a type's own `debug` replaces the derived one, so `{x:debug}` calls it as `func debug(self) -> string` [stdlib.fmt/G1]")
             }
 
+            CloneSignatureMismatch { ty, found, span } => {
+                Diagnostic::error(format!("`{}.clone` isn't `func clone(self) -> {}`", ty, ty))
+                    .with_code("E1013")
+                    .with_primary(*span, format!("this is `{}`", found))
+                    .with_fix(format!("write it as `func clone(self) -> {}`, or give the method another name", ty))
+                    .with_why("`x.clone()` is a copy of `x`, and a holder's derived clone and a container's clone call each part's `clone` as `func clone(self) -> Self` [type.generics/CL2]")
+            }
+
             OverlappingInterfaceConformance { ty, first, second, method, span } => {
                 Diagnostic::error(format!(
                     "`{}` conforms to both `{}` and `{}`, and a call to `{}` can't tell them apart",

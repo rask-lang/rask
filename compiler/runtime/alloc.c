@@ -340,8 +340,8 @@ void *rask_realloc_aligned(void *ptr, int64_t old_size, int64_t new_size, int64_
 
 // ─── Closure blocks ────────────────────────────────────────
 //
-// A closure block is `[block_size | entries | entry_count | flags | func_ptr |
-// captures...]` and the closure value points at `func_ptr`, so the environment
+// A closure block is `[block_size | entries | entry_count | flags | clone |
+// func_ptr | captures...]` and the closure value points at `func_ptr`, so the environment
 // is `closure + 8`. Every closure has the header, on the stack or the heap,
 // because whoever drops or clones a closure usually didn't build it:
 // `let tick = counter()` hands the caller a block whose capture layout only
@@ -353,6 +353,15 @@ void *rask_realloc_aligned(void *ptr, int64_t old_size, int64_t new_size, int64_
 // those; cloning one (CV2) copies the block and retains them, which deep-copies
 // a vector, a map or a closure and counts a string or a handle. NULL when the
 // environment owns nothing.
+//
+// `clone` is the compiler's clone function for this closure literal, or NULL.
+// It exists when the closure carries a value whose clone runs Rask code (a
+// written `clone`, a derived one calling such, a box's clone slot): copying
+// bytes and retaining would skip that code and leave both closures sharing
+// what the value's clone meant to copy (#2531). It is called with the copy's
+// environment and the source's, after the bytes are copied, and makes every
+// owned capture in the copy its own: through the value's clone, or the
+// retain walk above for the rest. The entry list stays for freeing.
 //
 // `flags` holds RASK_CLOSURE_TASK_BOUND (it captured a link or a `Local` box,
 // which `rask_task_adopt_closure` refuses, #1356), RASK_CLOSURE_HEAP, the
@@ -369,7 +378,7 @@ static int64_t *closure_block_start(int64_t *base) {
 }
 
 void *rask_closure_alloc(int64_t block_size, const int32_t *entries, int64_t count,
-                         int64_t flags, int64_t env_align) {
+                         int64_t flags, int64_t env_align, RaskClosureCloneFn clone) {
     // The environment starts one word past the closure value.
     int64_t env_at = (RASK_CLOSURE_HEADER_WORDS + 1) * 8;
     int64_t lead = 0;
@@ -387,6 +396,7 @@ void *rask_closure_alloc(int64_t block_size, const int32_t *entries, int64_t cou
     base[3] = (int64_t)(((uint64_t)lead << RASK_CLOSURE_LEAD_SHIFT)
                         | (uint64_t)(log2 << RASK_CLOSURE_ALIGN_SHIFT)
                         | (uint32_t)(flags | RASK_CLOSURE_HEAP));
+    base[4] = (int64_t)(intptr_t)clone;
     return (void *)(base + RASK_CLOSURE_HEADER_WORDS);
 }
 
@@ -422,9 +432,21 @@ void rask_closure_crossing(void *ptr, int sever) {
     else rask_owned_refuse_crossing((char *)ptr + 8, entries, base[2]);
 }
 
-// A second closure with an environment of its own (mem.closures/CV2). Always a
-// heap block: the copy outlives whatever frame the source may live in.
-void *rask_closure_clone(const void *ptr) {
+// A closure copy whose clone function is running, on the unwind stack.
+typedef struct CopyUnwind {
+    RaskUnwindRec rec;
+    void *copy;
+} CopyUnwind;
+
+static void copy_unwind_run(RaskUnwindRec *self) {
+    int64_t *base = closure_header(((CopyUnwind *)self)->copy);
+    rask_realloc((void *)closure_block_start(base), base[0], 0);
+}
+
+// A copy of the closure's block, the environment's bytes and all, which then
+// takes what it owns for itself: through the closure's clone function when
+// `run_code` and the closure has one, else by the runtime's walk of the slots.
+static void *closure_copy(const void *ptr, int run_code) {
     if (!ptr) return NULL;
     int64_t *base = closure_header(ptr);
     uint64_t flags = (uint64_t)base[3];
@@ -432,10 +454,46 @@ void *rask_closure_clone(const void *ptr) {
     int64_t align = INT64_C(1) << ((flags >> RASK_CLOSURE_ALIGN_SHIFT) & 0xff);
     int64_t block_size = base[0] - lead - RASK_CLOSURE_HEADER_WORDS * 8;
     const int32_t *entries = (const int32_t *)(intptr_t)base[1];
+    RaskClosureCloneFn clone = (RaskClosureCloneFn)(intptr_t)base[4];
     void *copy = rask_closure_alloc(block_size, entries, base[2],
-                                    (int64_t)(flags & RASK_CLOSURE_TASK_BOUND), align);
+                                    (int64_t)(flags & RASK_CLOSURE_TASK_BOUND), align, clone);
     memcpy(copy, ptr, (size_t)block_size);
-    if (entries) rask_clone_contents(RASK_CLONE_CLOSURE, copy);
+    if (clone && run_code) {
+        // The function runs program code, which may panic. Until it returns
+        // the copy owns nothing: its slots hold the source's bytes, and the
+        // function keeps every clone it made in its own frame until all of
+        // them are made. So a panic gives back the bare block, slots unread.
+        CopyUnwind guard = { .rec = { .run = copy_unwind_run }, .copy = copy };
+        rask_unwind_push(&guard.rec);
+        rask_clone_run_code(clone, (char *)copy + 8, (const char *)ptr + 8);
+        rask_unwind_pop(&guard.rec);
+        // The links the copy holds sit at its own addresses now, and the rack
+        // has to hear of them or a delete leaves the copy naming a freed
+        // node. The function only stored values, so every slot is recorded
+        // here once, whichever way it was filled.
+        if (entries) rask_link_register_owned((char *)copy + 8, entries, base[2]);
+    } else if (entries) {
+        rask_clone_contents(RASK_CLONE_CLOSURE, copy);
+    }
+    return copy;
+}
+
+// A second closure with an environment of its own (mem.closures/CV2): what a
+// written `.clone()` gives. Always a heap block: the copy outlives whatever
+// frame the source may live in.
+void *rask_closure_clone(const void *ptr) {
+    return closure_copy(ptr, rask_clone_runs_code());
+}
+
+// The copy the compiler makes where no `.clone()` is written: a heap closure
+// that must own a closure it was lent (mem.closures/CV3). Nobody asked for a
+// clone, so no `clone` the program wrote runs, here or in a closure the
+// environment holds; the slots take references as they would with no clone
+// function at all.
+void *rask_closure_copy(const void *ptr) {
+    int skipping = rask_clone_skip_code(1);
+    void *copy = closure_copy(ptr, 0);
+    rask_clone_skip_code(skipping);
     return copy;
 }
 
@@ -448,6 +506,18 @@ void rask_closure_retain_env(void *copy) {
         rask_owned_retain_all((char *)copy + 8, entries, base[2]);
         rask_link_register_owned((char *)copy + 8, entries, base[2]);
     }
+}
+
+// One owned capture of a closure the compiler wrote a clone function for,
+// which owns no Rask-code clone: the copy's slot at `env + offset` takes
+// references of its own, as the whole environment's would without the
+// function. `entries` describe a value of the capture's type. Its links are
+// recorded with the rest once the function is done (`closure_copy`).
+void rask_closure_retain_slot(char *env, int64_t offset, const int32_t *entries,
+                              int64_t count, int64_t align) {
+    (void)align;
+    if (!entries || count <= 0) return;
+    rask_owned_retain_all(env + offset, entries, count);
 }
 
 // The captures are stored: record the links among them. Only a closure that

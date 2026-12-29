@@ -508,11 +508,11 @@ fn copied_from(rvalue: &MirRValue) -> Option<LocalId> {
     }
 }
 
-/// `dst = rask_closure_clone(src)`: a copy of the environment, running the
+/// `dst = rask_closure_clone(src)` or `rask_closure_copy(src)`: a copy of the environment, running the
 /// same body (mem.closures/CV2).
 fn clone_of(stmt: &crate::MirStmt) -> Option<(LocalId, LocalId)> {
     match &stmt.kind {
-        MirStmtKind::Call { dst: Some(d), func, args } if func.is_native("rask_closure_clone") => match args.first() {
+        MirStmtKind::Call { dst: Some(d), func, args } if func.copies_closure() => match args.first() {
             Some(MirOperand::Local(src)) => Some((*d, *src)),
             _ => None,
         },

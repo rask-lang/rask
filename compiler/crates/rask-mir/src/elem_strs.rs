@@ -28,6 +28,12 @@ pub fn elem(ty: MirType) -> MirOperand {
     MirOperand::Constant(MirConst::Elem(ty))
 }
 
+/// What a closure environment owns in a capture slot of type `ty`
+/// (`MirConst::CaptureSlot`).
+pub fn capture_slot(ty: MirType) -> MirOperand {
+    MirOperand::Constant(MirConst::CaptureSlot(ty))
+}
+
 /// Which `Map` constructor a key type wants.
 ///
 /// A string key hashes and compares by its contents. A *link* key compares by

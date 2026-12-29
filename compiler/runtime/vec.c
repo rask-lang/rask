@@ -237,6 +237,7 @@ void rask_release_unwound(void) {
         queue_drop();
     }
     clone_work_drop();
+    rask_clone_skip_code(0);
 }
 
 // One entry of an element map. Shared by every container's free and retain
@@ -605,6 +606,10 @@ typedef struct CloneWork {
 static __thread CloneWork *clone_work;  // NULL when no drain is running
 static __thread int64_t clone_len, clone_cap;
 static __thread int clone_on_heap;
+// Set while the compiler's own copy of a closure runs (`rask_closure_copy`):
+// a closure reached inside it is copied the same way, its clone function
+// skipped. Nothing in such a copy runs Rask code.
+static __thread int clone_skips_code;
 
 static void clone_work_drop(void) {
     if (!clone_work) return;
@@ -614,6 +619,16 @@ static void clone_work_drop(void) {
     clone_work = NULL;
     clone_len = clone_cap = 0;
     clone_on_heap = 0;
+}
+
+int rask_clone_skip_code(int skip) {
+    int was = clone_skips_code;
+    clone_skips_code = skip;
+    return was;
+}
+
+int rask_clone_runs_code(void) {
+    return !clone_skips_code;
 }
 
 static void clone_push_work(CloneWork w) {
@@ -700,6 +715,24 @@ static void clone_drain(CloneWork first) {
 void rask_clone_contents(RaskCloneKind kind, void *copy) {
     if (!copy) return;
     clone_drain((CloneWork){ .kind = kind, .copy = copy });
+}
+
+// A closure's clone function is Rask code: it clones values and those clones
+// drain their own work. Inside a drain that's running, a nested drain only
+// queues its work and returns, and the Rask code would go on with a copy not
+// yet made its own. So the running list is set aside for the call.
+void rask_clone_run_code(RaskClosureCloneFn fn, void *copy_env, const void *src_env) {
+    CloneWork *work = clone_work;
+    int64_t len = clone_len, cap = clone_cap;
+    int on_heap = clone_on_heap;
+    clone_work = NULL;
+    clone_len = clone_cap = 0;
+    clone_on_heap = 0;
+    fn(copy_env, src_env);
+    clone_work = work;
+    clone_len = len;
+    clone_cap = cap;
+    clone_on_heap = on_heap;
 }
 
 static void clone_heap_contents(char *copy, const int32_t *entries, int64_t count,

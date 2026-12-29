@@ -35,6 +35,11 @@ pub enum MirConst {
     /// (`MirType::Container`). Codegen turns it into the offsets of what each
     /// element owns; it never becomes a runtime value itself.
     Elem(MirType),
+    /// What a closure environment owns in one capture slot of this type:
+    /// the slot's share of the environment's own entry list, which lists a
+    /// captured `Link?` where an element's list doesn't. Expanded like
+    /// `Elem`.
+    CaptureSlot(MirType),
 }
 
 impl MirConst {
@@ -429,6 +434,14 @@ impl FunctionRef {
     /// Is this a call of the native operation `name`?
     pub fn is_native(&self, name: &str) -> bool {
         self.callee.is_native(name)
+    }
+
+    /// A copy of a closure: a written `.clone()` (`rask_closure_clone`) or
+    /// the compiler's own, which runs no clone the program wrote
+    /// (`rask_closure_copy`). Either is a second environment running the
+    /// same body.
+    pub fn copies_closure(&self) -> bool {
+        self.is_native("rask_closure_clone") || self.is_native("rask_closure_copy")
     }
 
     /// The native operation called, if that's what this is.

@@ -6267,7 +6267,7 @@ impl<'a> MirLowerer<'a> {
                     return false;
                 }
                 if let ExprKind::Closure { params, body, .. } = &e.kind {
-                    found = self.collect_free_vars(body, params).iter().any(|(n, ..)| n == name);
+                    found = self.collect_free_vars(body, params).iter().any(|v| v.name == *name);
                 }
                 !found
             });
@@ -12588,7 +12588,7 @@ impl<'a> MirLowerer<'a> {
     /// `offset`, each through its own type's `clone`. An element that is an
     /// array itself is walked the same way. Monomorphization queued each
     /// element type's clone (`rask_mono::MonoProgram::elem_clones`).
-    fn clone_elems_into(
+    pub(super) fn clone_elems_into(
         &mut self,
         src: &MirOperand,
         dst: crate::LocalId,
@@ -12616,18 +12616,7 @@ impl<'a> MirLowerer<'a> {
                 self.clone_elems_into(&MirOperand::Local(slot), dst, at, inner_mir, inner, *inner_len)?;
                 continue;
             }
-            let key = self.ctx.type_defs.resolve_type_names(checked);
-            let Some(own) = self.ctx.elem_clones.get(&key).copied() else {
-                return Err(LoweringError::InvalidConstruct(format!(
-                    "array clone: no `clone` was queued for element type `{key:?}`"
-                )));
-            };
-            let cloned = self.builder.alloc_temp(elem.clone());
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
-                dst: Some(cloned),
-                func: self.ctx.call_func(own),
-                args: vec![MirOperand::Local(slot)],
-            }));
+            let cloned = self.clone_one(slot, checked, elem)?;
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
                 addr: dst,
                 offset: at,
@@ -12637,6 +12626,34 @@ impl<'a> MirLowerer<'a> {
             }));
         }
         Ok(())
+    }
+
+    /// A clone of `value`, one element or part of type `checked`, through
+    /// its own `clone`: the one queued for its type (`elem_clones`), or for
+    /// a closure the runtime's copy, which runs the closure's clone function.
+    pub(super) fn clone_one(
+        &mut self,
+        value: crate::LocalId,
+        checked: &rask_types::Type,
+        ty: &MirType,
+    ) -> Result<crate::LocalId, LoweringError> {
+        let checked = &self.ctx.type_defs.clone_as(checked);
+        let func = if let rask_types::Type::Fn { .. } = checked {
+            FunctionRef::copying("rask_closure_clone")
+        } else {
+            let key = self.ctx.type_defs.resolve_type_names(checked);
+            let own = self.ctx.elem_clones.get(&key).copied().ok_or_else(|| {
+                LoweringError::InvalidConstruct(format!("no `clone` was queued for type `{key:?}`"))
+            })?;
+            self.ctx.call_func(own)
+        };
+        let cloned = self.builder.alloc_temp(ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: Some(cloned),
+            func,
+            args: vec![MirOperand::Local(value)],
+        }));
+        Ok(cloned)
     }
 
     /// Method call on `any Interface` -> vtable dispatch.

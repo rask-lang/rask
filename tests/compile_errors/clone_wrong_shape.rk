@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `x.clone()` is a copy of `x`, and a struct's derived clone and a `Vec`'s
+// clone call each part's own `clone` that way, so a type's own `clone` is
+// `func clone(self) -> Self`. A `clone` answering i64 made a holder's clone
+// print and then segfault, an extra parameter failed Cranelift's verifier,
+// and a static `clone()` was called anyway (#2530).
+
+struct AnswersInt { v: Vec<i64> }
+extend AnswersInt {
+    // ERROR: answers i64, not AnswersInt [E1013]
+    func clone(self) -> i64 { return 5 }
+}
+
+struct TakesArg { v: Vec<i64> }
+extend TakesArg {
+    // ERROR: an extra parameter [E1013]
+    func clone(self, extra: string) -> TakesArg { return TakesArg(v: Vec.new()) }
+}
+
+struct NoSelf { v: Vec<i64> }
+extend NoSelf {
+    // ERROR: no `self` to copy [E1013]
+    func clone() -> NoSelf { return NoSelf(v: Vec.new()) }
+}
+
+struct Mutates { v: Vec<i64> }
+extend Mutates {
+    // ERROR: a copy only borrows the value [E1013]
+    func clone(mutate self) -> Mutates { return Mutates(v: Vec.new()) }
+}
+
+enum Consumes {
+    One
+    Two
+
+    // ERROR: a copy leaves the value where it was [E1013]
+    func clone(take self) -> Consumes { return self }
+}
+
+struct Fine { v: Vec<i64> }
+extend Fine {
+    func clone(self) -> Fine { return Fine(v: self.v.clone()) }
+}
+
+// A block for an interface whose `clone` answers its box still writes the
+// type's own clone: the box's slot runs that and boxes the copy (TR11).
+interface Copies {
+    func clone(self) -> any Copies
+}
+struct Boxed { v: Vec<i64> }
+Boxed implements Copies {
+    // ERROR: answers the box, not Boxed [E1013]
+    func clone(self) -> any Copies { return Boxed(v: Vec.new()) }
+}
+
+interface Grows {
+    func size(self) -> i64
+}
+struct Bag { public n: i64 }
+Bag implements Grows {
+    func size(self) -> i64 { return self.n }
+}
+
+// A box holder whose `clone` takes `self`: cloning it inside an optional
+// also reported "`Wrap` can't be cloned" at line 1, column 1, from the
+// optional's generated clone (#2532).
+struct Wrap { public b: any Grows }
+extend Wrap {
+    // ERROR: a copy leaves the value where it was [E1013]
+    public func clone(take self) -> Wrap { return self }
+}
+
+func main() {
+    let m: Wrap? = Wrap(b: Bag(n: 1))
+    // ERROR: the copy would share the box [E0965]
+    let m2 = m.clone()
+    println("{m2!.b.size()}")
+}
