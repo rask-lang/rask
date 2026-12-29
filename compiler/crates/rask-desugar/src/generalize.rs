@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-//! Generalizing an inferred parameter whose only constraint is an operator.
+//! Generalizing a method's inferred parameter whose only constraint is an
+//! operator.
 //!
-//! Workaround: `type.gradual/GC1` now says an untyped parameter takes each
-//! caller's type, checked as one copy per set of argument types (#1540). Until
-//! copies are built, this keeps `func double(x) { x * 2 }` working at two types
-//! by writing `<T: Numeric>(x: T) -> T`. Delete it when copies land.
+//! Workaround, for methods only: `type.gradual/GC1` says an untyped parameter
+//! takes each caller's type, checked as one copy per set of argument types.
+//! The checker makes those copies for free functions (`checker/gradual.rs`),
+//! not yet for methods (#2585). Until it does, this keeps
+//! `func twice(self, k) { k * 2 }` working at two types by writing
+//! `<T: Numeric>(k: T) -> T`. Delete it when methods get copies.
 //!
 //! What existed was IN2 and nothing else. An omitted parameter type became one
 //! type variable shared by the whole program, so whatever pinned it first won:
@@ -47,11 +50,11 @@ use rask_ast::expr::{BinOp, Expr, ExprKind, UnaryOp};
 use rask_ast::stmt::{Stmt, StmtKind};
 use rask_ast::NodeId;
 
-/// Give every generalizable inferred parameter a type parameter and a bound.
-pub fn generalize_inferred_params(decls: &mut [Decl]) {
+/// Give every generalizable inferred parameter of a method a type parameter
+/// and a bound. Free functions get copies instead.
+pub fn generalize_inferred_method_params(decls: &mut [Decl]) {
     for decl in decls.iter_mut() {
         match &mut decl.kind {
-            DeclKind::Fn(f) => generalize_fn(f),
             DeclKind::Struct(s) => s.methods.iter_mut().for_each(generalize_fn),
             DeclKind::Enum(e) => e.methods.iter_mut().for_each(generalize_fn),
             DeclKind::Impl(i) => i.methods.iter_mut().for_each(generalize_fn),

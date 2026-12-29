@@ -148,7 +148,7 @@ fn checker_method_arms(crates: &Path) -> Vec<String> {
     const NOT_METHOD_TABLES: &[(&str, &str)] = &[
         ("removed_string_method", "names methods `string` doesn't have, to say why"),
         ("closest_type_name", "other languages' type names, to suggest Rask's"),
-        ("check_call", "builtin free functions (`panic`, `todo`), not methods"),
+        ("check_call_inner", "builtin free functions (`panic`, `todo`), not methods"),
         ("resolve_shared_method", "checks on top of sync.rk's declarations that a signature can't state (#1561)"),
     ];
     let mut out = Vec::new();

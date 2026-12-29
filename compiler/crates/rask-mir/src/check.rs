@@ -122,6 +122,12 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
         if let Some(h) = func.loop_items.iter().find(|h| h.local == p.root) {
             return Some(Lender::LoopItem { collection: h.collection.clone(), loop_at: h.at });
         }
+        // `o!` or `o ?? x` of a capture is the capture's: the frame that
+        // built the closure still holds it (`|mutate w| w.push(o!)`). A task
+        // that hands it on carries `o` instead, so its captures aren't here.
+        if func.borrowed_captures.iter().any(|c| c.local == p.root) {
+            return lender(func, p.root, handing_on);
+        }
         // A resource bound out of a `mutate` parameter may be given away
         // if a new one is put back on every path; `lent_parts`
         // checks that (E0994). So may the whole value under a second name
@@ -380,7 +386,8 @@ pub enum Finding {
     /// `given` handed to a new owner (or freed, `freed`) while `holder`, a
     /// closure or sequence that points at it, is still used later.
     PointedAtGiven { given: String, freed: bool, holder: Option<String>, at: Span },
-    PointedAtChanged { changed: String, holder: Option<String>, at: Span },
+    /// `in_body`: the change is in a `for` body run by the sequence.
+    PointedAtChanged { changed: String, holder: Option<String>, in_body: bool, at: Span },
     /// A task that borrows its frame and the code before its join touch
     /// one variable, and the side at `at` writes it; `other_writes`: the
     /// side at `other_at` writes it too.
@@ -720,9 +727,23 @@ impl Frame<'_> {
         let l = uses::operand_local(op)?;
         let l = self.root.get(&l).copied().unwrap_or(l);
         let part = self.rebound.get(&l).copied().unwrap_or(l);
-        // Only a part a pattern named (`Bag(items, n)`). What `r!` or
-        // `s.c!` reads out is handed on where it is bound: `mut w = r!`
-        // would be a writable copy sharing the caller's heap fields (#2150).
+        // A capture's payload read inside the closure (`let x = o!`, `let x
+        // = o ?? d`) is the capture's under a new name, as `let x = h.v` is
+        // a view of `h`: reading it hands nothing on, handing `x` on later
+        // is reported as handing on `o`. `mut w = o!` isn't rebound
+        // (`mut_joins`), so it still hands the payload on. Not a resource:
+        // `x` would be one the closure must consume, and `let x = o ?? Conn(…)`
+        // is the capture's on one path and a fresh one on the other.
+        let resource = matches!(self.func.moving_locals.get(&part), Some(rask_check::MoveCause::Resource { .. }));
+        let of_capture = !resource
+            && self.func.parts.iter().any(|p| p.local == part && self.func.borrowed_captures.iter().any(|c| c.local == p.root));
+        if of_capture {
+            return lender(self.func, part, true).is_some().then_some(part);
+        }
+        // Otherwise only a part a pattern named (`Bag(items, n)`). What `r!`
+        // or `s.c!` of a loop item or parameter reads out is handed on where
+        // it is bound: `mut w = r!` would be a writable copy sharing the
+        // caller's heap fields (#2150).
         if !self.named(part) {
             return None;
         }
@@ -2208,6 +2229,7 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         let mut below = unwrapped;
         let mut at = Some(0u32);
         let mut block: Option<(LocalId, Option<u32>)> = None;
+        let mut placed: Option<String> = None;
         loop {
             match def_of(cur) {
                 Some(MirStmtKind::Assign { rvalue: MirRValue::Field { base: MirOperand::Local(b), byte_offset, .. }, .. }) => {
@@ -2243,6 +2265,11 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
                 // where it sits.
                 Some(MirStmtKind::BindPlace { addr, .. }) => {
                     below = true;
+                    // Held by the array's own bytes: an element of a fixed
+                    // array, not a copy of one being walked.
+                    if let Some(h) = func.holds.iter().find(|h| h.part.is_some() && h.binding.as_ref().is_some_and(|(b, _)| *b == cur)) {
+                        placed = Some(h.collection.clone());
+                    }
                     at = None;
                     cur = *addr;
                 }
@@ -2262,7 +2289,18 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         if !below {
             return None;
         }
-        let lender = frame.lender(cur, true)?;
+        // `with c[0] as s`, `for mutate s in c` over a fixed array `c` this
+        // frame owns: `s` is the element where it sits. The array frees each
+        // element whole when it goes, so a part handed on out of `s` would
+        // be freed again (#2527). A lent array is the lender's case below.
+        let lender = match frame.lender(cur, true) {
+            Some(lender) => lender,
+            None if placed.is_some() => {
+                let container = placed.unwrap_or_default();
+                return Some((path, Holder::Element { container, kind: crate::check::error::Holds::Array }, cur, None));
+            }
+            None => return None,
+        };
         let (place, at) = block.unwrap_or((cur, at));
         Some((path, Holder::Lent { root: frame.name_of(cur), lender }, place, at))
     };

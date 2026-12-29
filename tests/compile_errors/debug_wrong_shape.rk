@@ -6,19 +6,19 @@
 
 struct TakesArg { a: i64 }
 extend TakesArg {
-    // ERROR: an extra parameter [E1008]
+    // ERROR: an extra parameter [E1009]
     func debug(self, n: i64) -> string { return "odd{n}" }
 }
 
 struct AnswersInt { a: i64 }
 extend AnswersInt {
-    // ERROR: answers i64 [E1008]
+    // ERROR: answers i64 [E1009]
     func debug(self) -> i64 { return 77 }
 }
 
 struct Mutates { a: i64 }
 extend Mutates {
-    // ERROR: rendering only borrows the value [E1008]
+    // ERROR: rendering only borrows the value [E1009]
     func debug(mutate self) -> string { return "m" }
 }
 
@@ -26,7 +26,7 @@ enum Consumes {
     One
     Two
 
-    // ERROR: rendering only borrows the value [E1008]
+    // ERROR: rendering only borrows the value [E1009]
     func debug(take self) -> string { return "c" }
 }
 
@@ -39,7 +39,7 @@ struct ForOther { a: i64 }
 // `debug`. It was let through, and a derived debug of a struct holding a
 // `ForOther` rendered the part as "odd0".
 ForOther implements Shows {
-    // ERROR: an extra parameter [E1008]
+    // ERROR: an extra parameter [E1009]
     func debug(self, n: i64) -> string { return "odd{n}" }
 }
 

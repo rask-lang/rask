@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: handing on an optional's payload, then reading it again (#2489)
+//
+// `o!` and `o ?? fallback` read the payload out of `o`. Handing that on moves
+// it, so `o` is empty afterwards. A `mutate` parameter's payload is the
+// caller's, so it can't be handed on at all, `??` included, the same as
+// `o!`. Each function below handed on one value twice, or gave the caller
+// back an empty optional, and native freed it twice.
+
+import memory.Heap
+
+struct Bag { items: Vec<i64> }
+struct Item { n: i64 }
+
+func eat(take b: Bag) {
+    println("ate {b.items.len()}")
+}
+
+func eat_item(take h: Heap<Item>) {
+    ensure drop(h)
+    println("ate {h.n}")
+}
+
+func pick() -> bool { return true }
+
+func coalesced_twice() {
+    let o: Bag? = Bag(items: [1])
+    eat(o ?? Bag(items: []))
+    // ERROR: the payload went to the first `eat` [E0959]
+    eat(o ?? Bag(items: []))
+}
+
+func through_if() {
+    let o: Bag? = Bag(items: [2])
+    eat(if pick() { o! } else { Bag(items: []) })
+    // ERROR: the payload may have gone to the first `eat` [E0959]
+    eat(o!)
+}
+
+func fallback_forced() {
+    let o: Bag? = none
+    let p: Bag? = Bag(items: [6])
+    eat(o ?? p!)
+    // ERROR: the fallback's payload went to the first `eat` [E0959]
+    eat(p!)
+}
+
+func heap_payload_twice() {
+    let o: Heap<Item>? = Heap(Item(n: 3))
+    eat_item(o!)
+    // ERROR: the box went to the first `eat_item` [E0959]
+    eat_item(o!)
+}
+
+func coalesced_from_mutate(mutate o: Bag?) {
+    // ERROR: the caller gets `o` back empty [E0899]
+    eat(o ?? Bag(items: []))
+}
+
+func forced_from_mutate(mutate o: Bag?) {
+    // ERROR: the payload is the caller's [E0899]
+    eat(o!)
+    o = Bag(items: [4])
+}
+
+func main() {
+    coalesced_twice()
+    through_if()
+    fallback_forced()
+    heap_payload_twice()
+    mut o: Bag? = Bag(items: [5])
+    coalesced_from_mutate(mutate o)
+    forced_from_mutate(mutate o)
+}

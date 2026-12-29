@@ -1004,6 +1004,20 @@ fn nominal_hint_only_for_wrapped_type() {
 /// test, so on a field that holds that type and others (`result: IoError` on
 /// `i64 or IoError`) it is a real question and compiles. Only a field of
 /// exactly that type makes the test empty.
+/// E0868 in a `for` loop over a sequence that reads the changed variable says
+/// to find the items first; the same change read by anything else is the
+/// plain "changed while `f` still reads it".
+#[test]
+fn e0868_says_loop_only_when_the_walked_sequence_reads_it() {
+    let (failed, out) = compile_error_output("sequence_loop_change_wording.rk");
+    assert!(failed, "the fixture has to fail to check:\n{out}");
+    assert!(out.contains("error[E0868]: `seen` changed in a loop over the sequence, which reads it"), "{out}");
+    assert!(out.contains(".to_vec()"), "the loop wording names the fix:\n{out}");
+    assert!(out.contains("error[E0868]: `v` changed while `f` still reads it"), "no loop at all:\n{out}");
+    assert!(out.contains("error[E0868]: `u` changed while `g` still reads it"), "the reader isn't the sequence:\n{out}");
+    assert_eq!(out.matches("in a loop over").count(), 1, "{out}");
+}
+
 #[test]
 fn a_type_that_tests_nothing_in_a_field_pattern_is_its_own_error() {
     let (failed, out) = compile_error_output("pattern_field_type.rk");
@@ -3912,6 +3926,24 @@ fn check_output_with(source: &str, flags: &[&str]) -> String {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     format!("{}{}", stdout, stderr)
+}
+
+// A boxed value has no single `Self`, so an interface `clone(self) -> Self`
+// can't be called through `any` (TR2). The fix is the interface clone that
+// returns the box itself, so the error has to name it, not only say no (#2550).
+#[test]
+fn a_self_clone_through_a_box_points_at_the_boxed_clone() {
+    let out = check_output(
+        "interface Named {\n    func name(self) -> string\n    func clone(self) -> Self\n}\n\
+         struct Dog { n: i64 }\n\
+         Dog implements Named {\n    func name(self) -> string { return \"dog\" }\n    func clone(self) -> Dog { return Dog(n: self.n) }\n}\n\
+         func main() {\n    let d: any Named = Dog(n: 1)\n    let e = d.clone()\n}\n",
+    );
+    assert!(out.contains("E0332"), "expected E0332, got:\n{out}");
+    assert!(
+        out.contains("func clone(self) -> any Named"),
+        "the fix should name the boxed clone, got:\n{out}"
+    );
 }
 
 // Starting a thread or handing work to a pool returns at once, but `spawn` was
@@ -8369,7 +8401,7 @@ fn error_closure_consumes_borrowed_capture() {
 fn error_carrying_closure_consumes_capture() {
     let (failed, out) = compile_error_output("closure_consumes_capture.rk");
     assert!(failed, "{}", out);
-    assert_eq!(out.matches("error[E0891]").count(), 2, "{}", out);
+    assert_eq!(out.matches("error[E0891]").count(), 3, "{}", out);
     assert_eq!(out.matches("error[E0907]").count(), 1, "{}", out);
     assert!(out.contains("`b.clone()`"), "a non-linear capture can offer a copy: {}", out);
 }

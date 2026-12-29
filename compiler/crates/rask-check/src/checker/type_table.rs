@@ -9,7 +9,7 @@ use rask_ast::ty::TypeExpr;
 use rask_types::{MethodSig, SelfParam, TypeDef};
 use super::errors::{KeyFix, TypeError};
 
-use rask_types::{GenericArg, Type, TypeId, TypeVarId};
+use rask_types::{ArrayLen, GenericArg, Type, TypeId, TypeVarId};
 use rask_resolve::PackageId;
 
 /// What keeps a value on its task. See `TypeTable::task_bound`.
@@ -328,6 +328,10 @@ pub struct TypeTable {
     /// `where` bounds (type-param name → required interface names) that must hold
     /// for the conformance, checked per instantiation.
     pub(super) conformance_conditions: HashMap<(TypeId, InterfaceIdent), Vec<(String, Vec<TypeExpr>)>>,
+    /// The header a conformance was declared on, when it names a concrete
+    /// argument: `Pair<string> implements Marker` holds for `Pair<string>`
+    /// only. (patterns as written, the header's own parameter names.)
+    pub(super) conformance_headers: HashMap<(TypeId, ConformanceKey), Vec<(Vec<TypeExpr>, Vec<String>)>>,
     /// XC4/XC5: which package's `extend` block each method on a type came from,
     /// and which block that was. `(TypeId, method name) → [(package, impl decl)]`.
     ///
@@ -392,6 +396,21 @@ pub struct TypeTable {
     /// Deliberately not `type_names`: a name that resolves there becomes
     /// `Type::Named(id)` in a signature, and `f64` has to stay `Type::F64`.
     pub(super) primitive_ids: HashMap<String, TypeId>,
+    /// OC1: the types whose written `eq` cancelled a derived `hash` or
+    /// `compare`, so a use of the missing one can say why (OC2).
+    pub(super) eq_cancels: HashMap<TypeId, EqCancels>,
+}
+
+/// OC1: what a type's written `eq` took away. An entry exists only where the
+/// fields would have given the type that method.
+#[derive(Debug, Clone)]
+pub struct EqCancels {
+    /// The written `eq`.
+    pub eq_at: rask_ast::Span,
+    /// Each cancelled method, with the stdlib interface that requires it.
+    /// A use of any method that interface declares (`<` reads `lt`, which
+    /// Comparable declares over `compare`) was cancelled with it.
+    pub cancelled: Vec<(TypeId, &'static str)>,
 }
 
 impl TypeTable {
@@ -429,6 +448,7 @@ impl TypeTable {
             assoc_bindings: HashMap::new(),
             conformance_spans: HashMap::new(),
             conformance_conditions: HashMap::new(),
+            conformance_headers: HashMap::new(),
             declared_at: HashMap::new(),
             layout_types: std::collections::HashSet::new(),
             declared_types: HashMap::new(),
@@ -448,6 +468,7 @@ impl TypeTable {
             conformance_methods: HashMap::new(),
             builtin_methods: std::collections::HashSet::new(),
             conformers_by_pair: HashMap::new(),
+            eq_cancels: HashMap::new(),
         };
         table.register_builtins();
         table
@@ -509,6 +530,7 @@ impl TypeTable {
         let option_id = self.register_type(TypeDef::Enum {
             name: "Option".to_string(),
             type_params: vec!["T".to_string()],
+            comptime_params: Vec::new(),
             variants: vec![
                 ("Some".to_string(), vec![Type::Var(TypeVarId(0))]),
                 ("None".to_string(), vec![]),
@@ -527,6 +549,7 @@ impl TypeTable {
         let result_id = self.register_type(TypeDef::Enum {
             name: "Result".to_string(),
             type_params: vec!["T".to_string(), "E".to_string()],
+            comptime_params: Vec::new(),
             variants: vec![
                 ("Ok".to_string(), vec![Type::Var(TypeVarId(0))]),
                 ("Err".to_string(), vec![Type::Var(TypeVarId(1))]),
@@ -549,6 +572,7 @@ impl TypeTable {
         let ordering = self.register_type(TypeDef::Enum {
             name: "Ordering".to_string(),
             type_params: vec![],
+            comptime_params: Vec::new(),
             variants: rask_stdlib::ORDERING_VARIANTS
                 .iter()
                 .map(|v| (v.to_string(), vec![]))
@@ -1951,7 +1975,7 @@ impl TypeTable {
         if candidates.len() < 2 && !settled {
             return candidates.first().copied();
         }
-        candidates.into_iter().find(|m| self.header_fits(m, id, args))
+        candidates.into_iter().find(|m| self.header_fit(m, id, args) == Fit::Yes)
     }
 
     /// Whether header pattern `p` of `sig`'s block lets in only some
@@ -2127,12 +2151,19 @@ impl TypeTable {
 
     /// GT3: every applied form of `iface` this type conforms to.
     pub fn applied_conformances(&self, type_id: TypeId, iface: &InterfaceIdent) -> Vec<TypeExpr> {
+        self.applied_conformances_at(&Type::Named(type_id), type_id, iface)
+    }
+
+    /// `applied_conformances` counting only the declarations whose header
+    /// fits the instance `ty`: `Tag<string> implements Add<i64>` gives
+    /// `Tag<bool>` no `+`.
+    pub fn applied_conformances_at(&self, ty: &Type, type_id: TypeId, iface: &InterfaceIdent) -> Vec<TypeExpr> {
         self.conformances
             .get(&type_id)
             .map(|set| {
                 let mut v: Vec<TypeExpr> = set
                     .iter()
-                    .filter(|k| k.iface == *iface)
+                    .filter(|k| k.iface == *iface && self.header_admits(ty, type_id, k))
                     .map(|k| k.applied.clone())
                     .collect();
                 v.sort_by_key(|k| k.to_string());
@@ -2159,7 +2190,8 @@ impl TypeTable {
     /// before the two compare; the plain lookup never did, and every bound
     /// like `T: Render<U>` failed for a generic type (#1759).
     pub fn declares_conformance_at(&self, ty: &Type, type_id: TypeId, interface: &TypeExpr) -> bool {
-        if self.declares_conformance(type_id, interface) {
+        let iface = self.written_interface_ident(interface);
+        if self.declares_conformance_filtered(type_id, iface, interface, &|k| self.header_admits(ty, type_id, k)) {
             return true;
         }
         if interface.args().is_empty() {
@@ -2185,7 +2217,7 @@ impl TypeTable {
         let map = self.own_arg_map(ty, type_id);
         let Some(set) = self.conformances.get(&type_id) else { return false };
         set.iter()
-            .filter(|k| k.iface == *iface)
+            .filter(|k| k.iface == *iface && self.header_admits(ty, type_id, k))
             .any(|k| self.conformance_args(k, &map).is_some_and(|declared| declared == asked))
     }
 
@@ -2313,9 +2345,11 @@ impl TypeTable {
 
     /// Does the type build itself from a number literal through the stdlib's
     /// `FromLiteral<f64>` (`float`) or `FromLiteral<i64>` (type.primitives/L9)?
-    pub fn builds_from_literal(&self, type_id: TypeId, float: bool) -> bool {
+    /// `ty` is the instance the literal lands in: `Tag<string> implements
+    /// FromLiteral<i64>` builds no `Tag<bool>`.
+    pub fn builds_from_literal(&self, ty: &Type, type_id: TypeId, float: bool) -> bool {
         let iface = self.stdlib_interface_ident("FromLiteral");
-        self.declares_conformance_to(type_id, iface, &Self::from_literal_interface(float))
+        self.declares_conformance_to_at(ty, type_id, iface, &Self::from_literal_interface(float))
     }
 
     /// The conversion `FromLiteral` requires, read from its declaration in
@@ -2361,15 +2395,39 @@ impl TypeTable {
         iface: InterfaceIdent,
         interface: &TypeExpr,
     ) -> bool {
+        self.declares_conformance_filtered(type_id, iface, interface, &|_| true)
+    }
+
+    /// `declares_conformance_to` for the instance `ty`.
+    pub fn declares_conformance_to_at(
+        &self,
+        ty: &Type,
+        type_id: TypeId,
+        iface: InterfaceIdent,
+        interface: &TypeExpr,
+    ) -> bool {
+        self.declares_conformance_filtered(type_id, iface, interface, &|k| self.header_admits(ty, type_id, k))
+    }
+
+    /// `declares_conformance_to` counting only the declarations `admits`
+    /// lets through: the ones whose header fits the instance asked about.
+    fn declares_conformance_filtered(
+        &self,
+        type_id: TypeId,
+        iface: InterfaceIdent,
+        interface: &TypeExpr,
+        admits: &dyn Fn(&ConformanceKey) -> bool,
+    ) -> bool {
         let Some(set) = self.conformances.get(&type_id) else {
             return false;
         };
+        let set: Vec<&ConformanceKey> = set.iter().filter(|k| admits(k)).collect();
         // GT3: `Mul` asks whether any applied form is declared; `Mul<f64>` asks
         // for that one. The canonical key fills in defaults and `Self`, so a
         // bare header and its written-out equivalent agree.
         if !interface.args().is_empty() {
             let key = self.applied_key_for(iface.clone(), interface, &self.type_name(type_id));
-            if set.contains(&key) {
+            if set.contains(&&key) {
                 return true;
             }
         } else if set.iter().any(|k| k.iface == iface) {
@@ -2419,6 +2477,42 @@ impl TypeTable {
         interface: &TypeExpr,
     ) -> Option<&Vec<(String, Vec<TypeExpr>)>> {
         self.conformance_conditions.get(&(type_id, self.written_interface_ident(interface)))
+    }
+
+    /// Record the header a conformance was declared on: the instance's
+    /// patterns (`Pair<string> implements Marker`), or none when the header
+    /// is distinct bare parameters and holds for every instance.
+    pub fn record_conformance_header(
+        &mut self,
+        type_id: TypeId,
+        interface: &TypeExpr,
+        patterns: Vec<TypeExpr>,
+        header_params: Vec<String>,
+    ) {
+        let key = self.applied_conformance_key(interface, &self.type_name(type_id));
+        self.conformance_headers.entry((type_id, key)).or_default().push((patterns, header_params));
+    }
+
+    /// Does the declaration filed as `key` hold for `ty`? Its conformance
+    /// used to be filed under the base type alone, so `Pair<string>
+    /// implements Marker` made `Pair<i64>` a `Marker` too, and a bound on
+    /// the interface ran another instance's method on it (#2545).
+    ///
+    /// An argument still being inferred fits: a bound is checked again once
+    /// literals default, and so is a box. A type parameter doesn't: nothing
+    /// says a `Pair<T>` is a `Pair<string>`.
+    fn header_admits(&self, ty: &Type, type_id: TypeId, key: &ConformanceKey) -> bool {
+        let Some(headers) = self.conformance_headers.get(&(type_id, key.clone())) else {
+            return true;
+        };
+        let args = match ty {
+            Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => args.as_slice(),
+            _ => return true,
+        };
+        if args.iter().any(|GenericArg::Type(t)| t.has_unsolved_var()) {
+            return true;
+        }
+        headers.iter().any(|(patterns, header_params)| self.patterns_fit(patterns, header_params, type_id, args) == Fit::Yes)
     }
 
     /// Check if a name is registered.
@@ -2563,7 +2657,7 @@ impl TypeTable {
         methods
             .iter()
             .filter(|m| m.self_param == SelfParam::Take && m.is_public)
-            .filter(|m| self.header_fits(m, id, &args))
+            .filter(|m| self.header_fit(m, id, &args) != Fit::No)
             .flat_map(|m| {
                 let call = format!("{}.{}({})", name, m.name, if m.params.is_empty() { "" } else { "…" });
                 // The method's types are spelled with its `extend` header's
@@ -2587,34 +2681,82 @@ impl TypeTable {
             .collect()
     }
 
-    /// Whether the receiver arguments `args` (names resolved) fit the header
-    /// of the `extend` block that declared `sig`. A concrete part has to be
-    /// the argument; a parameter binds anything.
-    pub fn header_fits(&self, sig: &MethodSig, base: TypeId, args: &[GenericArg]) -> bool {
-        if sig.owner_patterns.is_empty() {
-            return true;
+    /// Whether the receiver arguments `args` (names resolved, variables
+    /// applied) fit the header of the `extend` block that declared `sig`. A
+    /// concrete part has to be the argument; a parameter binds anything.
+    /// `Open` when the answer waits on an inference variable: `Two<string, B>`
+    /// against a `Two<?, i64>`.
+    pub fn header_fit(&self, sig: &MethodSig, base: TypeId, args: &[GenericArg]) -> Fit {
+        self.patterns_fit(&sig.owner_patterns, &sig.header_params, base, args)
+    }
+
+    /// `header_fit` for a header given by its patterns and parameter names.
+    pub fn patterns_fit(&self, patterns: &[TypeExpr], header_params: &[String], base: TypeId, args: &[GenericArg]) -> Fit {
+        if patterns.is_empty() {
+            return Fit::Yes;
         }
-        if sig.owner_patterns.len() != args.len() {
-            return false;
+        if patterns.len() != args.len() {
+            return Fit::No;
         }
         let params = self.get(base).map(|d| d.type_params().to_vec()).unwrap_or_default();
-        let is_param = |n: &str| sig.header_params.iter().any(|p| p == n) || params.iter().any(|p| p == n);
-        sig.owner_patterns
+        let is_param = |n: &str| header_params.iter().any(|p| p == n) || params.iter().any(|p| p == n);
+        let mut state = FitState::default();
+        let fits = patterns
             .iter()
             .zip(args)
-            .all(|(pattern, GenericArg::Type(actual))| self.pattern_fits(pattern, actual, &is_param))
+            .all(|(pattern, GenericArg::Type(actual))| self.pattern_fits(pattern, actual, &is_param, &mut state));
+        match (fits, state.open) {
+            (false, _) => Fit::No,
+            (true, false) => Fit::Yes,
+            (true, true) => Fit::Open,
+        }
     }
 
     /// One header argument against the receiver's. Compared as written
     /// types, not as their text: `Wrap<[i64; 2]>` and `Wrap<i64?>` used to
     /// look their leaf up as a type *named* `[i64; 2]`, find none, and refuse
     /// every receiver, so the block's methods existed for no instance at all.
-    fn pattern_fits(&self, pattern: &TypeExpr, actual: &Type, is_param: &dyn Fn(&str) -> bool) -> bool {
+    ///
+    /// A parameter binds what it meets, and meets the same type everywhere
+    /// it appears: `Two<A, A>` is not `Two<i64, string>`. Wrappers are taken
+    /// apart, so `Box2<T?>` fits `Box2<i64?>` and not `Box2<i64>`.
+    ///
+    /// `false` is a definite no. `true` with `state.open` set means "fits so
+    /// far, if the variables it met turn out right".
+    fn pattern_fits(
+        &self,
+        pattern: &TypeExpr,
+        actual: &Type,
+        is_param: &dyn Fn(&str) -> bool,
+        state: &mut FitState,
+    ) -> bool {
+        let all = |parts: Vec<(&TypeExpr, &Type)>, state: &mut FitState| {
+            parts.into_iter().all(|(p, a)| self.pattern_fits(p, a, is_param, state))
+        };
+        let bare_param = matches!(pattern, TypeExpr::Named { path, args } if args.is_empty() && path.len() == 1 && is_param(&path[0]));
+        if !bare_param && matches!(actual, Type::Var(_)) {
+            state.open = true;
+            return true;
+        }
         match pattern {
+            TypeExpr::Named { path, .. } if bare_param => {
+                let actual = self.resolve_type_names(actual);
+                match state.binds.get(&path[0]) {
+                    Some(bound) if *bound == actual => true,
+                    Some(bound) if bound.has_unsolved_var() || actual.has_unsolved_var() => {
+                        state.open = true;
+                        true
+                    }
+                    Some(_) => false,
+                    None => {
+                        state.binds.insert(path[0].clone(), actual);
+                        true
+                    }
+                }
+            }
             TypeExpr::Tuple(parts) => {
                 let Type::Tuple(elems) = actual else { return false };
-                parts.len() == elems.len()
-                    && parts.iter().zip(elems).all(|(p, a)| self.pattern_fits(p, a, is_param))
+                parts.len() == elems.len() && all(parts.iter().zip(elems).collect(), state)
             }
             TypeExpr::Named { path, args } if !args.is_empty() => {
                 let (head, actual_args) = match actual {
@@ -2624,16 +2766,37 @@ impl TypeTable {
                 };
                 head.trim() == path.join(".")
                     && args.len() == actual_args.len()
-                    && args
-                        .iter()
-                        .zip(actual_args)
-                        .all(|(p, GenericArg::Type(a))| self.pattern_fits(p, a, is_param))
+                    && all(args.iter().zip(actual_args.iter().map(|GenericArg::Type(a)| &**a)).collect(), state)
             }
-            // A part that names a parameter (`T`, `[T; 2]`, `T?`) binds
+            TypeExpr::Optional(inner) => {
+                actual.as_option().is_some_and(|a| self.pattern_fits(inner, a, is_param, state))
+            }
+            TypeExpr::Result { ok, err } => match actual {
+                Type::Result { ok: a_ok, err: a_err } if **a_err != Type::None => {
+                    self.pattern_fits(ok, a_ok, is_param, state) && self.pattern_fits(err, a_err, is_param, state)
+                }
+                _ => false,
+            },
+            TypeExpr::Array { elem, len } => {
+                let Type::Array { elem: a_elem, len: a_len } = actual else { return false };
+                let len_fits = match (len.trim().parse::<usize>(), a_len) {
+                    (Ok(n), ArrayLen::Known(m)) => n == *m,
+                    (Ok(_), ArrayLen::Of(_)) => true,
+                    (Err(_), _) => true,
+                };
+                len_fits && self.pattern_fits(elem, a_elem, is_param, state)
+            }
+            // Any other part that names a parameter (a function type) binds
             // whatever is there.
             _ if pattern.mentions(is_param) => true,
-            _ => super::parse_type::resolve_type_expr(pattern, self)
-                .is_ok_and(|t| self.resolve_type_names(&t) == self.resolve_type_names(actual)),
+            _ => match super::parse_type::resolve_type_expr(pattern, self) {
+                Ok(t) if self.resolve_type_names(&t) == self.resolve_type_names(actual) => true,
+                Ok(_) if actual.has_unsolved_var() => {
+                    state.open = true;
+                    true
+                }
+                _ => false,
+            },
         }
     }
 
@@ -2954,6 +3117,15 @@ impl TypeTable {
             && matches!(&m.ret, Type::InterfaceObject { decl: Some(d), .. } if *d == interface)
     }
 
+    /// The `clone` an `any I` box's interface declares. One that returns
+    /// `Self` can't be called through the box: the box has erased the type
+    /// `Self` names (TR2).
+    pub fn boxed_clone(&self, ty: &Type) -> Option<&rask_types::MethodSig> {
+        let Type::InterfaceObject { decl: Some(id), .. } = ty else { return None };
+        let Some(TypeDef::Interface { methods, .. }) = self.get(*id) else { return None };
+        methods.iter().find(|m| m.name == "clone" && m.params.is_empty())
+    }
+
     /// A `clone` the type wrote itself, shaped the way a holder's clone calls
     /// it: `func clone(self) -> Self`. One that takes or mutates `self`,
     /// wants more arguments or returns something else isn't the copy a
@@ -2965,7 +3137,7 @@ impl TypeTable {
     /// `func clone(self) -> Self` on `owner` (type.generics/CL2): the only
     /// `clone` that `x.clone()`, a derived clone and a container's clone can
     /// call, and the one that fills an interface's `func clone(self) -> any I`.
-    /// Another shape is refused where it is written (E1009).
+    /// Another shape is refused where it is written (E1011).
     pub fn clone_shaped(&self, m: &rask_types::MethodSig, owner: TypeId) -> bool {
         m.self_param == rask_types::SelfParam::Value && m.params.is_empty() && self.names_type(&m.ret, owner)
     }
@@ -3736,6 +3908,99 @@ impl TypeTable {
         }
     }
 
+    /// OC1: where `ty`'s written `eq` is, and which derived method it
+    /// cancelled, when `method` is declared by an interface that lost one
+    /// (`hash`; `compare` and the `lt`/`le`/`gt`/`ge` Comparable reads from it).
+    pub fn eq_cancelled(&self, ty: &Type, method: &str) -> Option<(Span, &'static str)> {
+        let id = match ty {
+            Type::Named(id) | Type::Generic { base: id, .. } => *id,
+            _ => return None,
+        };
+        let c = self.eq_cancels.get(&id)?;
+        c.cancelled.iter().find_map(|(iface, lost)| {
+            let Some(TypeDef::Interface { methods, .. }) = self.get(*iface) else { return None };
+            methods.iter().any(|m| m.name == method).then_some((c.eq_at, *lost))
+        })
+    }
+
+    /// OC1 through a field: the type, `ty` itself or one it holds, whose
+    /// written `eq` cancelled `method`, and where that `eq` is. A struct
+    /// holding a `Pt` derives `hash` from `Pt`'s, so it lost one too.
+    pub fn eq_cancel_cause(&self, ty: &Type, method: &str) -> Option<(Type, Span, &'static str)> {
+        let mut seen = HashSet::new();
+        self.eq_cancel_cause_in(ty, method, &mut seen)
+    }
+
+    /// Only asked once `ty` is known to lack `method`, so reading a generic's
+    /// type arguments as held is safe: it picks the explanation, not the
+    /// verdict.
+    fn eq_cancel_cause_in(&self, ty: &Type, method: &str, seen: &mut HashSet<TypeId>) -> Option<(Type, Span, &'static str)> {
+        if let Some((at, lost)) = self.eq_cancelled(ty, method) {
+            return Some((ty.clone(), at, lost));
+        }
+        let mut find = |t: &Type| self.eq_cancel_cause_in(t, method, seen);
+        match ty {
+            Type::Tuple(elems) | Type::Union(elems) => return elems.iter().find_map(&mut find),
+            Type::Array { elem, .. } => return find(elem),
+            Type::Result { ok, err } => return find(ok).or_else(|| find(err)),
+            _ => {}
+        }
+        if let Type::Generic { args, .. } = ty {
+            let held = args.iter().find_map(|a| match a {
+                rask_types::GenericArg::Type(t) => find(t),
+            });
+            if held.is_some() {
+                return held;
+            }
+        }
+        let id = match ty {
+            Type::Named(id) | Type::Generic { base: id, .. } => *id,
+            _ => return None,
+        };
+        if !seen.insert(id) {
+            return None;
+        }
+        let def = self.get(id)?;
+        if !matches!(def, TypeDef::Struct { .. } | TypeDef::Enum { .. }) {
+            return None;
+        }
+        def.held_types().into_iter().find_map(|t| self.eq_cancel_cause_in(t, method, seen))
+    }
+
+    /// OC2: a missing `hash` or `compare` that the type's own `eq` cancelled
+    /// says so, and where that `eq` is. Checked once over the finished error
+    /// list, since a method can come up missing on many paths.
+    pub fn explain_cancelled(&self, error: TypeError) -> TypeError {
+        match error {
+            TypeError::NoSuchMethod { ty, method, span } => match self.eq_cancel_cause(&ty, &method) {
+                Some((cause, eq_at, lost)) => TypeError::EqCancelled {
+                    wanted_by: {
+                        let op = rask_ast::expr::BinOp::ALL
+                            .into_iter()
+                            .find(|op| rask_ast::expr::binary_op_method(*op) == Some(method.as_str()));
+                        let wanted = match op {
+                            _ if method == lost => format!("`{}` is called here", method),
+                            Some(op) => format!("`{}` needs `{}`", op.symbol(), lost),
+                            None => format!("`{}` needs `{}`", method, lost),
+                        };
+                        if cause == ty {
+                            wanted
+                        } else {
+                            format!("{}, and `{}` holds a `{}`", wanted, self.display_type(&ty), self.display_type(&cause))
+                        }
+                    },
+                    method: lost,
+                    ty: cause,
+                    eq_at,
+                    owner: None,
+                    span,
+                },
+                None => TypeError::NoSuchMethod { ty, method, span },
+            },
+            other => other,
+        }
+    }
+
     /// Which advice fits this key type.
     fn map_key_fix(&self, key: &Type) -> KeyFix {
         if matches!(key, Type::F32 | Type::F64) {
@@ -4392,4 +4657,19 @@ enum Spelling {
     Declared,
     /// `Declared`, with a dependency's path in front (`libpkg.Cat`).
     Shown,
+}
+
+/// Whether a receiver fits an `extend` block's header (`TypeTable::header_fit`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    Yes,
+    No,
+    /// Fits if the inference variables it met settle the right way.
+    Open,
+}
+
+#[derive(Default)]
+struct FitState {
+    binds: HashMap<String, Type>,
+    open: bool,
 }

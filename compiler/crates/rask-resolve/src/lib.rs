@@ -66,6 +66,10 @@ pub struct ResolvedProgram {
     /// are the ones made while resolving the body; a name the body reads
     /// that resolves outside the range comes from around it.
     pub body_locals: HashMap<NodeId, std::ops::Range<u32>>,
+    /// The symbols a pattern binds, as a range like `body_locals`: `x` and
+    /// `y` in `Pair(x, y)` by the pattern's id, `b` in `o? as b` by the
+    /// test's.
+    pub pattern_bindings: HashMap<NodeId, std::ops::Range<u32>>,
     /// The variable a `let` or `mut` statement declares, or a `discard`
     /// names, by the statement's id. Kept apart from `resolutions`, which
     /// holds reads.
@@ -101,6 +105,12 @@ pub struct ResolvedProgram {
     /// Each package keeps its own spellings, so the name alone doesn't say
     /// which declaration it is.
     pub link_symbols: HashMap<NodeId, String>,
+    /// The symbols a function's `comptime` parameters bind in its body: `N`
+    /// in `get<comptime N: usize>`, or in an `extend Buf<comptime N>`
+    /// method. A template instance writes the number in where a name
+    /// resolves to one of these, and nowhere else: a local `N` is another
+    /// symbol.
+    pub comptime_params: HashSet<SymbolId>,
     /// The process entry point, by `FnDecl` id: the program's `main` (or
     /// `@entry` function), else a local sub-package's in a `src/` layout. A
     /// dependency's own `main` is an ordinary function.
