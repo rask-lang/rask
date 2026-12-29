@@ -3291,6 +3291,36 @@ impl TypeTable {
         methods.iter().find(|m| m.name == "clone" && m.params.is_empty())
     }
 
+    /// The `clone` an `any I` box's interface inherits, when `I` declares none
+    /// itself: `I`'s name, the parent that declares it, and what it returns. That `clone`
+    /// gives the parent's box or `Self`, never `any I`, so it can't clone this
+    /// box (TR11); `I` has to declare its own.
+    pub fn inherited_clone(&self, ty: &Type) -> Option<(String, String, String)> {
+        let Type::InterfaceObject { decl: Some(id), .. } = ty else { return None };
+        if self.boxed_clone(ty).is_some() {
+            return None;
+        }
+        let mut seen = vec![*id];
+        let mut work = vec![*id];
+        while let Some(at) = work.pop() {
+            let Some(TypeDef::Interface { super_interfaces, .. }) = self.get(at) else { continue };
+            for p in super_interfaces {
+                let Some(pid) = self.parent_interface(at, p) else { continue };
+                if seen.contains(&pid) {
+                    continue;
+                }
+                seen.push(pid);
+                let Some(TypeDef::Interface { name, methods, .. }) = self.get(pid) else { continue };
+                if let Some(m) = methods.iter().find(|m| m.name == "clone" && m.params.is_empty()) {
+                    let own = self.get(*id).map(|d| d.name().to_string()).unwrap_or_default();
+                    return Some((own, name.clone(), self.display_type(&m.ret)));
+                }
+                work.push(pid);
+            }
+        }
+        None
+    }
+
     /// A `clone` the type wrote itself, shaped the way a holder's clone calls
     /// it: `func clone(self) -> Self`. One that takes or mutates `self`,
     /// wants more arguments or returns something else isn't the copy a

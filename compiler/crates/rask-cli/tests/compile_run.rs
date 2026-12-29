@@ -12172,3 +12172,14 @@ fn borrowed_param_given_away_suggests_clone() {
     );
     assert!(field.contains("E0835") && !field.contains(".clone()"), "{field}");
 }
+
+/// Cloning `any Sub` when `Sub` inherits `clone` names the parent it comes
+/// from and says to declare one in `Sub` (#2596).
+#[test]
+fn an_inherited_clone_says_where_it_comes_from() {
+    let (failed, out) = compile_error_output("sub_interface_inherited_clone.rk");
+    assert!(failed, "{out}");
+    assert_eq!(out.matches("error[E0965]").count(), 2, "{out}");
+    assert!(out.contains("declare `func clone(self) -> any Sub` in `Sub`"), "{out}");
+    assert!(out.contains("declare `func clone(self) -> any Tagged` in `Tagged`"), "{out}");
+}

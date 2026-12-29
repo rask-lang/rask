@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A box clones only through a `clone` its own interface declares, returning
+// that same box (type.interfaces/TR11). A sub-interface that inherits `clone`
+// gets the parent's box or `Self` back, so cloning `any Sub` is refused. The
+// error said only that the interface "has no `clone`"; it now names the parent
+// the `clone` comes from and says to declare one in `Sub` (#2596).
+
+interface Boxed {
+    func name(self) -> string
+    func clone(self) -> any Boxed
+}
+
+interface Sub: Boxed {
+    func extra(self) -> i64
+}
+
+interface Named {
+    func name(self) -> string
+    func clone(self) -> Self
+}
+
+interface Tagged: Named {
+    func tag(self) -> i64
+}
+
+// Declaring its own `clone` is the fix.
+interface Fixed: Boxed {
+    func clone(self) -> any Fixed
+}
+
+struct Cat {
+    n: i64
+}
+
+Cat implements Sub {
+    func name(self) -> string {
+        return "cat"
+    }
+    func clone(self) -> Cat {
+        return Cat(n: self.n)
+    }
+    func extra(self) -> i64 {
+        return self.n
+    }
+}
+
+Cat implements Tagged {
+    func tag(self) -> i64 {
+        return self.n
+    }
+}
+
+Cat implements Fixed {}
+
+func main() {
+    let s: any Sub = Cat(n: 1) as any Sub
+    // ERROR: `Sub` inherits `clone` from `Boxed`, which returns `any Boxed` [E0965]
+    let _a = s.clone()
+
+    let t: any Tagged = Cat(n: 2) as any Tagged
+    // ERROR: `Tagged` inherits `clone` from `Named`, which returns `Self` [E0965]
+    let _b = t.clone()
+
+    let f: any Fixed = Cat(n: 3) as any Fixed
+    let c = f.clone()
+    println(c.name())
+}

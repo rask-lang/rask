@@ -919,6 +919,7 @@ impl TypeChecker {
                     method,
                     handle: self.types.display_type(&handle),
                     boxed: matches!(handle, Type::InterfaceObject { .. }),
+                    inherited: self.types.inherited_clone(&settled),
                     span,
                 });
                 return Ok(progress);
