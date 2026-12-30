@@ -286,6 +286,8 @@ fn writes(frame: &Frame, stmt: &MirStmt, edges: &Edges, summary: &GraphWrites) -
             func.func_id().and_then(|id| summary.get(&id)).or(handed)
         }
         MirStmtKind::ClosureCall { closure, .. } => frame.closure_fn.get(closure).and_then(|(f, _)| summary.get(f)),
+        // Freeing the rack frees every node a link on the other side reads.
+        MirStmtKind::Drop { local } if ty(*local).is_some_and(|t| edges.holds_rack(t)) => Some("this frees the rack"),
         _ => None,
     }
 }
@@ -363,22 +365,23 @@ pub(super) fn check(frame: &Frame, program: &Program) -> Vec<Finding> {
                     let (touches, what) = task_side(t.closure);
                     other_touches |= touches;
                     if other_writes.is_none() {
-                        other_writes = what.map(|(w, at)| (w, at.unwrap_or(t.at)));
+                        other_writes = what.map(|(w, at)| (w, at.unwrap_or(t.at), false));
                     }
                     continue;
                 }
             }
             if other_writes.is_none() {
-                other_writes = writes(frame, stmt, edges, &program.graph_writes).map(|w| (w, stmt.span));
+                let freed = matches!(stmt.kind, MirStmtKind::Drop { .. });
+                other_writes = writes(frame, stmt, edges, &program.graph_writes).map(|w| (w, stmt.span, freed));
             }
         }
         if !other_touches {
             continue;
         }
         if let Some((what, at)) = task_writes {
-            found.push(Finding::SharedGraphWrite { what: what.to_string(), at: at.unwrap_or(task.at) });
-        } else if let Some((what, at)) = other_writes {
-            found.push(Finding::SharedGraphWrite { what: what.to_string(), at });
+            found.push(Finding::SharedGraphWrite { what: what.to_string(), freed: false, at: at.unwrap_or(task.at) });
+        } else if let Some((what, at, freed)) = other_writes {
+            found.push(Finding::SharedGraphWrite { what: what.to_string(), freed, at });
         }
     }
     found

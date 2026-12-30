@@ -1405,7 +1405,18 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                          included), is a data race [conc.async/B4]",
                     )
             }
-            SharedGraphWrite { what } => {
+            SharedGraphWrite { what, freed: true } => {
+                Diagnostic::error("a rack is freed while a task beside it reads its nodes".to_string())
+                    .with_code("E0962")
+                    .with_primary(self.span, what.clone())
+                    .with_fix("free the rack after the task's join")
+                    .with_why(
+                        "the task holds links into this rack and reads through them until \
+                         its join. Freeing the rack frees every node those links point at \
+                         [mem.racks/RK16]",
+                    )
+            }
+            SharedGraphWrite { what, freed: false } => {
                 Diagnostic::error("a task that shares a rack with the code beside it changes it".to_string())
                     .with_code("E0962")
                     .with_primary(self.span, what.clone())

@@ -114,3 +114,12 @@ func main() {
     world.apply(h9.join()!)
     println("{y}{c}{k}{n}")
 }
+
+func freed() {
+    mut world: Rack<Entity> = Rack.new()
+    let a = world.insert(Entity(id: 1, health: 1, target: none))
+    let h = ThreadPool.spawn(requires_pool: false) { a.health }
+    // ERROR: freeing the rack frees the node the task reads [E0962]
+    discard world
+    println("{h.join()!}")
+}
