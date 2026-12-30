@@ -148,6 +148,7 @@ go down.
 | [discard_carrier_of_resource.rk](discard_carrier_of_resource.rk) | `discard` on a `Heap<Tok>` or `Vec<Tok>` (E0389). Freeing a value can't consume the resource inside it; a `Heap` of plain data still discards |
 | [generic_frees_resource.rk](generic_frees_resource.rk) | A generic body that frees its `T` with `drop(h)`, `discard t` or `discard v`, called with a resource (E0849). Reported at the call |
 | [generic_render_no_block.rk](generic_render_no_block.rk) | A generic body that renders `{p}` where only `extend Pair<string>` writes `to_string`, called with a `Pair<i64>` (E1015, #2567). Reported at the call, with the render as the second label |
+| [generic_render_where_unmet.rk](generic_render_where_unmet.rk) | A generic body that renders `{t}` where the only block is `extend Tag<U> where U: Copy`, called with a `Tag` of a struct that moves (E1015, #2702). The block used to be taken anyway |
 | [closure_take_resource_unconsumed.rk](closure_take_resource_unconsumed.rk) | `v.consume(\|take c\| println("{c.id}"))` on a `Vec` of resources (E0805). The closure owns `c`, as a `take` parameter does, and only read it |
 | [resource_dropped_by_with_block.rk](resource_dropped_by_with_block.rk) | A `with s.write()` block used as a statement drops the handle its last line makes (E0840, #2357). `let h = with …` compiles |
 | [resource_field_of_unnamed.rk](resource_field_of_unnamed.rk) | `make().id` reads one field off a resource nobody named and drops the rest unclosed (E0840, #2219). Binding it and closing it compiles |
