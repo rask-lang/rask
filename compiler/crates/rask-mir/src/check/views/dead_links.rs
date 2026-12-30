@@ -862,6 +862,23 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         }
         out
     };
+    // The roots of the vectors `l` may hold at `at`: its own, and those of
+    // the variables it was given its value from. A variable given several
+    // values goes by the ones that reach `at`: after `tmp = cur`,
+    // `cur = spare`, `spare = tmp`, a move or capture of `spare` is of
+    // `cur`'s old vector (#3054).
+    let roots_at = |l: LocalId, at: (usize, usize)| -> Vec<LocalId> {
+        let mut out = vec![known.root(l)];
+        for (from, _) in held_from(l, at) {
+            if let Origin::Var(u) = from {
+                let r = known.root(u);
+                if !out.contains(&r) {
+                    out.push(r);
+                }
+            }
+        }
+        out
+    };
 
     // The element a call took out of a container (`v[0] = r2` hands back
     // the old `v[0]`), with the index or key it was taken at, if the call
@@ -971,7 +988,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 let index = index.filter(|_| f.moves_out());
                 for (i, a) in args.iter().enumerate().skip(if index.is_some() { 2 } else { 1 }) {
                     if let (true, Some(v)) = (gives(i), uses::operand_local(a)) {
-                        put_in.push((known.root(v), container, (bi, si), index, elem));
+                        for r in roots_at(v, (bi, si)) {
+                            put_in.push((r, container, (bi, si), index, elem));
+                        }
                     }
                 }
             }
@@ -1966,8 +1985,14 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 let p = frame.place(c.local_id);
                 let (off, len) = if p.dynamic { (0, u32::MAX) } else { (p.off.saturating_add(off), len) };
                 let here = Region { root: known.root(p.root), block: p.block, off, len };
+                // A captured variable given several values empties the
+                // vector it holds when the closure runs (#3054).
+                let held: Vec<Region> = match (p.dynamic, off) {
+                    (false, 0) => roots_at(p.root, at).into_iter().map(|root| Region { root, ..here }).collect(),
+                    _ => vec![here],
+                };
                 for &(v, c, put, _, _) in &put_in {
-                    if c.at.root == here.root && c.at.overlaps(here) && reaches(put, at) {
+                    if held.iter().any(|h| c.at.root == h.root && c.at.overlaps(*h)) && reaches(put, at) {
                         gone.extend(element_racks(v, put, at));
                     }
                 }

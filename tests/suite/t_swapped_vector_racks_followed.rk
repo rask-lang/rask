@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A variable given several values is followed to the value it holds where it
+// is moved or captured (#3054). After a swap, moving or popping the vector
+// that holds no racks leaves the racks in the other one alone.
+import memory.Rack
+
+struct Conn { fd: i64 }
+
+test "pushing the swapped-in empty vector and popping it keeps the rack" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut cur = v
+    mut spare: Vec<Rack<Conn>> = Vec.new()
+    let tmp = cur
+    cur = spare
+    spare = tmp
+    mut o: Vec<Vec<Rack<Conn>>> = Vec.new()
+    o.push(cur)
+    o.pop()
+    assert a.fd == 1
+    assert spare.len() == 1
+}
+
+test "a closure popping the swapped-in empty vector keeps the rack" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 2))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut cur = v
+    mut spare: Vec<Rack<Conn>> = Vec.new()
+    let tmp = cur
+    cur = spare
+    spare = tmp
+    let f = || {
+        let _ = cur.pop()
+    }
+    f()
+    assert a.fd == 2
+    assert spare.len() == 1
+}
+
+test "a vector given back after the push is not the one pushed" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut keep = v
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    mut o: Vec<Vec<Rack<Conn>>> = Vec.new()
+    o.push(w)
+    w = keep
+    o.pop()
+    assert a.fd == 3
+    assert w.len() == 1
+}
