@@ -103,7 +103,8 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
 }
 
 /// The closures that may run when `closure` does: itself, and every closure
-/// it captured, at any depth. A task handed `pulse` may call it.
+/// it captured, at any depth. A task handed `pulse` may call it. A name
+/// that may hold one of several closures stands for all of them.
 pub(super) fn footprint_closures(frame: &Frame, closure: LocalId) -> Vec<LocalId> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
@@ -112,9 +113,13 @@ pub(super) fn footprint_closures(frame: &Frame, closure: LocalId) -> Vec<LocalId
         if !seen.insert(c) {
             continue;
         }
+        if let Some(choices) = frame.fn_choices.get(&c) {
+            work.extend(choices.iter().copied());
+            continue;
+        }
         let Some(&(_, captures)) = frame.closure_fn.get(&c) else { continue };
         out.push(c);
-        work.extend(captures.iter().map(|c| c.local_id).filter(|l| frame.closure_fn.contains_key(l)));
+        work.extend(captures.iter().map(|c| c.local_id).filter(|l| frame.closure_fn.contains_key(l) || frame.fn_choices.contains_key(l)));
     }
     out
 }
@@ -353,9 +358,12 @@ pub(super) fn fresh_and_opaque(fns: &[MirFunction]) -> (HashSet<FuncId>, HashMap
 }
 
 /// Every `return` hands back a closure made in this body (or a copy of
-/// one), capturing no box, whose own body uses no unreadable function value.
+/// one), capturing no box, whose own body uses no unreadable function value,
+/// from a function that takes no `mutate` parameter.
 fn builds_what_it_answers(f: &MirFunction, opaque_use: &HashMap<FuncId, crate::Span>) -> bool {
-    if !matches!(f.ret_ty, MirType::FuncPtr(_)) || f.blocks.is_empty() {
+    // A `mutate` parameter is the caller's slot: a closure capturing it
+    // writes the caller's value, so two closures from two calls share it.
+    if !matches!(f.ret_ty, MirType::FuncPtr(_)) || f.blocks.is_empty() || f.param_modes.contains(&rask_ast::ty::ParamMode::Mutate) {
         return false;
     }
     let mut defs: HashMap<LocalId, Vec<&MirStmtKind>> = HashMap::new();
@@ -435,7 +443,7 @@ pub(super) fn bound_sides(frame: &Frame, program: &Program) -> Vec<Finding> {
     let func = frame.func;
     let values = fn_values(func, &program.fresh_closures);
     let opaque = &values.opaque;
-    let reaches = |l: LocalId| func.rack_locals.contains(&l) || func.local_ty(l).is_some_and(|t| program.edges.reaches(t));
+    let reaches = |l: LocalId| func.graph_locals.contains(&l) || func.rack_locals.contains(&l) || func.local_ty(l).is_some_and(|t| program.edges.reaches(t));
     let mut found = Vec::new();
     for task in &func.borrowing_tasks {
         if !frame.closure_fn.contains_key(&task.closure) {

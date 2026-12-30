@@ -20,7 +20,7 @@ use crate::analysis::uses;
 use crate::check::Finding;
 use rask_ast::Span;
 
-use crate::{link_slots, rack_holding_structs, ContainerKind, FieldTypes, LocalId, MirStmt, MirStmtKind, MirType};
+use crate::{link_slots, rack_holding_structs, ContainerKind, FieldTypes, LocalId, MirRValue, MirStmt, MirStmtKind, MirType};
 
 fn fn_in(ty: &MirType, structs: &HashSet<u32>, enums: &HashSet<u32>) -> bool {
     match ty {
@@ -281,11 +281,13 @@ fn writes(frame: &Frame, stmt: &MirStmt, edges: &Edges, summary: &GraphWrites) -
             // A function value handed to a callee that calls it runs there.
             let handed = func.func_id().and_then(|id| summary.calls.get(&id)).into_iter().flatten().find_map(|&k| {
                 let a = local(k)?;
-                frame.closure_fn.get(&a).and_then(|(f, _)| summary.get(f))
+                footprint_closures(frame, a).into_iter().find_map(|c| summary.get(&frame.closure_fn[&c].0))
             });
             func.func_id().and_then(|id| summary.get(&id)).or(handed)
         }
-        MirStmtKind::ClosureCall { closure, .. } => frame.closure_fn.get(closure).and_then(|(f, _)| summary.get(f)),
+        MirStmtKind::ClosureCall { closure, .. } => {
+            footprint_closures(frame, *closure).into_iter().find_map(|c| summary.get(&frame.closure_fn[&c].0))
+        }
         _ => None,
     }
 }
@@ -356,9 +358,6 @@ fn ends_rack(frame: &Frame, stmt: &MirStmt, program: &Program, modes: &Modes) ->
 /// from one: write over it (`r = Rack.new()`), empty it, or delete a node
 /// (#3031)? What the body deletes comes from `dead_links::closure_kills`.
 fn closure_frees_rack(frame: &Frame, program: &Program, c: LocalId) -> bool {
-    if !frame.closure_fn.contains_key(&c) {
-        return false;
-    }
     let func = frame.func;
     let holds = |l: LocalId| func.rack_locals.contains(&l) || func.local_ty(l).is_some_and(|t| program.edges.holds_rack(t));
     footprint_closures(frame, c).into_iter().any(|inner| {
@@ -424,7 +423,7 @@ fn slot_holds_rack(frame: &Frame, edges: &Edges, addr: LocalId, offset: u32) -> 
 /// run inside it counts.
 pub(super) fn closure_side(frame: &Frame, program: &Program, closure: LocalId) -> (bool, Option<(&'static str, Option<Span>)>) {
     let edges = &program.edges;
-    let reaches = |l: &LocalId| frame.func.local_ty(*l).is_some_and(|t| edges.reaches(t));
+    let reaches = |l: &LocalId| frame.func.graph_locals.contains(l) || frame.func.local_ty(*l).is_some_and(|t| edges.reaches(t));
     let closures = footprint_closures(frame, closure);
     let touches = closures.iter().any(|c| frame.closure_fn[c].1.iter().any(|cap| reaches(&cap.local_id)));
     let hands_back = program.bodies_ret.get(&frame.closure_fn[&closure].0).is_some_and(|t| edges.holds_link(t));
@@ -472,7 +471,7 @@ pub(super) fn deferred_holds_link(frame: &Frame) -> Vec<Finding> {
 pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
     let func = frame.func;
     let edges = &program.edges;
-    let reaches = |l: &LocalId| func.rack_locals.contains(l) || func.local_ty(*l).is_some_and(|t| edges.reaches(t));
+    let reaches = |l: &LocalId| func.graph_locals.contains(l) || func.rack_locals.contains(l) || func.local_ty(*l).is_some_and(|t| edges.reaches(t));
     let task_side = |closure: LocalId| closure_side(frame, program, closure);
     let mut found = Vec::new();
     for task in &func.borrowing_tasks {
@@ -487,6 +486,23 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         let mut other_writes = None;
         for stmt in beside(frame, task.handle) {
             other_touches |= uses::stmt_uses(stmt).iter().any(reaches);
+            // A closure this side runs or hands on touches what it captured
+            // (`w()` with `w = || { a.health = 5 }`).
+            let releases = matches!(
+                stmt.kind,
+                MirStmtKind::Assign { rvalue: MirRValue::Use(_), .. }
+                    | MirStmtKind::ClosureCreate { .. }
+                    | MirStmtKind::ClosureDrop { .. }
+                    | MirStmtKind::Drop { .. }
+                    | MirStmtKind::RcInc { .. }
+                    | MirStmtKind::RcDec { .. }
+            );
+            if !releases {
+                other_touches |= uses::stmt_uses(stmt)
+                    .into_iter()
+                    .flat_map(|l| footprint_closures(frame, l))
+                    .any(|c| frame.closure_fn[&c].1.iter().any(|cap| reaches(&cap.local_id)));
+            }
             if let MirStmtKind::Call { dst: Some(d), .. } = &stmt.kind {
                 if let Some(t) = func.borrowing_tasks.iter().find(|t| t.handle == *d) {
                     let (touches, what) = task_side(t.closure);

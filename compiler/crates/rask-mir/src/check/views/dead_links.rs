@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use super::deleting::Links;
 use super::graph::Edges;
 use super::rack_flow::RackFlow;
-use super::tasks::footprint_closures;
+use super::tasks::{fn_values, footprint_closures};
 use super::{Frame, Program, Region};
 use crate::analysis::dominators::DominatorTree;
 use crate::analysis::{cfg, uses};
@@ -1746,6 +1746,13 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // hands to a call (`ThreadPool.spawn { .. }`, `run_it(f)`) or stores,
     // which may run later, and every closure those captured, which they may
     // call. Copying, building or releasing one runs nothing.
+    let values = fn_values(func, &program.fresh_closures);
+    let unknown_fn = |l: LocalId| {
+        matches!(func.local_ty(l), Some(MirType::FuncPtr(_)))
+            && !frame.closure_fn.contains_key(&l)
+            && !frame.fn_choices.contains_key(&l)
+            && !values.fresh.contains_key(&l)
+    };
     let closures_run = |stmt: &MirStmt| -> Vec<LocalId> {
         if matches!(
             stmt.kind,
@@ -1854,6 +1861,13 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         let mut by_closures: Vec<(LocalId, LinkLoss)> = Vec::new();
         for closure in closures_run(stmt) {
             let Some((body, captures)) = frame.closure_fn.get(&closure) else { continue };
+            // A function value it captured that nothing here can name may
+            // be any closure, which may delete any node. One a fresh call
+            // built from plain data reaches none of ours.
+            if captures.iter().any(|c| unknown_fn(c.local_id)) {
+                by_closures.extend(every(LinkLoss::Revoked));
+                continue;
+            }
             by_closures.extend(match program.link_kills.get(body) {
                 Some(Kill::Every) => every(LinkLoss::Revoked),
                 Some(Kill::Unnamed) => unnamed(),
@@ -2697,8 +2711,9 @@ pub(super) fn closure_kills(
                 }
             }
             // A closure it captured is counted where this one runs, as a
-            // closure that may run with it (`spawn { plain() }`). What one
-            // made in this body deletes isn't known here.
+            // closure that may run with it (`spawn { plain() }`); the caller
+            // reads one it can't name as deleting anything. What one made
+            // in this body deletes isn't known here.
             MirStmtKind::ClosureCall { closure, .. } if capture_of(*closure).is_some() => {}
             MirStmtKind::ClosureCall { .. } => return Some(Kill::Every),
             _ => {}
