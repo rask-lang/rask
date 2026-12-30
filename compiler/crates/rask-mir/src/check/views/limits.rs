@@ -487,6 +487,8 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
         inner != outer
     };
     let carrying: BTreeSet<LocalId> = func.carrying_tasks.iter().map(|t| t.closure).collect();
+    // What each task names; a lent one of these is E0982's to report.
+    let named_by_task: BTreeSet<LocalId> = func.carrying_tasks.iter().flat_map(|t| t.sources.iter().map(|&(_, s)| s)).collect();
     let live_after = live_after_each(func);
     let mut given_seen = BTreeSet::new();
     let mut changed_seen = BTreeSet::new();
@@ -605,9 +607,9 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
             for value in crossing {
                 let named_as = root(value);
                 for (limit, link, _, _) in of(&state.limits, value) {
-                    // A lent value carried itself is E0982's; a Copy value
+                    // A lent value the task names is E0982's; a Copy value
                     // captured is the closure's own copy.
-                    if link || named_as == Some(limit) || copied.contains(&limit) || !seen.insert((stmt.span.start, limit, None)) {
+                    if link || named_as == Some(limit) || named_by_task.contains(&limit) || copied.contains(&limit) || !seen.insert((stmt.span.start, limit, None)) {
                         continue;
                     }
                     found.push(Finding::OutlivesLimit {
