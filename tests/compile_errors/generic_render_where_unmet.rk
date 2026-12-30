@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a generic function renders a value whose only block has a
+// `where` clause the call's types miss (type.generics/CC1, #2702).
+//
+// `show(Tag(a: Big(...)))` used to take `extend Tag<U> where U: Copy` and
+// print "copy-tag", though a `Big` moves. Rendering a `Tag<Big>` directly
+// was already refused. Now the instance asks the clause too, so the block
+// doesn't fit and nothing renders a `Tag<Big>`.
+
+struct Tag<T> { a: T }
+struct Big { x: i64, y: i64, z: i64 }
+
+extend Tag<U> where U: Copy {
+    public func to_string(self) -> string { return "copy-tag" }
+}
+
+func show<T>(t: Tag<T>) -> string {
+    return "{t}"
+}
+
+func main() {
+    println(show(Tag(a: 5)))
+    // ERROR: `Tag<Big>` does not implement `Displayable` [E1015]
+    println(show(Tag(a: Big(x: 1, y: 2, z: 3))))
+}
