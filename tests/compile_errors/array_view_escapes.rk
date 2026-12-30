@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // Compile Error: a `[T]` cut from a local that reaches somewhere the local
-// doesn't (E1018, type.arrays/AR4).
+// doesn't (E1022, type.arrays/AR4).
 //
 // A `[T]` owns none of its elements. Handing one through a function that
 // returns it, storing it in a caller's collection, sending it down a channel
@@ -13,19 +13,19 @@ func pass(s: [i64]) -> [i64] {
 
 func through_a_call() -> [i64] {
     let v = Vec.from([1, 2, 3])
-    // ERROR: this returns a `[T]` cut from `v` [E1018]
+    // ERROR: this returns a `[T]` cut from `v` [E1022]
     return pass(v)
 }
 
 func into_callers_vec(mutate out: Vec<[i64]>) {
     let v = Vec.from([1, 2, 3])
-    // ERROR: `out` outlives `v`, so it can't hold a `[T]` cut from it [E1018]
+    // ERROR: `out` outlives `v`, so it can't hold a `[T]` cut from it [E1022]
     out.push(v[..2])
 }
 
 func into_callers_map(mutate m: Map<i64, [i64]>) {
     let v = Vec.from([1, 2, 3])
-    // ERROR: `m` outlives `v`, so it can't hold a `[T]` cut from it [E1018]
+    // ERROR: `m` outlives `v`, so it can't hold a `[T]` cut from it [E1022]
     m.insert(1, v[..])
 }
 
@@ -33,7 +33,7 @@ func down_a_channel() {
     mut (tx, rx) = Channel<[i64]>.buffered(4)
     {
         let v = Vec.from([1, 2, 3])
-        // ERROR: this sends a `[T]` cut from `v` to another task [E1018]
+        // ERROR: this sends a `[T]` cut from `v` to another task [E1022]
         tx.send(v[..2])!
     }
     println(rx.receive()![0])
@@ -41,7 +41,7 @@ func down_a_channel() {
 
 func to_a_detached_thread(s: [i64]) {
     Thread.spawn {
-        // ERROR: `s` views the caller's array, which may be gone before the task runs [E1018]
+        // ERROR: `s` views the caller's array, which may be gone before the task runs [E1022]
         println(s[0])
     }.detach()
 }

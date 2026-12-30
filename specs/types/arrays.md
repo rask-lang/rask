@@ -39,8 +39,8 @@ stays where it was made.
 
 | Rule | Description |
 |------|-------------|
-| **AR4: Read-only arrays carry a limit** | A read-only `[T]` lives as long as the source it was cut from. It can be bound with `let`, passed, held in a tuple, struct, optional or sequence, used as a type argument, and returned from a function that cut it from a lent parameter: the limit rides the return to the caller, who holds the source (SL4). It's checked where the array would outlive its source (a return of one cut from a local, a store into a longer-lived field, a channel send, a task that leaves its block, a `take` parameter), whatever carries it there (SL5). A return of one cut from a local is E1018 |
-| **AR5: The source holds still** | Until a read-only array's last use (`mem.borrowing/S1`), its source isn't resized, reordered or written, and isn't moved or freed (E1017). An element view (`let e = v[i]`, `mem.borrowing/E4`) lets the `Vec` grow under it, because it holds the element's bytes. An array holds their address, so a `push` that could move the buffer has to wait for it |
+| **AR4: Read-only arrays carry a limit** | A read-only `[T]` lives as long as the source it was cut from. It can be bound with `let`, passed, held in a tuple, struct, optional or sequence, used as a type argument, and returned from a function that cut it from a lent parameter: the limit rides the return to the caller, who holds the source (SL4). It's checked where the array would outlive its source (a return of one cut from a local, a store into a longer-lived field, a channel send, a task that leaves its block, a `take` parameter), whatever carries it there (SL5). A return of one cut from a local is E1022 |
+| **AR5: The source holds still** | Until a read-only array's last use (`mem.borrowing/S1`), its source isn't resized, reordered or written, and isn't moved or freed (E1021). An element view (`let e = v[i]`, `mem.borrowing/E4`) lets the `Vec` grow under it, because it holds the element's bytes. An array holds their address, so a `push` that could move the buffer has to wait for it |
 | **AR6: Writable arrays are lent, not held** | A writable `[T]` exists only as a `mutate` parameter or receiver, borrowed for the call (`mem.borrowing/B3`), and as a `with` binding (AR7). It isn't bound with `let` or `mut`, returned, or held in anything. `mut row = v[a..b]` is an error, as `mut x = v[i]` is (E0871). Overlapping writable views of one buffer are what this design keeps out, and `with` and a call's arguments are the two places that check it |
 | **AR7: `with`** | `with v[a..b] as part { … }` binds a writable `[T]`. Inside the block, `v` is reached only through its bindings: no `v[i]`, no `v[c..d]`, and `v` isn't passed anywhere, read or write. `v.len()` is fine, since nothing in the block can change it (W2). Assigning to a binding (`part = other`) is an error: an array's elements are written one by one or by a method, and an array is never re-pointed |
 
@@ -132,7 +132,7 @@ Two other shapes were on the table:
 
 Read-only `[T]` is built, on both backends: AR1–AR5, indexing, `len`, `is_empty`
 and `for x in xs` from AR11. Writing through one, `for mutate` over one, and a
-`mutate` or `take` `[T]` parameter are errors (E1019, E1020). Still to come:
+`mutate` or `take` `[T]` parameter are errors (E1023, E1024). Still to come:
 
 - Writable arrays: `mutate` parameters, `with` (AR6–AR9), `each_part` (AR10).
 - `get`, `first`, `last`, `contains` and the adapters, which arrive with AR12's

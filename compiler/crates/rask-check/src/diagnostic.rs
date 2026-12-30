@@ -3326,7 +3326,7 @@ impl ToDiagnostic for crate::TypeError {
                 use crate::checker::ArrayViewWriteKind as W;
                 match how {
                     W::With => Diagnostic::error("`with` over an element of a `[T]`, which is read-only")
-                        .with_code("E1019")
+                        .with_code("E1023")
                         .with_primary(*span, "the block writes this element back when it ends")
                         .with_fix("index the element to read it, or use `with` on the array it was cut from")
                         .with_why(
@@ -3338,7 +3338,7 @@ impl ToDiagnostic for crate::TypeError {
                     } else {
                         "`for mutate` over a `[T]`, which is read-only"
                     })
-                    .with_code("E1019")
+                    .with_code("E1023")
                     .with_primary(*span, "a read-only view of another array's elements")
                     .with_fix("write through the array it was cut from: `v[i] = x`, or `for mutate x in v`")
                     .with_why(
@@ -3347,7 +3347,7 @@ impl ToDiagnostic for crate::TypeError {
                          change what the others see [type.arrays/AR4, AR6]",
                     ),
                     W::MutateParam => Diagnostic::error("a `mutate` parameter can't be a `[T]` yet")
-                        .with_code("E1020")
+                        .with_code("E1024")
                         .with_primary(*span, "writable `[T]` parameters aren't implemented yet")
                         .with_fix("take the whole array for now: `mutate v: Vec<T>`")
                         .with_why(
@@ -3355,7 +3355,7 @@ impl ToDiagnostic for crate::TypeError {
                              first (#2294) [type.arrays/AR6]",
                         ),
                     W::TakeParam => Diagnostic::error("a `take` parameter can't be a `[T]`")
-                        .with_code("E1020")
+                        .with_code("E1024")
                         .with_primary(*span, "a `[T]` owns none of its elements, so there's nothing to give")
                         .with_fix("drop the keyword to read the elements, or take the `Vec<T>` itself to own them")
                         .with_why(

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // Compile Error: a `[T]` used after its source changed, or returned past it
-// (E1017, E1018, type.arrays/AR4, AR5).
+// (E1021, E1022, type.arrays/AR4, AR5).
 //
 // A `[T]` is a window onto another array's elements and owns none of them. So
 // the array can't grow, be sorted, be written or be freed while the window is
@@ -10,7 +10,7 @@ func pushed() {
     mut v = Vec.from([1, 2, 3])
     let s = v[..2]
     v.push(9)
-    // ERROR: `s` views part of `v`, which changed before `s` was done [E1017]
+    // ERROR: `s` views part of `v`, which changed before `s` was done [E1021]
     println(s[0])
 }
 
@@ -18,7 +18,7 @@ func sorted() {
     mut v: Vec<i64> = [3, 2, 1]
     let s = v[..]
     v.sort()
-    // ERROR: `s` views part of `v`, which changed before `s` was done [E1017]
+    // ERROR: `s` views part of `v`, which changed before `s` was done [E1021]
     println(s[0])
 }
 
@@ -26,7 +26,7 @@ func written() {
     mut v: Vec<i64> = [1, 2, 3]
     let s = v[..2]
     v[0] = 9
-    // ERROR: `s` views part of `v`, which was written before `s` was done [E1017]
+    // ERROR: `s` views part of `v`, which was written before `s` was done [E1021]
     println(s[0])
 }
 
@@ -34,19 +34,19 @@ func fixed_written() {
     mut a: [i64; 3] = [1, 2, 3]
     let s = a[1..]
     a[1] = 9
-    // ERROR: `s` views part of `a`, which was written before `s` was done [E1017]
+    // ERROR: `s` views part of `a`, which was written before `s` was done [E1021]
     println(s[0])
 }
 
 func cut_of_local() -> [i64] {
     let v = Vec.from([1, 2, 3])
-    // ERROR: this returns a `[T]` cut from `v` [E1018]
+    // ERROR: this returns a `[T]` cut from `v` [E1022]
     return v[..2]
 }
 
 func cut_of_fixed_local() -> [i64] {
     let a: [i64; 3] = [1, 2, 3]
-    // ERROR: this returns a `[T]` cut from `a` [E1018]
+    // ERROR: this returns a `[T]` cut from `a` [E1022]
     return a[..2]
 }
 

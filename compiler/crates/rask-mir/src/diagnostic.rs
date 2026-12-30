@@ -2322,7 +2322,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     PointerLoss::Written => ("was written".to_string(), format!("this writes the elements of `{}`", pointee)),
                 };
                 Diagnostic::error(format!("`{}` views part of `{}`, which {} before `{}` was done", name, pointee, what, name))
-                    .with_code("E1017")
+                    .with_code("E1021")
                     .with_primary(self.span, format!("`{}` is used here", name))
                     .with_secondary(*lost_at, at)
                     .with_fix(format!(
@@ -2402,7 +2402,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     ),
                 };
                 Diagnostic::error(headline)
-                    .with_code("E1018")
+                    .with_code("E1022")
                     .with_primary(self.span, format!("views part of `{}`", pointee))
                     .with_fix(fix)
                     .with_why(
