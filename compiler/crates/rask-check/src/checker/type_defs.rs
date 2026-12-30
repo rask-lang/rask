@@ -845,6 +845,12 @@ pub struct TypedProgram {
     ///
     /// Keyed by `FnDecl::id`, which an instantiation's copy keeps.
     pub mutate_self_fns: std::collections::HashSet<NodeId>,
+    /// The `with` blocks that hold a lock across their body: a binding is
+    /// `read()`, `write()` or `staged()` on a `Shared` whose strategy locks
+    /// (anything but `Local`). A call in the body that can pause keeps the
+    /// lock held while it waits (tool.annotate, `⟨pauses⟩`). Keyed by the
+    /// `WithAs` expression's id.
+    pub lock_withs: std::collections::HashSet<NodeId>,
     /// Each checked function's signature, by `FnDecl::id`. A generic one's
     /// types mention its parameters.
     pub fn_sigs: HashMap<NodeId, rask_types::FnSignature>,

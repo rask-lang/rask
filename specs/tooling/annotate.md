@@ -56,7 +56,7 @@ Not every ghost earns a place in a diff. The cut:
 | Consuming match arms | `[takes]`, `[consumes]` (`type.enums`) | review |
 | Inferred private signatures | the copies on the `func` line: `count: (Vec<i32>) -> usize, (string) -> usize` (`type.gradual/IS3`), sorted by their text so reordering calls changes nothing. An untyped function nobody calls has no copies (`type.gradual/GC17`) and shows `count: no callers`. A method whose bare `self` was inferred as `mutate self` or `take self` (`type.gradual/GC9`) shows it first: `damage: (mutate self, i32)`. A function whose parameters are all typed, whose `self` (if any) is written or only read, and whose inferred return type is exactly `void` isn't a sketch (`func main()`), so it gets no label; nor does a conformance method, which takes the interface's types (`type.gradual/GC24`). `-> T or _` leaves the error type out (`type.errors/ER39`), so it is labelled | review |
 | `[pure]` | (`comp.effects`) — on every function it is noise; a function that stops being pure shows in a diff as `[pure] → [blocks]` | full |
-| Pause points while a lock is held | `⟨pauses⟩` on a call that can pause inside a `with` block on a `Shared` (`conc.io-context`) | review |
+| Pause points while a lock is held | `⟨pauses⟩` on a call that can pause inside a `with` block that locks a `Shared` (any strategy but `Local`, which takes no lock), not counting closures written there (`conc.io-context`) | review |
 | Other pause points | `⟨pauses⟩` (`conc.io-context`) | full |
 | Inferred binding types | `: Vec<string>` | full |
 | Pointing closure captures | `[borrows: …]`, `[inline]` (`mem.closures`) | full |
@@ -173,7 +173,8 @@ The span→label layer is the `rask-annotate` crate. `rask annotate` (`rask-cli/
 | Inferred private signatures and receiver modes | Implemented, including drift when a copy is added, removed or retyped |
 | `moves x` at `take` calls and `take self` receivers | Implemented |
 | Carrying closure captures | Implemented |
-| Consuming match arms (#2726), pauses while a lock is held (#2729), the full-tier rows other than `[pure]` | Not implemented |
+| `⟨pauses⟩`, review tier with a lock held and full tier elsewhere | Implemented for calls to a known function; a call through a closure value isn't seen |
+| Consuming match arms (#2726), the full-tier rows other than `[pure]` and `⟨pauses⟩` | Not implemented |
 
 ### See Also
 

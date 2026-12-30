@@ -3315,6 +3315,17 @@ impl TypeChecker {
                     }
                     _ => false,
                 };
+                if lock_on_shared {
+                    if let ExprKind::MethodCall { object, .. } = &binding.source.kind {
+                        let strategy = self
+                            .node_types
+                            .get(&object.id)
+                            .map(|t| self.shared_strategy_name(&self.resolve_named(&self.ctx.apply(t))));
+                        if strategy.as_deref() != Some("Local") {
+                            self.lock_withs.insert(expr.id);
+                        }
+                    }
+                }
                 if !indexes && !is_box && !lock_on_shared {
                     match &binding.source.kind {
                         ExprKind::MethodCall { object, method, args, .. } => {

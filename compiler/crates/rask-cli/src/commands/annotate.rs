@@ -82,7 +82,7 @@ impl Snapshot {
     /// relative to it.
     fn of(result: &CheckResult, path: &str, root: Option<&Path>, all: bool) -> Snapshot {
         let under = canonical(Path::new(path));
-        let labels = rask_annotate::annotate(&result.decls, &result.typed, &result.effects);
+        let labels = rask_annotate::annotate(&result.decls, &result.typed, &result.effects, &result.pausing_calls);
         let mut by_file: HashMap<u16, Vec<Annotation>> = HashMap::new();
         for a in labels {
             by_file.entry(a.span.file_id).or_default().push(a);

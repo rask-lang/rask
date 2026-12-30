@@ -375,3 +375,28 @@ fn an_untyped_method_shows_its_copies() {
     assert_eq!(labels_on(&run.stdout, "func label("), "label: (i64) -> string, (string) -> string");
     assert_eq!(labels_on(&run.stdout, "func unused("), "unused: no callers");
 }
+
+/// A call that can pause while a `with` block holds a lock is review tier;
+/// a `Local` box takes no lock, and a closure written in the block runs
+/// whenever it is called, so neither counts. Other pauses are reading aids.
+#[test]
+fn a_pause_with_a_lock_held_is_labelled() {
+    let dir = scratch();
+    let src = "import sync.Shared\n\nstruct Cache {\n    hits: i32\n}\n\nfunc audit(k: i32) {\n    println(\"audit {k}\")\n}\n\nfunc bump(k: i32) -> i32 {\n    return k + 1\n}\n\nfunc main() {\n    let cache = Shared.new(Cache(hits: 0))\n    with cache.write() as c {\n        c.hits = bump(c.hits)\n        audit(c.hits)\n        let later = || audit(1)\n        later()\n    }\n    let mine = Shared.local(Cache(hits: 0))\n    with mine.write() as m {\n        audit(m.hits + 7)\n    }\n    audit(2)\n}\n";
+    std::fs::write(dir.join("p.rk"), format!("{SPDX}{src}")).unwrap();
+    let run = rask(&dir, &["annotate", "p.rk"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let out = &run.stdout;
+    assert_eq!(labels_on(out, "audit(c.hits)"), "⟨pauses⟩");
+    assert_eq!(labels_on(out, "c.hits = bump(c.hits)"), "", "a pure call doesn't pause");
+    assert_eq!(labels_on(out, "let later = || audit(1)"), "");
+    assert_eq!(labels_on(out, "audit(m.hits + 7)"), "", "a `Local` box holds no lock");
+    assert_eq!(labels_on(out, "audit(2)"), "");
+    let all = rask(&dir, &["annotate", "p.rk", "--all"]).stdout;
+    assert_eq!(labels_on(&all, "audit(2)"), "⟨pauses⟩");
+    assert_eq!(labels_on(&all, "audit(m.hits + 7)"), "⟨pauses⟩");
+    let doc: serde_json::Value = serde_json::from_str(&rask(&dir, &["annotate", "p.rk", "--json"]).stdout).unwrap();
+    let pauses: Vec<_> = doc["files"][0]["annotations"].as_array().unwrap().iter().filter(|a| a["kind"] == "pause").collect();
+    assert_eq!(pauses.len(), 1, "{pauses:?}");
+    assert_eq!(pauses[0]["tier"], "review");
+}

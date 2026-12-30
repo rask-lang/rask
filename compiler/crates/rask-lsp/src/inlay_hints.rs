@@ -51,7 +51,7 @@ fn annotation_hints(cached: &CompilationResult, out: &mut Vec<InlayHint>, lo: us
                 let header = &cached.source[a.span.start..a.span.end.min(cached.source.len())];
                 a.span.start + header.find('\n').unwrap_or(header.len())
             }
-            Kind::ParamMode | Kind::Captures => a.span.end,
+            Kind::ParamMode | Kind::Captures | Kind::Pause => a.span.end,
         };
         if at < lo || at > hi {
             continue;

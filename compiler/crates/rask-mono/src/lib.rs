@@ -1442,6 +1442,7 @@ mod tests {
             arm_widenings: std::collections::HashMap::new(),
             link_symbols: std::collections::HashMap::new(),
             gradual: Default::default(),
+            lock_withs: std::collections::HashSet::new(),
             waiting_for_a_call: std::collections::HashSet::new(),
             comptime_params: std::collections::HashSet::new(),
             entry: None,
