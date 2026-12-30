@@ -116,11 +116,8 @@ pub(crate) fn fold(
 
     let records = rask_mono::NodeRecords::from_typed(typed);
     let type_names = typed.types.type_name_map();
-    let nominals = crate::emit::nominal_underlying(typed);
-    let ctx = MirContext::new(typed, &mono.struct_layouts, &mono.enum_layouts, &records, &type_names)
-        .with_nominal_underlying(&nominals);
+    let ctx = MirContext::new(typed, &mono.struct_layouts, &mono.enum_layouts, &records, &type_names);
     let ran_ctx = MirContext::new(typed, &ct_mono.struct_layouts, &ct_mono.enum_layouts, &records, &type_names)
-        .with_nominal_underlying(&nominals)
         .running_comptime();
 
     let mut run = Run {

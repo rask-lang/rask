@@ -482,7 +482,6 @@ mod empty {
     empty_of!(node_ids, std::collections::HashSet<NodeId>);
     empty_of!(folded, Folded);
     empty_of!(node_names, HashMap<NodeId, String>);
-    empty_of!(nominal_map, HashMap<String, Type>);
     empty_of!(map_key_fns, HashMap<NodeId, rask_mono::MapKeyFns>);
     empty_of!(decode_defaults, HashMap<(rask_layout::LayoutKey, String), crate::FuncId>);
     empty_of!(claim_generators, HashMap<rask_types::TypeId, crate::FuncId>);
@@ -591,8 +590,6 @@ impl<'a> MirContext<'a> {
             symbols: empty::symbols(),
             unreached_consts: empty::node_ids(),
             entry: None,
-            resource_types: empty::strings(),
-            nominal_underlying: empty::nominal_map(),
             const_slot_types: std::cell::RefCell::new(HashMap::new()),
         }
     }
@@ -794,15 +791,6 @@ impl<'a> MirContext<'a> {
         self
     }
 
-    pub fn with_resource_types(mut self, types: &'a std::collections::HashSet<String>) -> Self {
-        self.resource_types = types;
-        self
-    }
-
-    pub fn with_nominal_underlying(mut self, map: &'a HashMap<String, Type>) -> Self {
-        self.nominal_underlying = map;
-        self
-    }
 
 }
 
@@ -980,15 +968,6 @@ pub struct MirContext<'a> {
     /// looks like plain arithmetic either way — so it reads what the checker
     /// settled on.
     pub operator_targets: NodeMap<'a, rask_check::OperatorTarget>,
-    /// Type names marked with `@resource` — used for resource tracking ops (C1/C2).
-    pub resource_types: &'a std::collections::HashSet<String>,
-    /// Nominal newtype name → the type it wraps, as a type string.
-    ///
-    /// `type Id = u64 implements …` has no layout of its own: it *is* a u64 with a
-    /// distinct identity, so it's transparent in MIR. Without this the name
-    /// resolved to a bare `Ptr` with nothing allocated behind it, and
-    /// construction stored through an uninitialised pointer (#445).
-    pub nominal_underlying: &'a HashMap<String, Type>,
     /// Module-level const name → the MIR type its global slot holds.
     ///
     /// Filled by `compute_const_slot_types` before any function is lowered.
@@ -1410,10 +1389,6 @@ impl<'a> MirContext<'a> {
         static EMPTY_OPERATOR_TARGETS:
             std::sync::LazyLock<HashMap<NodeId, rask_check::OperatorTarget>> =
             std::sync::LazyLock::new(HashMap::new);
-        static EMPTY_RESOURCE_TYPES: std::sync::LazyLock<std::collections::HashSet<String>> =
-            std::sync::LazyLock::new(std::collections::HashSet::new);
-        static EMPTY_NOMINAL: std::sync::LazyLock<HashMap<String, Type>> =
-            std::sync::LazyLock::new(HashMap::new);
         static EMPTY_TYPE_DEFS: std::sync::LazyLock<rask_check::TypeTable> =
             std::sync::LazyLock::new(Default::default);
         MirContext {
@@ -1470,8 +1445,6 @@ impl<'a> MirContext<'a> {
             type_params: &[],
             owner_bounds: &[],
             operator_targets: NodeMap::of(&EMPTY_OPERATOR_TARGETS),
-            resource_types: &EMPTY_RESOURCE_TYPES,
-            nominal_underlying: &EMPTY_NOMINAL,
             handle_releases: Default::default(),
             const_slot_types: std::cell::RefCell::new(HashMap::new()),
             inferred_fn_ret: &EMPTY_INFERRED_RET,
@@ -2622,7 +2595,11 @@ impl<'a> MirContext<'a> {
             if matches!(ty, Type::String) {
                 return true;
             }
-            match ty.head_name(self.type_names).and_then(|n| self.nominal_underlying.get(n)) {
+            let nominal = match ty {
+                Type::Named(id) | Type::Generic { base: id, .. } => self.type_defs.get_nominal_underlying(*id),
+                _ => None,
+            };
+            match nominal {
                 Some(under) => ty = under,
                 None => return false,
             }
@@ -9280,8 +9257,6 @@ mod tests {
         let empty_try_placement = HashMap::new();
         let empty_targets = HashMap::new();
         let empty_operator_targets = HashMap::new();
-        let empty_resource_types = std::collections::HashSet::new();
-        let empty_nominal = HashMap::new();
         let empty_type_defs = rask_check::TypeTable::default();
         let ctx = MirContext {
             // No checker in a hand-built lowering unit, so there's no GC9
@@ -9339,8 +9314,6 @@ mod tests {
             type_params: &[],
             owner_bounds: &[],
             operator_targets: NodeMap::of(&empty_operator_targets),
-            resource_types: &empty_resource_types,
-            nominal_underlying: &empty_nominal,
             handle_releases: Default::default(),
             const_slot_types: std::cell::RefCell::new(HashMap::new()),
             inferred_fn_ret: &EMPTY_INFERRED_RET,
@@ -9400,8 +9373,6 @@ mod tests {
         let empty_try_placement = HashMap::new();
         let empty_targets = HashMap::new();
         let empty_operator_targets = HashMap::new();
-        let empty_resource_types = std::collections::HashSet::new();
-        let empty_nominal = HashMap::new();
         let empty_type_defs = rask_check::TypeTable::default();
         let ctx = MirContext {
             // No checker in a hand-built lowering unit, so there's no GC9
@@ -9459,8 +9430,6 @@ mod tests {
             type_params: &[],
             owner_bounds: &[],
             operator_targets: NodeMap::of(&empty_operator_targets),
-            resource_types: &empty_resource_types,
-            nominal_underlying: &empty_nominal,
             handle_releases: Default::default(),
             const_slot_types: std::cell::RefCell::new(HashMap::new()),
             inferred_fn_ret: &EMPTY_INFERRED_RET,
@@ -9527,8 +9496,6 @@ mod tests {
         let empty_try_placement = HashMap::new();
         let empty_targets = HashMap::new();
         let empty_operator_targets = HashMap::new();
-        let empty_resource_types = std::collections::HashSet::new();
-        let empty_nominal = HashMap::new();
         let empty_type_defs = rask_check::TypeTable::default();
         let ctx = MirContext {
             // No checker in a hand-built lowering unit, so there's no GC9
@@ -9586,8 +9553,6 @@ mod tests {
             type_params: &[],
             owner_bounds: &[],
             operator_targets: NodeMap::of(&empty_operator_targets),
-            resource_types: &empty_resource_types,
-            nominal_underlying: &empty_nominal,
             handle_releases: Default::default(),
             const_slot_types: std::cell::RefCell::new(HashMap::new()),
             inferred_fn_ret: &EMPTY_INFERRED_RET,
