@@ -1501,37 +1501,6 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         let r = super::taken_from(frame, *a, *n);
         Some((Region { root: known.root(r.root), ..r }, (bi, si)))
     };
-    // A field read handed on whole to a call that keeps it
-    // (`keep.push(p.racks)`, `eat(p.racks)`) moves it out: the bytes it
-    // was read from hold nothing from that call on, so writing over them
-    // (`p.racks = Vec.new()`) frees none of what was moved in before.
-    let field_handed: Vec<(Region, (usize, usize))> = func
-        .blocks
-        .iter()
-        .enumerate()
-        .flat_map(|(bi, b)| b.statements.iter().enumerate().map(move |(si, s)| (bi, si, s)))
-        .flat_map(|(bi, si, s)| {
-            let MirStmtKind::Call { func: f, args, .. } = &s.kind else { return Vec::new() };
-            let keeps = |i: usize| match f.shape {
-                Some(_) => f.gives(i) || (i == 0 && f.consumes_receiver()),
-                None => modes.of(f).and_then(|m| m.get(i)) == Some(&ParamMode::Take),
-            };
-            args.iter()
-                .enumerate()
-                .filter(|&(i, _)| keeps(i))
-                .filter_map(|(_, a)| {
-                    let MirOperand::Local(x) = a else { return None };
-                    let &[d] = defs_of.get(x)?.as_slice() else { return None };
-                    if !matches!(&func.blocks[d.0].statements[d.1].kind, MirStmtKind::Assign { rvalue: MirRValue::Field { .. }, .. }) {
-                        return None;
-                    }
-                    let p = frame.place(*x);
-                    (!p.dynamic && !p.through() && p.root != *x)
-                        .then(|| (Region::new(known.root(p.root), p.off, p.len), (bi, si)))
-                })
-                .collect()
-        })
-        .collect();
     // The racks the bytes `here` hold through what was moved into the
     // containers there, or stored there, when they are freed or written
     // over: racks pushed in, values holding racks, elements taken out of
@@ -1540,12 +1509,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // surely ran before (`put_before`) count, and none into a container
     // something may have taken from first (`may_take`), or that is reached
     // in ways not followed: that may have handed the rack back.
-    // A field handed on whole counts as emptied only where that surely
-    // happened before the free (`gone_by`).
-    let held_in = |here: Region,
-                   put_before: &dyn Fn((usize, usize)) -> bool,
-                   may_take: &dyn Fn((usize, usize)) -> bool,
-                   gone_by: &dyn Fn((usize, usize)) -> bool| {
+    let held_in = |here: Region, put_before: &dyn Fn((usize, usize)) -> bool, may_take: &dyn Fn((usize, usize)) -> bool| {
         let mut held: HashMap<LocalId, LinkLoss> = HashMap::new();
         let keep = |held: &mut HashMap<LocalId, LinkLoss>, r: LocalId, how: LinkLoss| {
             let had = held.entry(r).or_insert(how);
@@ -1580,8 +1544,6 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 // `m.insert(k, v)` hands back the value it replaced, never `v`.
                 let took_from = taken_out.values().any(|&(t, _, when, _)| {
                     t.at.root == at.root && t.at.overlaps(at) && when != put && may_take(when) && until.map_or(true, |t| when != t && reaches(when, t))
-                }) || field_handed.iter().any(|&(f, when)| {
-                    f.root == at.root && f.overlaps(at) && surely_before(put, when) && gone_by(when) && until.map_or(true, |t| surely_before(when, t))
                 });
                 let lost = match c {
                     Some(c) => escaped(Spot { nested: false, ..c }),
@@ -1793,7 +1755,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         let held = |r: LocalId| r == v || took.get(&v).is_some_and(|of| of.contains_key(&r));
         let mut gone: Vec<(LocalId, LinkLoss)> =
             links.iter().filter(|&&l| known.inserted_into(l).is_some_and(held)).map(|&l| (l, LinkLoss::ElementFreed)).collect();
-        let inside = held_in(whole(v), &|p| comes_before(p, put), &|p| comes_before(p, at), &|p| surely_before(p, at));
+        let inside = held_in(whole(v), &|p| comes_before(p, put), &|p| comes_before(p, at));
         gone.extend(inside.into_iter().map(|(l, _)| (l, LinkLoss::ElementFreed)));
         gone
     };
@@ -1873,26 +1835,19 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         let lo = place.off.saturating_add(offset);
         let hi = lo.saturating_add(rask_layout::size_of(ty, frame.target));
         let overlaps = |off: u32, len: u32| off < hi && lo < off.saturating_add(len);
-        // Handed on whole after `from` and surely before the write: nothing
-        // put there by then is still there (`keep.push(p.racks)`).
-        let emptied = |from: (usize, usize)| {
-            field_handed.iter().any(|&(f, when)| {
-                f.root == holder && overlaps(f.off, f.len) && surely_before(from, when) && surely_before(when, at)
-            })
-        };
         let mut held: HashSet<LocalId> = HashSet::new();
         for (bi, b) in func.blocks.iter().enumerate() {
             for (si, s) in b.statements.iter().enumerate() {
                 let MirStmtKind::Store { addr: a, offset: o, value: MirOperand::Local(v), store_size, .. } = &s.kind else { continue };
                 let p = frame.place(*a);
-                if known.root(p.root) == holder && !p.dynamic && !p.through() && overlaps(p.off.saturating_add(*o), *store_size) && comes_before((bi, si), at) && !emptied((bi, si)) {
+                if known.root(p.root) == holder && !p.dynamic && !p.through() && overlaps(p.off.saturating_add(*o), *store_size) && comes_before((bi, si), at) {
                     held.insert(known.root(*v));
                 }
             }
         }
         for l in func.locals.iter().map(|l| l.id) {
             let p = frame.place(l);
-            if l != addr && p.root != l && known.root(p.root) == holder && !p.dynamic && !p.through() && is_rack(l) && overlaps(p.off, p.len) && !def_at(l).is_some_and(emptied) {
+            if l != addr && p.root != l && known.root(p.root) == holder && !p.dynamic && !p.through() && is_rack(l) && overlaps(p.off, p.len) {
                 held.insert(known.root(l));
             }
         }
@@ -1913,9 +1868,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         // then `p.racks = Vec.new()`).
         // A move an earlier pass of a loop may have made counts as maybe.
         let here = Region::new(holder, lo, hi - lo);
-        let maybe = held_in(here, &|p| reaches(p, at), &|p| !comes_before(at, p), &|p| surely_before(p, at));
+        let maybe = held_in(here, &|p| reaches(p, at), &|p| !comes_before(at, p));
         gone.extend(maybe.into_iter().map(|(l, _)| (l, LinkLoss::ElementFreed)));
-        gone.extend(held_in(here, &|p| comes_before(p, at), &|p| !comes_before(at, p), &|p| surely_before(p, at)));
+        gone.extend(held_in(here, &|p| comes_before(p, at), &|p| !comes_before(at, p)));
         gone
     };
 
@@ -1943,7 +1898,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             }
             let mut killed = freed_value(*local);
             killed.extend(element_freed(*local));
-            killed.extend(held_in(whole(*local), &|_| true, &|_| true, &|_| false));
+            killed.extend(held_in(whole(*local), &|_| true, &|_| true));
             // What it was made from goes with it (`discard make(w)`).
             let defs: HashSet<Def> = defs_of.get(local).into_iter().flatten().map(|&at| Some(at)).collect();
             killed.extend(held_inside(&handed_to(*local, &defs).1));
@@ -1962,7 +1917,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                     let gone = freed_value(l)
                         .into_iter()
                         .chain(element_freed(l))
-                        .chain(held_in(whole(l), &|_| true, &|_| true, &|_| false))
+                        .chain(held_in(whole(l), &|_| true, &|_| true))
                         .chain(held_inside(&handed_to(l, &defs).1));
                     gone.map(|(k, how)| (k, if how == LinkLoss::ElementFreed { how } else { LinkLoss::RackOutOfScope })).collect::<Vec<_>>()
                 })
@@ -2086,9 +2041,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 if !is_container(root) || known.stays_whole(root) {
                     let here = (bi, si);
                     let may_take = |p: (usize, usize)| !comes_before(here, p);
-                    let maybe = held_in(whole(*d), &|p| held_then(p, *d, old) && reaches(p, here), &may_take, &|p| surely_before(p, here));
+                    let maybe = held_in(whole(*d), &|p| held_then(p, *d, old) && reaches(p, here), &may_take);
                     killed.extend(maybe.into_iter().map(|(l, how)| (l, if how == LinkLoss::RackFreed { LinkLoss::ElementFreed } else { how })));
-                    killed.extend(held_in(whole(*d), &|p| held_then(p, *d, old) && comes_before(p, here), &may_take, &|p| surely_before(p, here)));
+                    killed.extend(held_in(whole(*d), &|p| held_then(p, *d, old) && comes_before(p, here), &may_take));
                 }
             }
             if let MirStmtKind::ReleaseSlot { addr, offset, ty } = &stmt.kind {
