@@ -1479,7 +1479,7 @@ mod tests {
             // Whatever a field's type is reached *through* says nothing about its
             // size, so the last segment is the whole question: `time.Duration` and
             // an aliased import's `h.Response` both size as the type they name.
-            TypeExpr::Named { path, args } => {
+            TypeExpr::Named { path, args, .. } => {
                 let name = path.last().map(String::as_str).unwrap_or_default();
                 match (name, args.as_slice()) {
                     (_, []) => primitive_or_named(name),

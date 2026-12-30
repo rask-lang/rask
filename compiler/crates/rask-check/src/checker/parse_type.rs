@@ -3,9 +3,10 @@
 
 use rask_ast::Span;
 use rask_ast::ty::TypeExpr;
+use rask_ast::WrittenAt;
 
 use rask_types::TypeDef;
-use super::type_table::TypeTable;
+use super::type_table::{TypeTable, WrittenType};
 use super::errors::{TypeArgSite, TypeError};
 use super::TypeChecker;
 
@@ -211,15 +212,22 @@ pub fn resolve_type_expr(ty: &TypeExpr, types: &TypeTable) -> Result<Type, TypeE
             format!("`{}` is a value, not a type", n),
             Span::new(0, 0),
         )),
-        TypeExpr::Named { path, args } => resolve_named_expr(path, args, types),
+        TypeExpr::Named { path, args, at } => resolve_named_expr(path, args, *at, types),
     }
 }
 
 fn resolve_named_expr(
     path: &[String],
     args: &[TypeExpr],
+    at: WrittenAt,
     types: &TypeTable,
 ) -> Result<Type, TypeError> {
+    // Navigation reads which declaration a spelling named; type parameters
+    // and projections are left out.
+    let declared = |ty: &Type| match ty {
+        Type::Named(id) | Type::Generic { base: id, .. } => types.note_written(at, WrittenType::Decl(*id)),
+        _ => {}
+    };
     // `io.Buffer` is the module's `Buffer`, whatever the program calls its
     // own types (#1470).
     let (path, module) = match path {
@@ -230,6 +238,7 @@ fn resolve_named_expr(
     };
     if let (Some(module), [name]) = (module, path) {
         if let Some(id) = types.module_type_id(module, name) {
+            types.note_written(at, WrittenType::Decl(id));
             if args.is_empty() {
                 return Ok(Type::Named(id));
             }
@@ -243,7 +252,7 @@ fn resolve_named_expr(
     if let [head, tail] = path {
         if args.is_empty() && is_projection(head, tail, types) {
             return Ok(Type::Assoc {
-                base: Box::new(resolve_named_expr(std::slice::from_ref(head), &[], types)?),
+                base: Box::new(resolve_named_expr(std::slice::from_ref(head), &[], WrittenAt::NONE, types)?),
                 name: tail.clone(),
             });
         }
@@ -253,6 +262,9 @@ fn resolve_named_expr(
 
     if !args.is_empty() {
         if let Some(expanded) = types.alias_at(&name, args) {
+            if let Some(alias) = types.aliases().get(&name) {
+                types.note_written(at, WrittenType::Alias(alias.symbol));
+            }
             return resolve_type_expr(&expanded, types);
         }
         // `Ints<string>` on a non-generic alias, or a miscount on a generic
@@ -280,7 +292,9 @@ fn resolve_named_expr(
             });
         }
         let args = resolve_type_args(args, types)?;
-        return resolve_generic(&name, None, args, types);
+        let ty = resolve_generic(&name, None, args, types)?;
+        declared(&ty);
+        return Ok(ty);
     }
 
     // A declared type parameter wins over a type of the same name. Without
@@ -297,14 +311,24 @@ fn resolve_named_expr(
     // where the name is the interface: a program's own `struct Error` is
     // that struct. After the type-parameter check on purpose: a `<Error>`
     // parameter is still the parameter.
+    let alias = types.aliases().get(&name).map(|a| a.symbol);
+    if let Some(symbol) = alias {
+        types.note_written(at, WrittenType::Alias(symbol));
+    }
     match types.lookup(&name) {
         Some(Type::Named(id))
             if rask_ast::interfaces::is_bare_error(&name)
                 && matches!(types.get(id), Some(rask_types::TypeDef::Interface { .. })) =>
         {
+            types.note_written(at, WrittenType::Decl(id));
             Ok(types.interface_object("Error"))
         }
-        Some(ty) => Ok(ty),
+        Some(ty) => {
+            if alias.is_none() {
+                declared(&ty);
+            }
+            Ok(ty)
+        }
         None => Ok(Type::UnresolvedNamed(name)),
     }
 }

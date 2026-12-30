@@ -32,6 +32,7 @@ members = [
     "crates/rask-c-parse",
     "crates/rask-compiler",
     "crates/rask-manifest",
+    "crates/rask-navigate",
 ]
 
 [workspace.package]

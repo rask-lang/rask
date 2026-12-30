@@ -98,7 +98,7 @@ impl Hasher {
     /// A written type, by its structure.
     fn feed_type(&mut self, t: &TypeExpr) {
         match t {
-            TypeExpr::Named { path, args } => {
+            TypeExpr::Named { path, args, .. } => {
                 self.feed_tag(1);
                 self.feed_u32(path.len() as u32);
                 for seg in path {
@@ -708,7 +708,7 @@ impl Hasher {
             ExprKind::None => {
                 self.feed_tag(89);
             }
-            ExprKind::GenericName { name, type_args } => {
+            ExprKind::GenericName { name, type_args, .. } => {
                 self.feed_tag(103);
                 self.feed_str(name);
                 self.feed_types(type_args);
@@ -738,7 +738,7 @@ impl Hasher {
                 self.hash_expr(func);
                 self.hash_call_args(args);
             }
-            ExprKind::MethodCall { object, method, type_args, args } => {
+            ExprKind::MethodCall { object, method, type_args, args, .. } => {
                 self.feed_tag(50);
                 self.hash_expr(object);
                 self.feed_str(method);
@@ -764,7 +764,7 @@ impl Hasher {
                 self.hash_expr(object);
                 self.hash_expr(field_expr);
             }
-            ExprKind::OptionalField { object, field } => {
+            ExprKind::OptionalField { object, field, .. } => {
                 self.feed_tag(52);
                 self.hash_expr(object);
                 self.feed_str(field);
@@ -1051,7 +1051,7 @@ impl Hasher {
                 self.feed_tag(82);
                 self.hash_expr(e);
             }
-            PatternKind::Constructor { name, fields, as_type } => {
+            PatternKind::Constructor { name, fields, as_type, .. } => {
                 self.feed_tag(83);
                 self.feed_str(name);
                 self.feed_str(as_type.as_deref().unwrap_or(""));
@@ -1060,11 +1060,11 @@ impl Hasher {
                     self.hash_pattern(f);
                 }
             }
-            PatternKind::Struct { name, fields, rest } => {
+            PatternKind::Struct { name, fields, rest, .. } => {
                 self.feed_tag(84);
                 self.feed_str(name);
                 self.feed_u32(fields.len() as u32);
-                for (fname, fpat) in fields {
+                for (fname, _, fpat) in fields {
                     self.feed_str(fname);
                     self.hash_pattern(fpat);
                 }
@@ -1224,7 +1224,7 @@ mod tests {
             id: NodeId(0),
             kind: ExprKind::Call {
                 func: Box::new(ident(func)),
-                args: args.into_iter().map(|e| CallArg { name: None, mode: ArgMode::Default, expr: e }).collect(),
+                args: args.into_iter().map(|e| CallArg { name: None, mode: ArgMode::Default, expr: e, name_span: rask_ast::Span::new(0, 0) }).collect(),
             },
             span: sp(),
         }
@@ -1265,8 +1265,7 @@ mod tests {
             attrs: vec![],
             doc: None,
             span: sp(),
-            decl_start: 0, header: None,
-        }
+            decl_start: 0, header: None}
     }
 
     #[test]

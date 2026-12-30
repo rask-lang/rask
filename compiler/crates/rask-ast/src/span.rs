@@ -21,6 +21,31 @@ impl Span {
     }
 }
 
+/// Where a name is written, for the navigation tools (tool.navigate). A
+/// position, not part of what the node means: two `TypeExpr`s that spell the
+/// same type are equal wherever they're written, so comparing and hashing
+/// ignore it.
+#[derive(Debug, Clone, Copy)]
+pub struct WrittenAt(pub Span);
+
+impl WrittenAt {
+    /// Nothing was written: a pass made the node, or the name has no spelling
+    /// (an operator's method).
+    pub const NONE: WrittenAt = WrittenAt(Span { start: 0, end: 0, file_id: 0 });
+}
+
+impl PartialEq for WrittenAt {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for WrittenAt {}
+
+impl std::hash::Hash for WrittenAt {
+    fn hash<H: std::hash::Hasher>(&self, _: &mut H) {}
+}
+
 /// Precomputed line-start offsets for O(log n) byte-offset → line:col lookup.
 #[derive(Debug, Clone)]
 pub struct LineMap {
