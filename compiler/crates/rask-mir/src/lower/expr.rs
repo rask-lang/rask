@@ -4564,6 +4564,8 @@ impl<'a> MirLowerer<'a> {
                 };
                 format!("{}[{i}]", Self::place_text(object))
             }
+            ExprKind::If { .. } | ExprKind::IfLet { .. } => "(if …)".to_string(),
+            ExprKind::Match { .. } => "(match …)".to_string(),
             _ => "…".to_string(),
         }
     }
@@ -4654,6 +4656,17 @@ impl<'a> MirLowerer<'a> {
                     through_box = true;
                     base = operand;
                 }
+                // `(if k { h.b } else { h.c }).items` reads `h.b`'s storage
+                // or `h.c`'s. As with `(o ?? p!).tags`, the view is rooted at
+                // the first arm that reads storage and the checker reads
+                // every arm from the join's MIR places. With no view,
+                // `eat((if k { h.b } else { h.c }).items)` on a borrowed `h`
+                // freed the caller's vector (#2873).
+                ExprKind::If { .. } | ExprKind::IfLet { .. } | ExprKind::Match { .. } | ExprKind::Block(_) => {
+                    let Some(arm) = Self::first_storage_arm(base) else { break };
+                    forced = true;
+                    base = arm;
+                }
                 _ => break,
             }
         }
@@ -4722,6 +4735,25 @@ impl<'a> MirLowerer<'a> {
         };
         self.builder.note_view(*t, view);
         self.expr_views.insert(expr.id, *t);
+    }
+
+    /// The first value an `if`, `match` or block can produce that reads
+    /// part of other storage (`h.b` in `if k { h.b } else { mk() }`). A bare
+    /// name moves whole into the join: the join owns it, nothing views it.
+    fn first_storage_arm(expr: &Expr) -> Option<&Expr> {
+        let arms: Vec<&Expr> = match &expr.kind {
+            ExprKind::If { then_branch, else_branch, .. } | ExprKind::IfLet { then_branch, else_branch, .. } => {
+                std::iter::once(&**then_branch).chain(else_branch.as_deref()).collect()
+            }
+            ExprKind::Match { arms, .. } => arms.iter().map(|a| &*a.body).collect(),
+            ExprKind::Block(stmts) => match stmts.last().map(|s| &s.kind) {
+                Some(StmtKind::Expr(e)) => vec![e],
+                _ => vec![],
+            },
+            ExprKind::Ident(_) => return None,
+            _ => return Self::reads_storage(expr).then_some(expr),
+        };
+        arms.into_iter().find_map(Self::first_storage_arm)
     }
 
     /// `expr` reads a value that already sits somewhere (a name, a field,

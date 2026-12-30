@@ -2310,18 +2310,20 @@ fn moved_parts(frame: &Frame, v: LocalId) -> Vec<Region> {
     if !matches!(frame.func.views[&v].kind, ViewKind::Field | ViewKind::Payload) || frame.containers.contains_key(&v) || frame.place(v).through() {
         return Vec::new();
     }
-    if let Some(r) = frame.region(v).filter(|r| owns_parts(frame, r.root)) {
-        return vec![r];
-    }
     // `(o ?? p!).tags` reads a temporary that joins `o`'s payload and
     // `p`'s: it moves that field out of whichever went in, so both must
-    // be the frame's to lose (#2691).
-    let parts: Vec<Region> = handed_parts(frame, v)
-        .into_iter()
+    // be the frame's to lose (#2691). So does a field of an `if` or a
+    // `match`, or of a name one was bound to (#2873).
+    let joined = handed_parts(frame, v);
+    if joined.is_empty() {
+        return frame.region(v).filter(|r| owns_parts(frame, r.root)).into_iter().collect();
+    }
+    let parts: Vec<Region> = joined
+        .iter()
         .filter(|(_, r, through)| !through && owns_parts(frame, r.root))
-        .map(|(_, r, _)| r)
+        .map(|(_, r, _)| *r)
         .collect();
-    if parts.is_empty() || parts.len() != handed_parts(frame, v).len() {
+    if parts.len() != joined.len() {
         return Vec::new();
     }
     parts
@@ -2516,34 +2518,20 @@ fn taker(frame: &Frame, modes: &Modes, t: LocalId) -> Option<Owner> {
 /// assigns it: `eat(o ?? mk(0))` hands on `o`'s payload when `o` is
 /// present, `eat(if c { o! } else { p! })` hands on `o`'s or `p`'s. Missing
 /// one let a second `o ?? …` or `p!` read what the first had given away.
-fn handed_parts<'f>(frame: &Frame<'f>, l: LocalId) -> Vec<(&'f crate::Part, Region, bool)> {
+fn handed_parts<'f>(frame: &Frame<'f>, l: LocalId) -> Vec<(Option<&'f crate::Part>, Region, bool)> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     collect_handed_parts(frame, l, &mut seen, &mut out);
     out
 }
 
-fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<LocalId>, out: &mut Vec<(&'f crate::Part, Region, bool)>) {
+fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<LocalId>, out: &mut Vec<(Option<&'f crate::Part>, Region, bool)>) {
     if !seen.insert(l) {
         return;
     }
     let func = frame.func;
     let region_of = |p: Place| p.region();
     let part = func.parts.iter().find(|p| p.local == l).filter(|_| func.moving_locals.contains_key(&l));
-    if let Some(part) = part {
-        // `match t { (x, n) => … }` reads `t.0` into a temporary and gives
-        // `x` a copy of it: `x` holds what the temporary read.
-        let held = if frame.region(l).is_some() { l } else { frame.copied_from.get(&l).copied().unwrap_or(l) };
-        if let Some(region) = frame.region(held) {
-            out.push((part, region, frame.place(held).through()));
-            return;
-        }
-    }
-    // A name given a new value later (`mut x = o!`, then `x = mk(0)`) holds
-    // whichever it was given last, so only a temporary joins its paths.
-    if !func.locals.iter().any(|x| x.id == l && x.name.is_none()) {
-        return;
-    }
     let defs: Vec<&MirRValue> = func
         .blocks
         .iter()
@@ -2553,6 +2541,30 @@ fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<Lo
             _ => None,
         })
         .collect();
+    let named = !func.locals.iter().any(|x| x.id == l && x.name.is_none());
+    // A temporary joining several values (`o ?? (q ?? h.b)`) holds
+    // whichever one came in, not just the one its region names.
+    if let Some(part) = part.filter(|_| named || defs.len() < 2) {
+        // `match t { (x, n) => … }` reads `t.0` into a temporary and gives
+        // `x` a copy of it: `x` holds what the temporary read.
+        let held = if frame.region(l).is_some() { l } else { frame.copied_from.get(&l).copied().unwrap_or(l) };
+        if let Some(region) = frame.region(held) {
+            out.push((Some(part), region, frame.place(held).through()));
+            return;
+        }
+    }
+    // A name given a new value later (`mut x = o!`, then `x = mk(0)`) holds
+    // whichever it was given last, so only a temporary joins its paths. A
+    // name given one value holds what that value holds: `let x = o ?? h.b`
+    // holds `o`'s payload or `h.b` (#2873).
+    if named {
+        if let [MirRValue::Use(MirOperand::Local(s))] = defs[..] {
+            if func.locals.iter().any(|x| x.id == *s && x.name.is_none()) {
+                collect_handed_parts(frame, *s, seen, out);
+            }
+        }
+        return;
+    }
     // `(o ?? p!).tags`: a field of a temporary that joins parts is that
     // field of each of them. Without this the take was of a temporary, and
     // `o!.tags` read what had been handed on (#2691).
@@ -2572,13 +2584,18 @@ fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<Lo
         }
         return;
     }
+    // A copy of a join (`_68 = _67` where `(o ?? (q ?? h.b))` nests one
+    // `??` in another) holds what the join holds.
+    if let [MirRValue::Use(MirOperand::Local(s))] = defs[..] {
+        collect_handed_parts(frame, *s, seen, out);
+        return;
+    }
     if defs.len() < 2 {
         return;
     }
     for rvalue in defs {
         match rvalue {
             MirRValue::Field { base: MirOperand::Local(b), field_index, byte_offset, access } => {
-                let Some(part) = part else { continue };
                 // `(o ?? p ?? fresh()).tags`: the payload is read out of a
                 // temporary that joins `o` and `p` whole, so the field is
                 // that field of each of them, not of the temporary.
@@ -2597,12 +2614,12 @@ fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<Lo
                 // the whole optional. A side that reads other storage
                 // (`o ?? h.b`) is a side too: without it, the field of
                 // `h.b` read as `o`'s alone, and handing it on freed what
-                // a borrowed `h` still held.
-                if out.len() == before {
-                    if let Some(part) = part.filter(|p| frame.region(*s).is_some() || frame.place(*s).root == p.root) {
-                        let p = frame.place(*s);
-                        out.push((part, region_of(p), p.through()));
-                    }
+                // a borrowed `h` still held. So is one that reads a field
+                // when the join is an `if` or a `match`, which no pattern
+                // made a part (#2873).
+                if out.len() == before && (frame.region(*s).is_some() || part.is_some_and(|p| frame.place(*s).root == p.root)) {
+                    let p = frame.place(*s);
+                    out.push((part, region_of(p), p.through()));
                 }
             }
             _ => {}
@@ -2779,6 +2796,7 @@ fn part_flow(frame: &Frame, modes: &Modes, program: &Program) -> (Vec<Finding>, 
                     continue;
                 }
                 for (part, region, through) in handed_parts(frame, l) {
+                    let Some(part) = part else { continue };
                     if region.root != part.root || !owns_parts(frame, region.root) || through {
                         continue;
                     }
