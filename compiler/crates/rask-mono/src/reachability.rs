@@ -596,6 +596,19 @@ impl<'a> Monomorphizer<'a> {
             .map(|(id, decls)| (id, decls.to_vec()))
             .collect();
 
+        // The first filing went by the type's written name, which a program
+        // type shares with a stdlib one: `Wide_message` held the program
+        // enum's body with the stdlib `Wide<T>`'s parameters, and the
+        // stand-in pass instantiated it with `N` unbound. Every block filed
+        // again below drops its entries under the written name first.
+        let refiled: HashSet<NodeId> = owned.iter().flat_map(|(_, ids)| ids.iter().copied()).collect();
+        let stale: Vec<String> =
+            self.method_table.iter().filter(|(_, d)| refiled.contains(&d.id)).map(|(k, _)| k.clone()).collect();
+        for key in stale {
+            self.method_table.remove(&key);
+            self.symbols.owners.remove(&key);
+        }
+
         for (type_id, decl_ids) in owned {
             let type_name = typed.types.type_name(type_id);
             let self_owner = TypeExpr::named(type_name.as_str());
