@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `r catch e => fallback(…)`, where the fallback is itself `T or E`: the whole
+// expression keeps the fallback's shape (ER14a), so it is a `T or E` too, not a
+// `T?`. Lowering used to assume the kept shape was always an option and built
+// the result slot as `i64?`, then assigned the fallback's `i64 or Er` into it,
+// and the MIR check refused the assignment (#3080).
+
+struct Er { why: string }
+
+extend Er {
+    func message(self) -> string {
+        return self.why
+    }
+}
+
+func pick(tag: string, fail: bool) -> i64 or Er {
+    if fail {
+        return Er(why: "fail {tag}")
+    }
+    return 7
+}
+
+test "a failing fallback hands back its own error" {
+    let r = pick("x", true) catch e => pick("y", true)
+    if r is Er as e {
+        assert e.why == "fail y"
+    } else {
+        assert false
+    }
+}
+
+test "a succeeding fallback hands back its value" {
+    let r = pick("x", true) catch e => pick("y", false)
+    assert (try r) == 7
+}
+
+test "a first success skips the fallback" {
+    let r = pick("x", false) catch e => pick("y", true)
+    assert (try r) == 7
+}
+
+test "a none fallback still keeps an option" {
+    let r = pick("x", true) catch _ => none
+    assert r == none
+}
