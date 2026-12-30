@@ -400,19 +400,26 @@ impl<'t> InferPass<'t> {
         // the declaration, or `Room.broadcast` looks like nothing calls it and
         // becomes an entry point — which is the bug this whole walk exists to
         // avoid.
-        let resolve = |name: &str| -> Vec<&str> {
-            let suffix = format!(".{}", name);
-            self.effects
-                .keys()
-                .filter(|k| k.as_str() == name || k.ends_with(&suffix))
-                .map(|k| k.as_str())
-                .collect()
-        };
+        //
+        // So a name finds every function whose full name is it, or ends in
+        // `.` and it. Indexed once by every such tail: scanning every function
+        // per lookup made this walk grow with the square of the program, and
+        // with the stdlib in every program that was a tenth of `rask check`
+        // on a three-line file (#2828).
+        let mut by_tail: HashMap<&str, Vec<&str>> = HashMap::new();
+        for k in self.effects.keys() {
+            let k = k.as_str();
+            by_tail.entry(k).or_default().push(k);
+            for (dot, _) in k.match_indices('.') {
+                by_tail.entry(&k[dot + 1..]).or_default().push(k);
+            }
+        }
+        let resolve = |name: &str| -> &[&str] { by_tail.get(name).map_or(&[], Vec::as_slice) };
 
         let mut called: HashSet<&str> = HashSet::new();
         for callees in self.plain_callees.values().chain(self.guarded_callees.values()) {
             for c in callees {
-                called.extend(resolve(c));
+                called.extend(resolve(c).iter().copied());
             }
         }
 
@@ -425,7 +432,7 @@ impl<'t> InferPass<'t> {
                 }
                 if let Some(callees) = edges.get(&f) {
                     for c in callees {
-                        for target in resolve(c) {
+                        for &target in resolve(c) {
                             work.push(target.to_string());
                         }
                     }
@@ -445,7 +452,7 @@ impl<'t> InferPass<'t> {
             .guarded_callees
             .values()
             .flat_map(|cs| cs.iter())
-            .flat_map(|c| resolve(c))
+            .flat_map(|c| resolve(c).iter().copied())
             .collect();
         let under_runtime = reach(guarded_seeds, &all_edges);
 
