@@ -6903,6 +6903,54 @@ const STDLIB_PANICS_AFTER_ANOTHER_CALL: &[(&str, &str, &str)] = &[
     print("{r ?? 0}\n")
 }
 "#, ":5: modify_many: the callback resized its Vec from 2 to 3"),
+    // A task run in place panics inside a stdlib callback of its own and
+    // is caught at the join. The panic skipped that call's restore, so the
+    // outer `modify_many` named line 12, inside the finished task.
+    ("a caught panic in a task run in place", r#"import thread.ThreadPool
+import async.JoinError
+func main() {
+    mut outer: Vec<i64> = Vec.new()
+    outer.push(1)
+    outer.push(2)
+    let r = outer.modify_many([0, 1], |mutate parts: Vec<i64>| {
+        let h = ThreadPool.spawn(requires_pool: false) {
+            mut v: Vec<i64> = Vec.new()
+            v.push(1)
+            v.push(2)
+            let q = v.modify_many([0, 1], |mutate p: Vec<i64>| {
+                panic("inner")
+                return 0
+            })
+            print("{q ?? 0}\n")
+        }
+        if h.join() is JoinError as e {
+            print("task failed: {e}\n")
+        }
+        parts.push(3)
+        return 0
+    })
+    print("{r ?? 0}\n")
+}
+"#, ":7: modify_many: the callback resized its Vec from 2 to 3"),
+    // A loop in a callback runs a sequence the stdlib built, whose closure
+    // divides by zero. It named line 7, the `modify_many` the loop is a
+    // callback of, not the loop.
+    ("a stdlib closure called from a callback", r#"func main() {
+    mut zs: Vec<i64> = Vec.new()
+    zs.push(0)
+    zs.push(1)
+    let z = zs[0]
+    let r = (0..10).step(z - z)
+    let s = zs.modify_many([0, 1], |mutate parts: Vec<i64>| {
+        mut n = 0
+        for x in r.map(|x: i64| x + 1) {
+            n = n + x
+        }
+        return n
+    })
+    print("{s ?? 0}\n")
+}
+"#, ":9: division by zero"),
 ];
 
 #[test]
@@ -6913,6 +6961,59 @@ fn a_stdlib_panic_names_the_call_it_came_from() {
             let out = run_rask_run_source(src, interp);
             assert!(out.contains("panic at") && out.contains(want), "{backend}, {what}: expected `{want}`:\n{out}");
         }
+    }
+}
+
+/// A call into a stdlib body that returned leaves no line behind. Line 7
+/// made one and returned; the full `push` at line 9 stores no location of
+/// its own and reported line 7.
+const STDLIB_CALL_THAT_RETURNED_SRC: &str = r#"func main() {
+    mut v: Vec<i64> = Vec.fixed(1)
+    v.push(1)
+    mut w: Vec<i64> = Vec.new()
+    w.push(1)
+    w.push(2)
+    let r = w.contains(3)
+    print("{r}\n")
+    v.push(2)
+}
+"#;
+
+/// A test whose stdlib callback panicked left its call as the site, and the
+/// next test's division by zero in a stdlib closure named line 5 of the
+/// first test.
+const STDLIB_PANIC_IN_AN_EARLIER_TEST_SRC: &str = r#"test "a callback panics" {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    v.push(2)
+    let r = v.modify_many([0, 1], |mutate parts: Vec<i64>| {
+        panic("callback")
+        return 0
+    })
+    check (r ?? 0) == 0
+}
+
+test "a range with step zero" {
+    mut zs: Vec<i64> = Vec.new()
+    zs.push(0)
+    let z = zs[0]
+    let r = (0..10).step(z - z)
+    mut n = 0
+    for x in r.map(|x: i64| x + 1) {
+        n = n + x
+    }
+    check n == 0
+}
+"#;
+
+#[test]
+fn a_finished_stdlib_call_is_not_named_later() {
+    for interp in [false, true] {
+        let backend = if interp { "interp" } else { "native" };
+        let out = run_rask_run_source(STDLIB_CALL_THAT_RETURNED_SRC, interp);
+        assert!(out.contains("push failed") && !out.contains(":7:"), "{backend}: line 7 returned:\n{out}");
+        let out = run_rask_test_source(STDLIB_PANIC_IN_AN_EARLIER_TEST_SRC, interp);
+        assert!(out.contains(":18: division by zero") && !out.contains(":5: division"), "{backend}: expected the second test's loop:\n{out}");
     }
 }
 

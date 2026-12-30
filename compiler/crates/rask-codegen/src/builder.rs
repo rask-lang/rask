@@ -284,8 +284,6 @@ struct CodegenCtx<'a> {
     /// Where this frame keeps the outer call site while it calls a stdlib
     /// body; present when it makes such a call.
     site_save: Option<LocalSlot>,
-    /// The statement being lowered is located by `site`, not by its own span.
-    located_by_site: bool,
     /// The function is a stdlib body written in Rask: nothing in it has a
     /// source line, so its panics report the user's call into it.
     in_stdlib_body: bool,
@@ -499,7 +497,6 @@ impl<'a> CodegenCtx<'a> {
     /// offset against some other file's lines.
     fn locate(&mut self, span: rask_ast::Span) {
         let own = self.sources.and_then(|s| s.locate(span));
-        self.located_by_site = own.is_none() && self.site.is_some();
         match own.or(self.site) {
             Some((file, line, col)) => {
                 self.source_file = Some(file);
@@ -915,17 +912,16 @@ impl<'a> FunctionBuilder<'a> {
         }
 
         // One slot keeps the outer call site across every call this frame
-        // makes into a stdlib body (`rask_call_site_enter`). The calls don't
+        // makes into a stdlib body or a closure (`rask_call_site_enter`). The calls don't
         // nest within a frame, so they share it.
         let in_stdlib_body = self.mir_fn.span.file_id >= rask_stdlib::stubs::STDLIB_FILE_ID_BASE;
-        let inlined = |b: BlockId| self.inline_sites.is_some_and(|m| m.contains_key(&b));
         let enters_stdlib = !in_stdlib_body && self.mir_fn.blocks.iter()
-            .flat_map(|b| b.statements.iter().map(move |s| (b.id, s)))
-            .any(|(b, s)| match &s.kind {
+            .flat_map(|b| b.statements.iter())
+            .any(|s| match &s.kind {
                 MirStmtKind::Call { func, .. } => func.func_id()
                     .and_then(|id| self.program_fns.get(&id))
                     .is_some_and(|f| f.stdlib_body),
-                MirStmtKind::ClosureCall { .. } => inlined(b),
+                MirStmtKind::ClosureCall { .. } => true,
                 _ => false,
             });
         let site_save = enters_stdlib.then(|| LocalSlot::new(&mut builder, 16, 8));
@@ -971,7 +967,6 @@ impl<'a> FunctionBuilder<'a> {
             current_col: self.current_col,
             site: None,
             site_save,
-            located_by_site: false,
             in_stdlib_body,
             ret_ty: &self.mir_fn.ret_ty,
             dst_param,
@@ -1443,10 +1438,12 @@ impl<'a> FunctionBuilder<'a> {
             MirStmtKind::ClosureCreate { dst, func, captures, heap, task_bound, clone } => Self::lower_closure_create(builder, dst, *func, captures, *heap, *task_bound, *clone, ctx)?,
 
             MirStmtKind::ClosureCall { dst, closure, args, .. } => {
-                // Inlined stdlib code calling a closure may be calling one the
-                // stdlib built, whose body has no lines either: its panics
-                // name the user's call the code was inlined for.
-                let entered = if ctx.located_by_site { Self::enter_call_site(builder, ctx) } else { None };
+                // The closure may be one the stdlib built, whose body has no
+                // lines of its own: its panics name this call, or the user's
+                // call that inlined stdlib code was inlined for. Without the
+                // bracket they would name whatever stdlib call this frame is
+                // a callback of.
+                let entered = if ctx.in_stdlib_body { None } else { Self::enter_call_site(builder, ctx) };
                 Self::lower_closure_call(builder, dst, closure, args, ctx)?;
                 if let Some(save) = entered {
                     if let Some(leave) = ctx.func_refs.get("rask_call_site_leave") {
