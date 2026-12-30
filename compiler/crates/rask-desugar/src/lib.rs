@@ -506,7 +506,7 @@ impl<'a> Desugarer<'a> {
                 Pattern::new(self.fresh_id(), PatternKind::Constructor {
                     name: variant.name.clone(),
                     fields: field_patterns,
-                    as_type: None,
+                    as_type: None, name_span: rask_ast::Span::new(0, 0)
                 }, sp)
             };
 
@@ -524,7 +524,7 @@ impl<'a> Desugarer<'a> {
                             }),
                             method: "message".to_string(),
                             type_args: None,
-                            args: vec![],
+                            args: vec![], method_span: rask_ast::Span::new(0, 0)
                         },
                         span: sp,
                     }
@@ -1094,7 +1094,7 @@ impl<'a> Desugarer<'a> {
                             object: Box::new(left_expr),
                             method: "eq".to_string(),
                             type_args: None,
-                            args: vec![CallArg { name: None, mode: ArgMode::Default, expr: right_expr }],
+                            args: vec![CallArg { name: None, mode: ArgMode::Default, expr: right_expr, name_span: rask_ast::Span::new(0, 0) }], method_span: rask_ast::Span::new(0, 0)
                         },
                         span,
                     };
@@ -1107,7 +1107,7 @@ impl<'a> Desugarer<'a> {
                         object: Box::new(left_expr),
                         method: method.to_string(),
                         type_args: None,
-                        args: vec![CallArg { name: None, mode: ArgMode::Default, expr: right_expr }],
+                        args: vec![CallArg { name: None, mode: ArgMode::Default, expr: right_expr, name_span: rask_ast::Span::new(0, 0) }], method_span: rask_ast::Span::new(0, 0)
                     };
                 }
             }
@@ -1125,7 +1125,7 @@ impl<'a> Desugarer<'a> {
                     object: operand,
                     method: method.to_string(),
                     type_args: None,
-                    args: vec![],
+                    args: vec![], method_span: rask_ast::Span::new(0, 0)
                 };
             }
         }
@@ -1174,13 +1174,13 @@ impl<'a> Desugarer<'a> {
                         None => synth(ExprKind::None),
                     };
                     let through = synth(ExprKind::Bool(inclusive));
-                    let arg = |expr| CallArg { name: None, mode: ArgMode::Default, expr };
+                    let arg = |expr| CallArg { name: None, mode: ArgMode::Default, expr, name_span: rask_ast::Span::new(0, 0) };
                     self.operator_calls.insert(expr.id);
                     expr.kind = ExprKind::MethodCall {
                         object,
                         method: rask_ast::operators::SLICE_METHOD.to_string(),
                         type_args: None,
-                        args: vec![arg(start), arg(end), arg(through)],
+                        args: vec![arg(start), arg(end), arg(through)], method_span: rask_ast::Span::new(0, 0)
                     };
                 }
             }
@@ -1209,7 +1209,7 @@ impl<'a> Desugarer<'a> {
         let ExprKind::Call { func, args } = std::mem::replace(&mut expr.kind, placeholder) else {
             unreachable!("caller matched a call")
         };
-        let ExprKind::OptionalField { object, field } = func.kind else {
+        let ExprKind::OptionalField { object, field, .. } = func.kind else {
             unreachable!("caller matched an optional field callee")
         };
         // The receiver is named after what the user wrote, `c?` for
@@ -1228,7 +1228,7 @@ impl<'a> Desugarer<'a> {
         let recv_expr = Expr { id: self.fresh_id(), kind: ExprKind::Ident(recv), span };
         let mut call = Expr {
             id: self.fresh_id(),
-            kind: ExprKind::MethodCall { object: Box::new(recv_expr), method: field, type_args: None, args },
+            kind: ExprKind::MethodCall { object: Box::new(recv_expr), method: field, type_args: None, args, method_span: rask_ast::Span::new(0, 0) },
             span,
         };
         Self::desugar_conversion_method(&mut call);
@@ -1416,7 +1416,7 @@ impl<'a> Desugarer<'a> {
     /// is a different method — it answers `f64` and stays a method call — and
     /// the type argument is what tells the two apart.
     fn desugar_conversion_method(expr: &mut Expr) {
-        let ExprKind::MethodCall { object, method, type_args, args } = &mut expr.kind else {
+        let ExprKind::MethodCall { object, method, type_args, args, .. } = &mut expr.kind else {
             return;
         };
         if !args.is_empty() {
@@ -1477,7 +1477,7 @@ impl<'a> Desugarer<'a> {
                     object: Box::new(inner),
                     method: "to_string".to_string(),
                     type_args: None,
-                    args: vec![],
+                    args: vec![], method_span: rask_ast::Span::new(0, 0)
                 },
                 span,
             };
@@ -1487,7 +1487,7 @@ impl<'a> Desugarer<'a> {
         let int_arg = |this: &mut Self, n: i64| CallArg {
             name: None,
             mode: ArgMode::Default,
-            expr: Expr { id: this.fresh_id(), kind: ExprKind::Int(i128::from(n), None), span },
+            expr: Expr { id: this.fresh_id(), kind: ExprKind::Int(i128::from(n), None), span }, name_span: rask_ast::Span::new(0, 0)
         };
         let args = vec![
             int_arg(self, ty),
@@ -1497,7 +1497,7 @@ impl<'a> Desugarer<'a> {
             CallArg {
                 name: None,
                 mode: ArgMode::Default,
-                expr: Expr { id: self.fresh_id(), kind: ExprKind::Char(fill), span },
+                expr: Expr { id: self.fresh_id(), kind: ExprKind::Char(fill), span }, name_span: rask_ast::Span::new(0, 0)
             },
         ];
         Expr {
@@ -1506,7 +1506,7 @@ impl<'a> Desugarer<'a> {
                 object: Box::new(inner),
                 method: "__fmt".to_string(),
                 type_args: None,
-                args,
+                args, method_span: rask_ast::Span::new(0, 0)
             },
             span,
         }
@@ -1532,7 +1532,7 @@ impl<'a> Desugarer<'a> {
                     // for this to target (std.strings, #303).
                     method: "__concat".to_string(),
                     type_args: None,
-                    args: vec![CallArg { name: None, mode: ArgMode::Default, expr: seg_expr }],
+                    args: vec![CallArg { name: None, mode: ArgMode::Default, expr: seg_expr, name_span: rask_ast::Span::new(0, 0) }], method_span: rask_ast::Span::new(0, 0)
                 },
                 span,
             };

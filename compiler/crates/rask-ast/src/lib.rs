@@ -30,7 +30,7 @@ pub mod type_params;
 pub mod package;
 pub mod profile;
 
-pub use span::{Span, LineMap};
+pub use span::{LineMap, Span, WrittenAt};
 pub use source_map::{SourceFile, SourceMap};
 pub use target::Target;
 pub use profile::{OptLevel, Profile};

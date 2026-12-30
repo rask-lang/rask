@@ -217,6 +217,24 @@ pub(crate) fn run_check(
     path: &str,
     format: Format,
 ) -> Result<rask_compiler::CheckResult, usize> {
+    let (output, source_files) = check_with_sources(path);
+    display_pipeline_output(&output, &source_files, format);
+
+    if output.has_errors() {
+        let err_count = output.diagnostics.iter()
+            .filter(|d| matches!(d.severity, rask_diagnostics::Severity::Error))
+            .count();
+        return Err(err_count);
+    }
+
+    Ok(output.result.unwrap())
+}
+
+/// Check `path` and return the output with the sources its diagnostics point
+/// into, for a caller that decides itself how to show them.
+pub(crate) fn check_with_sources(
+    path: &str,
+) -> (rask_compiler::PipelineOutput<rask_compiler::CheckResult>, Vec<(std::path::PathBuf, String)>) {
     let config = compiler_config(rask_compiler::CfgConfig::from_host(&rask_ast::Profile::debug(), vec![]));
     let output = rask_compiler::check_file(path, &config);
 
@@ -230,17 +248,7 @@ pub(crate) fn run_check(
             Err(_) => vec![],
         }
     };
-
-    display_pipeline_output(&output, &source_files, format);
-
-    if output.has_errors() {
-        let err_count = output.diagnostics.iter()
-            .filter(|d| matches!(d.severity, rask_diagnostics::Severity::Error))
-            .count();
-        return Err(err_count);
-    }
-
-    Ok(output.result.unwrap())
+    (output, source_files)
 }
 
 fn main() {
@@ -548,6 +556,15 @@ fn main() {
                 commands::codegen::cmd_test_dump_mir(file, filter.as_deref(), format, target.as_deref());
                 return;
             }
+            // A sim run repeats each test under many seeds; which run's text
+            // would be written is no question worth an answer.
+            if sim && cmd_args.contains(&"--update") {
+                eprintln!(
+                    "{}: `--update` writes `expect_text` results from a plain `rask test` run — drop `--sim`",
+                    output::error_label(),
+                );
+                process::exit(1);
+            }
             // Running needs a binary for this machine, so a target only means
             // something for the MIR dump.
             if target.is_some() {
@@ -644,17 +661,18 @@ fn main() {
                 return;
             }
             let target = if interp { commands::run::TestTarget::Interp } else { commands::run::TestTarget::Native };
+            let update = cmd_args.contains(&"--update");
             if p.is_dir() {
                 // A package directory → single project (all files share types).
                 // Anything else → folder of standalone files; run each
                 // independently so duplicate type names across files don't collide.
                 if rask_resolve::package::is_package_root(p) {
-                    commands::run::cmd_test_project(file, filter, format, target);
+                    commands::run::cmd_test_project(file, filter, format, target, update);
                 } else {
-                    commands::run::cmd_test_files(file, filter, format, target);
+                    commands::run::cmd_test_files(file, filter, format, target, update);
                 }
             } else {
-                commands::run::cmd_test_file(file, filter, format, target);
+                commands::run::cmd_test_file(file, filter, format, target, update);
             }
         }
         "benchmark" | "bench" => {
@@ -966,6 +984,50 @@ fn main() {
                 commands::api_file::cmd_write(file, format);
             } else {
                 commands::tools::cmd_api(file, format, show_all);
+            }
+        }
+        "def" | "refs" | "outline" | "rename" => {
+            let cmd = cmd_args[1];
+            if cmd_args.contains(&"--help") || cmd_args.contains(&"-h") {
+                help::print_navigate_help(cmd);
+                return;
+            }
+            let path = extract_flag_value(&cmd_args, "--path");
+            let mut skip = false;
+            let mut rest: Vec<&str> = Vec::new();
+            for a in cmd_args.iter().skip(2) {
+                if skip {
+                    skip = false;
+                    continue;
+                }
+                if *a == "--path" {
+                    skip = true;
+                } else if !a.starts_with("--") {
+                    rest.push(a);
+                }
+            }
+            let want = if cmd == "rename" { 2 } else { 1 };
+            if rest.len() != want {
+                let usage = match cmd {
+                    "def" | "refs" => "SYMBOL [--path DIR] [--json]",
+                    "outline" => "FILE [--json]",
+                    _ => "SYMBOL NEW [--path DIR] [--write] [--keep-wire]",
+                };
+                eprintln!("{}: usage: rask {cmd} {usage}", output::error_label());
+                process::exit(1);
+            }
+            match cmd {
+                "def" => commands::navigate::cmd_def(rest[0], path.as_deref(), format),
+                "refs" => commands::navigate::cmd_refs(rest[0], path.as_deref(), format),
+                "outline" => commands::navigate::cmd_outline(rest[0], format),
+                _ => commands::navigate::cmd_rename(
+                    rest[0],
+                    rest[1],
+                    path.as_deref(),
+                    cmd_args.contains(&"--write"),
+                    cmd_args.contains(&"--keep-wire"),
+                    format,
+                ),
             }
         }
         "lint" => {
