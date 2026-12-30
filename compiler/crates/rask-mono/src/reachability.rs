@@ -121,7 +121,7 @@ pub struct Monomorphizer<'a> {
     pub too_deep: Option<Vec<String>>,
     /// The generic types an encode or decode walk is inside, outermost
     /// first. `type Gx<T> = Vec<Gx<Vec<T>>>` reaches a bigger `Gx` at every
-    /// level, so the walk is a CT68 chain like any other.
+    /// level, so the walk is a CT68 chain like any other (`codec_enter`).
     codec_path: Vec<Type>,
     /// The innermost expression being visited: its span, and the nodes
     /// whose recorded types say what it queues (`Site`).
@@ -1577,20 +1577,33 @@ impl<'a> Monomorphizer<'a> {
     }
 
     /// Step an encode or decode walk into generic type `ty`. False, with the
-    /// chain recorded, once the walk is `INSTANTIATION_LIMIT` deep (CT68).
+    /// chain recorded, once one of the program's generic types is on the
+    /// path more than `INSTANTIATION_LIMIT` times (CT68).
+    ///
+    /// Only the program's own generics count. A chain of different types,
+    /// `S0` holding `Vec<S1>` holding `Vec<S2>` and so on, is finite however
+    /// long it is, and counting every `Vec` on the way refused it. A stdlib
+    /// generic can't grow by itself: growth comes back through a program
+    /// type, `Gx` inside `Gx` inside `Gx`.
     fn codec_enter(&mut self, ty: &Type) -> bool {
         if self.too_deep.is_some() {
             return false;
         }
+        let Some(typed) = self.typed else { return false };
         self.codec_path.push(ty.clone());
-        if self.codec_path.len() <= INSTANTIATION_LIMIT {
+        let base = match ty {
+            Type::Generic { base, .. } if !typed.types.declared_by_stdlib(*base) => *base,
+            _ => return true,
+        };
+        let copies = self
+            .codec_path
+            .iter()
+            .filter(|t| matches!(t, Type::Generic { base: b, .. } if *b == base))
+            .count();
+        if copies <= INSTANTIATION_LIMIT {
             return true;
         }
-        let shown = |t: &Type| match self.typed {
-            Some(typed) => typed.types.display_type_names(t).to_string(),
-            None => t.to_string(),
-        };
-        self.too_deep = Some(self.codec_path.iter().map(shown).collect());
+        self.too_deep = Some(self.codec_path.iter().map(|t| typed.types.display_type_names(t).to_string()).collect());
         self.codec_path.clear();
         false
     }
