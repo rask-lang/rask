@@ -253,6 +253,50 @@ func view_address() {
     v.push("second")
     println(unsafe *p)           // ERROR: E0929
 }
+// A helper that pushes its pointer argument into another argument hands
+// it on to that argument's owner, as `out.push` itself does (#2991).
+func put(mutate out: Vec<*i64>, p: *i64) {
+    out.push(p)
+}
+
+func put_on(mutate out: Vec<*i64>, p: *i64) {
+    put(mutate out, p)
+}
+
+func put_slot(mutate out: Vec<*i64>, mutate n: i64) {
+    out.push(&n)
+}
+
+func pushed_by_a_helper(mutate out: Vec<*i64>) {
+    mut y: i64 = 1
+    put(mutate out, &y)          // ERROR: E0930
+}
+
+func pushed_by_a_chain(mutate out: Vec<*i64>) {
+    mut y: i64 = 1
+    put_on(mutate out, &y)       // ERROR: E0930
+}
+
+func slot_pushed_by_a_helper(mutate out: Vec<*i64>) {
+    mut y: i64 = 1
+    put_slot(mutate out, mutate y)   // ERROR: E0930
+}
+
+func pushed_by_a_helper_out_of_scope() {
+    mut ps: Vec<*i64> = Vec.new()
+    if true {
+        mut y: i64 = 1
+        put(mutate ps, &y)
+    }
+    println("{unsafe *ps[0]}")   // ERROR: E0929
+}
+
+func pushed_by_a_helper_in_frame() {
+    mut ps: Vec<*i64> = Vec.new()
+    mut y: i64 = 1
+    put(mutate ps, &y)
+    println("{unsafe *ps[0]}")
+}
 
 func main() {
     resized()
@@ -275,4 +319,10 @@ func main() {
     loop_item_address()
     view_address()
     allowed()
+    mut ps: Vec<*i64> = Vec.new()
+    pushed_by_a_helper(mutate ps)
+    pushed_by_a_chain(mutate ps)
+    slot_pushed_by_a_helper(mutate ps)
+    pushed_by_a_helper_out_of_scope()
+    pushed_by_a_helper_in_frame()
 }
