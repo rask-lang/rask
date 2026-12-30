@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A rack moved out of a vector and handed back keeps its nodes.
+import memory.Rack
+
+struct Conn {
+    fd: i64
+}
+
+struct Pool {
+    racks: Vec<Rack<Conn>>
+}
+
+func tru() -> bool { return true }
+
+test "a popped rack pushed back keeps its links" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 4))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    let x = v.pop()
+    v.push(x!)
+    assert a.fd == 4
+}
+
+test "a field moved out and back keeps its links" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 5))
+    mut p = Pool(racks: Vec.new())
+    p.racks.push(r)
+    if tru() {
+        mut old = p.racks
+        assert old.len() == 1
+        p.racks = old
+    }
+    assert a.fd == 5
+}
+
+test "a field emptied before the push leaves the rack alone" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 6))
+    mut p = Pool(racks: Vec.new())
+    if tru() {
+        mut old = p.racks
+        assert old.len() == 0
+        p.racks = Vec.new()
+    }
+    p.racks.push(r)
+    assert a.fd == 6
+}
