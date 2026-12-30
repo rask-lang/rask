@@ -310,9 +310,15 @@ extend TcpConnection {
     func read_some_raw(self, max: i64, limit_ns: i64) -> Vec<u8>? {}
 
     /// Close the connection.
+    public func close(take self) -> void or IoError {
+        return self.close_handle()
+    }
+
+    /// The raw close. A box's vtable slot needs a body to point at, and a
+    /// native method has none, so `close` is written over this one.
     @native("rask_net_close", returns: nothing)
     @blocks
-    public func close(take self) -> void or IoError {}
+    func close_handle(take self) -> void or IoError {}
 
     /// A second handle on the same socket, closed on its own (N9).
     public func dup(self) -> TcpConnection or IoError {

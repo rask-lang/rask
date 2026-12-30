@@ -1062,6 +1062,7 @@ fn remap_stmt(
             args,
             takes_receiver,
             mutated,
+            taken,
         } => MirStmtKind::InterfaceCall {
             dst: dst.map(|d| local_map.get(&d).copied().unwrap_or(d)),
             interface_object: local_map.get(interface_object).copied().unwrap_or(*interface_object),
@@ -1070,6 +1071,7 @@ fn remap_stmt(
             args: args.iter().map(|a| remap_operand(a, local_map)).collect(),
             takes_receiver: *takes_receiver,
             mutated: mutated.clone(),
+            taken: taken.clone(),
         },
         MirStmtKind::InterfaceDrop { interface_object, release } => MirStmtKind::InterfaceDrop {
             interface_object: local_map.get(interface_object).copied().unwrap_or(*interface_object),
@@ -1967,6 +1969,7 @@ mod tests {
             args: vec![MirOperand::Local(LocalId(0))],
             takes_receiver: false,
             mutated: vec![false],
+            taken: vec![false],
         });
         let written = params_written_through(&[f]);
         assert!(written[&crate::fid("write")].contains(&0));

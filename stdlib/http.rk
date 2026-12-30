@@ -615,14 +615,16 @@ func content_length(text: string, max: i64) -> i64 or ReadFailure {
 // ─── Client Helpers ──────────────────────────────────────────────
 
 // Where a URL points: over TLS or not, the host, its port and the path.
-struct Target {
+// Not named `Target`: stdlib modules share one namespace for type names, so
+// that would be `build.Target` (#2944).
+struct UrlParts {
     secure: bool
     host: string
     port: string
     path: string
 }
 
-extend Target {
+extend UrlParts {
     func scheme(self) -> string {
         return if self.secure { "https" } else { "http" }
     }
@@ -630,7 +632,7 @@ extend Target {
 
 // Parse "http://host:port/path" or "https://host:port/path". No scheme
 // is plain http.
-func parse_url(url: string) -> Target or HttpError {
+func parse_url(url: string) -> UrlParts or HttpError {
     mut rest = url
     mut secure = false
     if rest.starts_with("http://") {
@@ -662,7 +664,7 @@ func parse_url(url: string) -> Target or HttpError {
         return HttpError.InvalidUrl("empty host in URL: {url}")
     }
 
-    return Target(secure, host, port, path)
+    return UrlParts(secure, host, port, path)
 }
 
 // Format an HTTP/1.1 request for the wire.
@@ -862,7 +864,7 @@ func _send_request_impl(method: Method, url: string, body: string, extra_headers
         }
         return HttpError.ConnectionFailed("could not send the request to {addr}: {e.message()}")
     }
-    let raw_resp = read_message(conn, 1048576, true, deadline) catch e => {
+    let raw_resp = read_message(mutate conn, 1048576, true, deadline) catch e => {
         return e.http_error()
     }
     return parse_http_response(raw_resp)
@@ -878,6 +880,8 @@ func open_connection(addr: string, host: string, deadline: Deadline?, tls: (any 
         }
         return HttpError.ConnectionFailed("cannot connect to {addr}: {e.message()}")
     }
+    // Handing `raw` to the wrapper or the box below cancels this.
+    ensure raw.close()
     if tls? as w {
         mut within: Duration? = none
         if deadline? as d {
@@ -1161,6 +1165,16 @@ extend HttpClient {
     /// Fetch `https://` URLs too, through `w` (C6): the client connects over
     /// TCP and hands `w` the connection to wrap, with the host it has to
     /// prove it is.
+    /// A client with the same settings and its own copy of the TLS wrapper.
+    /// Written out because a derived clone would share the `any net.Wrap`
+    /// box between the two (type.interfaces/TR11).
+    public func clone(self) -> HttpClient {
+        mut tls: (any net.Wrap)? = none
+        if self.tls? as w {
+            tls = w.clone()
+        }
+        return HttpClient(default_headers: self.default_headers.clone(), max_redirects: self.max_redirects, timeout: self.timeout, tls: tls)
+    }
     public func with_tls<W: net.Wrap>(take self, take w: W) -> HttpClient {
         self.tls = w as any net.Wrap
         return self

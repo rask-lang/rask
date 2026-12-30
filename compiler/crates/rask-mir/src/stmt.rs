@@ -284,6 +284,11 @@ pub enum MirStmtKind {
         /// Which arguments were handed over `mutate`, by position. The
         /// method's body can't be seen, so it may resize or replace them.
         mutated: Vec<bool>,
+        /// Which arguments the interface declares `take`, by position (not
+        /// counting `self`). Every implementation declares the same modes,
+        /// so the callee owns these from the call on and the caller neither
+        /// drops them nor uses them again.
+        taken: Vec<bool>,
     },
     /// Drop an interface object's box. What happens to the value inside is
     /// `release`'s.

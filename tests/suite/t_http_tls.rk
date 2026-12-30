@@ -62,8 +62,8 @@ struct FakeTls {
 
 FakeTls implements Wrap {
     public func wrap(self, take raw: TcpConnection, host: string, within: Duration?) -> any Connection or any Error {
+        ensure raw.close()
         if self.refuse {
-            raw.close() catch _ => {}
             return IoError.Other("no trusted certificate for {host}") as any Error
         }
         return Tagged(raw, host) as any Connection

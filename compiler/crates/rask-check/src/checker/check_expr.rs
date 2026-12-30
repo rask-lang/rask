@@ -695,7 +695,10 @@ impl TypeChecker {
             };
             let Some(target) = decl.or_else(|| interface_id(interface_name)) else { return false };
             return bounds.iter().any(|b| {
-                let Some(id) = b.name().and_then(|n| interface_id(&n)) else { return false };
+                // `interface_decl`, not the bound's name: `io.Reader` joins to
+                // a name no type is filed under, and a bound written through
+                // its module never boxed.
+                let Some(id) = self.types.interface_decl(b) else { return false };
                 let same_args = b.args().len() == args.len()
                     && b.args().iter().zip(args).all(|(w, a)| {
                         super::parse_type::resolve_type_expr(w, &self.types).is_ok_and(|t| &t == a)

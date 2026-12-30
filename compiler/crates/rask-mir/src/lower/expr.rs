@@ -883,6 +883,7 @@ impl<'a> MirLowerer<'a> {
                     vtable_offset: crate::vtable_layout::method_offset(idx),
                     args: Vec::new(),
                     mutated: Vec::new(),
+                    taken: Vec::new(),
                     takes_receiver: self
                         .ctx
                         .interface_take_self
@@ -11766,6 +11767,7 @@ impl<'a> MirLowerer<'a> {
                     vtable_offset: crate::vtable_layout::method_offset(idx),
                     args: vec![],
                     mutated: vec![],
+                    taken: vec![],
                     takes_receiver: false,
                 }));
                 Ok(MirOperand::Local(dst))
@@ -13552,6 +13554,7 @@ impl<'a> MirLowerer<'a> {
                             a.mode,
                             rask_ast::expr::ArgMode::Mutate | rask_ast::expr::ArgMode::Deleting
                         )).collect(),
+                        taken: (0..args.len()).map(|i| sig.takes.contains(&i)).collect(),
                         takes_receiver: self
                             .ctx
                             .interface_take_self

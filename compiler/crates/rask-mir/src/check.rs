@@ -1292,9 +1292,17 @@ impl Frame<'_> {
                 .filter(|(i, a)| self.gives(func, *i, a))
                 .filter_map(|(_, a)| uses::operand_local(a).and_then(part))
                 .collect(),
-            MirStmtKind::InterfaceCall { interface_object, takes_receiver: true, .. } => {
-                part(*interface_object).into_iter().collect()
-            }
+            MirStmtKind::InterfaceCall { interface_object, takes_receiver, args, taken, .. } => takes_receiver
+                .then_some(*interface_object)
+                .into_iter()
+                .chain(
+                    args.iter()
+                        .zip(taken)
+                        .filter(|(a, t)| **t && !self.is_address(a))
+                        .filter_map(|(a, _)| uses::operand_local(a)),
+                )
+                .filter_map(part)
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -1333,6 +1341,10 @@ impl Frame<'_> {
             }
             MirStmtKind::ClosureCall { args, modes, .. } => {
                 args.iter().zip(modes).filter(|(a, m)| self.gives_to_closure(**m, a)).map(|(a, _)| a).collect()
+            }
+            // A `take` parameter of a method called through a box.
+            MirStmtKind::InterfaceCall { args, taken, .. } => {
+                args.iter().zip(taken).filter(|(a, t)| **t && !self.is_address(a)).map(|(a, _)| a).collect()
             }
             MirStmtKind::Assign { dst, .. } | MirStmtKind::Store { addr: dst, .. } if self.func.copies_in.contains(dst) || self.func.lent_wraps.contains(dst) =>
             {

@@ -405,6 +405,24 @@ impl<'a> InterfaceChecker<'a> {
             });
         }
 
+        // TR2: a box satisfies a bound on its own interface, or on one it
+        // extends, when every method that bound asks for has a vtable slot:
+        // a generic body's calls on it then go through the box. An `any
+        // Connection` reaches `read_message<C: Connection>` and an `R: Reader`
+        // (#2792). A generic interface's box is left to the check below.
+        if let Type::InterfaceObject { decl: Some(boxed), args, .. } = ty {
+            if args.is_empty() {
+                if let Some(bound) = self.types.interface_decl(interface) {
+                    if interface_has_no_type_args(interface)
+                        && extends_interface(self.types, *boxed, bound, &mut Vec::new())
+                        && every_method_has_slot(self.types, bound, &mut Vec::new())
+                    {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+
         if let Some(members) = numeric_interface_members(base_interface) {
             if members(ty) {
                 return Ok(());
@@ -2047,6 +2065,52 @@ fn object_compatible_methods_of_seen(types: &TypeTable, id: TypeId, seen: &mut V
         }
     }
     names
+}
+
+/// `child` is `ancestor` or extends it, through any depth of parents.
+fn extends_interface(types: &TypeTable, child: TypeId, ancestor: TypeId, seen: &mut Vec<TypeId>) -> bool {
+    if child == ancestor {
+        return true;
+    }
+    if seen.contains(&child) {
+        return false;
+    }
+    seen.push(child);
+    let Some(TypeDef::Interface { super_interfaces, .. }) = types.get(child) else {
+        return false;
+    };
+    super_interfaces.iter().any(|parent| {
+        types
+            .parent_interface(child, parent)
+            .is_some_and(|pid| extends_interface(types, pid, ancestor, seen))
+    })
+}
+
+/// Every method of the interface, its parents' included, has a vtable slot
+/// (TR2): none names `Self` and none takes type parameters of its own.
+fn every_method_has_slot(types: &TypeTable, id: TypeId, seen: &mut Vec<TypeId>) -> bool {
+    if seen.contains(&id) {
+        return true;
+    }
+    seen.push(id);
+    let Some(def @ TypeDef::Interface { methods, super_interfaces, .. }) = types.get(id) else {
+        return false;
+    };
+    let slots = def.object_compatible_method_names();
+    methods.iter().all(|m| slots.contains(&m.name))
+        && super_interfaces.iter().all(|parent| {
+            types
+                .parent_interface(id, parent)
+                .is_some_and(|pid| every_method_has_slot(types, pid, seen))
+        })
+}
+
+/// The bound is written without arguments: `Reader`, not `Render<Html>`.
+fn interface_has_no_type_args(written: &TypeExpr) -> bool {
+    match written {
+        TypeExpr::Named { args, .. } | TypeExpr::Declared { args, .. } => args.is_empty(),
+        _ => true,
+    }
 }
 
 pub fn implements_interface(
