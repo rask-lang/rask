@@ -63,11 +63,14 @@ impl BlockBuilder {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -349,6 +352,11 @@ impl BlockBuilder {
         self.function.field_addrs.insert(addr, size);
     }
 
+    /// The assignment being lowered writes `shown`.
+    pub fn note_stored_place(&mut self, shown: String) {
+        self.function.stored_places.insert(self.current_span, shown);
+    }
+
     pub fn note_linear_write(&mut self, write: crate::LinearWrite) {
         self.function.linear_writes.push(write);
     }
@@ -378,6 +386,76 @@ impl BlockBuilder {
 
     pub fn note_branch_result(&mut self, local: LocalId) {
         self.function.branch_results.insert(local);
+    }
+
+    pub fn note_held_join(&mut self, local: LocalId) {
+        self.function.held_joins.insert(local);
+    }
+
+    pub fn note_mixed_join(&mut self, join: crate::MixedJoin) {
+        self.function.mixed_joins.push(join);
+    }
+
+    /// `local` is a join with an arm held where it was read and an arm
+    /// that isn't (`if k == 1 { c[0] } else { mk(7) }`): the held arm's
+    /// view, or `None` when an arm is an inner join already found mixed.
+    pub fn mixed_join(&self, local: LocalId) -> Option<Option<crate::View>> {
+        if !self.function.branch_results.contains(&local) {
+            return None;
+        }
+        let live = crate::analysis::cfg::reachable_blocks(&self.function);
+        let mut held = None;
+        let mut other = false;
+        for s in self.function.blocks.iter().filter(|b| live.contains(&b.id)).flat_map(|b| &b.statements) {
+            let crate::MirStmtKind::Assign { dst, rvalue } = &s.kind else { continue };
+            if *dst != local {
+                continue;
+            }
+            let view = match rvalue {
+                // An inner join already reported as mixed is the one mistake.
+                crate::MirRValue::Use(crate::MirOperand::Local(v))
+                    if self.is_held_join(*v) && !self.joins_held_views_from(*v, &live, &mut Vec::new()) =>
+                {
+                    return Some(None);
+                }
+                // A borrowed name (a parameter, a loop item, a `with` alias)
+                // is no new value: this join only ever borrows, which the
+                // move check judges by the name.
+                crate::MirRValue::Use(crate::MirOperand::Local(v)) if self.lent(*v) => return None,
+                crate::MirRValue::Use(crate::MirOperand::Local(v)) => {
+                    self.view(*v).filter(|w| w.held_where_read()).or_else(|| self.held_join_view(*v, &live))
+                }
+                // A read through a place (a `with` alias) is no value of
+                // this frame's own either.
+                _ => return None,
+            };
+            match view {
+                Some(v) => held = held.or(Some(v.clone())),
+                None => other = true,
+            }
+        }
+        held.filter(|_| other).map(Some)
+    }
+
+    /// One arm's view of a nested join of held views.
+    fn held_join_view(
+        &self,
+        local: LocalId,
+        live: &std::collections::HashSet<crate::BlockId>,
+    ) -> Option<&crate::View> {
+        if !self.joins_held_views_from(local, live, &mut Vec::new()) {
+            return None;
+        }
+        self.function.blocks.iter().filter(|b| live.contains(&b.id)).flat_map(|b| &b.statements).find_map(|s| match &s.kind {
+            crate::MirStmtKind::Assign { dst, rvalue: crate::MirRValue::Use(crate::MirOperand::Local(v)) } if *dst == local => {
+                self.view(*v).filter(|w| w.held_where_read()).or_else(|| self.held_join_view(*v, live))
+            }
+            _ => None,
+        })
+    }
+
+    pub fn is_held_join(&self, local: LocalId) -> bool {
+        self.function.held_joins.contains(&local)
     }
 
     /// First note wins: `(a? as x && b) && c` blames `b`, the test right after.
@@ -522,22 +600,24 @@ impl BlockBuilder {
         self.function.views.get(&local)
     }
 
-    /// `local` is an `if`/`match`/`loop` join whose every value is an element
-    /// a container still holds (`if k == 1 { c[0] } else { c[1] }` on a
-    /// `[Heap<T>; N]`): a name for it is a view like a name for either
-    /// element. A join with no value yet, or with any value that isn't such
-    /// an element, is not.
+    /// `local` is an `if`/`match`/`loop` join whose every value is held
+    /// where it was read ([`crate::View::held_where_read`]): an element a
+    /// container still holds (`if k == 1 { c[0] } else { c[1] }` on a
+    /// `[Heap<T>; N]`) or a field its struct still holds (`if k == 1 { p.a }
+    /// else { p.b }`). A name for it is a view like a name for either arm.
+    /// A join with no value yet, or with any value that isn't such a read,
+    /// is not.
     ///
     /// An arm that panics, breaks or continues still writes its "value" into
     /// the join, in the dead block lowering opens after the jump. Nothing
     /// runs there, so only blocks the entry reaches count: counted,
     /// `match k { 1 => c[1], _ => panic("no") }` read as a second owner.
-    pub fn joins_element_views(&self, local: LocalId) -> bool {
+    pub fn joins_held_views(&self, local: LocalId) -> bool {
         let live = crate::analysis::cfg::reachable_blocks(&self.function);
-        self.joins_element_views_from(local, &live, &mut Vec::new())
+        self.joins_held_views_from(local, &live, &mut Vec::new())
     }
 
-    fn joins_element_views_from(
+    fn joins_held_views_from(
         &self,
         local: LocalId,
         live: &std::collections::HashSet<crate::BlockId>,
@@ -555,8 +635,8 @@ impl BlockBuilder {
                     continue;
                 }
                 let crate::MirRValue::Use(crate::MirOperand::Local(v)) = rvalue else { return false };
-                let element = self.view(*v).is_some_and(|v| matches!(v.kind, crate::ViewKind::Element { .. }));
-                if !element && !self.joins_element_views_from(*v, live, seen) {
+                let held = self.view(*v).is_some_and(crate::View::held_where_read);
+                if !held && !self.joins_held_views_from(*v, live, seen) {
                     return false;
                 }
                 any = true;

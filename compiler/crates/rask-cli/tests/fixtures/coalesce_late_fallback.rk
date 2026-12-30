@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// The fallback `x` is the outer closure's parameter, pinned only once the
+// `map` on `filter`'s answer resolves, after the `??` first waited (#2817).
+func opt_pos(x: i64) -> i64? {
+    return none
+}
+func main() {
+    let v: Vec<i64> = Vec.from([1, 2])
+    let q = v.filter(|x| x > 0).map(|x| if v.map(|y| opt_pos(y) ?? x).any(|y| y > 1) { 1 } else { 2 }).count()
+    println("{q}")
+}

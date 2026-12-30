@@ -613,6 +613,8 @@ pub struct TypeChecker {
     /// the method's span so lowering can look up the answer instead of working
     /// the rule out a second time.
     pub(super) mutate_self_fns: std::collections::HashSet<NodeId>,
+    /// `with` blocks that hold a lock for their body (see `TypedProgram`).
+    pub(super) lock_withs: std::collections::HashSet<NodeId>,
     /// Each checked function's signature, by `FnDecl::id`, with inference
     /// variables still in it until the program is finished.
     pub(super) fn_sigs: HashMap<NodeId, rask_types::FnSignature>,
@@ -1012,6 +1014,7 @@ impl TypeChecker {
             inferred_errors: Vec::new(),
             span_types: HashMap::new(),
             mutate_self_fns: std::collections::HashSet::new(),
+            lock_withs: std::collections::HashSet::new(),
             fn_sigs: HashMap::new(),
             method_spans: HashMap::new(),
             const_types: HashMap::new(),
@@ -1731,6 +1734,7 @@ impl TypeChecker {
             closure_captures: HashMap::new(),
             // Filled by `typecheck` once the bodies are rewritten.
             moving_reads: std::collections::HashSet::new(),
+            taking_matches: std::collections::HashSet::new(),
             moved_captures: HashMap::new(),
             field_reuses: std::collections::HashSet::new(),
             quiet_loops: std::collections::HashSet::new(),
@@ -1744,6 +1748,7 @@ impl TypeChecker {
             unsafe_ops,
             span_types,
             mutate_self_fns: self.mutate_self_fns,
+            lock_withs: self.lock_withs,
             fn_sigs,
             const_types,
             extern_sigs,
@@ -2136,10 +2141,13 @@ pub fn typecheck(
     let mut bodies = bodies;
     typed.rewrite_checked_nodes(&mut bodies);
     let all: [&[Decl]; 2] = [&decls[..], &bodies[..]];
-    let (moving_reads, consumed, payloads) = crate::moving_reads::find(&typed, &all);
-    typed.moving_reads = moving_reads;
-    let ensures = crate::ensure_cancels::find(&typed, &consumed, &all);
-    let closures = crate::closures::find(&typed, &typed.moving_reads, &consumed, &payloads, &ensures.subject_symbols, &all);
+    let moves = crate::moving_reads::find(&typed, &all);
+    typed.moving_reads = moves.reads.clone();
+    let (consumed, payloads) = (&moves.consumed, &moves.payloads);
+    let ensures = crate::ensure_cancels::find(&typed, consumed, &all);
+    let closures = crate::closures::find(&typed, &typed.moving_reads, consumed, payloads, &ensures.subject_symbols, &all);
+    typed.taking_matches =
+        crate::moving_reads::taking_matches(&typed, &moves, closures.moved_symbols.values().flatten().copied());
     typed.ensure_cancels = ensures.cancels;
     typed.ensure_subjects = ensures.subjects;
     typed.escaping_closures = closures.escaping;

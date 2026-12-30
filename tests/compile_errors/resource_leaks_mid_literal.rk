@@ -51,19 +51,19 @@ func eat2(take c: Conn, n: i64) -> i64 {
 
 func moved_into_literal(n: i64) -> i64 or BadError {
     let c = Conn(id: 1)
-    // ERROR: this `Holds` would leak if this fails [E1021]
+    // ERROR: this `Holds` would leak if this fails [E1031]
     let h = Holds(c: c, n: try get(n))
     return h.c.close()
 }
 
 func made_in_literal(n: i64) -> i64 or BadError {
-    // ERROR: this `Holds` would leak if this fails [E1021]
+    // ERROR: this `Holds` would leak if this fails [E1031]
     let h = Holds(c: Conn(id: 2), n: try get(n))
     return h.c.close()
 }
 
 func made_as_argument(n: i64) -> i64 or BadError {
-    // ERROR: this `Conn` would leak if this fails [E1021]
+    // ERROR: this `Conn` would leak if this fails [E1031]
     return eat2(Conn(id: 3), try get(n))
 }
 
@@ -75,7 +75,7 @@ func named_argument(n: i64) -> i64 or BadError {
 
 // A `return`, `break` or `continue` inside a later field leaves the same way.
 func return_in_field(k: i64) -> i64 {
-    // ERROR: this `Holds` leaks when the code leaves before it's finished [E1021]
+    // ERROR: this `Holds` leaks when the code leaves before it's finished [E1031]
     let h = Holds(c: Conn(id: 6), n: match k {
         0 => return -5
         _ => k
@@ -86,7 +86,7 @@ func return_in_field(k: i64) -> i64 {
 func break_in_field() -> i64 {
     mut total = 0
     for i in 0..3 {
-        // ERROR: this `Holds` leaks when the code leaves before it's finished [E1021]
+        // ERROR: this `Holds` leaks when the code leaves before it's finished [E1031]
         let h = Holds(c: Conn(id: i), n: if i == 1 { break } else { i })
         total = total + h.c.close() + h.n
     }
@@ -96,7 +96,7 @@ func break_in_field() -> i64 {
 func continue_in_argument() -> i64 {
     mut total = 0
     for i in 0..3 {
-        // ERROR: this `Conn` leaks when the code leaves before it's finished [E1021]
+        // ERROR: this `Conn` leaks when the code leaves before it's finished [E1031]
         total = total + eat2(Conn(id: i), if i == 1 { continue } else { i })
     }
     return total

@@ -302,6 +302,7 @@ pub enum Finding {
     /// A pattern over a value this frame owns matched a linear part and
     /// named nothing for it.
     DroppedPart(crate::DroppedPart),
+    MixedJoin(crate::MixedJoin),
     /// A resource bound by a test with another test after it in an `&&`
     /// chain: where that test fails, nothing can consume it.
     BoundMidChain { name: String, ty: String, at: Span, next_test: Span },
@@ -360,7 +361,7 @@ pub enum Finding {
     /// A value that has to be consumed written over while still held.
     /// `through` is the link or element the place is reached through, which
     /// nothing can move the old value out of.
-    Overwritten { name: String, at: Span, consume: Vec<String>, through: Option<crate::Through> },
+    Overwritten { name: String, at: Span, consume: Vec<String>, through: Option<crate::Through>, payload: bool },
     /// A field written over, or emptied, at `at` while a view of it is
     /// still read afterwards.
     ViewReplaced { view: crate::View, at: Span, read: Span, given: Option<views::Gone> },
@@ -400,6 +401,9 @@ pub enum Finding {
     /// `h.u = *n`: the payload taken out of a box `root` holds, into
     /// something other than the place holding the box (mem.heap/HP3).
     BoxTakenFromPart { path: String, root: String, at: Span },
+    /// `drop(h)` with `h` still holding `ty`, a value that must be
+    /// consumed, on some path (mem.heap/HP3).
+    HeapDropLoses { ty: String, param: Option<(String, String)>, at: Span },
     /// A view into a parameter the caller still owns, returned.
     /// An element a container lends, handed to the caller.
     LentReturned { view: crate::View, at: Span },
@@ -1169,7 +1173,7 @@ impl Frame<'_> {
         // reports it there.
         let unnamed = self.func.linear_locals.get(&l).is_some_and(|o| o.discarded.is_some());
         if !unnamed && owes(state.get(&l).copied()) != Owes::No {
-            report(Finding::Overwritten { name: self.name_of(l), at, consume: self.consume_of(l), through: None });
+            report(Finding::Overwritten { name: self.name_of(l), at, consume: self.consume_of(l), through: None, payload: false });
         }
     }
 
@@ -1400,6 +1404,7 @@ impl Frame<'_> {
             MirStmtKind::Call { func, args, .. } => {
                 args.iter().enumerate().filter(|(i, a)| self.gives(func, *i, a)).map(|(_, a)| a).collect()
             }
+            MirStmtKind::Assign { dst, .. } if self.func.held_joins.contains(dst) => Vec::new(),
             // Rebinding a lent part hands nothing on (`rebound`).
             MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) } if self.keeps(*dst) => {
                 if self.rebound.contains_key(dst) && self.lent_part(op).is_some() {
@@ -2167,6 +2172,7 @@ pub fn check(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> Vec
     found.extend(parts);
     found.extend(owned_field_drops(func));
     found.extend(func.dropped_parts.iter().cloned().map(Finding::DroppedPart));
+    found.extend(func.mixed_joins.iter().cloned().map(Finding::MixedJoin));
     found.extend(func.chain_bindings.iter().map(|b| Finding::BoundMidChain {
         name: name(b.local),
         ty: b.ty.clone(),
@@ -2191,12 +2197,40 @@ fn owned_field_drops(func: &MirFunction) -> Vec<Finding> {
         })
     };
     // The variable a temporary's value was read out of, and whether a
-    // field projection was on the way.
-    let source = |mut l: LocalId| {
+    // field projection was on the way. A name bound to a field (`let x =
+    // p.a`) is that field still in `p`, so `drop(x)` is `drop(p.a)`: the
+    // walk reports the field it names.
+    // A join of fields (`if k == 1 { p.a } else { p.b }`) is a field on
+    // every path; the first arm's is the one named.
+    fn field_view<'f>(func: &'f MirFunction, l: LocalId, seen: &mut Vec<LocalId>) -> Option<&'f crate::View> {
+        if let Some(v) = func.views.get(&l).filter(|v| v.kind == crate::ViewKind::Field) {
+            return Some(v);
+        }
+        if !func.held_joins.contains(&l) || seen.contains(&l) {
+            return None;
+        }
+        seen.push(l);
+        func.blocks.iter().flat_map(|b| &b.statements).find_map(|s| match &s.kind {
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) } if *dst == l => {
+                field_view(func, *v, seen)
+            }
+            _ => None,
+        })
+    }
+    let source = |mut l: LocalId| -> Option<(String, bool, Option<String>)> {
         let mut projected = false;
         loop {
+            if let Some(v) = field_view(func, l, &mut Vec::new()) {
+                return Some((v.root.clone(), true, Some(v.path.clone())));
+            }
             if let Some(n) = named(l) {
-                return Some((n, projected));
+                // Bound in place (a taken-over temporary) or copied from one.
+                if let Some(MirRValue::Use(MirOperand::Local(t))) = def(l) {
+                    if let Some(v) = field_view(func, *t, &mut Vec::new()) {
+                        return Some((v.root.clone(), true, Some(v.path.clone())));
+                    }
+                }
+                return Some((n, projected, None));
             }
             match def(l)? {
                 MirRValue::Use(MirOperand::Local(x)) => l = *x,
@@ -2211,9 +2245,9 @@ fn owned_field_drops(func: &MirFunction) -> Vec<Finding> {
     func.hand_drops
         .iter()
         .filter_map(|d| {
-            let (root, true) = source(d.block)? else { return None };
+            let (root, true, field) = source(d.block)? else { return None };
             Some(Finding::DropOfOwnedField {
-                path: d.path.clone().unwrap_or_else(|| root.clone()),
+                path: field.or_else(|| d.path.clone()).unwrap_or_else(|| root.clone()),
                 root,
                 ty: d.ty.clone(),
                 at: d.at,
@@ -2902,6 +2936,7 @@ fn check_moves(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> V
         Finding::UseAfterFree { used, freed, .. } => (used.start, freed.start),
         Finding::DropOfOwnedField { at, .. } => (at.start, at.end),
         Finding::DroppedPart(p) => (p.at.start, p.at.end),
+        Finding::MixedJoin(j) => (j.at.start, j.at.end),
         Finding::BoundMidChain { at, .. } => (at.start, at.end),
         Finding::GaveAwayBorrowed { at, .. }
         | Finding::ReturnedBorrowed { at, .. }
@@ -2920,6 +2955,7 @@ fn check_moves(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> V
         | Finding::BoxHolderChanged { at, .. }
         | Finding::PartMissing { at, .. }
         | Finding::BoxTakenFromPart { at, .. }
+        | Finding::HeapDropLoses { at, .. }
         | Finding::EnsureNeedsMoved { at, .. }
         | Finding::ViewReturned { at, .. }
         | Finding::LentReturned { at, .. }

@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `sets(mutate x)` inside `with s.write() as x` changes what the box holds
+// (#2800).
+//
+// A string or other aggregate payload was bound as the pointer the acquire
+// handed back, and `&x` for the `mutate` argument gave that binding a slot of
+// its own: the callee wrote over the copy and the box kept its old value.
+// The binding is the payload where it sits now, for every strategy.
+import sync.Shared
+
+struct One { v: Vec<i64>, name: string }
+
+func sets(mutate s: string, n: i64) {
+    s = "replacement-string-long-{n}"
+}
+
+func setone(mutate o: One, n: i64) {
+    o = One(v: [n], name: "one-replaced-long-name-{n}")
+}
+
+test "a mutex string replaced through a mutate parameter" {
+    let s = Shared.mutex("mutex-initial-string-long")
+    with s.write() as x {
+        sets(mutate x, 9)
+    }
+    with s.read() as x {
+        assert x == "replacement-string-long-9"
+    }
+}
+
+test "a readers and a local string replaced through a mutate parameter" {
+    let r = Shared.new("readers-initial-string-long")
+    with r.write() as x {
+        sets(mutate x, 3)
+    }
+    with r.read() as x {
+        assert x == "replacement-string-long-3"
+    }
+    let l = Shared.local("local-initial-string-long")
+    with l.write() as x {
+        sets(mutate x, 4)
+    }
+    with l.read() as x {
+        assert x == "replacement-string-long-4"
+    }
+}
+
+test "a struct replaced through a mutate parameter" {
+    let o = Shared.mutex(One(v: Vec.new(), name: "first-one-name-long"))
+    with o.write() as x {
+        setone(mutate x, 5)
+    }
+    with o.read() as x {
+        assert x.name == "one-replaced-long-name-5"
+        assert x.v[0] == 5
+    }
+}
+
+test "assigning the binding and a scalar payload still land" {
+    let s = Shared.mutex("mutex-initial-string-long")
+    with s.write() as x {
+        x = "assigned-directly-long-string"
+    }
+    with s.read() as x {
+        assert x == "assigned-directly-long-string"
+    }
+    let n = Shared.mutex(1)
+    with n.write() as x {
+        x = x + 41
+    }
+    with n.read() as x {
+        assert x == 42
+    }
+}
+
+test "a staged write through a mutate parameter" {
+    let s = Shared.mutex("mutex-initial-string-long")
+    with s.staged() as x {
+        sets(mutate x, 7)
+    }
+    with s.read() as x {
+        assert x == "replacement-string-long-7"
+    }
+}

@@ -3025,6 +3025,10 @@ pub struct MirLowerer<'a> {
     /// `let` bound straight to that expression is the view under a name.
     /// The expressions whose value is a view, and the local holding it.
     expr_views: HashMap<rask_ast::NodeId, LocalId>,
+    /// `*hb` reads that end a branch of an `if`, `match` or block whose
+    /// value is bound or handed on: how the binding takes it. See
+    /// `mark_box_tails`.
+    tail_reads: HashMap<rask_ast::NodeId, TailRead>,
     /// Raw pointers whose block lowering saw made, by the local holding them.
     /// See `PtrBlock`.
     ptr_blocks: HashMap<LocalId, PtrBlock>,
@@ -3073,6 +3077,23 @@ impl<'a> MirLowerer<'a> {
     /// consumed.
     pub(crate) fn instance_is_linear(&self) -> bool {
         self.instance.as_ref().is_some_and(|i| i.linear)
+    }
+
+    /// The type parameter whose argument put a value that must be consumed
+    /// into `ty`: the one bound to `ty` itself, else the first `ty` holds.
+    /// `drop(b)` of a `Heap<B>` at `B = Tok` blames `B`, not another linear
+    /// parameter of the same copy.
+    pub(crate) fn linear_param_in(&self, ty: &Type) -> Option<(String, String)> {
+        self.instance.as_ref()?;
+        let defs = self.ctx.type_defs;
+        let mut bindings: Vec<&rask_types::TypeBinding> = self.ctx.instance_args?.0.iter().filter(|b| defs.holds_linear_value(&b.ty)).collect();
+        bindings.sort_by(|a, b| a.param.cmp(&b.param));
+        let held = ty.peel_heap();
+        bindings
+            .iter()
+            .find(|b| b.ty == *held)
+            .or_else(|| bindings.iter().find(|b| ty.contains(&|t| *t == b.ty)))
+            .map(|b| (b.param.clone(), defs.display_type_names(&b.ty).to_string()))
     }
 
     pub(crate) fn note_element_loss_record(&mut self, loss: crate::ElementLoss) {
@@ -5397,7 +5418,13 @@ impl<'a> MirLowerer<'a> {
             thunk_builder.terminate(MirTerminator::dummy(MirTerminatorKind::Return { value: None }));
         }
 
-        let thunk_fn = thunk_builder.finish();
+        let mut thunk_fn = thunk_builder.finish();
+        // The hook runs only on a panic, which ends resources unconsumed
+        // anyway; the frame's own copy of the body is the drop checked for
+        // a resource left in the box.
+        for d in &mut thunk_fn.hand_drops {
+            d.loses = None;
+        }
         self.synthesized_functions.push(thunk_fn);
 
         Some((thunk_id, captures))
@@ -5679,6 +5706,7 @@ impl<'a> MirLowerer<'a> {
             pending_try_step: None,
             comptime_strings: HashMap::new(),
             expr_views: HashMap::new(),
+            tail_reads: HashMap::new(),
             ptr_blocks: HashMap::new(),
         }
     }
@@ -5906,15 +5934,10 @@ impl<'a> MirLowerer<'a> {
             let mut args: Vec<&rask_types::TypeBinding> = mono.type_args.iter().collect();
             args.sort_by(|a, b| a.param.cmp(&b.param));
             let shown = |t: &Type| ctx.type_defs.display_type_names(t).to_string();
-            let linear_param = args
-                .iter()
-                .find(|b| ctx.type_defs.holds_linear_value(&b.ty))
-                .map(|b| (b.param.clone(), shown(&b.ty)));
             lowerer.instance = Some(crate::InstanceOf {
                 generic: fn_decl.name.clone(),
                 type_args: args.iter().map(|b| format!("{} = {}", b.param, shown(&b.ty))).collect::<Vec<_>>().join(", "),
-                linear: linear_param.is_some(),
-                linear_param,
+                linear: args.iter().any(|b| ctx.type_defs.holds_linear_value(&b.ty)),
                 element_losses: Vec::new(),
                 plain_params: args
                     .iter()
@@ -8117,6 +8140,16 @@ pub(crate) enum PointerChecks {
 /// PT3 keeps the root from changing size while the pointer is in use, and if
 /// it did anyway, the pointer is outside the root's storage now and the check
 /// says so.
+/// How a value bound out of a branch takes a `*hb` that ends the branch.
+#[derive(Debug, Clone)]
+pub(crate) enum TailRead {
+    /// `let`: a view of the payload where the block keeps it.
+    View,
+    /// `mut`, an assignment or a move: the payload taken out. Carries the
+    /// variable an assignment writes into, as `lower_moved_value` takes it.
+    Move(Option<String>),
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum PtrBlock {
     Vec { root: LocalId },

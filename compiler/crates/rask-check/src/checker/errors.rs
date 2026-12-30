@@ -892,6 +892,13 @@ pub enum TypeError {
         ty: String,
         span: Span,
     },
+    /// `p.read()` of a pointee that moves: the copy and the value still at
+    /// `p` would both own what it holds (mem.unsafe).
+    #[error("`read()` through a pointer can't copy a `{ty}`")]
+    PointeeReadMoves {
+        ty: String,
+        span: Span,
+    },
     /// `[x; n]` of a value that isn't plain data (mem.value/VS11).
     #[error("`[x; n]` repeats a `{ty}`, which isn't plain data")]
     RepeatNotCopy {
@@ -2884,6 +2891,7 @@ impl TypeError {
             | ZipOfLentItems { .. }
             | RepeatNotCopy { .. }
             | OwningStoreThroughPointer { .. }
+            | PointeeReadMoves { .. }
             | CCallbackCaptures { .. }
             | ClosureCrossesToC { .. }
             | WithNeedsElementOrBox { .. }

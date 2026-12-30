@@ -1440,6 +1440,18 @@ fn a_field_default_that_does_io_is_rejected() {
     assert!(!out.contains("__decode_default"), "the generated name leaked into the message: {out}");
 }
 
+/// #2801: a generic copy with two resource parameters blames each lost value
+/// on the parameter that put it there, not on the first linear one.
+#[test]
+fn a_lost_resource_names_the_type_parameter_it_came_from() {
+    let (failed, out) = compile_error_output("generic_frees_resource.rk");
+    assert!(failed, "{out}");
+    assert!(out.contains("`pair_kill` frees a `Heap`, and this call puts `B` = `Tok` in it"), "{out}");
+    assert!(out.contains("`pair_kill` frees a `Heap`, and this call puts `A` = `Tik` in it"), "{out}");
+    assert!(out.contains("`pair_toss` drops elements with `discard`, and this call gives it `B` = `Tok`"), "{out}");
+    assert!(out.contains("`pair_toss` drops elements with `discard`, and this call gives it `A` = `Tik`"), "{out}");
+}
+
 /// A compile-time call reading a run-time variable names it. It used to say
 /// the code "can't be built to run on its own", with no hint which name.
 #[test]
@@ -3363,6 +3375,30 @@ fn error_resource_unconsumed_in_test_body() {
         "should be the ordinary linearity error, not something test-specific: {}",
         out
     );
+}
+
+// A `??` whose fallback settles only in the retry of deferred calls (#2817).
+#[test]
+fn run_coalesce_late_fallback() {
+    let (out, code) = compile_and_run("coalesce_late_fallback.rk");
+    assert_eq!(code, 0);
+    assert_eq!(out.trim(), "2");
+}
+
+// A call that builds a new closure from a string, like `chars()`, gives
+// each side of a task its own (#2813).
+#[test]
+fn run_task_beside_fresh_sequences() {
+    let (out, code) = compile_and_run("task_fresh_sequences.rk");
+    assert_eq!(code, 0);
+    assert_eq!(out.trim(), "2 2");
+}
+
+#[test]
+fn run_tasks_on_separate_counters() {
+    let (out, code) = compile_and_run("task_separate_counters.rk");
+    assert_eq!(code, 0);
+    assert_eq!(out.trim(), "3 3");
 }
 
 // conc.sync/SH7. `Shared.local` is the opt-out — no lock at all — and this rule
@@ -8880,6 +8916,11 @@ fn error_field_view_stored_says_why_it_stays() {
         "`push` takes `bags[0].items`, which `bags` still holds",
         "`push` takes `items`, which `h` still holds",
         "hand on a copy: `items.clone()`",
+        // #2658: the whole written place, not the first field on its path.
+        "`h.u.v` and `n.v` would be the same `Vec<i64>`",
+        "`h.u.v = n.v.clone()`",
+        "`*hv` and `src.v` would be the same `Vec<i64>`",
+        "`*hv = src.v.clone()`",
     ] {
         assert!(out.contains(said), "should say {said:?}: {out}");
     }

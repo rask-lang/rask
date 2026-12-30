@@ -363,8 +363,7 @@ impl<'a> MirLowerer<'a> {
                 || flatten_pattern_alternatives(&a.pattern).into_iter().any(|p| self.pattern_constant(p))
         });
         if has_range {
-            let (scrutinee_op, scrutinee_ty) = self.lower_expr(scrutinee)?;
-            let (scrutinee_op, scrutinee_ty) = self.peel_heap_value(scrutinee_op, scrutinee_ty);
+            let (scrutinee_op, scrutinee_ty) = self.lower_scrutinee(scrutinee)?;
             return self.lower_scalar_chain_match(scrutinee_op, scrutinee_ty, arms, is_stmt);
         }
 
@@ -374,12 +373,7 @@ impl<'a> MirLowerer<'a> {
         // `Cons(i64, Heap<List>)`. Without this the scrutinee's type was the
         // block rather than the enum, so no layout was found and every payload
         // binding fell back to a word.
-        let (scrutinee_op, scrutinee_ty) = self.lower_expr(scrutinee)?;
-        // `match Conn(id: 3) { Conn(id) => … }`: a resource nobody named owes
-        // a consume, which an arm that only takes it apart never pays
-        // (#2708). An arm that moves its payload on settles it.
-        self.note_unnamed_linear(scrutinee, &scrutinee_op);
-        let (scrutinee_op, scrutinee_ty) = self.peel_heap_value(scrutinee_op, scrutinee_ty);
+        let (scrutinee_op, scrutinee_ty) = self.lower_scrutinee(scrutinee)?;
 
         // String match
         let is_string_match = matches!(scrutinee_ty, MirType::Buffer)
@@ -2020,8 +2014,13 @@ impl<'a> MirLowerer<'a> {
         self.pattern_binding_types(pattern, scrutinee_ty, ty, &mut bound);
         let mut fields = Vec::new();
         self.bound_field_paths(pattern, ty, &held.path, &mut fields);
+        // A part owing a consume is followed by the linear pass, except
+        // out of a box's lent payload (`let s = *hs`), which the box still
+        // owns: as in a field read of one, it's a view.
+        let lent_payload = held.kind == crate::ViewKind::Payload;
         for (name, t) in bound {
-            if self.ctx.is_copy(&t) || self.ctx.type_defs.is_linear_value(&t) || self.ctx.is_link_type(&t) {
+            let owed = self.ctx.type_defs.is_linear_value(&t) && !(lent_payload && self.ctx.type_defs.release_loses(&t));
+            if self.ctx.is_copy(&t) || owed || self.ctx.is_link_type(&t) {
                 continue;
             }
             let Some(&(local, _)) = self.locals.get(&name) else { continue };
