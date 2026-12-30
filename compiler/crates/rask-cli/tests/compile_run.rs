@@ -12087,6 +12087,60 @@ fn a_large_c_struct_goes_by_value_on_both_backends() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// C's `aligned(16)` and `packed` reach Rask's layout, so a struct with
+/// either crosses by value where C puts it: an aligned one at a 16-byte
+/// stack offset, both ways, and a packed one through memory. One whose
+/// layout Rask can't write is opaque (#3085).
+#[test]
+fn c_layout_attributes_cross_by_value_on_both_backends() {
+    let dir = temp_project(
+        "c_layout_attrs",
+        &[
+            (
+                "pa/s.h",
+                "struct al16 { long a; long b; long c; } __attribute__((aligned(16)));\n\
+                 static inline struct al16 mk(long a) { struct al16 s = { a, a + 1, a + 2 }; return s; }\n\
+                 static inline long mix(long p1, long p2, long p3, long p4, long p5, long p6, long p7, struct al16 s) {\n\
+                 \x20   return p7 + s.a + s.b * 10 + s.c * 100;\n\
+                 }\n\
+                 static inline long call_with(long (*f)(long, long, long, long, long, long, long, struct al16), long a) {\n\
+                 \x20   struct al16 s = { a, a + 1, a + 2 }; return f(1, 2, 3, 4, 5, 6, 7, s);\n\
+                 }\n\
+                 struct __attribute__((packed)) pk { char c; long x; };\n\
+                 static inline struct pk mkpk(long x) { struct pk p = { 'a', x }; return p; }\n\
+                 static inline long pkx(struct pk p) { return p.x; }\n\
+                 static inline long pksize(void) { return sizeof(struct pk); }\n\
+                 struct fa { char c; _Alignas(16) long x; };\n\
+                 static inline struct fa *mkfa(void) { static struct fa f = { 'a', 9 }; return &f; }\n",
+            ),
+            (
+                "main.rk",
+                "import c \"pa/s.h\"\n\n\
+                 extern \"C\" func mix_back(p1: c_long, p2: c_long, p3: c_long, p4: c_long, p5: c_long, p6: c_long, p7: c_long, s: c.Al16) -> c_long {\n\
+                 \x20   return p7 + s.a + s.b * 10 + s.c * 100\n\
+                 }\n\n\
+                 func main() {\n\
+                 \x20   let s = unsafe c.mk(1)\n\
+                 \x20   println(\"there {unsafe c.mix(1, 2, 3, 4, 5, 6, 7, s)}\")\n\
+                 \x20   println(\"back {unsafe c.call_with(mix_back, 1)}\")\n\
+                 \x20   let p = unsafe c.mkpk(42)\n\
+                 \x20   println(\"packed {p.x} {unsafe c.pkx(p)} {unsafe c.pksize()}\")\n\
+                 \x20   let f = unsafe c.mkfa()\n\
+                 \x20   println(\"opaque {f is none}\")\n\
+                 }\n",
+            ),
+        ],
+    );
+    for mode in ["--native", "--interp"] {
+        let (out, ok) = run_project(mode, &dir);
+        assert!(ok, "{mode}: {out}");
+        for want in ["there 328", "back 328", "packed 42 42 9", "opaque false"] {
+            assert!(out.contains(want), "{mode}: no `{want}` in {out}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An arithmetic C macro in `comptime` is computed while compiling (#1731).
 #[test]
 fn an_arithmetic_c_macro_runs_in_comptime() {
