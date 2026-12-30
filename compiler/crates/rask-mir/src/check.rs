@@ -271,6 +271,18 @@ pub enum LinkReader {
     Holder { name: String },
 }
 
+/// Why a delete that named one link revoked another, when it can be said.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum RevokedBy {
+    /// Two deletes into one rack: the first, naming `first`, revoked the
+    /// link the second names.
+    SecondDelete { first: String },
+    /// `link` was lent to a call that may write it, or captured by a
+    /// closure that assigns it, at `at`: it may name any node. `deleted`
+    /// when it is the link deleted through; otherwise it is the one read.
+    Rewritten { link: String, at: Span, closure: bool, deleted: bool },
+}
+
 /// What ended a local link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LinkLoss {
@@ -424,12 +436,16 @@ pub enum Finding {
     /// `into` a variable that lives longer. The value is a closure or
     /// sequence pointing at it, or a link (`link`) into it as a rack;
     /// `carried`: the value holds links rather than being one.
-    /// `caller`: `into` is a `mutate` parameter.
+    /// `caller`: `into` is a `mutate` parameter. `task`: the value goes to
+    /// another task, carried by one that leaves its block or sent on a
+    /// channel.
     OutlivesLimit {
         value: Option<String>,
         limit: String,
+        limiter: error::Limiter,
         into: Option<String>,
         caller: bool,
+        task: bool,
         link: bool,
         carried: bool,
         at: Span,
@@ -486,10 +502,16 @@ pub enum Finding {
         at: Span,
     },
     /// A raw pointer used after what it points into changed (E0929).
-    PointerDangles { name: String, pointee: String, loss: PointerLoss, lost_at: Span, at: Span },
+    /// `view`: the pointer is a `[T]`'s (type.arrays/AR5).
+    PointerDangles { name: String, pointee: String, loss: PointerLoss, lost_at: Span, view: bool, at: Span },
+    /// A call writes `written` through a `mutate` `[T]` argument while
+    /// another argument reads it: a `[T]` held in a value, or one a closure
+    /// argument changes under (E0870).
+    ArgReadsWritten { written: String, reader: Option<String>, closure: bool, at: Span },
     /// A raw pointer into this frame leaving for somewhere that outlives
     /// it (E0930).
-    PointerEscapes { pointee: String, into: PointerSink, at: Span },
+    /// `view`: the pointer is a `[T]`'s (type.arrays/AR4).
+    PointerEscapes { pointee: String, into: PointerSink, view: bool, at: Span },
     /// A write through a raw pointer into a place a block holds (E0931).
     PointerWriteUnderView { pointee: String, holder_span: Span, in_loop: bool, at: Span },
     /// `p.init(v)` with an owning `T` through a pointer made by `&x`: `x`
@@ -506,7 +528,16 @@ pub enum Finding {
     /// A link read at `used` after a delete at `deleted_at` freed, or may
     /// have freed, its node (`maybe` when only some paths delete it).
     /// `reader`: what read the node at `used` without naming `name`.
-    LinkDeleted { name: String, used: Span, deleted_at: Span, maybe: bool, how: LinkLoss, reader: Option<LinkReader> },
+    LinkDeleted {
+        name: String,
+        used: Span,
+        deleted_at: Span,
+        maybe: bool,
+        how: LinkLoss,
+        reader: Option<LinkReader>,
+        /// Why a delete of another link revoked this one.
+        why: Option<RevokedBy>,
+    },
     /// A node written through `link` with no write granted: the rack it
     /// lives in is only readable here (`rack`), or the link arrived as a
     /// view with no writable rack beside it.
@@ -553,6 +584,8 @@ pub enum PointerLoss {
     /// An assignment replaced it, freeing what it held.
     Replaced,
     OutOfScope,
+    /// Its elements were written under a `[T]` (type.arrays/AR5).
+    Written,
 }
 
 /// Where a raw pointer into this frame was going (mem.unsafe/PT2).
@@ -563,6 +596,8 @@ pub enum PointerSink {
     Place(String),
     /// A task, as this capture.
     Task(String),
+    /// Another task, through a channel.
+    Sent,
 }
 
 /// What keeps a container entry in place while a delete could remove it.
@@ -3129,6 +3164,7 @@ fn check_moves(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> V
         | Finding::SharedGraphWrite { at, .. }
         | Finding::StagedFnHoldsLink { at }
         | Finding::PointerDangles { at, .. }
+        | Finding::ArgReadsWritten { at, .. }
         | Finding::PointerEscapes { at, .. }
         | Finding::PointerWriteUnderView { at, .. }
         | Finding::InitOverLive { at, .. }

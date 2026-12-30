@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// The second `k` is the element binding, not the first `k`, so `..k` and
+// `k..` aren't known to meet and are compared on entry (AR8).
+func main() {
+    mut v = Vec.from([1, 2, 3, 4])
+    mut w = Vec.from([0])
+    let k = 3
+    with v[..k] as a, w[0] as k, v[k..] as b {
+        a[0] = b[0] + k
+    }
+}

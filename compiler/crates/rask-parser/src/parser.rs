@@ -1604,22 +1604,18 @@ impl Parser {
             let lbracket_span = self.current().span;
             self.advance();
 
-            // `[]T` used to mean a borrowed run of elements. There is no slice
-            // type: a run of elements is a `Vec<T>`, part of one is a sequence
-            // over it, and only a string slices to another string.
+            // `[]T` is Go's spelling; Rask writes the element type inside.
             if self.check(&TokenKind::RBracket) {
-                let rbracket_span = self.current().span;
                 self.advance();
                 let elem_ty = self.parse_type_name()?;
                 let end = self.tokens[self.pos - 1].span.end;
-                let _ = rbracket_span;
                 return Err(ParseError {
                     span: Span::with_file(lbracket_span.start, end, lbracket_span.file_id),
                     message: format!("`[]{}` is not a type", elem_ty),
-                    hint: Some(format!("write `Vec<{}>`", elem_ty)),
+                    hint: Some(format!("write `[{}]`", elem_ty)),
                     why: Some(
-                        "there is no slice type — a run of elements is a `Vec<T>`, and part of \
-                         one is `v.skip(a).take(n)`"
+                        "an array whose length is known at run time is `[T]`, the element type \
+                         inside the brackets (type.arrays/AR1)"
                             .to_string(),
                     ),
                 });
@@ -1637,6 +1633,11 @@ impl Parser {
             }
 
             let elem_ty = self.parse_type_name()?;
+            // `[T]`: a run of elements with its length known at run time
+            // (type.arrays/AR1).
+            if self.match_token(&TokenKind::RBracket) {
+                return Ok(TypeExpr::ArrayView(Box::new(elem_ty)));
+            }
             self.expect(&TokenKind::Semi)?;
             let size = match self.current_kind().clone() {
                 TokenKind::Int(n, _) => {
@@ -3768,33 +3769,70 @@ impl Parser {
 
     fn parse_ensure_stmt(&mut self) -> Result<StmtKind, ParseError> {
         self.expect(&TokenKind::Ensure)?;
-        let body = if self.check(&TokenKind::LBrace) {
-            self.parse_block_body()?
+        // ER2: `ensure expr catch e => handler`. A `catch` parses as part of
+        // the expression before it (ER14), so the outermost one is taken back
+        // off the body here: on an ensure it handles the cleanup's error, and
+        // the handler's value is dropped rather than standing in for the body's.
+        // Parentheses leave no node, so `ensure (f() catch _ => 0)` lands here
+        // too; either way the error is handled and the value dropped.
+        let (body, catch_handler) = if self.check(&TokenKind::LBrace) {
+            let body = self.parse_block_body()?;
+            let handler = if self.check(&TokenKind::Catch) {
+                let catch_span = self.current().span;
+                self.advance();
+                Some(self.parse_catch_clause(catch_span)?)
+            } else {
+                None
+            };
+            (body, handler)
         } else {
             let expr = self.parse_expr()?;
-            let span = expr.span.clone();
-            vec![Stmt { id: self.next_id(), kind: StmtKind::Expr(expr), span }]
+            match expr.kind {
+                ExprKind::Catch { value, clause } => (vec![self.expr_stmt(*value)], Some(clause)),
+                kind => (vec![self.expr_stmt(Expr { kind, ..expr })], None),
+            }
         };
-
-        let else_handler = if self.check(&TokenKind::Else) {
-            self.advance();
-            self.expect(&TokenKind::Pipe)?;
-            let name = self.expect_ident()?;
-            self.expect(&TokenKind::Pipe)?;
-            let handler = if self.check(&TokenKind::LBrace) {
-                self.parse_block_body()?
-            } else {
-                let expr = self.parse_expr()?;
-                let span = expr.span.clone();
-                vec![Stmt { id: self.next_id(), kind: StmtKind::Expr(expr), span }]
+        let catch_handler = catch_handler.map(|c| {
+            let handler = match c.body.kind {
+                ExprKind::Block(stmts) => stmts,
+                kind => vec![self.expr_stmt(Expr { kind, ..*c.body })],
             };
-            Some((name, handler))
-        } else {
-            None
-        };
+            (c.binder, handler)
+        });
+        if catch_handler.is_none() && self.check(&TokenKind::Else) {
+            let span = self.current().span;
+            // Step over the old handler, braces included: recovery stops at the
+            // first `}`, and the handler's own would end the function there.
+            let mut depth = 0usize;
+            while !self.at_end() {
+                match self.current_kind() {
+                    TokenKind::Newline if depth == 0 => break,
+                    TokenKind::RBrace if depth == 0 => break,
+                    TokenKind::LBrace => depth += 1,
+                    TokenKind::RBrace => depth -= 1,
+                    _ => {}
+                }
+                self.advance();
+            }
+            return Err(ParseError {
+                span,
+                message: "an ensure's error handler is written `catch e => …`".to_string(),
+                hint: Some("write `ensure f.close() catch e => log(e)`, or `catch _ => …` to drop the error".to_string()),
+                why: Some(
+                    "`catch` handles an error the same way everywhere, on an ensure as in an \
+                     expression [ctrl.ensure/ER2]"
+                        .to_string(),
+                ),
+            });
+        }
 
         self.expect_terminator()?;
-        Ok(StmtKind::Ensure { body, else_handler })
+        Ok(StmtKind::Ensure { body, catch_handler })
+    }
+
+    fn expr_stmt(&mut self, expr: Expr) -> Stmt {
+        let span = expr.span.clone();
+        Stmt { id: self.next_id(), kind: StmtKind::Expr(expr), span }
     }
 
     fn parse_comptime_stmt(&mut self) -> Result<StmtKind, ParseError> {

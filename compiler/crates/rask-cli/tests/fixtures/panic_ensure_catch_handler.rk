@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// ctrl.panic/U1 × ctrl.ensure/ER2: an ensure with an `else |e|` handler runs on
+// ctrl.panic/U1 × ctrl.ensure/ER2: an ensure with a `catch` handler runs on
 // panic unwind, and a cleanup that fails there still reaches its handler.
 // Native used to skip the whole ensure when it had a handler (#299).
 struct CloseErr9 { why: string }
@@ -17,6 +17,6 @@ extend Sink9 {
 }
 func main() {
     let s = Sink9(id: 3)
-    ensure s.close() else |e| { println(e.message()) }
+    ensure s.close() catch e => { println(e.message()) }
     panic("boom")
 }

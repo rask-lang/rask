@@ -187,9 +187,9 @@ workaround), a `cleanup_system` to sweep them, `to_remove` staging Vecs,
 `world[h]` access noise on every touch, `using Pool<Entity>` plumbing on every
 helper, and stale-`get` else-branches on every stored-handle follow. The
 Rack version deletes an entity where it dies, and none of those constructs
-are left. One staging Vec came back in a different shape: deleting two held
-nodes in a row is refused, because the checker can't tell the two links apart
-(#2730).
+are left. Deleting two held nodes in a row is refused, because the checker
+can't tell the two links apart, so the shot and the enemy it killed go in one
+`delete_all` (mem.racks/RK25, #2730).
 
 ## The cost model, consolidated (lazy default)
 

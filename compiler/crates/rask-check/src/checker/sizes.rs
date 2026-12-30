@@ -105,6 +105,8 @@ impl crate::TypeTable {
         let inner = match ty {
             Type::Tuple(elems) | Type::Union(elems) => elems.iter().find_map(|e| self.first_too_large(e)),
             Type::Array { elem, .. } | Type::SimdVector { elem, .. } | Type::RawPtr(elem) => self.first_too_large(elem),
+            // Two words whatever the element is; the elements live elsewhere.
+            Type::ArrayView(_) => None,
             Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => {
                 type_args_of(args).iter().find_map(|a| self.first_too_large(a))
             }

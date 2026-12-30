@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a range index on something that isn't a run of elements
+// (E0819, type.arrays/AR1, type.operators/IX4).
+//
+// `v[a..b]` on a Vec, a fixed array or a `[T]` gives a `[T]`, and on a string a
+// string slice. A SIMD vector is indexed lane by lane but isn't a run to cut,
+// and a map has no positions at all.
+
+import math.f32x4
+
+func cut_lanes() {
+    let a: f32x4 = [1.0, 2.0, 3.0, 4.0]
+    // ERROR: cannot cut `f32x4` with a range [E0819]
+    let part = a[0..2]
+    println("{part[0]}")
+}
+
+func cut_a_map() {
+    mut m: Map<i64, i64> = Map.new()
+    m.insert(1, 2)
+    // ERROR: cannot slice `Map<i64, i64>` with a range [E0819]
+    let part = m[0..1]
+    println("{part.len()}")
+}
+
+// THE FIX: read the lanes you want.
+func the_fix() {
+    let a: f32x4 = [1.0, 2.0, 3.0, 4.0]
+    let first_two = [a[0], a[1]]
+    println("{first_two[1]}")
+}
+
+func main() {
+    cut_lanes()
+    cut_a_map()
+    the_fix()
+}

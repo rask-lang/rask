@@ -222,6 +222,12 @@ impl MirType {
         if target.pointer_bits() == 32 { MirType::U32 } else { MirType::U64 }
     }
 
+    /// type.arrays/AR3: a `[T]` is the address of its first element and its
+    /// length. Neither part releases anything.
+    pub fn array_view(target: rask_ast::Target) -> MirType {
+        MirType::Tuple(vec![MirType::RawPtr, MirType::usize_ty(target)])
+    }
+
     /// P2: what `isize` is on this target.
     pub fn isize_ty(target: rask_ast::Target) -> MirType {
         if target.pointer_bits() == 32 { MirType::I32 } else { MirType::I64 }

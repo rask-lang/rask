@@ -2,6 +2,7 @@
 
 //! MIR lowering - transform AST to MIR CFG.
 
+mod arrays;
 mod closures;
 mod collections;
 mod concurrency;
@@ -1154,11 +1155,16 @@ impl<'a> MirContext<'a> {
     /// parameter order and as this instance reads them: `reflect.fields<T>()`
     /// in an instance at `T = Point` gives `[Point]`.
     pub fn call_types(&self, call: NodeId) -> Vec<Type> {
+        self.call_bindings(call).into_iter().map(|b| b.ty).collect()
+    }
+
+    /// The same, each with the callee's parameter it binds.
+    pub fn call_bindings(&self, call: NodeId) -> Vec<rask_types::TypeBinding> {
         let bindings = match &self.node_types.instance {
             Some((inst, _)) => inst.call_type_args(call),
             None => self.typed.and_then(|t| t.call_type_args.get(&call).cloned()),
         };
-        bindings.unwrap_or_default().into_iter().map(|b| b.ty).collect()
+        bindings.unwrap_or_default()
     }
 
     /// What a call written as `f(…)` runs, at this instance: a function by
@@ -2248,6 +2254,10 @@ impl<'a> MirContext<'a> {
             }
             Type::UnresolvedGeneric { name, args } => self.resolve_unresolved_generic(name, args),
             Type::RawPtr(_) => MirType::RawPtr,
+            // type.arrays/AR3: the first element's address and the count. The
+            // elements belong to someone else, so neither part releases
+            // anything.
+            Type::ArrayView(_) => MirType::array_view(self.target()),
             // A closure is a pointer to its block, and saying so in the type is
             // what lets a carrier holding one give it back. `MirType::Ptr` is
             // every other pointer as well, so a tuple element or an optional's
@@ -2870,10 +2880,20 @@ pub struct MirLowerer<'a> {
     json_shapes_building: Vec<(MirType, crate::LocalId)>,
     json_encoding: Vec<MirType>,
     json_encoders: Vec<(MirType, crate::FuncId)>,
+    /// Newtypes whose JSON encoding is being expanded inline, and the
+    /// encoder functions made for those that hold themselves.
+    json_newtypes_open: Vec<rask_types::Type>,
+    json_newtype_encoders: Vec<(rask_types::Type, crate::FuncId)>,
     /// The function rendering each struct and enum's derived `{:debug}`
     /// (#2897), keyed by the checker's type as well: a generic declaration's
     /// instances share one layout and render their fields differently.
     debug_renderers: Vec<(DebugKey, crate::FuncId)>,
+    /// The function rendering a newtype that holds itself, `type Tree =
+    /// Vec<Tree>`, as what it wraps; and the newtypes whose rendering is
+    /// being written inline right now. One met again inside its own
+    /// rendering calls its function instead of expanding forever.
+    debug_newtype_renderers: Vec<(DebugKey, crate::FuncId)>,
+    debug_newtypes_open: Vec<DebugKey>,
     /// Whether the task block just lowered boxes its result.
     ///
     /// Written by `lower_closure_expecting` and read by `lower_spawn`, right
@@ -3043,7 +3063,7 @@ pub struct MirLowerer<'a> {
     /// cleanup, not statements standing between an acquisition and it.
     in_ensure_body: u32,
     /// The value of the expression statement lowered last. An `ensure` body's
-    /// value is its last statement's, and an `else |e|` handler branches on it
+    /// value is its last statement's, and a `catch` handler branches on it
     /// (`lower_ensure_body`).
     last_stmt_value: Option<TypedOperand>,
     /// This body is a `test` block's, lowered as a void function by
@@ -3677,6 +3697,7 @@ impl<'a> MirLowerer<'a> {
                     base: MirOperand::Local(array),
                     index: MirOperand::Local(at),
                     elem_size,
+                    inline: elem.stored_inline_in_array(),
                 },
             }));
             return;
@@ -4831,7 +4852,7 @@ impl<'a> MirLowerer<'a> {
     /// Inline loop-scoped ensure cleanup at break/continue/iteration-end.
     /// Copies statements from ensures registered after `depth` in LIFO order.
     /// For simple ensures (Unreachable terminator): copies statements inline.
-    /// For branching ensures (else handler): creates block copies at the exit point.
+    /// For branching ensures (`catch` handler): creates block copies at the exit point.
     /// C1/C2: `expr` has just been lowered. If it consumes a binding an
     /// `ensure` in scope cleans up, the checker said so
     /// (`MirContext::ensure_cancels`, from `rask_check::ensure_cancels`): set that ensure's flag now, so it
@@ -4972,9 +4993,9 @@ impl<'a> MirLowerer<'a> {
                 bodies.push(body);
             }
             SK::Loop { body, .. } | SK::Comptime(body) => bodies.push(body),
-            SK::Ensure { body, else_handler } => {
+            SK::Ensure { body, catch_handler } => {
                 bodies.push(body);
-                if let Some((_, handler)) = else_handler {
+                if let Some((_, handler)) = catch_handler {
                     bodies.push(handler);
                 }
             }
@@ -5027,9 +5048,9 @@ impl<'a> MirLowerer<'a> {
     ) {
         use rask_ast::stmt::StmtKind as SK;
         for stmt in body {
-            if let SK::Ensure { body, else_handler } = &stmt.kind {
+            if let SK::Ensure { body, catch_handler } = &stmt.kind {
                 Self::note_idents_body(body, out);
-                if let Some((_, handler)) = else_handler {
+                if let Some((_, handler)) = catch_handler {
                     Self::note_idents_body(handler, out);
                 }
             }
@@ -5271,9 +5292,9 @@ impl<'a> MirLowerer<'a> {
     /// scope unwinds on a native panic (ctrl.panic/U1). Returns
     /// `(thunk, captures)` on success; `None` keeps inline-only behavior.
     ///
-    /// The body may be any statement list, with or without an `else |e|`
+    /// The body may be any statement list, with or without a `catch`
     /// handler — both are lowered into the thunk the same way the inline cleanup
-    /// block lowers them, through `lower_ensure_else_handler`.
+    /// block lowers them, through `lower_ensure_catch_handler`.
     ///
     /// Free variables are captured by reference where the MIR value already *is*
     /// an address (structs, enums, arrays, tuples, strings, pointers, handles),
@@ -5290,7 +5311,7 @@ impl<'a> MirLowerer<'a> {
     fn try_reify_ensure_hook(
         &mut self,
         body: &[rask_ast::stmt::Stmt],
-        else_handler: &Option<(String, Vec<rask_ast::stmt::Stmt>)>,
+        catch_handler: &Option<(String, Vec<rask_ast::stmt::Stmt>)>,
         resource: Option<LocalId>,
     ) -> Option<(crate::FuncId, Vec<crate::stmt::ClosureCapture>)> {
         if body.is_empty() {
@@ -5300,7 +5321,7 @@ impl<'a> MirLowerer<'a> {
         // Free variables of the body plus, if there is one, the handler body
         // with its error parameter bound.
         let mut free = self.collect_free_vars_block(body);
-        if let Some((param_name, handler_body)) = else_handler {
+        if let Some((param_name, handler_body)) = catch_handler {
             let mut bound = std::collections::HashSet::new();
             bound.insert(param_name.clone());
             let mut seen: std::collections::HashSet<String> =
@@ -5430,7 +5451,7 @@ impl<'a> MirLowerer<'a> {
         let saved_addressed = std::mem::replace(&mut self.addressed_locals, thunk_addressed);
         let saved_placed = std::mem::take(&mut self.placed_locals);
         let saved_open_with = std::mem::take(&mut self.open_with_elements);
-        let body_result = self.lower_ensure_body(body, else_handler);
+        let body_result = self.lower_ensure_body(body, catch_handler);
         self.addressed_locals = saved_addressed;
         self.placed_locals = saved_placed;
         self.open_with_elements = saved_open_with;
@@ -5694,7 +5715,11 @@ impl<'a> MirLowerer<'a> {
             json_encoding: Vec::new(),
             json_shapes_building: Vec::new(),
             json_encoders: Vec::new(),
+            json_newtypes_open: Vec::new(),
+            json_newtype_encoders: Vec::new(),
             debug_renderers: Vec::new(),
+            debug_newtype_renderers: Vec::new(),
+            debug_newtypes_open: Vec::new(),
             spawn_result_boxed: false,
             task_sources: Vec::new(),
             c_callback: false,
@@ -6070,6 +6095,7 @@ impl<'a> MirLowerer<'a> {
                 cloneable: declared_ty.is_some_and(|t| ctx.declared_cloneable(t)),
                 deleting: param.is_deleting,
                 holds_rack: checked_param.as_ref().is_some_and(|t| ctx.type_defs.holds_rack(t)),
+                holds_view: checked_param.as_ref().is_some_and(|t| ctx.type_defs.holds_view(t)),
                 pointee: scalar_mutate.then(|| param_ty.clone()),
                 lent_by: None,
                 moves_here,
@@ -7739,9 +7765,9 @@ impl<'a> MirLowerer<'a> {
                 if let Some(v) = value { self.walk_free_vars(v, bound, seen, free); }
             }
             StmtKind::Continue(_) => {}
-            StmtKind::Ensure { body, else_handler } => {
+            StmtKind::Ensure { body, catch_handler } => {
                 self.walk_free_vars_block(body, bound, seen, free);
-                if let Some((name, handler)) = else_handler {
+                if let Some((name, handler)) = catch_handler {
                     let mut inner_bound = bound.clone();
                     inner_bound.insert(name.clone());
                     self.walk_free_vars_block(handler, &inner_bound, seen, free);
@@ -8461,7 +8487,7 @@ mod tests {
             id: NodeId(209),
             kind: StmtKind::Ensure {
                 body,
-                else_handler: handler.map(|(n, s)| (n.to_string(), s)),
+                catch_handler: handler.map(|(n, s)| (n.to_string(), s)),
             },
             span: sp(),
         }

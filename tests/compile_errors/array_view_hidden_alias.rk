@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: two arguments of one call that may reach the same storage
+// although their names differ (type.arrays/AR8, mem.aliasing/AL1).
+//
+// An index the compiler can't evaluate may name the same element as another
+// argument, so it counts as all of them. A link copied from another reaches
+// the same node.
+
+import memory.{Rack, Link}
+
+func grow_and_fill(mutate xs: [Vec<i64>], mutate ys: Vec<Vec<i64>>) {
+    ys.push(Vec.from([1]))
+    xs[0] = Vec.from([42])
+}
+
+func dynamic_index_cut() {
+    mut vv = Vec.from([Vec.from([Vec.from([1])]), Vec.from([Vec.from([2])])])
+    let i = 0
+    let j = vv.len() - 2
+    // ERROR: `vv[i]` and `vv[j]` may be the same element [E0870]
+    grow_and_fill(mutate vv[i][..], mutate vv[j])
+}
+
+struct Node {
+    v: Vec<i64>
+}
+
+func fill_after_delete(mutate xs: [i64], deleting r: Rack<Node>, l: Link<Node>) {
+    r.delete(l)
+    for i in 0..xs.len() {
+        xs[i] = 5
+    }
+}
+
+func copied_link_cut() {
+    mut r: Rack<Node> = Rack.new()
+    let a = r.insert(Node(v: Vec.from([1, 2, 3])))
+    let b = a
+    // ERROR: `b` is the node `a.v[..]` was cut from, and the call deletes it [E0870]
+    fill_after_delete(mutate a.v[..], deleting r, b)
+}
+
+func main() {
+    dynamic_index_cut()
+    copied_link_cut()
+}

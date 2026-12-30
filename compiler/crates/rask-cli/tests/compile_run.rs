@@ -957,6 +957,17 @@ fn a_bad_escape_is_the_only_error() {
     assert!(out.contains("error[E0003]"), "{out}");
 }
 
+/// A name bound inside `unsafe p.q? as q` ends with the `unsafe`, so the
+/// branch's `q` is the parameter: one unused-binding error, no mismatch
+/// (#2932).
+#[test]
+fn an_unsafe_binding_ends_with_the_unsafe() {
+    let (failed, out) = compile_error_output("unsafe_binding_ends_with_block.rk");
+    assert!(failed, "{out}");
+    assert_eq!(out.matches("error[").count(), 1, "{out}");
+    assert!(out.contains("error[E0220]"), "{out}");
+}
+
 /// A refused hand-on of a borrowed part is one error: the value went on,
 /// wrongly, so the leak checks don't also ask for the drop (#2542).
 #[test]
@@ -2976,6 +2987,29 @@ fn error_rack_delete_undeclared() {
         "deleting a `take` parameter must not need the annotation: {}",
         out
     );
+}
+
+#[test]
+fn rack_second_delete_suggests_delete_all() {
+    let (failed, out) = compile_error_output("rack_second_delete.rk");
+    assert!(failed, "a second delete of a revoked link must be refused: {out}");
+    assert!(
+        out.contains("`a` may name the same node as `b`") && out.contains("`delete_all([a, b])`"),
+        "the error names the first delete's link and offers `delete_all`: {out}"
+    );
+    // Only a second `delete` after a sure first `delete` gets it: not a
+    // plain read, a `take`, or a first delete on one path.
+    assert_eq!(out.matches("delete_all([a, b])").count(), 1, "{out}");
+    assert!(out.contains("`delete_all([a2, b])`"), "names the variable the delete was given: {out}");
+    assert_eq!(out.matches("delete both with one call").count(), 2, "{out}");
+}
+
+#[test]
+fn generic_delete_all_of_resources_is_one_error() {
+    let (failed, out) = compile_error_output("generic_delete_all_resource.rk");
+    assert!(failed, "{out}");
+    assert_eq!(out.matches("E0849").count(), 1, "the stdlib's inner `delete` is the same mistake: {out}");
+    assert!(!out.contains("stdlib/memory.rk"), "{out}");
 }
 
 #[test]
@@ -5684,12 +5718,12 @@ fn panic_ensure_multi_statement_body_runs() {
 }
 
 #[test]
-fn panic_ensure_else_handler_runs() {
-    // ER2 × U1: the cleanup fails during unwind and its `else |e|` handler runs,
+fn panic_ensure_catch_handler_runs() {
+    // ER2 × U1: the cleanup fails during unwind and its `catch` handler runs,
     // naming the error. `e.message()` is the part that needed the binding to have
     // a type at all — the handler param used to reach MIR as a free variable.
     for mode in ["--interp", "--native"] {
-        let (stdout, stderr, code) = run_capture(mode, "panic_ensure_else_handler.rk");
+        let (stdout, stderr, code) = run_capture(mode, "panic_ensure_catch_handler.rk");
         assert_eq!(code, 101, "{}: panic should exit 101; stderr: {}", mode, stderr);
         assert_eq!(
             stdout, "closing\ndevice gone\n",
@@ -5868,9 +5902,9 @@ fn a_task_bound_closure_is_refused_at_spawn() {
     for (file, line) in [
         ("spawn_generic_closure_empty_vec.rk", 25),
         ("spawn_generic_closure_none_link.rk", 31),
-        ("spawn_generic_method_closure.rk", 34),
+        ("spawn_generic_method_closure.rk", 36),
         ("spawn_generic_tuple_header_closure.rk", 36),
-        ("spawn_generic_nested_header_closure.rk", 34),
+        ("spawn_generic_nested_header_closure.rk", 35),
         ("spawn_generic_fn_value_apply.rk", 31),
     ] {
         for mode in ["--interp", "--native"] {
@@ -6079,6 +6113,16 @@ const PANIC_MESSAGES: &[(&str, &str)] = &[
     ("index_past_end.rk", "index out of bounds: index is 5 but length is 1"),
     ("wide_index_vec.rk", "index out of bounds: index is 18446744073709551617, past any length"),
     ("wide_index_array.rk", "index out of bounds: index is 9223372036854775808, past any length"),
+    ("view_index_past_end.rk", "index out of bounds: index is 5 but length is 2"),
+    ("view_cut_past_end.rk", "range out of bounds: 1..7 of length 3"),
+    ("view_cut_through_past_end.rk", "index out of bounds: index is 3 but length is 3"),
+    ("view_mutate_args_overlap.rk", "an array passed as `mutate` overlaps another array in the same call: they share 2 elements"),
+    ("view_mutate_read_overlap.rk", "an array passed as `mutate` overlaps another array in the same call: they share 4 elements"),
+    ("view_mutate_bound_changes.rk", "an array passed as `mutate` overlaps another array in the same call: they share 2 elements"),
+    ("view_with_cuts_overlap.rk", "two `with` bindings reach overlapping parts of one array: they share 2 elements"),
+    ("view_with_shadowed_bound.rk", "two `with` bindings reach overlapping parts of one array: they share 3 elements"),
+    ("view_with_element_in_cut.rk", "two `with` bindings reach overlapping parts of one array: they share 1 element"),
+    ("rack_delete_all_foreign_link.rk", "delete_all: a link doesn't name a node in this rack [mem.racks/RK25]"),
     ("map_key_missing.rk", "key not found in map"),
     ("map_key_missing_mutate.rk", "key not found in map"),
     ("force_absent.rk", "! on a value that was absent"),
@@ -6115,6 +6159,11 @@ fn panic_message(mode: &str, fixture: &str) -> String {
             if let Some(pos) = rest.find(": ") {
                 return rest[pos + 2..].to_string();
             }
+        }
+        // No location: the panic came from a stdlib body, which has no file
+        // to name (#2880).
+        if let Some(rest) = line.strip_prefix("panic: ") {
+            return rest.to_string();
         }
         if let Some(rest) = line.strip_prefix("error[R") {
             if let Some(pos) = rest.find("]: ") {
@@ -11995,6 +12044,45 @@ fn bindc_a_struct_defined_in_a_return_type() {
     assert!(bound.contains("func mkpair() -> Pair"), "{bound}");
     let (out, ok) = run_project("--native", &dir);
     assert!(ok && out.contains('7'), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A C struct over sixteen bytes travels by value copied onto the stack, both
+/// into C and into a Rask function C calls. The interpreter used to hand C a
+/// pointer where the copy belonged, so C read the pointer's bytes as fields
+/// (#3070).
+#[test]
+fn a_large_c_struct_goes_by_value_on_both_backends() {
+    let dir = temp_project(
+        "large_c_struct",
+        &[
+            (
+                "pa/s.h",
+                "struct quad { long a; long b; long c; long d; };\n\
+                 static inline struct quad mk(long a) { struct quad q = { a, a + 1, a + 2, a + 3 }; return q; }\n\
+                 static inline long mix(struct quad q) { return q.a + q.b * 10 + q.c * 100 + q.d * 1000; }\n\
+                 static inline long call_with(long (*f)(struct quad), long a) {\n\
+                 \x20   struct quad q = { a, a + 1, a + 2, a + 3 }; return f(q);\n\
+                 }\n",
+            ),
+            (
+                "main.rk",
+                "import c \"pa/s.h\"\n\n\
+                 extern \"C\" func mix_back(q: c.Quad) -> c_long {\n\
+                 \x20   return q.a + q.b * 10 + q.c * 100 + q.d * 1000\n\
+                 }\n\n\
+                 func main() {\n\
+                 \x20   let q = unsafe c.mk(1)\n\
+                 \x20   println(\"there {unsafe c.mix(q)}\")\n\
+                 \x20   println(\"back {unsafe c.call_with(mix_back, 1)}\")\n\
+                 }\n",
+            ),
+        ],
+    );
+    for mode in ["--native", "--interp"] {
+        let (out, ok) = run_project(mode, &dir);
+        assert!(ok && out.contains("there 4321") && out.contains("back 4321"), "{mode}: {out}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

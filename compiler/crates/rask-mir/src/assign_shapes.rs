@@ -151,10 +151,7 @@ fn wraps(rvalue: &MirRValue, dst: &MirType, types: &HashMap<LocalId, MirType>) -
         // A field read of an optional field hands back the field's address.
         MirRValue::Field { .. } => false,
         // An element stored inline is its whole wrapper, at an address (#783).
-        MirRValue::ArrayIndex { base: MirOperand::Local(base), .. } => !matches!(
-            types.get(base),
-            Some(MirType::Array { elem, .. }) if elem.stored_inline_in_array()
-        ),
+        MirRValue::ArrayIndex { inline, .. } => !inline,
         // `try convert` builds the optional itself.
         MirRValue::Convert { kind, .. } => !kind.is_optional(),
         _ => true,
