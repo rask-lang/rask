@@ -140,7 +140,9 @@ fn overwrites(frame: &Frame, known: &Links, modes: &Modes, edges: &Edges, tracke
             func.local_ty(*dst).is_some_and(|t| t.is_plain_scalar() || t.as_link().is_some()) || only_lent(*dst)
         }
         MirStmtKind::Store { value, .. } => uses::operand_local(value) != Some(l),
-        MirStmtKind::ZeroAggregate { .. } => true,
+        // Releasing a field before it is written over (`o.p = p`) keeps
+        // the rest of the value where it is.
+        MirStmtKind::ZeroAggregate { .. } | MirStmtKind::ReleaseSlot { .. } => true,
         MirStmtKind::ClosureCreate { captures, .. } => captures.iter().filter(|c| c.local_id == l).all(|c| c.by_ref),
         MirStmtKind::Call { dst, func: f, args, .. } => {
             let takes_out = f.moves_out()
@@ -658,7 +660,12 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         let root = known.root(l);
         (is_rack(l) || holds_rack(l) || racks_in(l)) && owned(root) && known.stays_home(root)
     };
-    let overwritten = overwrites(frame, &known, modes, &program.edges, &|l| is_rack(l) || holds_rack(l) || racks_in(l));
+    // A struct whose fields hold racks inside vectors (`racks:
+    // Vec<Rack<T>>`) frees them when written over whole (#2909).
+    let racks_in_fields = |l: LocalId| {
+        func.local_ty(l).is_some_and(|t| matches!(t, MirType::Struct(_)) && program.edges.holds_rack_at(t, 0, u32::MAX) == Some(true))
+    };
+    let overwritten = overwrites(frame, &known, modes, &program.edges, &|l| is_rack(l) || holds_rack(l) || racks_in(l) || racks_in_fields(l));
     let mut defs_of: HashMap<LocalId, Vec<(usize, usize)>> = HashMap::new();
     for (bi, b) in func.blocks.iter().enumerate() {
         for (si, s) in b.statements.iter().enumerate() {
@@ -1855,44 +1862,110 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // moved into that, or one read out of it. A slot in a container's
     // element is judged by what went into that element; one behind any
     // other pointer isn't traced.
-    let slot_freed = |at: (usize, usize), addr: LocalId, offset: u32, ty: &MirType| -> Vec<(LocalId, LinkLoss)> {
-        let place = frame.place(addr);
-        if place.dynamic || place.through() || element_of(addr).is_some() {
-            return in_element(addr, at);
+    // The bytes of another variable `v` was read out of, and where: a
+    // field read (`v = p.racks`) or a field moved out (`let Pool(_, racks,
+    // _) = p`, a `rask_field_take`).
+    let read_out = |v: LocalId| -> Option<(LocalId, u32, u32, (usize, usize))> {
+        if let Some((r, at)) = field_taken(v) {
+            return (r.block.is_none() && r.len != u32::MAX).then(|| (r.root, r.off, r.off.saturating_add(r.len), at));
         }
-        let holder = known.root(place.root);
-        let lo = place.off.saturating_add(offset);
-        let hi = lo.saturating_add(rask_layout::size_of(ty, frame.target));
-        let overlaps = |off: u32, len: u32| off < hi && lo < off.saturating_add(len);
+        let &[at] = defs_of.get(&v)?.as_slice() else { return None };
+        if !matches!(&func.blocks[at.0].statements[at.1].kind, MirStmtKind::Assign { rvalue: MirRValue::Field { .. }, .. }) {
+            return None;
+        }
+        let p = frame.place(v);
+        (p.root != v && !p.dynamic && !p.through()).then(|| (known.root(p.root), p.off, p.off.saturating_add(p.len), at))
+    };
+    // The links freed with what the bytes `lo..hi` of `holder` hold at
+    // `at`: written over, or moved out and dropped. `addr` names those
+    // bytes and is not itself a rack placed there.
+    let bytes_freed = |holder: LocalId, lo: u32, hi: u32, at: (usize, usize), addr: LocalId| -> Vec<(LocalId, LinkLoss)> {
         let mut held: HashSet<LocalId> = HashSet::new();
-        for (bi, b) in func.blocks.iter().enumerate() {
-            for (si, s) in b.statements.iter().enumerate() {
-                let MirStmtKind::Store { addr: a, offset: o, value: MirOperand::Local(v), store_size, .. } = &s.kind else { continue };
-                let p = frame.place(*a);
-                if known.root(p.root) == holder && !p.dynamic && !p.through() && overlaps(p.off.saturating_add(*o), *store_size) && comes_before((bi, si), at) {
-                    held.insert(known.root(*v));
+        let mut returned: HashSet<LocalId> = HashSet::new();
+        // The bytes `lo..hi` of `holder` before `at`, and whether what they
+        // hold is surely there. A value read out of another variable's
+        // field (`p.spare = p.racks`) holds what that field held then.
+        let mut todo: Vec<(LocalId, u32, u32, (usize, usize), bool)> = vec![(holder, lo, hi, at, true)];
+        let mut seen = HashSet::new();
+        while let Some((holder, lo, hi, at, sure)) = todo.pop() {
+            if !seen.insert((holder, lo, hi, at, sure)) || seen.len() > 64 {
+                continue;
+            }
+            let overlaps = |off: u32, len: u32| off < hi && lo < off.saturating_add(len);
+            let into = if sure { &mut held } else { &mut returned };
+            let mut found: Vec<LocalId> = Vec::new();
+            for (bi, b) in func.blocks.iter().enumerate() {
+                for (si, s) in b.statements.iter().enumerate() {
+                    let MirStmtKind::Store { addr: a, offset: o, value: MirOperand::Local(v), store_size, .. } = &s.kind else { continue };
+                    let p = frame.place(*a);
+                    if known.root(p.root) == holder && !p.dynamic && !p.through() && overlaps(p.off.saturating_add(*o), *store_size) && comes_before((bi, si), at) {
+                        found.push(*v);
+                    }
+                }
+            }
+            for l in func.locals.iter().map(|l| l.id) {
+                let p = frame.place(l);
+                if l != addr && p.root != l && known.root(p.root) == holder && !p.dynamic && !p.through() && is_rack(l) && overlaps(p.off, p.len) {
+                    into.insert(known.root(l));
+                }
+            }
+            // A struct a call returned holds what the call was handed where
+            // the call put it: `p = make(w)` then `p.racks = Vec.new()`
+            // frees `w`'s racks when `make` may return `w` there (#2909).
+            // `p = make(w)` lowers as `_9 = make(w); p = _9`: follow the
+            // copies back to the call.
+            let mut maybe: Vec<LocalId> = Vec::new();
+            let mut defs: Vec<(usize, usize)> = defs_of.get(&holder).into_iter().flatten().copied().filter(|&d| comes_before(d, at)).collect();
+            let mut copies = 0;
+            while let &[d] = defs.as_slice() {
+                let MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(src)), .. } = &func.blocks[d.0].statements[d.1].kind else { break };
+                copies += 1;
+                if copies > 8 {
+                    break;
+                }
+                defs = defs_of.get(src).into_iter().flatten().copied().filter(|&e| comes_before(e, d)).collect();
+            }
+            for def in defs {
+                let MirStmtKind::Call { func: f, args, .. } = &func.blocks[def.0].statements[def.1].kind else { continue };
+                let Some(id) = f.func_id().filter(|_| f.shape.is_none()) else { continue };
+                for (i, a) in args.iter().enumerate() {
+                    let Some(u) = uses::operand_local(a) else { continue };
+                    let there = program.rack_flow.returned_at(id, i).map_or(true, |r| r.iter().any(|&(o, n)| overlaps(o, n)));
+                    if program.rack_flow.returns(id, i) && there {
+                        maybe.push(u);
+                    }
+                }
+            }
+            for (vals, sure) in [(found, sure), (maybe, false)] {
+                for v in vals {
+                    if sure { held.insert(known.root(v)); } else { returned.insert(known.root(v)); }
+                    if let Some((h, lo, hi, when)) = read_out(v) {
+                        todo.push((h, lo, hi, when, sure));
+                    }
                 }
             }
         }
-        for l in func.locals.iter().map(|l| l.id) {
-            let p = frame.place(l);
-            if l != addr && p.root != l && known.root(p.root) == holder && !p.dynamic && !p.through() && is_rack(l) && overlaps(p.off, p.len) {
-                held.insert(known.root(l));
-            }
-        }
-        let mut todo: Vec<LocalId> = held.iter().copied().collect();
-        while let Some(h) = todo.pop() {
-            for (_, v) in known.kept_into(h) {
-                if held.insert(v) {
-                    todo.push(v);
+        for set in [&mut held, &mut returned] {
+            let mut todo: Vec<LocalId> = set.iter().copied().collect();
+            while let Some(h) = todo.pop() {
+                for (_, v) in known.kept_into(h) {
+                    if set.insert(v) {
+                        todo.push(v);
+                    }
                 }
             }
         }
         let here = Region::new(holder, lo, hi - lo);
         let mut gone: Vec<(LocalId, LinkLoss)> = links
             .iter()
-            .filter(|&&l| known.inserted_into(l).is_some_and(|r| held.contains(&r)))
-            .map(|&l| (l, LinkLoss::RackFreed))
+            .filter_map(|&l| {
+                let r = known.inserted_into(l)?;
+                if held.contains(&r) {
+                    Some((l, LinkLoss::RackFreed))
+                } else {
+                    returned.contains(&r).then_some((l, LinkLoss::ElementFreed))
+                }
+            })
             .collect();
         // A link into a rack reached as an element of a container there
         // (`w.rs[0].insert(..)` then `w.rs = Vec.new()`), as `clear()`
@@ -1910,6 +1983,19 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         gone.extend(maybe.into_iter().map(|(l, _)| (l, LinkLoss::ElementFreed)));
         gone.extend(held_in(here, &|p| comes_before(p, at), &|p| !comes_before(at, p)));
         gone
+    };
+    let slot_freed = |at: (usize, usize), addr: LocalId, offset: u32, ty: &MirType| -> Vec<(LocalId, LinkLoss)> {
+        let place = frame.place(addr);
+        if place.dynamic || place.through() || element_of(addr).is_some() {
+            return in_element(addr, at);
+        }
+        let lo = place.off.saturating_add(offset);
+        bytes_freed(known.root(place.root), lo, lo.saturating_add(rask_layout::size_of(ty, frame.target)), at, addr)
+    };
+    // A field moved out (`let Pool(racks, ..) = p`) and dropped frees what
+    // the field held when it was read (#2909).
+    let field_freed = |l: LocalId| -> Vec<(LocalId, LinkLoss)> {
+        read_out(l).map_or_else(Vec::new, |(h, lo, hi, at)| bytes_freed(h, lo, hi, at, l))
     };
 
     // The links a statement kills, after it has read its operands.
@@ -1942,10 +2028,18 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         // its scope end: a rack it may have handed back (`v.remove(0)`)
         // isn't freed with it.
         if let MirStmtKind::Drop { local } = &stmt.kind {
-            if is_container(known.root(*local)) && !ends_here(*local) {
-                return Vec::new();
+            // A vector taken out of a container of vectors holding racks
+            // holds racks of its own: `discard outer.pop()!` (#2909).
+            let out_of_racks = !handed_on.contains(local)
+                && taken_out.iter().any(|(&d, &(recv, ..))| {
+                    (known.root(d) == came_from(*local) || known.root(d) == known.root(*local)) && racks_in(recv.at.root)
+                });
+            let from_field = field_freed(*local);
+            if is_container(known.root(*local)) && !ends_here(*local) && !out_of_racks {
+                return from_field;
             }
-            let mut killed = freed_value(*local);
+            let mut killed = from_field;
+            killed.extend(freed_value(*local));
             killed.extend(element_freed(*local));
             killed.extend(held_in(whole(*local), &|_| true, &|_| true));
             // What it was made from goes with it (`discard make(w)`).

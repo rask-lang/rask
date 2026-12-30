@@ -37,6 +37,10 @@ pub struct RackFlow {
     pub frees: HashMap<FuncId, Vec<bool>>,
     /// The rack may come back in the return value.
     pub returns: HashMap<FuncId, Vec<bool>>,
+    /// Where in the return value it comes back: the byte ranges it was
+    /// stored at (`return Pool(racks: w)` puts `w` at the field), or `None`
+    /// when it may be anywhere in it.
+    pub returns_at: HashMap<FuncId, Vec<Option<BTreeSet<(u32, u32)>>>>,
 }
 
 impl RackFlow {
@@ -50,6 +54,12 @@ impl RackFlow {
     /// return value?
     pub fn returns(&self, func: FuncId, i: usize) -> bool {
         self.returns.get(&func).is_some_and(|r| r.get(i) == Some(&true))
+    }
+
+    /// The byte ranges of `func`'s return value the rack handed to it as
+    /// argument `i` may come back at; `None` when it may be anywhere.
+    pub fn returned_at(&self, func: FuncId, i: usize) -> Option<&BTreeSet<(u32, u32)>> {
+        self.returns_at.get(&func).and_then(|r| r.get(i)).and_then(Option::as_ref)
     }
 }
 
@@ -67,6 +77,7 @@ pub(super) fn rack_flow_of(
     for f in &bodies {
         flow.frees.insert(f.id, vec![false; f.params.len()]);
         flow.returns.insert(f.id, vec![false; f.params.len()]);
+        flow.returns_at.insert(f.id, vec![None; f.params.len()]);
     }
     let followed = |f: &MirFunction, i: usize| {
         rack_params.get(&f.id).is_some_and(|p| p.get(i) == Some(&true))
@@ -77,6 +88,9 @@ pub(super) fn rack_flow_of(
         for f in &bodies {
             for i in (0..f.params.len()).filter(|&i| followed(f, i)) {
                 let out = follow(f, f.params[i].id, &flow, deleting, modes);
+                // Settles with the answers above: the last pass, which
+                // changes none of them, writes the final one.
+                flow.returns_at.get_mut(&f.id).expect("every body has an entry")[i] = out.at.clone();
                 for (table, now) in [(&mut flow.frees, out.frees), (&mut flow.returns, out.returns)] {
                     let slot = &mut table.get_mut(&f.id).expect("every body has an entry")[i];
                     if now && !*slot {
@@ -96,6 +110,16 @@ pub(super) fn rack_flow_of(
 struct Out {
     frees: bool,
     returns: bool,
+    /// Where in the return value the rack comes back, once `returns`.
+    at: Option<BTreeSet<(u32, u32)>>,
+    /// The locals it reached by a store into them, at these byte ranges.
+    stored: HashMap<LocalId, BTreeSet<(u32, u32)>>,
+    /// The locals that took it whole: a copy, a call's result, a container
+    /// it went into.
+    whole: BTreeSet<LocalId>,
+    returned: BTreeSet<LocalId>,
+    /// A `for` body's `return out` moved it out whole.
+    moved_out: bool,
 }
 
 /// The locals that may hold the rack here, or `None` once it was given away.
@@ -105,7 +129,7 @@ fn follow(func: &MirFunction, param: LocalId, flow: &RackFlow, deleting: &HashMa
     let index: HashMap<BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
     let mut entry: Vec<Option<Held>> = vec![None; func.blocks.len()];
     entry[index[&func.entry_block]] = Some(Some(BTreeSet::from([param])));
-    let mut out = Out::default();
+    let mut out = Out { whole: BTreeSet::from([param]), ..Out::default() };
     let mut work = vec![func.entry_block];
     while let Some(b) = work.pop() {
         let bi = index[&b];
@@ -117,8 +141,9 @@ fn follow(func: &MirFunction, param: LocalId, flow: &RackFlow, deleting: &HashMa
         if let Some(h) = &held {
             match &block.terminator.kind {
                 MirTerminatorKind::Return { value } | MirTerminatorKind::CleanupReturn { value, .. } => {
-                    if value.as_ref().and_then(uses::operand_local).is_some_and(|v| h.contains(&v)) {
+                    if let Some(v) = value.as_ref().and_then(uses::operand_local).filter(|v| h.contains(v)) {
                         out.returns = true;
+                        out.returned.insert(v);
                     } else {
                         out.frees = true;
                     }
@@ -140,6 +165,17 @@ fn follow(func: &MirFunction, param: LocalId, flow: &RackFlow, deleting: &HashMa
             }
         }
     }
+    // A local that took it only by stores holds it at those ranges; one
+    // that took it any other way, or a `for` body's move out, anywhere.
+    let mut at = BTreeSet::new();
+    let mut placed = !out.returned.is_empty() && !out.moved_out;
+    for v in &out.returned {
+        match out.stored.get(v) {
+            Some(r) if !out.whole.contains(v) => at.extend(r.iter().copied()),
+            _ => placed = false,
+        }
+    }
+    out.at = placed.then_some(at);
     out
 }
 
@@ -203,8 +239,9 @@ fn step(
     let owned_here = |l: LocalId| {
         !func.params.iter().any(|p| p.id == l) && !matches!(func.local_ty(l), Some(MirType::Ptr | MirType::RawPtr))
     };
-    let carries = |from: bool, dst: LocalId, h: &mut BTreeSet<LocalId>| {
+    let carries = |from: bool, dst: LocalId, h: &mut BTreeSet<LocalId>, out: &mut Out| {
         if from {
+            out.whole.insert(dst);
             h.insert(dst);
         } else {
             h.remove(&dst);
@@ -217,15 +254,26 @@ fn step(
                 MirRValue::Field { base, .. } => has(h, base) && could_hold(func.local_ty(*dst)),
                 _ => false,
             };
-            carries(from, *dst, h);
+            carries(from, *dst, h, out);
         }
         MirStmtKind::Phi { dst, args } => {
             let from = args.iter().any(|(_, op)| has(h, op));
-            carries(from, *dst, h);
+            carries(from, *dst, h, out);
         }
-        MirStmtKind::Store { addr, value, .. } | MirStmtKind::ArrayStore { base: addr, value, .. } => {
+        MirStmtKind::Store { addr, offset, value, store_size, .. } => {
             if has(h, value) {
                 if owned_here(*addr) {
+                    out.stored.entry(*addr).or_default().insert((*offset, *store_size));
+                    h.insert(*addr);
+                } else {
+                    *held = None;
+                }
+            }
+        }
+        MirStmtKind::ArrayStore { base: addr, value, .. } => {
+            if has(h, value) {
+                if owned_here(*addr) {
+                    out.whole.insert(*addr);
                     h.insert(*addr);
                 } else {
                     *held = None;
@@ -234,11 +282,11 @@ fn step(
         }
         MirStmtKind::InterfaceBox { dst, value, .. } => {
             let from = has(h, value);
-            carries(from, *dst, h);
+            carries(from, *dst, h, out);
         }
         MirStmtKind::ClosureCreate { dst, captures, .. } => {
             let from = captures.iter().any(|c| !c.by_ref && h.contains(&c.local_id));
-            carries(from, *dst, h);
+            carries(from, *dst, h, out);
         }
         MirStmtKind::Drop { local }
         | MirStmtKind::ClosureDrop { closure: local, .. }
@@ -252,6 +300,7 @@ fn step(
         MirStmtKind::MovedOut { local } => {
             if h.contains(local) {
                 out.returns = true;
+                out.moved_out = true;
                 *held = None;
             }
         }
@@ -298,6 +347,7 @@ fn step(
                     let into = args.first().and_then(uses::operand_local).filter(|&r| owned_here(r));
                     match into {
                         Some(r) => {
+                            out.whole.insert(r);
                             h.insert(r);
                         }
                         None => *held = None,
@@ -312,7 +362,10 @@ fn step(
                 Some(false) => {
                     let back = f.func_id().is_some_and(|id| flow.returns(id, given));
                     *held = match dst {
-                        Some(d) if back => Some(BTreeSet::from([*d])),
+                        Some(d) if back => {
+                            out.whole.insert(*d);
+                            Some(BTreeSet::from([*d]))
+                        }
                         _ => None,
                     };
                 }
