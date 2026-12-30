@@ -3096,14 +3096,13 @@ impl TypeTable {
     }
 
     /// Does `written`, a header's name for a type, mean `id`? A program type
-    /// that shares its name with a stdlib one is filed under a symbol
-    /// (`Wrap#203`), so its name as written is compared, and has to lead
-    /// back to it from the code that declared it: `extend Wrap<Wrap<U>>`
-    /// beside the stdlib's `net.Wrap` fitted no receiver at all.
+    /// that shares its name with a stdlib one gets a symbol (`Wrap#203`), so
+    /// its written name is compared, and has to lead back to it from the code
+    /// that declared it: `extend Wrap<Wrap<U>>` beside the stdlib's
+    /// `net.Wrap` fitted no receiver at all.
     fn written_means(&self, written: &str, id: TypeId) -> bool {
-        let name = self.type_name(id);
-        name == written
-            || (self.written_name(&name) == written && self.resolve_name_as_declared_by(id, written) == Some(id))
+        self.type_name(id) == written
+            || (self.written_type_name(id) == written && self.resolve_name_as_declared_by(id, written) == Some(id))
     }
 
     /// The header patterns against the instance's arguments, `is_param`
