@@ -11,6 +11,7 @@
 #include <setjmp.h>
 #include <time.h>
 #include <unistd.h>
+#include <pthread.h>
 
 typedef void (*test_fn)(void);
 
@@ -54,19 +55,24 @@ void rask_test_expect_fail(void) {
     rask_test_expects_fail = 1;
 }
 
-// Thread-local check failure tracking.
+// Check failure tracking.
 //
 // `check` exists to collect several failures in one run (std.testing/A2), so
 // reporting only the last one throws away the reason anyone reached for it —
 // a test with three failing checks read the same as a test with one. The
 // interpreter has always joined them with "; "; this matches it.
-static __thread int rask_check_failures = 0;
-static __thread char *rask_check_last_msg;
-static __thread size_t rask_check_last_len;
-static __thread size_t rask_check_last_cap;
+//
+// One record per process, not per thread: tests run one at a time, and a
+// `check` that fails on a thread or task the test started is the test's
+// failure. Per thread, it was counted on the worker and never seen (#2898).
+static pthread_mutex_t check_lock = PTHREAD_MUTEX_INITIALIZER;
+static int rask_check_failures = 0;
+static char *rask_check_last_msg;
+static size_t rask_check_last_len;
+static size_t rask_check_last_cap;
 // Inside a test the runner reports the failed checks with the result, so the
 // message isn't printed as well. Outside one there is no runner to report it.
-static __thread int rask_in_test = 0;
+static int rask_in_test = 0;
 
 // check_fail — record failure without unwinding (test continues)
 //
@@ -98,13 +104,16 @@ static void check_msg_append(const char *text, size_t n, int separate) {
 }
 
 void rask_check_fail(const char *msg) {
-    rask_check_failures++;
     const char *text = msg ? msg : "check failed";
 
     // Every failed check is kept whole and joined, however many and however
     // long: the reader reached for `check` to see them all.
+    pthread_mutex_lock(&check_lock);
+    rask_check_failures++;
     check_msg_append(text, strlen(text), rask_check_last_len > 0);
-    if (!rask_in_test) {
+    int in_test = rask_in_test;
+    pthread_mutex_unlock(&check_lock);
+    if (!in_test) {
         fprintf(stderr, "%s\n", text);
     }
 }
@@ -365,11 +374,13 @@ int rask_test_call(test_fn fn, char **error_msg, int *expects_fail) {
     rask_test_skipped = 0;
     rask_test_skip_reason = NULL;
     rask_test_expects_fail = 0;
+    pthread_mutex_lock(&check_lock);
     rask_check_failures = 0;
     rask_check_last_len = 0;
     texts_clear();
     if (rask_check_last_msg) rask_check_last_msg[0] = '\0';
     rask_in_test = 1;
+    pthread_mutex_unlock(&check_lock);
 
     rask_panic_install();
     jmp_buf *jb = rask_panic_jmpbuf();
@@ -389,7 +400,6 @@ int rask_test_call(test_fn fn, char **error_msg, int *expects_fail) {
     }
 
     rask_panic_remove();
-    rask_in_test = 0;
 
     // A failed check is a failure like a panic, and has to count before
     // expect_fail inverts the answer — it was folded in afterwards, so a test
@@ -401,6 +411,8 @@ int rask_test_call(test_fn fn, char **error_msg, int *expects_fail) {
     // expect_fail(): its texts are left alone, and their failure is the one
     // it expects.
     // Nor a text that isn't UTF-8, which no literal can hold.
+    pthread_mutex_lock(&check_lock);
+    rask_in_test = 0;
     int texts_accepted = texts_updating && !rask_test_expects_fail
         && (size_t)rask_check_failures == texts_len;
     for (size_t i = 0; texts_accepted && i < texts_len; i++) {
@@ -410,6 +422,7 @@ int rask_test_call(test_fn fn, char **error_msg, int *expects_fail) {
         failed = 1;
         msg = strdup(rask_check_last_msg ? rask_check_last_msg : "check failed");
     }
+    pthread_mutex_unlock(&check_lock);
 
     *expects_fail = rask_test_expects_fail;
     if (rask_test_skipped) {

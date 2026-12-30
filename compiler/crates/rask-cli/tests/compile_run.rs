@@ -12596,3 +12596,43 @@ fn a_read_only_rack_loop_registers_nothing() {
     // `prune`'s loop may be inlined into `main`; it registers wherever it is.
     assert!(mir.contains("rask_link_register_vec"), "the deleting loop registered nothing:\n{mir}");
 }
+
+// A failed `check` on a thread or task the test started fails the test. The
+// failure count was per thread, so the worker counted it and the runner, which
+// reads its own count, passed the test (#2898). The last test shows the count
+// starts again at zero.
+#[test]
+fn a_check_failing_on_another_thread_fails_the_test() {
+    const SRC: &str = r#"import thread.Thread
+
+test "check fails on a thread" {
+    let h = Thread.spawn {
+        check 1 == 2
+        return 1
+    }
+    let r = try h.join()
+    check r == 1
+}
+
+test "check fails in a task" {
+    using Multitasking {
+        let h = spawn {
+            check 3 == 4
+            return 1
+        }
+        let r = try h.join()
+        check r == 1
+    }
+}
+
+test "runs clean after them" {
+    check 1 == 1
+}
+"#;
+    for interp in [false, true] {
+        let out = run_rask_test_source(SRC, interp);
+        assert!(out.contains("3 tests, 1 passed, 2 failed"), "interp={interp}:\n{out}");
+        assert!(out.contains("left: 1, right: 2"), "interp={interp}:\n{out}");
+        assert!(out.contains("left: 3, right: 4"), "interp={interp}:\n{out}");
+    }
+}
