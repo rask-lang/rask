@@ -36,7 +36,7 @@ func nap(f: |Duration| -> void or SysError) -> bool {
     return true
 }
 
-func enc(f: |Vec<u8>, bool| -> string) -> string {
+func enc(f: |[u8], bool| -> string) -> string {
     return f([255u8, 1u8].to_vec(), false)
 }
 

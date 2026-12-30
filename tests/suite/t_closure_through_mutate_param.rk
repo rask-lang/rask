@@ -27,8 +27,8 @@ func set_twice(mutate g: func() -> i64, n: i64) {
     g = || n * 2
 }
 
-func set_to(mutate g: func() -> i64, h: func() -> i64) {
-    g = h.clone()
+func set_to(mutate g: func() -> i64, take h: func() -> i64) {
+    g = h
 }
 
 func bump(mutate g: func() -> i64) {
@@ -66,7 +66,7 @@ func handed_on() -> i64 {
 
 func borrowed(h: func() -> i64) -> i64 {
     mut g: func() -> i64 = || 1
-    set_to(mutate g, h)
+    set_to(mutate g, h.clone())
     return g() + h()
 }
 
@@ -188,14 +188,14 @@ test "through a function value" {
     assert a_value_on_a_field() == 5
 }
 
-// `h` came in as a parameter and is stored into `g` through a function value.
-// The function keeps `h` exactly as a call of `set_to` by name does, so the
+// A clone of the parameter `h` is stored into `g` through a function value.
+// The function keeps it exactly as a call of `set_to` by name does, so the
 // caller has to build it on the heap; read as a borrow, `main`'s `h` stayed
 // on its stack and releasing `g` freed a stack address.
 func value_once(h: func() -> i64) -> i64 {
     mut g: func() -> i64 = || 1
     let s = set_to
-    s(mutate g, h)
+    s(mutate g, h.clone())
     return g()
 }
 

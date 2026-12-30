@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a name bound inside an expression-form `unsafe` ends with it
+// Rejects: the inner `q`, which nothing reads (E0220), and nothing else
+//
+// The branch's `q` is the `i64` parameter. The checker used to keep the inner
+// `q` in scope past the `unsafe`, so `return q` also reported "expected
+// `i64`, found `*Inner`" (#2932).
+
+struct Inner { b: i64 }
+struct Outer { q: *Inner? }
+
+func get(p: *Outer, q: i64) -> i64 {
+    // ERROR: the inner `q` is never read [E0220]
+    if unsafe p.q? as q { return q }
+    return -1
+}
+
+func main() {
+    mut i = Inner(b: 7)
+    mut o = Outer(q: &i)
+    println("{get(&o, 3)}")
+}

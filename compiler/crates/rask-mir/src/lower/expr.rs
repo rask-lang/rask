@@ -1567,12 +1567,28 @@ impl<'a> MirLowerer<'a> {
         if func.name().is_some() && !self.holds_a_value(func) {
             return None;
         }
-        self.fn_type_sig(func.id)
+        self.fn_type_sig(func.id, None)
     }
 
     /// The signature the checker's function type at `node` spells out.
-    fn fn_type_sig(&self, node: rask_ast::NodeId) -> Option<super::FuncSig> {
-        let rask_types::Type::Fn { params, ret } = &*self.ctx.lookup_raw_type(node)? else {
+    ///
+    /// For a generic function named at a call, that type is the declaration's,
+    /// in the callee's own parameters; `call` puts in what the call binds them
+    /// to. Read as written, `inner<comptime M>` called from `fwd<comptime N>`
+    /// left `[i64; M]` with no length, and lowering panicked (#3026).
+    fn fn_type_sig(&self, node: rask_ast::NodeId, call: Option<rask_ast::NodeId>) -> Option<super::FuncSig> {
+        let found = self.ctx.lookup_raw_type(node)?;
+        let applied;
+        let ty = match call.map(|c| self.ctx.call_bindings(c)).filter(|b| !b.is_empty()) {
+            Some(bindings) => {
+                let map: std::collections::HashMap<String, rask_types::Type> =
+                    bindings.into_iter().map(|b| (b.param, b.ty)).collect();
+                applied = rask_check::substitute_type(&found, &map);
+                &applied
+            }
+            None => &*found,
+        };
+        let rask_types::Type::Fn { params, ret } = ty else {
             return None;
         };
         let mut scalar_mutate_params = Vec::with_capacity(params.len());
@@ -1661,6 +1677,16 @@ impl<'a> MirLowerer<'a> {
             .and_then(|s| s.param_tys.get(param))
             .and_then(|o| o.as_ref())
             .map(|t| self.ctx.type_to_mir(t));
+        // AR2: a `Vec` or fixed array where a `[T]` is wanted passes as all
+        // of itself.
+        let wants_view = sig
+            .and_then(|s| s.param_tys.get(param))
+            .and_then(|o| o.as_ref())
+            .is_some_and(|t| matches!(t, Type::ArrayView(_)));
+        let (op, mir_ty) = match (wants_view, self.checked_type_of(arg)) {
+            (true, Some(src)) => self.whole_view(op, mir_ty, &src),
+            _ => (op, mir_ty),
+        };
         let passed = match declared {
             Some(dst_ty) => self.coerce_arg(op, mir_ty, &dst_ty, borrowed),
             None => (op, mir_ty),
@@ -2067,6 +2093,13 @@ impl<'a> MirLowerer<'a> {
         if let (ExprKind::Call { .. } | ExprKind::MethodCall { .. }, MirOperand::Local(id)) = (&expr.kind, &op) {
             if matches!(self.ctx.lookup_raw_type(expr.id).as_deref(), Some(rask_types::Type::RawPtr(_))) {
                 self.builder.mark_points_into_args(*id);
+            }
+        }
+        if let MirOperand::Local(id) = &op {
+            // A value holding one (`Vec<[T]>`, a struct with a `[T]` field)
+            // counts too: what it points into dies the same way.
+            if self.ctx.lookup_raw_type(expr.id).is_some_and(|t| self.ctx.type_defs.holds_view(&t)) {
+                self.builder.note_array_view(*id, None);
             }
         }
         // Lowering works each expression's type out as it goes, and lands on
@@ -3653,7 +3686,7 @@ impl<'a> MirLowerer<'a> {
             let stand_in_sig: Option<super::FuncSig> = (self.ctx.stand_in
                 && func.name().is_some() && !self.holds_a_value(func)
                 && self.callee_sig(expr.id).is_none())
-            .then(|| self.fn_type_sig(func.id))
+            .then(|| self.fn_type_sig(func.id, Some(expr.id)))
             .flatten();
             // The builtin `drop` has no call target and no checked type, but
             // it is declared `drop(take ptr: Heap)`: `drop(*hh)` moves the
@@ -3698,6 +3731,8 @@ impl<'a> MirLowerer<'a> {
                 arg_operands.push(op);
                 arg_mir_types.push(mir_ty);
             }
+            let lent: Vec<_> = args.iter().zip(arg_operands.iter().cloned()).collect();
+            self.guard_disjoint_views(&lent);
 
             // Non-ident callees (field access, returned functions) and module
             // consts holding a function: lower the callee expression and emit
@@ -5287,6 +5322,9 @@ impl<'a> MirLowerer<'a> {
     }
 
     fn lower_index(&mut self, expr: &Expr, object: &Expr, index: &Expr) -> Result<TypedOperand, LoweringError> {
+            if let Some(elem) = self.view_elem_of(object) {
+                return self.lower_view_index(object, index, &elem);
+            }
             let (obj_op, obj_ty) = self.lower_expr(object)?;
             let idx_op = self.lower_index_of(object, index)?;
 
@@ -5303,6 +5341,7 @@ impl<'a> MirLowerer<'a> {
                         base: obj_op,
                         index: idx_op,
                         elem_size,
+                        inline: elem.stored_inline_in_array(),
                     },
                 }));
                 // The array still holds the element: handing it on, or a
@@ -6937,6 +6976,8 @@ impl<'a> MirLowerer<'a> {
             let mut holds = Vec::new();
             let mut array_holds = Vec::new();
             let mut part_holds = Vec::new();
+            let mut cuts: Vec<(&Expr, MirOperand)> = Vec::new();
+            let mut elements: Vec<(&Expr, LocalId)> = Vec::new();
             for binding in bindings {
                 // An element of a value this frame can't write is read-only,
                 // as the checker binds it.
@@ -7014,6 +7055,9 @@ impl<'a> MirLowerer<'a> {
                             self.read_only_withs.insert(local);
                         }
                         let slot = self.bind_element_in_place(local, collection.clone(), at.clone(), map);
+                        if !map {
+                            elements.push((&binding.source, slot));
+                        }
                         placed.push(PlacedElement { collection, at, by_slot: map, slot });
                     }
                     (None, Some((addr, elem_ty))) => {
@@ -7027,6 +7071,7 @@ impl<'a> MirLowerer<'a> {
                         }
                         let slot = self.offset_address(addr, MirOperand::Constant(MirConst::Int(0)));
                         self.bind_place(local, slot);
+                        elements.push((&binding.source, slot));
                         let none = MirOperand::Constant(MirConst::Int(0));
                         placed.push(PlacedElement { collection: none.clone(), at: none, by_slot: true, slot });
                     }
@@ -7041,9 +7086,15 @@ impl<'a> MirLowerer<'a> {
                             dst: local,
                             rvalue: MirRValue::Use(val),
                         }));
+                        if matches!(self.checked_type_of(&binding.source), Some(Type::ArrayView(_))) {
+                            self.builder.note_writable_view(local);
+                            cuts.push((&binding.source, MirOperand::Local(local)));
+                        }
                     }
                 }
             }
+            let names: Vec<&str> = bindings.iter().map(|b| b.name.as_str()).collect();
+            self.guard_with_cuts_disjoint(&cuts, &elements, &names);
             self.emit_with_alias_check(&placed);
             let opened = placed.len();
             self.open_with_elements.extend(placed);
@@ -7718,6 +7769,15 @@ impl<'a> MirLowerer<'a> {
             return Ok(Some(r));
         }
 
+        if method == rask_ast::operators::SLICE_METHOD {
+            if let Some(r) = self.lower_view_cut(expr, object, args)? {
+                return Ok(Some(r));
+            }
+        }
+        if let Some(r) = self.lower_view_method(object, method, args)? {
+            return Ok(Some(r));
+        }
+
         // `io.IoError.NotFound("x")` — a payload-carrying variant reached
         // through the module that exports its enum, which is the spelling IM1
         // asks for. The `module.Type.method()` flattening below turned it into
@@ -7991,7 +8051,7 @@ impl<'a> MirLowerer<'a> {
         if let Some(array) = write_back {
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: None,
-                func: FunctionRef::reading("rask_vec_copy_back"),
+                func: FunctionRef::reading("rask_vec_copy_back").writing_into(1),
                 args: vec![view, array],
             }));
         }
@@ -8654,6 +8714,8 @@ impl<'a> MirLowerer<'a> {
             all_args.push(op);
             arg_types.push(ty);
         }
+        let lent: Vec<_> = args.iter().zip(all_args[1..].iter().cloned()).collect();
+        self.guard_disjoint_views(&lent);
 
         // A union receiver has no single target — the member it holds decides.
         // Switch on the member index and call that member's own method.
@@ -10696,6 +10758,7 @@ impl<'a> MirLowerer<'a> {
                     base: base.clone(),
                     index: MirOperand::Constant(MirConst::Int(i as i64)),
                     elem_size,
+                    inline: false,
                 },
             }));
             MirOperand::Local(lane)
@@ -10735,6 +10798,7 @@ impl<'a> MirLowerer<'a> {
                         base: vector.clone(),
                         index: MirOperand::Constant(MirConst::Int(i as i64)),
                         elem_size,
+                        inline: false,
                     },
                 }));
                 MirOperand::Local(lane)
@@ -10882,6 +10946,7 @@ impl<'a> MirLowerer<'a> {
                     base: mask.clone(),
                     index: MirOperand::Constant(MirConst::Int(i as i64)),
                     elem_size: size,
+                    inline: false,
                 },
             }));
             let out = self.builder.alloc_temp(elem.clone());
@@ -10942,6 +11007,7 @@ impl<'a> MirLowerer<'a> {
                         base: obj_op.clone(),
                         index: MirOperand::Constant(MirConst::Int(i as i64)),
                         elem_size,
+                        inline: false,
                     },
                 }));
                 MirOperand::Local(lane)
@@ -11143,6 +11209,7 @@ impl<'a> MirLowerer<'a> {
                     base: vec_op.clone(),
                     index: MirOperand::Constant(MirConst::Int(i as i64)),
                     elem_size,
+                    inline: false,
                 },
             }));
             let out = self.builder.alloc_temp(out_elem.clone());
@@ -14586,6 +14653,7 @@ impl<'a> MirLowerer<'a> {
                     base: obj_op.clone(),
                     index: MirOperand::Constant(MirConst::Int(i as i64)),
                     elem_size,
+                    inline: elem_ty.stored_inline_in_array(),
                 },
             }));
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {

@@ -29,7 +29,7 @@ sort(mutate row)          // a [i64; 64]
 |------|-------------|
 | **AR1: A range index makes one** | `v[a..b]`, `v[a..]`, `v[..b]`, `v[a..=b]` and `v[..]` on a `Vec<T>`, a `[T; N]` or a `[T]` give a `[T]` of those elements. The bounds are any integer type, as an element index is (`type.operators/IX1`). A bound below zero or past the length, or `a > b`, panics, as an element index out of range does. The range index here is built in, like the element index, and not a `Slice` conformance (`type.operators/IX4`): the result points into the receiver's buffer, which only the compiler can hand out |
 | **AR2: A whole one passes as itself** | Where a `[T]` is expected, a `Vec<T>` or a `[T; N]` passes as all of its elements: `v[..]` without the brackets. Read-only where the parameter is, `mutate` where it's `mutate` (`mem.parameters/PM5`). Where a read-only `[u8]` is expected, a `bytes`, `BytesView` or `BytesSlice` passes too: its bytes don't change, so a read-only view of them is always sound |
-| **AR3: Two words** | A `[T]` is a pointer to its first element and a length, 16 bytes. Making one allocates nothing and copies no element |
+| **AR3: Two words** | A `[T]` is a pointer to its first element and a length, 16 bytes. Making one allocates nothing and copies no element. A read-only one copies, like an element view: both copies view the same elements |
 
 ## How long one lives
 
@@ -39,8 +39,8 @@ stays where it was made.
 
 | Rule | Description |
 |------|-------------|
-| **AR4: Read-only arrays carry a limit** | A read-only `[T]` lives as long as the source it was cut from. It can be bound with `let`, passed, held in a tuple, struct, optional or sequence, used as a type argument, and returned from a function that cut it from a lent parameter: the limit rides the return to the caller, who holds the source (SL4). It's checked where the array would outlive its source (a return of one cut from a local, a store into a longer-lived field, a channel send, a task that leaves its block, a `take` parameter), whatever carries it there (SL5) |
-| **AR5: The source holds still** | Until a read-only array's last use (`mem.borrowing/S1`), its source isn't resized and its elements aren't written (E0958). An element view (`let e = v[i]`, `mem.borrowing/E4`) lets the `Vec` grow under it, because it holds the element's bytes. An array holds their address, so a `push` that could move the buffer has to wait for it |
+| **AR4: Read-only arrays carry a limit** | A read-only `[T]` lives as long as the source it was cut from. It can be bound with `let`, passed, held in a tuple, struct, optional or sequence, used as a type argument, and returned from a function that cut it from a lent parameter: the limit rides the return to the caller, who holds the source (SL4). It's checked where the array would outlive its source (a return of one cut from a local, a store into a longer-lived field, a channel send, a task that leaves its block, a `take` parameter), whatever carries it there (SL5). A return of one cut from a local is E1022 |
+| **AR5: The source holds still** | Until a read-only array's last use (`mem.borrowing/S1`), its source isn't resized, reordered or written, and isn't moved or freed (E1021). An element view (`let e = v[i]`, `mem.borrowing/E4`) lets the `Vec` grow under it, because it holds the element's bytes. An array holds their address, so a `push` that could move the buffer has to wait for it |
 | **AR6: Writable arrays are lent, not held** | A writable `[T]` exists only as a `mutate` parameter or receiver, borrowed for the call (`mem.borrowing/B3`), and as a `with` binding (AR7). It isn't bound with `let` or `mut`, returned, or held in anything. `mut row = v[a..b]` is an error, as `mut x = v[i]` is (E0871). Overlapping writable views of one buffer are what this design keeps out, and `with` and a call's arguments are the two places that check it |
 | **AR7: `with`** | `with v[a..b] as part { … }` binds a writable `[T]`. Inside the block, `v` is reached only through its bindings: no `v[i]`, no `v[c..d]`, and `v` isn't passed anywhere, read or write. `v.len()` is fine, since nothing in the block can change it (W2). Assigning to a binding (`part = other`) is an error: an array's elements are written one by one or by a method, and an array is never re-pointed |
 
@@ -127,6 +127,22 @@ Two other shapes were on the table:
   could accept a range. Then editing the body would break callers, and the
   signature wouldn't say which functions take a range (`RULINGS.md` §2). `[T]`
   in the signature says it.
+
+## Implementation status
+
+Built, on both backends: read-only `[T]` (AR1–AR5, indexing, `len`, `is_empty`,
+`for x in xs` from AR11), `mutate` `[T]` parameters with the AR8 overlap
+check at the call, and `with v[a..b] as part` (AR7–AR9). Writing through a
+read-only view is E1023; a `take` `[T]` parameter is E1024; re-pointing a
+writable view is E1034; reaching `v` inside its `with` is E1035. Writing an element that holds a `Link` through a view isn't
+supported yet: a link slot records its edge through the vector, and a view
+doesn't know its vector (#2928). Still to come:
+
+- `each_part` (AR10).
+- `get`, `first`, `last`, `contains` and the adapters, which arrive with AR12's
+  move of `Vec`'s non-growing methods onto `[T]`.
+- AR13, Equal and Hashable.
+- `bytes` and its views passing as `[u8]`.
 
 ## Not included
 

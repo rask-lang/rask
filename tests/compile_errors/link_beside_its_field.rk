@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a link and a field of its node in one call (mem.borrowing/F3).
+//
+// A parameter declared `Link<Cell>` can read the node, so handing it `a`
+// while lending `a.names` for writing gives the callee two names for one
+// vector. `push` takes a `T` and can't read through the link it stores.
+
+import memory.{Rack, Link}
+
+struct Cell { names: Vec<string>, peers: Vec<Link<Cell>> }
+
+func refill(mutate xs: Vec<string>, n: Link<Cell>) {
+    for s in n.names {
+        xs.clear()
+        println(s)
+    }
+}
+
+func main() {
+    mut r: Rack<Cell> = Rack.new()
+    let a = r.insert(Cell(names: Vec.from(["x"]), peers: Vec.new()))
+    a.peers.push(a)
+    // ERROR: `refill` gets `a` while `a.names` is borrowed for writing [E0870]
+    refill(mutate a.names, a)
+}

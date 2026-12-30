@@ -17,23 +17,22 @@ module name keeps them apart: `digest.sha256(bytes)` reads as the noun it is.
 <!-- surface -->
 ```rask
 extend digest {
-    func sha256(data: Vec<u8>) -> [u8; 32]
-    func sha1(data: Vec<u8>) -> [u8; 20]
-    func md5(data: Vec<u8>) -> [u8; 16]
-    func crc32(data: Vec<u8>) -> u32
+    func sha256(data: [u8]) -> [u8; 32]
+    func sha1(data: [u8]) -> [u8; 20]
+    func md5(data: [u8]) -> [u8; 16]
+    func crc32(data: [u8]) -> u32
 }
 ```
 
 <!-- test: skip -->
 ```rask
 let sum = digest.sha256(contents)
-println(hex.encode(sum.to_vec()))    // "e3b0c44298fc1c149afb..."
+println(hex.encode(sum))    // "e3b0c44298fc1c149afb..."
 ```
 
 Digests are byte arrays. Rendering is `hex.encode` or `base64.encode` — there's no
 `sha256_hex` sibling, because the two modules compose (`std.api/SD2`). Those take a
-`Vec<u8>` and there's no slice type to take both, so the array goes through
-`.to_vec()` on the way.
+`[u8]` (`type.arrays`), so the digest's fixed array passes straight in.
 
 ## Incremental
 
@@ -49,7 +48,7 @@ loop {
     if n == 0 {
         break
     }
-    d.update(buf.take(n).to_vec())
+    d.update(buf[..n])
 }
 let sum = d.build()
 ```
@@ -67,22 +66,22 @@ struct Crc32 { }
 
 extend Sha256 {
     func new() -> Sha256
-    func update(mutate self, chunk: Vec<u8>) -> void
+    func update(mutate self, chunk: [u8]) -> void
     func build(take self) -> [u8; 32]
 }
 extend Sha1 {
     func new() -> Sha1
-    func update(mutate self, chunk: Vec<u8>) -> void
+    func update(mutate self, chunk: [u8]) -> void
     func build(take self) -> [u8; 20]
 }
 extend Md5 {
     func new() -> Md5
-    func update(mutate self, chunk: Vec<u8>) -> void
+    func update(mutate self, chunk: [u8]) -> void
     func build(take self) -> [u8; 16]
 }
 extend Crc32 {
     func new() -> Crc32
-    func update(mutate self, chunk: Vec<u8>) -> void
+    func update(mutate self, chunk: [u8]) -> void
     func build(take self) -> u32
 }
 ```

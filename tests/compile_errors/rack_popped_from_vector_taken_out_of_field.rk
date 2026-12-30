@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A vector moved out of a struct field (`mut old = p.racks`) still holds
+// the racks pushed into the field before the move, so popping it may free
+// one a link points into (#2931). Giving the field a new vector first
+// doesn't change what `old` holds.
+import memory.Rack
+
+struct Conn { fd: i64 }
+struct Pool { n: i64, racks: Vec<Rack<Conn>> }
+
+func tru() -> bool {
+    return true
+}
+
+func popped_after_the_move() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(n: 0, racks: Vec.new())
+    p.racks.push(r)
+    mut old = p.racks
+    if tru() {
+        old.pop()
+    }
+    // ERROR: `old` holds the vector `r` was pushed into [E0328]
+    println("{a.fd}")
+}
+
+func popped_after_the_field_was_refilled() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 2))
+    mut p = Pool(n: 0, racks: Vec.new())
+    p.racks.push(r)
+    mut old = p.racks
+    p.racks = Vec.new()
+    p.racks.push(Rack.new())
+    if tru() {
+        old.pop()
+    }
+    // ERROR: the new vector in `p.racks` isn't the one popped [E0328]
+    println("{a.fd}")
+}
+
+func main() {
+    popped_after_the_move()
+    popped_after_the_field_was_refilled()
+}
