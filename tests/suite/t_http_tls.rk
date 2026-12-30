@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `HttpClient.with_tls` (std.http/C6) with a stand-in for a TLS package: its
+// `wrap` hands back a connection that passes bytes through, and marks every
+// request it carries with an `X-Test: tls@host` header. The echo server
+// answers with the header it saw, so a reply that says `x=tls@127.0.0.1` went
+// through the wrapper, given the URL's host.
+
+import http
+import net
+import http.{HttpClient, Request, Response, HttpError}
+import net.{TcpConnection, Connection, Wrap}
+import io.{IoError, Reader, Writer}
+import time.Duration
+
+/// A pass-through connection that tags the request it writes.
+@resource
+struct Tagged {
+    raw: TcpConnection
+    host: string
+}
+
+Tagged implements Reader {
+    public func read(mutate self, mutate buf: Vec<u8>) -> usize or IoError {
+        return self.raw.read(mutate buf)
+    }
+    public func read_bytes(mutate self) -> Vec<u8> or IoError {
+        return self.raw.read_bytes()
+    }
+}
+
+Tagged implements Writer {
+    public func write(mutate self, data: Vec<u8>) -> usize or IoError {
+        return self.raw.write(data)
+    }
+    public func write_bytes(mutate self, data: Vec<u8>) -> void or IoError {
+        return self.raw.write_bytes(data)
+    }
+    public func write_text(mutate self, data: string) -> void or IoError {
+        let end = data.index_of("\r\n\r\n")!
+        let head = data[0..end].to_string()
+        let rest = data[end..].to_string()
+        return self.raw.write_text("{head}\r\nX-Test: tls@{self.host}{rest}")
+    }
+    public func flush(mutate self) -> void or IoError {
+        return self.raw.flush()
+    }
+}
+
+Tagged implements Connection {
+    public func set_timeout(mutate self, limit: Duration?) -> void or IoError {
+        return self.raw.set_timeout(limit)
+    }
+    public func close(take self) -> void or IoError {
+        return self.raw.close()
+    }
+}
+
+/// Wraps in `Tagged`, or with `refuse`, fails the way a bad certificate does.
+struct FakeTls {
+    refuse: bool
+}
+
+FakeTls implements Wrap {
+    public func wrap(self, take raw: TcpConnection, host: string, within: Duration?) -> any Connection or any Error {
+        ensure raw.close()
+        if self.refuse {
+            return IoError.Other("no trusted certificate for {host}") as any Error
+        }
+        return Tagged(raw, host) as any Connection
+    }
+    public func clone(self) -> FakeTls {
+        return FakeTls(refuse: self.refuse)
+    }
+}
+
+func reply(req: Request) -> Response {
+    if req.url == "/moved" {
+        return Response.new(302, "").with_header("Location", "/landed")
+    }
+    let tag = req.headers.get("X-Test") ?? "-"
+    return Response.new(200, "{req.url} x={tag}")
+}
+
+func answer(take server: http.HttpServer, n: i64) -> void or HttpError {
+    mut s = server
+    ensure s.close()
+    mut answered = 0
+    while answered < n {
+        let (req, responder) = s.accept() catch _ => continue
+        try responder.respond(reply(req))
+        answered += 1
+    }
+    return
+}
+
+func start_server(n: i64) -> string {
+    let server = http.listen("127.0.0.1:0")!
+    ensure server.close()
+    let addr = server.local_addr()
+    spawn { answer(server, n) }.detach()
+    return addr
+}
+
+func port_of(addr: string) -> string {
+    let colon = addr.last_index_of(":")!
+    return addr[colon + 1..].to_string()
+}
+
+test "an https URL goes through the wrapper, with the URL's host" {
+    using Multitasking {
+        let addr = start_server(2)
+        let client = HttpClient.new().with_tls(FakeTls(refuse: false))
+        let r = client.get("https://{addr}/a")!
+        assert r.body == "/a x=tls@127.0.0.1"
+        // Plain http on the same client stays plain.
+        let p = client.get("http://{addr}/b")!
+        assert p.body == "/b x=-"
+    }
+}
+
+test "a redirect from https stays on https" {
+    using Multitasking {
+        let addr = start_server(2)
+        let client = HttpClient.new().with_tls(FakeTls(refuse: false))
+        let r = client.get("https://{addr}/moved")!
+        assert r.body == "/landed x=tls@127.0.0.1"
+    }
+}
+
+test "a cloned client keeps its wrapper" {
+    using Multitasking {
+        let addr = start_server(1)
+        let client = HttpClient.new().with_tls(FakeTls(refuse: false))
+        let copy = client.clone()
+        assert copy.get("https://{addr}/c")!.body == "/c x=tls@127.0.0.1"
+    }
+}
+
+test "an https URL without with_tls is NoTls" {
+    assert HttpClient.new().get("https://127.0.0.1:1/") is HttpError.NoTls
+    assert http.get("https://127.0.0.1:1/") is HttpError.NoTls
+}
+
+test "a failed wrap is Tls, carrying the wrapper's error" {
+    // The wrapper refuses before a byte is sent, so a listener that never
+    // accepts is enough: the kernel completes the connect.
+    let listener = net.tcp_listen("127.0.0.1:0")!
+    ensure listener.close()
+    let client = HttpClient.new().with_tls(FakeTls(refuse: true))
+    let r = client.get("https://{listener.local_addr()}/")
+    if r is HttpError.Tls as e {
+        assert e.message() == "no trusted certificate for 127.0.0.1"
+    } else {
+        assert false
+    }
+}
+
+test "https without a port is 443" {
+    let client = HttpClient.new().with_tls(FakeTls(refuse: false)).with_timeout(Duration.millis(200))
+    // Nothing listens on 127.0.0.1:443 here; the error names the port tried.
+    let r = client.get("https://127.0.0.1/")
+    if r is HttpError.ConnectionFailed as msg {
+        assert msg.contains("127.0.0.1:443")
+    } else {
+        assert r is HttpError
+    }
+}

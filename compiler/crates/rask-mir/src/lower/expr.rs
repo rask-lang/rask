@@ -904,6 +904,7 @@ impl<'a> MirLowerer<'a> {
                     vtable_offset: crate::vtable_layout::method_offset(idx),
                     args: Vec::new(),
                     mutated: Vec::new(),
+                    taken: Vec::new(),
                     takes_receiver: self
                         .ctx
                         .interface_take_self
@@ -12398,6 +12399,7 @@ impl<'a> MirLowerer<'a> {
                     vtable_offset: crate::vtable_layout::method_offset(idx),
                     args: vec![],
                     mutated: vec![],
+                    taken: vec![],
                     takes_receiver: false,
                 }));
                 Ok(MirOperand::Local(dst))
@@ -14120,6 +14122,18 @@ impl<'a> MirLowerer<'a> {
                         .filter(|(_, (_, mode))| *mode == rask_ast::ty::ParamMode::Take)
                         .map(|(i, _)| i)
                         .collect();
+                    // The declared types, so an argument coerces as it does in
+                    // a direct call: `b.show(5)` for an `x: i64?` parameter
+                    // wraps the 5. Passed bare, the body read 5 as the address
+                    // of an optional and crashed.
+                    let box_args: Vec<rask_types::Type> = match &expr.kind {
+                        ExprKind::MethodCall { object, .. } => match self.ctx.lookup_raw_type(object.id).as_deref() {
+                            Some(rask_types::Type::InterfaceObject { args, .. }) => args.clone(),
+                            _ => Vec::new(),
+                        },
+                        _ => Vec::new(),
+                    };
+                    sig.param_tys = self.ctx.interface_param_tys(interface_name, method, &box_args);
                     let mut arg_tys = Vec::with_capacity(args.len());
                     for arg in args {
                         let mode = match arg.mode {
@@ -14179,6 +14193,7 @@ impl<'a> MirLowerer<'a> {
                             a.mode,
                             rask_ast::expr::ArgMode::Mutate | rask_ast::expr::ArgMode::Deleting
                         )).collect(),
+                        taken: (0..args.len()).map(|i| sig.takes.contains(&i)).collect(),
                         takes_receiver: self
                             .ctx
                             .interface_take_self

@@ -75,7 +75,7 @@ pub use transform::string_append::optimize_string_concat;
 pub use transform::pass::{MirPass, PassManager, PipelineResult};
 pub use function::{BlockId, SeqBody, BorrowedCapture, BorrowingTask, CarryingTask, ChainBinding, FieldDebt, OwedPayload, ElementLoss, LossHolder, FreedBy, HandleCopy, CopiedKind, InstanceOf, LentReplacement, PlainTake, DeclaredParam, DropPosition, DroppedPart, MixedJoin, FieldMove, HandDrop, InlinedParam, Hold, HoldForm, LentEntry, LinearWrite, Through, LoopItem, MirBlock, Part, View, ViewKind, WithValue, MirFunction, MirLocal, Position, Scope, StmtWindow, BoxRefused, RefusedBox, TaskBoundVar, Owed, WindowKind};
 
-pub use transform::inline::InlineRegion;
+pub use transform::inline::{InlineRegion, InlineSites};
 pub use operand::{BinOp, Callee, FieldAccess, FuncId, FunctionRef, LocalId, MirConst, MirOperand, MirRValue, NodesGone, UnaryOp};
 pub use rask_ast::expr::ConvertKind;
 pub use stmt::{lay_out_captures, BoxRelease, CaptureAccess, ClosureCapture, FieldSlot, LaneOp, LaneRight, MirStmt, MirStmtKind, MirTerminator, MirTerminatorKind, Span, UnwindRelease};

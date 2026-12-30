@@ -211,6 +211,10 @@ pub(crate) const OVERFLOW_FALLBACKS: &[&str] = &[
 pub(crate) struct ProgramFn {
     pub params: Vec<MirType>,
     pub ret: MirType,
+    /// Lowered from a stdlib function written in Rask. Its source has no
+    /// file to name, so a panic in it is reported at the user's call into
+    /// it (#2880).
+    pub stdlib_body: bool,
 }
 
 /// Every declared function, imported into the function being built: one
@@ -274,6 +278,15 @@ struct CodegenCtx<'a> {
     sources: Option<&'a rask_ast::SourceMap>,
     current_line: u32,
     current_col: u32,
+    /// The block's inlined-for call (`FunctionBuilder::inlined_site`): where
+    /// a statement with no file of its own is reported.
+    site: Option<(&'a str, u32, u32)>,
+    /// Where this frame keeps the outer call site while it calls a stdlib
+    /// body; present when it makes such a call.
+    site_save: Option<LocalSlot>,
+    /// The function is a stdlib body written in Rask: nothing in it has a
+    /// source line, so its panics report the user's call into it.
+    in_stdlib_body: bool,
     ret_ty: &'a MirType,
     /// The caller's destination for an aggregate return, when the return goes
     /// through one. Block param zero of the entry block (#1109).
@@ -447,6 +460,8 @@ pub struct FunctionBuilder<'a> {
 
     /// The program's source files, for panic locations
     sources: Option<&'a rask_ast::SourceMap>,
+    /// The calls each inlined block was copied for (`rask_mir::InlineSites`).
+    inline_sites: Option<&'a HashMap<BlockId, Vec<rask_ast::Span>>>,
 
     /// Table-driven call adaptation (populated from dispatch::stdlib_entries)
     adapt_table: HashMap<String, (ArgAdapt, RetAdapt)>,
@@ -477,10 +492,12 @@ static NO_C_ABI_PLANS: std::sync::LazyLock<HashMap<String, rask_mir::c_call::Cal
 
 impl<'a> CodegenCtx<'a> {
     /// Point panic locations at `span`, in whichever file it is from. A span
-    /// with no file (synthesized, or stdlib) clears the location rather than
-    /// reading its offset against some other file's lines.
+    /// with no file (synthesized, or stdlib) falls back to the call the block
+    /// was inlined for, else clears the location rather than reading its
+    /// offset against some other file's lines.
     fn locate(&mut self, span: rask_ast::Span) {
-        match self.sources.and_then(|s| s.locate(span)) {
+        let own = self.sources.and_then(|s| s.locate(span));
+        match own.or(self.site) {
             Some((file, line, col)) => {
                 self.source_file = Some(file);
                 self.current_line = line;
@@ -558,6 +575,7 @@ impl<'a> FunctionBuilder<'a> {
             current_line: 0,
             current_col: 0,
             sources: None,
+            inline_sites: None,
             adapt_table: crate::dispatch::build_adapt_table(),
             c_abi_plans: &NO_C_ABI_PLANS,
             field_types: &NO_FIELD_TYPES,
@@ -664,6 +682,36 @@ impl<'a> FunctionBuilder<'a> {
 
     pub fn set_sources(&mut self, sources: &'a rask_ast::SourceMap) {
         self.sources = Some(sources);
+    }
+
+    pub fn set_inline_sites(&mut self, sites: &'a HashMap<BlockId, Vec<rask_ast::Span>>) {
+        self.inline_sites = Some(sites);
+    }
+
+    /// `rask_call_site_enter` at the location being lowered, when it has one.
+    /// Returns the save slot's address, for the `rask_call_site_leave` after.
+    fn enter_call_site(builder: &mut ClifFunctionBuilder, ctx: &CodegenCtx) -> Option<Value> {
+        let gv = ctx.string_globals.get(ctx.source_file?)?;
+        let slot = ctx.site_save?;
+        let enter = ctx.func_refs.get("rask_call_site_enter")?;
+        let save = slot.addr(builder, 0);
+        let file_ptr = builder.ins().global_value(types::I64, *gv);
+        let line_val = builder.ins().iconst(types::I32, ctx.current_line as i64);
+        let col_val = builder.ins().iconst(types::I32, ctx.current_col as i64);
+        builder.ins().call(*enter, &[save, file_ptr, line_val, col_val]);
+        Some(save)
+    }
+
+    /// Where a statement of `block` with no source file of its own is
+    /// reported: the innermost call it was inlined for that is in the
+    /// program's own sources.
+    fn inlined_site(
+        sources: Option<&'a rask_ast::SourceMap>,
+        sites: Option<&'a HashMap<BlockId, Vec<rask_ast::Span>>>,
+        block: BlockId,
+    ) -> Option<(&'a str, u32, u32)> {
+        let sources = sources?;
+        sites?.get(&block)?.iter().find_map(|span| sources.locate(*span))
     }
 
     /// Build the Cranelift IR from MIR.
@@ -863,6 +911,21 @@ impl<'a> FunctionBuilder<'a> {
             builder.def_var(var, addr);
         }
 
+        // One slot keeps the outer call site across every call this frame
+        // makes into a stdlib body or a closure (`rask_call_site_enter`). The calls don't
+        // nest within a frame, so they share it.
+        let in_stdlib_body = self.mir_fn.span.file_id >= rask_stdlib::stubs::STDLIB_FILE_ID_BASE;
+        let enters_stdlib = !in_stdlib_body && self.mir_fn.blocks.iter()
+            .flat_map(|b| b.statements.iter())
+            .any(|s| match &s.kind {
+                MirStmtKind::Call { func, .. } => func.func_id()
+                    .and_then(|id| self.program_fns.get(&id))
+                    .is_some_and(|f| f.stdlib_body),
+                MirStmtKind::ClosureCall { .. } => true,
+                _ => false,
+            });
+        let site_save = enters_stdlib.then(|| LocalSlot::new(&mut builder, 16, 8));
+
         // Bind parameters.
         for (param_id, block_param) in incoming {
             let var = *self.var_map.get(&param_id)
@@ -902,6 +965,9 @@ impl<'a> FunctionBuilder<'a> {
             sources: self.sources,
             current_line: self.current_line,
             current_col: self.current_col,
+            site: None,
+            site_save,
+            in_stdlib_body,
             ret_ty: &self.mir_fn.ret_ty,
             dst_param,
             is_entry: self.mir_fn.is_entry,
@@ -958,6 +1024,7 @@ impl<'a> FunctionBuilder<'a> {
             }
 
             // Lower statements
+            ctx.site = Self::inlined_site(self.sources, self.inline_sites, mir_block.id);
             for stmt in &mir_block.statements {
                 builder.set_srcloc(self.srclocs.loc(stmt.span));
                 ctx.locate(stmt.span);
@@ -1116,6 +1183,7 @@ impl<'a> FunctionBuilder<'a> {
                 };
 
                 builder.switch_to_block(cl_block);
+                cleanup_ctx.site = Self::inlined_site(self.sources, self.inline_sites, mir_block.id);
                 for stmt in &mir_block.statements {
                     builder.set_srcloc(self.srclocs.loc(stmt.span));
                     cleanup_ctx.locate(stmt.span);
@@ -1369,7 +1437,20 @@ impl<'a> FunctionBuilder<'a> {
 
             MirStmtKind::ClosureCreate { dst, func, captures, heap, task_bound, clone } => Self::lower_closure_create(builder, dst, *func, captures, *heap, *task_bound, *clone, ctx)?,
 
-            MirStmtKind::ClosureCall { dst, closure, args, .. } => Self::lower_closure_call(builder, dst, closure, args, ctx)?,
+            MirStmtKind::ClosureCall { dst, closure, args, .. } => {
+                // The closure may be one the stdlib built, whose body has no
+                // lines of its own: its panics name this call, or the user's
+                // call that inlined stdlib code was inlined for. Without the
+                // bracket they would name whatever stdlib call this frame is
+                // a callback of.
+                let entered = if ctx.in_stdlib_body { None } else { Self::enter_call_site(builder, ctx) };
+                Self::lower_closure_call(builder, dst, closure, args, ctx)?;
+                if let Some(save) = entered {
+                    if let Some(leave) = ctx.func_refs.get("rask_call_site_leave") {
+                        builder.ins().call(*leave, &[save]);
+                    }
+                }
+            }
 
             MirStmtKind::LoadCapture { dst, env_ptr, offset, access } => {
                 let env_val = builder.use_var(*ctx.var_map.get(env_ptr)
@@ -5632,20 +5713,37 @@ impl<'a> FunctionBuilder<'a> {
             }
         }
 
-        // Store source location before calling panicking functions
+        // A runtime entry that can panic reports the line stored before it.
+        // Inside a stdlib body there is none to store, so the stored line is
+        // cleared and the panic reports the user's call into the body: what
+        // a callback left there is a line of the callback's (#2880).
         if native.is_some_and(|n| ctx.panicking_fns.contains(n)) {
-            if let Some(file_str) = ctx.source_file {
-                if let (Some(set_loc_fn), Some(gv)) = (
-                    ctx.func_refs.get("set_panic_location"),
-                    ctx.string_globals.get(file_str),
-                ) {
-                    let file_ptr = builder.ins().global_value(types::I64, *gv);
-                    let line_val = builder.ins().iconst(types::I32, ctx.current_line as i64);
-                    let col_val = builder.ins().iconst(types::I32, ctx.current_col as i64);
-                    builder.ins().call(*set_loc_fn, &[file_ptr, line_val, col_val]);
+            if let Some(set_loc_fn) = ctx.func_refs.get("set_panic_location") {
+                match ctx.source_file.and_then(|f| ctx.string_globals.get(f)) {
+                    Some(gv) => {
+                        let file_ptr = builder.ins().global_value(types::I64, *gv);
+                        let line_val = builder.ins().iconst(types::I32, ctx.current_line as i64);
+                        let col_val = builder.ins().iconst(types::I32, ctx.current_col as i64);
+                        builder.ins().call(*set_loc_fn, &[file_ptr, line_val, col_val]);
+                    }
+                    None if ctx.in_stdlib_body => {
+                        let null = builder.ins().iconst(types::I64, 0);
+                        let zero = builder.ins().iconst(types::I32, 0);
+                        builder.ins().call(*set_loc_fn, &[null, zero, zero]);
+                    }
+                    None => {}
                 }
             }
         }
+
+        // A stdlib body has no lines of its own to report, so a call into it
+        // from located code makes that call the site its panics name, and
+        // puts the outer one back after.
+        let site_entered = if program_fn.is_some_and(|f| f.stdlib_body) {
+            Self::enter_call_site(builder, ctx)
+        } else {
+            None
+        };
 
         // An index the bounds pass already proved in range needs no call:
         // the element is `data + index * elem_size`, read straight off the
@@ -5656,6 +5754,11 @@ impl<'a> FunctionBuilder<'a> {
             let call_inst = builder.ins().call(*func_ref, &arg_vals);
             builder.inst_results(call_inst).to_vec()
         };
+        if let Some(save) = site_entered {
+            if let Some(leave) = ctx.func_refs.get("rask_call_site_leave") {
+                builder.ins().call(*leave, &[save]);
+            }
+        }
 
         if let Some(dst_id) = dst {
             // Skip void-typed destinations — nothing to store
