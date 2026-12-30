@@ -184,9 +184,22 @@ test "popping a rack pushed after swapping two vectors" {
     assert spare.len() == 1
 }
 
-test "popping through a reused variable's copy, then using its new vector" {
+test "popping a vector taken out of a field before the rack went in" {
     mut r: Rack<Conn> = Rack.new()
     let a = r.insert(Conn(fd: 14))
+    mut p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    mut old = p.racks
+    old.push(Rack.new())
+    p.racks = Vec.new()
+    p.racks.push(r)
+    old.pop()
+    assert a.fd == 14
+    assert p.racks.len() == 1
+}
+
+test "popping through a reused variable's copy, then using its new vector" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 16))
     mut v: Vec<Rack<Conn>> = Vec.new()
     v.push(r)
     mut w = v
@@ -195,7 +208,7 @@ test "popping through a reused variable's copy, then using its new vector" {
     t.push(Rack.new())
     t.pop()
     w.push(Rack.new())
-    assert a.fd == 14
+    assert a.fd == 16
     assert t.len() == 1
     assert w.len() == 1
 }
@@ -214,4 +227,16 @@ test "popping through a copy of a reused variable's copy" {
     assert a.fd == 15
     assert s.len() == 1
     assert w.len() == 0
+}
+
+test "popping a rack pushed on top before the vector left its field" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 17))
+    mut p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    p.racks.push(Rack.new())
+    mut old = p.racks
+    old.pop()
+    assert a.fd == 17
+    assert old.len() == 1
 }

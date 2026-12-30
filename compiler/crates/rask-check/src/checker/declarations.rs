@@ -1189,7 +1189,7 @@ impl TypeChecker {
             return Err(P::ParamCount(sig.params.len()));
         };
         if *mode != rask_ast::ty::ParamMode::Borrow {
-            return Err(P::NotPlain);
+            return Err(P::NotPlain { wire: Some(self.types.display_type(wire)) });
         }
         let Type::Result { ok, err } = &sig.ret else {
             return Err(P::Returns { found: self.types.display_type(&sig.ret) });
@@ -1213,7 +1213,7 @@ impl TypeChecker {
         match sig.self_param {
             rask_types::SelfParam::None => return Err(P::NeedsSelf),
             rask_types::SelfParam::Value => {}
-            _ => return Err(P::NotPlain),
+            _ => return Err(P::NotPlain { wire: None }),
         }
         if !sig.params.is_empty() {
             return Err(P::ParamCount(sig.params.len()));

@@ -927,10 +927,13 @@ fn field_path(layouts: &[rask_layout::StructLayout], layout: usize, off: u32, le
 /// What the ownership check on MIR finds (v0.8 part B, #2123). A generic
 /// body lowered at several instances reports each mistake once.
 pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> {
-    let (target, fields, functions) =
-        lower_then(input, &Entry::Main, true, |ctx, functions| Ok((ctx.target(), ctx.field_types(), functions)))?;
+    let (target, fields, copy, functions) = lower_then(input, &Entry::Main, true, |ctx, functions| {
+        let fields = ctx.field_types();
+        let copy = ctx.copy_layouts(&fields);
+        Ok((ctx.target(), fields, copy, functions))
+    })?;
     let modes = rask_mir::check::modes_of(&functions);
-    let program = rask_mir::check::views::Program::of(&functions, target, fields, &modes);
+    let program = rask_mir::check::views::Program::of(&functions, target, fields, copy, &modes);
     let layouts = &input.mono.struct_layouts;
     let findings: Vec<Vec<rask_mir::check::Finding>> = functions
         .iter()

@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Copying an `i64` field out of a pattern binding moves nothing. The
+// checker took `newest_seq = found.seq` as moving `found` out of `result`,
+// so the `newest = found` after it was refused (E0959, #3030).
+
+struct KeyValue {
+    key: string
+    value: string
+    seq: i64
+}
+
+func look(k: i64) -> KeyValue? {
+    if k % 2 == 0 {
+        return none
+    }
+    return KeyValue(key: "k{k}", value: "v{k}", seq: k)
+}
+
+func newest() -> string {
+    mut newest: KeyValue? = none
+    mut newest_seq: i64 = -1
+    for k in 0..6 {
+        let result = look(k)
+        if result? as found {
+            if found.seq > newest_seq {
+                newest_seq = found.seq
+                newest = found
+            }
+        }
+    }
+    if newest? as kv {
+        return "{kv.key}={kv.value}@{newest_seq}"
+    }
+    return "none"
+}
+
+test "a copied field of a bound payload leaves the payload whole" {
+    assert newest() == "k5=v5@5"
+}

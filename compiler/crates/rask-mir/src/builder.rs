@@ -71,6 +71,7 @@ impl BlockBuilder {
             mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
+            handle_temps: Default::default(),
             branch_results: Default::default(),
             held_joins: Default::default(),
             moving_parts: Default::default(),
@@ -386,6 +387,10 @@ impl BlockBuilder {
 
     pub fn note_taking_temp(&mut self, local: LocalId) {
         self.function.taking_temps.insert(local);
+    }
+
+    pub fn note_handle_temp(&mut self, local: LocalId) {
+        self.function.handle_temps.insert(local);
     }
 
     pub fn note_branch_result(&mut self, local: LocalId) {
