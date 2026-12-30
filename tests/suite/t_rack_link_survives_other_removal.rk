@@ -150,15 +150,49 @@ test "removing another index through a reused variable's copy" {
     assert t.len() == 1
 }
 
-test "popping a vector taken out of a field before the rack went in" {
+test "moving a reused variable's copy into another vector under an if" {
     mut r: Rack<Conn> = Rack.new()
     let a = r.insert(Conn(fd: 12))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut outer: Vec<Vec<Rack<Conn>>> = Vec.new()
+    mut w = v
+    if a.fd > 0 {
+        let t = w
+        outer.push(t)
+        w = Vec.new()
+    }
+    assert a.fd == 12
+    assert outer.len() == 1
+    assert w.len() == 0
+}
+
+test "popping a rack pushed after swapping two vectors" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 13))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut cur = v
+    mut spare: Vec<Rack<Conn>> = Vec.new()
+    let tmp = cur
+    cur = spare
+    spare = tmp
+    spare.push(Rack.new())
+    spare.pop()
+    assert a.fd == 13
+    assert cur.len() == 0
+    assert spare.len() == 1
+}
+
+test "popping a vector taken out of a field before the rack went in" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 14))
     mut p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
     mut old = p.racks
     old.push(Rack.new())
     p.racks = Vec.new()
     p.racks.push(r)
     old.pop()
-    assert a.fd == 12
+    assert a.fd == 14
     assert p.racks.len() == 1
 }

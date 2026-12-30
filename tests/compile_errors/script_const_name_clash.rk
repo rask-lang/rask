@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: in a file without main(), a const a function reads shares
+// its name with a script variable or another const.
+//
+// The function's read keeps the const at module level, outside the script's
+// source order (#2820). A script `let` of the same name would then hide it
+// from the statements after it, so adding a reader would change what the
+// script reads. Two consts of one name are a duplicate, as with main().
+
+let X = 7
+// ERROR: the script binds `X`, the name of a const `f` reads [E0235]
+const X = 1
+func f() -> i64 { return X }
+
+const Y = 1
+func g() -> i64 { return Y }
+// ERROR: duplicate definition: `Y` [E0201]
+const Y = 2
+
+println("{f()} {X} {g()} {Y}")

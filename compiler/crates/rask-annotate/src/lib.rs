@@ -291,7 +291,7 @@ fn infers_errors(f: &FnDecl) -> bool {
 }
 
 /// The program's functions and methods, by effect-map name.
-pub(crate) fn functions(decls: &[Decl]) -> Vec<(String, &FnDecl)> {
+pub fn functions(decls: &[Decl]) -> Vec<(String, &FnDecl)> {
     let mut out = Vec::new();
     for decl in decls {
         match &decl.kind {

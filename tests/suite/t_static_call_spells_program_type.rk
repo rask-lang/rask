@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Arguments written after a program type's method spell the type's when the
+// method has none of its own (#2935).
+//
+//     struct Bag<T> { items: Vec<T> }
+//     let b = Bag.new<i64>()
+//
+// said "couldn't work out the type of `b`": the `<i64>` was offered to `new`,
+// which takes no type arguments, and the receiver's `T` stayed open.
+// `Bag.new<i64>()` is `Bag<i64>.new()` now, as `Vec.new<i64>()` is.
+
+struct Bag<T> { items: Vec<T> }
+extend Bag<T> {
+    func new() -> Bag<T> { return Bag(items: Vec.new()) }
+    func wrap<U>(take u: U) -> Vec<U> {
+        mut v = Vec.new<U>()
+        v.push(u)
+        return v
+    }
+}
+
+struct Rack<T> { items: Vec<T> }
+extend Rack<T> {
+    func new() -> Rack<T> { return Rack(items: Vec.new()) }
+}
+
+test "written after the method, the arguments are the type's" {
+    let b = Bag.new<string>()
+    assert b.items.len() == 0
+    let r = Rack.new<i64>()
+    assert r.items.len() == 0
+    let spelled = Bag<i64>.new()
+    assert spelled.items.len() == 0
+}
+
+test "a method with its own parameters still takes them" {
+    let v = Bag<i64>.wrap<string>("x")
+    assert v[0] == "x"
+}

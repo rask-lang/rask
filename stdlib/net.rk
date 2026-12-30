@@ -10,7 +10,7 @@ extend net {
         if !net.resolves(addr) {
             return IoError.Other("could not resolve {addr}")
         }
-        if net.listen_handle(addr) is TcpListener as l {
+        if net.listen_handle(addr)? as l {
             return l
         }
         return IoError.last_os_error()
@@ -30,10 +30,10 @@ extend net {
             return IoError.Other("could not resolve {addr}")
         }
         if within? as limit {
-            if net.connect_within_handle(addr, net.limit_nanos(limit)) is TcpConnection as c {
+            if net.connect_within_handle(addr, net.limit_nanos(limit))? as c {
                 return c
             }
-        } else if net.connect_handle(addr) is TcpConnection as c {
+        } else if net.connect_handle(addr)? as c {
             return c
         }
         return IoError.last_os_error()
@@ -134,7 +134,7 @@ public struct TcpListener { }
 extend TcpListener {
     /// Accept an incoming TCP connection.
     public func accept(self) -> TcpConnection or IoError {
-        if self.accept_handle() is TcpConnection as c {
+        if self.accept_handle()? as c {
             return c
         }
         return IoError.last_os_error()
@@ -157,7 +157,7 @@ extend TcpListener {
 
     /// A second handle on the same socket, closed on its own (N9).
     public func dup(self) -> TcpListener or IoError {
-        if self.dup_handle() is TcpListener as d {
+        if self.dup_handle()? as d {
             return d
         }
         return IoError.last_os_error()
@@ -172,6 +172,27 @@ extend TcpListener {
 @resource
 @handle
 public struct TcpConnection { }
+
+/// Any byte stream a connection can be: a TCP one, or a TLS one a package
+/// made out of it (N12). An `any Connection` has to be closed like the
+/// connection it holds.
+@resource
+public interface Connection: Reader, Writer {
+    /// How long each read or write may wait; past it a call fails with
+    /// `IoError.TimedOut` (N11). `none` waits as long as it takes.
+    func set_timeout(mutate self, limit: Duration?) -> void or IoError
+    func close(take self) -> void or IoError
+}
+
+/// Turns a TCP connection into some other `Connection`, a TLS one most of the
+/// time (N13). `host` is the name the far end has to prove it is; `within`
+/// bounds the handshake. It takes `raw`, so on failure it closes it.
+public interface Wrap {
+    func wrap(self, take raw: TcpConnection, host: string, within: Duration?) -> any Connection or any Error
+    func clone(self) -> any Wrap
+}
+
+TcpConnection implements Connection { }
 
 /// N6: TCP is a byte stream, so a connection is a `Reader`. `read_text` and
 /// `read_exact` come from the interface.
@@ -289,13 +310,19 @@ extend TcpConnection {
     func read_some_raw(self, max: i64, limit_ns: i64) -> Vec<u8>? {}
 
     /// Close the connection.
+    public func close(take self) -> void or IoError {
+        return self.close_handle()
+    }
+
+    /// The raw close. A box's vtable slot needs a body to point at, and a
+    /// native method has none, so `close` is written over this one.
     @native("rask_net_close", returns: nothing)
     @blocks
-    public func close(take self) -> void or IoError {}
+    func close_handle(take self) -> void or IoError {}
 
     /// A second handle on the same socket, closed on its own (N9).
     public func dup(self) -> TcpConnection or IoError {
-        if self.dup_handle() is TcpConnection as d {
+        if self.dup_handle()? as d {
             return d
         }
         return IoError.last_os_error()
@@ -345,7 +372,7 @@ extend net {
         if !net.resolves(addr) {
             return IoError.Other("could not resolve {addr}")
         }
-        if net.udp_bind_handle(addr) is UdpSocket as s {
+        if net.udp_bind_handle(addr)? as s {
             return s
         }
         return IoError.last_os_error()

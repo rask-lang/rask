@@ -48,7 +48,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         }
         func.params[i].name.clone()
     };
-    let links = Links::of(frame, modes, &program.edges, &program.capture_writes, &program.rack_flow);
+    let links = Links::of(frame, modes, &program.edges, &program.capture_writes, &program.rack_flow, &program.fresh_links);
     let identified = |l: LocalId| links.origin(l).is_some();
     let is_rack = |l: LocalId| matches!(ty(l), Some(MirType::Container(ContainerKind::Rack(_))));
     let holds_rack = |l: LocalId| ty(l).is_some_and(|t| program.edges.holds_rack(t));
@@ -216,6 +216,64 @@ pub(super) struct Links<'f> {
     capture_writes: &'f CaptureWrites,
 }
 
+/// The functions whose every return is a link to a node the body itself
+/// inserted (directly or through another such function): each call gives a
+/// node no other link names yet.
+pub(super) fn fresh_links_of(frames: &[Frame]) -> HashSet<crate::FuncId> {
+    let mut fresh = HashSet::new();
+    loop {
+        let mut grew = false;
+        for frame in frames {
+            let func = frame.func;
+            if fresh.contains(&func.id) || func.ret_ty.as_link().is_none() {
+                continue;
+            }
+            let made: HashSet<LocalId> = func
+                .blocks
+                .iter()
+                .flat_map(|b| &b.statements)
+                .filter_map(|s| match &s.kind {
+                    MirStmtKind::Call { dst: Some(d), func: f, .. }
+                        if f.places_node() || f.func_id().is_some_and(|id| fresh.contains(&id)) =>
+                    {
+                        Some(*d)
+                    }
+                    _ => None,
+                })
+                .collect();
+            let is_made = |mut l: LocalId| {
+                for _ in 0..16 {
+                    if made.contains(&l) {
+                        return true;
+                    }
+                    match frame.copied_from.get(&l) {
+                        Some(&from) => l = from,
+                        None => return false,
+                    }
+                }
+                false
+            };
+            let mut returns = func.blocks.iter().filter_map(|b| match &b.terminator.kind {
+                crate::MirTerminatorKind::Return { value }
+                | crate::MirTerminatorKind::CleanupReturn { value, .. } => Some(value.as_ref()),
+                _ => None,
+            });
+            let mut any = false;
+            let all = returns.all(|v| {
+                any = true;
+                matches!(v, Some(MirOperand::Local(l)) if is_made(*l))
+            });
+            if any && all {
+                fresh.insert(func.id);
+                grew = true;
+            }
+        }
+        if !grew {
+            return fresh;
+        }
+    }
+}
+
 /// The by-reference captures each closure body writes a value over, by
 /// environment offset: `|| { w = Rack.new() }` frees the rack `w` held.
 pub type CaptureWrites = HashMap<crate::FuncId, HashSet<u32>>;
@@ -254,6 +312,7 @@ impl<'f> Links<'f> {
         edges: &'f super::graph::Edges,
         capture_writes: &'f CaptureWrites,
         flow: &super::rack_flow::RackFlow,
+        fresh: &HashSet<crate::FuncId>,
     ) -> Self {
         let placed = frame
             .func
@@ -263,6 +322,13 @@ impl<'f> Links<'f> {
             .filter_map(|s| match &s.kind {
                 MirStmtKind::Call { dst: Some(d), func: f, args, .. } if f.places_node() => {
                     Some((*d, args.first().and_then(uses::operand_local)))
+                }
+                // A helper that returns a node it just inserted gives a
+                // new node per call, into a rack this body can't name.
+                MirStmtKind::Call { dst: Some(d), func: f, .. }
+                    if f.func_id().is_some_and(|id| fresh.contains(&id)) =>
+                {
+                    Some((*d, None))
                 }
                 _ => None,
             })
@@ -340,6 +406,49 @@ impl<'f> Links<'f> {
             let Some(&(body, captures)) = self.frame.closure_fn.get(&inner) else { return false };
             let written = self.capture_writes.get(&body);
             captures.iter().any(|x| x.by_ref && self.root(x.local_id) == self.root(l) && written.is_some_and(|w| w.contains(&x.offset)))
+        })
+    }
+
+    /// Whether `o` is a node this body inserted, not one handed in.
+    pub(super) fn is_placed(&self, o: LocalId) -> bool {
+        self.placed.contains_key(&o)
+    }
+
+    /// Whether `l` is a copy of a parameter, or read out of one: a value
+    /// from before the body ran.
+    pub(super) fn from_param(&self, mut l: LocalId) -> bool {
+        let func = self.frame.func;
+        for _ in 0..16 {
+            if func.params.iter().any(|p| p.id == l) {
+                return true;
+            }
+            // A `mutate` parameter arrives as a pointer and is read through
+            // it; what it holds is from before only if the body never
+            // writes through it or hands it on.
+            let root = self.frame.place(l).root;
+            if root != l && func.params.iter().any(|p| p.id == root) && !self.written_through(root) {
+                return true;
+            }
+            match self.frame.copied_from.get(&l) {
+                Some(&from) => l = from,
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// Whether the body stores through the pointer `p` or passes it, or an
+    /// address into it, to a call.
+    fn written_through(&self, p: LocalId) -> bool {
+        let at_p = |l: LocalId| l == p || self.frame.place(l).root == p;
+        self.frame.func.blocks.iter().flat_map(|b| &b.statements).any(|s| match &s.kind {
+            MirStmtKind::Store { addr, .. } => at_p(*addr),
+            // An address into it (`rask_link_set(p + 0, l)`), not a value
+            // read out of it.
+            MirStmtKind::Call { args, .. } => args.iter().filter_map(uses::operand_local).any(|a| {
+                at_p(a) && matches!(self.frame.func.local_ty(a), Some(MirType::Ptr))
+            }),
+            _ => uses::stmt_def(s).is_some_and(|d| d == p),
         })
     }
 
@@ -459,11 +568,11 @@ impl<'f> Links<'f> {
             .iter()
             .flat_map(|b| &b.statements)
             .filter_map(|s| match &s.kind {
-                MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(u) } if self.root(*u) == rack => Some(*dst),
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(u) } if self.names(*u, rack) => Some(*dst),
                 _ => None,
             })
             .collect();
-        let ours = |u: LocalId| self.root(u) == rack || lent.contains(&u);
+        let ours = |u: LocalId| self.names(u, rack) || lent.contains(&u);
         let stmt_ok = |stmt: &crate::MirStmt| match &stmt.kind {
             MirStmtKind::Drop { .. } | MirStmtKind::ScopeEnd { .. } => true,
             MirStmtKind::ZeroAggregate { .. } => true,
@@ -812,6 +921,14 @@ impl<'f> Links<'f> {
         l
     }
 
+    /// Does `u` go by `rack`'s value: followed back to it, or a copy of it
+    /// through once-assigned copies? After `mut w = v`, `let t = w`,
+    /// `w = Vec.new()`, `t` goes back to `v`, and is `w`'s copy too: a move
+    /// of `t` moves what `w` held (#2948).
+    fn names(&self, u: LocalId, rack: LocalId) -> bool {
+        self.root(u) == rack || self.own_root(u) == rack
+    }
+
     /// The local `l` is a copy of, followed back as far as it goes.
     pub(super) fn root(&self, mut l: LocalId) -> LocalId {
         for _ in 0..16 {
@@ -838,7 +955,7 @@ impl<'f> Links<'f> {
 /// known to be another one is fine: nodes never move.
 pub(super) fn held_nodes(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
     let func = frame.func;
-    let links = Links::of(frame, modes, &program.edges, &program.capture_writes, &program.rack_flow);
+    let links = Links::of(frame, modes, &program.edges, &program.capture_writes, &program.rack_flow, &program.fresh_links);
     let index: HashMap<crate::BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
     let is_link = |l: LocalId| func.local_ty(l).is_some_and(|t| t.as_link().is_some());
     let mut found = Vec::new();
@@ -895,8 +1012,21 @@ fn held_entry_removed(
     hold: &crate::Hold,
     index: &HashMap<crate::BlockId, usize>,
 ) -> Option<Finding> {
+    // Each name a tuple pattern binds is a part of the entry, and any of
+    // them can make the entry one a delete removes.
+    hold.bindings.iter().find_map(|(binding, name)| binding_removed(frame, program, hold, index, *binding, name))
+}
+
+fn binding_removed(
+    frame: &Frame,
+    program: &Program,
+    hold: &crate::Hold,
+    index: &HashMap<crate::BlockId, usize>,
+    binding: LocalId,
+    name: &str,
+) -> Option<Finding> {
     let func = frame.func;
-    let (binding, name) = hold.binding.as_ref()?;
+    let binding = &binding;
     let ty = func.local_ty(*binding)?;
     let mut nodes = program.edges.required_links(ty);
     if let Some(n) = ty.as_link() {
@@ -923,7 +1053,7 @@ fn held_entry_removed(
         if clears || deletes || forwards {
             return Some(Finding::HeldEntryRemoved {
                 collection: hold.collection.clone(),
-                binding: Some(name.clone()),
+                binding: Some(name.to_string()),
                 holder_span: hold.at,
                 holder: if hold.form == crate::HoldForm::ForMutate { EntryHolder::ForMutate } else { EntryHolder::With },
                 at: stmt.span,

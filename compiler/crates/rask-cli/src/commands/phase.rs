@@ -144,6 +144,7 @@ pub fn cmd_resolve(path: &str, format: Format) {
         let index = rask_resolve::ImportIndex::new(&pkg_ctx.registry, pkg_ctx.root_id);
         let packages = pkg_ctx.registry.scopes(&index);
         rask_desugar::desugar(&mut pkg_ctx.all_decls, rask_desugar::Desugaring::Program { stdlib: stdlib_types, packages: &packages });
+        rask_resolve::place_script_consts(&mut pkg_ctx.all_decls);
         rask_resolve::resolve(rask_resolve::ResolveInput {
             decls: &pkg_ctx.all_decls,
             stdlib: &[],
@@ -152,6 +153,7 @@ pub fn cmd_resolve(path: &str, format: Format) {
     } else {
         let mut decls = parse_result.decls;
         rask_desugar::desugar(&mut decls, rask_desugar::Desugaring::Program { stdlib: stdlib_types, packages: &Default::default() });
+        rask_resolve::place_script_consts(&mut decls);
         rask_resolve::resolve(rask_resolve::ResolveInput { decls: &decls, stdlib: &[], package: None, copies: &Default::default() })
     };
 

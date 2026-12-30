@@ -128,6 +128,42 @@ impl ToDiagnostic for crate::ResolveError {
                     .with_why("the else branch runs when the test failed, so the name it would have bound has no value there")
             }
 
+            ConstReadsScriptVariable { name, konst, reader } => {
+                use rask_ast::decl::ConstReader;
+                let (who, fix) = match reader {
+                    ConstReader::Function(d) => (
+                        format!("`{d}` reads `{konst}`"),
+                        format!("pass `{name}` to `{d}` as an argument, or compute `{konst}` without it"),
+                    ),
+                    ConstReader::Declaration(Some(d)) => (
+                        format!("`{d}` reads `{konst}`"),
+                        format!("compute `{konst}` without `{name}`"),
+                    ),
+                    ConstReader::Declaration(None) => (
+                        format!("a declaration reads `{konst}`"),
+                        format!("compute `{konst}` without `{name}`"),
+                    ),
+                    ConstReader::Const(c) => (
+                        format!("const `{c}` reads `{konst}`, and a declaration reads `{c}`"),
+                        format!("compute `{konst}` without `{name}`"),
+                    ),
+                };
+                Diagnostic::error(format!("const `{konst}` reads `{name}`, which the script sets"))
+                    .with_code("E0234")
+                    .with_primary(self.span, format!("{who}, so `{konst}` has its value before the script runs"))
+                    .with_fix(fix)
+                    .with_why("in a file without main(), a const only the script reads runs in source order with the statements around it; one a declaration reads has its value before any statement runs")
+            }
+
+            ScriptRebindsKeptConst { konst, reader } => {
+                let who = reader.describe();
+                Diagnostic::error(format!("the script binds `{konst}`, the name of a const {who} reads"))
+                    .with_code("E0235")
+                    .with_primary(self.span, format!("{who} reads this const, so it stays at module level"))
+                    .with_fix(format!("rename the const or the script's `{konst}`"))
+                    .with_why("in a file without main(), a const a declaration reads has its value before the script runs, so a statement after it would read the script's variable, not the const")
+            }
+
             BoundInsideUnsafe { name, unsafe_span, test } => {
                 let fixed = match test {
                     crate::error::UnsafeTest::Present => format!("`(unsafe …)? as {name}`"),
@@ -374,9 +410,9 @@ impl ToDiagnostic for crate::ResolveError {
                 ))
                 .with_code("E0213")
                 .with_primary(self.span, format!("declared here as `{}`", current))
-                // The earlier declaration is usually in the stdlib, and a span
-                // from another file renders as a blank line against this one —
-                // so name the signature rather than pointing at it.
+                // The earlier declaration is usually in another package, and a
+                // span from another file renders as a blank line against this
+                // one — so name the signature rather than pointing at it.
                 .with_note(format!("already declared as `{}`", previous))
                 .with_help(format!(
                     "match the existing declaration, or drop this one — `{}` is already in scope",
@@ -385,10 +421,8 @@ impl ToDiagnostic for crate::ResolveError {
                 .with_fix(previous.clone())
                 .with_why(
                     "an `extern` name is a single symbol in the linked program, so two \
-                     signatures for it can't both be right. The stdlib declares some C \
-                     functions itself — std.fs declares `strlen` — and a second declaration \
-                     used to replace it silently, which left the stdlib's own calls checked \
-                     against the wrong signature",
+                     signatures for it can't both be right: calls through one of them \
+                     would pass the wrong arguments",
                 )
             }
 

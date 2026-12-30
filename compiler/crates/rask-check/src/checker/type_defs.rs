@@ -430,6 +430,14 @@ impl TypedProgram {
     /// declarations: the program's, and each fresh copy of the stdlib's bodies
     /// a backend compiles. Those copies used to get only the placed arguments,
     /// so a stdlib body couldn't write what a program can (#1621).
+    /// The stdlib bodies this program carries, with what the checker decided
+    /// about them written in: the copy every pass after the check compiles.
+    pub fn stdlib_bodies(&self) -> Vec<rask_ast::decl::Decl> {
+        let mut bodies = rask_stdlib::StubRegistry::compilable_decls(&self.stdlib_reach).to_vec();
+        self.rewrite_checked_nodes(&mut bodies);
+        bodies
+    }
+
     pub fn rewrite_checked_nodes(&self, decls: &mut Vec<rask_ast::decl::Decl>) {
         rask_ast::rewrite::rewrite_decls(decls, &mut Calls(&self.wrapper_calls, &self.copied_clones));
 
@@ -635,6 +643,11 @@ pub struct CMacroDef {
 
 #[derive(Debug)]
 pub struct TypedProgram {
+    /// The stdlib files this program carries: every `core` and `alloc`
+    /// file, and the `std` libraries it imports (#2903). Everything after
+    /// the check takes the stdlib through `stdlib_bodies`, so a library the
+    /// checker skipped is never instantiated or lowered unchecked.
+    pub stdlib_reach: rask_stdlib::Reach,
     /// Resolved symbols from name resolution.
     pub symbols: rask_resolve::SymbolTable,
     /// Symbol resolutions from name resolution.

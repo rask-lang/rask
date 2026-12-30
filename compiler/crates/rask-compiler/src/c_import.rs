@@ -55,12 +55,12 @@ pub fn translate_imports(registry: &mut PackageRegistry, cx: &Context) -> Vec<Di
     }
 
     // One declaration per C symbol: an extern a package declares itself
-    // replaces the header's (CI4), and so does the stdlib's, which declares a
-    // few C functions for its own use (`strlen`, `fread`), and so does the
-    // first header package's. The header's name then reaches that one.
-    let stdlib = rask_stdlib::StubRegistry::compilable_decls();
+    // replaces the header's (CI4), and so does the first header package's.
+    // The header's name then reaches that one. The stdlib isn't counted: it
+    // reaches libc only through the runtime's `rask_libc_*` names, so a
+    // header's `strlen` is the header's whatever the build carries (#2984).
     let mut externs: HashSet<String> = HashSet::new();
-    for d in registry.packages().iter().flat_map(|p| p.all_decls()).chain(stdlib.iter()) {
+    for d in registry.packages().iter().flat_map(|p| p.all_decls()) {
         if let DeclKind::Extern(e) = &d.kind {
             if !is_macro(e) {
                 externs.insert(e.c_symbol());

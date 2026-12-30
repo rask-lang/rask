@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An `ensure` that consumes an `any I` box still runs when the frame panics.
+//
+// The panic path runs the ensure from a hook that reads the frame's variables
+// by address. A box is two words in a slot, and the hook copied those words
+// instead of taking the slot's address, so the method call read a garbage
+// pointer and crashed the whole process (#2859). The box holds a heap string,
+// so the leak gate also fails if the hook skips the consume.
+
+interface Fin {
+    func fin(take self) -> i64
+    func num(self) -> i64
+}
+
+struct Plain {
+    n: i64
+    label: string
+}
+
+Plain implements Fin {
+    func fin(take self) -> i64 {
+        return self.n + self.label.len().to<i64>()!
+    }
+    func num(self) -> i64 {
+        return self.n
+    }
+}
+
+func make(n: i64) -> any Fin {
+    return Plain(n: n, label: "a label long enough to live on the heap {n}") as any Fin
+}
+
+func panics_from_a_local(n: i64) {
+    let c = make(n)
+    ensure c.fin()
+    if c.num() > 0 {
+        panic("boom")
+    }
+}
+
+func panics_from_a_parameter(take c: any Fin) {
+    ensure c.fin()
+    if c.num() > 0 {
+        panic("boom")
+    }
+}
+
+func returns_normally(n: i64) -> i64 {
+    let c = make(n)
+    ensure c.fin()
+    return c.num()
+}
+
+test "an ensure consumes a boxed value when the frame panics" {
+    mut died = 0
+    using Multitasking {
+        for which in 0..2 {
+            let h = spawn {
+                if which == 0 {
+                    panics_from_a_local(1)
+                } else {
+                    panics_from_a_parameter(make(2))
+                }
+            }
+            match h.join() {
+                JoinError.Panicked(msg) => {
+                    assert msg.contains("boom")
+                    died += 1
+                },
+                _ => { died += 0 },
+            }
+        }
+    }
+    assert died == 2
+}
+
+test "an ensure consumes a boxed value on a normal return" {
+    assert returns_normally(3) == 3
+}

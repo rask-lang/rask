@@ -957,6 +957,29 @@ fn a_bad_escape_is_the_only_error() {
     assert!(out.contains("error[E0003]"), "{out}");
 }
 
+/// A refused hand-on of a borrowed part is one error: the value went on,
+/// wrongly, so the leak checks don't also ask for the drop (#2542).
+#[test]
+fn a_refused_hand_on_is_not_also_a_leak() {
+    let (failed, out) = compile_error_output("refused_hand_on_not_leaked.rk");
+    assert!(failed, "{out}");
+    assert_eq!(out.matches("error[").count(), 2, "{out}");
+    assert!(out.contains("error[E0899]") && out.contains("error[E0835]"), "{out}");
+}
+
+/// The capture clash names the holder the code goes on to use, the same one
+/// every run: it was picked in hash order, so `run` and `s2` alternated
+/// (#2606). Hash order changes per process, so check several runs.
+#[test]
+fn a_capture_clash_names_the_holder_used_later() {
+    for _ in 0..6 {
+        let (failed, out) = compile_error_output("sequence_holds_mutate_receiver.rk");
+        assert!(failed, "{out}");
+        assert!(out.contains("captured for writing by `run`"), "{out}");
+        assert!(!out.contains("captured for writing by `s2`"), "{out}");
+    }
+}
+
 /// A generic written out per instance reports a mistake every instance
 /// makes once, naming the instances (#2812).
 #[test]
@@ -3383,6 +3406,25 @@ fn run_tasks_on_separate_counters() {
     assert_eq!(out.trim(), "3 3");
 }
 
+// `return apply(f)` in a void function, `f` writing a capture: lowering
+// returned the call's void local and Cranelift refused the function (#2924).
+#[test]
+fn run_return_of_void_call_with_writing_closure() {
+    let (out, code) = compile_and_run("return_void_call_writing_closure.rk");
+    assert_eq!(code, 0);
+    assert_eq!(out.trim(), "3\n2");
+}
+
+// A closure that borrows a small `@copies` struct holds its address. Putting
+// it in a tuple, array, vector or enum payload stored that address as the
+// struct's bytes (#2840).
+#[test]
+fn run_borrowed_copies_struct_into_aggregate() {
+    let (out, code) = compile_and_run("closure_borrowed_copies_into_aggregate.rk");
+    assert_eq!(code, 0);
+    assert_eq!(out.trim(), "240 241 242\n5");
+}
+
 // conc.sync/SH7. `Shared.local` is the opt-out — no lock at all — and this rule
 // is what makes it safe to reach for: taking one to a second task doesn't
 // compile. The default and both explicit locks pass, so the test also pins down
@@ -4926,6 +4968,38 @@ func main() {
 }
 "#);
     assert!(ok, "should type-check: {}", out);
+}
+
+// A libc header's declarations are the header's, whatever else is in the
+// build. fs.rk used to declare `strlen -> usize` and `fclose(*u8)` itself, and
+// those replaced the header's when fs was imported: `c.strlen` changed type
+// and `c.fclose(fp)` refused the header's own `FILE *` (#2984).
+#[test]
+fn c_import_type_does_not_depend_on_stdlib_imports() {
+    for prelude in ["", "import fs\n"] {
+        let rask = rask_binary();
+        let tmp = std::env::temp_dir().join(format!("rask_cstrlen_{}_{}.rk", std::process::id(), next_tmp_id()));
+        let source = format!(
+            "import c \"stdio.h\"\nimport c \"string.h\"\n{prelude}\n\
+             func main() {{\n\
+             \x20   let s = \"hello\".to_cstring()!\n\
+             \x20   let n: c_size = unsafe c.strlen(s.as_ptr())\n\
+             \x20   let m: usize = n.wrap<usize>()\n\
+             \x20   let back: c_size = m.wrap<c_size>()\n\
+             \x20   let fp = unsafe c.fopen(s.as_ptr(), \"r\".to_cstring()!.as_ptr())\n\
+             \x20   if fp != none {{\n\
+             \x20       unsafe c.fclose(fp)\n\
+             \x20   }}\n\
+             \x20   println(\"{{m}} {{back}}\")\n\
+             }}\n"
+        );
+        std::fs::write(&tmp, &source).unwrap();
+        let out = Command::new(&rask).arg("run").arg(&tmp).output().expect("failed to run rask run");
+        let _ = std::fs::remove_file(&tmp);
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "with {prelude:?}: {text}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "5 5", "with {prelude:?}: {text}");
+    }
 }
 
 // CI3: a C call needs `unsafe`, reached through the namespace or not.
@@ -6804,6 +6878,193 @@ fn panic_reports_the_line_it_happened_on() {
                 "{backend}: line {not_want} is the call site, not where it failed:\n{out}"
             );
         }
+    }
+}
+
+const PANIC_IN_A_STDLIB_BODY_SRC: &str = r#"func main() {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    v.push(2)
+    let fine = v.modify_many([0, 1], |mutate parts: Vec<i64>| parts.len())
+    let r = v.modify_many([0, 0], |mutate parts: Vec<i64>| parts.len())
+    print("{fine ?? 0} {r ?? 0}")
+}
+"#;
+
+/// A panic inside a stdlib function written in Rask names the user's call
+/// into it. The stdlib source has no file to name, so it printed a bare
+/// `panic: modify_many: index 0 appears twice` (#2880). The earlier call at
+/// line 5 returns normally and must not be the line reported.
+#[test]
+fn panic_in_a_stdlib_body_names_the_users_call() {
+    for interp in [false, true] {
+        let backend = if interp { "interp" } else { "native" };
+        let out = run_rask_run_source(PANIC_IN_A_STDLIB_BODY_SRC, interp);
+        assert!(
+            out.contains("panic at") && out.contains(":6: modify_many: index 0 appears twice"),
+            "{backend}: expected the panic at line 6, the second modify_many:\n{out}"
+        );
+    }
+}
+
+/// Each program panics inside the stdlib at the line named, after an earlier
+/// stdlib call on another line stored a location of its own.
+const STDLIB_PANICS_AFTER_ANOTHER_CALL: &[(&str, &str, &str)] = &[
+    // `to_vec` is inlined into `main` and runs the closure `zip_with` built;
+    // the panic is in that closure. It reported line 8, the `modify_many`
+    // before it, because nothing at line 10 stored a location.
+    ("inlined stdlib code running a stdlib closure", r#"func main() {
+    mut a: Vec<i64> = Vec.new()
+    a.push(1)
+    a.push(2)
+    mut b: Vec<i64> = Vec.new()
+    b.push(1)
+    let w = a.wide().zip_with(b.wide(), |x: i64, y: i64| x + y)
+    let fine = a.modify_many([0, 1], |mutate parts: Vec<i64>| parts.len())
+    print("{fine ?? 0}\n")
+    let out = w.to_vec()
+    print("{out.len()}\n")
+}
+"#, ":10: zip_with: lane counts differ"),
+    // The callback calls the stdlib at line 6 and returns; `modify_many`
+    // then panics. Line 6 was reported, the callback's call.
+    ("a callback calling the stdlib", r#"func main() {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    v.push(2)
+    let r = v.modify_many([0, 1], |mutate parts: Vec<i64>| {
+        let w = parts.wide()
+        parts.push(9)
+        return 0
+    })
+    print("{r ?? 0}\n")
+}
+"#, ":5: modify_many: the callback resized its Vec from 2 to 3"),
+    // The same with a runtime call in the callback, which stores its line
+    // for its own panics.
+    ("a callback calling the runtime", r#"func main() {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    v.push(2)
+    let r = v.modify_many([0, 1], |mutate parts: Vec<i64>| {
+        parts.push(3)
+        let x = parts[0]
+        return x
+    })
+    print("{r ?? 0}\n")
+}
+"#, ":5: modify_many: the callback resized its Vec from 2 to 3"),
+    // A task run in place panics inside a stdlib callback of its own and
+    // is caught at the join. The panic skipped that call's restore, so the
+    // outer `modify_many` named line 12, inside the finished task.
+    ("a caught panic in a task run in place", r#"import thread.ThreadPool
+import async.JoinError
+func main() {
+    mut outer: Vec<i64> = Vec.new()
+    outer.push(1)
+    outer.push(2)
+    let r = outer.modify_many([0, 1], |mutate parts: Vec<i64>| {
+        let h = ThreadPool.spawn(requires_pool: false) {
+            mut v: Vec<i64> = Vec.new()
+            v.push(1)
+            v.push(2)
+            let q = v.modify_many([0, 1], |mutate p: Vec<i64>| {
+                panic("inner")
+                return 0
+            })
+            print("{q ?? 0}\n")
+        }
+        if h.join() is JoinError as e {
+            print("task failed: {e}\n")
+        }
+        parts.push(3)
+        return 0
+    })
+    print("{r ?? 0}\n")
+}
+"#, ":7: modify_many: the callback resized its Vec from 2 to 3"),
+    // A loop in a callback runs a sequence the stdlib built, whose closure
+    // divides by zero. It named line 7, the `modify_many` the loop is a
+    // callback of, not the loop.
+    ("a stdlib closure called from a callback", r#"func main() {
+    mut zs: Vec<i64> = Vec.new()
+    zs.push(0)
+    zs.push(1)
+    let z = zs[0]
+    let r = (0..10).step(z - z)
+    let s = zs.modify_many([0, 1], |mutate parts: Vec<i64>| {
+        mut n = 0
+        for x in r.map(|x: i64| x + 1) {
+            n = n + x
+        }
+        return n
+    })
+    print("{s ?? 0}\n")
+}
+"#, ":9: division by zero"),
+];
+
+#[test]
+fn a_stdlib_panic_names_the_call_it_came_from() {
+    for (what, src, want) in STDLIB_PANICS_AFTER_ANOTHER_CALL {
+        for interp in [false, true] {
+            let backend = if interp { "interp" } else { "native" };
+            let out = run_rask_run_source(src, interp);
+            assert!(out.contains("panic at") && out.contains(want), "{backend}, {what}: expected `{want}`:\n{out}");
+        }
+    }
+}
+
+/// A call into a stdlib body that returned leaves no line behind. Line 7
+/// made one and returned; the full `push` at line 9 stores no location of
+/// its own and reported line 7.
+const STDLIB_CALL_THAT_RETURNED_SRC: &str = r#"func main() {
+    mut v: Vec<i64> = Vec.fixed(1)
+    v.push(1)
+    mut w: Vec<i64> = Vec.new()
+    w.push(1)
+    w.push(2)
+    let r = w.contains(3)
+    print("{r}\n")
+    v.push(2)
+}
+"#;
+
+/// A test whose stdlib callback panicked left its call as the site, and the
+/// next test's division by zero in a stdlib closure named line 5 of the
+/// first test.
+const STDLIB_PANIC_IN_AN_EARLIER_TEST_SRC: &str = r#"test "a callback panics" {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    v.push(2)
+    let r = v.modify_many([0, 1], |mutate parts: Vec<i64>| {
+        panic("callback")
+        return 0
+    })
+    check (r ?? 0) == 0
+}
+
+test "a range with step zero" {
+    mut zs: Vec<i64> = Vec.new()
+    zs.push(0)
+    let z = zs[0]
+    let r = (0..10).step(z - z)
+    mut n = 0
+    for x in r.map(|x: i64| x + 1) {
+        n = n + x
+    }
+    check n == 0
+}
+"#;
+
+#[test]
+fn a_finished_stdlib_call_is_not_named_later() {
+    for interp in [false, true] {
+        let backend = if interp { "interp" } else { "native" };
+        let out = run_rask_run_source(STDLIB_CALL_THAT_RETURNED_SRC, interp);
+        assert!(out.contains("push failed") && !out.contains(":7:"), "{backend}: line 7 returned:\n{out}");
+        let out = run_rask_test_source(STDLIB_PANIC_IN_AN_EARLIER_TEST_SRC, interp);
+        assert!(out.contains(":18: division by zero") && !out.contains(":5: division"), "{backend}: expected the second test's loop:\n{out}");
     }
 }
 
@@ -8769,13 +9030,14 @@ fn error_closure_consumes_borrowed_capture() {
 }
 
 // The carrying side of the same rule: a returned closure and one a `take`
-// keeps (#1318). Each consumption is one E0891 or E0907, and the legal shapes
+// keeps (#1318), and one that gives away a variant's payload (#2396). Each
+// consumption is one E0891 or E0907, and the legal shapes
 // beside them stay clean.
 #[test]
 fn error_carrying_closure_consumes_capture() {
     let (failed, out) = compile_error_output("closure_consumes_capture.rk");
     assert!(failed, "{}", out);
-    assert_eq!(out.matches("error[E0891]").count(), 3, "{}", out);
+    assert_eq!(out.matches("error[E0891]").count(), 4, "{}", out);
     assert_eq!(out.matches("error[E0907]").count(), 1, "{}", out);
     assert!(out.contains("`b.clone()`"), "a non-linear capture can offer a copy: {}", out);
 }
@@ -12682,4 +12944,207 @@ fn a_read_only_rack_loop_registers_nothing() {
     assert!(!body("walk").contains("rask_link_register_vec"), "{}", body("walk"));
     // `prune`'s loop may be inlined into `main`; it registers wherever it is.
     assert!(mir.contains("rask_link_register_vec"), "the deleting loop registered nothing:\n{mir}");
+}
+
+/// A `with` alias joined with an element of its Vec. Giving the alias away is
+/// the error; the join of a held part with a fresh box (E1030) is not, and
+/// main reported both, the second naming a "new Heap" that isn't there
+/// (#2930). A compile_errors marker can only ask for E0919, not that E1030
+/// stays away.
+#[test]
+fn with_alias_join_reports_only_the_give_away() {
+    let (checked, output) = check_fixture("with_alias_join.rk");
+    assert!(!checked, "giving away a `with` alias is refused:\n{output}");
+    assert!(output.contains("E0919"), "the give-away of `a` is the error:\n{output}");
+    assert!(!output.contains("E1030"), "neither arm is a new box:\n{output}");
+}
+
+/// A script's const read from a function is a module const; one read only
+/// by the script's statements runs in source order (#2820).
+#[test]
+fn a_script_const_is_visible_to_functions() {
+    for mode in ["--interp", "--native"] {
+        let (out, err, code) = run_capture(mode, "script_const_read_by_function.rk");
+        assert_eq!((out.as_str(), code), ("3 6 5\n", 0), "{mode}: {err}");
+    }
+}
+
+#[test]
+fn a_name_like_a_script_const_reads_nothing() {
+    for mode in ["--interp", "--native"] {
+        let (out, err, code) = run_capture(mode, "script_const_names_that_read_nothing.rk");
+        assert_eq!(
+            (out.as_str(), code),
+            ("first\ninit\n1 6 5 9 3 2 0 5\nlimit 3\n", 0),
+            "{mode}: {err}"
+        );
+    }
+}
+
+/// A delete that can't say which node it took (`r.delete(v[0])`) took one
+/// from `r`: links into other racks still name live nodes (#2894).
+#[test]
+fn an_unvouched_delete_spares_other_racks() {
+    let expected = "7 8 0\n";
+    assert_eq!(run_native("unvouched_delete_spares_other_racks.rk"), (expected.to_string(), 0), "native");
+    assert_eq!(run_interp("unvouched_delete_spares_other_racks.rk"), (expected.to_string(), 0), "interp");
+}
+
+// A failed `check` on a thread or task the test started fails the test. The
+// failure count was per thread, so the worker counted it and the runner, which
+// reads its own count, passed the test (#2898). The last test shows the count
+// starts again at zero.
+#[test]
+fn a_check_failing_on_another_thread_fails_the_test() {
+    const SRC: &str = r#"import thread.Thread
+
+test "check fails on a thread" {
+    let h = Thread.spawn {
+        check 1 == 2
+        return 1
+    }
+    let r = try h.join()
+    check r == 1
+}
+
+test "check fails in a task" {
+    using Multitasking {
+        let h = spawn {
+            check 3 == 4
+            return 1
+        }
+        let r = try h.join()
+        check r == 1
+    }
+}
+
+test "runs clean after them" {
+    check 1 == 1
+}
+"#;
+    for interp in [false, true] {
+        let out = run_rask_test_source(SRC, interp);
+        assert!(out.contains("3 tests, 1 passed, 2 failed"), "interp={interp}:\n{out}");
+        assert!(out.contains("left: 1, right: 2"), "interp={interp}:\n{out}");
+        assert!(out.contains("left: 3, right: 4"), "interp={interp}:\n{out}");
+    }
+}
+
+// A detached thread that fails a check after its test ended doesn't fail
+// the test running then. The check failure count is shared by every thread,
+// so without telling the tests apart the bystander took the blame.
+#[test]
+fn a_detached_thread_does_not_fail_a_later_test() {
+    const SRC: &str = r#"import thread.Thread
+import time
+import time.Duration
+
+test "leaves a thread behind" {
+    let h = Thread.spawn {
+        let _ = time.sleep(Duration.millis(100))
+        check 1 == 2
+        return 1
+    }
+    h.detach()
+}
+
+test "bystander" {
+    let _ = time.sleep(Duration.millis(400))
+    check true
+}
+"#;
+    for interp in [false, true] {
+        let out = run_rask_test_source(SRC, interp);
+        assert!(out.contains("2 tests, 2 passed, 0 failed"), "interp={interp}:\n{out}");
+    }
+}
+
+// `{:debug}` of a type that holds itself goes as deep as the value. The
+// rendering was expanded inline and cut at four levels, so these two trees,
+// which differ at the bottom, printed the same text (#2897). Covers a type
+// that holds itself through a Vec, two that hold each other, one through a
+// Heap, and a generic one; a rack cycle through links still stops, and a
+// recursive value inside a rack node renders whole. A Vec of boxes renders
+// what they hold.
+#[test]
+fn debug_renders_a_recursive_value_whole() {
+    const SRC: &str = r#"import memory.Heap
+import memory.Rack
+import memory.Link
+
+enum Expr { Int(i64), Call(string, Vec<Expr>) }
+
+struct Dept { name: string, teams: Vec<Team> }
+struct Team { n: i64, depts: Vec<Dept> }
+
+enum List { Cons(i64, Heap<List>), Nil }
+
+struct Tree<T> {
+    v: T
+    kids: Vec<Tree<T>>
+}
+
+struct Node {
+    v: i64
+    next: Link<Node>?
+}
+
+struct Step {
+    e: Expr
+    next: Link<Step>?
+}
+
+func deep(n: i64) -> Expr {
+    if n == 0 {
+        return Expr.Int(99)
+    }
+    return Expr.Call("f{n}", Vec.from([deep(n - 1)]))
+}
+
+func main() {
+    println("{deep(5):debug}")
+    let d = Dept(name: "a", teams: Vec.from([Team(n: 1, depts: Vec.from([Dept(name: "b", teams: Vec.from([Team(n: 2, depts: Vec.new())]))]))]))
+    println("{d:debug}")
+    let l = List.Cons(1, Heap(List.Cons(2, Heap(List.Cons(3, Heap(List.Cons(4, Heap(List.Nil))))))))
+    println("{l:debug}")
+    let t = Tree(v: "x", kids: Vec.from([Tree(v: "y", kids: Vec.from([Tree(v: "z", kids: Vec.from([Tree(v: "w", kids: Vec.new())]))]))]))
+    println("{t:debug}")
+    mut r: Rack<Node> = Rack.new()
+    let a = r.insert(Node(v: 1, next: none))
+    let b = r.insert(Node(v: 2, next: a))
+    a.next = b
+    println("{a:debug}")
+    mut s: Rack<Step> = Rack.new()
+    let p = s.insert(Step(e: deep(2), next: none))
+    let q = s.insert(Step(e: deep(1), next: p))
+    println("{q:debug}")
+    mut hv: Vec<Heap<i64>> = Vec.new()
+    ensure hv.consume(|take h| drop(h))
+    hv.push(Heap(5))
+    hv.push(Heap(6))
+    println("{hv:debug}")
+    mut ht: Vec<Heap<Team>> = Vec.new()
+    ensure ht.consume(|take h| drop(h))
+    ht.push(Heap(Team(n: 3, depts: Vec.new())))
+    println("{ht:debug}")
+    mut ol: Vec<Link<Node>?> = Vec.new()
+    ol.push(r.insert(Node(v: 7, next: none)))
+    ol.push(none)
+    println("{ol:debug}")
+}
+"#;
+    let want = r#"Expr.Call("f5", [Expr.Call("f4", [Expr.Call("f3", [Expr.Call("f2", [Expr.Call("f1", [Expr.Int(99)])])])])])
+Dept(name: "a", teams: [Team(n: 1, depts: [Dept(name: "b", teams: [Team(n: 2, depts: [])])])])
+List.Cons(1, List.Cons(2, List.Cons(3, List.Cons(4, List.Nil))))
+Tree(v: "x", kids: [Tree(v: "y", kids: [Tree(v: "z", kids: [Tree(v: "w", kids: [])])])])
+Node(v: 1, next: Node(v: 2, next: Node(v: 1, next: …)))
+Step(e: Expr.Call("f1", [Expr.Int(99)]), next: Step(e: Expr.Call("f2", [Expr.Call("f1", [Expr.Int(99)])]), next: none))
+[5, 6]
+[Team(n: 3, depts: [])]
+[Node(v: 7, next: none), none]
+"#;
+    for interp in [false, true] {
+        let out = run_rask_run_source(SRC, interp);
+        assert!(out.contains(want), "interp={interp}:\n{out}");
+    }
 }

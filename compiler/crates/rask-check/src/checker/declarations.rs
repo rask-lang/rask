@@ -709,7 +709,15 @@ impl TypeChecker {
 
     /// The signature of a function whose parameter or return types are
     /// left to inference: a fresh variable for each one not written.
+    ///
+    /// The written parts are read with the function's own type parameters
+    /// in scope: `[i64; N]` under `comptime N` is an array of `N`, not an
+    /// unknown length, and a call binds `N` from its argument.
     pub(super) fn inferred_fn_signature(&mut self, f: &FnDecl) -> (Vec<(String, Type)>, Type) {
+        self.with_fn_type_params(f, |this| this.inferred_fn_signature_scoped(f))
+    }
+
+    fn inferred_fn_signature_scoped(&mut self, f: &FnDecl) -> (Vec<(String, Type)>, Type) {
         let inferred_error_ok = match &f.ret_ty {
             Some(TypeExpr::Result { ok, err }) if err.is_name("_") => Some(ok.as_ref()),
             _ => None,
@@ -4438,7 +4446,6 @@ impl TypeChecker {
                     }
                     _ => return None,
                 };
-                let name = self.types.written_name(&name).to_string();
                 members.iter().find_map(|(f, t)| {
                     let here = field.clone().unwrap_or_else(|| format!("{name}.{f}"));
                     self.closure_in_c_type(&crate::reflect::substituted(t, &subst), Some(here), seen)

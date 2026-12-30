@@ -150,7 +150,44 @@ func captured_and_returned() -> func() -> i32 {
 
 // Fine: items lent by a loop point into the collection, which outlives the
 // loop; a pointer from `malloc` points into nothing here and may cross.
+// A function handing its pointer parameter back passes on where it points
+// (#2847).
+func ident(p: *i32) -> *i32 { return p }
+
+func handed_back() -> *i32 {
+    mut k = 41
+    return ident(&k)             // ERROR: E0930
+}
+
+func handed_back_twice() -> *i32 {
+    mut k = 41
+    return ident(ident(&k))      // ERROR: E0930
+}
+
+func handed_back_to_a_task() {
+    mut k = 41
+    let q = ident(&k)
+    let t = Thread.spawn { return unsafe *q }   // ERROR: E0930
+    t.detach()
+}
+
+func handed_back_out_of_scope() {
+    mut keep = ident(unsafe malloc(4) as *i32)
+    if true {
+        mut k = 1
+        keep = ident(&k)
+    }
+    println(unsafe *keep)        // ERROR: E0929
+}
+
+// The caller's own pointer, handed back, still points where it did.
+func pass_on(p: *i32) -> *i32 { return ident(p) }
+
 func allowed() {
+    mut z: i32 = 1
+    let a = pass_on(&z)
+    println(unsafe *a)
+
     let names: Vec<string> = ["a", "b"]
     mut ptrs: Vec<*u8> = Vec.new()
     for n in names {
@@ -161,6 +198,104 @@ func allowed() {
     let t = Thread.spawn { return raw == raw }
     let null_seen = t.join() catch _ => true
     println(null_seen)
+}
+
+struct Bag {
+    items: Vec<i64>
+    n: i64
+}
+
+func written_through_a_pointer() {
+    let z: Vec<i64> = Vec.new()
+    mut holder: *Vec<i64> = &z
+    let pp = &holder
+    if true {
+        mut y: Vec<i64> = [1]
+        unsafe { *pp = &y }
+    }
+    println(unsafe (*holder).len())  // ERROR: E0929
+}
+
+func pushed_into_a_caller(mutate out: Vec<*Vec<i64>>, mutate keep: Vec<i64>) {
+    out.push(&keep)              // fine: the caller's slot
+    mut y: Vec<i64> = [1]
+    out.push(&y)                 // ERROR: E0930
+}
+
+func field_replaced_under_an_element() {
+    mut b = Bag(items: [1, 2], n: 0)
+    let e = &b.items[1]
+    b.items = Vec.new()
+    println(unsafe *e)           // ERROR: E0929
+}
+
+func loop_item_address() {
+    mut bags: Vec<Bag> = Vec.new()
+    bags.push(Bag(items: Vec.new(), n: 0))
+    let z: Vec<i64> = Vec.new()
+    mut p: *Vec<i64> = &z
+    for mutate b in bags {
+        p = &b.items
+    }
+    println(unsafe (*p).len())   // fine: nothing changed `bags`
+    bags.push(Bag(items: Vec.new(), n: 1))
+    println(unsafe (*p).len())   // ERROR: E0929
+}
+
+func view_address() {
+    mut v: Vec<string> = ["first"]
+    let z = "z"
+    mut p: *string = &z
+    with v[0] as e {
+        p = &e
+    }
+    println(unsafe *p)           // fine: nothing changed `v`
+    v.push("second")
+    println(unsafe *p)           // ERROR: E0929
+}
+// A helper that pushes its pointer argument into another argument hands
+// it on to that argument's owner, as `out.push` itself does (#2991).
+func put(mutate out: Vec<*i64>, p: *i64) {
+    out.push(p)
+}
+
+func put_on(mutate out: Vec<*i64>, p: *i64) {
+    put(mutate out, p)
+}
+
+func put_slot(mutate out: Vec<*i64>, mutate n: i64) {
+    out.push(&n)
+}
+
+func pushed_by_a_helper(mutate out: Vec<*i64>) {
+    mut y: i64 = 1
+    put(mutate out, &y)          // ERROR: E0930
+}
+
+func pushed_by_a_chain(mutate out: Vec<*i64>) {
+    mut y: i64 = 1
+    put_on(mutate out, &y)       // ERROR: E0930
+}
+
+func slot_pushed_by_a_helper(mutate out: Vec<*i64>) {
+    mut y: i64 = 1
+    put_slot(mutate out, mutate y)   // ERROR: E0930
+}
+
+func pushed_by_a_helper_out_of_scope() {
+    mut ps: Vec<*i64> = Vec.new()
+    if true {
+        mut y: i64 = 1
+        put(mutate ps, &y)
+    }
+    println("{unsafe *ps[0]}")   // ERROR: E0929
+}
+
+func pushed_by_a_helper_in_frame() {
+    mut ps: Vec<*i64> = Vec.new()
+    mut y: i64 = 1
+    put(mutate ps, &y)
+    println("{unsafe *ps[0]}")
 }
 
 func main() {
@@ -174,5 +309,20 @@ func main() {
     held_in_a_struct()
     written_under_a_view()
     sent_to_a_task()
+    handed_back_to_a_task()
+    handed_back_out_of_scope()
+    written_through_a_pointer()
+    mut out: Vec<*Vec<i64>> = Vec.new()
+    mut keep: Vec<i64> = [1]
+    pushed_into_a_caller(mutate out, mutate keep)
+    field_replaced_under_an_element()
+    loop_item_address()
+    view_address()
     allowed()
+    mut ps: Vec<*i64> = Vec.new()
+    pushed_by_a_helper(mutate ps)
+    pushed_by_a_chain(mutate ps)
+    slot_pushed_by_a_helper(mutate ps)
+    pushed_by_a_helper_out_of_scope()
+    pushed_by_a_helper_in_frame()
 }

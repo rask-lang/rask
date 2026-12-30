@@ -222,6 +222,12 @@ pub struct Facts {
     /// slot it was read from, so two names read out of one field are known
     /// to be the same value.
     pub moved_parts: MovedParts,
+    /// Slots a closure or an `ensure` hook holds by reference. The body can
+    /// write through one (a new value, or a part moved out and its bytes
+    /// emptied), so a value one of them holds is released under it: under
+    /// another name holding the same bytes, the release would free what the
+    /// slot held before the body ran.
+    pub by_reference: BTreeSet<LocalId>,
 }
 
 /// A release to insert, under `name`. `made` is the name the value was made
@@ -338,7 +344,7 @@ type GuardDefs = BTreeMap<GuardKey, Vec<(usize, FlagSrc)>>;
 struct State {
     /// Each name's set is shared too, so a copy that changes one name's set
     /// doesn't copy the others'.
-    bind: Shared<LocalId, Rc<BTreeSet<Bind>>>,
+    bind: Binds,
     own: Shared<Value, bool>,
     /// Owned values that are ours only where a runtime flag says so.
     guard: Shared<Value, GuardKey>,
@@ -372,13 +378,13 @@ impl State {
     /// the box, and its drop is the box's. A view of `v` itself does: on that
     /// path the name's bytes are stale (`written_through`).
     fn holders(&self, v: Value) -> Vec<LocalId> {
-        self.bind.iter().filter(|(_, s)| held_by(s) == Some(v)).map(|(n, _)| *n).collect()
+        self.bind.mentioning(v).filter(|n| self.holds(*n) == Some(v)).collect()
     }
 
     /// `holders` of every value at once, in one pass over the names.
     fn held(&self) -> BTreeMap<Value, Vec<LocalId>> {
         let mut out: BTreeMap<Value, Vec<LocalId>> = BTreeMap::new();
-        for (n, set) in &self.bind {
+        for (n, set) in self.bind.iter() {
             if let Some(v) = held_by(set) {
                 out.entry(v).or_default().push(*n);
             }
@@ -389,6 +395,73 @@ impl State {
     /// The value `name` certainly holds: `name` is one of its `holders`.
     fn holds(&self, name: LocalId) -> Option<Value> {
         self.bind.get(&name).and_then(|s| held_by(s))
+    }
+}
+
+/// Each name's binds, with the names that mention each value kept beside
+/// them, so finding a value's holders doesn't scan every name. Equality is
+/// the binds': the index is a function of them.
+#[derive(Clone, Debug, Default)]
+struct Binds {
+    by_name: Shared<LocalId, Rc<BTreeSet<Bind>>>,
+    mentions: Shared<Value, Rc<BTreeSet<LocalId>>>,
+}
+
+impl PartialEq for Binds {
+    fn eq(&self, other: &Self) -> bool {
+        self.by_name == other.by_name
+    }
+}
+
+impl Binds {
+    fn get(&self, name: &LocalId) -> Option<&Rc<BTreeSet<Bind>>> {
+        self.by_name.get(name)
+    }
+
+    fn contains_key(&self, name: &LocalId) -> bool {
+        self.by_name.contains_key(name)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&LocalId, &Rc<BTreeSet<Bind>>)> {
+        self.by_name.iter()
+    }
+
+    fn values(&self) -> impl Iterator<Item = &Rc<BTreeSet<Bind>>> {
+        self.by_name.values()
+    }
+
+    fn map(&self) -> &Shared<LocalId, Rc<BTreeSet<Bind>>> {
+        &self.by_name
+    }
+
+    /// Names whose binds mention `v` in any way.
+    fn mentioning(&self, v: Value) -> impl Iterator<Item = LocalId> + '_ {
+        self.mentions.get(&v).into_iter().flat_map(|s| s.iter().copied())
+    }
+
+    fn insert(&mut self, name: LocalId, set: Rc<BTreeSet<Bind>>) {
+        let old = self.by_name.insert(name, set.clone());
+        if old.as_ref().is_some_and(|o| Rc::ptr_eq(o, &set)) {
+            return;
+        }
+        for v in old.iter().flat_map(|o| o.iter()).filter_map(|b| b.value()) {
+            if let Some(names) = self.mentions.get_mut(&v) {
+                Rc::make_mut(names).remove(&name);
+                if names.is_empty() {
+                    self.mentions.remove(&v);
+                }
+            }
+        }
+        for v in set.iter().filter_map(|b| b.value()) {
+            Rc::make_mut(self.mentions.entry(v).or_default()).insert(name);
+        }
+    }
+
+    /// Edit `name`'s binds in place; an unbound name starts from none.
+    fn update(&mut self, name: LocalId, f: impl FnOnce(&mut BTreeSet<Bind>)) {
+        let mut set = self.by_name.get(&name).map(|s| (**s).clone()).unwrap_or_default();
+        f(&mut set);
+        self.insert(name, Rc::new(set));
     }
 }
 
@@ -823,11 +896,12 @@ fn apply(
                 if viewed.insert(*dst) {
                     st.bind.insert(*dst, Rc::new(seen));
                 } else {
-                    let cur = Rc::make_mut(st.bind.entry(*dst).or_default());
-                    cur.extend(seen);
-                    if cur.len() > 1 {
-                        cur.remove(&Bind::Other);
-                    }
+                    st.bind.update(*dst, |cur| {
+                        cur.extend(seen);
+                        if cur.len() > 1 {
+                            cur.remove(&Bind::Other);
+                        }
+                    });
                 }
             }
             Event::ViewAlso { dst, base } => {
@@ -837,8 +911,7 @@ fn apply(
                     .filter_map(|b| b.value())
                     .map(Bind::View)
                     .collect();
-                let cur = Rc::make_mut(st.bind.entry(*dst).or_default());
-                cur.extend(seen);
+                st.bind.update(*dst, |cur| cur.extend(seen));
             }
             Event::StoredViews { dst, base } => {
                 let held = st.binds(*base);
@@ -985,12 +1058,16 @@ fn written_through(st: &mut State, n: LocalId) {
         })
         .collect();
     for v in mine {
-        let holders: Vec<LocalId> =
-            st.bind.iter().filter(|(m, set)| **m != n && set.contains(&Bind::Own(v))).map(|(m, _)| *m).collect();
+        let holders: Vec<LocalId> = st
+            .bind
+            .mentioning(v)
+            .filter(|m| *m != n && st.bind.get(m).is_some_and(|set| set.contains(&Bind::Own(v))))
+            .collect();
         for m in holders {
-            let set = Rc::make_mut(st.bind.get_mut(&m).unwrap());
-            set.remove(&Bind::Own(v));
-            set.insert(Bind::View(v));
+            st.bind.update(m, |set| {
+                set.remove(&Bind::Own(v));
+                set.insert(Bind::View(v));
+            });
         }
     }
 }
@@ -1161,14 +1238,16 @@ fn make(st: &mut State, n: LocalId, bi: usize, si: usize) {
     // of its own, named for a name still holding it, and is released when
     // that name dies.
     if st.owned(v) {
-        let holder = st.bind.iter().find(|(k, b)| **k != n && b.contains(&Bind::Own(v))).map(|(k, _)| *k);
+        let holder = st
+            .bind
+            .mentioning(v)
+            .find(|k| *k != n && st.bind.get(k).is_some_and(|b| b.contains(&Bind::Own(v))));
         if let Some(holder) = holder {
             let old = Value { block: bi as u32, at: si as u32, name: holder };
-            let naming: Vec<LocalId> =
-                st.bind.iter().filter(|(_, b)| b.iter().any(|b| b.value() == Some(v))).map(|(k, _)| *k).collect();
+            let naming: Vec<LocalId> = st.bind.mentioning(v).collect();
             for k in naming {
-                let binds = st.bind.get_mut(&k).unwrap();
-                let moved: BTreeSet<Bind> = binds
+                let moved: BTreeSet<Bind> = st
+                    .shared_binds(k)
                     .iter()
                     .map(|b| match *b {
                         Bind::Own(x) if x == v => Bind::Own(old),
@@ -1177,7 +1256,7 @@ fn make(st: &mut State, n: LocalId, bi: usize, si: usize) {
                         b => b,
                     })
                     .collect();
-                *binds = Rc::new(moved);
+                st.bind.insert(k, Rc::new(moved));
             }
             st.own.insert(old, true);
             if let Some(g) = st.guard.remove(&v) {
@@ -1253,7 +1332,7 @@ fn join(
 
     let mut names: BTreeSet<LocalId> = BTreeSet::new();
     for st in &seen[1..] {
-        names.extend(seen[0].bind.diff(&st.bind).map(|d| *diff_key(d)));
+        names.extend(seen[0].bind.map().diff(st.bind.map()).map(|d| *diff_key(d)));
     }
     for n in names {
         let sets: Vec<Rc<BTreeSet<Bind>>> = seen.iter().map(|st| st.shared_binds(n)).collect();
@@ -1963,9 +2042,10 @@ fn at_scope_ends(
             // first such name, in value order. Asking every value ours which
             // names hold it scanned all names once per value (#2733).
             let mut ending: BTreeMap<Value, LocalId> = BTreeMap::new();
+            let rank = |n: LocalId| (!facts.by_reference.contains(&n), n);
             for &n in locals {
                 if let Some(v) = st.holds(n).filter(|v| st.owned(*v)) {
-                    ending.entry(v).and_modify(|m| *m = (*m).min(n)).or_insert(n);
+                    ending.entry(v).and_modify(|m| *m = if rank(n) < rank(*m) { n } else { *m }).or_insert(n);
                 }
             }
             // A value no name certainly holds, held by a name that holds a
@@ -2075,7 +2155,7 @@ fn on_edges(
                 if !site {
                     continue;
                 }
-                if let Some(name) = pick_release(px, &facts.moved_parts, v) {
+                if let Some(name) = pick_release(px, facts, v) {
                     out.push((pi, bi, name, v, px.guard.get(&v).copied()));
                 }
             }
@@ -2119,7 +2199,7 @@ fn before_returns(
                 }
             };
             if *owned && here {
-                if let Some(name) = pick_release(&st, &facts.moved_parts, *v) {
+                if let Some(name) = pick_release(&st, facts, *v) {
                     let guard = flags.of(st.guard.get(v).copied());
                     out.push(Release::At { block: bi, at: len, name, made: v.made(), guard });
                 }
@@ -2130,8 +2210,8 @@ fn before_returns(
 
 /// The name to release `v` under: one that certainly holds it, else a
 /// `mixed_holder`.
-fn pick_release(st: &State, moved: &MovedParts, v: Value) -> Option<LocalId> {
-    pick(st, v, &[]).or_else(|| mixed_holder(st, moved, v))
+fn pick_release(st: &State, facts: &Facts, v: Value) -> Option<LocalId> {
+    pick(st, v, facts).or_else(|| mixed_holder(st, &facts.moved_parts, v))
 }
 
 /// A name that holds `v` on the paths that made it and a field of a struct
@@ -2168,16 +2248,10 @@ fn mixed_held(st: &State, moved: &MovedParts, n: LocalId) -> Vec<Value> {
         .collect()
 }
 
-/// The name to release `v` under: one that certainly holds it, preferring one
-/// the statement at hand touches.
-fn pick(st: &State, v: Value, touched: &[LocalId]) -> Option<LocalId> {
-    let holders = st.holders(v);
-    holders
-        .iter()
-        .copied()
-        .filter(|n| touched.contains(n))
-        .min()
-        .or_else(|| holders.iter().copied().min())
+/// The name to release `v` under: one that certainly holds it, preferring a
+/// slot a closure holds by reference (`Facts::by_reference`).
+fn pick(st: &State, v: Value, facts: &Facts) -> Option<LocalId> {
+    st.holders(v).into_iter().min_by_key(|n| (!facts.by_reference.contains(n), *n))
 }
 
 // ─── Unwind marks (ctrl.panic/U6) ──────────────────────────
@@ -2225,6 +2299,85 @@ pub struct Mark {
     pub kind: MarkKind,
 }
 
+/// The keys whose entries differ between two versions of a map. Cheap when
+/// `b` is `a` with a few edits, because the versions share every untouched
+/// node.
+fn changed_keys<K: Ord + Clone, V: PartialEq + Clone>(a: &Shared<K, V>, b: &Shared<K, V>) -> Vec<K> {
+    a.diff(b)
+        .map(|d| match d {
+            imbl::ordmap::DiffItem::Add(k, _) | imbl::ordmap::DiffItem::Remove(k, _) => k.clone(),
+            imbl::ordmap::DiffItem::Update { new: (k, _), .. } => k.clone(),
+        })
+        .collect()
+}
+
+/// The values armed in a block so far, by value and by the name each is armed
+/// under.
+struct Armed {
+    by_value: BTreeMap<Value, LocalId>,
+    by_name: BTreeMap<LocalId, BTreeSet<Value>>,
+}
+
+impl Armed {
+    fn new(by_value: BTreeMap<Value, LocalId>) -> Self {
+        let mut by_name: BTreeMap<LocalId, BTreeSet<Value>> = BTreeMap::new();
+        for (v, n) in &by_value {
+            by_name.entry(*n).or_default().insert(*v);
+        }
+        Armed { by_value, by_name }
+    }
+
+    fn has(&self, v: Value) -> bool {
+        self.by_value.contains_key(&v)
+    }
+
+    fn name(&self, v: Value) -> Option<LocalId> {
+        self.by_value.get(&v).copied()
+    }
+
+    fn values(&self) -> impl Iterator<Item = Value> + '_ {
+        self.by_value.keys().copied()
+    }
+
+    fn under(&self, name: LocalId) -> impl Iterator<Item = Value> + '_ {
+        self.by_name.get(&name).into_iter().flatten().copied()
+    }
+
+    /// The armed values statement `si` of block `bi` made.
+    fn made_at(&self, bi: usize, si: usize) -> BTreeSet<Value> {
+        let (block, at) = (bi as u32, si as u32);
+        let lo = Value { block, at, name: LocalId(0) };
+        let hi = Value { block, at, name: LocalId(u32::MAX) };
+        self.by_value.range(lo..=hi).map(|(v, _)| *v).collect()
+    }
+
+    fn insert(&mut self, v: Value, name: LocalId) {
+        if let Some(old) = self.by_value.insert(v, name) {
+            self.unlink(v, old);
+        }
+        self.by_name.entry(name).or_default().insert(v);
+    }
+
+    fn remove(&mut self, v: Value) {
+        if let Some(old) = self.by_value.remove(&v) {
+            self.unlink(v, old);
+        }
+    }
+
+    fn unlink(&mut self, v: Value, name: LocalId) {
+        if let Some(set) = self.by_name.get_mut(&name) {
+            set.remove(&v);
+            if set.is_empty() {
+                self.by_name.remove(&name);
+            }
+        }
+    }
+
+    fn into_map(self) -> BTreeMap<Value, LocalId> {
+        self.by_value
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn unwind_marks(
     func: &MirFunction,
@@ -2269,7 +2422,7 @@ fn unwind_marks(
         .collect();
     let pick_arm = |st: &State, v: Value| -> Option<LocalId> {
         let holders = st.holders(v);
-        holders.iter().copied().filter(|h| hooked.contains(h)).min().or_else(|| pick(st, v, &[]))
+        holders.iter().copied().filter(|h| hooked.contains(h)).min().or_else(|| pick(st, v, facts))
     };
     let mut half_built: BTreeSet<Value> = BTreeSet::new();
     for (bi, block) in facts.events.iter().enumerate() {
@@ -2326,6 +2479,13 @@ fn unwind_marks(
         }
         entry_arm[bi] = Some(arm.clone());
 
+        // Each statement looks only at the values it can have changed: armed
+        // ones it made, handed over, released or moved off their armed name,
+        // and the owned ones not armed yet. Scanning every armed value per
+        // statement made a long function quadratic (#2934).
+        let mut armed = Armed::new(arm);
+        let mut unarmed: BTreeSet<Value> =
+            entry.own.iter().filter(|(v, o)| **o && !armed.has(**v)).map(|(v, _)| *v).collect();
         let mut st = entry.clone();
         let len = func.blocks[bi].statements.len();
         for si in 0..len {
@@ -2333,9 +2493,23 @@ fn unwind_marks(
                 continue;
             }
             note_reads(&st, &mut read, &facts.reads[bi][si]);
-            let held_before = if arm.is_empty() { BTreeMap::new() } else { st.held() };
+            // The maps are persistent, so these copies are cheap, and so is
+            // diffing them against what the statement left.
+            let before = st.clone();
             apply(&mut st, &facts.moved_parts, &facts.events[bi][si], bi, si, &live.at[bi][si + 1], &mut HashSet::new());
             forget_made(&mut read, &facts.events[bi][si], bi, si);
+            let applied = st.clone();
+            let mut touched: BTreeSet<Value> = changed_keys(&before.own, &st.own).into_iter().collect();
+            let renamed = changed_keys(before.bind.map(), st.bind.map());
+            let mut check: BTreeSet<Value> = armed.made_at(bi, si);
+            if hooked.is_empty() {
+                check.extend(touched.iter().copied().filter(|v| armed.has(*v)));
+                for n in &renamed {
+                    check.extend(armed.under(*n));
+                }
+            } else {
+                check.extend(armed.values());
+            }
             // Handed over, or no longer held by the name it was armed under:
             // gone before the statement runs, because a callee that panics
             // with it is the one that owns it. A value made again here (a
@@ -2347,20 +2521,22 @@ fn unwind_marks(
             // is the value from the call on (`WriteThrough`), and leaving the
             // slot empty for the call left a panic in the callee nothing to
             // release.
-            for (v, name) in arm.clone() {
+            for v in check {
+                let Some(name) = armed.name(v) else { continue };
                 let made_here = v.block as usize == bi && v.at as usize == si;
                 // Now held by a slot a hook holds: armed under that slot from
                 // here, by the arm below, rather than under a name the hook
                 // can't see written.
                 let moved_to_hooked_slot = st.owned(v)
                     && !hooked.contains(&name)
-                    && st.holders(v).iter().any(|h| hooked.contains(h));
+                    && hooked.iter().any(|h| st.holds(*h) == Some(v));
                 if moved_to_hooked_slot {
                     marks.push(Mark {
                         at: MarkAt::In { block: bi, at: si, late: true },
                         kind: MarkKind::Disarm { slot: slot(v, name) },
                     });
-                    arm.remove(&v);
+                    armed.remove(v);
+                    touched.insert(v);
                     continue;
                 }
                 if made_here || !st.owned(v) || st.holds(name) != Some(v) {
@@ -2368,12 +2544,12 @@ fn unwind_marks(
                         at: MarkAt::In { block: bi, at: si, late: true },
                         kind: MarkKind::Disarm { slot: slot(v, name) },
                     });
-                    arm.remove(&v);
+                    armed.remove(v);
+                    touched.insert(v);
                     if made_here || !st.owned(v) {
                         continue;
                     }
-                    let now = st.holders(v);
-                    let Some(next) = held_before.get(&v).into_iter().flatten().copied().filter(|m| now.contains(m)).min() else {
+                    let Some(next) = before.holders(v).into_iter().filter(|m| st.holds(*m) == Some(v)).min() else {
                         continue;
                     };
                     let guard = flags.of(st.guard.get(&v).copied());
@@ -2381,27 +2557,31 @@ fn unwind_marks(
                         at: MarkAt::In { block: bi, at: si, late: true },
                         kind: MarkKind::Arm { slot: slot(v, next), name: next, made: v.made(), guard },
                     });
-                    arm.insert(v, next);
+                    armed.insert(v, next);
                 }
             }
             // Released right after it.
             killed_at(&mut st, kills, bi, si);
-            for (v, name) in arm.clone() {
+            for v in changed_keys(&applied.own, &st.own) {
+                touched.insert(v);
+                let Some(name) = armed.name(v) else { continue };
                 if !st.owned(v) {
                     marks.push(Mark {
                         at: MarkAt::In { block: bi, at: si + 1, late: false },
                         kind: MarkKind::Disarm { slot: slot(v, name) },
                     });
-                    arm.remove(&v);
+                    armed.remove(v);
                 }
             }
-            let owned: Vec<Value> =
-                st.own.iter().filter(|(v, o)| **o && !arm.contains_key(v)).map(|(v, _)| *v).collect();
-            let held = if owned.is_empty() { BTreeMap::new() } else { st.held() };
-            for v in owned {
-                if !armable(v, &read)
-                    || held.get(&v).is_some_and(|hs| hs.iter().any(|h| facts.caller_slots.contains(h)))
-                {
+            for v in touched {
+                if st.owned(v) && !armed.has(v) {
+                    unarmed.insert(v);
+                } else {
+                    unarmed.remove(&v);
+                }
+            }
+            for v in unarmed.clone() {
+                if !armable(v, &read) || facts.caller_slots.iter().any(|h| st.holds(*h) == Some(v)) {
                     continue;
                 }
                 if let Some(name) = pick_arm(&st, v) {
@@ -2410,10 +2590,12 @@ fn unwind_marks(
                         at: MarkAt::In { block: bi, at: si + 1, late: false },
                         kind: MarkKind::Arm { slot: slot(v, name), name, made: v.made(), guard },
                     });
-                    arm.insert(v, name);
+                    armed.insert(v, name);
+                    unarmed.remove(&v);
                 }
             }
         }
+        let mut arm = armed.into_map();
         // A cleanup return released everything still ours just before it; the
         // `ensure` bodies it runs next can still panic.
         apply(&mut st, &facts.moved_parts, &facts.terminator_events[bi], bi, len, &live.out[bi], &mut HashSet::new());
