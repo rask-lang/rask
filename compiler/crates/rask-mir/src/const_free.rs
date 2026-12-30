@@ -213,6 +213,7 @@ fn build(id: crate::FuncId, owned: &[(String, Release, MirType)]) -> MirFunction
         part_addrs: Default::default(),
         field_addrs: Default::default(),
         array_views: Default::default(),
+        writable_views: Default::default(),
         parts: Default::default(),
         frees: Default::default(),
         hand_drops: Default::default(),

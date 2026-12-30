@@ -481,10 +481,28 @@ impl<'a> MirLowerer<'a> {
                 Some((&a.expr, op.clone(), elem, a.mode == rask_ast::expr::ArgMode::Mutate))
             })
             .collect();
-        if !views.iter().any(|v| v.3) {
-            return;
-        }
         let names_hold = !args.iter().any(|(a, _)| changes_something(&a.expr));
+        self.guard_views_disjoint(&views, names_hold, false);
+    }
+
+    /// AR7/AR8: the cuts one `with` binds are each writable, so no two may
+    /// share an element.
+    pub(super) fn guard_with_cuts_disjoint(&mut self, cuts: &[(&Expr, MirOperand)]) {
+        let views: Vec<(&Expr, MirOperand, Type, bool)> = cuts
+            .iter()
+            .filter_map(|(e, op)| match self.checked_type_of(e)? {
+                Type::ArrayView(elem) => Some((*e, op.clone(), *elem, true)),
+                _ => None,
+            })
+            .collect();
+        let names_hold = !cuts.iter().any(|(e, _)| changes_something(e));
+        self.guard_views_disjoint(&views, names_hold, true);
+    }
+
+    /// Each pair with a writable side and one element type either is known
+    /// disjoint from its bounds or is compared on entry, panicking on overlap.
+    fn guard_views_disjoint(&mut self, views: &[(&Expr, MirOperand, Type, bool)], names_hold: bool, in_with: bool) {
+        let view_ty = MirType::array_view(self.ctx.target());
         for (i, (a, a_op, elem, a_writes)) in views.iter().enumerate() {
             for (b, b_op, b_elem, b_writes) in &views[i + 1..] {
                 // Runs of different element types can't be one run.
@@ -505,6 +523,7 @@ impl<'a> MirLowerer<'a> {
                         MirOperand::Local(bp),
                         MirOperand::Local(bl),
                         MirOperand::Constant(MirConst::Int(i64::from(size))),
+                        MirOperand::Constant(MirConst::Int(i64::from(in_with))),
                     ],
                 }, at));
             }

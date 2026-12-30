@@ -829,6 +829,15 @@ impl TypeChecker {
         {
             self.pending_array_values.push((expr.id, expr.span));
         }
+        if !self.open_cut_sources.is_empty() {
+            match &expr.kind {
+                ExprKind::Ident(_) | ExprKind::Field { .. } => self.check_cut_source_reach(expr),
+                ExprKind::MethodCall { object, method, args, .. } if method == "len" && args.is_empty() => {
+                    self.cut_source_exempt.insert(object.id);
+                }
+                _ => {}
+            }
+        }
         let ty = self.infer_expr_kind(expr, reach, is_stmt, slot.as_ref());
         self.node_types.insert(expr.id, ty.clone());
         self.note_node_origin(expr);
@@ -1442,7 +1451,7 @@ impl TypeChecker {
             if let Some(ty) = self.module_const_type(expr.id, name) {
                 ty
             } else if let Some(ty) = self.lookup_local(name).filter(|_| self.local_is_meant(expr.id, name)) {
-                if self.lookup_binding_kind(name) == Some(super::BindingKind::MutateParam)
+                if matches!(self.lookup_binding_kind(name), Some(super::BindingKind::MutateParam | super::BindingKind::WithView))
                     && matches!(self.resolve_named(&self.ctx.apply(&ty)), Type::ArrayView(_))
                 {
                     self.writable_views.insert(expr.id);
@@ -3221,6 +3230,7 @@ impl TypeChecker {
             // own name shadows anything outer, and there can be several.
             let mut guard_elem_types: std::collections::HashMap<String, Type> =
                 std::collections::HashMap::new();
+            let mut cut_sources: Vec<super::OpenCut> = Vec::new();
             for binding in bindings {
                 // Before inferring it: the `staged()` check runs while the
                 // source is inferred and asks this set whether the call has
@@ -3331,6 +3341,17 @@ impl TypeChecker {
                 // the write-back at block exit has nowhere to go. Both
                 // backends used to compile that and drop every write (#1658).
                 let indexes = matches!(&binding.source.kind, ExprKind::Index { .. });
+                // `with v[a..b] as part`: a writable `[T]` over the source's
+                // elements, which writes them where they are (AR7).
+                let cut_from = match &binding.source.kind {
+                    ExprKind::MethodCall { object, method, .. }
+                        if method == rask_ast::operators::SLICE_METHOD
+                            && self.operator_calls.contains(&binding.source.id) =>
+                    {
+                        Some(object.as_ref())
+                    }
+                    _ => None,
+                };
                 let lock_on_shared = match &binding.source.kind {
                     ExprKind::MethodCall { object, .. } => {
                         names_a_lock && self.expr_is_shared(object)
@@ -3348,7 +3369,7 @@ impl TypeChecker {
                         }
                     }
                 }
-                if !indexes && !is_box && !lock_on_shared {
+                if !indexes && cut_from.is_none() && !is_box && !lock_on_shared {
                     match &binding.source.kind {
                         ExprKind::MethodCall { object, method, args, .. } => {
                             let receiver_ty = self
@@ -3420,7 +3441,21 @@ impl TypeChecker {
                                 | super::BindingKind::Bound(_))
                         )
                     });
-                if is_read_lock {
+                if let Some(object) = cut_from {
+                    self.check_mutate_target(&binding.source, false);
+                    if let Some(path) = Self::access_path(object) {
+                        let depth = self.local_depth(&path[0]);
+                        if !self.open_cut_sources.iter().any(|c| c.path == path && c.depth == depth) {
+                            cut_sources.push(super::OpenCut {
+                                path,
+                                depth,
+                                binding: binding.name.clone(),
+                                span: binding.source.span,
+                            });
+                        }
+                    }
+                    self.define_with_view(binding.name.clone(), elem_ty);
+                } else if is_read_lock {
                     self.define_local_with_read(binding.name.clone(), elem_ty);
                 } else if read_only_source {
                     self.define_local_bound(
@@ -3454,11 +3489,42 @@ impl TypeChecker {
                     }
                 }
             }
+            let opened = cut_sources.len();
+            self.open_cut_sources.extend(cut_sources);
             let result = self.check_block_body(body);
+            let still_open = self.open_cut_sources.len() - opened;
+            self.open_cut_sources.truncate(still_open);
             self.pop_scope();
             result
         };
         self.settle_expr_kind(expr, ty)
+    }
+
+    /// type.arrays/AR7: inside `with v[a..b] as part`, `v` is reached only
+    /// through its bindings. `v.len()` is fine; nothing in the block can
+    /// change it. Called on every place expression while a cut is open.
+    fn check_cut_source_reach(&mut self, expr: &Expr) {
+        if let ExprKind::Field { object, .. } = &expr.kind {
+            self.cut_source_exempt.insert(object.id);
+        }
+        if self.cut_source_exempt.contains(&expr.id) {
+            return;
+        }
+        let Some(path) = Self::access_path(expr) else { return };
+        let depth = self.local_depth(&path[0]);
+        let Some(open) = self
+            .open_cut_sources
+            .iter()
+            .find(|c| c.depth == depth && (path.starts_with(&c.path) || c.path.starts_with(&path)))
+        else {
+            return;
+        };
+        self.errors.push(TypeError::WithCutSourceUsed {
+            source_name: open.path.join("."),
+            binding: open.binding.clone(),
+            with_span: open.span,
+            span: expr.span,
+        });
     }
 
     #[inline(never)]
@@ -9571,7 +9637,7 @@ impl TypeChecker {
                 self.errors.push(TypeError::ArrayViewWrite { how: super::errors::ArrayViewWriteKind::Assign, span: pm.span });
                 continue;
             }
-            if matches!(pm.kind, super::BindingKind::Mut | super::BindingKind::MutateParam) {
+            if matches!(pm.kind, super::BindingKind::Mut | super::BindingKind::MutateParam | super::BindingKind::WithView) {
                 continue;
             }
             let ty = self.resolve_named(&self.ctx.apply(&pm.ty));
@@ -9630,7 +9696,7 @@ impl TypeChecker {
                 super::BindingKind::Bound(from) => {
                     self.errors.push(TypeError::MutateBoundName { name, from, span })
                 }
-                super::BindingKind::Mut | super::BindingKind::MutateParam => {}
+                super::BindingKind::Mut | super::BindingKind::MutateParam | super::BindingKind::WithView => {}
             }
         }
     }

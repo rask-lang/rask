@@ -6918,6 +6918,7 @@ impl<'a> MirLowerer<'a> {
             let mut holds = Vec::new();
             let mut array_holds = Vec::new();
             let mut part_holds = Vec::new();
+            let mut cuts: Vec<(&Expr, MirOperand)> = Vec::new();
             for binding in bindings {
                 // An element of a value this frame can't write is read-only,
                 // as the checker binds it.
@@ -7022,9 +7023,14 @@ impl<'a> MirLowerer<'a> {
                             dst: local,
                             rvalue: MirRValue::Use(val),
                         }));
+                        if matches!(self.checked_type_of(&binding.source), Some(Type::ArrayView(_))) {
+                            self.builder.note_writable_view(local);
+                            cuts.push((&binding.source, MirOperand::Local(local)));
+                        }
                     }
                 }
             }
+            self.guard_with_cuts_disjoint(&cuts);
             self.emit_with_alias_check(&placed);
             let opened = placed.len();
             self.open_with_elements.extend(placed);

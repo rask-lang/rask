@@ -1517,6 +1517,24 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// type.arrays/AR7: `part = other` on a writable `[T]`. Its elements
+    /// are written one by one; the array itself is never re-pointed.
+    #[error("`{name}` is a writable `[T]` and can't be pointed at other elements")]
+    RepointArrayView {
+        name: String,
+        span: Span,
+    },
+
+    /// type.arrays/AR7: the source of `with v[a..b] as part` reached inside
+    /// the block other than by `v.len()`.
+    #[error("`{source_name}` is reached only through `{binding}` inside this `with`")]
+    WithCutSourceUsed {
+        source_name: String,
+        binding: String,
+        with_span: Span,
+        span: Span,
+    },
+
     /// PM6c: `take` written on a type that is Copy at every instantiation.
     #[error("`take` on `{ty}` takes nothing — a Copy value is copied, not given")]
     TakeOnCopyType {
@@ -2966,6 +2984,8 @@ impl TypeError {
             | CallableFieldNotAMethod { .. }
             | TakeOnCopyType { .. }
             | ArrayViewWrite { .. }
+            | RepointArrayView { .. }
+            | WithCutSourceUsed { .. }
             | FieldMethodCollision { .. }
             | FieldNotVisible { .. }
             | MethodNotVisible { .. }

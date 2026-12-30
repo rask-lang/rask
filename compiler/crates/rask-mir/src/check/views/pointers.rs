@@ -267,16 +267,17 @@ impl<'f, 'a> Walk<'f, 'a> {
         }
         let view_params = func.params.iter().filter(|p| func.declared_params.iter().any(|d| d.local == p.id && d.holds_view));
         let arrays = array_locals(func, view_params.map(|p| p.id));
-        // A writable `[T]` parameter and the address read out of it (what a
-        // `for mutate` loop walks) write the caller's elements themselves,
-        // so their own writes don't end them. A `let` copy is a read-only
-        // view (AR6) and still dies.
+        // A writable `[T]` (a `mutate` parameter or a `with` binding) and the
+        // address read out of it (what a `for mutate` loop walks) write the
+        // source's elements themselves, so their own writes don't end them.
+        // A `let` copy is a read-only view (AR6) and still dies.
         let params: HashSet<LocalId> = func
             .params
             .iter()
             .zip(&func.param_modes)
             .filter(|(p, m)| **m == ParamMode::Mutate && arrays.contains(&p.id))
             .map(|(p, _)| p.id)
+            .chain(func.writable_views.iter().copied())
             .collect();
         let writers = copies_of(func, params.clone())
             .into_iter()

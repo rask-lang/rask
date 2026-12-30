@@ -60,6 +60,7 @@ impl BlockBuilder {
             part_addrs: Default::default(),
             field_addrs: Default::default(),
             array_views: Default::default(),
+            writable_views: Default::default(),
             parts: Default::default(),
             frees: Default::default(),
             hand_drops: Default::default(),
@@ -488,6 +489,11 @@ impl BlockBuilder {
     pub fn note_array_view(&mut self, local: LocalId, source: Option<LocalId>) {
         let at = self.function.array_views.entry(local).or_default();
         *at = at.or(source);
+    }
+
+    /// `local` is a `[T]` a `with` binds, which writes its source's elements.
+    pub fn note_writable_view(&mut self, local: LocalId) {
+        self.function.writable_views.insert(local);
     }
 
     /// The function's declaration says its result points into parameter `i`.

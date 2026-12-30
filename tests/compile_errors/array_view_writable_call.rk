@@ -6,7 +6,8 @@
 // call may read them: not a struct holding a cut, not a closure that reads or
 // changes the source. A `mutate` Vec is the same: the callee may replace an
 // element a held cut points at. A task that writes a cut races with the code before its join,
-// whichever part of the source each side cut.
+// whichever part of the source each side cut. A `with` binding is a place of
+// its own (AR9), so one written by a task and beside it conflicts too.
 
 import thread.Thread
 
@@ -57,6 +58,20 @@ func task_beside_cut() {
     h.join()!
 }
 
+func task_beside_binding() {
+    mut v = Vec.from([0, 0, 0, 0])
+    with v[..2] as left, v[2..] as right {
+        // ERROR: the task writes `left` while the code below writes it too [E0960]
+        let h = Thread.spawn {
+            bump(mutate left)
+            return
+        }
+        bump(mutate left)
+        bump(mutate right)
+        h.join()!
+    }
+}
+
 func with_peek(mutate xs: [i64], peek: func() -> i64) {
     xs[0] = 99
     println("{peek()}")
@@ -88,6 +103,7 @@ func main() {
     holder_beside_cut()
     closure_beside_cut()
     task_beside_cut()
+    task_beside_binding()
     reader_beside_cut()
     holder_beside_whole()
 }

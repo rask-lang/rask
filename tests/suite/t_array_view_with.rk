@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `with v[a..b] as part` (type.arrays/AR7–AR9): each binding is a writable
+// `[T]` over its source's elements, written in place. Bindings of one source
+// that the bounds can't show apart are compared on entry.
+
+import async.JoinError
+import thread.ThreadPool
+
+struct Pt {
+    x: i64
+    name: string
+}
+
+struct Bag {
+    items: Vec<i64>
+}
+
+func bump(mutate xs: [i64]) {
+    for mutate x in xs {
+        x += 1
+    }
+}
+
+func insertion(mutate xs: [i64]) {
+    for i in 1..xs.len() {
+        mut j = i
+        while j > 0 && xs[j - 1] > xs[j] {
+            let t = xs[j]
+            xs[j] = xs[j - 1]
+            xs[j - 1] = t
+            j -= 1
+        }
+    }
+}
+
+func sort_halves(mutate xs: [i64]) -> void or JoinError {
+    let h = xs.len() / 2
+    with xs[..h] as left, xs[h..] as right {
+        let t = ThreadPool.spawn(requires_pool: false) { insertion(mutate left) }
+        insertion(mutate right)
+        try t.join()
+    }
+    insertion(mutate xs)
+}
+
+test "type.arrays/AR7 — two halves of a Vec written in place" {
+    mut v: Vec<i64> = [0, 1, 2, 3, 4, 5, 6, 7]
+    let h = v.len() / 2
+    with v[..h] as left, v[h..] as right {
+        bump(mutate left)
+        right[0] = 100
+        assert v.len() == 8
+    }
+    assert v[0] == 1 && v[3] == 4 && v[4] == 100 && v[5] == 5
+}
+
+test "type.arrays/AR8 — bounds compared on entry when not known apart" {
+    mut v: Vec<i64> = [1, 2, 3, 4, 5, 6]
+    let a = 2
+    with v[..a] as x, v[a..] as y {
+        x[0] = 11
+        y[0] = 21
+    }
+    let k = 1
+    let m = 4
+    with v[k..3] as x, v[m..] as y {
+        x[0] = 12
+        y[0] = 22
+    }
+    assert v[0] == 11 && v[1] == 12 && v[2] == 21 && v[4] == 22
+}
+
+test "type.arrays/AR7 — owned elements, a field source and a fixed array" {
+    mut ps: Vec<Pt> = [Pt(x: 1, name: "a"), Pt(x: 2, name: "b"), Pt(x: 3, name: "c")]
+    with ps[1..] as tail {
+        tail[0] = Pt(x: 20, name: "n")
+        tail[1].name = "m"
+    }
+    assert ps[0].name == "a" && ps[1].x == 20 && ps[1].name == "n" && ps[2].name == "m"
+
+    mut b = Bag(items: [1, 2, 3, 4])
+    with b.items[..2] as a, b.items[2..] as c {
+        a[0] = c[1]
+        c[0] = a[1]
+    }
+    assert b.items[0] == 4 && b.items[2] == 2
+
+    mut arr: [i64; 4] = [1, 2, 3, 4]
+    with arr[1..3] as mid {
+        mid[0] = 9
+        mid[1] = 8
+    }
+    assert arr[1] == 9 && arr[2] == 8 && arr[3] == 4
+}
+
+test "type.arrays/AR9 — each binding goes to its own task" {
+    mut v: Vec<i64> = [9, 3, 7, 1, 8, 2, 6, 5, 4, 0]
+    try sort_halves(mutate v[..])
+    for i in 0..10 {
+        assert v[i] == i as i64
+    }
+}

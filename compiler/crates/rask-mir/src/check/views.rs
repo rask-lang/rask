@@ -1444,14 +1444,16 @@ impl<'a> Frame<'a> {
 
     /// The storage a `[T]`, or an element address read out of one, points
     /// into: what lowering recorded it was cut from, through copies of
-    /// views, down to a variable, parameter or capture.
+    /// views, down to a variable, parameter or capture. A `with` binding is
+    /// a place of its own (type.arrays/AR9): its source is out of reach
+    /// for the block, so two bindings never share a target.
     fn view_target(&self, l: LocalId) -> Option<Region> {
         let mut at = *self.view_ptr.get(&l).unwrap_or(&l);
         if self.func.local_ty(at) != Some(&MirType::array_view(self.target)) {
             return None;
         }
         let mut seen = HashSet::new();
-        while seen.insert(at) {
+        while seen.insert(at) && !self.func.writable_views.contains(&at) {
             match self.func.array_views.get(&at).copied().flatten().or_else(|| self.view_copy.get(&at).copied()) {
                 Some(s) => at = *self.view_ptr.get(&s).unwrap_or(&s),
                 None => break,

@@ -1467,6 +1467,7 @@ impl ToDiagnostic for crate::TypeError {
                         "keep the value somewhere writable: a `mut` local, or a field of a value you own".to_string(),
                     ),
                     K::Let | K::Mut | K::MutateParam => ("a `let` binding".to_string(), format!("declare it `mut {name} = …`")),
+                    K::WithView => unreachable!("a `with` cut binding is writable"),
                 };
                 Diagnostic::error(format!("`take` would empty `{name}`, which is {what}"))
                     .with_code("E0366")
@@ -3480,6 +3481,32 @@ impl ToDiagnostic for crate::TypeError {
                              parameter may keep what it's given past the call [type.arrays/AR4]",
                         ),
                 }
+            }
+
+            RepointArrayView { name, span } => {
+                Diagnostic::error(format!("`{name}` is a writable `[T]` and can't be pointed at other elements"))
+                    .with_code("E1034")
+                    .with_primary(*span, format!("this would make `{name}` view another array"))
+                    .with_fix(format!("write the elements one by one (`for mutate x in {name}`, `{name}[i] = x`) or with a method"))
+                    .with_why(
+                        "a writable `[T]` is lent: a `mutate` parameter or a `with` binding names \
+                         elements the caller or the source still owns. Pointing it elsewhere \
+                         wouldn't write those elements, and nothing would see the change \
+                         [type.arrays/AR6, AR7]",
+                    )
+            }
+
+            WithCutSourceUsed { source_name, binding, with_span, span } => {
+                Diagnostic::error(format!("`{source_name}` is reached only through `{binding}` inside this `with`"))
+                    .with_code("E1035")
+                    .with_primary(*span, format!("`{source_name}` is lent to `{binding}` until the block ends"))
+                    .with_secondary(*with_span, "lent here")
+                    .with_fix(format!("use `{binding}`, or move this after the block; `{source_name}.len()` is fine"))
+                    .with_why(
+                        "inside `with v[a..b] as part`, `part` is the one writable name for those \
+                         elements. Reading or passing `v` would see them change under it, and \
+                         writing it would write them behind `part`'s back [type.arrays/AR7]",
+                    )
             }
 
             TakeOnCopyType { param, ty, span } => {

@@ -131,13 +131,14 @@ Two other shapes were on the table:
 ## Implementation status
 
 Built, on both backends: read-only `[T]` (AR1–AR5, indexing, `len`, `is_empty`,
-`for x in xs` from AR11), and `mutate` `[T]` parameters with the AR8 overlap
-check at the call. Writing through a read-only view is E1023; a `take` `[T]`
-parameter is E1024. Writing an element that holds a `Link` through a view isn't
+`for x in xs` from AR11), `mutate` `[T]` parameters with the AR8 overlap
+check at the call, and `with v[a..b] as part` (AR7–AR9). Writing through a
+read-only view is E1023; a `take` `[T]` parameter is E1024; re-pointing a
+writable view is E1034; reaching `v` inside its `with` is E1035. Writing an element that holds a `Link` through a view isn't
 supported yet: a link slot records its edge through the vector, and a view
 doesn't know its vector (#2928). Still to come:
 
-- `with v[a..b] as part` (AR7, AR9), `each_part` (AR10).
+- `each_part` (AR10).
 - `get`, `first`, `last`, `contains` and the adapters, which arrive with AR12's
   move of `Vec`'s non-growing methods onto `[T]`.
 - AR13, Equal and Hashable.

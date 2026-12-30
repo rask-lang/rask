@@ -1050,15 +1050,18 @@ void rask_panic_range(int64_t start, int64_t end, int64_t len) {
                    (long long)start, (long long)end, (long long)len);
 }
 
-// Two `[T]` arguments of one call, at least one `mutate`, share elements (type.arrays/AR6).
-// Lowering calls this only where the bounds didn't settle it (AR8).
-void rask_views_disjoint(const void *a, int64_t a_len, const void *b, int64_t b_len, int64_t size) {
+// Two `[T]` arguments of one call, at least one `mutate`, share elements (type.arrays/AR6),
+// or two cuts one `with` binds do (`in_with`, AR7). Lowering calls this only
+// where the bounds didn't settle it (AR8).
+void rask_views_disjoint(const void *a, int64_t a_len, const void *b, int64_t b_len, int64_t size, int64_t in_with) {
     if (a_len <= 0 || b_len <= 0) return;
     intptr_t as = (intptr_t)a, ae = as + (intptr_t)(a_len * size);
     intptr_t bs = (intptr_t)b, be = bs + (intptr_t)(b_len * size);
     if (as < be && bs < ae) {
         intptr_t lo = as > bs ? as : bs, hi = ae < be ? ae : be;
-        rask_panic_fmt("an array passed as `mutate` overlaps another array in the same call: they share %lld elements",
+        rask_panic_fmt(in_with
+                           ? "two `with` bindings cut overlapping parts of one array: they share %lld elements"
+                           : "an array passed as `mutate` overlaps another array in the same call: they share %lld elements",
                        (long long)((hi - lo) / size));
     }
 }

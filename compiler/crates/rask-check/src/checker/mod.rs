@@ -74,12 +74,25 @@ pub enum BindingKind {
     Param,
     /// `with expr as v` — read-only with-binding (use `as mut v` to mutate)
     WithRead,
+    /// `with v[a..b] as part`: a writable `[T]` whose elements are written
+    /// but which is never re-pointed (type.arrays/AR7).
+    WithView,
     /// A name a test or a pattern introduced, not a declaration: `if x? as v`
     /// (OPT19 binds a let), a match-arm payload, `catch e =>`, a `for` element
     /// in the default read-only mode (std.iteration/I1). Read-only like `let`,
     /// but there is no `let` to change — the fix depends on where it came from,
     /// which is what `Bound` carries.
     Bound(BoundFrom),
+}
+
+/// The source of an open `with v[a..b] as part`: its place, the depth of
+/// the scope defining its root, and the first binding cut from it.
+#[derive(Debug, Clone)]
+pub(super) struct OpenCut {
+    pub(super) path: Vec<String>,
+    pub(super) depth: Option<usize>,
+    pub(super) binding: String,
+    pub(super) span: rask_ast::Span,
 }
 
 /// Where a `Bound` name came from, so the mutation error can name the remedy
@@ -204,6 +217,13 @@ pub struct TypeChecker {
     /// Expressions that name a writable `[T]`: a `mutate` parameter, a
     /// `with` binding over a range, or a cut of one (type.arrays/AR6).
     pub(super) writable_views: std::collections::HashSet<NodeId>,
+    /// Sources of the `with v[a..b] as part` blocks being checked, which the
+    /// body reaches only through the bindings (type.arrays/AR7).
+    pub(super) open_cut_sources: Vec<OpenCut>,
+    /// While `open_cut_sources` is non-empty: places that are part of a
+    /// larger place (`v` in `v.n`) or the receiver of `.len()`, judged by
+    /// the expression around them instead.
+    pub(super) cut_source_exempt: std::collections::HashSet<NodeId>,
     /// Bindings of the `comptime for` loops enclosing the code being checked.
     /// `has<A>()`, `get<A>()` and `is<T>()` on a reflect item are answered
     /// while the loop unrolls, so only these may ask them.
@@ -921,6 +941,8 @@ impl TypeChecker {
             ctx: InferenceContext::new(),
             node_types: HashMap::new(),
             writable_views: std::collections::HashSet::new(),
+            open_cut_sources: Vec::new(),
+            cut_source_exempt: std::collections::HashSet::new(),
             node_origins: HashMap::new(),
             comptime_for_bindings: Vec::new(),
             pending_reflect_items: Vec::new(),

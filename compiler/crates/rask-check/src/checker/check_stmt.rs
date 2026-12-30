@@ -317,8 +317,14 @@ impl TypeChecker {
                             // `s = Tiny(..)` on `mutate s: any Src`: the caller
                             // lent a value of its own type, and the new one may
                             // be another type that doesn't fit its slot.
+                            Some(super::BindingKind::WithView) => {
+                                self.errors.push(TypeError::RepointArrayView { name: root.clone(), span: stmt.span });
+                            }
                             Some(super::BindingKind::MutateParam) => {
                                 let ty = self.lookup_local(&root).unwrap_or(Type::Error);
+                                if matches!(self.resolve_named(&self.ctx.apply(&ty)), Type::ArrayView(_)) {
+                                    self.errors.push(TypeError::RepointArrayView { name: root.clone(), span: stmt.span });
+                                }
                                 if let Type::InterfaceObject { interface_name, .. } = self.ctx.apply(&ty) {
                                     self.errors.push(TypeError::ReplaceLentInterface {
                                         name: root.clone(),

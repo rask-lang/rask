@@ -634,6 +634,10 @@ pub struct MirFunction {
     /// fixed array's address, another view), so a write through it is a
     /// write to that source.
     pub array_views: std::collections::BTreeMap<LocalId, Option<LocalId>>,
+    /// `[T]` locals bound by `with v[a..b] as part` (type.arrays/AR7): writable
+    /// like a `mutate` parameter, so a write through one doesn't end the
+    /// others the same `with` cut from that source.
+    pub writable_views: std::collections::BTreeSet<LocalId>,
     /// Names a pattern bound out of another variable's storage.
     pub parts: Vec<Part>,
     /// Where `discard x` or `drop(x)` released a value: the span of the
