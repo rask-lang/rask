@@ -23,7 +23,7 @@
 //! Where a fact is missing, the value is handed over: a leak is a counted
 //! failure, a double free a crash.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rask_ast::ty::ParamMode;
 
@@ -1370,7 +1370,9 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
     // A name is decided once every name it's copied from is. A cycle of
     // copies (a loop-carried variable) never settles that way; what's left
     // is decided from the sources that did.
-    let mut sources: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
+    // Ordered: in a forced round, each name decided sees the ones decided
+    // before it, so the walk order is part of the answer.
+    let mut sources: BTreeMap<LocalId, Vec<LocalId>> = BTreeMap::new();
     for (dst, src) in &copies {
         sources.entry(*dst).or_default().push(*src);
     }
@@ -1423,6 +1425,12 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 None => continue,
             }
             grew = true;
+            // One forced decision at a time: it may settle the rest of its
+            // cycle, and those are better decided from it than guessed
+            // alongside it.
+            if forced {
+                break;
+            }
         }
         if grew {
             forced = false;

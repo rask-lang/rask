@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// The `!` that met the error sits in a function the `comptime` call reaches,
+// so the error points at that `!` as well as at the call (#309,
+// ctrl.comptime/CT47).
+import url
+
+comptime func home_host_len() -> i64 {
+    let u = url.parse("ht!tp://example.com")!
+    return u.host.len().to<i64>()!
+}
+
+// ERROR: the `!` in `home_host_len` met an error [E0383]
+const H = comptime home_host_len()
+
+func main() {
+    println(H)
+}

@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A parser called under `comptime` checks its literal while compiling: a bad
+// one stops the build and the error quotes the parser's message (#309,
+// ctrl.comptime/CT47). The same call at run time would hand back the error.
+import url
+
+// ERROR: `url.parse` rejects the scheme while compiling [E0383]
+const HOME = comptime url.parse("ht!tp://example.com")!
+
+func main() {
+    println(HOME.host)
+}
