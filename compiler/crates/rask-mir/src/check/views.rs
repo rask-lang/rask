@@ -1288,6 +1288,18 @@ impl<'a> Frame<'a> {
                     Reach::Sure => Wrote::Fills,
                 };
                 out.extend(self.through_call(replaces, stmt).filter(|(_, w, _)| *w == wrote).map(|(r, ..)| r));
+                // A function value whose body can't be seen (a parameter
+                // `f: |mutate i64|`) may write whatever its type takes
+                // `mutate`. Nothing says it surely fills it.
+                if let MirStmtKind::ClosureCall { closure, modes, .. } = &stmt.kind {
+                    if reach == Reach::May && !self.closure_fn.contains_key(closure) {
+                        for (a, _) in args.iter().zip(modes).filter(|(_, m)| **m == ParamMode::Mutate) {
+                            if let MirOperand::Local(a) = a {
+                                out.push(self.written(*a, 0, u32::MAX));
+                            }
+                        }
+                    }
+                }
                 for a in args.iter().filter_map(uses::operand_local) {
                     if let Some(&(addr, size)) = self.lends.get(&a) {
                         out.extend(self.written_if(reach, addr, 0, size));
