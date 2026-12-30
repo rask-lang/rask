@@ -376,6 +376,7 @@ go down.
 | [guarded_match_not_exhaustive.rk](guarded_match_not_exhaustive.rk) | A guarded arm covers nothing (#1402): a match whose only catch-all, or only arm for a variant, is guarded is non-exhaustive (E0864, E0340). It used to check and stop at runtime |
 | [condition_binding_reach.rk](condition_binding_reach.rk) | A name a condition bound, read where the test may not have held (E0220): under `\|\|`, under `!`, or in a plain expression like `let ok = a? as v` |
 | [else_reads_condition_binding.rk](else_reads_condition_binding.rk) | The else of an `if` reading a name its condition bound (E0221). Used to read as "undefined symbol" |
+| [binding_inside_unsafe.rk](binding_inside_unsafe.rk) | A branch reading a name its condition bound inside an expression-form `unsafe`: `if unsafe p.q? as q` (E0233). Used to read as "undefined symbol" |
 | [condition_line_starts_with_operator.rk](condition_line_starts_with_operator.rk) | A condition whose next line starts with `>` or `-` (parse errors). The newline ended the condition, and the error used to be only "Expected '{' to start block"; it now says to end the line above with the operator |
 | [else_as_needs_is_test.rk](else_as_needs_is_test.rk) | `else as e` after a plain condition, which rules out nothing that has a value, and after an `&&` chain, where the else also runs when a later test fails (parse errors) |
 | [optional_second_spellings.rk](optional_second_spellings.rk) | `a is i64`, `a is i64 as n` (E0222) and `!(a is none)` (E0224) on a plain `i64?`, which `a?` and `a? as n` spell |

@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a condition binding swallowed by an expression-form `unsafe`
+// Rejects: `q` read in the branch of `if unsafe p.q? as q` (E0233)
+//
+// `unsafe e` means `unsafe { e }`, so the `unsafe` takes the whole test and
+// `q` ends with it. This used to read as "undefined symbol `q`, did you mean
+// `p`?", which sent the reader looking for a typo (#2917).
+
+struct Inner { b: i64 }
+struct Outer { q: *Inner? }
+
+func get(p: *Outer) -> i64 {
+    if unsafe p.q? as q {
+        // ERROR: E0233 `q` is bound inside the `unsafe`
+        return unsafe q.b
+    }
+    return -1
+}
+
+func walk(p: *Outer) -> i64 {
+    mut n = 0
+    while unsafe p.q? as q {
+        // ERROR: E0233 `q` is bound inside the `unsafe`
+        n += unsafe q.b
+        return n
+    }
+    return n
+}
+
+// FIX: parentheses end the `unsafe` before the test
+func fixed(p: *Outer) -> i64 {
+    if (unsafe p.q)? as q { return unsafe q.b }
+    return -1
+}
+
+func main() {
+    mut i = Inner(b: 7)
+    mut o = Outer(q: &i)
+    println("{get(&o)} {walk(&o)} {fixed(&o)}")
+}

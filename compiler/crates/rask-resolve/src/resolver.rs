@@ -236,6 +236,13 @@ pub struct Resolver {
     /// resolved. Reading one there gets "only bound where the test held"
     /// rather than "undefined symbol".
     else_hidden_names: Vec<Vec<String>>,
+    /// Names bound by a test that an enclosing condition wrapped whole in
+    /// `unsafe` (`if unsafe p.q? as q`), each with that `unsafe`'s span,
+    /// while the branch the condition guards is resolved. The expression
+    /// form covers the whole test, so the names end inside it; reading one
+    /// in the branch gets "bound inside the `unsafe`" rather than
+    /// "undefined symbol".
+    unsafe_bound_names: Vec<Vec<(String, Span)>>,
 }
 
 impl Resolver {
@@ -295,6 +302,7 @@ impl Resolver {
             glob_imports: Vec::new(),
             used_names: HashSet::new(),
             else_hidden_names: Vec::new(),
+            unsafe_bound_names: Vec::new(),
         };
 
         resolver.register_builtins();
@@ -2944,11 +2952,13 @@ impl Resolver {
                 // the loop; each iteration binds them afresh.
                 self.scopes.push(ScopeKind::Block);
                 self.resolve_cond(cond, true);
+                self.unsafe_bound_names.push(self.names_bound_inside_unsafe(cond));
                 self.scopes.push(ScopeKind::Loop { label: label.clone() });
                 for s in body {
                     self.resolve_stmt(s);
                 }
                 self.scopes.pop();
+                self.unsafe_bound_names.pop();
                 self.scopes.pop();
             }
             StmtKind::WhileLet { label, pattern, expr, body } => {
@@ -3347,6 +3357,14 @@ impl Resolver {
             });
             return;
         }
+        let swallowed = self.unsafe_bound_names.iter().rev().flatten().find(|(n, _)| n == name);
+        if let Some((_, unsafe_span)) = swallowed {
+            self.errors.push(ResolveError {
+                kind: ResolveErrorKind::BoundInsideUnsafe { name: name.to_string(), unsafe_span: *unsafe_span },
+                span: expr.span,
+            });
+            return;
+        }
         let similar = rask_diagnostics::suggestions::closest(name, self.scopes.visible_names());
         self.errors.push(ResolveError {
             kind: ResolveErrorKind::UndefinedSymbol { name: name.to_string(), similar },
@@ -3557,7 +3575,9 @@ impl Resolver {
                 // else runs when a test failed, so they have no value there.
                 self.scopes.push(ScopeKind::Block);
                 self.resolve_cond(cond, true);
+                self.unsafe_bound_names.push(self.names_bound_inside_unsafe(cond));
                 self.resolve_expr(then_branch);
+                self.unsafe_bound_names.pop();
                 self.scopes.pop();
                 if let Some(else_br) = else_branch {
                     self.else_hidden_names.push(self.cond_binding_names(cond));
@@ -3933,6 +3953,31 @@ impl Resolver {
                 .filter(|n| !self.pattern_name_is_not_a_binding(n))
                 .collect(),
             ExprKind::IsPresent { binding: Some(name), .. } => vec![name.clone()],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The names bound by tests that `cond`'s `&&` chain wraps whole in
+    /// `unsafe`, each with that `unsafe`'s span. `unsafe e` means
+    /// `unsafe { e }` (mem.unsafe, expression form), so in
+    /// `if unsafe p.q? as q` the `unsafe` takes the whole `p.q? as q` and
+    /// `q` ends with it.
+    fn names_bound_inside_unsafe(&self, cond: &Expr) -> Vec<(String, Span)> {
+        match &cond.kind {
+            ExprKind::Binary { op: BinOp::And, left, right } => {
+                let mut names = self.names_bound_inside_unsafe(left);
+                names.extend(self.names_bound_inside_unsafe(right));
+                names
+            }
+            ExprKind::Unsafe { body } => body
+                .iter()
+                .filter_map(|s| match &s.kind {
+                    rask_ast::stmt::StmtKind::Expr(e) => Some(e),
+                    _ => None,
+                })
+                .flat_map(|e| self.cond_binding_names(e))
+                .map(|n| (n, cond.span))
+                .collect(),
             _ => Vec::new(),
         }
     }
