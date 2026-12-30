@@ -45,7 +45,7 @@ pub(super) fn contains_or(pattern: &Pattern) -> bool {
     match &pattern.kind {
         PatternKind::Or(_) => true,
         PatternKind::Constructor { fields, .. } | PatternKind::Tuple(fields) => fields.iter().any(contains_or),
-        PatternKind::Struct { fields, .. } => fields.iter().any(|(_, p)| contains_or(p)),
+        PatternKind::Struct { fields, .. } => fields.iter().any(|(_, _, p)| contains_or(p)),
         _ => false,
     }
 }
@@ -79,20 +79,20 @@ pub(super) fn expand_or(pattern: &Pattern) -> Vec<Pattern> {
     let rebuilt = |kind: PatternKind| Pattern::new(pattern.id, kind, pattern.span);
     match &pattern.kind {
         PatternKind::Or(alts) => alts.iter().flat_map(expand_or).collect(),
-        PatternKind::Constructor { name, fields, as_type } => product(fields.iter().map(expand_or).collect())
+        PatternKind::Constructor { name, fields, as_type, .. } => product(fields.iter().map(expand_or).collect())
             .into_iter()
-            .map(|fields| rebuilt(PatternKind::Constructor { name: name.clone(), fields, as_type: as_type.clone() }))
+            .map(|fields| rebuilt(PatternKind::Constructor { name: name.clone(), fields, as_type: as_type.clone(), name_span: rask_ast::Span::new(0, 0) }))
             .collect(),
         PatternKind::Tuple(fields) => product(fields.iter().map(expand_or).collect())
             .into_iter()
             .map(|fields| rebuilt(PatternKind::Tuple(fields)))
             .collect(),
-        PatternKind::Struct { name, fields, rest } => {
-            product(fields.iter().map(|(_, p)| expand_or(p)).collect())
+        PatternKind::Struct { name, fields, rest, name_span } => {
+            product(fields.iter().map(|(_, _, p)| expand_or(p)).collect())
                 .into_iter()
                 .map(|pats| {
-                    let fields = fields.iter().map(|(n, _)| n.clone()).zip(pats).collect();
-                    rebuilt(PatternKind::Struct { name: name.clone(), fields, rest: *rest })
+                    let fields = fields.iter().zip(pats).map(|((n, at, _), p)| (n.clone(), *at, p)).collect();
+                    rebuilt(PatternKind::Struct { name: name.clone(), fields, rest: *rest, name_span: *name_span })
                 })
                 .collect()
         }
@@ -842,7 +842,7 @@ impl<'a> MirLowerer<'a> {
             if let Some(idx) = enum_layout_id {
                 if let Some(layout) = self.ctx.enum_layouts.get(idx as usize) {
                     if let Some(variant) = layout.variants.iter().find(|v| v.name == variant_name) {
-                        for (field_name, field_pat) in fields {
+                        for (field_name, _, field_pat) in fields {
                             let tested = self.nested_needs_test(field_pat);
                             let binding = match &field_pat.kind {
                                 PatternKind::Ident(b) if !tested => Some(b),
@@ -1445,7 +1445,7 @@ impl<'a> MirLowerer<'a> {
         use rask_ast::expr::PatternKind;
         let mut reads: Vec<FieldRead> = Vec::new();
         let PatternKind::Struct { fields, .. } = &pattern.kind else { return reads };
-        for (field_name, field_pat) in fields {
+        for (field_name, _, field_pat) in fields {
             let Some((field_idx, field_layout)) = self.struct_field(val_ty, field_name) else {
                 continue;
             };
@@ -2224,7 +2224,7 @@ impl<'a> MirLowerer<'a> {
                     }
                 }
             }
-            PatternKind::Struct { name, fields, rest } => {
+            PatternKind::Struct { name, fields, rest, .. } => {
                 let named: Vec<(String, Type)> = match self.enum_variant_payload(ty, name) {
                     Some((Some(names), payload)) => names.into_iter().zip(payload).collect(),
                     Some((None, _)) => return,
@@ -2235,7 +2235,7 @@ impl<'a> MirLowerer<'a> {
                 };
                 let field_position =
                     |f: &str| DropPosition::Field { constructor: name.clone(), field: Some(f.to_string()), index: None };
-                for (field_name, pat) in fields {
+                for (field_name, _, pat) in fields {
                     let Some((_, t)) = named.iter().find(|(n, _)| n == field_name) else { continue };
                     if matches!(pat.kind, PatternKind::Wildcard) {
                         if linear(t) {
@@ -2247,7 +2247,7 @@ impl<'a> MirLowerer<'a> {
                 }
                 if *rest {
                     for (field_name, t) in &named {
-                        if linear(t) && !fields.iter().any(|(n, _)| n == field_name) {
+                        if linear(t) && !fields.iter().any(|(n, _, _)| n == field_name) {
                             push(out, field_position(field_name), t, pattern.span);
                         }
                     }
@@ -2340,7 +2340,7 @@ impl<'a> MirLowerer<'a> {
             }
             PatternKind::Struct { name, fields, .. } if self.enum_variant_payload(ty, name).is_none() => {
                 let Some(named) = self.struct_fields_of(ty) else { return };
-                for (field, pat) in fields {
+                for (field, _, pat) in fields {
                     if let Some((_, field_ty)) = named.iter().find(|(n, _)| n == field) {
                         self.bound_field_paths(pat, field_ty, &format!("{place}.{field}"), out);
                     }
@@ -2452,7 +2452,7 @@ impl<'a> MirLowerer<'a> {
                         None => return,
                     },
                 };
-                for (field_name, pat) in fields {
+                for (field_name, _, pat) in fields {
                     if let Some((_, field_ty)) = named.iter().find(|(n, _)| n == field_name) {
                         let field_mir = self.ctx.type_to_mir(field_ty);
                         self.pattern_binding_types(pat, &field_mir, field_ty, out);

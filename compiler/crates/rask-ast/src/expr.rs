@@ -62,7 +62,7 @@ pub enum ExprKind {
     Ident(String),
     /// A name with its type arguments written out: the callee of
     /// `make<i32>(x)`, the receiver of `Vec<i64>.new()`.
-    GenericName { name: String, type_args: Vec<crate::ty::TypeExpr> },
+    GenericName { name: String, name_span: Span, type_args: Vec<crate::ty::TypeExpr> },
     /// A type named by its declaration rather than by spelling: what a
     /// template copy writes for a type parameter used as an expression, the
     /// receiver of `T.zero()`. Always a `TypeExpr::Declared`, so a program
@@ -88,6 +88,7 @@ pub enum ExprKind {
     MethodCall {
         object: Box<Expr>,
         method: String,
+        method_span: Span,
         type_args: Option<Vec<crate::ty::TypeExpr>>,
         args: Vec<CallArg>,
     },
@@ -95,6 +96,7 @@ pub enum ExprKind {
     Field {
         object: Box<Expr>,
         field: String,
+        field_span: Span,
         /// Written out from comptime field access (`v.(f.name)`), which reads
         /// any non-private field, even another package's (encoding.md).
         reflected: bool,
@@ -111,6 +113,7 @@ pub enum ExprKind {
     OptionalField {
         object: Box<Expr>,
         field: String,
+        field_span: Span,
     },
     /// Index access
     Index {
@@ -198,6 +201,9 @@ pub enum ExprKind {
     /// Struct literal `Point(x: 1, y: 2)`
     StructLit {
         name: String,
+        /// Where the last segment of `name` is written: `Circle` in
+        /// `Shape.Circle(r: 1)`.
+        name_span: Span,
         /// `Ring<i64> { … }` writes them; empty otherwise.
         type_args: Vec<crate::ty::TypeExpr>,
         fields: Vec<FieldInit>,
@@ -375,6 +381,7 @@ pub enum ArgMode {
 pub struct CallArg {
     /// Named argument label (e.g., `timeout:` in `connect(timeout: 60)`).
     pub name: Option<String>,
+    pub name_span: Span,
     pub mode: ArgMode,
     pub expr: Expr,
 }
@@ -383,6 +390,7 @@ pub struct CallArg {
 #[derive(Debug, Clone)]
 pub struct FieldInit {
     pub name: String,
+    pub name_span: Span,
     pub value: Expr,
 }
 
@@ -690,6 +698,7 @@ pub enum PatternKind {
     /// Constructor `Name(patterns...)`
     Constructor {
         name: String,
+        name_span: Span,
         fields: Vec<Pattern>,
         /// A package's rename gave a struct this spelling a new name, and an
         /// enum in the package has a variant of this one. The pattern means
@@ -701,7 +710,9 @@ pub enum PatternKind {
     /// Struct or named-variant pattern `Name(field: pattern, ..)`
     Struct {
         name: String,
-        fields: Vec<(String, Pattern)>,
+        name_span: Span,
+        /// Each field's name, where it is written, and its pattern.
+        fields: Vec<(String, Span, Pattern)>,
         rest: bool,
     },
     /// Tuple pattern `(a, b, c)`
@@ -723,17 +734,22 @@ pub enum PatternKind {
 }
 
 impl Pattern {
-    /// `x as px` inside `Point(…)`: field `x`, bound as `px`.
+    /// `x as px` inside `Point(…)`: field `x`, where it is written, bound as
+    /// `px`, where that is written. The binding is the pattern's last token,
+    /// so its span is the pattern's tail.
     ///
     /// It parses as a type pattern because in a positional variant
     /// `Value(string as s)` is one. Whoever knows the variant takes its fields
     /// by name reads it as a field rename instead.
-    pub fn as_field_rename(&self) -> Option<(&str, &str)> {
+    pub fn as_field_rename(&self) -> Option<(&str, Span, &str, Span)> {
         match &self.kind {
             PatternKind::TypePat {
-                ty: crate::ty::TypeExpr::Named { path, args },
+                ty: crate::ty::TypeExpr::Named { path, args, at },
                 binding: Some(binding),
-            } if path.len() == 1 && args.is_empty() => Some((path[0].as_str(), binding.as_str())),
+            } if path.len() == 1 && args.is_empty() => {
+                let start = self.span.end.saturating_sub(binding.len()).max(self.span.start);
+                Some((path[0].as_str(), at.0, binding.as_str(), Span { start, ..self.span }))
+            }
             _ => None,
         }
     }
@@ -758,7 +774,7 @@ impl Pattern {
                 }
             }
             PatternKind::Struct { fields, .. } => {
-                for (_, pat) in fields {
+                for (_, _, pat) in fields {
                     pat.collect_bound_names(out);
                 }
             }

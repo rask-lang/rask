@@ -111,6 +111,13 @@ pub fn is_module(name: &str) -> bool {
     module_names().binary_search(&name).is_ok()
 }
 
+/// True when naming `name.x` without `import name` is a missing import.
+/// `cfg` is the exception: `comptime` provides it unimported (CT11), so
+/// "import cfg" would be advice that leads nowhere.
+pub fn qualifier_needs_import(name: &str) -> bool {
+    name != "cfg" && is_module(name)
+}
+
 /// What a module brings into scope.
 #[derive(Debug, Default)]
 pub struct ModuleExports {

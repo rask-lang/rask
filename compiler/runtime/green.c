@@ -276,6 +276,9 @@ struct GreenScheduler {
     int              wakefd;
     atomic_int       poller_taken;
     atomic_int       io_waiters;
+    // When a worker last looked at the sockets, so busy workers look about
+    // once per BUSY_POLL_NS between them rather than once per task.
+    _Atomic int64_t  last_poll_ns;
     atomic_int       shutdown;
 
     // Sleeping tasks, unsorted: a wake is a scan, and a program that sleeps
@@ -285,6 +288,11 @@ struct GreenScheduler {
     // Deadlines on a wait key (`park_on_until`): due, the key is notified.
     struct KeyTimer *key_timers;
     atomic_int       timer_count;   // both lists
+    // No pending deadline on either list is earlier than this (INT64_MAX:
+    // none). Lowered when a timer is added, recomputed by each scan, left
+    // alone when one is removed, so it may be early but never late. Lets a
+    // busy worker skip the scan and its lock until something is due.
+    _Atomic int64_t  timers_due_ns;
 
     // Shutdown barrier: the scope's thread waits here
     pthread_mutex_t  done_lock;
@@ -556,11 +564,22 @@ typedef struct KeyTimer {
     struct KeyTimer *next;
 } KeyTimer;
 
+// Under timers_lock: a timer due at `at` was just listed.
+static void timers_due_lower(GreenScheduler *s, int64_t at) {
+    if (at < atomic_load_explicit(&s->timers_due_ns, memory_order_relaxed))
+        atomic_store_explicit(&s->timers_due_ns, at, memory_order_release);
+}
+
 // Wake every sleeper whose deadline has passed, and notify every key whose
 // deadline has; returns the nearest deadline still pending, or 0.
 static int64_t fire_timers(GreenScheduler *s) {
     if (atomic_load_explicit(&s->timer_count, memory_order_acquire) == 0) return 0;
     int64_t now = now_ns();
+    // Nothing due yet: skip the scan. Busy workers come here on every task
+    // switch, and with thousands of sleepers the scan under one lock is what
+    // they would pay each time.
+    int64_t due_at = atomic_load_explicit(&s->timers_due_ns, memory_order_acquire);
+    if (now < due_at) return due_at == INT64_MAX ? 0 : due_at;
     int64_t next = 0;
     GreenTask *due = NULL;
     // Keys are copied out under the lock: the timers themselves belong to
@@ -598,6 +617,9 @@ static int64_t fire_timers(GreenScheduler *s) {
             klink = &k->next;
         }
     }
+    // A batch left some due: their deadlines are already in `next`, so the
+    // next look scans again.
+    atomic_store_explicit(&s->timers_due_ns, next ? next : INT64_MAX, memory_order_release);
     pthread_mutex_unlock(&s->timers_lock);
     while (due) {
         GreenTask *t = due;
@@ -847,6 +869,7 @@ static int netpoll(GreenScheduler *s, int timeout_ms) {
     if (s->epfd < 0) return 0;
     struct epoll_event evs[64];
     int n = epoll_wait(s->epfd, evs, 64, timeout_ms);
+    atomic_store_explicit(&s->last_poll_ns, now_ns(), memory_order_relaxed);
     int fired = 0;
     for (int i = 0; i < n; i++) {
         if (evs[i].data.u64 == WAKE_TAG) {
@@ -891,6 +914,28 @@ static GreenTask *find_work(GreenScheduler *s, Worker *w) {
     return tq_pop(&w->preempted);
 }
 
+#define BUSY_POLL_NS (1000000LL)
+
+// Deadlines and sockets, looked at on every trip through the worker loop and
+// not only when it runs dry. A preempted task always leaves something to run,
+// so with every worker busy a sleeper or a ready socket used to wait until the
+// busy tasks finished: `time.sleep(20ms)` beside two 1s loops on one worker
+// woke after a second (#2752). Timers cost an atomic load or two until one is
+// due.
+// Sockets cost a syscall, so only when some task waits on one, nobody is
+// already in `epoll_wait` as the poller, and nobody looked in the last
+// BUSY_POLL_NS.
+static int64_t service_wakeups(GreenScheduler *s) {
+    int64_t next_timer = fire_timers(s);
+    if (s->epfd >= 0 &&
+        atomic_load_explicit(&s->io_waiters, memory_order_relaxed) > 0 &&
+        !atomic_load_explicit(&s->poller_taken, memory_order_relaxed) &&
+        now_ns() - atomic_load_explicit(&s->last_poll_ns, memory_order_relaxed) >= BUSY_POLL_NS) {
+        netpoll(s, 0);
+    }
+    return next_timer;
+}
+
 static void *worker_entry(void *arg) {
     rask_fp_reset();
     Worker *w = (Worker *)arg;
@@ -905,6 +950,7 @@ static void *worker_entry(void *arg) {
     int idle_spins = 0;
 
     while (!atomic_load_explicit(&s->shutdown, memory_order_acquire)) {
+        int64_t next_timer = service_wakeups(s);
         GreenTask *task = find_work(s, w);
         if (task) {
             idle_spins = 0;
@@ -912,8 +958,6 @@ static void *worker_entry(void *arg) {
             run_task(s, w, task);
             continue;
         }
-
-        int64_t next_timer = fire_timers(s);
 
         if (netpoll(s, 0) > 0) {
             idle_spins = 0;
@@ -995,13 +1039,13 @@ static void sim_worker_entry(void *arg) {
 
     while (!atomic_load_explicit(&s->shutdown, memory_order_acquire)) {
         rask_sim_point();
+        int64_t next_timer = fire_timers(s);
         GreenTask *task = find_work(s, w);
         if (task) {
             atomic_fetch_add_explicit(&w->runs, 1, memory_order_relaxed);
             run_task(s, w, task);
             continue;
         }
-        int64_t next_timer = fire_timers(s);
         if (atomic_load_explicit(&w->inbox.len, memory_order_acquire) != 0 ||
             atomic_load_explicit(&s->global.len, memory_order_acquire) != 0 ||
             atomic_load_explicit(&s->shutdown, memory_order_acquire)) {
@@ -1053,6 +1097,7 @@ void rask_runtime_init(int64_t worker_count) {
     atomic_init(&s->active_tasks, 0);
     atomic_init(&s->shutdown, 0);
     atomic_init(&s->timer_count, 0);
+    atomic_init(&s->timers_due_ns, INT64_MAX);
     pthread_mutex_init(&s->timers_lock, NULL);
     pthread_mutex_init(&s->done_lock, NULL);
     pthread_cond_init(&s->done_cond, NULL);
@@ -1077,6 +1122,7 @@ void rask_runtime_init(int64_t worker_count) {
     // Without epoll (or an eventfd to wake the poller) a task waiting on a
     // socket blocks its worker instead of parking; everything else still works.
     atomic_init(&s->poller_taken, 0);
+    atomic_init(&s->last_poll_ns, 0);
     atomic_init(&s->io_waiters, 0);
     // Sim's sockets aren't the kernel's, so there is nothing to poll.
     s->epfd = under_sim() ? -1 : epoll_create1(EPOLL_CLOEXEC);
@@ -1384,6 +1430,7 @@ static void key_timer_add(GreenScheduler *s, KeyTimer *k, const void *key, int64
     pthread_mutex_lock(&s->timers_lock);
     k->next = s->key_timers;
     s->key_timers = k;
+    timers_due_lower(s, at);
     atomic_fetch_add_explicit(&s->timer_count, 1, memory_order_release);
     pthread_mutex_unlock(&s->timers_lock);
     for (int i = 0; i < s->worker_count; i++) worker_wake(&s->workers[i]);
@@ -1557,6 +1604,7 @@ int rask_fiber_sleep_ns(int64_t ns) {
     atomic_store_explicit(&t->park, PARK_PARKING, memory_order_release);
     t->timer_next = s->timers;
     s->timers = t;
+    timers_due_lower(s, t->wake_at_ns);
     atomic_fetch_add_explicit(&s->timer_count, 1, memory_order_release);
     pthread_mutex_unlock(&s->timers_lock);
     // A sleeping worker may be waiting longer than this timer.

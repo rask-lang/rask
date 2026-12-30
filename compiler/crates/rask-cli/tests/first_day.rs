@@ -444,6 +444,19 @@ fn heap_needs_its_import_and_discard_is_a_use() {
     assert!(bare.all().contains("import memory.Heap"), "{bare:?}");
 }
 
+/// #2717: `type Id = i64 implements Reader` needs `import io.Reader` like
+/// `Pt implements Reader` does, and is a use of it. Before, it compiled
+/// without the import and, with it, warned that the import was unused.
+#[test]
+fn newtype_implements_needs_its_import_and_uses_it() {
+    let body = "type Id = i64 implements Reader\n\nfunc main() {\n    println(\"x\")\n}\n";
+    let run = check_program(&format!("import io.Reader\n\n{body}"));
+    assert!(!run.all().contains("W0201"), "the import is used:\n{run:?}");
+    let bare = check_program(body);
+    assert_ne!(bare.code, 0, "{bare:?}");
+    assert!(bare.all().contains("import io"), "{bare:?}");
+}
+
 /// In a package build a dependency's names reach the resolver renamed
 /// (`libpkg.twice` arrives as `twice_libpkg`), so the import's own name never
 /// shows up. The first W1 called every package import unused. A use through
@@ -597,6 +610,27 @@ fn a_glob_import_warns_with_a_code_and_a_location() {
     let all = run.all();
     assert_eq!(all.matches("W0202").count(), 1, "{run:?}");
     assert!(all.contains("glob import `import libpkg.*`"), "{run:?}");
+}
+
+/// A type written through a package must be one of the package's public
+/// members. `libpkg.Nope` used to pass the check unremarked.
+#[test]
+fn a_type_the_package_lacks_is_reported_at_the_parameter() {
+    let lib = "public struct Dog {\n    public age: i64\n}\n\nstruct Hidden {\n    n: i64\n}\n";
+    let main = |ty: &str| format!("import libpkg\n\nfunc f(p: libpkg.{ty}) -> i64 {{\n    return 0\n}}\n\nfunc main() {{\n    println(\"{{f}}\")\n}}\n");
+    let run = check_with_libpkg(lib, &main("Dog"));
+    assert!(!run.all().contains("E0227"), "{run:?}");
+    for (missing, message) in [
+        ("Nope", "error[E0227]: package `libpkg` has no public `Nope`"),
+        ("Hidden", "error[E0877]: `Hidden` is private to `libpkg`"),
+    ] {
+        let run = check_with_libpkg(lib, &main(missing));
+        assert_ne!(run.code, 0, "{run:?}");
+        let all = run.all();
+        assert_eq!(all.matches("error[").count(), 1, "{run:?}");
+        assert!(all.contains(message), "{run:?}");
+        assert!(all.contains("main.rk:3:8"), "{run:?}");
+    }
 }
 
 /// A dependency's public const is a comptime constant too, so it can fill an
