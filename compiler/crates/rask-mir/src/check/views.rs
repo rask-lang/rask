@@ -2553,12 +2553,19 @@ fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<Lo
     }
     // A name given a new value later (`mut x = o!`, then `x = mk(0)`) holds
     // whichever it was given last, so only a temporary joins its paths. A
-    // name given one value holds what that value holds: `let x = o ?? h.b`
-    // holds `o`'s payload or `h.b` (#2873).
+    // name given one value that reads borrowed storage holds what that
+    // value holds: `let x = o ?? h.b` with a borrowed `h` is a view of
+    // `h.b` (#2873). When every side moved in whole, the name owns what it
+    // holds, and a field taken from it is taken from it, not from `h`:
+    // otherwise a second `x.items` read what the first had handed on.
     if named {
         if let [MirRValue::Use(MirOperand::Local(s))] = defs[..] {
             if func.locals.get(*s).is_some_and(|x| x.name.is_none()) {
-                collect_handed_parts(frame, *s, seen, out);
+                let mut held = Vec::new();
+                collect_handed_parts(frame, *s, seen, &mut held);
+                if held.iter().any(|(_, r, through)| *through || !owns_parts(frame, r.root)) {
+                    out.extend(held);
+                }
             }
         }
         return;
