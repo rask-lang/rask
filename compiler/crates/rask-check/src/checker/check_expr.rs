@@ -5900,7 +5900,23 @@ impl TypeChecker {
                 if self.lookup_local(name).is_none() =>
             {
                 let id = *id;
-                self.static_receiver(id, object.written_type_args(), object.span)
+                // Arguments written after a method that has none of its own
+                // spell the type's: `Bag.new<i64>()` is `Bag<i64>.new()`, as
+                // `Vec.new<i64>()` is. Left to the method, they bound nothing
+                // and the receiver's `T` stayed open (#2935).
+                let spelled_after = type_args.filter(|_| {
+                    object.written_type_args().is_empty()
+                        && !self.declared_type_params(id).is_empty()
+                        && self.method_takes_no_type_params(id, method)
+                });
+                let written = match spelled_after {
+                    Some(after) => {
+                        self.written_method_type_args.remove(&call_id);
+                        after
+                    }
+                    None => object.written_type_args(),
+                };
+                self.static_receiver(id, written, object.span)
                     .unwrap_or(obj_ty)
             }
             _ => obj_ty,

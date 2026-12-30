@@ -76,6 +76,7 @@ struct RaskTask {
     int             counted_detached;  // in detached_outstanding
 
     int64_t      task_id;        // ctrl.panic/F1
+    int64_t      test_run;       // the test that spawned it (test.c)
 
     // The task's place in the sim scheduler (sim.c), or NULL outside sim.
     void        *sim;
@@ -128,7 +129,11 @@ RaskTask *rask_task_new(void) {
     // would free. That is #1223: `closure_base` was added to this struct and
     // the pooled path never set it, so the release freed garbage and ran drop
     // glue on it.
-    *t = (RaskTask){ .task_id = rask_next_task_id(), .wake_pipe = { -1, -1 } };
+    *t = (RaskTask){
+        .task_id = rask_next_task_id(),
+        .test_run = rask_test_run_here(),
+        .wake_pipe = { -1, -1 },
+    };
     atomic_init(&t->refcount, 2);  // handle + runner
     atomic_init(&t->status, RASK_TASK_RUNNING);
     atomic_init(&t->cancel_flag, 0);
@@ -208,6 +213,10 @@ int64_t rask_task_id(RaskTask *t) {
 
 void rask_task_set_current(RaskTask *t) {
     current_task = t;
+}
+
+int64_t rask_task_test_run(void) {
+    return current_task ? current_task->test_run : -1;
 }
 
 

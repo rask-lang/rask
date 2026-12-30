@@ -71,6 +71,19 @@ fn link_deleted_diagnostic(
             .with_fix("read what you need before the element is replaced, or keep the rack out of the container until the last read")
             .with_why("a rack owns its nodes, so freeing it frees them all. Where a rack moved into a vector sits is followed through pushes, pops, and inserts, removes and writes at constant indexes; past any other call, or at an index known only at run time, it may be the element freed [mem.racks/RK9]");
     }
+    if matches!(reason, MoveReason::LinkOwnerDeleted) {
+        let primary = if maybe {
+            format!("`{}` is dead on at least one path reaching here", name)
+        } else {
+            format!("`{}` names a freed node", name)
+        };
+        return Diagnostic::error(format!("`{}` points into a rack that lived in a deleted node — use after free", name))
+            .with_code("E0328")
+            .with_primary(use_span, primary)
+            .with_secondary(deleted_at, format!("this deletes the node holding the rack `{}` points into, and the rack goes with it", name))
+            .with_fix("read what you need before the delete, or take the node out with `take` to keep its racks")
+            .with_why("a node owns the racks in its fields, so deleting it frees them and every node in them, and a link into one would point at freed memory [mem.racks/RK9]");
+    }
     if matches!(reason, MoveReason::LinkRackFreed) {
         let primary = if maybe {
             format!("`{}` is dead on at least one path reaching here", name)
@@ -1222,7 +1235,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         ),
                         format!("use `{}` before the line that consumes it, or not at all", name),
                     ),
-                    MoveReason::LinkDeleted | MoveReason::LinkRevoked | MoveReason::LinkRackLeft | MoveReason::LinkRackFreed | MoveReason::LinkRackOutOfScope | MoveReason::LinkElementFreed => (
+                    MoveReason::LinkDeleted | MoveReason::LinkRevoked | MoveReason::LinkRackLeft | MoveReason::LinkRackFreed | MoveReason::LinkRackOutOfScope | MoveReason::LinkElementFreed | MoveReason::LinkOwnerDeleted => (
                         // Unreachable — the guarded arms above handle them.
                         format!("`{}` names a deleted node", name),
                         "read the node before deleting it".to_string(),
@@ -2684,6 +2697,10 @@ fn kept_whole_note(kept: &crate::check::error::KeptWhole, root: &str, path: &str
         KeptWhole::Heap => format!("`{root}` is a `Heap`: its payload moves out only by `mut x = *{root}`"),
         KeptWhole::HeapResource { ty } => format!(
             "`{root}` is a `Heap` of `{ty}`, which has to be consumed, and nothing takes a value back out of a `Heap`"
+        ),
+        KeptWhole::Node => format!(
+            "`{root}` is a link: `{path}` is the node's own field, and the rack \
+             still holds the node and frees the field with it"
         ),
         KeptWhole::Other => return None,
     })

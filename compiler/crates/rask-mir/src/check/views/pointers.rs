@@ -52,6 +52,12 @@ pub enum Via {
 /// stores a new one over (`self.base = realloc(…)`).
 pub type PointerStores = HashMap<FuncId, BTreeSet<usize>>;
 
+/// For each function with a body, `(into, from, via)`: the pointers that
+/// parameter `from` reaches (as [`Via`] says) may end up in the caller's
+/// memory that parameter `into` reaches, as `put(mutate out, p)` pushing
+/// `p` into `out` does.
+pub type PointerKeeps = HashMap<FuncId, BTreeSet<(usize, usize, Via)>>;
+
 /// What the pointer check knows of the functions a body calls.
 #[derive(Clone, Copy)]
 pub(super) struct Known<'a> {
@@ -59,6 +65,7 @@ pub(super) struct Known<'a> {
     pub stores: &'a PointerStores,
     pub bodies: &'a HashSet<FuncId>,
     pub returns: &'a PointerReturns,
+    pub keeps: &'a PointerKeeps,
     pub modes: &'a Modes,
     pub fields: &'a crate::FieldTypes,
 }
@@ -669,6 +676,24 @@ impl<'f, 'a> Walk<'f, 'a> {
                         state.into.entry(to).or_default().extend(kept);
                     }
                 }
+                // `put(mutate out, &y)` with `put` pushing its pointer into
+                // `out`: the caller's `out` keeps `&y`, as for `out.push(&y)`.
+                let flows = callee.func_id().and_then(|id| self.known.keeps.get(&id));
+                for &(d, s, via) in flows.into_iter().flatten() {
+                    let (Some(MirOperand::Local(into)), Some(MirOperand::Local(from))) = (args.get(d), args.get(s)) else { continue };
+                    let kept = match via {
+                        Via::Storage => self.through_arg(state, *from),
+                        Via::Passed => self.passed_arg(state, *from),
+                    };
+                    if kept.is_empty() {
+                        continue;
+                    }
+                    let to = self.root(*into).unwrap_or(*into);
+                    if func.params.iter().any(|p| p.id == to) {
+                        report(Event::Stored { param: to, to: kept.clone(), at: stmt.span });
+                    }
+                    state.into.entry(to).or_default().extend(kept);
+                }
             }
             _ => {}
         }
@@ -760,26 +785,43 @@ pub(super) fn stores_of(frames: &[Frame], known: &Known) -> PointerStores {
     }
 }
 
-/// Which parameters each function's returned pointers can point into,
-/// worked out over the calls between bodies from "none", so recursion
-/// settles on what some path actually returns.
-pub(super) fn returns_of(frames: &[Frame], known: &Known) -> PointerReturns {
+/// Which parameters each function's returned pointers can point into, and
+/// which parameters' pointers it stores into a caller's memory reached
+/// through another parameter, worked out over the calls between bodies
+/// from "none", so recursion settles on what some path actually does.
+pub(super) fn flows_of(frames: &[Frame], known: &Known) -> (PointerReturns, PointerKeeps) {
     let mut returns = PointerReturns::new();
-    let frames: Vec<&Frame> = frames.iter().filter(|f| may_hold(Some(&f.func.ret_ty), known.fields)).collect();
+    let mut keeps = PointerKeeps::new();
+    let frames: Vec<&Frame> = frames
+        .iter()
+        .filter(|f| may_hold(Some(&f.func.ret_ty), known.fields) || f.func.params.len() >= 2)
+        .collect();
     loop {
         let mut changed = false;
         for frame in &frames {
-            let known = Known { returns: &returns, ..*known };
+            let known = Known { returns: &returns, keeps: &keeps, ..*known };
             let walk = Walk::new(frame, &known);
+            let params = &frame.func.params;
+            let index = |l: LocalId| params.iter().position(|p| p.id == l);
             let mut from = Pointees::new();
-            walk.run(&mut |e| {
-                if let Event::Returned { to, .. } = e {
-                    from.extend(to);
+            let mut kept: BTreeSet<(usize, usize, Via)> = BTreeSet::new();
+            walk.run(&mut |e| match e {
+                Event::Returned { to, .. } => from.extend(to),
+                Event::Stored { param, to, .. } => {
+                    let Some(d) = index(param) else { return };
+                    for p in to {
+                        let (q, via) = match p {
+                            Pointee::Arg(q) => (q, Via::Passed),
+                            p => (p.var(), Via::Storage),
+                        };
+                        if let Some(s) = index(q).filter(|s| *s != d) {
+                            kept.insert((d, s, via));
+                        }
+                    }
                 }
+                _ => {}
             });
-            let params: BTreeSet<(usize, Via)> = frame
-                .func
-                .params
+            let answered: BTreeSet<(usize, Via)> = params
                 .iter()
                 .enumerate()
                 .filter_map(|(i, p)| {
@@ -792,13 +834,17 @@ pub(super) fn returns_of(frames: &[Frame], known: &Known) -> PointerReturns {
                     }
                 })
                 .collect();
-            if !params.is_empty() && returns.get(&frame.func.id) != Some(&params) {
-                returns.insert(frame.func.id, params);
+            if !answered.is_empty() && returns.get(&frame.func.id) != Some(&answered) {
+                returns.insert(frame.func.id, answered);
+                changed = true;
+            }
+            if !kept.is_empty() && keeps.get(&frame.func.id) != Some(&kept) {
+                keeps.insert(frame.func.id, kept);
                 changed = true;
             }
         }
         if !changed {
-            return returns;
+            return (returns, keeps);
         }
     }
 }

@@ -16,6 +16,12 @@ struct Plain {
     v: i64,
 }
 
+extend Box2<T> {
+    func make(take v: T) -> Box2<T> {
+        return Box2(v: v)
+    }
+}
+
 enum Slot<T> {
     Empty
     Full(T)
@@ -79,6 +85,10 @@ func main() {
 
     // ERROR: `Vec` takes 1 type argument, found 2 [E0885]
     let v = Vec<i64, i64>.new()
+
+    // Written after a method with none of its own, they're the type's (#2935).
+    // ERROR: `Box2` takes 1 type argument, found 2 [E0885]
+    let m = Box2.make<i64, string>(1)
 
     // ERROR: `Box2` takes 1 type argument, found 2 [E0885]
     let c = |q: Box2<i64, i64>| 0

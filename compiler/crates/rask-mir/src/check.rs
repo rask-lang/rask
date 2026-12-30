@@ -288,6 +288,9 @@ pub enum LinkLoss {
     /// Its rack was moved into a container, and an element taken out of
     /// that container at an index or key not provably another was freed.
     ElementFreed,
+    /// Its rack lived inside a node that was deleted: a field of it, or a
+    /// rack moved into the value that became the node.
+    OwnerDeleted,
 }
 
 /// One thing the check found wrong.
