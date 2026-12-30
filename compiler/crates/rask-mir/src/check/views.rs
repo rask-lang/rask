@@ -1370,12 +1370,19 @@ impl<'a> Frame<'a> {
     /// bound to a place: `with arr[1] as e` and `for mutate e in arr` on a
     /// fixed array bind `e` to the element where it sits, so `e.v = …`
     /// writes `arr`'s bytes and a view of `arr[1].v` taken before the block
-    /// sees it (#3049). Anything else is `r` itself.
+    /// sees it (#3049). The place can be inside another binding (`with
+    /// arr[1] as o { with o.bs[0] as e { … } }`), so this follows each
+    /// binding out to a root that isn't one. Anything else is `r` itself.
     fn unbound(&self, r: Region) -> Region {
-        match self.place_bound.get(&r.root) {
-            Some(&a) if self.places.contains_key(&a) => self.handed(a, r.block, r.off, r.len),
-            _ => r,
+        let mut r = r;
+        let mut seen = HashSet::new();
+        while let Some(&a) = self.place_bound.get(&r.root).filter(|a| self.places.contains_key(a)) {
+            if !seen.insert(r.root) {
+                break;
+            }
+            r = self.handed(a, r.block, r.off, r.len);
         }
+        r
     }
 
     /// `pointee`, when `reach` allows it, as `written_if`.

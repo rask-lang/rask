@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // A `with` or `for mutate` binding on a fixed array is the element where it
 // sits: writing through it writes the array, so a view of the element's
-// field taken before the block sees the write (#3049).
+// field taken before the block sees the write (#3049). A binding can sit
+// inside another one (`for mutate row in arr { for mutate e in row }`): the
+// write still lands in `arr`.
 import memory.Heap
 
 struct Big { a: i64, v: Vec<i64> }
 struct Hold { hs: [Big; 2] }
+struct Outer { bs: [Big; 2] }
 
 func big(n: i64) -> Big {
     return Big(a: n, v: Vec.from([n]))
@@ -42,8 +45,34 @@ func array_in_box(i: i64) {
     println("{x[0]}")
 }
 
+func nested_for_mutate() {
+    mut arr = [[big(1), big(2)], [big(3), big(4)]]
+    let x = arr[1][0].v
+    for mutate row in arr {
+        for mutate e in row {
+            // ERROR: `arr[1]` written while `x` views one of its elements [E0958]
+            e.v = Vec.from([9])
+        }
+    }
+    println("{x[0]}")
+}
+
+func for_mutate_in_with() {
+    mut arr = [Outer(bs: [big(1), big(2)]), Outer(bs: [big(3), big(4)])]
+    let x = arr[1].bs[0].v
+    with arr[1] as o {
+        for mutate e in o.bs {
+            // ERROR: `arr[1].bs` written while `x` views one of its elements [E0958]
+            e.v = Vec.from([9])
+        }
+    }
+    println("{x[0]}")
+}
+
 func main() {
     with_block()
     for_mutate()
     array_in_box(1)
+    nested_for_mutate()
+    for_mutate_in_with()
 }
