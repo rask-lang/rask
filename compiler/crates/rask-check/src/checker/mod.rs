@@ -257,6 +257,9 @@ pub struct TypeChecker {
     /// MN2: where each method name on a type was first defined by a block in
     /// this program, so a second block defining it is reported as a duplicate.
     pub(super) declared_methods: HashMap<(rask_types::TypeId, String), (rask_ast::Span, Option<String>)>,
+    /// The `declared_methods` the compiler wrote for a `@binary` struct
+    /// (type.binary/G1–G3), so writing one again says that, not "two blocks".
+    pub(super) binary_methods: std::collections::HashSet<(rask_types::TypeId, String)>,
     pub(super) reported_ambiguous_conformances:
         std::collections::HashSet<(rask_types::TypeId, String, String)>,
     /// Current function's return type (for checking return statements).
@@ -822,12 +825,13 @@ pub struct TypeChecker {
     /// Method calls whose receiver was still an inference variable when solving
     /// finished — retried after literal defaults land (`retry_deferred_methods`).
     pub(super) deferred_methods: Vec<TypeConstraint>,
-    /// The type parameters and bounds in scope where a put-off method call
-    /// was written, keyed by the call. A retry can run after the checker has
-    /// left that function, and then `T` would mean nothing: `inner(xs) + x`
-    /// in a `T: Numeric` generic, where `inner`'s result is only known once
-    /// its copy is checked, came back "no method `add` on `T`" (#2587).
-    pub(super) deferred_method_scopes: HashMap<NodeId, std::rc::Rc<resolve::GenericScope>>,
+    /// The type parameters and bounds in scope where a put-off method call or
+    /// `for` source was written, keyed by its node. A retry can run after the
+    /// checker has left that function, and then `T` would mean nothing:
+    /// `inner(xs) + x` in a `T: Numeric` generic came back "no method `add` on
+    /// `T`" (#2587), and `for x in f(item)` with `f` a closure parameter
+    /// slipped past "`T` can't be iterated" (#3002).
+    pub(super) deferred_scopes: HashMap<NodeId, std::rc::Rc<resolve::GenericScope>>,
     /// Field accesses and `for` items whose receiver or source was still open
     /// when the leftovers pass ran — a closure parameter, or the result of a
     /// call that itself deferred, which settle later.
@@ -949,6 +953,7 @@ impl TypeChecker {
             conformance_disambiguation: HashMap::new(),
             conformance_interfaces: HashMap::new(),
             declared_methods: HashMap::new(),
+            binary_methods: std::collections::HashSet::new(),
             reported_ambiguous_conformances: std::collections::HashSet::new(),
             types,
             ctx: InferenceContext::new(),
@@ -1104,7 +1109,7 @@ impl TypeChecker {
             pending_comptime_field_names: Vec::new(),
             type_param_static_calls: std::collections::HashSet::new(),
             deferred_methods: Vec::new(),
-            deferred_method_scopes: HashMap::new(),
+            deferred_scopes: HashMap::new(),
             deferred_shapes: Vec::new(),
             pending_index: Vec::new(),
             pending_lane_index: Vec::new(),

@@ -2127,6 +2127,7 @@ fn error_decode_malformed() {
         "`decode` is written with `self`",
         "`decode` takes 2 parameters, it needs one",
         "the parameter is `mutate` or `take`",
+        "write the parameter plain, `func decode(raw: i64)",
         "`decode` returns `NoReject`, it needs to return `NoReject or SomeError`",
         "`Opaque` can't be decoded, so nothing can read it from the input",
         "`Boxed<T>` is generic",
@@ -5902,9 +5903,9 @@ fn a_task_bound_closure_is_refused_at_spawn() {
     for (file, line) in [
         ("spawn_generic_closure_empty_vec.rk", 25),
         ("spawn_generic_closure_none_link.rk", 31),
-        ("spawn_generic_method_closure.rk", 34),
+        ("spawn_generic_method_closure.rk", 36),
         ("spawn_generic_tuple_header_closure.rk", 36),
-        ("spawn_generic_nested_header_closure.rk", 34),
+        ("spawn_generic_nested_header_closure.rk", 35),
         ("spawn_generic_fn_value_apply.rk", 31),
     ] {
         for mode in ["--interp", "--native"] {

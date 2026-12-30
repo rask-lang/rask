@@ -2496,6 +2496,17 @@ impl ToDiagnostic for crate::TypeError {
                     }
                     _ => None,
                 };
+                // A type parameter is one value of an unknown type; a body
+                // that walks it wants the collection's type.
+                let param_fix = match shape {
+                    crate::checker::NotIterableShape::TypeParam { source } => {
+                        let name = source.as_deref().unwrap_or("items");
+                        Some(format!(
+                            "take the collection, not one value: `{name}: Vec<{ty}>`, or `{name}: Sequence<{ty}>` for any walkable source"
+                        ))
+                    }
+                    _ => None,
+                };
                 diag = match ty.as_str() {
                     // A string is a sequence, just not of itself.
                     "string" => diag.with_fix("ask for the elements: `for c in s.chars()`"),
@@ -2503,6 +2514,7 @@ impl ToDiagnostic for crate::TypeError {
                     _ if is_number => diag.with_fix("count with a range: `for i in 0..n`"),
                     // A box isn't walked through; its payload is.
                     _ if heap_fix.is_some() => diag.with_fix(heap_fix.unwrap_or_default()),
+                    _ if param_fix.is_some() => diag.with_fix(param_fix.unwrap_or_default()),
                     // A channel end has no elements to walk: you ask it for
                     // the next value, and it tells you when the channel closed.
                     _ if *shape == crate::checker::NotIterableShape::ChannelEnd => diag.with_fix(
@@ -2738,10 +2750,10 @@ impl ToDiagnostic for crate::TypeError {
                             "an encode is `self` and nothing else. What it returns is what gets written\n\n  func encode(self) -> Wire { … }".to_string(),
                         ),
                     },
-                    P::NotPlain => match hook {
+                    P::NotPlain { wire } => match hook {
                         WireHook::Decode => (
                             "the parameter is `mutate` or `take`".to_string(),
-                            "write the parameter plain, `raw: u16`. The decoder built the value, so it is the one that releases it after `decode` answers".to_string(),
+                            format!("write the parameter plain, `func decode(raw: {}) -> …`. The decoder built the value, so it is the one that releases it after `decode` answers", wire.as_deref().unwrap_or("Wire")),
                         ),
                         WireHook::Encode => (
                             "`self` is `mutate` or `take`".to_string(),
@@ -3024,6 +3036,15 @@ impl ToDiagnostic for crate::TypeError {
                     .with_secondary(*first, "first defined here")
                     .with_fix(format!("a type has one `{m}`. If both interfaces want the same `{m}`, define it once and leave it out of the other block. If they want different ones, rename the method in the interface you own, or conform a nominal type of your own instead: `type … = {t}`", m = method, t = ty))
                     .with_why("a type has one method per name (type.generics/MN1), and the block read last used to win without a word, so reordering two files changed what a program did. This is a rule about one name, not about who owns the type or the interface: there is no orphan rule [type.generics/MN2]")
+            }
+
+            BinaryMethodClash { ty, method, first, span } => {
+                Diagnostic::error(format!("`{}` is `@binary`, so it already has `{}`", ty, method))
+                    .with_code("E1039")
+                    .with_primary(*span, "defined again here")
+                    .with_secondary(*first, format!("`@binary` writes `{}` from the fields", method))
+                    .with_fix(format!("rename this method, or drop it and use the generated `{}`", method))
+                    .with_why("a `@binary` struct gets `build`, `build_into`, `parse` and `from_bytes` written from its field specifiers (type.binary/G1–G3), and a type has one method per name [type.generics/MN2]")
             }
 
             BuiltinMethodClash { ty, method, interface, span } => {

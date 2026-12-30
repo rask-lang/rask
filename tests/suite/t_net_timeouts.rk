@@ -5,6 +5,7 @@
 // `HttpError.Timeout`.
 
 import net
+import net.TcpConnection
 import http.{HttpClient, HttpError}
 import io.IoError
 import time
@@ -175,5 +176,11 @@ test "a limit too large to add to the clock means no limit" {
 test "tcp_connect within zero times out without trying" {
     mut l = net.tcp_listen("127.0.0.1:0")!
     ensure l.close()
-    assert net.tcp_connect(l.local_addr(), within: Duration.nanos(0)) is IoError.TimedOut
+    match net.tcp_connect(l.local_addr(), within: Duration.nanos(0)) {
+        IoError as e => assert e is IoError.TimedOut
+        TcpConnection as c => {
+            let _ = c.close()
+            assert false, "a zero deadline connected"
+        }
+    }
 }

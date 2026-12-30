@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: an `extend` block writing a method `@binary` already writes
+//
+// A `@binary` struct gets `build`, `build_into`, `parse` and `from_bytes`
+// written from its fields (type.binary/G1–G3). A second `build_into` used to
+// pass the checker, and codegen then found neither body:
+// "Function not found: Pkt_build_into".
+
+@binary
+struct Pkt {
+    a: u8
+}
+
+extend Pkt {
+    // ERROR: `@binary` already wrote this one [E1039]
+    func build_into(self, buffer: Vec<u8>) -> usize {
+        return 5
+    }
+}
+
+func main() {
+    let p = Pkt(a: 1)
+    println("{p.build().len()}")
+}

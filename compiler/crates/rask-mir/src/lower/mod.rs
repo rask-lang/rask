@@ -442,8 +442,13 @@ pub fn const_slot_name(const_name: &str) -> String {
     format!("{}{}", CONST_SLOT_PREFIX, const_name)
 }
 
+/// The function that runs every const's init thunk, each after the consts
+/// it reads (`rask_compiler::const_order`). `main` calls it first; a runner
+/// replacing `main` does the same.
+pub const CONST_INIT_ALL_FN: &str = "__rask_const_init_all";
+
 /// Name of the thunk that fills a module-level const's slot. One per const,
-/// called from the top of main in declaration order.
+/// run by `CONST_INIT_ALL_FN`.
 pub fn const_init_fn_name(const_name: &str) -> String {
     format!("__rask_const_init__{}", const_name)
 }
@@ -572,6 +577,7 @@ impl<'a> MirContext<'a> {
             instances: HashMap::new(),
             next_func: std::cell::Cell::new(0),
             const_inits: std::cell::RefCell::new(HashMap::new()),
+            const_init_all: std::cell::OnceCell::new(),
             signatures: std::cell::OnceCell::new(),
             // Defaults; the `with_*` below set the ones a caller has.
             folded: empty::folded(),
@@ -994,6 +1000,8 @@ pub struct MirContext<'a> {
     /// Each module const's init thunk, by the const. The thunk and main's call
     /// to it are made apart, so both ask here.
     const_inits: std::cell::RefCell<HashMap<String, crate::FuncId>>,
+    /// The function that runs every init thunk (`CONST_INIT_ALL_FN`).
+    const_init_all: std::cell::OnceCell<crate::FuncId>,
     /// Every callable's signature (`program_signatures`), filled by the first
     /// function lowered.
     signatures: std::cell::OnceCell<HashMap<crate::Callee, FuncSig>>,
@@ -1257,6 +1265,16 @@ impl<'a> MirContext<'a> {
         id
     }
 
+    /// Each module const's init thunk lowering has asked for, by the const.
+    pub fn const_init_fns(&self) -> HashMap<String, crate::FuncId> {
+        self.const_inits.borrow().clone()
+    }
+
+    /// The function that runs every init thunk (`CONST_INIT_ALL_FN`).
+    pub fn const_init_all_fn(&self) -> crate::FuncId {
+        *self.const_init_all.get_or_init(|| self.fresh_func())
+    }
+
     /// The function a name used as a value refers to, at this instance: the
     /// copy for the type arguments recorded at the name.
     pub fn function_value(&self, name_node: NodeId) -> Option<crate::Callee> {
@@ -1459,6 +1477,7 @@ impl<'a> MirContext<'a> {
             instances: HashMap::new(),
             next_func: std::cell::Cell::new(0),
             const_inits: std::cell::RefCell::new(HashMap::new()),
+            const_init_all: std::cell::OnceCell::new(),
             signatures: std::cell::OnceCell::new(),
         }
     }
@@ -2884,6 +2903,10 @@ pub struct MirLowerer<'a> {
     /// encoder functions made for those that hold themselves.
     json_newtypes_open: Vec<rask_types::Type>,
     json_newtype_encoders: Vec<(rask_types::Type, crate::FuncId)>,
+    /// Newtypes and types with their own `decode` whose decode shape is
+    /// being built, each with the back-references to point at it once it
+    /// exists.
+    json_shapes_open: Vec<(rask_types::Type, Vec<crate::LocalId>)>,
     /// The function rendering each struct and enum's derived `{:debug}`
     /// (#2897), keyed by the checker's type as well: a generic declaration's
     /// instances share one layout and render their fields differently.
@@ -5717,6 +5740,7 @@ impl<'a> MirLowerer<'a> {
             json_encoders: Vec::new(),
             json_newtypes_open: Vec::new(),
             json_newtype_encoders: Vec::new(),
+            json_shapes_open: Vec::new(),
             debug_renderers: Vec::new(),
             debug_newtype_renderers: Vec::new(),
             debug_newtypes_open: Vec::new(),
@@ -6201,8 +6225,9 @@ impl<'a> MirLowerer<'a> {
             }
         }
 
-        // Run every const's init thunk before main's first line, in declaration
-        // order — the same order the interpreter evaluates them in. A stdlib
+        // Every const's init thunk runs before main's first line, each after
+        // the consts it reads; which those are is known only once every
+        // function is lowered, so `CONST_INIT_ALL_FN` is built then. A stdlib
         // const nothing reachable reads isn't run (#1622).
         if is_entry_point {
             let mut seen = std::collections::HashSet::new();
@@ -6213,12 +6238,14 @@ impl<'a> MirLowerer<'a> {
                 {
                     continue;
                 }
+                const_init_thunks.push((key.clone(), (*c).clone()));
+            }
+            if !const_init_thunks.is_empty() {
                 lowerer.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: None,
-                    func: FunctionRef::func(ctx.const_init_fn(key)),
+                    func: FunctionRef::func(ctx.const_init_all_fn()),
                     args: Vec::new(),
                 }));
-                const_init_thunks.push((key.clone(), (*c).clone()));
             }
         }
 
@@ -6982,14 +7009,7 @@ impl<'a> MirLowerer<'a> {
         fail: BlockId,
     ) -> Result<(), LoweringError> {
         let niche = self.field_niche(ty, checked);
-        let test = self.emit_is_test_typed(checked, value, ty, niche, pattern)?;
-        let pass = self.builder.create_block();
-        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
-            cond: MirOperand::Local(test.matches),
-            then_block: pass,
-            else_block: fail,
-        }));
-        self.builder.switch_to_block(pass);
+        let test = self.emit_is_test_typed(checked, value, ty, niche, pattern, fail)?;
         self.field_type_tests.insert(pattern.id, test);
         Ok(())
     }
@@ -9347,6 +9367,7 @@ mod tests {
             instances: HashMap::new(),
             next_func: std::cell::Cell::new(0),
             const_inits: std::cell::RefCell::new(HashMap::new()),
+            const_init_all: std::cell::OnceCell::new(),
             signatures: std::cell::OnceCell::new(),
         };
 
@@ -9463,6 +9484,7 @@ mod tests {
             instances: HashMap::new(),
             next_func: std::cell::Cell::new(0),
             const_inits: std::cell::RefCell::new(HashMap::new()),
+            const_init_all: std::cell::OnceCell::new(),
             signatures: std::cell::OnceCell::new(),
         };
 
@@ -9586,6 +9608,7 @@ mod tests {
             instances: HashMap::new(),
             next_func: std::cell::Cell::new(0),
             const_inits: std::cell::RefCell::new(HashMap::new()),
+            const_init_all: std::cell::OnceCell::new(),
             signatures: std::cell::OnceCell::new(),
         };
 

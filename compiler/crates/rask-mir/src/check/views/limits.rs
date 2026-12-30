@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use rask_ast::ty::ParamMode;
 
 use super::Frame;
+use crate::check::error::Limiter;
 use crate::check::{keeps_arg, Finding, Modes};
 use crate::{LocalId, MirOperand, MirRValue, MirStmtKind, MirTerminatorKind, MirType};
 
@@ -32,6 +33,11 @@ type Limit = (LocalId, bool, Option<LocalId>, Bytes);
 /// `(offset, length)` in the variable; a length of `u32::MAX` runs to its end.
 type Bytes = (u32, u32);
 const WHOLE: Bytes = (0, u32::MAX);
+/// Limited to the variable without reading any of it: a clone of a lent
+/// closure has an environment of its own, but it may point wherever the
+/// parameter's does, so it can't outlive the call. Changing the parameter
+/// changes nothing it sees.
+const NONE_READ: Bytes = (0, 0);
 type Limits = BTreeMap<LocalId, BTreeSet<Limit>>;
 /// The racks moved into each value, on every path: a struct returned with
 /// its rack inside takes the rack along, so its links into that rack don't
@@ -139,6 +145,8 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
         frame.closure_fn.contains_key(&h) && footprint(h).0.iter().any(|x| x.root == part.root && x.overlaps(part))
     };
     let ty_of = |l: LocalId| func.local(l).map(|x| &x.ty);
+    // A closure, or a struct, enum, tuple or optional with one inside.
+    let holds_fn = |l: LocalId| ty_of(l).is_some_and(|t| program.edges.holds_fn(t));
     let named = |l: LocalId| func.locals.iter().chain(&func.params).any(|x| x.id == l && x.name.is_some());
     // The variable a local reads or points into, when it has a name.
     let root = |l: LocalId| {
@@ -214,6 +222,15 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
             .collect()
     };
 
+    let lent_param = |l: LocalId| {
+        !captured.contains(&l)
+            && func.params.iter().position(|p| p.id == l).is_some_and(|i| func.param_modes.get(i) != Some(&ParamMode::Take))
+    };
+    let limiter = |l: LocalId| match () {
+        _ if !lent_param(l) => Limiter::Own,
+        _ if holds_fn(l) => Limiter::LentClosure,
+        _ => Limiter::Lent,
+    };
     let lent_out = |l: LocalId| {
         !captured.contains(&l)
             && func.params.iter().position(|p| p.id == l).is_some_and(|i| func.param_modes.get(i) == Some(&ParamMode::Mutate))
@@ -230,6 +247,15 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
         let mut s: BTreeSet<Limit> = held(l).collect();
         if let Some(r) = root(l).filter(|r| *r != l) {
             s.extend(held(r));
+        }
+        // A closure read from a lent parameter may point into the caller's
+        // frame, and a clone of it points there too (mem.closures/CV2), so
+        // it is limited to the parameter: the call. The same for a struct
+        // holding one: its clone holds a clone of the closure.
+        if holds_fn(l) {
+            if let Some(r) = root(l).filter(|r| lent_param(*r)) {
+                s.insert((r, false, None, NONE_READ));
+            }
         }
         s
     };
@@ -322,9 +348,19 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 }
                 set(limits, dst, from);
             }
-            // `f.clone()` points wherever `f` did, and not at `f`.
+            // `f.clone()` points wherever `f` did, and not at `f`, nor at
+            // the variable `f` was read from: `v[0].clone()` has an
+            // environment of its own, pointing where `v[0]`'s does. A lent
+            // parameter stays a limit, since what it points at is the
+            // caller's and isn't tracked here.
             MirStmtKind::Call { dst: Some(d), func: callee, args } if callee.copies_receiver() => {
-                let from = args.first().map(|a| op_of(limits, a)).unwrap_or_default();
+                let from = match args.first() {
+                    Some(MirOperand::Local(a)) => {
+                        let holder = root(*a).filter(|r| r != a);
+                        of(limits, *a).into_iter().filter(|&(l, _, _, bytes)| Some(l) != holder || bytes == NONE_READ).collect()
+                    }
+                    _ => BTreeSet::new(),
+                };
                 set(limits, *d, from);
             }
             // A part moved out (`let (f, _) = p`) points wherever it did
@@ -365,6 +401,10 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 }
                 match (dst, link) {
                     (Some(d), Some(_)) => set(limits, *d, from),
+                    // A struct holding a closure, answered by a call that
+                    // was lent one (`h.clone()`, `wrap(f)`), holds a clone of
+                    // it: limited like a closure answered.
+                    (Some(d), None) if holds_fn(*d) => set(limits, *d, from),
                     // `Vec.from([n])`: a value built from what the call kept
                     // holds it.
                     (Some(d), None) => {
@@ -446,6 +486,9 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
         }
         inner != outer
     };
+    let carrying: BTreeSet<LocalId> = func.carrying_tasks.iter().map(|t| t.closure).collect();
+    // What each task names; a lent one of these is E0982's to report.
+    let named_by_task: BTreeSet<LocalId> = func.carrying_tasks.iter().flat_map(|t| t.sources.iter().map(|&(_, s)| s)).collect();
     let live_after = live_after_each(func);
     let mut given_seen = BTreeSet::new();
     let mut changed_seen = BTreeSet::new();
@@ -464,7 +507,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 let holders = state.limits.iter().filter(|(h, lims)| {
                     **h != given
                         && (live.contains(h) || here.contains(h))
-                        && lims.iter().any(|&(l, link, _, _)| l == given && !link)
+                        && lims.iter().any(|&(l, link, _, bytes)| l == given && !link && bytes != NONE_READ)
                 });
                 let mut holder = None;
                 let mut any = false;
@@ -554,6 +597,44 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 }
                 found.push(Finding::PointedAtChanged { changed: frame.name_of(changed).unwrap_or_default(), holder, in_body, at: stmt.span });
             }
+            // A closure that goes to another task, carried by a task that
+            // leaves its block or sent on a channel, may run after anything
+            // this frame or its caller holds is gone, so it can't point at
+            // any of it (mem.closures/CV3, conc.async/S5). `g` moved in
+            // carries what it captured; `g.clone()` points where `g` does.
+            let crossing: Vec<LocalId> = match &stmt.kind {
+                MirStmtKind::ClosureCreate { dst, captures, .. } if carrying.contains(dst) => {
+                    captures.iter().map(|c| c.local_id).collect()
+                }
+                MirStmtKind::Call { func: callee, args, .. } if callee.effects().crosses_task => args
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| keeps_arg(modes, callee, *j))
+                    .filter_map(|(_, a)| crate::analysis::uses::operand_local(a))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            for value in crossing {
+                let named_as = root(value);
+                for (limit, link, _, _) in of(&state.limits, value) {
+                    // A lent value the task names is E0982's; a Copy value
+                    // captured is the closure's own copy.
+                    if link || named_as == Some(limit) || named_by_task.contains(&limit) || copied.contains(&limit) || !seen.insert((stmt.span.start, limit, None)) {
+                        continue;
+                    }
+                    found.push(Finding::OutlivesLimit {
+                        value: named_as.and_then(|r| frame.name_of(r)),
+                        limit: frame.name_of(limit).unwrap_or_default(),
+                        limiter: limiter(limit),
+                        into: None,
+                        caller: false,
+                        task: true,
+                        link: false,
+                        carried: false,
+                        at: stmt.span,
+                    });
+                }
+            }
             let stored: Vec<(LocalId, LocalId)> = match &stmt.kind {
                 MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) } => vec![(*dst, *v)],
                 MirStmtKind::Store { addr, value: MirOperand::Local(v), .. } => vec![(frame.place(*addr).root, *v)],
@@ -585,8 +666,10 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                         found.push(Finding::OutlivesLimit {
                             value: named_as.and_then(|r| frame.name_of(r)),
                             limit: frame.name_of(limit).unwrap_or_default(),
+                            limiter: limiter(limit),
                             into: frame.name_of(target),
                             caller: lent && !link,
+                            task: false,
                             link,
                             carried: link && ty_of(value).and_then(can_hold) != Some(true),
                             at: stmt.span,
@@ -612,8 +695,10 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
             found.push(Finding::OutlivesLimit {
                 value: value.and_then(|r| frame.name_of(r)),
                 limit: frame.name_of(limit).unwrap_or_default(),
+                limiter: limiter(limit),
                 into: None,
                 caller: false,
+                task: false,
                 link,
                 carried: link && ty_of(*v).and_then(can_hold) != Some(true),
                 at: b.terminator.span,
