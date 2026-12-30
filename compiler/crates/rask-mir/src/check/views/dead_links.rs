@@ -658,12 +658,24 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         let root = known.root(l);
         keeps_rack(root) || is_container(root) && container_racks(root).is_some()
     };
+    // A container a field take moved out (`mut old = p.racks`) may hold
+    // the racks pushed into that field; `held_in` works out which.
+    let field_taken_into: HashSet<LocalId> = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::Call { dst: Some(d), func: f, .. } if f.is_native(crate::runtime_ops::FIELD_TAKE) => Some(known.root(*d)),
+            _ => None,
+        })
+        .collect();
     let ends_here = |l: LocalId| {
         if handed_on.contains(&l) {
             return false;
         }
         let root = known.root(l);
-        (is_rack(l) || holds_rack(l) || racks_in(l)) && owned(root) && known.stays_home(root)
+        let taken = is_container(root) && field_taken_into.contains(&root);
+        (is_rack(l) || holds_rack(l) || racks_in(l) || taken) && owned(root) && known.stays_home(root)
     };
     let overwritten = overwrites(frame, &known, modes, &program.edges, &|l| is_rack(l) || holds_rack(l) || racks_in(l));
     let mut defs_of: HashMap<LocalId, Vec<(usize, usize)>> = HashMap::new();
@@ -1531,6 +1543,11 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         // Bytes a field take emptied (`p.racks = p.spare`) held what was
         // moved in before that take, and only takes before it count.
         let mut todo = vec![(here, LinkLoss::RackFreed, None)];
+        // A whole value a field take made (`mut old = p.racks`) holds what
+        // was moved into those bytes before the take.
+        if here.off == 0 && here.len == u32::MAX {
+            todo.extend(field_taken(here.root).map(|(r, t)| (r, LinkLoss::RackFreed, Some(t))));
+        }
         let mut seen: Vec<(Region, LinkLoss, Option<(usize, usize)>)> = Vec::new();
         while let Some((h, sure, until)) = todo.pop() {
             if seen.contains(&(h, sure, until)) || sure != LinkLoss::RackFreed && seen.contains(&(h, LinkLoss::RackFreed, until)) {
