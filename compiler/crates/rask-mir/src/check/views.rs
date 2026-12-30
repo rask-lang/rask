@@ -1308,6 +1308,15 @@ impl<'a> Frame<'a> {
                     out.push((v, Owner::TakeArg("drop".to_string())));
                 }
             }
+            // A `take` parameter of a method called through a box keeps its
+            // argument, as a direct call's does.
+            MirStmtKind::InterfaceCall { method_name, args, taken, .. } => {
+                for (a, _) in args.iter().zip(taken).filter(|(_, t)| **t) {
+                    if let Some(v) = self.view_op(a) {
+                        out.push((v, Owner::TakeArg(method_name.clone())));
+                    }
+                }
+            }
             MirStmtKind::ClosureCall { closure, args, modes, .. } => {
                 let callee = self.name_of(*closure).unwrap_or_else(|| "the closure".to_string());
                 for (a, m) in args.iter().zip(modes) {
@@ -1617,6 +1626,13 @@ fn handed_on(frame: &Frame, stmt: &MirStmt, modes: &Modes) -> Vec<(LocalId, Owne
                 }
             }
         }
+        MirStmtKind::InterfaceCall { method_name, args, taken, .. } => {
+            for (a, _) in args.iter().zip(taken).filter(|(_, t)| **t) {
+                if let Some(l) = plain(a) {
+                    out.push((l, Owner::TakeArg(method_name.clone())));
+                }
+            }
+        }
         MirStmtKind::ClosureCall { closure, args, modes: ms, .. } => {
             let callee = frame.name_of(*closure).unwrap_or_else(|| "the closure".to_string());
             for (a, m) in args.iter().zip(ms) {
@@ -1687,6 +1703,11 @@ fn taker(frame: &Frame, modes: &Modes, t: LocalId) -> Option<Owner> {
         }
         MirStmtKind::Call { func, args, .. } if args.iter().any(|a| uses::operand_local(a) == Some(t)) => {
             Some(Owner::TakeArg(modes.written(func)))
+        }
+        MirStmtKind::InterfaceCall { method_name, args, taken, .. }
+            if args.iter().zip(taken).any(|(a, k)| *k && uses::operand_local(a) == Some(t)) =>
+        {
+            Some(Owner::TakeArg(method_name.clone()))
         }
         _ => None,
     })

@@ -32,6 +32,20 @@ Pig implements Eater {
     }
 }
 
+interface Swallow {
+    func swallow(take self, take r: Res) -> i64
+}
+
+struct Jar {
+    base: i64
+}
+
+Jar implements Swallow {
+    public func swallow(take self, take r: Res) -> i64 {
+        return self.base + r.close()
+    }
+}
+
 interface Keep {
     func keep(mutate self, take s: Vec<i64>) -> void
     func size(self) -> i64
@@ -62,9 +76,18 @@ Bag implements Keep {
 
 test "a resource taken through a box is closed once, by the method" {
     let e = Pig(k: 1) as any Eater
+    let before = CLOSES.load()
     let r = Res(n: 41)
     assert e.eat(r) == 42
-    assert CLOSES.load() == 1
+    assert CLOSES.load() == before + 1
+}
+
+test "a method that takes both the box and an argument closes the argument once" {
+    let p = Jar(base: 100) as any Swallow
+    let before = CLOSES.load()
+    let r = Res(n: 1)
+    assert p.swallow(r) == 101
+    assert CLOSES.load() == before + 1
 }
 
 test "a Vec taken through a box is kept, not freed by the caller" {

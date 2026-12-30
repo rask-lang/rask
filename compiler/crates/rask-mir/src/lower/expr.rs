@@ -13619,7 +13619,14 @@ impl<'a> MirLowerer<'a> {
                     // a direct call: `b.show(5)` for an `x: i64?` parameter
                     // wraps the 5. Passed bare, the body read 5 as the address
                     // of an optional and crashed.
-                    sig.param_tys = self.ctx.interface_param_tys(interface_name, method);
+                    let box_args: Vec<rask_types::Type> = match &expr.kind {
+                        ExprKind::MethodCall { object, .. } => match self.ctx.lookup_raw_type(object.id).as_deref() {
+                            Some(rask_types::Type::InterfaceObject { args, .. }) => args.clone(),
+                            _ => Vec::new(),
+                        },
+                        _ => Vec::new(),
+                    };
+                    sig.param_tys = self.ctx.interface_param_tys(interface_name, method, &box_args);
                     let mut arg_tys = Vec::with_capacity(args.len());
                     for arg in args {
                         let mode = match arg.mode {

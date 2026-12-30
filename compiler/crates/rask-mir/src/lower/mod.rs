@@ -718,17 +718,36 @@ impl<'a> MirContext<'a> {
 
     /// The type each parameter of `method` has as the interface named
     /// `interface` declares it, for an argument passed through an `any`
-    /// box. `None` where the type names one of the declaring interface's own
-    /// type parameters: the box's type arguments aren't known here.
-    pub fn interface_param_tys(&self, interface: &str, method: &str) -> Vec<Option<rask_types::Type>> {
+    /// box. A type naming one of the interface's own type parameters takes
+    /// the box's argument for it (`box_args`, as in `any Gen<i64>`). `None`
+    /// where it names a parameter of an interface further up, which the box
+    /// doesn't carry.
+    pub fn interface_param_tys(
+        &self,
+        interface: &str,
+        method: &str,
+        box_args: &[rask_types::Type],
+    ) -> Vec<Option<rask_types::Type>> {
         let written = rask_ast::ty::TypeExpr::named(interface);
-        let Some((_, sig, generics)) = self.declaring_interface(vec![written], method) else {
+        let Some((declarer, sig, generics)) = self.declaring_interface(vec![written], method) else {
             return Vec::new();
         };
+        let subst: std::collections::HashMap<&str, rask_types::Type> =
+            if declarer == interface && box_args.len() == generics.len() {
+                generics.iter().map(|g| g.name.as_str()).zip(box_args.iter().cloned()).collect()
+            } else {
+                std::collections::HashMap::new()
+            };
         let is_param = |n: &str| generics.iter().any(|g| g.name == n);
         sig.params
             .iter()
-            .map(|(t, _)| (!t.mentions_type_param(&is_param)).then(|| t.clone()))
+            .map(|(t, _)| {
+                if !t.mentions_type_param(&is_param) {
+                    return Some(t.clone());
+                }
+                let t = rask_check::TypeChecker::substitute_type_params(t, &subst);
+                (!t.mentions_type_param(&is_param)).then_some(t)
+            })
             .collect()
     }
 
