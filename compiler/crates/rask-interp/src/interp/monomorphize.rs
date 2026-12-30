@@ -51,7 +51,7 @@ impl Interpreter {
             methods: base_decl.methods.clone(),
             is_pub: base_decl.is_pub,
             attrs: base_decl.attrs.clone(),
-            doc: None,
+            doc: None, name_span: rask_ast::Span::new(0, 0)
         };
 
         self.monomorphized_structs.insert(full_name.clone(), mono_decl.clone());

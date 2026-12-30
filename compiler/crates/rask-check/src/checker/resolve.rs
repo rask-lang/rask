@@ -1434,21 +1434,20 @@ impl TypeChecker {
         // on that line was accepted, and `{v:debug}` had no element type to
         // render (#1084). Written arguments spell the container out, the same as
         // an annotation would.
+        //
+        // The container is the stdlib's by identity. Asked by name, a program's
+        // own `struct Rack` took this path and came back as the stdlib `Rack`;
+        // and the spelled type went on to MIR as a bare name, where every later
+        // pass had to recognise `Vec` by its text (#2283).
         if !written.is_empty() && method == "new" && args.is_empty() {
-            let bare = match &ty {
-                Type::UnresolvedNamed(name) => Some(name.clone()),
-                Type::Named(_) => super::receiver_name(&ty, &self.types),
+            const CONTAINERS: [&str; 4] = ["Vec", "Map", "Set", "Rack"];
+            let container = match &ty {
+                Type::UnresolvedNamed(name) => CONTAINERS.into_iter().find(|c| c == name),
+                Type::Named(id) => CONTAINERS.into_iter().find(|c| self.types.stdlib_type(c) == Some(*id)),
                 _ => None,
             };
-            if let Some(name) = bare.filter(|n| matches!(n.as_str(), "Vec" | "Map" | "Set" | "Rack")) {
-                let spelled = Type::UnresolvedGeneric {
-                    name,
-                    args: written
-                        .iter()
-                        .cloned()
-                        .map(|t| GenericArg::Type(Box::new(t)))
-                        .collect(),
-                };
+            if let Some(name) = container {
+                let spelled = self.stdlib_ty(name, written.to_vec());
                 return self.unify(&ret, &spelled, span);
             }
         }
@@ -1819,10 +1818,7 @@ impl TypeChecker {
                             }
                         }).unwrap_or(false);
                         if is_fieldless {
-                            let vec_ty = Type::UnresolvedGeneric {
-                                name: "Vec".to_string(),
-                                args: vec![GenericArg::Type(Box::new(ty))],
-                            };
+                            let vec_ty = self.stdlib_ty("Vec", vec![ty]);
                             self.unify(&vec_ty, &ret, span)
                         } else {
                             Err(TypeError::NoSuchMethod {
@@ -2197,6 +2193,9 @@ impl TypeChecker {
                 let interface_methods = checker.interface_object_methods(&interface_name, *decl);
 
                 if let Some(method_sig) = interface_methods.iter().find(|m| m.name == method) {
+                    if let (Some(id), Some(node)) = (decl, call_node) {
+                        self.interface_calls.insert(node, *id);
+                    }
                     let mut method_sig = method_sig.clone();
                     for (param, _) in &mut method_sig.params {
                         *param = crate::interfaces::substitute_type(param, &interface_params);
@@ -2471,6 +2470,11 @@ impl TypeChecker {
             declaring.first().cloned()
         };
         let (sig, bound) = chosen.unzip();
+        if let (Some(b), Some(node)) = (&bound, call_node) {
+            if let Some(id) = self.types.interface_decl(b) {
+                self.interface_calls.insert(node, id);
+            }
+        }
 
         // GT7: the bound names the conformance, and which body that is depends
         // on the type `T` turns out to be. Monomorphization and the
@@ -3211,7 +3215,7 @@ impl TypeChecker {
     /// type of the same name. The method resolvers below are reached for the
     /// stdlib's `Atomic`, and naming it by its spelling found the program's
     /// own `Atomic` instead (#2502). Without the stdlib loaded, the spelling.
-    fn stdlib_ty(&self, name: &str, args: Vec<Type>) -> Type {
+    pub(super) fn stdlib_ty(&self, name: &str, args: Vec<Type>) -> Type {
         let args: Vec<GenericArg> = args.into_iter().map(|t| GenericArg::Type(Box::new(t))).collect();
         match self.types.stdlib_type(name).or_else(|| match self.types.lookup(name) {
             Some(Type::Named(id) | Type::Generic { base: id, .. }) => Some(id),

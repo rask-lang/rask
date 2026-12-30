@@ -994,7 +994,7 @@ mod tests {
         assert_eq!(stmts.len(), 1);
         let StmtKind::Expr(ref e) = stmts[0].kind else { panic!("expected expression") };
         let ExprKind::Call { ref func, .. } = e.kind else { panic!("expected call, got {:?}", e.kind) };
-        let ExprKind::GenericName { name: ref got, ref type_args } = func.kind else {
+        let ExprKind::GenericName { name: ref got, ref type_args, .. } = func.kind else {
             panic!("expected a generic name, got {:?}", func.kind)
         };
         assert_eq!(got, name);
