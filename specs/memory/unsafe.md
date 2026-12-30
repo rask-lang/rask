@@ -98,7 +98,7 @@ All require unsafe except `==` and `!=`, which compare addresses.
 | `*ptr` | Read/write | Dereference (undefined if invalid). A plain store through it (`*ptr = v`, `ptr.f = v`, `ptr[i] = v`) is only for a type that holds nothing (PT9) |
 | `ptr.field` | Read/write | The field of what `ptr` points at: `(*ptr).field`, C's `ptr->field` |
 | `ptr[i]` | Read/write | The element `i` steps on: `*ptr.add(i)`, C's `ptr[i]`. Nothing checks `i` against the block's end, except the debug check where the source is known (PT7) |
-| `ptr.read()` | `*T -> T` | Copy the value out and leave it there. Only for a type that copies: a `Vec` or a struct holding a string would end up with two owners (E1021) |
+| `ptr.read()` | `*T -> T` | Copy the value out and leave it there. Only for a type that copies: a `Vec` or a struct holding a string would end up with two owners (E1022) |
 | `ptr.init(v)` | `*T, T -> void` | Put `v` where nothing lives yet; nothing is dropped |
 | `ptr.replace(v)` | `*T, T -> T` | Put `v` over the live value there and hand the old one back |
 | `take ptr.field` | `T?` field | Hand back the optional there and leave `none`: `let f = &ptr.field` then `f.replace(none)`, in one word |

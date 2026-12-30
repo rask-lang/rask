@@ -21,6 +21,6 @@ extend Tok {
 
 func main() -> void {
     let h = Heap(Heap(Tok(id: 1)))
-    // ERROR: the Tok two boxes down is freed, never consumed [E1020]
+    // ERROR: the Tok two boxes down is freed, never consumed [E1021]
     drop(h)
 }

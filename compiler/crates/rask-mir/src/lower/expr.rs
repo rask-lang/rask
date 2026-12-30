@@ -9917,7 +9917,7 @@ impl<'a> MirLowerer<'a> {
                 if let Some(want) = self.aggregate_pointee(object) {
                     self.emit_pointer_check(obj_op, false, rask_layout::size_of(&want, self.ctx.target()) as i64);
                     // The checker lets only a type that copies be read
-                    // (E1021), so this is a copy: it takes references of its
+                    // (E1022), so this is a copy: it takes references of its
                     // own to the strings it holds, and owns them from here.
                     let copy = self.copy_aggregate_at(obj_op.clone(), &want);
                     if let MirOperand::Local(local) = copy {

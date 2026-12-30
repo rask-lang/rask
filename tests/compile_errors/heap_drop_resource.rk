@@ -21,7 +21,7 @@ extend Tok {
 
 func emptied_on_one_path(b: bool) -> void {
     let h = Heap(Tok(id: 2))
-    ensure drop(h)                          // ERROR: when `b` is false the Tok is still in it [E1020]
+    ensure drop(h)                          // ERROR: when `b` is false the Tok is still in it [E1021]
     if b {
         mut t = *h
         t.done()
@@ -31,6 +31,6 @@ func emptied_on_one_path(b: bool) -> void {
 func main() -> void {
     emptied_on_one_path(true)
     let h = Heap(Tok(id: 1))
-    // ERROR: the Tok inside is freed, never consumed [E1020]
+    // ERROR: the Tok inside is freed, never consumed [E1021]
     drop(h)
 }
