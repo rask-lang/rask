@@ -3,7 +3,7 @@
 //! Function builder — lowers MIR to Cranelift IR.
 
 use cranelift::prelude::*;
-use cranelift_codegen::ir::{FuncRef, Function, GlobalValue, InstBuilder, MemFlags, StackSlotData, StackSlotKind};
+use cranelift_codegen::ir::{AtomicRmwOp, FuncRef, Function, GlobalValue, InstBuilder, MemFlags, StackSlotData, StackSlotKind};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_frontend::{FunctionBuilder as ClifFunctionBuilder, FunctionBuilderContext};
 use std::collections::{HashMap, HashSet};
@@ -250,7 +250,7 @@ impl FuncRefs {
 /// Read-only context bundling parameters for lowering functions.
 struct CodegenCtx<'a> {
     var_map: &'a HashMap<LocalId, Variable>,
-    locals: &'a [rask_mir::MirLocal],
+    locals: &'a rask_mir::Locals,
     /// Parameters live in their own list, so `locals` alone never resolves one.
     params: &'a [rask_mir::MirLocal],
     program_fns: &'a HashMap<rask_mir::FuncId, ProgramFn>,
@@ -297,6 +297,8 @@ struct CodegenCtx<'a> {
     is_extern_c: bool,
     /// A debug build: raw-pointer null checks are on (mem.unsafe).
     debug_checks: bool,
+    /// See `FunctionBuilder::inline_atomics`.
+    inline_atomics: bool,
     /// 128-bit vector instructions are there to use (`FunctionBuilder`).
     vector_lanes: bool,
     adapt_table: &'a HashMap<String, (ArgAdapt, RetAdapt)>,
@@ -415,7 +417,25 @@ pub(crate) fn hand_adapted(name: &str) -> bool {
     hand_adaptation(name).is_some()
 }
 
+/// An atomic operation codegen emits as the instruction (`atomic_inline`).
+struct InlineAtomic {
+    verb: AtomicVerb,
+    /// The payload's width as an integer.
+    ty: Type,
+    /// The payload is a signed integer, so its bits widen by sign.
+    signed: bool,
+}
+
+#[derive(Clone, Copy)]
+enum AtomicVerb {
+    Load,
+    Store,
+    Rmw(AtomicRmwOp),
+    Cas,
+}
+
 use rask_mono::runtime_abi::{
+    RASK_MEMORY_ORDER_ACQUIRE, RASK_MEMORY_ORDER_ACQ_REL, RASK_MEMORY_ORDER_RELEASE,
     RASK_CHAN_CANCELLED, RASK_CHAN_EMPTY, RASK_CHAN_FULL, RASK_CHAN_OK, RASK_JOIN_OK, RASK_JOIN_PANICKED, RASK_STROUT_EOF,
 };
 
@@ -480,6 +500,12 @@ pub struct FunctionBuilder<'a> {
     stack_limit: Option<GlobalValue>,
     /// A debug build: `ptr_check` is emitted (mem.unsafe).
     debug_checks: bool,
+    /// An integer atomic's load, store, swap, fetch or compare-exchange is
+    /// the instruction itself rather than a call into atomic.c (#1639). Off
+    /// in a sim build, where each of those calls is a point the seed may
+    /// switch tasks at, and a task spinning on an inlined flag would never
+    /// let the task that sets it run.
+    inline_atomics: bool,
     /// The target has 128-bit vector registers every build of it can use
     /// (SSE2 on x86_64, NEON on aarch64), so a `LaneOp` becomes vector
     /// instructions there (type.simd/DT1).
@@ -582,6 +608,7 @@ impl<'a> FunctionBuilder<'a> {
             preempt_flag: None,
             stack_limit: None,
             debug_checks: false,
+            inline_atomics: true,
             vector_lanes: false,
         })
     }
@@ -594,6 +621,11 @@ impl<'a> FunctionBuilder<'a> {
     /// Check for preemption at function entry and on loop back-edges.
     pub fn set_debug_checks(&mut self, on: bool) {
         self.debug_checks = on;
+    }
+
+    /// See the `inline_atomics` field.
+    pub fn set_inline_atomics(&mut self, on: bool) {
+        self.inline_atomics = on;
     }
 
     /// See the `vector_lanes` field.
@@ -973,6 +1005,7 @@ impl<'a> FunctionBuilder<'a> {
             is_entry: self.mir_fn.is_entry,
             is_extern_c: self.mir_fn.is_extern_c,
             debug_checks: self.debug_checks,
+            inline_atomics: self.inline_atomics,
             vector_lanes: self.vector_lanes,
             adapt_table: &self.adapt_table,
             c_abi_plans: self.c_abi_plans,
@@ -1404,7 +1437,7 @@ impl<'a> FunctionBuilder<'a> {
                 if ctx.unwind_rec.is_none() {
                     return Ok(());
                 }
-                let Some(entry) = ctx.locals.iter().find(|l| l.id == *local) else {
+                let Some(entry) = ctx.locals.get(*local) else {
                     return Ok(());
                 };
                 let ty = entry.ty.clone();
@@ -1457,7 +1490,7 @@ impl<'a> FunctionBuilder<'a> {
                     .ok_or_else(|| CodegenError::UnsupportedFeature(
                         "LoadCapture env_ptr not found".to_string()
                     ))?);
-                let dst_local = ctx.locals.iter().find(|l| l.id == *dst)
+                let dst_local = ctx.locals.get(*dst)
                     .ok_or_else(|| CodegenError::UnsupportedFeature(
                         "LoadCapture destination not found".to_string()
                     ))?;
@@ -1612,7 +1645,7 @@ impl<'a> FunctionBuilder<'a> {
                 // addressed one already is its slot, and so is a variable a
                 // closure reaches by address (`addr_taken`), whose local
                 // holds its cell.
-                let Some(entry) = ctx.locals.iter().find(|l| l.id == *local) else {
+                let Some(entry) = ctx.locals.get(*local) else {
                     return Ok(());
                 };
                 let ty = entry.ty.clone();
@@ -1639,7 +1672,7 @@ impl<'a> FunctionBuilder<'a> {
             // type would carry, so this retains exactly what a cloned vector
             // would retain per element; `collect_element_offsets` registered it.
             MirStmtKind::RcIncContents { local, .. } => {
-                let Some(entry) = ctx.locals.iter().find(|l| l.id == *local) else {
+                let Some(entry) = ctx.locals.get(*local) else {
                     return Ok(());
                 };
                 let ty = entry.ty.clone();
@@ -2262,7 +2295,7 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     /// Pick the runtime print function based on the MIR operand.
-    fn runtime_print_for_operand(op: &MirOperand, locals: &[rask_mir::MirLocal]) -> &'static str {
+    fn runtime_print_for_operand(op: &MirOperand, locals: &rask_mir::Locals) -> &'static str {
         match op {
             MirOperand::Constant(c) => match c {
                 MirConst::String(_) => "rask_print_string",
@@ -2272,7 +2305,7 @@ impl<'a> FunctionBuilder<'a> {
                 _ => "rask_print_i64",
             },
             MirOperand::Local(id) => {
-                if let Some(local) = locals.iter().find(|l| l.id == *id) {
+                if let Some(local) = locals.get(*id) {
                     match &local.ty {
                         MirType::Bool => "rask_print_bool",
                         MirType::F32 => "rask_print_f32",
@@ -2306,7 +2339,7 @@ impl<'a> FunctionBuilder<'a> {
 
     /// Look up the MirType of an operand from the locals table.
     /// Is this operand 128-bit — the one scalar width that doesn't fit a word?
-    fn operand_is_wide(operand: &MirOperand, locals: &[rask_mir::MirLocal]) -> bool {
+    fn operand_is_wide(operand: &MirOperand, locals: &rask_mir::Locals) -> bool {
         match operand {
             MirOperand::Constant(MirConst::Int128(_)) => true,
             _ => matches!(
@@ -2323,9 +2356,9 @@ impl<'a> FunctionBuilder<'a> {
         builder.func.dfg.signatures[sig].params[index].value_type
     }
 
-    fn operand_mir_type(operand: &MirOperand, locals: &[rask_mir::MirLocal]) -> Option<MirType> {
+    fn operand_mir_type(operand: &MirOperand, locals: &rask_mir::Locals) -> Option<MirType> {
         match operand {
-            MirOperand::Local(id) => locals.iter().find(|l| l.id == *id).map(|l| l.ty.clone()),
+            MirOperand::Local(id) => locals.get(*id).map(|l| l.ty.clone()),
             MirOperand::Constant(_) => None,
         }
     }
@@ -2538,7 +2571,7 @@ impl<'a> FunctionBuilder<'a> {
                 let val = builder.use_var(*var);
 
                 // A value held by address: the variable already IS the pointer.
-                let local_ty = ctx.locals.iter().find(|l| l.id == *local_id).map(|l| &l.ty);
+                let local_ty = ctx.locals.get(*local_id).map(|l| &l.ty);
                 let is_aggregate = local_ty.is_some_and(|t| t.passed_by_address());
 
                 // A scalar that lives in a slot is addressed the same way. The
@@ -2628,7 +2661,7 @@ impl<'a> FunctionBuilder<'a> {
         rvalue: &MirRValue,
         ctx: &CodegenCtx,
     ) -> CodegenResult<()> {
-        let dst_local = ctx.locals.iter().find(|l| l.id == *dst)
+        let dst_local = ctx.locals.get(*dst)
             .ok_or_else(|| CodegenError::UnsupportedFeature("Destination variable not found".to_string()))?;
         let container_ty = mir_to_cranelift_type(&dst_local.ty)?;
 
@@ -3045,7 +3078,7 @@ impl<'a> FunctionBuilder<'a> {
         // being reused.
         let mut env_layout = crate::closures::ClosureEnvLayout::new();
         for c in captures {
-            let local = ctx.locals.iter().chain(ctx.params.iter()).find(|l| l.id == c.local_id);
+            let local = ctx.locals.get(c.local_id).or_else(|| ctx.params.iter().find(|l| l.id == c.local_id));
             let alloc_size = local.and_then(|l| {
                 l.ty.needs_slot().then(|| rask_layout::size_of(&l.ty, ctx.target()))
             });
@@ -3158,7 +3191,7 @@ impl<'a> FunctionBuilder<'a> {
 
         let mut dst_ptr = None;
         if let Some(dst_id) = dst {
-            let dst_local = ctx.locals.iter().find(|l| l.id == *dst_id);
+            let dst_local = ctx.locals.get(*dst_id);
             if let Some(local) = dst_local {
                 let cl_ret_ty = mir_to_cranelift_type(&local.ty)?;
                 sig.returns.push(AbiParam::new(cl_ret_ty));
@@ -3375,7 +3408,7 @@ impl<'a> FunctionBuilder<'a> {
 
         let ret_mir = dst
             .as_ref()
-            .and_then(|id| ctx.locals.iter().find(|l| l.id == *id))
+            .and_then(|id| ctx.locals.get(*id))
             .map(|l| l.ty.clone());
         // The implementing method was declared with a destination parameter if
         // its answer is wider than a word, so the dispatch has to supply one —
@@ -5397,7 +5430,7 @@ impl<'a> FunctionBuilder<'a> {
         // Where the struct the call returns ends up: the destination's own
         // slot, or scratch when the result is dropped.
         let ret_ty = dst
-            .and_then(|d| ctx.locals.iter().find(|l| l.id == *d))
+            .and_then(|d| ctx.locals.get(*d))
             .map(|l| l.ty.clone());
         let ret_addr = match (ret_plan, &ret_ty) {
             (Some(rask_mir::c_call::CRet::Indirect | rask_mir::c_call::CRet::Registers(_)), Some(ty)) => {
@@ -5568,7 +5601,7 @@ impl<'a> FunctionBuilder<'a> {
                 }
             }
         } else if let Some(dst_id) = dst {
-            let dst_local = ctx.locals.iter().find(|l| l.id == *dst_id);
+            let dst_local = ctx.locals.get(*dst_id);
             let is_void = matches!(dst_local.map(|l| &l.ty), Some(MirType::Void));
             if !is_void {
                 let var = ctx.var_map.get(dst_id)
@@ -5705,23 +5738,10 @@ impl<'a> FunctionBuilder<'a> {
         // Inside a stdlib body there is none to store, so the stored line is
         // cleared and the panic reports the user's call into the body: what
         // a callback left there is a line of the callback's (#2880).
-        if native.is_some_and(|n| ctx.panicking_fns.contains(n)) {
-            if let Some(set_loc_fn) = ctx.func_refs.get("set_panic_location") {
-                match ctx.source_file.and_then(|f| ctx.string_globals.get(f)) {
-                    Some(gv) => {
-                        let file_ptr = builder.ins().global_value(types::I64, *gv);
-                        let line_val = builder.ins().iconst(types::I32, ctx.current_line as i64);
-                        let col_val = builder.ins().iconst(types::I32, ctx.current_col as i64);
-                        builder.ins().call(*set_loc_fn, &[file_ptr, line_val, col_val]);
-                    }
-                    None if ctx.in_stdlib_body => {
-                        let null = builder.ins().iconst(types::I64, 0);
-                        let zero = builder.ins().iconst(types::I32, 0);
-                        builder.ins().call(*set_loc_fn, &[null, zero, zero]);
-                    }
-                    None => {}
-                }
-            }
+        // An inlined atomic stores it only on the path that calls.
+        let inline_atomic = native.and_then(|n| Self::atomic_inline(n, args, dst, ctx));
+        if inline_atomic.is_none() && native.is_some_and(|n| ctx.panicking_fns.contains(n)) {
+            Self::store_panic_location(builder, ctx);
         }
 
         // A stdlib body has no lines of its own to report, so a call into it
@@ -5738,6 +5758,8 @@ impl<'a> FunctionBuilder<'a> {
         // vector's header.
         let call_results: Vec<Value> = if native == Some(rask_mir::runtime_ops::VEC_GET_UNCHECKED) {
             vec![Self::vec_elem_addr(builder, arg_vals[0], arg_vals[1])]
+        } else if let Some(atomic) = &inline_atomic {
+            Self::emit_inline_atomic(builder, atomic, &arg_vals, *func_ref, ctx)
         } else {
             let call_inst = builder.ins().call(*func_ref, &arg_vals);
             builder.inst_results(call_inst).to_vec()
@@ -5750,7 +5772,7 @@ impl<'a> FunctionBuilder<'a> {
 
         if let Some(dst_id) = dst {
             // Skip void-typed destinations — nothing to store
-            let dst_local = ctx.locals.iter().find(|l| l.id == *dst_id);
+            let dst_local = ctx.locals.get(*dst_id);
             let is_void = matches!(dst_local.map(|l| &l.ty), Some(MirType::Void));
 
             if !is_void {
@@ -5853,8 +5875,7 @@ impl<'a> FunctionBuilder<'a> {
                         // with that type's `none` instead of loading through it
                         // — `Map<K, Link<T>>` segfaulted on every lookup that
                         // found nothing (#561).
-                        let none_word = ctx.locals.iter()
-                            .find(|l| l.id == *dst_id)
+                        let none_word = ctx.locals.get(*dst_id)
                             .and_then(|l| l.ty.niche_none())
                             .unwrap_or(rask_types::abi::LINK_NONE_SENTINEL);
                         let miss_block = builder.create_block();
@@ -6230,7 +6251,7 @@ impl<'a> FunctionBuilder<'a> {
                 }
             };
 
-            let dst_local = ctx.locals.iter().find(|l| l.id == *dst_id);
+            let dst_local = ctx.locals.get(*dst_id);
             let final_val = if let Some(local) = dst_local {
                 let dst_ty = mir_to_cranelift_type(&local.ty)?;
                 let val_ty = builder.func.dfg.value_type(val);
@@ -6722,8 +6743,7 @@ impl<'a> FunctionBuilder<'a> {
     /// source level but different MIR, and a return path has to treat them alike.
     fn is_void_operand(op: &MirOperand, ctx: &CodegenCtx) -> bool {
         match op {
-            MirOperand::Local(id) => ctx.locals.iter()
-                .find(|l| l.id == *id)
+            MirOperand::Local(id) => ctx.locals.get(*id)
                 .is_some_and(|l| matches!(l.ty, MirType::Void)),
             _ => false,
         }
@@ -6966,7 +6986,7 @@ impl<'a> FunctionBuilder<'a> {
         ctx: &CodegenCtx,
     ) -> Option<(Value, u32)> {
         let Some(MirOperand::Local(id)) = value else { return None };
-        let local = ctx.locals.iter().find(|l| l.id == *id)?;
+        let local = ctx.locals.get(*id)?;
         let storage_is_the_callers =
             ctx.addr_taken.borrowed.contains(id) || (local.is_param && local.ty.passed_by_address());
         if !storage_is_the_callers {
@@ -7223,7 +7243,7 @@ impl<'a> FunctionBuilder<'a> {
     /// A variant's tag in the error enum `dst` carries, found by name so the
     /// order the stdlib declares them in doesn't matter.
     fn err_variant_tag(dst_id: &LocalId, name: &str, ctx: &CodegenCtx) -> Option<i64> {
-        let local = ctx.locals.iter().find(|l| l.id == *dst_id)?;
+        let local = ctx.locals.get(*dst_id)?;
         let MirType::Result { err, .. } = &local.ty else { return None };
         let MirType::Enum(id) = err.as_ref() else { return None };
         let layout = ctx.enum_layouts.get(id.id as usize)?;
@@ -8106,7 +8126,7 @@ impl<'a> FunctionBuilder<'a> {
         args: &mut [Value],
         mir_args: &[MirOperand],
         index: usize,
-        locals: &[rask_mir::MirLocal],
+        locals: &rask_mir::Locals,
     ) {
         let want = mir_args
             .get(index)
@@ -8122,7 +8142,7 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     /// Check if MIR arg at `index` is a string type.
-    fn is_string_arg(mir_args: &[MirOperand], index: usize, locals: &[rask_mir::MirLocal]) -> bool {
+    fn is_string_arg(mir_args: &[MirOperand], index: usize, locals: &rask_mir::Locals) -> bool {
         match mir_args.get(index) {
             Some(MirOperand::Local(id)) => locals
                 .iter()
@@ -8140,7 +8160,7 @@ impl<'a> FunctionBuilder<'a> {
     /// left fixed arrays out: `v.push([3, 4])` handed the runtime the array's
     /// bytes as an address and `v[0]` loaded a word where the array belonged
     /// (#1450).
-    fn is_by_ptr_arg(mir_args: &[MirOperand], index: usize, locals: &[rask_mir::MirLocal]) -> bool {
+    fn is_by_ptr_arg(mir_args: &[MirOperand], index: usize, locals: &rask_mir::Locals) -> bool {
         match mir_args.get(index) {
             Some(MirOperand::Local(id)) => locals
                 .iter()
@@ -8155,7 +8175,7 @@ impl<'a> FunctionBuilder<'a> {
     /// Destination that owns storage the callee should write into directly —
     /// anything wider than a word, or with its own layout.
     fn is_aggregate_dst(dst: Option<&LocalId>, ctx: &CodegenCtx) -> bool {
-        dst.and_then(|id| ctx.locals.iter().find(|l| l.id == *id))
+        dst.and_then(|id| ctx.locals.get(*id))
             .map(|l| l.ty.passed_by_address())
             .unwrap_or(false)
     }
@@ -8167,7 +8187,7 @@ impl<'a> FunctionBuilder<'a> {
         args: &mut Vec<Value>,
         mir_args: &[MirOperand],
         index: usize,
-        locals: &[rask_mir::MirLocal],
+        locals: &rask_mir::Locals,
     ) {
         if args.len() > index && !Self::is_by_ptr_arg(mir_args, index, locals) {
             Self::spill_arg(builder, args, mir_args, index, locals);
@@ -8189,7 +8209,7 @@ impl<'a> FunctionBuilder<'a> {
         // right size, and writing into it directly skips a copy.
         if Self::is_aggregate_dst(dst, ctx) {
             let fallback_size = dst
-                .and_then(|id| ctx.locals.iter().find(|l| l.id == *id))
+                .and_then(|id| ctx.locals.get(*id))
                 .map(|l| rask_layout::size_of(&l.ty, ctx.target()).max(16))
                 .unwrap_or(16);
             let ss = dst
@@ -8204,7 +8224,7 @@ impl<'a> FunctionBuilder<'a> {
         } else {
             // A scalar, as wide as the destination it becomes.
             let size = dst
-                .and_then(|id| ctx.locals.iter().find(|l| l.id == *id))
+                .and_then(|id| ctx.locals.get(*id))
                 .map(|l| rask_layout::size_of(&l.ty, ctx.target()).max(1))
                 .unwrap_or(8);
             let ss = LocalSlot::plain(builder.create_sized_stack_slot(StackSlotData::new(
@@ -8222,7 +8242,7 @@ impl<'a> FunctionBuilder<'a> {
     /// caller's slot before the collection moves.
     fn deref_or_string(dst: Option<&LocalId>, ctx: &CodegenCtx) -> CallAdapt {
         let is_aggregate = dst
-            .and_then(|id| ctx.locals.iter().find(|l| l.id == *id))
+            .and_then(|id| ctx.locals.get(*id))
             .map(|l| l.ty.passed_by_address())
             .unwrap_or(false);
         if is_aggregate { CallAdapt::DerefStringElement } else { CallAdapt::DerefResult }
@@ -8241,7 +8261,7 @@ impl<'a> FunctionBuilder<'a> {
         ctx: &CodegenCtx,
     ) -> Vec<(i32, u32)> {
         let Some(MirOperand::Local(arg_id)) = mir_args.get(arg_index) else { return Vec::new() };
-        let Some(local) = ctx.locals.iter().find(|l| l.id == *arg_id) else { return Vec::new() };
+        let Some(local) = ctx.locals.get(*arg_id) else { return Vec::new() };
         rask_mir::link_slots(&local.ty, ctx.field_types)
             .into_iter()
             .map(|s| (s.kind, s.offset))
@@ -8261,7 +8281,7 @@ impl<'a> FunctionBuilder<'a> {
         ctx: &CodegenCtx,
     ) -> Vec<i32> {
         let Some(MirOperand::Local(arg_id)) = mir_args.get(arg_index) else { return Vec::new() };
-        let Some(local) = ctx.locals.iter().find(|l| l.id == *arg_id) else { return Vec::new() };
+        let Some(local) = ctx.locals.get(*arg_id) else { return Vec::new() };
         if !matches!(local.ty, MirType::Struct(_)) {
             return Vec::new();
         }
@@ -8277,7 +8297,7 @@ impl<'a> FunctionBuilder<'a> {
     fn runtime_arg_slot(mir_args: &[MirOperand], arg_index: usize, ctx: &CodegenCtx) -> (i64, bool) {
         match mir_args.get(arg_index) {
             Some(MirOperand::Local(arg_id)) => {
-                match ctx.locals.iter().find(|l| l.id == *arg_id).map(|l| &l.ty) {
+                match ctx.locals.get(*arg_id).map(|l| &l.ty) {
                     Some(ty) => {
                         let size = rask_layout::size_of(ty, ctx.target());
                         (size as i64, ty.passed_by_address())
@@ -8313,6 +8333,179 @@ impl<'a> FunctionBuilder<'a> {
             }
             _ => val,
         }
+    }
+
+    /// The call's line, for a runtime entry that may panic to report.
+    /// Inside a stdlib body there is none to store, so the stored line is
+    /// cleared and the panic reports the user's call into the body: what a
+    /// callback left there is a line of the callback's (#2880).
+    fn store_panic_location(builder: &mut ClifFunctionBuilder, ctx: &CodegenCtx) {
+        let Some(set_loc_fn) = ctx.func_refs.get("set_panic_location") else { return };
+        match ctx.source_file.and_then(|f| ctx.string_globals.get(f)) {
+            Some(gv) => {
+                let file_ptr = builder.ins().global_value(types::I64, *gv);
+                let line_val = builder.ins().iconst(types::I32, ctx.current_line as i64);
+                let col_val = builder.ins().iconst(types::I32, ctx.current_col as i64);
+                builder.ins().call(*set_loc_fn, &[file_ptr, line_val, col_val]);
+            }
+            None if ctx.in_stdlib_body => {
+                let null = builder.ins().iconst(types::I64, 0);
+                let zero = builder.ins().iconst(types::I32, 0);
+                builder.ins().call(*set_loc_fn, &[null, zero, zero]);
+            }
+            None => {}
+        }
+    }
+
+    /// Whether an atomic call becomes the instruction itself, and which one
+    /// (#1639). Load, store, swap and compare-exchange move bits, so any
+    /// payload one, two, four or eight bytes wide takes them. A fetch
+    /// operation does arithmetic, which only an integer payload gets right as
+    /// an instruction: a float adds as a float, and stays a call.
+    fn atomic_inline(native: &str, args: &[MirOperand], dst: Option<&LocalId>, ctx: &CodegenCtx) -> Option<InlineAtomic> {
+        if !ctx.inline_atomics {
+            return None;
+        }
+        let verb = native.strip_prefix("rask_atomic_")?;
+        // A load's payload is what it returns; every other operation's
+        // second operand is one.
+        let payload = if verb == "load" {
+            let id = dst?;
+            ctx.locals.iter().find(|l| l.id == *id).map(|l| l.ty.clone())?
+        } else {
+            Self::operand_mir_type(args.get(1)?, ctx.locals)?
+        };
+        let integer = matches!(
+            payload,
+            MirType::I8 | MirType::I16 | MirType::I32 | MirType::I64 | MirType::U8 | MirType::U16 | MirType::U32 | MirType::U64
+        );
+        let signed = matches!(payload, MirType::I8 | MirType::I16 | MirType::I32 | MirType::I64);
+        let ty = match rask_layout::size_of(&payload, ctx.target()) {
+            1 => types::I8,
+            2 => types::I16,
+            4 => types::I32,
+            8 => types::I64,
+            _ => return None,
+        };
+        let op = |op: AtomicRmwOp| integer.then_some(AtomicVerb::Rmw(op));
+        let verb = match verb {
+            "load" => AtomicVerb::Load,
+            "store" => AtomicVerb::Store,
+            "swap" => AtomicVerb::Rmw(AtomicRmwOp::Xchg),
+            "compare_exchange" | "compare_exchange_weak" => AtomicVerb::Cas,
+            "fetch_add" => op(AtomicRmwOp::Add)?,
+            "fetch_sub" => op(AtomicRmwOp::Sub)?,
+            "fetch_and" => op(AtomicRmwOp::And)?,
+            "fetch_or" => op(AtomicRmwOp::Or)?,
+            "fetch_xor" => op(AtomicRmwOp::Xor)?,
+            "fetch_nand" => op(AtomicRmwOp::Nand)?,
+            "fetch_max" => op(if signed { AtomicRmwOp::Smax } else { AtomicRmwOp::Umax })?,
+            "fetch_min" => op(if signed { AtomicRmwOp::Smin } else { AtomicRmwOp::Umin })?,
+            _ => return None,
+        };
+        Some(InlineAtomic { verb, ty, signed })
+    }
+
+    /// An atomic operation as instructions on the cell, standing in for the
+    /// atomic.c call `args` were adapted for: the same arguments, the same
+    /// result (the payload's bits, extended to a word by its kind), and for
+    /// a compare-exchange the same word written through the last argument.
+    /// The payload sits at the cell's start, at its own width. Cranelift's
+    /// atomics are all sequentially consistent, at least as strong as any
+    /// order asked for.
+    fn emit_inline_atomic(
+        builder: &mut ClifFunctionBuilder,
+        atomic: &InlineAtomic,
+        args: &[Value],
+        call: FuncRef,
+        ctx: &CodegenCtx,
+    ) -> Vec<Value> {
+        let flags = MemFlags::trusted();
+        let ty = atomic.ty;
+        let cell = args[0];
+        let narrow = |b: &mut ClifFunctionBuilder, v: Value| if ty == types::I64 { v } else { b.ins().ireduce(ty, v) };
+        let widen = |b: &mut ClifFunctionBuilder, v: Value| match (ty == types::I64, atomic.signed) {
+            (true, _) => v,
+            (false, true) => b.ins().sextend(types::I64, v),
+            (false, false) => b.ins().uextend(types::I64, v),
+        };
+        match atomic.verb {
+            AtomicVerb::Load => {
+                let bad = Self::order_is_either(builder, args[1], RASK_MEMORY_ORDER_RELEASE, RASK_MEMORY_ORDER_ACQ_REL);
+                Self::unless_bad_order(builder, bad, call, args, ctx, true, |b| {
+                    let v = b.ins().atomic_load(ty, flags, cell);
+                    vec![widen(b, v)]
+                })
+            }
+            AtomicVerb::Store => {
+                let bad = Self::order_is_either(builder, args[2], RASK_MEMORY_ORDER_ACQUIRE, RASK_MEMORY_ORDER_ACQ_REL);
+                Self::unless_bad_order(builder, bad, call, args, ctx, false, |b| {
+                    let v = narrow(b, args[1]);
+                    b.ins().atomic_store(flags, v, cell);
+                    vec![]
+                })
+            }
+            AtomicVerb::Rmw(op) => {
+                let x = narrow(builder, args[1]);
+                let old = builder.ins().atomic_rmw(ty, flags, op, cell, x);
+                vec![widen(builder, old)]
+            }
+            AtomicVerb::Cas => {
+                let expected = narrow(builder, args[1]);
+                let desired = narrow(builder, args[2]);
+                let old = builder.ins().atomic_cas(flags, cell, expected, desired);
+                let ok = builder.ins().icmp(IntCC::Equal, old, expected);
+                let ok = builder.ins().uextend(types::I64, ok);
+                builder.ins().store(flags, ok, args[4], 0);
+                vec![widen(builder, old)]
+            }
+        }
+    }
+
+    /// Whether a `MemoryOrder` tag is either of two.
+    fn order_is_either(builder: &mut ClifFunctionBuilder, tag: Value, a: i64, b: i64) -> Value {
+        let is_a = builder.ins().icmp_imm(IntCC::Equal, tag, a);
+        let is_b = builder.ins().icmp_imm(IntCC::Equal, tag, b);
+        builder.ins().bor(is_a, is_b)
+    }
+
+    /// `fast`, unless the order is one the operation can't take. That order
+    /// came in a variable (the checker refuses one written at the call), and
+    /// the runtime call panics on it with the reason, so the rare path makes
+    /// the call.
+    fn unless_bad_order(
+        builder: &mut ClifFunctionBuilder,
+        bad: Value,
+        call: FuncRef,
+        args: &[Value],
+        ctx: &CodegenCtx,
+        returns: bool,
+        fast: impl FnOnce(&mut ClifFunctionBuilder) -> Vec<Value>,
+    ) -> Vec<Value> {
+        let slow = builder.create_block();
+        let fast_block = builder.create_block();
+        let done = builder.create_block();
+        if returns {
+            builder.append_block_param(done, types::I64);
+        }
+        builder.set_cold_block(slow);
+        builder.ins().brif(bad, slow, &[], fast_block, &[]);
+
+        builder.switch_to_block(slow);
+        builder.seal_block(slow);
+        Self::store_panic_location(builder, ctx);
+        let inst = builder.ins().call(call, args);
+        let results = builder.inst_results(inst).to_vec();
+        builder.ins().jump(done, &results);
+
+        builder.switch_to_block(fast_block);
+        builder.seal_block(fast_block);
+        let values = fast(builder);
+        builder.ins().jump(done, &values);
+
+        builder.switch_to_block(done);
+        builder.seal_block(done);
+        builder.block_params(done).to_vec()
     }
 
     /// The bits an atomic handed back, as a value of `ty`.
@@ -8549,7 +8742,7 @@ impl<'a> FunctionBuilder<'a> {
                 // pointer named storage the pool had already put on its free
                 // list by the time anyone read it.
                 let wrapper = dst
-                    .and_then(|id| ctx.locals.iter().find(|l| l.id == *id))
+                    .and_then(|id| ctx.locals.get(*id))
                     .map(|l| l.ty.clone())
                     .filter(|t| matches!(t, MirType::Option(_)))
                     .unwrap_or_else(|| MirType::Option(Box::new(MirType::I64)));
@@ -9042,8 +9235,7 @@ impl<'a> FunctionBuilder<'a> {
                         // `convert_value` widens by sign-extending. An unsigned
                         // value has to zero-extend or its top bit reads as a
                         // sign — `u8` 200 arrived as -56 (#326).
-                        let is_unsigned = ctx.locals.iter()
-                            .find(|l| l.id == *local_id)
+                        let is_unsigned = ctx.locals.get(*local_id)
                             .map_or(false, |l| matches!(l.ty,
                                 MirType::U8 | MirType::U16 | MirType::U32 | MirType::U64));
                         if is_unsigned && exp_ty.bits() > actual_ty.bits() {

@@ -105,9 +105,14 @@ impl TypeChecker {
     /// of whatever encloses it.
     pub(super) fn with_fn_type_params<R>(&mut self, f: &FnDecl, body: impl FnOnce(&mut Self) -> R) -> R {
         let declared: Vec<String> = f.type_params.iter().map(|tp| tp.name.clone()).collect();
+        // A name the block already has is the block's: a copy checked at its
+        // receiver's types has it bound, and pushing it again as a parameter
+        // of its own hid the binding, so `v: T` stayed `T` while `self.items`
+        // was `Vec<i64>` (#2970).
+        let owner = self.types.type_params_in_scope();
         let implied: Vec<String> = rask_ast::type_params::signature_type_param_names(f)
             .into_iter()
-            .filter(|n| !declared.contains(n))
+            .filter(|n| !declared.contains(n) && !owner.contains(n) && self.types.bound_type_param(n).is_none())
             .collect();
         let outer = self.types.push_type_params(declared);
         let _ = self.types.push_implied_type_params(implied);
@@ -1234,15 +1239,11 @@ impl TypeChecker {
 
             /// A self place, or a local that views one.
             fn self_storage(&self, e: &Expr) -> bool {
-                match &e.kind {
-                    ExprKind::Ident(_) => self
-                        .checker
-                        .resolved
-                        .resolutions
-                        .get(&e.id)
-                        .is_some_and(|s| self.views.contains(s)),
-                    _ => self.moves_self_place(e),
-                }
+                // `self` is an identifier too, and no view: unguarded, this
+                // arm made `return self` a borrow (#3074).
+                let view = matches!(&e.kind, ExprKind::Ident(_))
+                    && self.checker.resolved.resolutions.get(&e.id).is_some_and(|s| self.views.contains(s));
+                view || self.moves_self_place(e)
             }
 
             /// Does returning `e` hand out self storage? Looks through the
