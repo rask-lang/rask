@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `{x:debug}` on a struct whose Map values hold the same struct, thousands
+// deep (#2999).
+//
+// Map values used to render to text through a sink of their own, one native
+// call per level, so a task overflowed its stack around 2000 levels. They now
+// go through the caller's sink like a Vec's elements do.
+
+struct Tr { n: i64, kids: Map<i64, Tr> }
+
+func build(n: i64) -> Tr {
+    mut t = Tr(n: 0, kids: Map<i64, Tr>.new())
+    for i in 1..n {
+        mut m = Map<i64, Tr>.new()
+        m.insert(i, t)
+        t = Tr(n: i, kids: m)
+    }
+    return t
+}
+
+test "a short map chain prints nested" {
+    let t = build(3)
+    assert "{t:debug}" == "Tr(n: 2, kids: Map \{ 2: Tr(n: 1, kids: Map \{ 1: Tr(n: 0, kids: Map \{\}) \}) \})"
+}
+
+test "entries print sorted by key" {
+    mut m = Map<i64, Tr>.new()
+    m.insert(3, Tr(n: 30, kids: Map<i64, Tr>.new()))
+    m.insert(1, Tr(n: 10, kids: Map<i64, Tr>.new()))
+    m.insert(2, Tr(n: 20, kids: Map<i64, Tr>.new()))
+    let t = Tr(n: 0, kids: m)
+    assert "{t:debug}" == "Tr(n: 0, kids: Map \{ 1: Tr(n: 10, kids: Map \{\}), 2: Tr(n: 20, kids: Map \{\}), 3: Tr(n: 30, kids: Map \{\}) \})"
+}
+
+test "a map chain 5000 deep prints inside a task" {
+    using Multitasking {
+        let (tx, rx) = Channel<usize>.buffered(1)
+        spawn {
+            let t = build(5000)
+            let s = "{t:debug}"
+            tx.send(s.len())!
+            return 0
+        }.detach()
+        mut got: usize = 0
+        if rx.receive() is usize as v {
+            got = v
+        }
+        assert got > 150000
+    }
+}

@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `{x:debug}` on a newtype that holds itself, thousands deep (#2973).
+//
+// Each level used to be a native call, so a task's stack overflowed around
+// 8000 levels. A level now queues in the debug sink the way a struct does.
+
+type Tree = Vec<Tree>
+
+// A newtype that holds itself queues each level in the debug sink, like a
+// struct does, so a deep one prints inside a task's small stack.
+func deep_tree(n: i64) -> Tree {
+    mut t = Tree([])
+    for i in 0..n {
+        t = Tree([t])
+    }
+    return t
+}
+
+test "a newtype that holds itself prints 50000 deep inside a task" {
+    using Multitasking {
+        let (tx, rx) = Channel<usize>.buffered(1)
+        spawn {
+            let t = deep_tree(50000)
+            let s = "{t:debug}"
+            tx.send(s.len())!
+            return 0
+        }.detach()
+        mut got: usize = 0
+        if rx.receive() is usize as v {
+            got = v
+        }
+        assert got == 100002
+    }
+}

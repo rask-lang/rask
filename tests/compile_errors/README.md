@@ -282,6 +282,7 @@ go down.
 | [generic_disjointness.rk](generic_disjointness.rk) | Generic instantiation collapses `T or E` into `E or E` (ER3a, #488) — free function, propagated through a generic caller, and a method on a generic receiver |
 | [catch_void_body_blame.rk](catch_void_body_blame.rk) | A void-bodied `catch` on a value whose success type is still open (ER14a, #876) — the checker used to decide that type from whichever catch it saw first instead of checking against it, so the void body's own mismatch went unreported and a later, correctly-typed use of the same value was blamed instead |
 | [gradual_copy_errors.rk](gradual_copy_errors.rk) | A function with an untyped parameter gets a checked copy per argument type (type.gradual GC1). A body that fails at one call's type is reported at that call, naming the type (GC15), and a call to itself at a growing type is refused (GC16, E1008) |
+| [gradual_generic_copy_bounds.rk](gradual_generic_copy_bounds.rk) | A generic function with an untyped parameter is copied per call (type.gradual GC18), and its body still gets only what `T`'s bounds give (GC23). A missing bound at the call is reported once, and a written type argument pins `T` |
 
 ### Ownership & Borrowing
 

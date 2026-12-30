@@ -3150,7 +3150,7 @@ impl Resolver {
                 }
                 self.scopes.pop();
             }
-            StmtKind::Ensure { body, else_handler } => {
+            StmtKind::Ensure { body, catch_handler } => {
                 self.scopes.push(ScopeKind::Block);
                 let first = self.symbols.len() as u32;
                 for s in body {
@@ -3158,7 +3158,7 @@ impl Resolver {
                 }
                 self.body_locals.insert(stmt.id, first..self.symbols.len() as u32);
                 self.scopes.pop();
-                if let Some((name, handler)) = else_handler {
+                if let Some((name, handler)) = catch_handler {
                     self.scopes.push(ScopeKind::Block);
                     let sym_id = self.symbols.insert(
                         name.clone(),
