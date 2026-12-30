@@ -3422,6 +3422,7 @@ impl TypeChecker {
                     })
                     .collect()
             },
+            lengths: m.type_params.iter().filter(|tp| tp.is_comptime).map(|tp| tp.name.clone()).collect(),
             owner_patterns: owner_patterns.to_vec(),
             header_params: header_params.to_vec(),
             owner_bounds: Vec::new(),
@@ -3773,6 +3774,7 @@ impl TypeChecker {
                 owner_patterns: Vec::new(),
                 header_params: Vec::new(),
                 owner_bounds: Vec::new(),
+                lengths: Vec::new(),
                 type_params: Vec::new(),
                 name: name.to_string(),
                 self_param,

@@ -55,7 +55,7 @@ impl TypeChecker {
             // `comptime N: usize` generic parameter is a constant of the instance.
             if matches!(self.local_types[d].get(n), Some((_, super::BindingKind::ModuleConst)))
                 || self.comptime_for_bindings.contains(&(n.clone(), d))
-                || self.current_comptime_params.contains(n)
+                || self.is_length_param(n)
                 || !reported.insert(n.clone())
             {
                 continue;

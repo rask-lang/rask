@@ -3072,6 +3072,31 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why(format!("an `implements` block is the contract: a reader sees exactly what `{}` asks of `{}` and nothing else, so a plain method lives in `extend {} {{ }}` [type.generics/CD2]", base, ty, ty))
             }
 
+            // A compiler-provided type, which has no declaration to name
+            // its parameters.
+            TypeArgKind { name, param, wants_length: false, found, span } if param.is_empty() => {
+                Diagnostic::error(format!("`{name}` takes types, and `{found}` is not one"))
+                    .with_code("E1038")
+                    .with_primary(*span, "a length where a type goes")
+                    .with_fix(format!("write a type, as in `{name}<i64>`"))
+                    .with_why(format!("`{name}` is built into the compiler, and every parameter it has stands for a type"))
+            }
+            TypeArgKind { name, param, wants_length: false, found, span } => {
+                let what = if found.chars().all(|c| c.is_ascii_digit()) { "a number" } else { "a `comptime` length" };
+                Diagnostic::error(format!("`{name}`'s `{param}` is a type, and `{found}` is {what}"))
+                    .with_code("E1038")
+                    .with_primary(*span, "a length where a type goes")
+                    .with_fix(format!("write a type for `{param}`, as in `{name}<i64>`"))
+                    .with_why(format!("`{param}` is a type parameter: it stands for a type. Only a parameter declared `comptime {param}: usize` takes a number"))
+            }
+            TypeArgKind { name, param, wants_length: true, found, span } => {
+                Diagnostic::error(format!("`{name}`'s `{param}` is a `comptime` length, and `{found}` is a type"))
+                    .with_code("E1038")
+                    .with_primary(*span, "a type where a number goes")
+                    .with_fix(format!("write a number for `{param}`, as in `{name}<4>`"))
+                    .with_why(format!("`{param}` is declared `comptime {param}: usize`: it stands for a length known while compiling, not a type"))
+            }
+
             TypeArgCount { name, params, expected, found, site, span } => {
                 let headline = match expected {
                     0 => format!("`{}` takes no type arguments, found {}", name, found),
