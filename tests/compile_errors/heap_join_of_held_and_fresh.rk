@@ -95,4 +95,18 @@ func fresh_loop_value_lent() {
     println(show(loop { break mk(5) }))
 }
 
+// A `with` alias is borrowed, not new: refused for giving the alias away,
+// as a parameter in its place would be, not as a mix of held and new.
+func with_alias_or_element(k: i64) {
+    mut v: Vec<Heap<Item>> = Vec.new()
+    ensure v.consume(|take h| drop(h))
+    v.push(mk(1))
+    v.push(mk(2))
+    with v[0] as a {
+        // ERROR: cannot give away `a` — `with` only lends it out of `v` [E0919]
+        let x = if k == 1 { a } else { v[1] }
+        println(x.n)
+    }
+}
+
 func main() {}
