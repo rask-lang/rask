@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A resource reached through a nested variant, or bound by a guarded arm, is
+// consumed by whichever arm runs (#2711).
+//
+// `Outer.In(Holder.Empty)` tests the payload's tag, not the variable's: that
+// arm used to leave `o` owed. A guarded `Three.One(c) if …` took `c` out of
+// `h` before the guard ran, so when the guard failed the next arm took it
+// again and the first `c` stayed owed.
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+}
+
+enum Holder {
+    One(Conn)
+    Empty
+}
+
+enum Outer {
+    Nothing
+    In(Holder)
+}
+
+enum Three {
+    One(Conn)
+    Two(Conn)
+    Empty
+}
+
+func mk_outer(n: i64) -> Outer {
+    if n == 0 { return Outer.Nothing }
+    if n < 0 { return Outer.In(Holder.Empty) }
+    return Outer.In(Holder.One(Conn(id: n)))
+}
+
+func nested(n: i64) -> i64 {
+    let o = mk_outer(n)
+    match o {
+        Outer.In(Holder.One(c)) => { return c.close() }
+        Outer.In(Holder.Empty) => { return -1 }
+        Outer.Nothing => { return 0 }
+    }
+}
+
+func nested_temp(n: i64) -> i64 {
+    match mk_outer(n) {
+        Outer.In(Holder.One(c)) => { return c.close() }
+        Outer.In(Holder.Empty) => { return -1 }
+        Outer.Nothing => { return 0 }
+    }
+}
+
+func guarded(take h: Three) -> i64 {
+    match h {
+        Three.One(c) if c.id > 5 => { return c.close() * 10 }
+        Three.One(c) => { return c.close() }
+        Three.Two(c) => { return -c.close() }
+        Three.Empty => { return 0 }
+    }
+}
+
+test "mem.linear — a nested payload-free variant consumes the variable" {
+    assert nested(4) == 4
+    assert nested(-1) == -1
+    assert nested(0) == 0
+    assert nested_temp(7) == 7
+    assert nested_temp(-1) == -1
+}
+
+test "mem.linear — a guarded arm binds its resource only once the guard passes" {
+    assert guarded(Three.One(Conn(id: 9))) == 90
+    assert guarded(Three.One(Conn(id: 2))) == 2
+    assert guarded(Three.Two(Conn(id: 3))) == -3
+    assert guarded(Three.Empty) == 0
+}

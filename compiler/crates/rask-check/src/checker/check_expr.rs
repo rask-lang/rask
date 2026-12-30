@@ -5792,7 +5792,7 @@ impl TypeChecker {
                 if let Some(kind) = self.lookup_binding_kind(var_name) {
                     self.pending_self_mutations.push(super::PendingSelfMutation {
                         root: var_name.to_string(),
-                        ty: recv_ty,
+                        ty: recv_ty.clone(),
                         kind,
                         method: method.to_string(),
                         span: object.span,
@@ -5837,7 +5837,18 @@ impl TypeChecker {
             }
 
 
-            self.push_borrow(var_name.to_string(), mode, object.span);
+            let call = super::borrow::LendingCall {
+                id: call_id,
+                span,
+                receiver_ty: recv_ty.clone(),
+                method: method.to_string(),
+                args: args
+                    .iter()
+                    .filter(|a| !matches!(a.expr.kind, ExprKind::Closure { .. }))
+                    .map(|a| (a.expr.id, a.expr.span))
+                    .collect(),
+            };
+            self.push_borrow(var_name.to_string(), mode, object.span, call);
         }
 
         let obj_ty_raw = match self.inferred_receiver.take() {
