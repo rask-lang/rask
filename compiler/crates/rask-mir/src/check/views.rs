@@ -46,24 +46,92 @@ use crate::{
 /// Bytes `[off, off + len)` of what `root` holds or points at. A `len` of
 /// `u32::MAX` runs to the end.
 ///
-/// `block` is `Some(s)` for bytes in the block the pointer at byte `s` of
-/// `root` leads to (a `Heap`'s payload), with `off` counted from the
-/// block's start. Without it `(*hb).n` and the box's own pointer both sat
-/// at offset 0 or 8 of `hb`, so a read of the payload after
-/// `mut c = *hb` was caught only when the field happened to share the
-/// pointer's offset (#2784). Bytes deeper than one block share that
-/// block's offsets.
+/// `block` names the boxes followed to reach the bytes: the byte of the
+/// pointer in `root`, then the byte of the next pointer in the block that
+/// one leads to, and so on (a `Heap`'s payload, a box in a box's payload).
+/// `off` counts from the start of the last block. Without it `(*hb).n` and
+/// the box's own pointer both sat at offset 0 or 8 of `hb`, so a read of
+/// the payload after `mut c = *hb` was caught only when the field happened
+/// to share the pointer's offset (#2784); with one step only, a box inside
+/// a box had nowhere to put its payload (#2888).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Region {
     root: LocalId,
-    block: Option<u32>,
+    block: Blocks,
     off: u32,
     len: u32,
 }
 
+/// The pointers followed from a root, each a byte offset in the block the
+/// one before it led to. Past `DEPTH` boxes the last block stands for
+/// everything deeper (see `Frame::past`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Blocks {
+    depth: u8,
+    at: [u32; Blocks::DEPTH],
+}
+
+impl Blocks {
+    const DEPTH: usize = 4;
+    const NONE: Blocks = Blocks { depth: 0, at: [0; Blocks::DEPTH] };
+
+    fn is_none(self) -> bool {
+        self.depth == 0
+    }
+
+    fn steps(&self) -> &[u32] {
+        &self.at[..self.depth as usize]
+    }
+
+    fn first(self) -> Option<u32> {
+        self.steps().first().copied()
+    }
+
+    /// One box further, through the pointer at byte `s` of the last block;
+    /// `None` when already `DEPTH` deep.
+    fn then(self, s: u32) -> Option<Blocks> {
+        let d = self.depth as usize;
+        (d < Blocks::DEPTH).then(|| {
+            let mut b = self;
+            b.at[d] = s;
+            b.depth += 1;
+            b
+        })
+    }
+
+    /// `self`, counted from a value that sits at byte `by` of the last
+    /// block of `base`: what a callee reached through its parameter, seen
+    /// from the caller. `None` when the two don't fit in `DEPTH`.
+    fn after(self, base: Blocks, by: u32) -> Option<Blocks> {
+        let mut out = base;
+        for (i, &s) in self.steps().iter().enumerate() {
+            out = out.then(if i == 0 { by.saturating_add(s) } else { s })?;
+        }
+        Some(out)
+    }
+}
+
 impl Region {
     fn new(root: LocalId, off: u32, len: u32) -> Region {
-        Region { root, block: None, off, len }
+        Region { root, block: Blocks::NONE, off, len }
+    }
+
+    /// Bytes `[off, off + len)` of `block` in a value whose own bytes are
+    /// `self`: a capture's bytes as a sequence loop's body saw them, placed
+    /// where the enclosing frame keeps that capture. Bytes in a box the
+    /// value holds sit in the block of the box at that byte of `self`.
+    fn inner(self, block: Blocks, off: u32, len: u32) -> Region {
+        if block.is_none() {
+            return Region {
+                off: self.off.saturating_add(off),
+                len: if self.len == u32::MAX || len == u32::MAX { len } else { len.min(self.len.saturating_sub(off)) },
+                ..self
+            };
+        }
+        match block.after(self.block, self.off).filter(|_| self.len != u32::MAX) {
+            Some(block) => Region { block, off, len, ..self },
+            None => Region { len: u32::MAX, ..self },
+        }
     }
 
     fn holds_byte(self, at: u32) -> bool {
@@ -71,28 +139,32 @@ impl Region {
     }
 
     /// Reaching the pointer a block hangs off reaches the block: giving
-    /// `hb` away or writing a new box over it covers the payload too.
+    /// `hb` away or writing a new box over it covers the payload too, and
+    /// so does `*hh = …` over a box `**hh` follows.
     fn overlaps(self, other: Region) -> bool {
+        let (a, b) = (self.block.steps(), other.block.steps());
         self.root == other.root
-            && match (self.block, other.block) {
-                (a, b) if a == b => {
-                    self.off < other.off.saturating_add(other.len) && other.off < self.off.saturating_add(self.len)
-                }
-                (None, Some(s)) => self.holds_byte(s),
-                (Some(s), None) => other.holds_byte(s),
-                _ => false,
+            && if a == b {
+                self.off < other.off.saturating_add(other.len) && other.off < self.off.saturating_add(self.len)
+            } else if b.starts_with(a) {
+                self.holds_byte(b[a.len()])
+            } else if a.starts_with(b) {
+                other.holds_byte(a[b.len()])
+            } else {
+                false
             }
     }
 
     /// Every byte of `other` lies inside `self`.
     fn covers(self, other: Region) -> bool {
+        let (a, b) = (self.block.steps(), other.block.steps());
         self.root == other.root
-            && match (self.block, other.block) {
-                (a, b) if a == b => {
-                    self.off <= other.off && other.off.saturating_add(other.len) <= self.off.saturating_add(self.len)
-                }
-                (None, Some(s)) => self.holds_byte(s),
-                _ => false,
+            && if a == b {
+                self.off <= other.off && other.off.saturating_add(other.len) <= self.off.saturating_add(self.len)
+            } else if b.starts_with(a) {
+                self.holds_byte(b[a.len()])
+            } else {
+                false
             }
     }
 }
@@ -110,15 +182,15 @@ struct Place {
     /// The local holds bytes copied out of the root (a pointer, a number),
     /// not an address into it.
     loaded: bool,
-    /// Reached through the pointer at this byte of the root (`w.h.body`
-    /// with `h` a `Heap`): the bytes live in another block, and `off`
-    /// counts from its start (see `Region`).
-    block: Option<u32>,
+    /// Reached through these pointers (`w.h.body` with `h` a `Heap`): the
+    /// bytes live in another block, and `off` counts from its start (see
+    /// `Region`).
+    block: Blocks,
 }
 
 impl Place {
     fn through(&self) -> bool {
-        self.block.is_some()
+        !self.block.is_none()
     }
 
     fn region(&self) -> Region {
@@ -155,11 +227,11 @@ pub enum Through {
 
 /// What each function writes over in what its parameters or captures point
 /// at, by name: the way in, the bytes, and what the write changes there.
-pub type Replaces = HashMap<FuncId, BTreeSet<(Through, Option<u32>, u32, u32, Wrote)>>;
+pub type Replaces = HashMap<FuncId, BTreeSet<(Through, Blocks, u32, u32, Wrote)>>;
 
 /// What each function reads of what its parameters or captures point at:
 /// the way in and the bytes.
-pub type Reads = HashMap<FuncId, BTreeSet<(Through, Option<u32>, u32, u32)>>;
+pub type Reads = HashMap<FuncId, BTreeSet<(Through, Blocks, u32, u32)>>;
 
 /// The call a resize happened inside.
 pub enum Via {
@@ -210,6 +282,8 @@ pub struct Program {
     pub capture_uses: HashMap<FuncId, HashMap<u32, Span>>,
     /// The parameters what each function returns can point into.
     pub pointer_returns: pointers::PointerReturns,
+    /// Which parameters' pointers each function stores into another's.
+    pub pointer_keeps: pointers::PointerKeeps,
     /// The parameters whose raw pointer each function writes a new one over.
     pub pointer_stores: pointers::PointerStores,
     /// Per function, which parameters are declared `deleting`.
@@ -221,6 +295,10 @@ pub struct Program {
     pub declared_drops: HashSet<FuncId>,
     /// What calling each closure body deletes of what its caller holds.
     pub link_kills: HashMap<FuncId, dead_links::Kill>,
+    /// Per function, the `take` link parameters whose node it deletes.
+    pub take_kills: dead_links::TakeKills,
+    /// Functions whose every return is a link to a node they inserted.
+    pub fresh_links: HashSet<FuncId>,
     pub capture_writes: deleting::CaptureWrites,
     /// Where each function sends the closures handed to it: back to its
     /// caller, or through a `mutate` parameter.
@@ -230,20 +308,35 @@ pub struct Program {
     /// What each function does with a rack handed to it by `take`.
     pub rack_flow: rack_flow::RackFlow,
     pub view_captures: node_writes::ViewCaptures,
+    /// What each sequence loop's body does to the enclosing frame's
+    /// variables (`SeqUse`).
+    pub seq_uses: HashMap<FuncId, SeqUse>,
+    /// Per sequence loop body, the captures the enclosing frame can't take
+    /// apart (`Frame::seq_kept`).
+    pub seq_kept: HashMap<FuncId, HashMap<u32, KeptWhole>>,
 }
 
 impl Program {
     pub fn of(fns: &[MirFunction], target: Target, fields: crate::FieldTypes, modes: &Modes) -> Self {
         let bodies: HashSet<FuncId> = fns.iter().filter(|f| !f.blocks.is_empty()).map(|f| f.id).collect();
         let edges = Edges::new(fields);
-        let frames: Vec<Frame> = fns.iter().filter(|f| !f.blocks.is_empty()).map(|f| Frame::new(f, target)).collect();
+        let mut frames: Vec<Frame> = fns.iter().filter(|f| !f.blocks.is_empty()).map(|f| Frame::new(f, target)).collect();
+        let seq_kept = seq_kept_of(&mut frames);
         let replaces = replaces_of(fns, target);
-        let (pointer_stores, pointer_returns) = {
-            let none = (pointers::PointerStores::new(), pointers::PointerReturns::new());
-            let known = pointers::Known { replaces: &replaces, stores: &none.0, bodies: &bodies, returns: &none.1, modes, fields: edges.fields() };
+        let (pointer_stores, pointer_returns, pointer_keeps) = {
+            let none = (pointers::PointerStores::new(), pointers::PointerReturns::new(), pointers::PointerKeeps::new());
+            let known = pointers::Known {
+                replaces: &replaces,
+                stores: &none.0,
+                bodies: &bodies,
+                returns: &none.1,
+                keeps: &none.2,
+                modes,
+                fields: edges.fields(),
+            };
             let stores = pointers::stores_of(&frames, &known);
-            let returns = pointers::returns_of(&frames, &pointers::Known { stores: &stores, ..known });
-            (stores, returns)
+            let (returns, keeps) = pointers::flows_of(&frames, &pointers::Known { stores: &stores, ..known });
+            (stores, returns, keeps)
         };
         let rack_params: HashMap<FuncId, Vec<bool>> = fns
             .iter()
@@ -292,7 +385,9 @@ impl Program {
             declared_drops.extend(more);
         }
         let rack_flow = rack_flow::rack_flow_of(fns, &rack_params, &deleting, modes);
-        let racks = dead_links::Racks { params: &rack_params, flow: &rack_flow };
+        let take_kills = dead_links::take_kills_of(&frames, modes, &edges);
+        let fresh_links = deleting::fresh_links_of(&frames);
+        let racks = dead_links::Racks { params: &rack_params, flow: &rack_flow, took: &take_kills, fresh: &fresh_links };
         let capture_writes: deleting::CaptureWrites = fns
             .iter()
             .map(|f| (f.id, deleting::capture_writes(f)))
@@ -304,7 +399,9 @@ impl Program {
             .collect();
         let call_flows = dead_links::call_flows_of(&frames);
         let (fresh_closures, opaque_fn_use) = tasks::fresh_and_opaque(fns);
-        Program {
+        let mut program = Program {
+            seq_uses: HashMap::new(),
+            seq_kept,
             call_flows,
             view_captures: node_writes::view_captures_of(fns),
             deleting,
@@ -312,8 +409,11 @@ impl Program {
             rack_params,
             rack_flow,
             link_kills,
+            take_kills,
+            fresh_links,
             capture_writes,
             pointer_returns,
+            pointer_keeps,
             pointer_stores,
             replaces,
             reads: reads_of(fns, target, &bodies),
@@ -335,7 +435,19 @@ impl Program {
                 .filter(|f| f.params.first().is_some_and(|p| p.name.as_deref() == Some("self")))
                 .map(|f| f.id)
                 .collect(),
+        };
+        // A body that runs a loop over a sequence does what that loop's
+        // body does: settle innermost-out. A body not settled yet reads all
+        // of each capture; nesting is shallow.
+        for _ in 0..=frames.len() {
+            let next: HashMap<FuncId, SeqUse> =
+                frames.iter().filter(|f| f.func.seq_body.is_some()).map(|f| (f.func.id, part_flow(f, modes, &program).1)).collect();
+            if next == program.seq_uses {
+                break;
+            }
+            program.seq_uses = next;
         }
+        program
     }
 
     fn consumes_receiver(&self, func: &crate::FunctionRef) -> bool {
@@ -434,10 +546,19 @@ struct Frame<'a> {
     /// to the field's bytes: what its view reads. Kept apart from `places`
     /// because filling the optional writes its own bytes, not the field's.
     wraps_field: HashMap<LocalId, Place>,
+    /// A temporary assigned on several paths, mapped to the bytes each
+    /// path read it from. `(o.inner ?? mk()).o!.tags` reads `o.inner`'s
+    /// storage on the path where `o.inner` is there, so `o.inner = none`
+    /// writes over it there (#2692).
+    join_places: HashMap<LocalId, Vec<Place>>,
     /// A join temporary also built in place (`o.inner?.o`, whose absent
     /// path stores its own `none`), mapped to the storage its other path
     /// read. Only reads through it use this: its own writes stay its own.
     in_place_read: HashMap<LocalId, Place>,
+    /// As a sequence loop's body: the by-reference captures, by offset,
+    /// that the enclosing frame can't take apart, and why
+    /// (`Program::seq_kept`). The body may move a part out of any other.
+    seq_kept: HashMap<u32, KeptWhole>,
 }
 
 impl<'a> Frame<'a> {
@@ -458,7 +579,7 @@ impl<'a> Frame<'a> {
         let once = |l: LocalId| defs.get(&l) == Some(&1);
         let named = |l: LocalId| func.locals.iter().any(|x| x.id == l && x.name.is_some());
         let wraps = |l: LocalId| matches!(func.local_ty(l), Some(MirType::Option(_) | MirType::Result { .. }));
-        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new(), wraps_field: HashMap::new(), in_place_read: HashMap::new() };
+        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new(), wraps_field: HashMap::new(), join_places: HashMap::new(), in_place_read: HashMap::new(), seq_kept: HashMap::new() };
         // Locals read out of a struct field, as opposed to an element.
         let mut field_reads: HashSet<LocalId> = HashSet::new();
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
@@ -523,14 +644,35 @@ impl<'a> Frame<'a> {
                 }
             }
         }
-        // Statements come in program order within a block, and a temporary
-        // is defined before it's used, so one sweep in block order settles
-        // nearly everything; a second picks up blocks laid out out of order.
-        // A join is placed from the second sweep on, once every arm's
-        // source is: placed at the first arm, `o ?? p!` saw only `o`'s
-        // read (`p!` sits in a later block) and called the result `o`'s,
-        // so handing it on hid the move out of `p`.
-        for sweep in 0..3 {
+        // Sweep until nothing new is learned, at least three times. Blocks
+        // aren't laid out in program order: a `match` inside a match arm
+        // puts the outer join's `_4 = _7` ahead of the inner arms that fill
+        // `_7`, and each level of nesting needs one more sweep (#2398). A
+        // join is placed from the second sweep on, once every arm's source
+        // is: placed at the first arm, `o ?? p!` saw only `o`'s read (`p!`
+        // sits in a later block) and called the result `o`'s, so handing it
+        // on hid the move out of `p`.
+        let learned = |f: &Frame| {
+            (
+                f.copy_of.len(),
+                f.other_views.values().map(Vec::len).sum::<usize>(),
+                f.joined.len(),
+                f.lent_view.len(),
+                f.places.len(),
+                f.wraps_field.len(),
+                f.slot_read.len(),
+                f.copied_from.len(),
+                f.closure_fn.len(),
+                f.in_place_read.len(),
+            )
+        };
+        let mut before = None;
+        for sweep in 0..func.blocks.len() + 3 {
+            let now = learned(&frame);
+            if sweep >= 3 && before == Some(now) {
+                break;
+            }
+            before = Some(now);
             for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
                 match &stmt.kind {
                     // A temporary assigned on several paths joins them:
@@ -606,12 +748,12 @@ impl<'a> Frame<'a> {
                         // the box pointer: `_b` is the word at `a`, and what
                         // goes through it is that box's block. Without a
                         // place, those writes reached no view of the block.
-                        // A box inside a box would need a second block
-                        // coordinate, which `Region` doesn't have.
+                        // With `a` itself a box (`**hh`), `_b` is the word
+                        // in `a`'s payload, one block further on (#2888).
                         if let MirRValue::Deref(MirOperand::Local(s)) = rvalue {
-                            if matches!(func.local_ty(*dst), Some(MirType::Heap(_) | MirType::Ptr)) && matches!(frame.ty_of(*s), Some(MirType::Ptr)) {
+                            if matches!(func.local_ty(*dst), Some(MirType::Heap(_) | MirType::Ptr)) && matches!(frame.ty_of(*s), Some(MirType::Ptr | MirType::Heap(_))) {
                                 let p = frame.past(*s, frame.place(*s));
-                                if p.block.is_none() && !frame.places.contains_key(dst) {
+                                if !frame.places.contains_key(dst) {
                                     frame.places.insert(*dst, Place { len: 8, loaded: true, ..p });
                                 }
                             }
@@ -756,6 +898,17 @@ impl<'a> Frame<'a> {
                         Some(r) => (*dst, *r),
                         None => continue,
                     },
+                    // A box loaded out of an element (`*vs[0]` of a
+                    // `Vec<Heap<Heap<T>>>`) points into a block the element
+                    // owns: a store through it writes inside that element.
+                    MirStmtKind::Assign { dst, rvalue: MirRValue::Deref(MirOperand::Local(u)) }
+                        if matches!(func.local_ty(*dst), Some(MirType::Heap(_) | MirType::Ptr)) =>
+                    {
+                        match frame.containers.get(u) {
+                            Some(r) => (*dst, *r),
+                            None => continue,
+                        }
+                    }
                     // `hs[0].o?.tags` stores the element's field into the
                     // optional's payload: the optional reads the same
                     // container (#2664).
@@ -775,7 +928,52 @@ impl<'a> Frame<'a> {
                 frame.containers.entry(dst).or_insert(from);
             }
         }
+        for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+            if let MirStmtKind::Assign { dst, rvalue: rvalue @ (MirRValue::Use(MirOperand::Local(_)) | MirRValue::Field { .. }) } = &stmt.kind {
+                if !once(*dst) && !named(*dst) {
+                    if let Some(p) = frame.place_of_rvalue(rvalue, false) {
+                        frame.join_places.entry(*dst).or_default().push(p);
+                    }
+                }
+            }
+        }
         frame
+    }
+
+    /// The bytes `v` reads on each path of a temporary its place is rooted
+    /// in, when that temporary joins paths: `(o.inner ?? mk()).o!.tags`
+    /// reads `o.inner`'s bytes on one of them.
+    fn joined_regions(&self, v: LocalId) -> Vec<Region> {
+        let mut out = Vec::new();
+        let mut todo: Vec<Region> = [self.region(v), self.slot_region(v)].into_iter().flatten().collect();
+        let mut seen = HashSet::new();
+        while let Some(r) = todo.pop() {
+            let Some(paths) = self.join_places.get(&r.root) else { continue };
+            if !seen.insert(r.root) {
+                continue;
+            }
+            for p in paths {
+                let len = match (p.dynamic, r.len) {
+                    (true, _) => u32::MAX,
+                    (false, u32::MAX) => p.len,
+                    (false, n) => n,
+                };
+                let off = if p.dynamic { p.off } else { p.off.saturating_add(r.off) };
+                // Bytes in a box the temporary holds sit in the block of
+                // the box at that byte of `p`, as `handed` maps them.
+                let joined = if r.block.is_none() {
+                    Region { root: p.root, block: p.block, off, len }
+                } else {
+                    match r.block.after(p.block, p.off).filter(|_| !p.dynamic) {
+                        Some(block) => Region { root: p.root, block, off: r.off, len: r.len },
+                        None => Region { root: p.root, block: p.block, off: p.off, len: u32::MAX },
+                    }
+                };
+                out.push(joined);
+                todo.push(joined);
+            }
+        }
+        out
     }
 
     fn is_element(&self, v: LocalId) -> bool {
@@ -784,7 +982,7 @@ impl<'a> Frame<'a> {
 
     /// Where `l` points, or which bytes of a variable it holds.
     fn place(&self, l: LocalId) -> Place {
-        self.places.get(&l).copied().unwrap_or(Place { root: l, off: 0, len: u32::MAX, dynamic: false, loaded: false, block: None })
+        self.places.get(&l).copied().unwrap_or(Place { root: l, off: 0, len: u32::MAX, dynamic: false, loaded: false, block: Blocks::NONE })
     }
 
     /// Where going past `b`, which sits at `p`, leads. When `b` holds a
@@ -792,10 +990,14 @@ impl<'a> Frame<'a> {
     /// the root), into the block it points at; otherwise `p` itself.
     fn past(&self, b: LocalId, p: Place) -> Place {
         let pointer = matches!(self.ty_of(b), Some(MirType::Heap(_))) || (p.loaded && matches!(self.ty_of(b), Some(MirType::Ptr)));
-        match (pointer, p.block) {
-            (false, _) => p,
-            (true, None) => Place { block: Some(p.off), off: 0, len: u32::MAX, loaded: false, ..p },
-            (true, Some(_)) => Place { loaded: false, ..p },
+        if !pointer {
+            return p;
+        }
+        match p.block.then(p.off) {
+            Some(block) => Place { block, off: 0, len: u32::MAX, loaded: false, ..p },
+            // Deeper than `Blocks` follows: everything from the pointer on
+            // in the deepest block it does.
+            None => Place { len: u32::MAX, loaded: false, ..p },
         }
     }
 
@@ -969,12 +1171,14 @@ impl<'a> Frame<'a> {
     /// Bytes `[off, off + len)` of `block` in what a callee's parameter
     /// or capture holds, seen from the caller handing it `a`: the
     /// parameter's own bytes are `a`'s.
-    fn handed(&self, a: LocalId, block: Option<u32>, off: u32, len: u32) -> Region {
+    fn handed(&self, a: LocalId, block: Blocks, off: u32, len: u32) -> Region {
         let p = self.place(a);
-        match (block, p.block) {
-            (None, _) => self.bytes_at(a, p, off, len),
-            (Some(s), None) if !p.dynamic => Region { root: p.root, block: Some(p.off.saturating_add(s)), off, len },
-            _ => Region { root: p.root, block: p.block, off: p.off, len: u32::MAX },
+        if block.is_none() {
+            return self.bytes_at(a, p, off, len);
+        }
+        match block.after(p.block, p.off).filter(|_| !p.dynamic) {
+            Some(block) => Region { root: p.root, block, off, len },
+            None => Region { root: p.root, block: p.block, off: p.off, len: u32::MAX },
         }
     }
 
@@ -1399,17 +1603,25 @@ impl<'a> Frame<'a> {
                     }
                 }
             }
-            // A `take self` method through a box keeps the box (#2858).
-            MirStmtKind::InterfaceCall { interface_object, method_name, takes_receiver: true, .. } => {
-                if let Some(v) = self.view_op(&MirOperand::Local(*interface_object)) {
-                    out.push((v, Owner::TakeArg(method_name.clone())));
-                }
-            }
             // `drop(c.v)` frees what `c` still holds, as a `take` argument
             // would keep it.
             MirStmtKind::Drop { local } if self.func.frees.iter().any(|(at, _)| *at == stmt.span) => {
                 if let Some(v) = self.view_op(&MirOperand::Local(*local)) {
                     out.push((v, Owner::TakeArg("drop".to_string())));
+                }
+            }
+            // A method called through a box keeps the box if it takes
+            // `self` (#2858), and each argument of a `take` parameter.
+            MirStmtKind::InterfaceCall { interface_object, method_name, args, taken, takes_receiver, .. } => {
+                if *takes_receiver {
+                    if let Some(v) = self.view_op(&MirOperand::Local(*interface_object)) {
+                        out.push((v, Owner::TakeArg(method_name.clone())));
+                    }
+                }
+                for (a, _) in args.iter().zip(taken).filter(|(_, t)| **t) {
+                    if let Some(v) = self.view_op(a) {
+                        out.push((v, Owner::TakeArg(method_name.clone())));
+                    }
                 }
             }
             MirStmtKind::ClosureCall { closure, args, modes, .. } => {
@@ -1504,6 +1716,43 @@ impl<'a> Frame<'a> {
         let r = self.place(l).root;
         self.joined.get(&r).copied().unwrap_or(r)
     }
+}
+
+/// For each sequence loop body, the by-reference captures the frame that
+/// creates it can't take apart (`kept_whole` there), by offset. A body
+/// nested in another body asks that body, so settle outermost-in; nesting
+/// is shallow. Leaves each body's frame holding its answer.
+fn seq_kept_of(frames: &mut [Frame]) -> HashMap<FuncId, HashMap<u32, KeptWhole>> {
+    let bodies: HashSet<FuncId> = frames.iter().filter(|f| f.func.seq_body.is_some()).map(|f| f.func.id).collect();
+    let mut out: HashMap<FuncId, HashMap<u32, KeptWhole>> = HashMap::new();
+    for _ in 0..=frames.len() {
+        let mut next: HashMap<FuncId, HashMap<u32, KeptWhole>> = HashMap::new();
+        for frame in frames.iter() {
+            for stmt in frame.func.blocks.iter().flat_map(|b| &b.statements) {
+                let MirStmtKind::ClosureCreate { func: body, captures, .. } = &stmt.kind else { continue };
+                if !bodies.contains(body) {
+                    continue;
+                }
+                let kept = next.entry(*body).or_default();
+                for c in captures.iter().filter(|c| c.by_ref) {
+                    // A loop item is kept whole even where its collection
+                    // is the frame's own, so ask about the variable first.
+                    let root = frame.region(c.local_id).map_or(c.local_id, |r| r.root);
+                    if let Some(k) = kept_whole(frame, c.local_id).or_else(|| kept_whole(frame, root)) {
+                        kept.insert(c.offset, k);
+                    }
+                }
+            }
+        }
+        for frame in frames.iter_mut() {
+            frame.seq_kept = next.get(&frame.func.id).cloned().unwrap_or_default();
+        }
+        if next == out {
+            break;
+        }
+        out = next;
+    }
+    out
 }
 
 /// What each function writes over through its parameters, followed through
@@ -1634,17 +1883,34 @@ fn kept_whole(frame: &Frame, root: LocalId) -> Option<KeptWhole> {
     if matches!(frame.ty_of(root), Some(MirType::Heap(_))) {
         return Some(KeptWhole::Heap);
     }
+    // `l.field` is the node's field, read in place (mem.racks/RK2): the
+    // rack still holds the node, and frees the field with it.
+    if matches!(frame.ty_of(root), Some(MirType::Link(_))) {
+        return Some(KeptWhole::Node);
+    }
     if param.is_none() && matches!(frame.ty_of(root), Some(MirType::Ptr)) {
         return Some(KeptWhole::Other);
     }
     // A task block's capture is the block's own (it runs once, and the
     // environment frees only what the block never loaded), so the block may
-    // take it apart like a local (#2265). Any other closure's capture is
-    // read again by the next call, which would find the hole.
-    let captured = func.blocks.iter().flat_map(|b| &b.statements).any(|s| {
-        matches!(&s.kind, MirStmtKind::LoadCapture { dst, access, .. } if *dst == root && *access != crate::CaptureAccess::Taken)
+    // take it apart like a local (#2265). So may a sequence loop's body take
+    // apart a variable of the enclosing frame, where the frame could
+    // itself (`seq_kept` holds why not: a `mutate` parameter, a loop item,
+    // a capture of its own): it is the loop's body as written, so a part
+    // moved out is moved out of the frame's variable, a second pass finds
+    // the hole (`part_moves` carries what's moved back to the body's
+    // entry), and the frame sees what the body moved once the loop is done
+    // (`SeqUse`). Any other closure's capture is read again by the next
+    // call, which would find the hole.
+    let captured = func.blocks.iter().flat_map(|b| &b.statements).find_map(|s| match &s.kind {
+        MirStmtKind::LoadCapture { dst, access, offset, .. } if *dst == root && *access != crate::CaptureAccess::Taken => Some(*offset),
+        _ => None,
     });
-    captured.then_some(KeptWhole::Capture)
+    match captured {
+        Some(offset) if func.seq_body.is_some() && func.moving_locals.contains_key(&root) => frame.seq_kept.get(&offset).cloned(),
+        Some(_) => Some(KeptWhole::Capture),
+        None => None,
+    }
 }
 
 /// `mut body = req.body` took the field out of `req`: refused where `req`
@@ -1671,10 +1937,30 @@ fn bound_takes(frame: &Frame) -> Vec<Finding> {
 /// A field view whose hand-off moves the field out of a value this frame
 /// owns, leaving the rest of the value where it is (mem.ownership/O12).
 fn moves_a_part(frame: &Frame, v: LocalId) -> bool {
-    matches!(frame.func.views[&v].kind, ViewKind::Field | ViewKind::Payload)
-        && !frame.containers.contains_key(&v)
-        && !frame.place(v).through()
-        && frame.region(v).is_some_and(|r| owns_parts(frame, r.root))
+    !moved_parts(frame, v).is_empty()
+}
+
+/// What handing on the field view `v` moves out of values the frame owns:
+/// nothing when it reads something that can't lose a part.
+fn moved_parts(frame: &Frame, v: LocalId) -> Vec<Region> {
+    if !matches!(frame.func.views[&v].kind, ViewKind::Field | ViewKind::Payload) || frame.containers.contains_key(&v) || frame.place(v).through() {
+        return Vec::new();
+    }
+    if let Some(r) = frame.region(v).filter(|r| owns_parts(frame, r.root)) {
+        return vec![r];
+    }
+    // `(o ?? p!).tags` reads a temporary that joins `o`'s payload and
+    // `p`'s: it moves that field out of whichever went in, so both must
+    // be the frame's to lose (#2691).
+    let parts: Vec<Region> = handed_parts(frame, v)
+        .into_iter()
+        .filter(|(_, r, through)| !through && owns_parts(frame, r.root))
+        .map(|(_, r, _)| r)
+        .collect();
+    if parts.is_empty() || parts.len() != handed_parts(frame, v).len() {
+        return Vec::new();
+    }
+    parts
 }
 
 /// `s.chain = Link(v, Heap(s.chain))`: the value built out of the read
@@ -1729,9 +2015,16 @@ fn handed_on(frame: &Frame, stmt: &MirStmt, modes: &Modes) -> Vec<(LocalId, Owne
                 }
             }
         }
-        MirStmtKind::InterfaceCall { interface_object, method_name, takes_receiver: true, .. } => {
-            if let Some(l) = plain(&MirOperand::Local(*interface_object)) {
-                out.push((l, Owner::TakeArg(method_name.clone())));
+        MirStmtKind::InterfaceCall { interface_object, method_name, args, taken, takes_receiver, .. } => {
+            if *takes_receiver {
+                if let Some(l) = plain(&MirOperand::Local(*interface_object)) {
+                    out.push((l, Owner::TakeArg(method_name.clone())));
+                }
+            }
+            for (a, _) in args.iter().zip(taken).filter(|(_, t)| **t) {
+                if let Some(l) = plain(a) {
+                    out.push((l, Owner::TakeArg(method_name.clone())));
+                }
             }
         }
         MirStmtKind::ClosureCall { closure, args, modes: ms, .. } => {
@@ -1785,7 +2078,8 @@ pub struct Gone {
 }
 
 /// A part moved out of a value: what it was, and where it went.
-struct Take {
+#[derive(Clone, PartialEq)]
+pub struct Take {
     region: Region,
     path: String,
     at: Span,
@@ -1795,6 +2089,36 @@ struct Take {
     /// The part moves only at this generic instance's type: a view the
     /// body as written copies (`View::by_instance`).
     by_instance: bool,
+    /// The part is gone only on some paths through the statement: a
+    /// sequence loop's body moved it on a pass that left the loop.
+    maybe: bool,
+}
+
+/// A part a sequence loop's body moves out of a variable of the enclosing
+/// frame and leaves moved on a way out of the loop: the capture's offset in
+/// the environment, and the take, its region relative to the capture.
+#[derive(Clone, PartialEq)]
+pub struct SeqPart {
+    offset: u32,
+    take: Take,
+}
+
+/// What a sequence loop's body does to the enclosing frame's variables it
+/// holds by reference.
+#[derive(Clone, PartialEq, Default)]
+pub struct SeqUse {
+    /// What it leaves moved when the loop is done (`break`, or a last pass).
+    done: Vec<SeqPart>,
+    /// What it leaves moved by each labelled exit to a loop further out
+    /// (`break outer`), by the flag value it raises (`crate::SeqBody`). The
+    /// enclosing frame's flag test sends each down its own path, so a part
+    /// the body moved just before `break outer` isn't moved again on the
+    /// next pass of a loop that never comes. A take on every path to the
+    /// exit is certain there: the body ran.
+    outer: Vec<(u64, Vec<SeqPart>)>,
+    /// What it reads, moves included: the capture's offset and the bytes,
+    /// relative to the capture.
+    reads: BTreeSet<(u32, Blocks, u32, u32)>,
 }
 
 /// What took the part a read moved out (`field_moves`): the name it was
@@ -1809,6 +2133,11 @@ fn taker(frame: &Frame, modes: &Modes, t: LocalId) -> Option<Owner> {
         }
         MirStmtKind::Call { func, args, .. } if args.iter().any(|a| uses::operand_local(a) == Some(t)) => {
             Some(Owner::TakeArg(modes.written(func)))
+        }
+        MirStmtKind::InterfaceCall { method_name, args, taken, .. }
+            if args.iter().zip(taken).any(|(a, k)| *k && uses::operand_local(a) == Some(t)) =>
+        {
+            Some(Owner::TakeArg(method_name.clone()))
         }
         _ => None,
     })
@@ -1856,6 +2185,25 @@ fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<Lo
             _ => None,
         })
         .collect();
+    // `(o ?? p!).tags`: a field of a temporary that joins parts is that
+    // field of each of them. Without this the take was of a temporary, and
+    // `o!.tags` read what had been handed on (#2691).
+    if let [MirRValue::Field { base: MirOperand::Local(b), byte_offset, access, .. }] = defs[..] {
+        let before = out.len();
+        collect_handed_parts(frame, *b, seen, out);
+        let len = match access {
+            FieldAccess::Word => 8,
+            FieldAccess::Sized(n) | FieldAccess::InPlace(n) | FieldAccess::InRegister(n) => *n,
+        };
+        // A part of unknown size stays whole: the field is somewhere in it.
+        if let Some(o) = byte_offset {
+            for (_, r, _) in out[before..].iter_mut().filter(|(_, r, _)| r.len != u32::MAX) {
+                r.off = r.off.saturating_add(*o);
+                r.len = len;
+            }
+        }
+        return;
+    }
     if defs.len() < 2 {
         return;
     }
@@ -1870,9 +2218,12 @@ fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<Lo
                 let before = out.len();
                 collect_handed_parts(frame, *s, seen, out);
                 // A `Heap<T>?` keeps `none` in the pointer, so its payload is
-                // the whole optional.
+                // the whole optional. A side that reads other storage
+                // (`o ?? h.b`) is a side too: without it, the field of
+                // `h.b` read as `o`'s alone, and handing it on freed what
+                // a borrowed `h` still held.
                 if out.len() == before {
-                    if let Some(part) = part.filter(|p| frame.place(*s).root == p.root) {
+                    if let Some(part) = part.filter(|p| frame.region(*s).is_some() || frame.place(*s).root == p.root) {
                         let p = frame.place(*s);
                         out.push((part, region_of(p), p.through()));
                     }
@@ -1891,14 +2242,89 @@ fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<Lo
 /// where `let (n, list) = t` binds it, and where `let old = p.f` reads it
 /// ahead of `p.f = …`.
 fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
+    part_flow(frame, modes, program).0
+}
+
+/// The parts moved out of values this frame owns that a later read finds
+/// gone; and, for a sequence loop's body, what it leaves moved of the
+/// enclosing frame's variables (`SeqUse`).
+fn part_flow(frame: &Frame, modes: &Modes, program: &Program) -> (Vec<Finding>, SeqUse) {
     let func = frame.func;
     let replaces = &program.replaces;
     let mut takes: Vec<Take> = Vec::new();
     let mut made: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
     let mut walks_astray = Vec::new();
+    // The sequence loop bodies this frame makes, by the closure's local.
+    let seq_bodies: HashMap<LocalId, (&SeqUse, &Vec<ClosureCapture>, Option<LocalId>)> = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::ClosureCreate { dst, func: body, captures, .. } => {
+                Some((*dst, (program.seq_uses.get(body)?, captures, modes.seq_flag(*body, captures))))
+            }
+            _ => None,
+        })
+        .collect();
+    // The captures this frame holds by reference, as a sequence loop's
+    // body: their locals, by offset.
+    let offsets: HashMap<LocalId, u32> = match func.seq_body {
+        Some(_) => func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .filter_map(|s| match &s.kind {
+                MirStmtKind::LoadCapture { dst, offset, access, .. } if *access != crate::CaptureAccess::Taken => Some((*dst, *offset)),
+                _ => None,
+            })
+            .collect(),
+        None => HashMap::new(),
+    };
+    // Takes that happen on the way from a block to the next: what a
+    // sequence loop's body left moved, by the way out it took.
+    let mut edge: HashMap<(usize, BlockId), Vec<usize>> = HashMap::new();
     for (bi, b) in func.blocks.iter().enumerate() {
         for (si, stmt) in b.statements.iter().enumerate() {
             let mut here = Vec::new();
+            // `for c in s.chars() { out.push(t.a); break }`: running the
+            // loop may move what its body moves of `t`.
+            let args = match &stmt.kind {
+                MirStmtKind::Call { args, .. } | MirStmtKind::ClosureCall { args, .. } => args.as_slice(),
+                _ => &[],
+            };
+            for (body, captures, flag) in args.iter().filter_map(uses::operand_local).filter_map(|a| seq_bodies.get(&a)) {
+                let take_of = |part: &SeqPart, maybe: bool| {
+                    let c = captures.iter().find(|c| c.offset == part.offset)?;
+                    let at = frame.region(c.local_id).unwrap_or(Region::new(c.local_id, 0, u32::MAX));
+                    let region = at.inner(part.take.region.block, part.take.region.off, part.take.region.len);
+                    Some(Take { region, maybe, ..part.take.clone() })
+                };
+                // `switch flag [1: …, k: …, default: …]` right after: the
+                // flag the body raised says how it left, and each way out
+                // leaves moved what the body moved on its way there. The
+                // sequence may have been empty unless the body raised it.
+                let test = match &b.terminator.kind {
+                    MirTerminatorKind::Switch { value: MirOperand::Local(f), cases, .. } if Some(*f) == *flag => {
+                        Some(cases)
+                    }
+                    _ => None,
+                };
+                let Some(cases) = test else {
+                    here.extend(body.done.iter().filter_map(|p| take_of(p, true)));
+                    continue;
+                };
+                for to in cfg::successors(&b.terminator) {
+                    let new: Vec<Take> = match cases.iter().find(|(_, t)| *t == to).map(|(k, _)| *k) {
+                        // A `return` leaves the enclosing function too.
+                        Some(1) => continue,
+                        Some(k) => body.outer.iter().filter(|(o, _)| *o == k).flat_map(|(_, parts)| parts).filter_map(|p| take_of(p, p.take.maybe)).collect(),
+                        None => body.done.iter().filter_map(|p| take_of(p, true)).collect(),
+                    };
+                    let ids = edge.entry((bi, to)).or_default();
+                    ids.extend(takes.len()..takes.len() + new.len());
+                    takes.extend(new);
+                }
+            }
             if let MirStmtKind::Call { dst: Some(d), func: callee, args } = &stmt.kind {
                 if callee.is_native(crate::runtime_ops::FIELD_TAKE) {
                     if let (Some(m), Some(MirOperand::Local(a)), Some(MirOperand::Constant(MirConst::Int(n)))) =
@@ -1913,22 +2339,25 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
                             });
                             continue;
                         }
-                        here.push(Take { region, path: m.path.clone(), at: m.at, into: taker(frame, modes, *d), named: None, by_instance: false });
+                        here.push(Take { region, path: m.path.clone(), at: m.at, into: taker(frame, modes, *d), named: None, by_instance: false, maybe: false });
                     }
                 }
                 // `o.bag.finish()` with `finish(take self)`: the call takes
                 // the field.
                 let receiver = args.first().and_then(|a| frame.view_op(a));
-                if let Some(v) = receiver.filter(|&v| program.consumes_receiver(callee) && keeps_arg(modes, callee, 0) && moves_a_part(frame, v)) {
+                if let Some(v) = receiver.filter(|&v| program.consumes_receiver(callee) && keeps_arg(modes, callee, 0)) {
                     let written = modes.written(callee);
-                    here.push(Take {
-                        region: frame.region(v).expect("moves_a_part has a region"),
-                        path: func.views[&v].path.clone(),
-                        at: stmt.span,
-                        into: Some(Owner::TakeArg(written)),
-                        named: None,
-                        by_instance: func.views[&v].by_instance,
-                    });
+                    for region in moved_parts(frame, v) {
+                        here.push(Take {
+                            region,
+                            path: func.views[&v].path.clone(),
+                            at: stmt.span,
+                            into: Some(Owner::TakeArg(written.clone())),
+                            named: None,
+                            by_instance: func.views[&v].by_instance,
+                            maybe: false,
+                        });
+                    }
                 }
             }
             // `if o? as t { keep.push(t) }`: a name a pattern bound out of
@@ -1942,12 +2371,15 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
                     }
                     let path = part.shown.clone().or_else(|| frame.name_of(l)).unwrap_or_else(|| part.from.clone());
                     let named = frame.name_of(l).filter(|n| part.shown.is_some() && *n != path);
-                    here.push(Take { region, path, at: stmt.span, into: Some(into.clone()), named, by_instance: false });
+                    here.push(Take { region, path, at: stmt.span, into: Some(into.clone()), named, by_instance: false, maybe: false });
                 }
             }
             for (v, into) in frame.stored(stmt, modes, program) {
-                if moves_a_part(frame, v) && !refilled_by_its_statement(frame, replaces, v) {
-                    here.push(Take { region: frame.region(v).expect("moves_a_part has a region"), path: func.views[&v].path.clone(), at: stmt.span, into: Some(into), named: None, by_instance: func.views[&v].by_instance });
+                if refilled_by_its_statement(frame, replaces, v) {
+                    continue;
+                }
+                for region in moved_parts(frame, v) {
+                    here.push(Take { region, path: func.views[&v].path.clone(), at: stmt.span, into: Some(into.clone()), named: None, by_instance: func.views[&v].by_instance, maybe: false });
                 }
             }
             if !here.is_empty() {
@@ -1960,14 +2392,6 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
     // `drop(h)` of a box that holds a resource: freeing it would lose the
     // resource, unless every path got here having moved it out.
     let losing = |l: LocalId| func.hand_drops.iter().position(|d| d.block == l && d.loses.is_some());
-    if takes.is_empty() {
-        let mut found = walks_astray;
-        found.extend(func.hand_drops.iter().filter_map(|d| {
-            Some(Finding::HeapDropLoses { ty: d.loses.clone()?, param: d.loses_param.clone(), at: d.at })
-        }));
-        return found;
-    }
-
     // What a statement reads, with every argument of a call read whole: a
     // value handed to a call is used whole, whatever the callee then reads.
     // A temporary that holds a part on one path (`o ?? mk(0)`) reads that
@@ -2000,15 +2424,39 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
             MirStmtKind::ClosureCall { args, .. } => {
                 out.extend(args.iter().filter_map(uses::operand_local).flat_map(whole));
             }
-            // What a closure's body reads of a capture isn't known here, so
-            // a capture counts as reading all of it.
-            MirStmtKind::ClosureCreate { captures, .. } => {
-                out.extend(captures.iter().flat_map(|c| whole(c.local_id)));
-            }
+            // A sequence loop's body reads what its summary says of each
+            // capture it holds by reference. What any other closure's body
+            // reads of a capture isn't known here, so a capture counts as
+            // reading all of it.
+            MirStmtKind::ClosureCreate { dst, captures, .. } => match seq_bodies.get(dst) {
+                Some((body, _, _)) => {
+                    for c in captures.iter() {
+                        if !c.by_ref {
+                            out.extend(whole(c.local_id));
+                            continue;
+                        }
+                        let at = frame.region(c.local_id).unwrap_or(Region::new(c.local_id, 0, u32::MAX));
+                        out.extend(body.reads.iter().filter(|(k, ..)| *k == c.offset).map(|&(_, block, off, len)| at.inner(block, off, len)));
+                    }
+                }
+                None => out.extend(captures.iter().flat_map(|c| whole(c.local_id))),
+            },
             _ => {}
         }
         out
     };
+    let mut summary = SeqUse::default();
+    for b in &func.blocks {
+        let read = b.statements.iter().flat_map(|s| reads_of(s)).chain(frame.terminator_reads(&b.terminator));
+        summary.reads.extend(read.filter_map(|r| Some((*offsets.get(&r.root)?, r.block, r.off, r.len))));
+    }
+    if takes.is_empty() {
+        let mut found = walks_astray;
+        found.extend(func.hand_drops.iter().filter_map(|d| {
+            Some(Finding::HeapDropLoses { ty: d.loses.clone()?, param: d.loses_param.clone(), at: d.at })
+        }));
+        return (found, summary);
+    }
     // `size(r)`: a borrowing call handed the whole value, which reads
     // the part through its summary.
     let readers_of = |stmt: &MirStmt| -> Vec<(LocalId, String)> {
@@ -2133,35 +2581,109 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
             }
             for t in new {
                 live.may.insert(t);
-                live.must.insert(t);
+                if !takes[t].maybe {
+                    live.must.insert(t);
+                }
             }
         }
         check(frame.terminator_reads(&block.terminator), block.terminator.span, &[], live, false);
     };
     let index: HashMap<BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
-    let mut entry: Vec<Option<Live>> = vec![None; func.blocks.len()];
-    entry[index[&func.entry_block]] = Some(Live { may: BTreeSet::new(), must: BTreeSet::new() });
-    let mut work = vec![func.entry_block];
-    while let Some(b) = work.pop() {
-        let bi = index[&b];
-        let Some(mut live) = entry[bi].clone() else { continue };
-        run(bi, &mut live, &mut |_, _, _, _, _, _| {}, &mut |_| {});
-        for s in cfg::successors(&func.blocks[bi].terminator) {
-            let Some(&si) = index.get(&s) else { continue };
-            let next = match &entry[si] {
-                Some(e) => Live {
-                    may: e.may.union(&live.may).copied().collect(),
-                    must: e.must.intersection(&live.must).copied().collect(),
-                },
-                None => live.clone(),
-            };
-            if entry[si].as_ref() != Some(&next) {
-                entry[si] = Some(next);
-                if !work.contains(&s) {
-                    work.push(s);
+    // Carry what's live at each block's start forward from `work`.
+    let settle = |entry: &mut Vec<Option<Live>>, mut work: Vec<BlockId>| {
+        while let Some(b) = work.pop() {
+            let bi = index[&b];
+            let Some(mut live) = entry[bi].clone() else { continue };
+            run(bi, &mut live, &mut |_, _, _, _, _, _| {}, &mut |_| {});
+            // A sequence loop's body that goes on to the next item runs again
+            // from its entry, with what this pass moved still gone.
+            let again = func.seq_body.as_ref().filter(|seq| func.blocks[bi].id == seq.next).map(|_| func.entry_block);
+            for s in cfg::successors(&func.blocks[bi].terminator).into_iter().chain(again) {
+                let Some(&si) = index.get(&s) else { continue };
+                let mut live = live.clone();
+                for &t in edge.get(&(bi, s)).into_iter().flatten() {
+                    live.may.insert(t);
+                    if !takes[t].maybe {
+                        live.must.insert(t);
+                    }
+                }
+                let next = match &entry[si] {
+                    Some(e) => Live {
+                        may: e.may.union(&live.may).copied().collect(),
+                        must: e.must.intersection(&live.must).copied().collect(),
+                    },
+                    None => live,
+                };
+                if entry[si].as_ref() != Some(&next) {
+                    entry[si] = Some(next);
+                    if !work.contains(&s) {
+                        work.push(s);
+                    }
                 }
             }
         }
+    };
+    let mut entry: Vec<Option<Live>> = vec![None; func.blocks.len()];
+    entry[index[&func.entry_block]] = Some(Live { may: BTreeSet::new(), must: BTreeSet::new() });
+    settle(&mut entry, vec![func.entry_block]);
+
+    // What a sequence loop's body may leave moved of the enclosing frame's
+    // variables: the takes out of a capture live where the body hands back
+    // to the loop, by the way out. A `return` out of the enclosing function
+    // leaves it, so what that path moved is nobody's concern there.
+    if let Some(seq) = &func.seq_body {
+        let after = |bi: usize, e: &Live| {
+            let mut live = e.clone();
+            run(bi, &mut live, &mut |_, _, _, _, _, _| {}, &mut |_| {});
+            live
+        };
+        let part = |t: usize, maybe: bool| {
+            let &offset = offsets.get(&takes[t].region.root)?;
+            Some(SeqPart { offset, take: Take { maybe, ..takes[t].clone() } })
+        };
+        let mut left = BTreeSet::new();
+        for (bi, e) in entry.iter().enumerate() {
+            let block = &func.blocks[bi];
+            let (Some(e), MirTerminatorKind::Return { .. }) = (e, &block.terminator.kind) else { continue };
+            if block.id != seq.returns && block.id != seq.outer {
+                left.extend(after(bi, e).may);
+            }
+        }
+        summary.done = left.into_iter().filter_map(|t| part(t, true)).collect();
+        // A labelled exit raises the flag to its own value and then heads
+        // for `seq.outer`, where they all meet: follow each from where it
+        // raises the flag, so `break a` and `continue a` keep apart.
+        let mut outer: BTreeMap<u64, Live> = BTreeMap::new();
+        if let (Some(flag), Some(&oi)) = (seq.flag, index.get(&seq.outer)) {
+            for (bi, e) in entry.iter().enumerate() {
+                let Some(e) = e else { continue };
+                let block = &func.blocks[bi];
+                let raised = block.statements.iter().find_map(|s| match &s.kind {
+                    MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Constant(MirConst::Int(k))) }
+                        if *dst == flag && *k >= crate::lower::OUTER_EXIT_BASE =>
+                    {
+                        Some(*k as u64)
+                    }
+                    _ => None,
+                });
+                let Some(k) = raised else { continue };
+                let mut from: Vec<Option<Live>> = vec![None; func.blocks.len()];
+                from[bi] = Some(e.clone());
+                settle(&mut from, vec![block.id]);
+                let Some(there) = &from[oi] else { continue };
+                let live = after(oi, there);
+                let met = match outer.remove(&k) {
+                    Some(o) => Live { may: o.may.union(&live.may).copied().collect(), must: o.must.intersection(&live.must).copied().collect() },
+                    None => live,
+                };
+                outer.insert(k, met);
+            }
+        }
+        summary.outer = outer
+            .into_iter()
+            .map(|(k, live)| (k, live.may.iter().filter_map(|t| part(*t, !live.must.contains(t))).collect::<Vec<_>>()))
+            .filter(|(_, parts)| !parts.is_empty())
+            .collect();
     }
 
     let root_name = |root: LocalId, path: &str| {
@@ -2233,7 +2755,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
         let d = &func.hand_drops[d];
         Some(Finding::HeapDropLoses { ty: d.loses.clone()?, param: d.loses_param.clone(), at: d.at })
     }));
-    found
+    (found, summary)
 }
 
 /// What a `rask_field_take` of `n` bytes from `a` empties. Out of a box
@@ -2279,6 +2801,14 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
             (None, Some((off, len))) => frame.written(hold.source, off, len),
             (None, None) => frame.region(hold.source).unwrap_or(Region::new(hold.source, 0, u32::MAX)),
         };
+        // A plain `for` may not write what it walks (ctrl.loops/LP8). A walk
+        // over links is a walk over handles: writing a node through one
+        // writes the rack, not the list of links (mem.racks/RK12).
+        let read_only = hold.form == crate::HoldForm::For
+            && !func.loop_items.iter().any(|li| {
+                li.at == hold.at && link_like(frame.ty_of(li.local))
+            });
+        let mut reported = HashSet::new();
         let report = |operation, via, at| Finding::HeldChanged {
             collection: hold.collection.clone(),
             form: hold.form,
@@ -2289,7 +2819,9 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
         };
         for &(b, i) in &hold.body {
             let Some(stmt) = index.get(&b).and_then(|&bi| func.blocks[bi].statements.get(i)) else { continue };
-            if let (Some((item, name)), MirStmtKind::Call { func: callee, args, .. }) = (&hold.binding, &stmt.kind) {
+            let bound = if matches!(stmt.kind, MirStmtKind::Call { .. }) { hold.bindings.as_slice() } else { &[] };
+            for (item, name) in bound {
+                let MirStmtKind::Call { func: callee, args, .. } = &stmt.kind else { break };
                 let root = frame.place(*item).root;
                 // Handed on whole, or moved out of where it sits
                 // (`consume(row)` takes the element out of its slot).
@@ -2318,6 +2850,7 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
                         held_at: hold.at,
                         at: stmt.span,
                     });
+                    break;
                 }
             }
             // The walked collection handed on whole (`keep.push(rows)`): the
@@ -2338,6 +2871,13 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
                     continue;
                 }
             }
+            // One source statement lowers to several (`arr[0] = v` releases
+            // the old element, then stores): one mistake, one error.
+            let key = (stmt.span.start, stmt.span.end);
+            if reported.contains(&key) {
+                continue;
+            }
+            let before = found.len();
             if let Some((_, word, via)) = frame.resizes(stmt, replaces).into_iter().find(|(r, ..)| r.overlaps(held)) {
                 found.push(report(word, via.map(|v| v.name(modes)), stmt.span));
             } else if frame.writes(stmt, replaces).iter().any(|w| w.overlaps(held)) {
@@ -2346,10 +2886,52 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
                     _ => None,
                 };
                 found.push(report("replace", via, stmt.span));
+            } else if read_only && value_loop_writes(frame, replaces, modes, stmt).iter().any(|w| w.overlaps(held)) {
+                // A value loop lends each item where it sits, so any write
+                // to the collection may free or change the item it reads.
+                let via = match &stmt.kind {
+                    MirStmtKind::Call { func, .. } if func.shape.is_none() => Some(modes.written(func)),
+                    _ => None,
+                };
+                found.push(report("write into", via, stmt.span));
+            }
+            if found.len() > before {
+                reported.insert(key);
             }
         }
     }
     found
+}
+
+/// A `Link<T>` or `Link<T>?`.
+fn link_like(ty: Option<&MirType>) -> bool {
+    match ty {
+        Some(MirType::Link(_)) => true,
+        Some(MirType::Option(inner)) => matches!(inner.as_ref(), MirType::Link(_)),
+        _ => false,
+    }
+}
+
+/// Everything one statement writes in place, for a plain `for` that may
+/// write nothing it walks (ctrl.loops/LP8): what `changes` sees (stores,
+/// element writes, resizes, `mutate` loans, each lifted from an element to
+/// its container), stores through an address into the walked storage
+/// (`arr[0].x = 7`, `rows[0].n = 5`), and a callee's writes into the
+/// elements of what it's handed.
+///
+/// An element read out of a container stands for the whole container: which
+/// element it is isn't known, so walking `g[0]` while writing `g[1]` is
+/// refused along with `g[0][0] = …`, which frees the item being read.
+fn value_loop_writes(frame: &Frame, replaces: &Replaces, modes: &Modes, stmt: &MirStmt) -> Vec<Region> {
+    let mut out = frame.changes(stmt, replaces, modes);
+    out.extend(frame.element_stores(stmt));
+    if let MirStmtKind::Store { addr, offset, store_size, .. } = &stmt.kind {
+        out.push(frame.pointee(*addr, *offset, *store_size));
+    }
+    let lift = |r: Region| frame.containers.get(&r.root).copied().unwrap_or(r);
+    out.extend(frame.through_call(replaces, stmt).filter(|(_, w, _)| *w != Wrote::Bytes).map(|(r, ..)| lift(r)));
+    out.extend(frame.through_call(replaces, stmt).filter(|(_, w, _)| *w == Wrote::Bytes).filter_map(|(r, ..)| frame.containers.get(&r.root).copied()));
+    out
 }
 
 /// A box view's holder given away or written over while the view's block
@@ -2530,7 +3112,8 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     if func.blocks.is_empty() {
         return Vec::new();
     }
-    let frame = Frame::new(func, target);
+    let mut frame = Frame::new(func, target);
+    frame.seq_kept = program.seq_kept.get(&func.id).cloned().unwrap_or_default();
     let mut found = held_changes(&frame, replaces, modes);
     found.extend(box_holder_changes(&frame, replaces, modes));
     found.extend(part_moves(&frame, modes, program));
@@ -2559,6 +3142,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
         stores: &program.pointer_stores,
         bodies: &program.bodies,
         returns: &program.pointer_returns,
+        keeps: &program.pointer_keeps,
         modes,
         fields: program.edges.fields(),
     };
@@ -2630,7 +3214,15 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
             }
             if !refilled_by_its_statement(&frame, replaces, v) {
                 let kept = frame.region(v).filter(|_| matches!(func.views[&v].kind, ViewKind::Field | ViewKind::Payload)).and_then(|r| kept_whole(&frame, r.root));
-                found.push(Finding::ViewStored { view: view(v), into, at: stmt.span, kept });
+                // A field of a join (`(o ?? h.b).items`) is named after its
+                // first side; blame the side that can't lose it.
+                let mut view = view(v);
+                if let Some(r) = handed_parts(&frame, v).iter().map(|(_, r, _)| r).find(|r| !owns_parts(&frame, r.root)) {
+                    if let Some(name) = frame.name_of(r.root).filter(|n| *n != view.root) {
+                        view.root = name;
+                    }
+                }
+                found.push(Finding::ViewStored { view, into, at: stmt.span, kept });
             }
         }
     }
@@ -2792,14 +3384,17 @@ fn run_block(
         }
         for w in frame.refills(stmt, replaces) {
             for &v in frame.func.views.keys() {
-                if frame.region(v).is_some_and(|r| r.overlaps(w)) || frame.slot_region(v).is_some_and(|r| r.overlaps(w)) {
+                if frame.region(v).is_some_and(|r| r.overlaps(w))
+                    || frame.slot_region(v).is_some_and(|r| r.overlaps(w))
+                    || frame.joined_regions(v).iter().any(|r| r.overlaps(w))
+                {
                     note_write(state, v, stmt.span);
                 }
             }
         }
         for g in frame.gives_whole(stmt, modes) {
             for &v in frame.func.views.keys() {
-                if frame.roots(v).contains(&g) {
+                if frame.roots(v).contains(&g) || frame.joined_regions(v).iter().any(|r| r.root == g) {
                     note_write(state, v, stmt.span);
                 }
             }

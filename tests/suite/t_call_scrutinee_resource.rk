@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A resource enum a call hands straight to `is`, let-else or `while is` is
+// consumed when every variant holding a resource binds and closes it
+// (#2709). The call result owes a consume; the empty variant owes nothing.
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+}
+
+enum Holder {
+    One(Conn)
+    Empty
+}
+
+func make_holder(n: i64) -> Holder {
+    if n > 0 {
+        return Holder.One(Conn(id: n))
+    }
+    return Holder.Empty
+}
+
+func if_is() -> i64 {
+    if make_holder(1) is Holder.One(c) {
+        return c.close()
+    }
+    return 0
+}
+
+func let_else() -> i64 {
+    let Holder.One(c) = make_holder(2) else {
+        return 0
+    }
+    return c.close()
+}
+
+func while_is() -> i64 {
+    mut n = 3
+    mut t = 0
+    while make_holder(n) is Holder.One(c) {
+        t += c.close()
+        n -= 1
+    }
+    return t
+}
+
+test "mem.linear — a call result tested by is, let-else or while is is consumed" {
+    assert if_is() == 1
+    assert let_else() == 2
+    assert while_is() == 6
+}

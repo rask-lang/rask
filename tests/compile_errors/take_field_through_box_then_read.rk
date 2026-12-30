@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: reading a field after a box method took it
+//
+// Spec: type.interfaces, mem.ownership
+//
+// The field moved into the method, so reading it afterwards read freed memory.
+
+interface Pot {
+    func absorb(self, take v: Vec<i64>) -> i64
+}
+
+struct Jar {
+    base: i64
+}
+
+Jar implements Pot {
+    public func absorb(self, take v: Vec<i64>) -> i64 {
+        mut keep = v
+        keep.push(self.base)
+        return keep.len().to<i64>()!
+    }
+}
+
+struct Holder {
+    items: Vec<i64>
+}
+
+func main() {
+    let p = Jar(base: 5) as any Pot
+    let h = Holder(items: [1, 2, 3])
+    let n = p.absorb(h.items)
+    // ERROR: `h.items` was moved out, so there's nothing to read [E0959]
+    println("n {n} items {h.items.len()}")
+}

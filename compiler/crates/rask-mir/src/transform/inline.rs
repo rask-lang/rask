@@ -7,7 +7,7 @@
 //! on inlined code (IN4).
 //!
 //! Heuristics (from comp.architecture):
-//! - IN2: Leaf functions ≤ MAX_INLINE_STMTS → inline
+//! - IN2: Functions ≤ MAX_INLINE_STMTS, counting what is inlined into them → inline
 //! - IN3: Functions called once → always inline (no code size cost)
 //! - `@inline` → inline whatever the size
 //! - Recursive functions → never inline
@@ -43,6 +43,12 @@ pub struct InlineRegion {
     pub callee_body_span: Span,
 }
 
+/// For each block inlining copied into a caller, the calls it was copied for,
+/// innermost first. A statement whose span names no source file (a stdlib
+/// body written in Rask) is reported at the first of these that does: a
+/// panic in an inlined `Vec.to_vec` names the user's line that called it.
+pub type InlineSites = HashMap<FuncId, HashMap<BlockId, Vec<Span>>>;
+
 /// Maximum MIR statement count for size-based inlining (IN2).
 const MAX_INLINE_STMTS: usize = 20;
 
@@ -54,8 +60,12 @@ const MAX_INLINE_DEPTH: usize = 8;
 ///
 /// Returns DI5 inline region metadata as a side-channel (caller name → regions).
 /// This keeps debug concerns out of MirFunction.
-pub fn inline_functions(fns: &mut Vec<MirFunction>, target: rask_ast::Target) -> HashMap<FuncId, Vec<InlineRegion>> {
+pub fn inline_functions(
+    fns: &mut Vec<MirFunction>,
+    target: rask_ast::Target,
+) -> (HashMap<FuncId, Vec<InlineRegion>>, InlineSites) {
     let mut inline_metadata: HashMap<FuncId, Vec<InlineRegion>> = HashMap::new();
+    let mut sites: InlineSites = HashMap::new();
 
     // Build call graph for heuristics
     let cg = CallGraph::build(fns);
@@ -68,25 +78,37 @@ pub fn inline_functions(fns: &mut Vec<MirFunction>, target: rask_ast::Target) ->
     // body, so the writeback would land in the fresh local instead of the
     // caller's storage.
     let writers = params_written_through(fns);
-    let callee_bodies: HashMap<FuncId, MirFunction> = fns
+    let candidates: HashMap<FuncId, &MirFunction> = fns
         .iter()
-        .filter(|f| should_inline(&cg, f.id) || (f.inline_hint && !cg.is_recursive(f.id)))
+        .filter(|f| !cg.is_recursive(f.id))
         .filter(|f| !writers.get(&f.id).is_some_and(|s| !s.is_empty()))
         .filter(|f| !builds_borrowing_closure(f))
         .filter(|f| locals_size(f, target) <= crate::FRAME_CHECKED_IN_PLACE)
-        .map(|f| (f.id, f.clone()))
+        .map(|f| (f.id, f))
         .collect();
+    let mut sizes = HashMap::new();
+    let chosen: Vec<FuncId> = candidates
+        .keys()
+        .copied()
+        .filter(|&id| inlines(&cg, &candidates, &mut sizes, id))
+        .collect();
+    let callee_bodies: HashMap<FuncId, MirFunction> =
+        chosen.into_iter().map(|id| (id, candidates[&id].clone())).collect();
 
     if callee_bodies.is_empty() {
-        return inline_metadata;
+        return (inline_metadata, sites);
     }
 
     // Inline into each function
     for func in fns.iter_mut() {
-        inline_into_function(func, &callee_bodies, &cg, 0, &mut inline_metadata, target);
+        let mut own = HashMap::new();
+        inline_into_function(func, &callee_bodies, &cg, 0, &mut inline_metadata, &mut own, target);
+        if !own.is_empty() {
+            sites.insert(func.id, own);
+        }
     }
 
-    inline_metadata
+    (inline_metadata, sites)
 }
 
 /// True if the function builds a closure that borrows what it captures.
@@ -421,20 +443,47 @@ fn locals_size(f: &MirFunction, target: rask_ast::Target) -> u32 {
     f.locals.iter().fold(0u32, |sum, l| sum.saturating_add(rask_layout::size_of(&l.ty, target)))
 }
 
-fn should_inline(cg: &CallGraph, callee: FuncId) -> bool {
-    if cg.is_recursive(callee) {
-        return false;
+/// Whether calls to a candidate get inlined: `@inline`, called once (IN3), or
+/// small (IN2). Small counts what the body becomes once its own calls are
+/// inlined, since that is what each call site receives. Counting only its
+/// own statements let a chain of small functions, each calling the next
+/// twice, copy the bottom one 2^depth times: a derived `{:debug}` of
+/// structs nested eight deep took a minute to compile (#2897).
+fn inlines(
+    cg: &CallGraph,
+    candidates: &HashMap<FuncId, &MirFunction>,
+    sizes: &mut HashMap<FuncId, usize>,
+    id: FuncId,
+) -> bool {
+    candidates[&id].inline_hint
+        || cg.called_once(id)
+        || inlined_size(cg, candidates, sizes, id) <= MAX_INLINE_STMTS
+}
+
+/// A candidate's statement count with its inlined calls in place. Candidates
+/// aren't recursive, so the walk ends.
+fn inlined_size(
+    cg: &CallGraph,
+    candidates: &HashMap<FuncId, &MirFunction>,
+    sizes: &mut HashMap<FuncId, usize>,
+    id: FuncId,
+) -> usize {
+    if let Some(&n) = sizes.get(&id) {
+        return n;
     }
-
-    let stmt_count = cg.statement_count(callee);
-
-    // IN3: called once → always inline
-    if cg.called_once(callee) {
-        return true;
+    let mut n = 0usize;
+    for stmt in candidates[&id].blocks.iter().flat_map(|b| &b.statements) {
+        n += 1;
+        if let MirStmtKind::Call { func, .. } = &stmt.kind {
+            if let Some(callee) = func.func_id().filter(|c| candidates.contains_key(c)) {
+                if inlines(cg, candidates, sizes, callee) {
+                    n = n.saturating_add(inlined_size(cg, candidates, sizes, callee));
+                }
+            }
+        }
     }
-
-    // IN2: small functions → inline
-    stmt_count <= MAX_INLINE_STMTS
+    sizes.insert(id, n);
+    n
 }
 
 /// Inline eligible calls within a single function.
@@ -448,6 +497,7 @@ fn inline_into_function(
     cg: &CallGraph,
     depth: usize,
     inline_metadata: &mut HashMap<FuncId, Vec<InlineRegion>>,
+    sites: &mut HashMap<BlockId, Vec<Span>>,
     target: rask_ast::Target,
 ) {
     if depth >= MAX_INLINE_DEPTH {
@@ -479,7 +529,7 @@ fn inline_into_function(
             };
 
             if should {
-                let did_inline = try_inline_call(func, block_idx, stmt_idx, callee_bodies, cg, depth, inline_metadata, target);
+                let did_inline = try_inline_call(func, block_idx, stmt_idx, callee_bodies, cg, depth, inline_metadata, sites, target);
                 if did_inline {
                     // After inlining, the block was split. The current block_idx
                     // now ends with a Goto into the inlined code. Don't advance
@@ -504,6 +554,7 @@ fn try_inline_call(
     _cg: &CallGraph,
     _depth: usize,
     inline_metadata: &mut HashMap<FuncId, Vec<InlineRegion>>,
+    sites: &mut HashMap<BlockId, Vec<Span>>,
     target: rask_ast::Target,
 ) -> bool {
     // Extract call info
@@ -735,6 +786,21 @@ fn try_inline_call(
 
     // --- Create merge block ---
     let caller_block_id = caller.blocks[block_idx].id;
+
+    // The callee's blocks run for this call, and for whatever call the split
+    // block itself was copied for; the merge block continues the split one.
+    // Callee bodies are snapshots taken before any inlining, so they carry no
+    // sites of their own.
+    let outer = sites.get(&caller_block_id).cloned().unwrap_or_default();
+    let mut chain = Vec::with_capacity(outer.len() + 1);
+    chain.push(call_span);
+    chain.extend(outer.iter().copied());
+    for new_id in block_map.values() {
+        sites.insert(*new_id, chain.clone());
+    }
+    if !outer.is_empty() {
+        sites.insert(merge_block_id, outer);
+    }
     caller.blocks.push(MirBlock {
         id: merge_block_id,
         statements: post_stmts,
@@ -1067,6 +1133,7 @@ fn remap_stmt(
             args,
             takes_receiver,
             mutated,
+            taken,
         } => MirStmtKind::InterfaceCall {
             dst: dst.map(|d| local_map.get(&d).copied().unwrap_or(d)),
             interface_object: local_map.get(interface_object).copied().unwrap_or(*interface_object),
@@ -1075,6 +1142,7 @@ fn remap_stmt(
             args: args.iter().map(|a| remap_operand(a, local_map)).collect(),
             takes_receiver: *takes_receiver,
             mutated: mutated.clone(),
+            taken: taken.clone(),
         },
         MirStmtKind::InterfaceDrop { interface_object, release } => MirStmtKind::InterfaceDrop {
             interface_object: local_map.get(interface_object).copied().unwrap_or(*interface_object),
@@ -1413,6 +1481,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1498,6 +1567,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1627,6 +1697,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1695,6 +1766,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1812,6 +1884,7 @@ mod tests {
                 cleanup_copies: Default::default(),
                 linear_locals: Default::default(),
                 empty_values: Default::default(),
+                part_variants: Default::default(),
                 views: Default::default(),
                 with_values: Default::default(),
                 holds: Default::default(),
@@ -1902,6 +1975,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1990,6 +2064,7 @@ mod tests {
             args: vec![MirOperand::Local(LocalId(0))],
             takes_receiver: false,
             mutated: vec![false],
+            taken: vec![false],
         });
         let written = params_written_through(&[f]);
         assert!(written[&crate::fid("write")].contains(&0));
@@ -2008,6 +2083,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -2075,43 +2151,60 @@ mod tests {
         assert_eq!(fns[0].blocks.len(), blocks_before);
     }
 
-    #[test]
-    fn should_inline_called_once_even_if_large() {
-        let cg_call_count = {
-            let mut m = HashMap::new();
-            m.insert(crate::fid("big_helper"), 1u32);
-            m
-        };
-        // A function called once with 50 statements should still be inlined (IN3)
-        let cg = CallGraph {
-            callees: HashMap::new(),
-            call_count: cg_call_count,
-            stmt_count: {
-                let mut m = HashMap::new();
-                m.insert(crate::fid("big_helper"), 50);
-                m
-            },
-            recursive: std::collections::HashSet::new(),
-        };
-        assert!(should_inline(&cg, crate::fid("big_helper")));
+    /// `name(x) -> i32`, its body `stmts` then `return _1`.
+    fn callee_with(name: &str, stmts: Vec<MirStmt>) -> MirFunction {
+        let mut f = make_simple_callee();
+        f.name = name.to_string();
+        f.id = crate::fid(name);
+        f.blocks[0].statements = stmts;
+        f
+    }
+
+    fn call_to(name: &str) -> MirStmt {
+        MirStmt::dummy(MirStmtKind::Call {
+            dst: Some(LocalId(1)),
+            func: FunctionRef::func(crate::fid(name)),
+            args: vec![MirOperand::Local(LocalId(0))],
+        })
+    }
+
+    fn calls(f: &MirFunction, name: &str) -> bool {
+        f.blocks.iter().flat_map(|b| &b.statements).any(|s| {
+            matches!(&s.kind, MirStmtKind::Call { func, .. } if func.func_id() == Some(crate::fid(name)))
+        })
     }
 
     #[test]
-    fn should_not_inline_large_multi_call() {
-        let cg = CallGraph {
-            callees: HashMap::new(),
-            call_count: {
-                let mut m = HashMap::new();
-                m.insert(crate::fid("big_fn"), 3u32);
-                m
-            },
-            stmt_count: {
-                let mut m = HashMap::new();
-                m.insert(crate::fid("big_fn"), 50);
-                m
-            },
-            recursive: std::collections::HashSet::new(),
-        };
-        assert!(!should_inline(&cg, crate::fid("big_fn")));
+    fn a_function_called_once_inlines_whatever_its_size() {
+        let mut big = make_simple_callee();
+        let stmt = big.blocks[0].statements[0].clone();
+        big.blocks[0].statements = vec![stmt; MAX_INLINE_STMTS + 30];
+        let mut fns = vec![make_caller(), big];
+        let _ = inline_functions(&mut fns, rask_ast::Target::LP64);
+        assert!(!calls(&fns[0], "double"));
+    }
+
+    /// Small is measured with what gets inlined into the function. `mid` is
+    /// two calls to an 8-statement `leaf`, 18 with them in place, so it
+    /// inlines; `top` is two calls to `mid`, 38, so it stays a call. Measured
+    /// on their own statements, `top` was 2 and every level doubled what
+    /// `main` received.
+    #[test]
+    fn small_counts_what_is_inlined_into_the_function() {
+        let stmt = make_simple_callee().blocks[0].statements[0].clone();
+        let leaf = callee_with("leaf", vec![stmt; 8]);
+        let mid = callee_with("mid", vec![call_to("leaf"), call_to("leaf")]);
+        let top = callee_with("top", vec![call_to("mid"), call_to("mid")]);
+        let mut main = make_caller();
+        let call = MirStmt::dummy(MirStmtKind::Call {
+            dst: Some(LocalId(0)),
+            func: FunctionRef::func(crate::fid("top")),
+            args: vec![MirOperand::Constant(MirConst::Int(5))],
+        });
+        main.blocks[0].statements = vec![call.clone(), call];
+        let mut fns = vec![main, top, mid, leaf];
+        let _ = inline_functions(&mut fns, rask_ast::Target::LP64);
+        assert!(calls(&fns[0], "top"), "top is 38 statements inlined, past the limit");
+        assert!(!calls(&fns[1], "mid") && !calls(&fns[1], "leaf"), "mid is 18, under it");
     }
 }

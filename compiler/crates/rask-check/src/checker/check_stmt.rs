@@ -80,7 +80,11 @@ impl TypeChecker {
     /// the same field to resolve: indexing a container and iterating it don't
     /// agree on a Map. `m[k]` is a `V` while `for e in m` is a `(K, V)`,
     /// and `p[h]` is a `T` while `for h in p` is a `Handle<T>`.
-    fn iter_elem_type(&mut self, iter_ty: &Type, node: rask_ast::NodeId, span: Span) -> Type {
+    fn iter_elem_type(&mut self, iter_ty: &Type, iter: &Expr) -> Type {
+        let (node, span) = (iter.id, iter.span);
+        if let Some(text) = crate::lent_items::place_text(iter) {
+            self.loop_sources.insert(node, text);
+        }
         // `for x in 5`: the literal is still a variable, and an open
         // container waits. Nothing it waited for would make a number
         // iterable; native segfaulted.
@@ -89,7 +93,7 @@ impl TypeChecker {
             | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::U128
             | Type::Isize | Type::Usize | Type::F32 | Type::F64)
         {
-            self.errors.push(TypeError::NotIterable { found: resolved, channel_end: false, span });
+            self.errors.push(TypeError::NotIterable { found: resolved, shape: crate::checker::NotIterableShape::Value, span });
             return Type::Error;
         }
         if let ContainerElem::Known(elem) = self.container_elem_type(&resolved) {
@@ -463,7 +467,7 @@ impl TypeChecker {
                     self.pending_owned_loops.push((iter.span, iter_ty.clone()));
                 }
                 self.push_scope();
-                let elem_ty = self.iter_elem_type(&iter_ty, iter.id, iter.span);
+                let elem_ty = self.iter_elem_type(&iter_ty, iter);
                 if *mutate {
                     self.pending_for_mutate.push((iter.id, iter_ty.clone(), iter.span));
                     // The loop writes into what it walks, so that has to be
@@ -672,7 +676,7 @@ impl TypeChecker {
                 // iterable. `f` was then typeless for good, and `f.name` had no
                 // type to dispatch a string method from or to infer a Vec's
                 // element from (#931).
-                let elem_ty = self.iter_elem_type(&iter_ty, iter.id, iter.span);
+                let elem_ty = self.iter_elem_type(&iter_ty, iter);
                 let unrolled = self.comptime_for_bindings.len();
                 match binding {
                     ForBinding::Single(name) => {
@@ -786,7 +790,11 @@ impl TypeChecker {
                     else {
                         self.pending_discards.push((name.clone(), resolved, stmt.span));
                     }
-                    self.span_types.insert((name_span.start, name_span.end, name_span.file_id), ty);
+                    self.span_types.insert((name_span.start, name_span.end, name_span.file_id), ty.clone());
+                    // The variable's type, for lowering: a name a pattern
+                    // bound (`for x in xs`, `if o? as v`) has none recorded
+                    // there, so `discard x` didn't count as moving `x`.
+                    self.node_types.insert(stmt.id, ty);
                 } else {
                     self.errors.push(TypeError::UndefinedName {
                         name: name.clone(),
@@ -1027,6 +1035,13 @@ impl TypeChecker {
             | ExprKind::Field { .. }
             | ExprKind::Index { .. }
             | ExprKind::Unary { op: UnaryOp::Deref, .. } => return,
+            // `(unsafe *p) = v`: the block's one expression names the place.
+            ExprKind::Unsafe { body } if matches!(body.as_slice(), [s] if matches!(s.kind, rask_ast::stmt::StmtKind::Expr(_))) => {
+                if let rask_ast::stmt::StmtKind::Expr(inner) = &body[0].kind {
+                    self.check_assignment_target(inner);
+                }
+                return;
+            }
             // `s.write() += 1`: the guard with nothing chained, which R5
             // already has words for.
             _ if self.is_sync_access(target).is_some() => {

@@ -303,13 +303,13 @@ impl<'a> MirLowerer<'a> {
         source: Option<crate::LocalId>,
         walked: &Expr,
         mutate: bool,
-        binding: Option<(crate::LocalId, String)>,
+        bindings: Vec<(crate::LocalId, String)>,
         part: Option<(u32, u32)>,
         body: &[Stmt],
     ) -> Result<(), LoweringError> {
         let Some(source) = source else { return self.lower_body_scoped(body) };
         let form = if mutate { crate::HoldForm::ForMutate } else { crate::HoldForm::For };
-        let h = self.builder.open_hold(source, part, Self::held_name(walked), form, walked.span, binding);
+        let h = self.builder.open_hold(source, part, Self::held_name(walked), form, walked.span, bindings);
         let lowered = self.lower_body_scoped(body);
         self.builder.close_hold(h);
         lowered
@@ -853,8 +853,9 @@ impl<'a> MirLowerer<'a> {
     fn lower_stmt_kind(&mut self, stmt: &Stmt) -> Result<(), LoweringError> {
         match &stmt.kind {
             StmtKind::Expr(e) => {
-                let (value, _) = self.lower_expr(e)?;
+                let (value, ty) = self.lower_expr(e)?;
                 self.note_unnamed_linear(e, &value);
+                self.last_stmt_value = Some((value, ty));
                 Ok(())
             }
 
@@ -993,6 +994,11 @@ impl<'a> MirLowerer<'a> {
             }
 
             StmtKind::Assign { target, value, .. } => {
+                // `(unsafe *p) = v` stores where `*p` does.
+                let mut target = target;
+                while let Some(inner) = Self::unsafe_operand(target) {
+                    target = inner;
+                }
                 let reuses_old = self.ctx.field_reuses.contains(&stmt.id) || self.take_writes.contains(&stmt.id);
                 self.note_lent_replacement(target, stmt.span);
                 // `c = if cond { c } else { new }`: on one way in the new value
@@ -1014,6 +1020,7 @@ impl<'a> MirLowerer<'a> {
                 // Before any widening into `T?`: a link stored into a slot is
                 // registered as the link, not as the optional around it.
                 let unwrapped_val = val_op.clone();
+                self.last_stmt_value = Some((val_op.clone(), val_ty.clone()));
                 self.mark_consumed_by(value);
                 // OPT6/#380: widen a bare `T` into `Some(T)` when the lvalue is an
                 // `Option<T>` place (reassignment or index/field store). The checker
@@ -1116,6 +1123,22 @@ impl<'a> MirLowerer<'a> {
                             .get(name)
                             .cloned()
                             .ok_or_else(|| LoweringError::UnresolvedVariable(name.clone()))?;
+                        // A link slot bound where it sits in a fixed array
+                        // (`for mutate l in arr`, or a tuple's link part) is an
+                        // edge write into that array, as `arr[i] = b` is: the
+                        // rack records the slot, so a delete clears it. A plain
+                        // store left the slot naming a freed node.
+                        let array_slot = matches!(self.placed_locals.get(&local_id), Some(None))
+                            .then(|| self.place_addrs.get(&local_id).copied())
+                            .flatten();
+                        if let (Some(slot), true) = (array_slot, dst_ty.is_link_slot()) {
+                            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                                dst: None,
+                                func: FunctionRef::runtime("rask_link_set".to_string()).storing_link(),
+                                args: vec![MirOperand::Local(slot), val_op],
+                            }));
+                            return Ok(());
+                        }
                         // mem.borrowing/M-rules: `p = expr` on an aggregate `mutate`
                         // param copies bytes through the caller's pointer. Aggregates
                         // are passed by pointer, so lower as a Store — DCE keeps it and
@@ -1950,14 +1973,30 @@ impl<'a> MirLowerer<'a> {
             // later use and reports it against this `discard`.
             StmtKind::Discard { name, .. } => {
                 if let Some(&(local, _)) = self.locals.get(name) {
-                    let ty = self.meta(name).and_then(|m| m.checked_type.clone());
+                    let ty = self
+                        .ctx
+                        .lookup_raw_type(stmt.id)
+                        .map(std::borrow::Cow::into_owned)
+                        .or_else(|| self.meta(name).and_then(|m| m.checked_type.clone()));
                     if let Some(ty) = &ty {
                         self.note_carrier_loss(ty, "discard", stmt.span);
                     }
-                    if let Some(ty) = ty.filter(|t| !self.ctx.is_copy(t)) {
-                        let cause = self.ctx.move_cause_of(&ty);
+                    let moves = ty.filter(|t| !self.ctx.is_copy(t));
+                    if let Some(ty) = &moves {
+                        let cause = self.ctx.move_cause_of(ty);
                         self.builder.note_moving(local, cause);
                     }
+                    // A sequence loop's body reaches the loop's variables by
+                    // address: take the value out, so the slot the enclosing
+                    // frame frees on its way out is empty. Dropped in place,
+                    // the frame freed it a second time.
+                    let local = match &moves {
+                        Some(_) if self.addressed_locals.contains(&local) => {
+                            let mty = self.locals.get(name).map(|(_, t)| t.clone()).expect("a local found above");
+                            self.take_through_address(local, &mty)
+                        }
+                        _ => local,
+                    };
                     self.builder.push_stmt(MirStmt::new(MirStmtKind::Drop { local }, stmt.span));
                     self.builder.note_free(stmt.span, crate::FreedBy::Discard);
                 }
@@ -3808,6 +3847,7 @@ impl<'a> MirLowerer<'a> {
         };
         let (pair_tys, _binding_ty, binding_local, elem_slot) =
             self.alloc_destructure_slots(&elem_ty, binding, single_name);
+        let mut placed = None;
         if let (MirType::Array { elem, .. }, true) = (&iter_ty, in_place) {
             // The binding is the element where it sits.
             let at = self.builder.alloc_temp(MirType::I64);
@@ -3821,13 +3861,18 @@ impl<'a> MirLowerer<'a> {
             }));
             let slot = self.offset_address(MirOperand::Local(collection), MirOperand::Local(at));
             self.bind_place(elem_slot, slot);
+            placed = Some(Placed { addr: slot, holder: None });
         } else if let MirType::Array { elem, .. } = &iter_ty {
             self.read_array_element(elem_slot, collection, idx, elem);
         } else if mutate && !is_map {
             // A `for mutate` binding is the element where it sits.
-            self.bind_element_in_place(
+            let slot = self.bind_element_in_place(
                 elem_slot, MirOperand::Local(collection), MirOperand::Local(idx), false,
             );
+            placed = Some(Placed {
+                addr: slot,
+                holder: Some(ElementHolder { coll: MirOperand::Local(collection), map: false, slot }),
+            });
         } else {
             // A map's binding comes from its entries snapshot; a `for mutate`
             // binds the value below.
@@ -3842,9 +3887,10 @@ impl<'a> MirLowerer<'a> {
         // Extract fields from the loaded element into each binding. A `for
         // mutate` over a map binds the value in the map itself rather than in
         // the snapshot, because that is the entry it writes.
+        let mut placed_names = Vec::new();
         if let ForBinding::Tuple(names) = binding {
             let lend_from = map_local.filter(|_| mutate);
-            self.split_destructured_element(names, &pair_tys, elem_slot, binding_local, lend_from);
+            placed_names = self.split_destructured_element(names, &pair_tys, elem_slot, binding_local, lend_from, placed);
         }
 
         let ensure_depth = self.ensure_stack.len();
@@ -3861,12 +3907,13 @@ impl<'a> MirLowerer<'a> {
         // its binding is the element in place, lent like a vector's, so
         // moving out of it or replacing the array under it is caught.
         let held = (array_len.is_none() || in_place).then(|| map_local.unwrap_or(collection));
-        // A `for mutate` binding is the element where it sits.
+        // A `for mutate` binding is the element where it sits; a tuple
+        // pattern's names are its fields where they sit.
         let in_place_binding = match binding {
             ForBinding::Single(name) if mutate && !is_map && (array_len.is_none() || in_place) => {
-                Some((elem_slot, name.clone()))
+                vec![(elem_slot, name.clone())]
             }
-            _ => None,
+            _ => placed_names,
         };
         if !mutate {
             self.note_loop_items(binding, elem_slot, map_local.unwrap_or(collection), iter_expr);
@@ -3954,6 +4001,9 @@ impl<'a> MirLowerer<'a> {
     /// `lend_from`: the map a `for mutate (k, v)` writes into. The value is
     /// then bound to the entry where it sits in the map, by key, instead of
     /// read off the entries snapshot.
+    /// `placed`: the element sits in the collection (`for mutate (a, b) in
+    /// xs`), so each name is bound to its field where it sits. Copied out,
+    /// writes to `a` and `b` changed copies and were lost (#2942).
     fn split_destructured_element(
         &mut self,
         names: &[String],
@@ -3961,7 +4011,33 @@ impl<'a> MirLowerer<'a> {
         elem_slot: crate::LocalId,
         binding_local: crate::LocalId,
         lend_from: Option<crate::LocalId>,
-    ) {
+        placed: Option<Placed>,
+    ) -> Vec<(crate::LocalId, String)> {
+        if let Some(placed) = placed {
+            let mut bound = Vec::new();
+            let offsets = rask_layout::tuple_offsets(pair_tys, self.ctx.target());
+            // The checker matched the names against the tuple's fields, so
+            // each name has a field type and an offset.
+            for (i, (name, field_ty)) in names.iter().zip(pair_tys).enumerate() {
+                let local = if i == 0 {
+                    binding_local
+                } else {
+                    let local = self.builder.alloc_local(name.clone(), field_ty.clone());
+                    self.locals.insert(name.clone(), (local, field_ty.clone()));
+                    local
+                };
+                let off = offsets[i];
+                let addr = self.offset_address(MirOperand::Local(placed.addr), MirOperand::Constant(MirConst::Int(i64::from(off))));
+                self.bind_place(local, addr);
+                // A field holding links is counted against the container
+                // like the whole element is (`emit_link_store`).
+                if let Some(holder) = &placed.holder {
+                    self.placed_locals.insert(local, Some(holder.clone()));
+                }
+                bound.push((local, name.clone()));
+            }
+            return bound;
+        }
         let mut second = None;
         for (i, name) in names.iter().enumerate() {
             if i == 0 { continue; }
@@ -3996,6 +4072,7 @@ impl<'a> MirLowerer<'a> {
         if let (Some(map), Some(value)) = (lend_from, second) {
             self.bind_element_in_place(value, MirOperand::Local(map), MirOperand::Local(binding_local), true);
         }
+        Vec::new()
     }
 
 
@@ -4779,7 +4856,7 @@ impl<'a> MirLowerer<'a> {
         }
 
         if let ForBinding::Tuple(names) = for_binding {
-            self.split_destructured_element(names, &pair_tys, elem_slot, binding_local, None);
+            self.split_destructured_element(names, &pair_tys, elem_slot, binding_local, None, None);
         }
 
         let ensure_depth = self.ensure_stack.len();
@@ -4791,7 +4868,9 @@ impl<'a> MirLowerer<'a> {
             ensure_depth,
         });
 
-        let held = (!self.is_fixed_array(chain.source)).then_some(setup.collection);
+        // A fixed array is held too: its items are read where they sit, so
+        // `arr[0] = …` would free the item the loop is reading (#2941).
+        let held = Some(setup.collection);
         // Otherwise the binding is the element the source still owns, or,
         // through `enumerate`, a pair holding it.
         let lends = !Self::is_take_all_call(chain.source)
@@ -4807,7 +4886,7 @@ impl<'a> MirLowerer<'a> {
         if lends {
             self.note_loop_items(for_binding, elem_slot, setup.collection, chain.source);
         }
-        self.lower_held_body(held, chain.source, false, None, None, body)?;
+        self.lower_held_body(held, chain.source, false, Vec::new(), None, body)?;
 
         self.close_loop_body(ensure_depth, setup.inc_block);
         self.loop_stack.pop();
@@ -4853,15 +4932,29 @@ impl<'a> MirLowerer<'a> {
         let mut result = Ok(());
         self.in_ensure_body += 1;
         for s in body {
+            self.last_stmt_value = None;
             result = self.lower_stmt(s);
             if result.is_err() {
                 break;
             }
         }
         self.in_ensure_body -= 1;
+        // The body's value is its last statement's: an expression's own, or
+        // what a binding or an assignment stores, as the checker types `e`
+        // from (`ensure_body_value`). Read before the body's scope closes,
+        // while the names it bound are still in `locals`.
+        let tail = match body.last().map(|s| &s.kind) {
+            Some(StmtKind::Expr(_)) => self.last_stmt_value.take(),
+            Some(StmtKind::Let { name, .. } | StmtKind::Mut { name, .. }) => self
+                .locals
+                .get(name)
+                .map(|(l, ty)| (MirOperand::Local(*l), ty.clone())),
+            Some(StmtKind::Assign { op: None, .. }) => self.last_stmt_value.take(),
+            _ => None,
+        };
         if result.is_ok() {
             if let Some((param_name, handler_body)) = else_handler {
-                result = self.lower_ensure_else_handler(param_name, handler_body);
+                result = self.lower_ensure_else_handler(tail, param_name, handler_body);
             }
         }
         if result.is_ok() && self.builder.current_block_unterminated() {
@@ -4874,11 +4967,16 @@ impl<'a> MirLowerer<'a> {
         result
     }
 
-    /// ER2: route an error out of an `ensure` body into its `else |e|` handler.
+    /// Route an error out of an `ensure` body into its `else |e|` handler.
     ///
-    /// Assumes the body has just been lowered into the current block, so the
-    /// last `Call` in it is the operation whose `T or E` decides the branch.
-    /// Leaves the builder on the merge block, unterminated — the caller decides
+    /// `tail` is the body's value: its last statement's, when that is an
+    /// expression. Only a `T or E` there can send control to the handler. The
+    /// last `Call` statement in the block used to stand in for it, which an
+    /// interface call (a different statement kind) never was: the handler
+    /// bound nothing and an `any I` cleanup failed to lower (#2859), or it
+    /// branched on whatever call came before.
+    ///
+    /// Leaves the builder on the merge block, unterminated: the caller decides
     /// how a cleanup that ran to completion continues (the inline path splices
     /// a sentinel, the panic thunk returns).
     ///
@@ -4886,17 +4984,33 @@ impl<'a> MirLowerer<'a> {
     /// normal return takes and the one a panic takes.
     pub(super) fn lower_ensure_else_handler(
         &mut self,
+        tail: Option<super::TypedOperand>,
         param_name: &str,
         handler_body: &[Stmt],
     ) -> Result<(), LoweringError> {
         let handler_block = self.builder.create_block();
         let done_block = self.builder.create_block();
 
-        let Some(call_dst) = self.builder.last_call_dst() else {
-            // No call in the body — nothing can fail, so the handler never fires.
-            self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: done_block }));
+        let Some((value, MirType::Result { ok, err })) = tail else {
+            // Not a result, so nothing can fail and the handler never fires.
+            if self.builder.current_block_unterminated() {
+                self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: done_block }));
+            }
             self.builder.switch_to_block(done_block);
             return Ok(());
+        };
+        let result_ty = MirType::Result { ok, err: err.clone() };
+        let err_ty = *err;
+        let call_dst = match value {
+            MirOperand::Local(l) => l,
+            other => {
+                let l = self.builder.alloc_temp(result_ty.clone());
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst: l,
+                    rvalue: MirRValue::Use(other),
+                }));
+                l
+            }
         };
 
         // Result tag: 0 = ok, 1 = err.
@@ -4911,19 +5025,12 @@ impl<'a> MirLowerer<'a> {
             else_block: done_block,
         }));
 
-        // Handler binds the error payload; its type comes from the call's own
-        // return type.
-        let err_ty = self.builder.local_type(call_dst)
-            .and_then(|t| match t {
-                MirType::Result { err, .. } => Some(*err),
-                _ => None,
-            })
-            .unwrap_or_else(|| crate::fallback::unknown_type("lower/stmt:ensure_else"));
+        // The handler binds the error payload.
         self.builder.switch_to_block(handler_block);
         let err_local = self.builder.alloc_local(param_name.to_string(), err_ty.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
             dst: err_local,
-            rvalue: self.payload_field(MirOperand::Local(call_dst), &MirType::Result { ok: Box::new(MirType::Void), err: Box::new(err_ty.clone()) }, &err_ty),
+            rvalue: self.payload_field(MirOperand::Local(call_dst), &result_ty, &err_ty),
         }));
         self.locals.insert(param_name.to_string(), (err_local, err_ty));
         for s in handler_body {
@@ -5075,6 +5182,13 @@ fn same_place(a: &Expr, b: &Expr) -> bool {
 
 /// The container an element being written into lives in: `v` in
 /// `v[i].at = b`. A link stored anywhere inside the element is recorded
+/// Where a `for mutate` element sits: its address, and the container that
+/// owns it when that is a vector.
+pub(crate) struct Placed {
+    pub(crate) addr: crate::LocalId,
+    pub(crate) holder: Option<ElementHolder>,
+}
+
 /// against it (`emit_link_store`).
 #[derive(Clone)]
 pub(crate) struct ElementHolder {

@@ -71,6 +71,19 @@ fn link_deleted_diagnostic(
             .with_fix("read what you need before the element is replaced, or keep the rack out of the container until the last read")
             .with_why("a rack owns its nodes, so freeing it frees them all. Where a rack moved into a vector sits is followed through pushes, pops, and inserts, removes and writes at constant indexes; past any other call, or at an index known only at run time, it may be the element freed [mem.racks/RK9]");
     }
+    if matches!(reason, MoveReason::LinkOwnerDeleted) {
+        let primary = if maybe {
+            format!("`{}` is dead on at least one path reaching here", name)
+        } else {
+            format!("`{}` names a freed node", name)
+        };
+        return Diagnostic::error(format!("`{}` points into a rack that lived in a deleted node — use after free", name))
+            .with_code("E0328")
+            .with_primary(use_span, primary)
+            .with_secondary(deleted_at, format!("this deletes the node holding the rack `{}` points into, and the rack goes with it", name))
+            .with_fix("read what you need before the delete, or take the node out with `take` to keep its racks")
+            .with_why("a node owns the racks in its fields, so deleting it frees them and every node in them, and a link into one would point at freed memory [mem.racks/RK9]");
+    }
     if matches!(reason, MoveReason::LinkRackFreed) {
         let primary = if maybe {
             format!("`{}` is dead on at least one path reaching here", name)
@@ -1228,7 +1241,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         ),
                         format!("use `{}` before the line that consumes it, or not at all", name),
                     ),
-                    MoveReason::LinkDeleted | MoveReason::LinkRevoked | MoveReason::LinkRackLeft | MoveReason::LinkRackFreed | MoveReason::LinkRackOutOfScope | MoveReason::LinkElementFreed => (
+                    MoveReason::LinkDeleted | MoveReason::LinkRevoked | MoveReason::LinkRackLeft | MoveReason::LinkRackFreed | MoveReason::LinkRackOutOfScope | MoveReason::LinkElementFreed | MoveReason::LinkOwnerDeleted => (
                         // Unreachable — the guarded arms above handle them.
                         format!("`{}` names a deleted node", name),
                         "read the node before deleting it".to_string(),
@@ -1761,6 +1774,33 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_why(
                     "a resource has to be consumed on every way out of the scope, and `try` is one of them",
                 )
+            }
+
+            UnnamedLeaksEarly { type_name, on_try: false, .. } => {
+                Diagnostic::error(format!("this `{}` leaks when the code leaves before it's finished", type_name))
+                    .with_code("E1031")
+                    .with_primary(
+                        self.span,
+                        format!("a `return`, `break` or `continue` inside this leaves before anything takes the `{}`", type_name),
+                    )
+                    .with_fix("work that value out first with `let`, before the resource is made, then build the value or make the call")
+                    .with_why(
+                        "a resource has to be consumed on every way out of the scope, and leaving from the middle of building it is one of them",
+                    )
+            }
+
+            UnnamedLeaksEarly { type_name, made_at, on_try: true } => {
+                Diagnostic::error(format!("this `{}` would leak if this fails", type_name))
+                    .with_code("E1031")
+                    .with_primary(
+                        self.span,
+                        format!("the error leaves the function here, before anything takes the `{}`", type_name),
+                    )
+                    .with_secondary(*made_at, format!("the `{}` is made here", type_name))
+                    .with_fix("run the `try` first: bind its result with `let` before the resource is made, then build the value or make the call")
+                    .with_why(
+                        "a resource has to be consumed on every way out of the scope, and `try` is one of them",
+                    )
             }
 
             ResourceCommitDeferred { name, acquired_at, consume } => {
@@ -2519,7 +2559,14 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
             ),
 
             ForMutateStructuralMutation { collection, operation, via, loop_span, loop_form } => {
+                // A plain `for` refuses any write to what it walks; the
+                // others refuse only a resize, reorder or replacement.
+                let writes = operation == "write into";
                 let (headline, primary) = match via {
+                    Some(callee) if writes => (
+                        format!("`{}` writes into `{}`, which a `{}` is iterating", callee, collection, loop_form),
+                        format!("`{}` writes into `{}` through this argument", callee, collection),
+                    ),
                     Some(callee) => (
                         format!("`{}` can resize or reorder `{}`, which a `{}` is iterating", callee, collection, loop_form),
                         format!("`{}` can grow, shrink or reorder `{}` through this argument", callee, collection),
@@ -2529,12 +2576,23 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         format!("{} not allowed while `{}` is iterated", operation, collection),
                     ),
                 };
+                let (help, why) = if writes {
+                    (
+                        "walk it by index (`for i in 0..xs.len()`), or collect the changes and apply them after the loop",
+                        "a `for` loop reads each item where it sits, so the collection is read-only while it runs: a write to it can free or change the item being read [ctrl.loops/LP8]",
+                    )
+                } else {
+                    (
+                        "collect changes and apply them after the loop",
+                        "structural mutations (insert, remove, push, clear, and reordering with sort, swap or reverse) invalidate the iterator — elements may shift, be reallocated or change places",
+                    )
+                };
                 Diagnostic::error(headline)
                 .with_code("E0814")
                 .with_primary(self.span, primary)
                 .with_secondary(*loop_span, format!("`{}` is being iterated here", collection))
-                .with_help("collect changes and apply them after the loop")
-                .with_why("structural mutations (insert, remove, push, clear, and reordering with sort, swap or reverse) invalidate the iterator — elements may shift, be reallocated or change places")
+                .with_help(help)
+                .with_why(why)
             }
 
             ForMutateTakeItem { item, collection, loop_span } => {
@@ -2645,6 +2703,10 @@ fn kept_whole_note(kept: &crate::check::error::KeptWhole, root: &str, path: &str
         KeptWhole::Heap => format!("`{root}` is a `Heap`: its payload moves out only by `mut x = *{root}`"),
         KeptWhole::HeapResource { ty } => format!(
             "`{root}` is a `Heap` of `{ty}`, which has to be consumed, and nothing takes a value back out of a `Heap`"
+        ),
+        KeptWhole::Node => format!(
+            "`{root}` is a link: `{path}` is the node's own field, and the rack \
+             still holds the node and frees the field with it"
         ),
         KeptWhole::Other => return None,
     })

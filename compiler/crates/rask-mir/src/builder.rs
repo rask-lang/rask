@@ -15,6 +15,9 @@ pub struct BlockBuilder {
     /// Answers built from an element where its collection keeps it, with no
     /// viewing call to say so: a pick over a fixed array or an `enumerate`.
     lent_answers: std::collections::HashSet<LocalId>,
+    /// As a sequence loop's body, `SeqBody::lenders`, for a body nested in
+    /// this one to ask.
+    seq_lenders: Vec<(LocalId, crate::check::Lender)>,
     /// Copy values bound out of borrowed storage with references of their own.
     own_copies: std::collections::HashSet<LocalId>,
     /// The holds whose bodies are being lowered: every statement pushed
@@ -48,6 +51,7 @@ impl BlockBuilder {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -113,6 +117,7 @@ impl BlockBuilder {
             next_block_id: 1,
             current_span: Span::new(0, 0),
             lent_answers: Default::default(),
+            seq_lenders: Vec::new(),
             own_copies: Default::default(),
             open_holds: Vec::new(),
             scope_stack: Vec::new(),
@@ -299,6 +304,29 @@ impl BlockBuilder {
         }
     }
 
+    /// `from` was a pattern's name only for its guard: `to` takes over the
+    /// name and what it owes, and `from` becomes the unnamed read it is.
+    pub fn hand_binding_on(&mut self, from: LocalId, to: LocalId) {
+        if let Some(owed) = self.function.linear_locals.remove(&from) {
+            self.function.linear_locals.insert(to, owed);
+        }
+        for d in self.function.field_debts.iter_mut().filter(|d| d.owner == from) {
+            d.owner = to;
+        }
+        if let Some(l) = self.function.locals.iter_mut().find(|l| l.id == from) {
+            l.name = None;
+        }
+        self.function.local_scopes.remove(&from);
+    }
+
+    pub fn note_part_variants(&mut self, part: LocalId, variants: Vec<(u64, bool)>) {
+        self.function.part_variants.insert(part, variants);
+    }
+
+    pub fn has_part_variants(&self, local: LocalId) -> bool {
+        self.function.part_variants.contains_key(&local)
+    }
+
     pub fn is_linear(&self, local: LocalId) -> bool {
         self.function.linear_locals.contains_key(&local)
     }
@@ -465,6 +493,35 @@ impl BlockBuilder {
         self.function.with_values.push(value);
     }
 
+    pub fn set_seq_lenders(&mut self, lenders: Vec<(LocalId, crate::check::Lender)>) {
+        self.seq_lenders = lenders;
+    }
+
+    /// Who lends `id` to this frame, for a sequence loop body that captures
+    /// it (`SeqBody::lenders`): this frame's loop item, `mutate` parameter
+    /// or closure capture, or what lends this body's own capture. A
+    /// parameter the caller lent is `lent_param`'s.
+    pub fn seq_lender(&self, id: LocalId) -> Option<crate::check::Lender> {
+        use crate::check::Lender;
+        use rask_ast::ty::ParamMode;
+        let f = &self.function;
+        if let Some((_, l)) = self.seq_lenders.iter().find(|(c, _)| *c == id) {
+            return Some(l.clone());
+        }
+        if let Some(h) = f.loop_items.iter().find(|h| h.local == id) {
+            return Some(Lender::LoopItem { collection: h.collection.clone(), loop_at: h.at });
+        }
+        if let Some(c) = f.borrowed_captures.iter().find(|c| c.local == id && c.param.is_none()) {
+            return Some(Lender::Capture { closure_at: c.closure_at, ty: c.ty.clone(), linear: c.linear });
+        }
+        if let Some(i) = f.params.iter().position(|p| p.id == id).filter(|&i| f.param_modes.get(i) == Some(&ParamMode::Mutate)) {
+            let d = f.declared_params.iter().find(|d| d.local == f.params[i].id)?;
+            return Some(Lender::Param { declared_at: d.at, is_mutate: true, of_closure: d.of_closure, cloneable: d.cloneable, captured: true });
+        }
+        let q = f.inlined_params.iter().find(|q| q.local == id && q.mode == ParamMode::Mutate)?;
+        Some(Lender::Param { declared_at: q.at, is_mutate: true, of_closure: true, cloneable: false, captured: true })
+    }
+
     /// `local` holds an element where its collection keeps it.
     pub fn note_lent_answer(&mut self, local: LocalId) {
         self.lent_answers.insert(local);
@@ -629,7 +686,7 @@ impl BlockBuilder {
             .position(|p| p.id == id)
             .is_some_and(|i| f.param_modes.get(i).is_some_and(|m| *m != ParamMode::Take));
         f.loop_items.iter().any(|h| h.local == id)
-            || f.holds.iter().any(|h| h.binding.as_ref().is_some_and(|(l, _)| *l == id))
+            || f.holds.iter().any(|h| h.bindings.iter().any(|(l, _)| *l == id))
             || param_lent
             || f.inlined_params.iter().any(|q| q.local == id && q.mode != ParamMode::Take)
             || f.borrowed_captures.iter().any(|c| c.local == id)
@@ -783,9 +840,9 @@ impl BlockBuilder {
         collection: String,
         form: crate::HoldForm,
         at: Span,
-        binding: Option<(LocalId, String)>,
+        bindings: Vec<(LocalId, String)>,
     ) -> usize {
-        self.function.holds.push(crate::Hold { source, part, collection, form, at, binding, body: Vec::new() });
+        self.function.holds.push(crate::Hold { source, part, collection, form, at, bindings, body: Vec::new() });
         let h = self.function.holds.len() - 1;
         self.open_holds.push(h);
         h
@@ -900,18 +957,6 @@ impl BlockBuilder {
     /// A block's terminator, as written so far.
     pub fn block_terminator(&self, block: BlockId) -> MirTerminator {
         self.function.blocks[block.0 as usize].terminator.clone()
-    }
-
-    /// Get the destination local of the last Call statement in the current block.
-    /// Used to check the result of an ensure body's cleanup call.
-    pub fn last_call_dst(&self) -> Option<LocalId> {
-        let block = &self.function.blocks[self.current_block.0 as usize];
-        for stmt in block.statements.iter().rev() {
-            if let MirStmtKind::Call { dst, .. } = &stmt.kind {
-                return *dst;
-            }
-        }
-        None
     }
 
     /// Check if the current block still has the default Unreachable terminator.
