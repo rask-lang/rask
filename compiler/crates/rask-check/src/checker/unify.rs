@@ -2445,11 +2445,22 @@ impl TypeChecker {
             }
             a.heap_payload().cloned()
         };
+        // A mismatch of the peeled pair names the `Heap`: a `Pt` passed for a
+        // `Heap<i64>` parameter said "expected `i64`", as if the parameter
+        // were a plain integer (#3047). One deeper inside keeps its own types.
+        let named = |r: Result<bool, TypeError>, peeled: (&Type, &Type)| match r {
+            Err(TypeError::Mismatch { expected, found, span, convert }) if (&expected, &found) == peeled => {
+                Err(TypeError::Mismatch { expected: t1.clone(), found: t2.clone(), span, convert })
+            }
+            r => r,
+        };
         if let Some(inner) = peel_against(&t1, &t2) {
-            return self.unify(&inner, &t2, span);
+            let r = self.unify(&inner, &t2, span);
+            return named(r, (&inner, &t2));
         }
         if let Some(inner) = peel_against(&t2, &t1) {
-            return self.unify(&t1, &inner, span);
+            let r = self.unify(&t1, &inner, span);
+            return named(r, (&t1, &inner));
         }
 
         // AT6: a projection is whatever its base's conformance says. Read it as

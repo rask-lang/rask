@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a value of the wrong type for a `Heap<T>` slot is named against the `Heap`
+// Rejects: a `Pt` passed for a `Heap<i64>` parameter, and a `Heap<i64>` stored in a `Pt`
+//
+// A `Heap<T>` takes a `T` too, so the checker compares the `T` inside it. The
+// message named that `T` alone: "expected `i64`", as if the parameter were a
+// plain integer (#3047).
+
+import memory.Heap
+
+struct Pt {
+    x: i64
+}
+
+func takes(h: Heap<i64>) -> i64 {
+    return *h
+}
+
+func main() {
+    println("{takes(Pt(x: 1))}") // ERROR: expected `Heap<i64>`, found `Pt` [E0308]
+    let n: i64 = 5
+    let p: Pt = Heap(n) // ERROR: expected `Pt`, found `Heap<i64>` [E0308]
+    println("{p.x}")
+}
