@@ -4373,10 +4373,14 @@ impl<'a> MirLowerer<'a> {
         }
     }
 
-    /// `w.h`, `a.b.c`: fields straight off a name.
-    fn field_path_of_name(expr: &Expr) -> bool {
+    /// `w.h`, `(*h).a`, `*hh`: fields and box payloads down from a local.
+    fn box_path_of_name(&self, expr: &Expr) -> bool {
         match &expr.kind {
-            ExprKind::Field { object, .. } => matches!(object.kind, ExprKind::Ident(_)) || Self::field_path_of_name(object),
+            ExprKind::Field { object, .. } => self.box_path_of_name(object),
+            ExprKind::Unary { op: UnaryOp::Deref, operand } => {
+                matches!(self.ctx.lookup_node_type(operand.id), Some(MirType::Heap(_))) && self.box_path_of_name(operand)
+            }
+            ExprKind::Ident(n) => self.locals.contains_key(n),
             _ => false,
         }
     }
@@ -4389,7 +4393,14 @@ impl<'a> MirLowerer<'a> {
             ExprKind::OptionalField { object, field, .. } => format!("{}?.{field}", Self::place_text(object)),
             ExprKind::Unwrap { expr: inner, .. } => format!("{}!", Self::place_text(inner)),
             ExprKind::NullCoalesce { value, .. } => format!("({} ?? …)", Self::place_text(value)),
-            ExprKind::Unary { op: UnaryOp::Deref, operand } => format!("(*{})", Self::place_text(operand)),
+            // `(**hh)`, not `(*(*hh))`.
+            ExprKind::Unary { op: UnaryOp::Deref, operand } => match &operand.kind {
+                ExprKind::Unary { op: UnaryOp::Deref, .. } => {
+                    let inner = Self::place_text(operand);
+                    format!("(*{})", inner.strip_prefix('(').and_then(|t| t.strip_suffix(')')).unwrap_or(&inner))
+                }
+                _ => format!("(*{})", Self::place_text(operand)),
+            },
             ExprKind::Index { object, index } => {
                 let i = match &index.kind {
                     ExprKind::Int(n, _) => n.to_string(),
@@ -4434,6 +4445,7 @@ impl<'a> MirLowerer<'a> {
         let mut base = expr;
         let mut fields = Vec::new();
         let mut forced = false;
+        let mut through_box = false;
         loop {
             match &base.kind {
                 ExprKind::Field { object, field, .. } | ExprKind::OptionalField { object, field, .. } => {
@@ -4461,16 +4473,18 @@ impl<'a> MirLowerer<'a> {
                 }
                 // `(*hb).v` reads the storage of the block `hb` owns
                 // (mem.heap/HP3): a view of `hb`, which can't lose it.
-                // `(*w.h).v` is one of `w`, through its field `h`. Not a
-                // box reached through another box (`(*(*h).a).y`): the
-                // checker places a part by one block, so that view would
-                // sit on the outer block's bytes.
+                // `(*w.h).v` is one of `w`, through its field `h`, and
+                // `(*(*h).a).y` and `(**hh).y` are `h`'s and `hh`'s,
+                // through each box on the way (#2888). `(*vs[0]).v` and
+                // `(*ws[0].h).v` are part of the element the container
+                // lends (#2896).
                 ExprKind::Unary { op: UnaryOp::Deref, operand }
                     if operand.name().is_some_and(|n| matches!(self.locals.get(n), Some((_, MirType::Heap(_)))))
-                        || (Self::field_path_of_name(operand)
+                        || ((self.box_path_of_name(operand) || self.viewing_local(operand).is_some())
                             && matches!(self.ctx.lookup_node_type(operand.id), Some(MirType::Heap(_)))) =>
                 {
                     forced = true;
+                    through_box = true;
                     base = operand;
                 }
                 _ => break,
@@ -4499,7 +4513,12 @@ impl<'a> MirLowerer<'a> {
                     _ if view.path.starts_with('*') => format!("({})", view.path),
                     _ => view.path.clone(),
                 };
-                view.path = std::iter::once(head.as_str()).chain(fields).collect::<Vec<_>>().join(".");
+                // The fields don't say which boxes were followed.
+                view.path = if through_box {
+                    Self::place_text(expr)
+                } else {
+                    std::iter::once(head.as_str()).chain(fields).collect::<Vec<_>>().join(".")
+                };
                 view.ty = ty_text;
                 view.at = expr.span;
                 view.bound = None;

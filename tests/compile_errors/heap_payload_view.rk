@@ -279,6 +279,79 @@ func read_through_pointer_then_written() {
     println("{c[0]}")                   // ERROR: E0929
 }
 
+struct Inner { x: i64, y: Vec<i64> }
+struct Outer { a: Heap<Inner>, b: Vec<i64> }
+struct Held { k: i64, h: Heap<Big> }
+
+func inner() -> Heap<Inner> {
+    mut y: Vec<i64> = Vec.new()
+    y.push(1)
+    return Heap(Inner(x: 1, y: y))
+}
+
+// A box inside a box: each box followed is one block further on (#2888).
+func box_in_box_written() {
+    mut hh = Heap(inner())
+    ensure drop(hh)
+    let yv = (**hh).y
+    (**hh).x = 5                        // fine: another field
+    *hh = inner()                       // ERROR: E0958
+    println("{yv.len()}")
+}
+
+func box_in_box_moved_out() {
+    mut hh = Heap(inner())
+    ensure drop(hh)
+    mut c = **hh
+    println("{(**hh).x}")               // ERROR: E0959
+    println("{c.x}")
+}
+
+func box_in_box_field_replaced() {
+    mut h = Heap(Outer(a: inner(), b: Vec.new()))
+    ensure drop(h)
+    let yv = (*(*h).a).y
+    (*h).b = Vec.new()                  // fine: beside the inner box
+    (*h).a = inner()                    // ERROR: E0958
+    println("{yv.len()}")
+}
+
+// A box in an element is part of what the container lends (#2896).
+func box_in_element_written() {
+    mut vs: Vec<Heap<Big>> = Vec.new()
+    ensure vs.consume(|take h| drop(h))
+    vs.push(make())
+    let c = (*vs[0]).v
+    *vs[0] = Big(v: Vec.new(), n: 0)    // ERROR: E0958
+    println("{c[0]}")
+}
+
+func box_in_element_refilled() {
+    mut vs: Vec<Heap<Big>> = Vec.new()
+    ensure vs.consume(|take h| drop(h))
+    vs.push(make())
+    let c = (*vs[0]).v
+    (*vs[0]).v = Vec.new()              // ERROR: E0958
+    println("{c[0]}")
+}
+
+func box_in_element_popped() {
+    mut vs: Vec<Heap<Big>> = Vec.new()
+    ensure vs.consume(|take h| drop(h))
+    vs.push(make())
+    let c = (*vs[0]).v
+    if vs.pop()? as h { drop(h) }       // ERROR: E0958
+    println("{c[0]}")
+}
+
+func box_in_element_field_replaced() {
+    mut ws: Vec<Held> = Vec.new()
+    ws.push(Held(k: 1, h: make()))
+    let c = (*ws[0].h).v
+    ws[0].h = make()                    // ERROR: E0958
+    println("{c[0]}")
+}
+
 func main() {
     resource_closed_through_view()
     resource_field_closed_through_view()
@@ -304,4 +377,11 @@ func main() {
     destructured_then_written()
     captured_then_written()
     read_through_pointer_then_written()
+    box_in_box_written()
+    box_in_box_moved_out()
+    box_in_box_field_replaced()
+    box_in_element_written()
+    box_in_element_refilled()
+    box_in_element_popped()
+    box_in_element_field_replaced()
 }
