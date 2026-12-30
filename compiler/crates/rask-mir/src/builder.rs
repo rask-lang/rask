@@ -80,7 +80,7 @@ impl BlockBuilder {
             local_boxes: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
-            task_bound_boxes: Default::default(),
+            refused_boxes: Default::default(),
             source_name: None,
             carrying_tasks: Default::default(),
             try_exits: Default::default(),
@@ -445,10 +445,10 @@ impl BlockBuilder {
         self.function.task_bound.insert(local, var);
     }
 
-    /// A task-bound value converted here to an `any I` that may cross tasks.
-    pub fn note_task_bound_box(&mut self, interface: String, var: crate::TaskBoundVar) {
+    /// A value converted here to an `any I` its type rules out.
+    pub fn note_refused_box(&mut self, interface: String, why: crate::BoxRefused) {
         let at = self.current_span;
-        self.function.task_bound_boxes.push(crate::TaskBoundBox { at, interface, var });
+        self.function.refused_boxes.push(crate::RefusedBox { at, interface, why });
     }
 
     /// `local` is a variable declared `let`.

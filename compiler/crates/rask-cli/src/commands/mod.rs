@@ -16,6 +16,7 @@ pub mod mcp;
 pub mod build;
 pub mod link;
 pub mod tools;
+pub mod lint;
 pub mod specs;
 pub mod coverage;
 pub mod deps;

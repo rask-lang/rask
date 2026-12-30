@@ -1240,6 +1240,15 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// A program's `extend` or `implements` block on `Lanes<T, N>` or one of
+    /// its names (`f32x4`). Its methods are the stdlib's; nothing else files
+    /// under it.
+    #[error("a program can't add to `{ty}`")]
+    BlockOnLanes {
+        ty: String,
+        span: Span,
+    },
+
     /// AT1: `type X = ...` or `Self.X` naming something no interface declares.
     #[error("no associated type `{assoc}` on `{interface_name}`")]
     UnknownAssocType {
@@ -1633,6 +1642,28 @@ pub enum TypeError {
         part: Option<String>,
         /// The value inside, when the receiver is a `Shared` that holds one.
         payload: Option<String>,
+        span: Span,
+    },
+
+    /// type.aliases/T10: `clone` on a value holding a newtype that has no
+    /// `clone`, inside a struct, enum, tuple or collection.
+    #[error("`{ty}` can't be cloned — it holds a `{part}`, which has no `clone`")]
+    CloneNewtypePart {
+        ty: String,
+        part: String,
+        /// `ty` is a struct or enum, which can write a `clone` of its own.
+        can_write_clone: bool,
+        span: Span,
+    },
+
+    /// type.interfaces/TR11: an interface's `clone` returning its own box at
+    /// other arguments (`any Sub<i64>` in `interface Sub<U>`). A box's clone
+    /// hands back a box of the same type, so it names the box it is in.
+    #[error("`clone` in `{interface}` returns `{found}`, not its own box `{own}`")]
+    InterfaceCloneOtherBox {
+        interface: String,
+        found: String,
+        own: String,
         span: Span,
     },
 
@@ -2830,6 +2861,7 @@ impl TypeError {
             | MissingAssocType { .. }
             | UnknownAssocType { .. }
             | InherentMethodOnPrimitive { .. }
+            | BlockOnLanes { .. }
             | NoOperatorConformance { .. }
             | AmbiguousLiteralOperand { .. }
             | NotSerializable { .. }
@@ -2871,6 +2903,8 @@ impl TypeError {
             | BareSyncAccess { .. }
             | NotAPlace { .. }
             | CloneLinear { .. }
+            | CloneNewtypePart { .. }
+            | InterfaceCloneOtherBox { .. }
             | CloneHandle { .. }
             | CloneMissing { .. }
             | TakeFromSharedBox { .. }

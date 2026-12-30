@@ -51,7 +51,7 @@ Common mistakes the canonical patterns address.
 | **I1: force-unwrap-production** | `x!` force unwrap outside `test` blocks | warning |
 | **I2: missing-ensure** | `@resource` type created without matching `ensure` in same scope | warning |
 | **I3: duck-interface** | Any `duck interface` declaration (`type.generics/DT3`) — names the harden step and the types that already match | warning |
-| **I4: inferred-signature** | Non-public function omitting a parameter type, return type, or bound, in a package that declares publish metadata (`type.gradual/GC11`) | warning |
+| **I4: inferred-signature** | A non-public function `rask annotate` labels as an inferred signature (`tool.annotate/AN3`): a parameter type, a return type other than exactly `void`, a bound, or an error type (`or _`, `type.errors/ER39`) left out, or a private method whose `mutate self` or `take self` was inferred (`type.gradual/GC9`). A fully typed function returning nothing (`func main()`) and a conformance method (`type.gradual/GC24`) aren't sketches. The message lists the copies that exist (`type.gradual/GC11`) | warning |
 | **I5: equality-absent-check** | `x == none` / `x != none` on an optional — the branch test is `x is none`, presence is `x?` (`type.optionals/OPT15`) | warning |
 
 I6 is a style limit, not a language one. Context clauses bubble: every callee's
@@ -63,7 +63,7 @@ uses, split the function) are a choice the author has to make.
 
 I3 and I4 both say "this was a sketch — is it still?" Neither is about correctness: the code type-checks fine either way, and neither blocks anything. They fire on the two constructs whose whole point is being temporary, so that "we'll harden it later" has something reminding you. Both are suppressible per SU1 when the sketch is deliberate.
 
-I4 is scoped to packages carrying `description` and `license` — the metadata `struct.build/PB2` requires for publishing — so a throwaway directory stays quiet. I3 has no such scope: the `duck` keyword is itself the declaration that this contract is loose, so it's worth a nudge anywhere.
+Neither rule is scoped to a kind of package. A lint only speaks when someone runs `rask lint`, so a throwaway directory is already quiet; scoping I4 to libraries would also keep it quiet in every application, which is most of the code anyone reviews. A project that runs `rask lint` in CI is saying it wants sketches out of main, and gets that.
 
 ## Style
 
@@ -101,6 +101,26 @@ extend LegacyAdapter {
 |------|-------------|
 | **RS1: Filter** | `--rule <pattern>` runs only matching rules (e.g., `naming/*`, `naming/is`) |
 | **RS2: Exclude** | `--exclude <rule_id>` skips specific rules |
+| **RS3: Strict** | An error fails the run (exit 1); a warning doesn't. `--strict` fails it on warnings too, for CI that keeps a rule's findings out of main |
+
+## Fixing
+
+| Rule | Description |
+|------|-------------|
+| **FX1: Fix what needs no choice** | `rask lint --fix` rewrites the source for every finding whose fix is mechanical, and prints the rest as usual. It never stops at the first finding it can't fix |
+| **FX2: One copy, one signature** | For I4, a function with exactly one copy gets that copy's types written: each untyped parameter's type, the return type unless it's exactly `void`, the error union in place of `_`, and the inferred mode (`mutate` or `take`) before `self`. It reads the same type data `rask annotate` shows (`tool.annotate/AN3`), printed as source in the function's scope: a type the file doesn't import gets its import added, and a type parameter the copy has from a generic caller (`type.gradual/GC23`) is declared on the function with the caller's bound |
+| **FX3: Several copies, one generic** | A function with several copies gets a type parameter wherever the copies' types differ. The copies' parameter types are lined up part by part, so `Vec<i64>` and `Vec<string>` give `Vec<T>`. Each differing part gets its own parameter first, since two parts that happen to vary together in today's callers aren't a contract; they share one only when separate parameters can't be written (the return type differs like both) or don't check. A part the return type or error union differs in takes the parameter that differs the same way; when none does, or several do, the function is listed. Each type parameter's bound is chosen by `type.gradual/IS2`: the interfaces that cover what the body calls on it, and the bounds of any generic function it's passed to, are tried from the one that claims least, then each again with `+ Copy` when every copy's type copies (a body that returns a parameter it also read needs it), and the first that checks is written; none when the body calls nothing on it. `--fix` runs in rounds until a round writes nothing, so a caller of a function the last round made generic picks up that function's bound When no candidate checks, or two that claim equally little both do, the function is listed with the methods the body needs and the candidates, and a person picks. A function nothing calls has no copy to write (`type.gradual/GC17`); it's listed as uncalled |
+| **FX4: A fix keeps the program** | The package is checked again with the fixes in before anything is written, and a fix that stops it checking is left out while the others are kept. A generic that doesn't check is listed with the error: the copies checked at types the bound doesn't say enough about (a literal the body builds, a method no interface requires), and a person writes it. A single copy whose written signature doesn't check is listed the same way, with the error |
+
+```
+$ rask lint --fix src/
+fixed src/game.rk:12  func damage(p: Link<Player>, amount: i32)
+fixed src/game.rk:30  func heal(mutate self, amount: i32) -> i32
+fixed src/game.rk:41  func largest<T: Comparable + Copy>(a: T, b: T) -> T
+warning[idiom/inferred-signature]: `count` needs a decision: no interface requires `len`
+  count: (Vec<i32>) -> usize, (string) -> usize
+3 fixed, 1 needs a decision
+```
 
 ## Error Messages
 
@@ -208,13 +228,13 @@ rask lint src/                        # all rules
 rask lint src/ --rule naming/*        # naming only
 rask lint src/ --rule naming/is       # single rule
 rask lint src/ --exclude idiom/force-unwrap-production
+rask lint src/ --rule idiom/inferred-signature --strict   # no sketches in main
 ```
 
 ### Future
 
 - **Custom rules** — project-level lint configuration in `rask.toml`
-- **Auto-fix** — `rask lint --fix` for rules with unambiguous fixes
-- **CI integration** — exit code 1 on errors, 0 on warnings-only
+- **More fixes** — FX1 for the syntactic rules with one obvious fix
 
 ### See Also
 

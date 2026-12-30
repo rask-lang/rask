@@ -666,6 +666,9 @@ impl TypeChecker {
         // A pattern's errors point at the pattern; the caller's span (the
         // whole `match`) only stands in for one the compiler wrote.
         let span = if pattern.span.end > pattern.span.start { pattern.span } else { span };
+        if self.reject_unexported_pattern_type(pattern, span) {
+            return vec![];
+        }
         match &pattern.kind {
             PatternKind::Wildcard => vec![],
 
@@ -1309,6 +1312,43 @@ impl TypeChecker {
         self.named_enum(name, None)
     }
 
+    /// `io.Mood.Happy` where `io` exports no `Mood`, or a package has none. Without this the module
+    /// was taken as a spelling the variant lookup could skip, so the pattern
+    /// matched the program's own `Mood`, and `json.IoError.BrokenPipe` matched
+    /// `io`'s.
+    fn reject_unexported_pattern_type(&mut self, pattern: &Pattern, span: Span) -> bool {
+        let (PatternKind::Ident(name) | PatternKind::Constructor { name, .. } | PatternKind::Struct { name, .. }) =
+            &pattern.kind
+        else {
+            return false;
+        };
+        let mut segments = name.split('.');
+        let (Some(head), Some(ty), Some(_)) = (segments.next(), segments.next(), segments.next()) else {
+            return false;
+        };
+        let available = if let Some(module) = self.types.imported_module(head) {
+            if rask_stdlib::modules::exports_type(module, ty) {
+                return false;
+            }
+            super::check_expr::module_members(module)
+        } else if self.types.names_package(head) {
+            // `libpkg.Mood.Sad` the same way, for a package with no `Mood`.
+            if self.types.get_type_id(&format!("{head}.{ty}")).is_some() {
+                return false;
+            }
+            Vec::new()
+        } else {
+            return false;
+        };
+        self.errors.push(TypeError::NoSuchModuleMember {
+            module: head.to_string(),
+            member: ty.to_string(),
+            available,
+            span,
+        });
+        true
+    }
+
     /// The enum a qualified pattern names: `known` when the checker wrote the
     /// qualifier itself from the scrutinee's type, otherwise the written
     /// qualifier looked up where the pattern was written. A qualifier the
@@ -1659,7 +1699,7 @@ impl TypeChecker {
             // to the fresh-variable path, and native couldn't resolve a method
             // call on `m`. A bare `r is MyErr.Worse` binds nothing and is a
             // tag test, whatever the variant carries.
-            Type::Result { .. } if !fields.is_empty() => match self.named_enum(name, enum_id) {
+            Type::Result { .. } => match self.named_enum(name, enum_id) {
                 Some((id, params)) => {
                     let leaves = two_branch_leaves(&mut self.ctx, &self.types, &resolved_scrutinee);
                     let args = leaves.iter().find_map(|leaf| match leaf {
@@ -1673,8 +1713,23 @@ impl TypeChecker {
                         ),
                         _ => None,
                     });
-                    let args = args.unwrap_or_else(|| params.iter().map(|_| self.ctx.fresh_var()).collect());
-                    (Some(id), args)
+                    // No branch is this enum, and none is still open to
+                    // become it, so the arm can never match. Unreported, it
+                    // reached lowering as an internal error.
+                    if args.is_none() && !leaves.iter().any(|l| matches!(l, Type::Var(_))) {
+                        self.errors.push(TypeError::TypePatternNotResult {
+                            ty_name: self.types.shown_name(id),
+                            found: resolved_scrutinee.clone(),
+                            span,
+                        });
+                        return vec![];
+                    }
+                    if fields.is_empty() {
+                        (None, Vec::new())
+                    } else {
+                        let args = args.unwrap_or_else(|| params.iter().map(|_| self.ctx.fresh_var()).collect());
+                        (Some(id), args)
+                    }
                 }
                 None => (None, Vec::new()),
             },
