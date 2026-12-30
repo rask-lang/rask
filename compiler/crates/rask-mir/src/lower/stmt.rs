@@ -932,12 +932,17 @@ impl<'a> MirLowerer<'a> {
                     // `type Code = i64` error in a `string or Code` function:
                     // to MIR that's an `i64`, and the function handed back a
                     // bare 3 the caller read as a string.
-                    let final_op = if inlined_closure {
-                        op
+                    if inlined_closure {
+                        Some(op)
+                    } else if matches!(ret_ty, MirType::Void) && matches!(op_ty, MirType::Void) {
+                        // `return apply(f)` in a void function: the call ran
+                        // for its effect and there is no value to hand back.
+                        // Returning its void local gave Cranelift a return
+                        // value the signature doesn't have (#2924).
+                        None
                     } else {
-                        self.shape_returned(e.id, op, &op_ty, &ret_ty)?
-                    };
-                    Some(final_op)
+                        Some(self.shape_returned(e.id, op, &op_ty, &ret_ty)?)
+                    }
                 } else if self.inline_return_target.as_ref().is_some_and(|t| t.2.is_none()) {
                     // An inlined closure's empty `return` answers the closure.
                     None
