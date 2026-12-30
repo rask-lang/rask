@@ -144,8 +144,76 @@ pub(crate) fn body_fn(
             attrs,
             doc: None,
             span,
-            decl_start: span.start,
+            decl_start: span.start, header: None,
         }),
         span,
     }
+}
+
+/// An `expect_text` call in a runtime test (std.testing/T21–T25), as the
+/// runner needs it to report and rewrite the call.
+#[derive(Debug, Clone)]
+pub struct ExpectTextSite {
+    /// The site the call reports (`rask_mir::expect_text_site`).
+    pub id: i64,
+    /// The test's display name.
+    pub test: String,
+    /// The call, `expect_text(` through `)`.
+    pub call: rask_ast::Span,
+    /// The first argument, the text checked. An unwritten call's literal goes
+    /// right after it.
+    pub actual: rask_ast::Span,
+    /// The written literal: its source span, quotes included, and the text
+    /// it holds. `None` when unwritten.
+    pub expected: Option<(rask_ast::Span, String)>,
+}
+
+/// Every `expect_text` call in the runtime tests `filter` selects. Read
+/// before `extract_tests` turns the blocks into functions. A program's own
+/// function named `expect_text` shadows the builtin.
+pub fn expect_text_sites(
+    decls: &[Decl],
+    typed: &rask_check::TypedProgram,
+    filter: Option<&str>,
+) -> Vec<ExpectTextSite> {
+    use rask_ast::expr::ExprKind;
+    let mut sites = Vec::new();
+    for decl in decls {
+        let DeclKind::Test(t) = &decl.kind else { continue };
+        if t.is_comptime || filter.is_some_and(|pat| !t.name.contains(pat)) {
+            continue;
+        }
+        rask_ast::visit::walk_body(&t.body, &mut |e| {
+            let ExprKind::Call { func, args } = &e.kind else { return };
+            let ExprKind::Ident(name) = &func.kind else { return };
+            if name != "expect_text" {
+                return;
+            }
+            let builtin = typed.resolutions.get(&func.id).is_none_or(|sym| {
+                matches!(
+                    typed.symbols.get(*sym).map(|s| &s.kind),
+                    Some(rask_resolve::SymbolKind::BuiltinFunction {
+                        builtin: rask_resolve::BuiltinFunctionKind::ExpectText,
+                        ..
+                    })
+                )
+            });
+            if !builtin {
+                return;
+            }
+            let Some(actual) = args.first() else { return };
+            sites.push(ExpectTextSite {
+                id: rask_mir::expect_text_site(e.span),
+                test: t.name.clone(),
+                call: e.span,
+                actual: actual.expr.span,
+                // The checker refuses anything but a plain literal (T24).
+                expected: args.get(1).and_then(|a| match &a.expr.kind {
+                    ExprKind::String(text) => Some((a.expr.span, text.clone())),
+                    _ => None,
+                }),
+            });
+        });
+    }
+    sites
 }

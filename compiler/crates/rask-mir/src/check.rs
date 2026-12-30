@@ -305,10 +305,12 @@ pub enum Finding {
     /// `Heap`, whose fix is `drop` rather than a consuming method.
     /// `on_try` when a failed `try` is what ends it, with where the value
     /// was acquired.
+    /// `borrows` when it is a borrowing task's handle, which `ensure` can't
+    /// commit (conc.async/B1).
     /// `opaque` says where the resource sits when no field path reached it.
+    NotConsumed { name: String, at: Span, maybe: bool, heap: bool, on_try: Option<Span>, borrows: bool, consume: Vec<String>, opaque: Option<String> },
     /// A bare statement made a linear value and nothing named it.
     Discarded { ty: String, at: Span },
-    NotConsumed { name: String, at: Span, maybe: bool, heap: bool, on_try: Option<Span>, consume: Vec<String>, opaque: Option<String> },
     /// A statement that runs while `name` owes a consumption with no
     /// cleanup committed for it, and commits nothing itself: a panic in it
     /// would leak the value (mem.linear/L7). `ensure` when the statement is
@@ -329,7 +331,7 @@ pub enum Finding {
     Overwritten { name: String, at: Span, consume: Vec<String>, through: Option<crate::Through> },
     /// A field written over, or emptied, at `at` while a view of it is
     /// still read afterwards.
-    ViewReplaced { view: crate::View, at: Span, given: Option<views::Gone> },
+    ViewReplaced { view: crate::View, at: Span, read: Span, given: Option<views::Gone> },
     /// A field view handed to something that keeps it.
     ViewStored { view: crate::View, into: views::Owner, at: Span, kept: Option<error::KeptWhole> },
     /// What holds a box view's box given away or written over
@@ -406,7 +408,17 @@ pub enum Finding {
     /// `captured_at`, still holds it for writing; `second_closure` when what
     /// reaches it is another closure that writes it too; `lent_by_call` when
     /// the holder is a closure a call answered after being lent it `mutate`.
-    CaptureHeld { name: String, holder: String, captured_at: Span, second_closure: bool, lent_by_call: bool, at: Span },
+    /// `part`: the bytes of `name` the closure writes, when it writes one
+    /// field and not the whole struct, as layout, offset and length.
+    CaptureHeld {
+        name: String,
+        part: Option<(crate::StructLayoutId, u32, u32)>,
+        holder: String,
+        captured_at: Span,
+        second_closure: bool,
+        lent_by_call: bool,
+        at: Span,
+    },
     /// A task and the code beside it both name something only one thread
     /// may use: a `Local` box, or a function value nothing here can read
     /// (`function_value`), which may be the same closure on both sides.
@@ -466,6 +478,9 @@ pub enum Finding {
     /// A value that holds a link, a `Local` box or a `@local` value is
     /// converted to `any interface`, which may cross tasks.
     TaskBoundBoxed { interface: String, var: crate::TaskBoundVar, at: Span },
+    /// A value that has to be consumed converted to an `any I`, whose
+    /// release would drop it unconsumed.
+    LinearBoxed { interface: String, ty: String, at: Span },
 }
 
 /// How a body deletes rack nodes its caller never named.
@@ -473,8 +488,9 @@ pub enum Finding {
 pub enum UnnamedDelete {
     /// A `delete` of a link this body can't vouch for.
     Delete,
-    /// A `clear`.
-    Clear,
+    /// A call that drops nodes or racks without naming them, by the name
+    /// the program wrote (`clear`, `remove_where`).
+    Dropped(String),
     /// A link this body derived, handed to a call that consumes it.
     Consumed(String),
     /// The rack handed to a `deleting` parameter.
@@ -1102,6 +1118,7 @@ impl Frame<'_> {
     /// At a return: each linear variable still holding its value.
     fn held(&self, block: BlockId, at: Span, state: &State, report: &mut impl FnMut(Finding)) {
         let on_try = self.func.try_exits.contains(&block);
+        let borrowing = if on_try { borrowing_handles(self.func) } else { HashSet::new() };
 
         for &l in self.func.linear_locals.keys() {
             // Reported once, where it was bound.
@@ -1126,7 +1143,8 @@ impl Frame<'_> {
             let heap = self.func.locals.iter().any(|x| x.id == l && matches!(x.ty, MirType::Heap(_)));
             let on_try = on_try.then(|| self.acquired_at(l)).flatten();
             let opaque = self.func.linear_locals.get(&l).and_then(|o| o.opaque.clone());
-            report(Finding::NotConsumed { name: self.name_of(l), at, maybe, heap, on_try, consume: self.consume_of(l), opaque });
+            let borrows = borrowing.contains(&l);
+            report(Finding::NotConsumed { name: self.name_of(l), at, maybe, heap, on_try, borrows, consume: self.consume_of(l), opaque });
         }
     }
 
@@ -2797,6 +2815,7 @@ fn check_moves(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> V
         | Finding::NodeWriteNeedsWritableRack { at, .. }
         | Finding::TaskBoundSent { at, .. }
         | Finding::TaskBoundBoxed { at, .. }
+        | Finding::LinearBoxed { at, .. }
         | Finding::PointedAtGiven { at, .. }
         | Finding::PointedAtChanged { at, .. }
         | Finding::OutlivesLimit { at, .. } => (at.start, 0),
@@ -2884,6 +2903,26 @@ pub(crate) fn takes_all_of(func: &MirFunction, p: LocalId, dst: Option<LocalId>)
     by_pointer(func, p) || dst.is_some_and(|d| ty(d) == ty(p))
 }
 
+/// The locals holding a borrowing task's handle (conc.async/B1).
+/// `let h = spawn { … }` copies the spawn's result into `h`, so the handle a
+/// borrowing task is noted on is the temporary; follow copies.
+fn borrowing_handles(func: &MirFunction) -> HashSet<LocalId> {
+    let mut borrowing: HashSet<LocalId> = func.borrowing_tasks.iter().map(|t| t.handle).collect();
+    loop {
+        let before = borrowing.len();
+        for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+            if let MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(src)) } = &stmt.kind {
+                if borrowing.contains(src) {
+                    borrowing.insert(*dst);
+                }
+            }
+        }
+        if borrowing.len() == before {
+            return borrowing;
+        }
+    }
+}
+
 /// mem.linear/L7: nothing may stand between acquiring a linear value and
 /// committing its cleanup.
 ///
@@ -2905,22 +2944,7 @@ fn commit_windows(frame: &Frame, index: &HashMap<BlockId, usize>, entry: &[Optio
     if func.windows.is_empty() || func.linear_locals.is_empty() {
         return Vec::new();
     }
-    // `let h = spawn { … }` copies the spawn's result into `h`, so the
-    // handle a borrowing task is noted on is the temporary; follow copies.
-    let mut borrowing: HashSet<LocalId> = func.borrowing_tasks.iter().map(|t| t.handle).collect();
-    loop {
-        let before = borrowing.len();
-        for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
-            if let MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(src)) } = &stmt.kind {
-                if borrowing.contains(src) {
-                    borrowing.insert(*dst);
-                }
-            }
-        }
-        if borrowing.len() == before {
-            break;
-        }
-    }
+    let borrowing = borrowing_handles(func);
     // What each `ensure` commits: the variables its body consumes.
     let mut commits: HashMap<(usize, usize), Vec<LocalId>> = HashMap::new();
     for (bi, b) in func.blocks.iter().enumerate() {

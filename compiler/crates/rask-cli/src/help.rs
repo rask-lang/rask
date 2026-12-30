@@ -360,6 +360,7 @@ pub fn print_test_help() {
     println!("  {}     Run on the interpreter instead of compiling (single file only)", output::arg("--interp"));
     println!("  {}       Output as structured JSON", output::arg("--json"));
     println!("  {} {} Filter tests by name pattern", output::arg("-f"), output::arg("<pattern>"));
+    println!("  {}     Write each failing `expect_text` call's actual text into the source", output::arg("--update"));
     println!("  {}        Deterministic sim runtime: seeded task order, virtual clock", output::arg("--sim"));
     println!("  {} {}     Sim seed to run or replay", output::arg("--seed"), output::arg("<n>"));
     println!("  {} {}    Run each test under n seeds", output::arg("--seeds"), output::arg("<n>"));
@@ -556,10 +557,13 @@ pub fn print_api_help() {
     println!("{}: {} {} {}", "Usage".yellow(),
         output::command("rask"),
         output::command("api"),
-        output::arg("[file.rk | dir] [--all]"));
+        output::arg("[file.rk | dir] [--all | --write]"));
     println!();
     println!("{}", output::section_header("Options:"));
     println!("  {}     Show all items including private ones", output::arg("--all"));
+    println!("  {}   Write the package's public API to rask.api at its root, one", output::arg("--write"));
+    println!("            line per item, subpackages included. Commit it: `rask check`");
+    println!("            fails when it's stale, and `rask publish` requires it.");
     println!("  {}   Output as structured JSON", output::arg("--json"));
     println!();
     println!("{}", output::section_header("Examples:"));
@@ -592,6 +596,8 @@ pub fn print_lint_help() {
     println!("  {}           Output as structured JSON", output::arg("--json"));
     println!("  {} {}     Run specific lint rule(s)", output::arg("--rule"), output::arg("<pattern>"));
     println!("  {} {} Exclude specific rule(s)", output::arg("--exclude"), output::arg("<pattern>"));
+    println!("  {}            Write every fix that needs no choice; list the rest", output::arg("--fix"));
+    println!("  {}         Fail on warnings too (for CI)", output::arg("--strict"));
     println!();
     println!("{}", output::section_header("Examples:"));
     println!("  {} {} {}           Lint a file",
@@ -608,6 +614,13 @@ pub fn print_lint_help() {
         output::arg("main.rk"),
         output::arg("--rule"),
         output::arg("naming/*"));
+    println!("  {} {} {} {} {} {}  Write inferred signatures",
+        output::command("rask"),
+        output::command("lint"),
+        output::arg("src/"),
+        output::arg("--rule"),
+        output::arg("idiom/inferred-signature"),
+        output::arg("--fix"));
 }
 
 pub fn print_explain_help() {
@@ -677,6 +690,8 @@ pub fn print_typecheck_help() {
     println!();
     println!("Type-check a file or a package without building it.");
     println!("With no path, checks the package in the current directory.");
+    println!("A package with a rask.api file fails when its public API no longer matches");
+    println!("it; `rask api --write` accepts the change.");
     println!();
     println!("{}: {} {} {}", "Usage".yellow(),
         output::command("rask"),
@@ -869,6 +884,7 @@ pub fn print_publish_help() {
     println!("{}", output::section_header("Requirements:"));
     println!("  rask.toml must have `description` and `license` under [package].");
     println!("  Packages with path dependencies cannot be published.");
+    println!("  rask.api must exist and match the public API (`rask api --write`).");
     println!("  Auth token via RASK_REGISTRY_TOKEN or ~/.rask/credentials.");
 }
 

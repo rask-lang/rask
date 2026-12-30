@@ -12,6 +12,9 @@ import sync.Shared
 
 struct Row { public name: string, public tags: Vec<i64> }
 
+// Plain fields, but no `@copies`: a struct moves unless it says it copies.
+struct Id { public n: u64 }
+
 func row(name: string, n: i64) -> Row {
     mut tags: Vec<i64> = Vec.new()
     for i in 0..n {
@@ -41,6 +44,8 @@ func fill_copy<T: Copy>(x: T) -> [T; 2] {
 func main() {
     // ERROR: each slot would own the same buffer [E0979]
     let v = [row("a", 2); 3]
+    // ERROR: `Id` has no `@copies` [E0979]
+    let ids = [Id(n: 1); 2]
     let zeros = [0i64; 4]
     let names = ["x"; 3]
     let pairs = [(1, 2); 2]
@@ -50,5 +55,5 @@ func main() {
     // ERROR: `Shared<i64, Readers>` isn't Copy [E0979]
     let boxes = [sh; 2]
     println("{boxes.len()}")
-    println("{v.len()} {zeros.len()} {names.len()} {pairs.len()} {copied.len()}")
+    println("{v.len()} {ids.len()} {zeros.len()} {names.len()} {pairs.len()} {copied.len()}")
 }

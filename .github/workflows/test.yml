@@ -22,9 +22,9 @@ on:
 # one build to the others as an artifact would be tidier and about 45s slower,
 # because then every gate waits for that build to finish before it starts.
 #
-# How the gates are split: the differential harness can't be cut, so it gets a
-# job to itself and the cheap gates are packed to match it. The matrix is the
-# other one that can't be packed — it compiles 267 generated programs natively
+# How the gates are split: the differential harness runs in shards of its own
+# and the cheap gates are packed to match one shard. The matrix is the one that
+# can't be packed — it compiles 267 generated programs natively
 # — so it has a job too. If one grows past ~2m, move something out of it rather
 # than letting the whole run stretch.
 #
@@ -74,12 +74,22 @@ on:
 # "the runtime still builds with gcc" step next to the clang one.
 
 jobs:
-  # ── The differential harness, alone. It's the longest single gate (~1m30) and
-  # the other three jobs are sized against it.
+  # ── The differential harness, in shards. It was one job at ~1m30; by the
+  # end of 2026 it took ~16 minutes against a 20-minute limit, and a slow runner
+  # timed it out with no test failing (#2824). Nearly all of that is the ~0.8s
+  # every `rask` run pays before reaching the user's code (#2828), times 1364
+  # files times two backends. Four shards bring a leg back to ~4 minutes.
+  #
+  # Raise `shard` if a leg grows past ~5 minutes; differential.sh reads the
+  # count from the matrix, so that is the only edit needed.
   gates-suite:
-    name: gates-suite (both backends, every suite file)
+    name: gates-suite (both backends, shard ${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     env:
       RASK_RUNTIME_DIR: ${{ github.workspace }}/compiler/runtime
       SCCACHE_GHA_ENABLED: "true"
@@ -126,13 +136,16 @@ jobs:
     # DIFF_JOBS overrides the default of one job per core).
     - name: Differential harness (interp vs native)
       if: ${{ !cancelled() && steps.compiler.outcome == 'success' }}
+      env:
+        DIFF_SHARDS: ${{ strategy.job-total }}
+        DIFF_SHARD: ${{ matrix.shard }}
       run: tests/differential.sh
 
     # libs/ and the manifest loader ship with the toolchain and have their own
     # test blocks. A multi-file package is also the only place file order can
-    # change what compiles (#1543).
+    # change what compiles (#1543). Once, on the first shard.
     - name: libs/ package tests (both backends)
-      if: ${{ !cancelled() && steps.compiler.outcome == 'success' }}
+      if: ${{ !cancelled() && steps.compiler.outcome == 'success' && matrix.shard == 1 }}
       run: |
         rask="$PWD/compiler/target/release/rask"
         for d in libs/*/ compiler/crates/rask-manifest/loader/; do
@@ -600,7 +613,7 @@ jobs:
   # ── Everything that is about the surface we publish: formatting, packages,
   # prose, and the C the runtime is written in.
   gates-surface:
-    name: gates-surface (fmt, packages, docs, runtime)
+    name: gates-surface (fmt, docs, runtime)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -651,39 +664,6 @@ jobs:
     - name: Formatter round-trip
       if: ${{ !cancelled() && steps.compiler.outcome == 'success' }}
       run: tests/fmt_roundtrip_gate.sh
-
-    # The multi-file validation program. Nothing built it before, which is how
-    # a package-wide `catch` migration (#607) and the span mis-attribution
-    # (#621) both shipped — every other gate runs single files.
-    - name: Flagship package builds
-      if: ${{ !cancelled() && steps.compiler.outcome == 'success' }}
-      run: ./compiler/target/release/rask build examples/validation --release
-
-    # A build that crosses a package boundary. Every package in the repo was a
-    # self-contained root — nothing declared a dependency — so `dep "x" { path }`
-    # had no coverage at all, and #1112 sat in the tree: a library exporting a
-    # function that constructs its own struct breaks every consumer, called or
-    # not.
-    - name: Multi-package builds
-      if: ${{ !cancelled() && steps.compiler.outcome == 'success' }}
-      run: tests/packages_gate.sh
-
-    # projects/*/ type-checks. Nothing checked them, which is how raido reached
-    # 48 errors and tiwaz 11 (#774) — every rule change since they were written
-    # landed without anything noticing. `check` only: neither runs natively yet.
-    - name: Projects check
-      if: ${{ !cancelled() && steps.compiler.outcome == 'success' }}
-      run: tests/projects_gate.sh
-
-    # The flagship HTTP server, driven over a real socket on both backends. It
-    # never exits, so the examples gate can't diff its stdout — and this harness
-    # ran in no job at all, which is how the native server came to answer every
-    # request with eight bytes of allocator free-list where `HTTP/1.1` should
-    # be. A string cast to an address was released at the cast, so the buffer
-    # was freed before the write read it.
-    - name: HTTP server harness (both backends)
-      if: ${{ !cancelled() && steps.compiler.outcome == 'success' }}
-      run: tests/http_api_harness.sh
 
     # The book, against the compiler. "Docs snippets parse" below already runs
     # the book's inline blocks, but parsing is a weak signal: the front-page
@@ -754,6 +734,84 @@ jobs:
       if: ${{ !cancelled() }}
       run: cargo check -p rask-wasm --target wasm32-unknown-unknown
       working-directory: compiler
+
+  # Split out of gates-surface, which ran 12-18 minutes against its 20 and
+  # was cancelled mid-gate on a slow runner (#2798). The package builds
+  # are about five of those minutes.
+  gates-packages:
+    name: gates-packages (packages, projects, http server)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RASK_RUNTIME_DIR: ${{ github.workspace }}/compiler/runtime
+      SCCACHE_GHA_ENABLED: "true"
+    steps:
+    - uses: actions/checkout@v4
+    - name: Setup Rust
+      uses: dtolnay/rust-toolchain@stable
+    - name: Compiler cache (sccache)
+      uses: mozilla-actions/sccache-action@v0.0.11
+    # GitHub's cache store has refused sccache's startup read (503, "egress is
+    # over the account limit") four times in one afternoon, and a server that
+    # can't start fails `cargo build` at `rustc -vV` before compiling anything.
+    # SCCACHE_IGNORE_SERVER_IO_ERROR does not cover that path. So the wrapper
+    # is only turned on once the server is up; otherwise the job builds cold.
+    - name: Start sccache, or build without it
+      run: |
+        if sccache --start-server; then
+          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+        else
+          echo "sccache could not start; building without the cache"
+        fi
+    - name: Cache Cargo
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/bin/
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+          compiler/target/
+        key: ${{ runner.os }}-cargo-gates-${{ hashFiles('**/Cargo.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-cargo-gates-
+    - name: Build compiler (release)
+      id: compiler
+      run: cargo build --release -p rask-cli
+      working-directory: compiler
+
+    # The multi-file validation program. Nothing built it before, which is how
+    # a package-wide `catch` migration (#607) and the span mis-attribution
+    # (#621) both shipped — every other gate runs single files.
+    - name: Flagship package builds
+      if: ${{ !cancelled() && steps.compiler.outcome == 'success' }}
+      run: ./compiler/target/release/rask build examples/validation --release
+
+    # A build that crosses a package boundary. Every package in the repo was a
+    # self-contained root — nothing declared a dependency — so `dep "x" { path }`
+    # had no coverage at all, and #1112 sat in the tree: a library exporting a
+    # function that constructs its own struct breaks every consumer, called or
+    # not.
+    - name: Multi-package builds
+      if: ${{ !cancelled() && steps.compiler.outcome == 'success' }}
+      run: tests/packages_gate.sh
+
+    # projects/*/ type-checks. Nothing checked them, which is how raido reached
+    # 48 errors and tiwaz 11 (#774) — every rule change since they were written
+    # landed without anything noticing. `check` only: neither runs natively yet.
+    - name: Projects check
+      if: ${{ !cancelled() && steps.compiler.outcome == 'success' }}
+      run: tests/projects_gate.sh
+
+    # The flagship HTTP server, driven over a real socket on both backends. It
+    # never exits, so the examples gate can't diff its stdout — and this harness
+    # ran in no job at all, which is how the native server came to answer every
+    # request with eight bytes of allocator free-list where `HTTP/1.1` should
+    # be. A string cast to an address was released at the cast, so the buffer
+    # was freed before the write read it.
+    - name: HTTP server harness (both backends)
+      if: ${{ !cancelled() && steps.compiler.outcome == 'success' }}
+      run: tests/http_api_harness.sh
 
   # Split out of gates-names, which had grown to 19 of its 20 minutes; this
   # gate alone takes about 8.
@@ -827,7 +885,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: ${{ always() }}
-    needs: [gates-suite, gates-matrix, gates-memory, gates-memcheck, gates-target32, gates-names, gates-coverage, gates-surface, gates-concurrency]
+    needs: [gates-suite, gates-matrix, gates-memory, gates-memcheck, gates-target32, gates-names, gates-coverage, gates-surface, gates-packages, gates-concurrency]
     steps:
     - name: Every gate passed
       env:
@@ -840,6 +898,7 @@ jobs:
           gates-names=${{ needs.gates-names.result }}
           gates-coverage=${{ needs.gates-coverage.result }}
           gates-surface=${{ needs.gates-surface.result }}
+          gates-packages=${{ needs.gates-packages.result }}
           gates-concurrency=${{ needs.gates-concurrency.result }}
       run: |
         echo "$RESULTS"

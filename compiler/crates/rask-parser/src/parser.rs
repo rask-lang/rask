@@ -443,8 +443,12 @@ impl Parser {
     }
 
     /// At a `<`: the index of the token after the `>` that would close it as
-    /// type arguments, or `None` when the scan reaches the end of the line or
-    /// leaves an enclosing group first.
+    /// type arguments, or `None` when what follows can't be type arguments.
+    ///
+    /// Only tokens a type can contain are accepted, so `lo < hi && v > (x)`
+    /// and `p.f < (1 >> 2)` stay comparisons. A `>` can't close the `<` while
+    /// a paren or bracket opened after it is still open, and a `>>` that would
+    /// close it with a `>` to spare (`a < b >> (1)`) is a shift.
     fn generic_args_end(&self) -> Option<usize> {
         let mut pos = self.pos + 1;
         let mut depth: i32 = 1;
@@ -452,17 +456,13 @@ impl Parser {
         let mut bracket_depth: i32 = 0;
 
         while pos < self.tokens.len() && depth > 0 {
+            let in_group = paren_depth > 0 || bracket_depth > 0;
             match &self.tokens[pos].kind {
                 TokenKind::Lt => depth += 1,
+                TokenKind::Gt if in_group && depth == 1 => return None,
+                TokenKind::GtGt if (in_group && depth == 2) || depth == 1 => return None,
                 TokenKind::Gt => depth -= 1,
-                TokenKind::GtGt => {
-                    depth -= 2;
-                    if depth < 0 {
-                        return (pos + 1 < self.tokens.len()).then_some(pos + 1);
-                    }
-                }
-                // Track parens/brackets so we don't scan past enclosing groups.
-                // f(g(x < y)) — the `)` closing g() should stop the scan.
+                TokenKind::GtGt => depth -= 2,
                 TokenKind::LParen => paren_depth += 1,
                 TokenKind::RParen => {
                     paren_depth -= 1;
@@ -476,10 +476,23 @@ impl Parser {
                 // An array type's `;` sits inside its brackets:
                 // `size_of<[u16; 3]>()`.
                 TokenKind::Semi if bracket_depth > 0 => {}
-                TokenKind::Eof | TokenKind::Newline | TokenKind::Semi => {
-                    return None;
-                }
-                _ => {}
+                // Everything else a type can be spelled with.
+                TokenKind::Ident(_)
+                | TokenKind::Int(..)
+                | TokenKind::Comma
+                | TokenKind::Dot
+                | TokenKind::Question
+                | TokenKind::Or
+                | TokenKind::Func
+                | TokenKind::Arrow
+                | TokenKind::Pipe
+                | TokenKind::Colon
+                | TokenKind::Star
+                | TokenKind::Void
+                | TokenKind::None
+                | TokenKind::MutateKw
+                | TokenKind::Take => {}
+                _ => return None,
             }
             pos += 1;
         }
@@ -683,7 +696,7 @@ impl Parser {
                         attrs: vec![rask_ast::attr::Attr::synthetic("entry", None)],
                         doc: None,
                         span,
-                        decl_start: span.start,
+                        decl_start: span.start, header: None,
                     }),
                     span,
                 });
@@ -1143,6 +1156,7 @@ impl Parser {
         let fn_start = self.current().span.start;
         self.expect(&TokenKind::Func)?;
         // Allow keywords as function names (e.g., `or` for Option.or)
+        let name_at = self.current().span;
         let name = self.expect_ident_or_keyword()?;
 
         let mut type_params = if self.match_token(&TokenKind::Lt) {
@@ -1156,11 +1170,17 @@ impl Parser {
         let params = self.parse_params()?;
         self.skip_newlines();
         self.expect(&TokenKind::RParen)?;
+        let params_end = self.tokens[self.pos.saturating_sub(1)].span.end;
+        let written_type_params = type_params.len();
 
         self.reject_signature_using()?;
 
+        let mut ret_at = None;
         let ret_ty = if self.match_token(&TokenKind::Arrow) {
-            Some(self.parse_type_name()?)
+            let start = self.current().span.start;
+            let ty = self.parse_type_name()?;
+            ret_at = Some(self.span(start, self.tokens[self.pos.saturating_sub(1)].span.end));
+            Some(ty)
         } else {
             // Elided return type: `func foo()` means returns void.
             // `or E` must attach to an explicit return type — a bare `or` here
@@ -1223,7 +1243,7 @@ impl Parser {
 
         let fn_end = self.tokens[self.pos.saturating_sub(1)].span.end;
         let fn_span = self.span(fn_start, fn_end);
-        Ok(DeclKind::Fn(FnDecl { id: self.next_id(), name, type_params, params, ret_ty, body, is_pub, is_private, is_comptime, is_unsafe, abi: None, attrs, doc, span: fn_span, decl_start: fn_start }))
+        Ok(DeclKind::Fn(FnDecl { id: self.next_id(), name, type_params, params, ret_ty, body, is_pub, is_private, is_comptime, is_unsafe, abi: None, attrs, doc, span: fn_span, decl_start: fn_start, header: Some(rask_ast::decl::FnHeader { name: name_at, params_end, ret: ret_at, type_params: written_type_params }) }))
     }
 
     /// `using` on a signature is gone. It only ever declared a pool context, and
@@ -2446,7 +2466,7 @@ impl Parser {
             attrs: vec![],
             doc: None,
             span: self.span(fn_start, fn_end),
-            decl_start: fn_start,
+            decl_start: fn_start, header: None,
         })
     }
 
@@ -2895,7 +2915,7 @@ impl Parser {
             attrs,
             doc,
             span: self.span(claim_start, claim_end),
-            decl_start: claim_start,
+            decl_start: claim_start, header: None,
         }))
     }
 
@@ -3045,7 +3065,7 @@ impl Parser {
                 attrs,
                 doc,
                 span: self.span(fn_start, self.tokens[self.pos.saturating_sub(1)].span.end),
-                decl_start: fn_start,
+                decl_start: fn_start, header: None,
             }));
         }
 

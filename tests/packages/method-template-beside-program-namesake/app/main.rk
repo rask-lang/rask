@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// The program's own `Box` makes the library's `Box` take a disambiguated
+// symbol; the library method's copy must still be named as its instance.
+import libpkg
+
+struct Box<T> {
+    w: T
+}
+
+extend Box<T> {
+    func describe(self) -> string {
+        return "app box"
+    }
+}
+
+struct Pt {
+    x: i64
+    y: i64
+}
+
+func main() {
+    println(libpkg.wrap(Pt(x: 1, y: 2)).describe())
+    println(Box(w: 1).describe())
+}

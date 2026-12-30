@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A panic before the join of a borrowing task that is itself joining a
+// borrowing task parked on a receive the dying frame never sends to. The
+// unwind's cancel reaches both, so the inner receive returns and the unwind
+// goes on to the ensure (conc.async/B5, CN6, #2414). It used to stop at the outer
+// task's join and report a deadlock.
+
+func main() {
+    go(1)
+}
+
+func go(n: i64) {
+    ensure println("unwound")
+    using Multitasking(workers: 2) {
+        mut (tx, rx) = Channel<i64>.buffered(4)
+        let h = spawn {
+            let inner = spawn {
+                let v = rx.receive()!
+                return v
+            }
+            return inner.join()!
+        }
+        if n > 0 {
+            panic("before the send")
+        }
+        tx.send(1)!
+        println(h.join()!)
+    }
+}

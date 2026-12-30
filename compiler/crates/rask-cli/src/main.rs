@@ -361,7 +361,10 @@ fn main() {
             let claims = cmd_args.contains(&"--claims") || claims_opts.strict || claims_opts.extra_seeds > 0;
             // Like `run` and `build`: no path means the package you're in.
             let target = find_positional_arg(&cmd_args, 2, &[]).unwrap_or(".");
-            commands::analysis::cmd_typecheck(target, format, verbose);
+            let checked = commands::analysis::cmd_typecheck(target, format, verbose);
+            if !commands::api_file::compare(&checked, format) {
+                process::exit(1);
+            }
             // `rask check` doesn't generate code, so it only type-checks the
             // claims; `--claims` builds and runs them (type.claims/R1).
             let mode = if claims {
@@ -553,6 +556,15 @@ fn main() {
                 commands::codegen::cmd_test_dump_mir(file, filter.as_deref(), format, target.as_deref());
                 return;
             }
+            // A sim run repeats each test under many seeds; which run's text
+            // would be written is no question worth an answer.
+            if sim && cmd_args.contains(&"--update") {
+                eprintln!(
+                    "{}: `--update` writes `expect_text` results from a plain `rask test` run — drop `--sim`",
+                    output::error_label(),
+                );
+                process::exit(1);
+            }
             // Running needs a binary for this machine, so a target only means
             // something for the MIR dump.
             if target.is_some() {
@@ -649,17 +661,18 @@ fn main() {
                 return;
             }
             let target = if interp { commands::run::TestTarget::Interp } else { commands::run::TestTarget::Native };
+            let update = cmd_args.contains(&"--update");
             if p.is_dir() {
                 // A package directory → single project (all files share types).
                 // Anything else → folder of standalone files; run each
                 // independently so duplicate type names across files don't collide.
                 if rask_resolve::package::is_package_root(p) {
-                    commands::run::cmd_test_project(file, filter, format, target);
+                    commands::run::cmd_test_project(file, filter, format, target, update);
                 } else {
-                    commands::run::cmd_test_files(file, filter, format, target);
+                    commands::run::cmd_test_files(file, filter, format, target, update);
                 }
             } else {
-                commands::run::cmd_test_file(file, filter, format, target);
+                commands::run::cmd_test_file(file, filter, format, target, update);
             }
         }
         "benchmark" | "bench" => {
@@ -970,7 +983,15 @@ fn main() {
             }
             let show_all = cmd_args.iter().any(|a| *a == "--all");
             let file = find_positional_arg(&cmd_args, 2, &[]).unwrap_or(".");
-            commands::tools::cmd_api(file, format, show_all);
+            if cmd_args.contains(&"--write") {
+                if show_all {
+                    eprintln!("{}: `--write` writes the public API only, so it can't take `--all`", output::error_label());
+                    process::exit(1);
+                }
+                commands::api_file::cmd_write(file, format);
+            } else {
+                commands::tools::cmd_api(file, format, show_all);
+            }
         }
         "lint" => {
             if cmd_args.contains(&"--help") || cmd_args.contains(&"-h") {
@@ -980,7 +1001,14 @@ fn main() {
             let rules = extract_repeated_flag(&cmd_args, "--rule");
             let excludes = extract_repeated_flag(&cmd_args, "--exclude");
             let file = find_positional_arg(&cmd_args, 2, &["--rule", "--exclude"]).unwrap_or(".");
-            commands::tools::cmd_lint(file, format, rules, excludes);
+            commands::lint::cmd_lint(commands::lint::LintArgs {
+                path: file.to_string(),
+                format,
+                rules,
+                excludes,
+                fix: cmd_args.contains(&"--fix"),
+                strict: cmd_args.contains(&"--strict"),
+            });
         }
         "explain" => {
             if cmd_args.contains(&"--help") || cmd_args.contains(&"-h") {

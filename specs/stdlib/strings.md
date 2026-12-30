@@ -700,7 +700,7 @@ FIX:
 | String literal ≤ 15 bytes | S8 | SSO — inline value, no heap, no refcount |
 | String literal > 15 bytes | S6 | Sentinel refcount, never freed/decremented |
 | Short string (≤ 15 bytes) | S8 | SSO — pure value copy, no atomic ops |
-| `Span` of freed source | — | Undefined behavior (user's responsibility) |
+| `Span` resolved against another string | — | Whatever bytes that string has there. A `Span` is two indices, not a pointer, so nothing dangles |
 | `Span` out of bounds | — | Panic on `s[span]`, `none` on `s.get(span)` |
 | `.view()` on SSO string | V4 | Bytes copied inline — no heap, no pin |
 | View ≤ 15 bytes from heap string | V4 | Stored inline — no refcount, no pin |
@@ -970,7 +970,7 @@ These will converge to spec behavior in the compiled version.
 
 ### See Also
 
-- `mem.borrowing` — Inline access (B2) for strings, block-scoped (B1) for struct fields/arrays
+- `mem.borrowing` — Inline access (B5) for string slices, views held until last use (B1, B2) for fields and elements
 - `mem.shared-rack-heap` — Why refcounted sharing is a closed set (`BX1`–`BX4`)
 - `comp.string-refcount-elision` — Atomic op elision, applies to views identically
 - `std.iteration` — General iteration design

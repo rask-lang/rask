@@ -1261,7 +1261,7 @@ mod tests {
             attrs: vec![],
             doc: None,
             span: sp(),
-            decl_start: 0,
+            decl_start: 0, header: None,
         }
     }
 

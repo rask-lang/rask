@@ -165,7 +165,7 @@ Rust's lifetime annotations are precise and powerful. But they break local analy
 
 To verify a function is safe, you need to understand all lifetime parameters, how they relate, how callers will instantiate them, what constraints propagate up. This cascades—add one `&'a` and half your codebase needs annotations.
 
-I chose block-scoped borrowing only:
+I chose views that can't leave the function:
 
 ```rask
 func process(data: Vec<u8>) {
@@ -175,7 +175,7 @@ func process(data: Vec<u8>) {
 }
 ```
 
-References can't escape the block. No annotations needed. Compiler verifies safety by looking at the block—that's it.
+A view can't be stored or returned, and it holds its source until its last use. No annotations needed. Compiler verifies safety by looking at the one function—that's it.
 
 Tradeoff: Rust lets you return references and build complex borrowing graphs. Rask says clone or restructure. More `.clone()` calls, but I think that's better than `<'a, 'b, 'c>` everywhere.
 

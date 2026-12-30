@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `.clone()` on a tuple, optional or result whose parts name the function's
+// own type parameter. Its concrete type, `(Vec<string>, i64)` here, exists
+// only in the instance, and the checker wrote clone functions only for types
+// it saw concrete, so lowering `pair$string` found nothing to run: "method
+// `clone` on receiver of unresolved type" (#2669). It now runs a clone
+// generic over the parameter, which each instance binds.
+
+struct Bad {
+    m: string
+}
+
+extend Bad {
+    func message(self) -> string { return self.m }
+    func clone(self) -> Bad { return Bad(m: self.m.clone()) }
+}
+
+func pair<T: Cloneable>(x: (Vec<T>, i64)) -> (Vec<T>, i64) {
+    return x.clone()
+}
+
+func maybe<T: Cloneable>(x: Vec<T>?) -> Vec<T>? {
+    return x.clone()
+}
+
+func either<T: Cloneable>(x: Vec<T> or Bad) -> Vec<T> or Bad {
+    return x.clone()
+}
+
+// The inner call's instance is reached only through this one's.
+func through<U: Cloneable>(x: (Vec<U>, i64)) -> (Vec<U>, i64) {
+    return pair(x)
+}
+
+func make() -> Vec<string> or Bad {
+    return Vec.from(["e long string on the heap ok"])
+}
+
+test "a tuple naming T clones in the instance" {
+    let a = (Vec.from(["b long string on the heap ok"]), 1)
+    let b = pair(a)
+    assert b.0[0] == "b long string on the heap ok"
+    assert a.0[0] == "b long string on the heap ok"
+    assert b.1 == 1
+}
+
+test "a tuple clone reached through another generic" {
+    let c = through((Vec.from(["c long string on the heap ok"]), 2))
+    assert c.0[0] == "c long string on the heap ok"
+    assert c.1 == 2
+}
+
+test "an optional naming T clones in the instance" {
+    let o: Vec<string>? = Vec.from(["d long string on the heap ok"])
+    let p = maybe(o)
+    assert (p!)[0] == "d long string on the heap ok"
+    assert (o!)[0] == "d long string on the heap ok"
+    let n: Vec<string>? = none
+    assert maybe(n) == none
+}
+
+test "a result naming T clones in the instance" {
+    let v = either(make())!
+    assert v[0] == "e long string on the heap ok"
+}

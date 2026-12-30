@@ -57,7 +57,7 @@ func swap_ends<T: Copy>(mutate v: Vec<Pair<T>>) {
 }
 
 // A detached task carries what it names.
-func announce<T: Copy>(p: Pair<T>) {
+func announce<T: Copy + Displayable>(p: Pair<T>) {
     spawn { println("{p.a}") }.detach()
 }
 

@@ -7,8 +7,8 @@
 //! fired as if the annotation weren't there — indistinguishable from one you
 //! suppressed correctly that later stopped firing for its own reasons (#1085).
 //!
-//! The names live here, below both, and each side checks its half against this
-//! list in a test so the two can't drift apart.
+//! The names live here, below both. Compiler warnings are a list; lint rules
+//! are the `LintRule` enum, which `rask_lint` matches on to find each check.
 
 /// Compiler warnings that can be suppressed at a declaration.
 pub const WARNINGS: &[&str] = &["blocking_loop", "torn_lock_update", "unreachable_code", "unused_variable"];
@@ -18,38 +18,61 @@ pub const WARNINGS: &[&str] = &["blocking_loop", "torn_lock_update", "unreachabl
 /// so `@warn(...)` has no names it accepts.
 pub const OPT_IN_WARNINGS: &[&str] = &["blocking_print"];
 
-/// Lint rule ids. Must match `rask_lint`'s registry exactly — a rule with no id
-/// here can't be suppressed, and an id with no rule suppresses nothing.
-pub const LINT_RULES: &[&str] = &[
-    "naming/from",
-    "naming/into",
-    "naming/as",
-    "naming/to",
-    "naming/is",
-    "naming/with",
-    "naming/try",
-    "naming/or_suffix",
-    "idiom/unwrap-production",
-    "idiom/missing-ensure",
-    "idiom/large-unsafe-block",
-    "idiom/duck-interface",
-    "idiom/equality-absent-check",
-    "idiom/match-on-optional",
-    "idiom/mod-for-index",
-    "style/snake-case-func",
-    "style/pascal-case-type",
-    "style/public-return-type",
-];
+/// Declares the lint rules once: the enum, its `ALL` list and each rule's id.
+macro_rules! lint_rules {
+    ($($rule:ident => $id:literal,)*) => {
+        /// A lint rule `rask lint` runs. `rask_lint` maps each one to its check
+        /// with an exhaustive match, so a rule here without a check doesn't
+        /// compile, and its id is the name `@allow` accepts.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum LintRule { $($rule,)* }
+
+        impl LintRule {
+            pub const ALL: &'static [LintRule] = &[$(LintRule::$rule,)*];
+
+            /// The id `--rule`, `@allow` and the report use.
+            pub const fn id(self) -> &'static str {
+                match self { $(LintRule::$rule => $id,)* }
+            }
+        }
+    };
+}
+
+lint_rules! {
+    NamingFrom => "naming/from",
+    NamingInto => "naming/into",
+    NamingAs => "naming/as",
+    NamingTo => "naming/to",
+    NamingIs => "naming/is",
+    NamingWith => "naming/with",
+    NamingTry => "naming/try",
+    NamingOrSuffix => "naming/or_suffix",
+    IdiomUnwrapProduction => "idiom/unwrap-production",
+    IdiomMissingEnsure => "idiom/missing-ensure",
+    IdiomLargeUnsafeBlock => "idiom/large-unsafe-block",
+    IdiomDuckInterface => "idiom/duck-interface",
+    IdiomEqualityAbsentCheck => "idiom/equality-absent-check",
+    IdiomMatchOnOptional => "idiom/match-on-optional",
+    IdiomModForIndex => "idiom/mod-for-index",
+    IdiomInferredSignature => "idiom/inferred-signature",
+    StyleSnakeCaseFunc => "style/snake-case-func",
+    StylePascalCaseType => "style/pascal-case-type",
+    StylePublicReturnType => "style/public-return-type",
+}
+
+fn lint_rule_ids() -> impl Iterator<Item = &'static str> {
+    LintRule::ALL.iter().map(|rule| rule.id())
+}
 
 /// Is this a name `@allow` can act on?
 pub fn is_known(name: &str) -> bool {
     let name = name.trim();
-    WARNINGS.contains(&name) || LINT_RULES.contains(&name)
+    WARNINGS.contains(&name) || lint_rule_ids().any(|id| id == name)
 }
 
 /// Every accepted name, warnings first.
 pub fn all() -> impl Iterator<Item = &'static str> {
-    WARNINGS.iter().copied().chain(LINT_RULES.iter().copied())
+    WARNINGS.iter().copied().chain(lint_rule_ids())
 }
 
 /// Is this a name `--warn` can turn on?
