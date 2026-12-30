@@ -60,6 +60,7 @@ pub fn build_const_init_all(id: crate::FuncId, thunks: &[crate::FuncId]) -> MirF
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
