@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// HP5: a `Heap<T>` fits where a `T` goes, and what arrives is the payload,
+// not the block's address (#3088).
+import memory.Heap
+
+func plus_one(x: i64) -> i64 {
+    return x + 1
+}
+
+func or_zero(x: i64?) -> i64 {
+    return x ?? 0
+}
+
+func back(b: Heap<i64>) -> i64 {
+    return b
+}
+
+struct Pair {
+    a: i64
+    b: i64
+}
+
+func sum(p: Pair) -> i64 {
+    return p.a + p.b
+}
+
+test "a boxed number passed as a number is its value" {
+    let p = Heap(9)
+    ensure drop(p)
+    assert plus_one(p) == 10
+    assert or_zero(p) == 9
+    assert back(p) == 9
+    let y: i64 = p
+    assert y == 9
+    assert *p == 9
+}
+
+test "a boxed struct passed as the struct" {
+    let q = Heap(Pair(a: 3, b: 4))
+    ensure drop(q)
+    assert sum(q) == 7
+}
