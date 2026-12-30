@@ -33,6 +33,11 @@ type Limit = (LocalId, bool, Option<LocalId>, Bytes);
 /// `(offset, length)` in the variable; a length of `u32::MAX` runs to its end.
 type Bytes = (u32, u32);
 const WHOLE: Bytes = (0, u32::MAX);
+/// Limited to the variable without reading any of it: a clone of a lent
+/// closure has an environment of its own, but it may point wherever the
+/// parameter's does, so it can't outlive the call. Changing the parameter
+/// changes nothing it sees.
+const NONE_READ: Bytes = (0, 0);
 type Limits = BTreeMap<LocalId, BTreeSet<Limit>>;
 /// The racks moved into each value, on every path: a struct returned with
 /// its rack inside takes the rack along, so its links into that rack don't
@@ -246,7 +251,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
         // it is limited to the parameter: the call.
         if ty_of(l).and_then(can_hold) == Some(false) {
             if let Some(r) = root(l).filter(|r| lent_param(*r)) {
-                s.insert((r, false, None, WHOLE));
+                s.insert((r, false, None, NONE_READ));
             }
         }
         s
@@ -482,7 +487,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 let holders = state.limits.iter().filter(|(h, lims)| {
                     **h != given
                         && (live.contains(h) || here.contains(h))
-                        && lims.iter().any(|&(l, link, _, _)| l == given && !link)
+                        && lims.iter().any(|&(l, link, _, bytes)| l == given && !link && bytes != NONE_READ)
                 });
                 let mut holder = None;
                 let mut any = false;
