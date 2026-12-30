@@ -1283,7 +1283,7 @@ impl TypeChecker {
     /// `x!` yields the success payload of `x`. Both shapes read the same way —
     /// `T?` is a `Result` whose error side is `none` — so the ok side is the
     /// answer for either. Defers while the operand is still a variable.
-    /// ER2: settle an `ensure … else |e|` binding once the body's type is known.
+    /// ER2: settle an `ensure … catch e =>` binding once the body's type is known.
     ///
     /// An infallible body has no error branch and the handler can never run, so
     /// the binding is left as its own free variable rather than reported — ER1

@@ -228,9 +228,9 @@ fn collect<'s>(stmts: &'s [Stmt], out: &mut Vec<Window<'s>>) {
             | StmtKind::For { body, .. }
             | StmtKind::ComptimeFor { body, .. }
             | StmtKind::Comptime(body) => collect(body, out),
-            StmtKind::Ensure { body, else_handler } => {
+            StmtKind::Ensure { body, catch_handler } => {
                 collect(body, out);
-                if let Some((_, handler)) = else_handler {
+                if let Some((_, handler)) = catch_handler {
                     collect(handler, out);
                 }
             }
