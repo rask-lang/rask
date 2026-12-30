@@ -1,9 +1,18 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// The program spells the library's length type through the package name (#3129).
+// The program spells the library's types through the package name (#3129).
 import libpkg
+
+type alias LB = libpkg.Buf<6>
+
 func main() {
     let b: libpkg.Buf<3> = libpkg.Buf.new()
     let c = libpkg.Buf<5>.new()
     let d = libpkg.Buf.new<7>()
-    println("{b.n} {c.n} {d.n}")
+    let e = LB.new()
+    println("{b.n} {c.n} {d.n} {e.n}")
+    let o = libpkg.Opt<i64>.Empty
+    match o {
+        libpkg.Opt.Some(v) => println("some {v}")
+        libpkg.Opt.Empty => println("empty")
+    }
 }

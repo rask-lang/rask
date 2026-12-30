@@ -44,3 +44,47 @@ test "a comptime length through a bound" {
 test "a written type argument through a bound" {
     assert picked(Pt(x: 1)) == "5 hi"
 }
+
+// The method's `T` is its own, not the caller's: it was bound to the
+// caller's `T` (the receiver type), so `x.with<string>("hi")` checked "hi"
+// against `Pt`.
+interface Mk {
+    func with<T>(self, take t: T) -> Self
+    func name(self) -> string
+}
+
+struct Pm {
+    x: i64
+}
+
+Pm implements Mk {
+    func with<T>(self, take t: T) -> Pm { return Pm(x: self.x + 1) }
+    func name(self) -> string { return "pm {self.x}" }
+}
+
+func bumped<T: Mk>(x: T) -> string {
+    let a = x.with<string>("hi")
+    let b = a.with(5)
+    return b.name()
+}
+
+// A bound's own argument and the method's parameter, side by side.
+interface Conv<A> {
+    func conv<B>(self, a: A, take b: B) -> A
+}
+
+Pm implements Conv<i64> {
+    func conv<B>(self, a: i64, take b: B) -> i64 { return a + self.x }
+}
+
+func converted<B, T: Conv<B>>(x: T, a: B) -> B {
+    return x.conv<string>(a, "s")
+}
+
+test "a method parameter named like the caller's" {
+    assert bumped(Pm(x: 1)) == "pm 3"
+}
+
+test "a bound argument beside a method parameter" {
+    assert converted(Pm(x: 1), 41) == 42
+}
