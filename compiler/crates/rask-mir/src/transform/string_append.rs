@@ -170,6 +170,7 @@ mod tests {
             lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
+            rack_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -185,7 +186,7 @@ mod tests {
                 MirLocal { id: local(1), name: Some("_t".into()), ty: MirType::Buffer, is_param: false },
                 MirLocal { id: local(2), name: Some("arg".into()), ty: MirType::Buffer, is_param: false },
                 MirLocal { id: local(3), name: Some("other".into()), ty: MirType::I64, is_param: false },
-            ],
+            ].into(),
             blocks: vec![MirBlock {
                 id: BlockId(0),
                 statements: stmts,

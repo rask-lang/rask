@@ -304,7 +304,7 @@ fn paid(frame: &Frame, stmt: &MirStmt) -> Vec<Place> {
                 path.push(*field_index);
                 // A payload that holds nothing owed pays nothing: `n` in
                 // `Ev.Open(n, c)` is a copied number, and `c` is the payment.
-                let ty = frame.func.locals.iter().find(|l| l.id == *dst).map(|l| &l.ty);
+                let ty = frame.func.locals.get(*dst).map(|l| &l.ty);
                 let under = |d: &&crate::FieldDebt| {
                     d.owner == v && path.len() == d.path.len() + 1 && path.starts_with(&d.path) && d.payload.is_some()
                 };

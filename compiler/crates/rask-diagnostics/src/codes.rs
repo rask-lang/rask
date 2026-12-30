@@ -1093,8 +1093,8 @@ impl Default for ErrorCodeRegistry {
                 "E0401" => ("arithmetic between an integer and a float", Type,
                     "An integer and a float in the same operation is a conversion, and a conversion that can lose the value isn't implicit (type.primitives/CV1a). Which loss is acceptable is the program's decision, so it's written at the site: `.round<f64>()` for the usual one, `as f64` only at widths where nothing can be lost.\n\nAn unsuffixed literal is not affected — it takes the other operand's type, so `x + 1` on an `f64` is `x + 1.0`.",
                     "let avg = total / count      // error: `f64` and `i64`\n// fix: say what happens to the integer\nlet avg = total / count.round<f64>()"),
-                "E0402" => ("an atomic arithmetic operation on a payload with no arithmetic", Type,
-                    "`fetch_add` and its siblings are one instruction that reads, adds and writes back — the hardware does the adding, so the payload has to be a number it can add (mem.atomics/GA3). The payload fitting a word isn't enough: a struct of two `i32`s is eight bytes and still has no `+`.",
+                "E0402" => ("an atomic fetch on a payload it doesn't apply to", Type,
+                    "`fetch_add` and its siblings are one instruction that reads, adds and writes back — the hardware does the adding, so the payload has to be a number it can add (mem.atomics/GA3). The payload fitting a word isn't enough: a struct of two `i32`s is eight bytes and still has no `+`.\n\n`fetch_and`, `fetch_or`, `fetch_xor` and `fetch_nand` combine bits, so they take an integer, where every bit pattern is a value, or a bool, which they combine logically. On a struct, float or char they would leave bits that aren't a value of the type.",
                     "let a = Atomic<Pair>.new(p)
 a.fetch_add(1)   // error: no arithmetic on this payload
 // fix: read, compute, put it back

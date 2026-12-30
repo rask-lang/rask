@@ -404,6 +404,8 @@ pub enum OwnershipErrorKind {
     /// with the other side and writes through a link or a rack, or stores a link.
     SharedGraphWrite {
         what: String,
+        /// The code beside the task frees the rack.
+        freed: bool,
     },
 
     /// mem.racks/RK20: a function a `Staged` buffer keeps captured a link or a

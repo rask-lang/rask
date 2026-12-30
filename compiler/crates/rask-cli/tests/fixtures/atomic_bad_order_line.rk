@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A load given a release order panics, and the panic names the load's line,
+// not an earlier call's (#1639).
+import sync.{Atomic, MemoryOrder}
+
+func main() {
+    let a = Atomic<u8>.new(3)
+    let order = MemoryOrder.Release
+    println("{a.load()}")
+    let v = a.load(order: order)
+    println("{v}")
+}

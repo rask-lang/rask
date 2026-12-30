@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A stdlib type whose name the program also declares (`IoError` here) has
+// no derived clone body: the body would build the program's type. Its clone
+// copies in place. The method still named the dropped body, so a call that
+// asked which declaration it runs got one and called an `IoError_clone`
+// that was never generated: "Function not found" on both backends.
+
+import fs
+
+struct IoError {
+    code: i64
+}
+
+func dupe<E: Cloneable>(e: E) -> E {
+    return e.clone()
+}
+
+test "clone a stdlib IoError beside a program IoError" {
+    let s = fs.read_text("/nonexistent/rask-clone-test") catch e => {
+        let e2 = e.clone()
+        "{e2:debug}"
+    }
+    assert s.contains("NotFound")
+}
+
+test "clone it in a generic body" {
+    let s = fs.read_text("/nonexistent/rask-clone-test") catch e => {
+        let e2 = dupe(e)
+        "{e2:debug}"
+    }
+    assert s.contains("NotFound")
+}
+
+test "the program's own IoError is untouched" {
+    let mine = IoError(code: 3)
+    assert mine.code == 3
+}

@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `return apply(f)` in a void function, where `f` writes what it captured:
+// the call runs for its effect and the function returns nothing (#2924).
+func apply(f: func(i64) -> i64, x: i64) {
+    println("{f(x)}")
+}
+
+func last(mutate seen: i64) {
+    return apply(|a: i64| {
+        seen = a
+        return a + 1
+    }, 2)
+}
+
+func main() {
+    mut seen = 0
+    last(mutate seen)
+    println("{seen}")
+}

@@ -390,9 +390,19 @@ impl<'a> MirLowerer<'a> {
     /// under a name of its own (`clone__i64`) and is `Gx<i64>`'s alone.
     /// Matched by plain name across the declaration, `g.clone()` on a
     /// `Gx<i64>` missed that body and copied the fields (#2464).
+    ///
+    /// The checker's own answer comes first: it records the body it resolved
+    /// the call to. The lookup by type can't answer for a receiver that still
+    /// names a type parameter, as in the stand-in that checks a generic body
+    /// once (`reflect` takes only concrete types). Asked there, `self.s.clone()`
+    /// on a `Slot<T>` read as having no `clone`, was copied in place, and the
+    /// copy was refused as sharing `self.s` (#2971).
     fn receiver_declares_method(&self, call: rask_ast::NodeId, method: &str) -> bool {
         let Some(target) = self.ctx.call_targets.get(&call) else { return false };
-        let rask_check::Callee::Method { recv, .. } = &*target else { return false };
+        let rask_check::Callee::Method { recv, body, .. } = &*target else { return false };
+        if body.is_some() {
+            return true;
+        }
         target.recv_type_id().is_some()
             && rask_check::reflect::instance_method(self.ctx.type_defs, recv, method)
                 .is_some_and(|m| m.origin.has_body())
@@ -2027,6 +2037,11 @@ impl<'a> MirLowerer<'a> {
         };
         self.mark_consumed_by(expr);
         self.note_element_view(expr, &op);
+        if let MirOperand::Local(l) = &op {
+            if self.ctx.lookup_raw_type(expr.id).is_some_and(|t| self.ctx.type_defs.holds_rack(&t)) {
+                self.builder.note_rack_local(*l);
+            }
+        }
         // `panic(…)`, `std.exit(…)`: control never comes back. Code after it
         // (a `catch` arm's value flowing to the merge) goes in a block nothing
         // reaches, so no pass reads it as a path that runs. Without this,
@@ -2294,7 +2309,12 @@ impl<'a> MirLowerer<'a> {
             ExprKind::Unsafe { body } => self.lower_unsafe(body),
 
             // CF25: loop expression — allocate result slot for break-with-value
-            ExprKind::Loop { body, label } => self.lower_loop_expr(expr, body, label.as_deref()),
+            ExprKind::Loop { body, label } => {
+                let is_stmt = self.discards_value(expr);
+                let lowered = self.lower_loop_expr(expr, body, label.as_deref())?;
+                self.note_branch_value(expr, is_stmt, &lowered.0);
+                Ok(lowered)
+            }
 
             // Comptime expression — try compile-time evaluation (CC1)
             ExprKind::Comptime { body } => self.lower_comptime(body),
@@ -3299,7 +3319,9 @@ impl<'a> MirLowerer<'a> {
             return None;
         }
         if self.addressed_locals.contains(&id) {
-            return Some((MirOperand::Local(self.take_through_address(id, ty)), ty.clone()));
+            let taken = self.take_through_address(id, ty);
+            self.builder.note_lent_take(taken, id);
+            return Some((MirOperand::Local(taken), ty.clone()));
         }
         let held = self.builder.is_param(id)
             && self.meta(name).is_some_and(|m| {
@@ -3332,6 +3354,7 @@ impl<'a> MirLowerer<'a> {
                 MirOperand::Constant(MirConst::Int(rask_layout::size_of(ty, self.ctx.target()) as i64)),
             ],
         }));
+        self.builder.note_lent_take(dst, id);
         Some((MirOperand::Local(dst), ty.clone()))
     }
 
@@ -9181,6 +9204,19 @@ impl<'a> MirLowerer<'a> {
 
         let result_local = self.builder.alloc_temp(ret_ty.clone());
         let container_edge = program.is_none().then(|| self.container_edge_call(&final_name, &final_args)).flatten();
+        // A container of links stored whole — `m.insert(1, [b, c].to_vec())`,
+        // `v.push(w.filter(…))` — carries edges nothing recorded, since it was
+        // never bound to a name (#3042). Recorded before the call: the records
+        // name the container itself, which the store hands over unchanged.
+        if program.is_none() {
+            if let Some((func, value)) = self.stored_container_registration(&final_name, &final_args, args) {
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                    dst: None,
+                    func: FunctionRef::runtime(func.to_string()),
+                    args: vec![value],
+                }));
+            }
+        }
         let mut func = self.ctx.call_ref(callee_of(&final_name)).with_abi(abi);
         func.shape = shape.or(func.shape);
         // A method the compiler provides for every type (`clone`, `hash`, `eq`,
@@ -9393,13 +9429,42 @@ impl<'a> MirLowerer<'a> {
         let stored = declared.extended_type_params.checked_sub(1)?;
         let (param_index, _) = declared.slot_params().find(|&(_, t)| t == stored)?;
         let value = args.get(param_index + 1)?;
+        // `Link<T>?` too: a `none` registers nothing, and a delete removes
+        // an entry naming the node either way (mem.racks/RK15).
         let is_link = match value {
-            MirOperand::Local(id) => {
-                matches!(self.builder.local_type(*id), Some(MirType::Link(_)))
-            }
+            MirOperand::Local(id) => match self.builder.local_type(*id) {
+                Some(MirType::Link(_)) => true,
+                Some(MirType::Option(inner)) => matches!(*inner, MirType::Link(_)),
+                _ => false,
+            },
             _ => false,
         };
         is_link.then(|| (func, vec![container.clone(), value.clone()]))
+    }
+
+    /// What records the edges inside a container stored whole into another
+    /// one: the stored argument of a `push`/`insert`-like method, when its type
+    /// is a container that holds links.
+    fn stored_container_registration(
+        &self,
+        name: &str,
+        final_args: &[MirOperand],
+        args: &[CallArg],
+    ) -> Option<(&'static str, MirOperand)> {
+        let MirOperand::Local(container_id) = final_args.first()? else { return None };
+        if !matches!(self.builder.local_type(*container_id)?, MirType::Container(_)) {
+            return None;
+        }
+        let declared = rask_stdlib::mir_metadata::lookup(name)?;
+        if !declared.takes_self {
+            return None;
+        }
+        let stored = declared.extended_type_params.checked_sub(1)?;
+        let (param_index, _) = declared.slot_params().find(|&(_, t)| t == stored)?;
+        let value = final_args.get(param_index + 1)?;
+        let ty = self.ctx.lookup_raw_type(args.get(param_index)?.expr.id)?.into_owned();
+        let func = self.ctx.container_link_registration(&ty)?;
+        Some((func, value.clone()))
     }
 
     /// `Enum.from_value(n)` on a fieldless enum → `Enum?`.
@@ -14817,7 +14882,8 @@ impl<'a> MirLowerer<'a> {
     /// dropped as soon as it's made, a block's last value unless the block
     /// hands it on. A bare name is a variable, owed where it was bound, and
     /// a field of one (`p.b`) is owed by its owner, field by field.
-    /// The local an `if`/`match` joins its arms' values in is a join: each
+    /// The local an `if`/`match` joins its arms' values in, or a `loop` its
+    /// `break` values, is a join: each
     /// arm's value pays its debt by moving there (`check::moves`), even when
     /// the other arms diverge. When the value is linear the join owes a
     /// consume of its own and pays by moving on. A statement's value is noted

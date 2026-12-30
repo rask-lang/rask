@@ -129,6 +129,7 @@ extend Rack<T> {
     /// different allocation — this is the one translation at the boundary that
     /// buys you a starting point inside the copy.
     @native("rask_rack_corresponding")
+    @finds_node
     public func corresponding(self, link: Link<T>) -> Link<T>? {}
 
     /// An empty buffer of structural changes for this rack (mem.racks/RK17).

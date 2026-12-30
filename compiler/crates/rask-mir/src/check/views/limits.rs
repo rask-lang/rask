@@ -138,7 +138,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
     let writes = |h: LocalId, part: super::Region| {
         frame.closure_fn.contains_key(&h) && footprint(h).0.iter().any(|x| x.root == part.root && x.overlaps(part))
     };
-    let ty_of = |l: LocalId| func.locals.iter().chain(&func.params).find(|x| x.id == l).map(|x| &x.ty);
+    let ty_of = |l: LocalId| func.local(l).map(|x| &x.ty);
     let named = |l: LocalId| func.locals.iter().chain(&func.params).any(|x| x.id == l && x.name.is_some());
     // The variable a local reads or points into, when it has a name.
     let root = |l: LocalId| {

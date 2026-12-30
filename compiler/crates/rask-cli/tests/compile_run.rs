@@ -3429,6 +3429,25 @@ fn run_tasks_on_separate_counters() {
     assert_eq!(out.trim(), "3 3");
 }
 
+// `return apply(f)` in a void function, `f` writing a capture: lowering
+// returned the call's void local and Cranelift refused the function (#2924).
+#[test]
+fn run_return_of_void_call_with_writing_closure() {
+    let (out, code) = compile_and_run("return_void_call_writing_closure.rk");
+    assert_eq!(code, 0);
+    assert_eq!(out.trim(), "3\n2");
+}
+
+// A closure that borrows a small `@copies` struct holds its address. Putting
+// it in a tuple, array, vector or enum payload stored that address as the
+// struct's bytes (#2840).
+#[test]
+fn run_borrowed_copies_struct_into_aggregate() {
+    let (out, code) = compile_and_run("closure_borrowed_copies_into_aggregate.rk");
+    assert_eq!(code, 0);
+    assert_eq!(out.trim(), "240 241 242\n5");
+}
+
 // conc.sync/SH7. `Shared.local` is the opt-out — no lock at all — and this rule
 // is what makes it safe to reach for: taking one to a second task doesn't
 // compile. The default and both explicit locks pass, so the test also pins down
@@ -5366,6 +5385,19 @@ fn comptime_quota_annotation_raises_the_limit() {
     let (output, code) = compile_and_run("comptime_quota_raised.rk");
     assert_eq!(code, 0, "should compile and run: {}", output);
     assert_eq!(output.trim(), "12497500", "got: {}", output);
+}
+
+/// An inline atomic load still says where it panicked. A load given a
+/// release order in a variable goes to the runtime to panic, and the panic
+/// names the load's line, not the last runtime call's (#1639).
+#[test]
+fn an_atomic_order_panic_names_its_own_line() {
+    for mode in ["--native", "--interp"] {
+        let (stdout, stderr, code) = run_capture(mode, "atomic_bad_order_line.rk");
+        assert_eq!(code, 101, "{mode}: {stderr}");
+        assert_eq!(stdout, "3\n", "{mode}");
+        assert!(stderr.contains("atomic_bad_order_line.rk:10: a load can't be Release"), "{mode}: {stderr}");
+    }
 }
 
 #[test]
@@ -8963,7 +8995,7 @@ fn parts_move_out_of_owned_values() {
 fn error_part_moved_out() {
     let (failed, out) = compile_error_output("part_moved_out.rk");
     assert!(failed, "a read of a moved-out part must be rejected: {}", out);
-    assert_eq!(out.matches("error[E0959]").count(), 19, "nineteen sites, no more: {}", out);
+    assert_eq!(out.matches("error[E0959]").count(), 23, "twenty-three sites, no more: {}", out);
     for said in [
         "`r.body` was moved out, so there's nothing to read",
         "`r` is used whole, but `r.body` was moved out of it",
@@ -11975,6 +12007,35 @@ fn a_bindc_struct_reaches_another_headers_macro() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A struct defined in a function's return type is both: `bindc` writes the
+/// struct and the function, and the function hands one back. It used to
+/// write `func () -> Mkpair`, which doesn't parse (#1751).
+#[test]
+fn bindc_a_struct_defined_in_a_return_type() {
+    let dir = temp_project(
+        "bindc_ret_struct",
+        &[
+            (
+                "pa/s.h",
+                "struct pair { int a; } mkpair(void);\n\
+                 static inline struct pair mk(int a) { struct pair p = { a }; return p; }\n",
+            ),
+            ("main.rk", "import pa\n\nfunc main() {\n    let p = unsafe pa.mk(7)\n    println(\"{p.a}\")\n}\n"),
+        ],
+    );
+    let bindc = Command::new(rask_binary())
+        .current_dir(&dir)
+        .args(["bindc", "pa/s.h", "-o", "pa/s.rk"])
+        .output()
+        .expect("failed to run rask bindc");
+    assert!(bindc.status.success(), "{}", String::from_utf8_lossy(&bindc.stderr));
+    let bound = std::fs::read_to_string(dir.join("pa").join("s.rk")).unwrap();
+    assert!(bound.contains("func mkpair() -> Pair"), "{bound}");
+    let (out, ok) = run_project("--native", &dir);
+    assert!(ok && out.contains('7'), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An arithmetic C macro in `comptime` is computed while compiling (#1731).
 #[test]
 fn an_arithmetic_c_macro_runs_in_comptime() {
@@ -12892,7 +12953,7 @@ fn a_field_capture_names_its_field() {
     let (failed, out) = compile_error_output("mutable_capture_is_exclusive.rk");
     assert!(failed, "{out}");
     assert!(out.contains("`w.physics` is already captured for writing by `a`"), "{out}");
-    assert_eq!(out.matches("error[E0878]").count(), 4, "{out}");
+    assert_eq!(out.matches("error[E0878]").count(), 7, "{out}");
 }
 
 #[test]
@@ -12963,6 +13024,19 @@ fn a_read_only_rack_loop_registers_nothing() {
     assert!(!body("walk").contains("rask_link_register_vec"), "{}", body("walk"));
     // `prune`'s loop may be inlined into `main`; it registers wherever it is.
     assert!(mir.contains("rask_link_register_vec"), "the deleting loop registered nothing:\n{mir}");
+}
+
+/// A `with` alias joined with an element of its Vec. Giving the alias away is
+/// the error; the join of a held part with a fresh box (E1030) is not, and
+/// main reported both, the second naming a "new Heap" that isn't there
+/// (#2930). A compile_errors marker can only ask for E0919, not that E1030
+/// stays away.
+#[test]
+fn with_alias_join_reports_only_the_give_away() {
+    let (checked, output) = check_fixture("with_alias_join.rk");
+    assert!(!checked, "giving away a `with` alias is refused:\n{output}");
+    assert!(output.contains("E0919"), "the give-away of `a` is the error:\n{output}");
+    assert!(!output.contains("E1030"), "neither arm is a new box:\n{output}");
 }
 
 /// A script's const read from a function is a module const; one read only

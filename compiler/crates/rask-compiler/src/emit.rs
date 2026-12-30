@@ -1433,7 +1433,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         at,
                     )
                 }
-                Finding::SharedGraphWrite { what, at } => (K::SharedGraphWrite { what }, at),
+                Finding::SharedGraphWrite { what, freed, at } => (K::SharedGraphWrite { what, freed }, at),
                 Finding::StagedFnHoldsLink { at } => (K::StagedFnHoldsLink, at),
                 Finding::PointerDangles { name, pointee, loss, lost_at, view, at } => {
                     use rask_mir::check::PointerLoss as L;

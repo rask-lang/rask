@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::{Frame, Program, Region, Through, Wrote};
+use super::{Frame, Program, Reach, Region, Through, Wrote};
 use crate::analysis::uses;
 use crate::check::{keeps_arg, Finding, Loaner, Modes};
 use crate::{BlockId, Callee, FuncId, LocalId, MirFunction, MirTerminatorKind, MirOperand, MirRValue, MirStmt, MirStmtKind, MirType};
@@ -27,7 +27,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         let mut reported: BTreeSet<LocalId> = BTreeSet::new();
         for stmt in beside(frame, task.handle) {
             let mut writes: Vec<Region> = frame
-                .refills(stmt, &program.replaces)
+                .refills(stmt, &program.replaces, Reach::May)
                 .into_iter()
                 .chain(frame.element_writes(stmt, &program.replaces))
                 .chain(frame.resizes(stmt, &program.replaces).into_iter().map(|(r, ..)| r))
@@ -40,9 +40,16 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                         .collect::<Vec<_>>(),
                 )
                 .collect();
-            // `discard v` frees `v` in place: as much a write as giving it away.
+            // `discard v` frees `v` in place, and `let a = v` (or `let a =
+            // if c { v } else { w }`) hands it to a name the task doesn't
+            // know: either ends it for the task as much as a write.
             if let MirStmtKind::Drop { local } = &stmt.kind {
                 writes.push(frame.written(*local, 0, u32::MAX));
+            }
+            for v in frame.gives_whole(stmt, modes).into_iter().chain(frame.takes_out(stmt, modes)) {
+                if func.moving_locals.contains_key(&v) {
+                    writes.push(frame.written(v, 0, u32::MAX));
+                }
             }
             let mut reads = frame.reads(stmt, &program.reads, &program.bodies);
             if let MirStmtKind::Call { dst, func: callee, args } = &stmt.kind {
@@ -567,7 +574,7 @@ pub(super) fn carried_loans(frame: &Frame, program: &Program) -> Vec<Finding> {
                 .find(|d| d.local == src && d.declared != rask_check::CopyVerdict::Move && !taken(func, src))
                 .and_then(|d| d.moves_here.clone());
             let Some(lender) = loaner(func, src).or(instance_ty.as_ref().map(|_| Loaner::Caller)) else { continue };
-            let Some(name) = func.locals.iter().find(|l| l.id == src).and_then(|l| l.name.clone()) else { continue };
+            let Some(name) = func.locals.get(src).and_then(|l| l.name.clone()) else { continue };
             let at = body
                 .and_then(|b| program.capture_uses.get(&b))
                 .and_then(|u| u.get(&offset))

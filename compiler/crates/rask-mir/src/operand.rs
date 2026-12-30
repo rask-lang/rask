@@ -520,6 +520,11 @@ impl FunctionRef {
         self.effects().places_node
     }
 
+    /// Does this call hand back a link to a node already in its receiver?
+    pub fn finds_node(&self) -> bool {
+        self.effects().finds_node
+    }
+
     /// Does this call only look at its arguments' bytes?
     pub fn probes(&self) -> bool {
         self.shape.is_some_and(|s| s.probes())
