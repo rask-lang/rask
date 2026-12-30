@@ -1366,6 +1366,18 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 (*n, (root, offset, copy_dsts.contains(n) || !p.by_address))
             })
             .collect(),
+        by_reference: func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .filter_map(|s| match &s.kind {
+                MirStmtKind::ClosureCreate { captures, .. } | MirStmtKind::EnsureHookRegister { captures, .. } => Some(captures),
+                _ => None,
+            })
+            .flatten()
+            .filter(|c| c.by_ref)
+            .map(|c| c.local_id)
+            .collect(),
     };
     let mut def_count: HashMap<LocalId, usize> = HashMap::new();
     for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {

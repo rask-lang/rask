@@ -7775,7 +7775,25 @@ impl<'a> MirLowerer<'a> {
                 self.walk_free_vars(name, bound, seen, free);
                 self.walk_free_vars(value, bound, seen, free);
             }
-            StmtKind::Discard { .. } => {}
+            // `discard v` spends the variable: the closure body must hold it
+            // to release it. Not captured, the body dropped nothing and the
+            // enclosing frame went on using `v` as if it were still there.
+            StmtKind::Discard { name, .. } => {
+                if bound.contains(name.as_str()) || seen.contains(name.as_str()) {
+                    return;
+                }
+                let Some((local_id, ty)) = self.locals.get(name) else { return };
+                if self.builder.is_const(*local_id) {
+                    return;
+                }
+                let moves = self
+                    .meta(name)
+                    .and_then(|m| m.checked_type.clone())
+                    .filter(|t| !self.ctx.is_copy(t))
+                    .map(|t| self.ctx.move_cause_of(&t));
+                seen.insert(name.clone());
+                free.push(FreeVar { name: name.clone(), outer: *local_id, ty: ty.clone(), moves, read: None });
+            }
         }
     }
 }

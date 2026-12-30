@@ -1948,10 +1948,22 @@ impl<'a> MirLowerer<'a> {
                     if let Some(ty) = &ty {
                         self.note_carrier_loss(ty, "discard", stmt.span);
                     }
-                    if let Some(ty) = ty.filter(|t| !self.ctx.is_copy(t)) {
-                        let cause = self.ctx.move_cause_of(&ty);
+                    let moves = ty.filter(|t| !self.ctx.is_copy(t));
+                    if let Some(ty) = &moves {
+                        let cause = self.ctx.move_cause_of(ty);
                         self.builder.note_moving(local, cause);
                     }
+                    // A sequence loop's body reaches the loop's variables by
+                    // address: take the value out, so the slot the enclosing
+                    // frame frees on its way out is empty. Dropped in place,
+                    // the frame freed it a second time.
+                    let local = match &moves {
+                        Some(_) if self.addressed_locals.contains(&local) => {
+                            let mty = self.locals.get(name).map(|(_, t)| t.clone()).expect("a local found above");
+                            self.take_through_address(local, &mty)
+                        }
+                        _ => local,
+                    };
                     self.builder.push_stmt(MirStmt::new(MirStmtKind::Drop { local }, stmt.span));
                     self.builder.note_free(stmt.span, crate::FreedBy::Discard);
                 }

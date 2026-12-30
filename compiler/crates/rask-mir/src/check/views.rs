@@ -184,6 +184,9 @@ pub struct Program {
     /// What each function does with a rack handed to it by `take`.
     pub rack_flow: rack_flow::RackFlow,
     pub view_captures: node_writes::ViewCaptures,
+    /// What each sequence loop's body does to the enclosing frame's
+    /// variables (`SeqUse`).
+    pub seq_uses: HashMap<FuncId, SeqUse>,
 }
 
 impl Program {
@@ -257,7 +260,8 @@ impl Program {
             .filter_map(|f| Some((f.func.id, dead_links::closure_kills(f, &deleting, &racks, modes, &edges, &capture_writes)?)))
             .collect();
         let call_flows = dead_links::call_flows_of(&frames);
-        Program {
+        let mut program = Program {
+            seq_uses: HashMap::new(),
             call_flows,
             view_captures: node_writes::view_captures_of(fns),
             deleting,
@@ -294,7 +298,19 @@ impl Program {
                 .filter(|f| f.params.first().is_some_and(|p| p.name.as_deref() == Some("self")))
                 .map(|f| f.id)
                 .collect(),
+        };
+        // A body that runs a loop over a sequence does what that loop's
+        // body does: settle innermost-out. A body not settled yet reads all
+        // of each capture; nesting is shallow.
+        for _ in 0..=frames.len() {
+            let next: HashMap<FuncId, SeqUse> =
+                frames.iter().filter(|f| f.func.seq_body.is_some()).map(|f| (f.func.id, part_flow(f, modes, &program).1)).collect();
+            if next == program.seq_uses {
+                break;
+            }
+            program.seq_uses = next;
         }
+        program
     }
 
     fn consumes_receiver(&self, func: &crate::FunctionRef) -> bool {
@@ -1589,11 +1605,20 @@ fn kept_whole(frame: &Frame, root: LocalId) -> Option<KeptWhole> {
     }
     // A task block's capture is the block's own (it runs once, and the
     // environment frees only what the block never loaded), so the block may
-    // take it apart like a local (#2265). Any other closure's capture is
-    // read again by the next call, which would find the hole.
+    // take it apart like a local (#2265). So may a sequence loop's body take
+    // apart a variable of the enclosing frame (a lent parameter is
+    // `lender`'s): it is the loop's body as written, so a part moved out is
+    // moved out of the frame's variable, a second pass finds the hole
+    // (`part_moves` carries what's moved back to the body's entry), and the
+    // frame sees what the body moved once the loop is done (`seq_parts`).
+    // Any other closure's capture is read again by the next call, which
+    // would find the hole.
     let captured = func.blocks.iter().flat_map(|b| &b.statements).any(|s| {
         matches!(&s.kind, MirStmtKind::LoadCapture { dst, access, .. } if *dst == root && *access != crate::CaptureAccess::Taken)
     });
+    if captured && func.seq_body.is_some() && func.moving_locals.contains_key(&root) {
+        return None;
+    }
     captured.then_some(KeptWhole::Capture)
 }
 
@@ -1745,7 +1770,8 @@ pub struct Gone {
 }
 
 /// A part moved out of a value: what it was, and where it went.
-struct Take {
+#[derive(Clone, PartialEq)]
+pub struct Take {
     region: Region,
     path: String,
     at: Span,
@@ -1755,6 +1781,30 @@ struct Take {
     /// The part moves only at this generic instance's type: a view the
     /// body as written copies (`View::by_instance`).
     by_instance: bool,
+    /// The part is gone only on some paths through the statement: a
+    /// sequence loop's body moved it on a pass that left the loop.
+    maybe: bool,
+}
+
+/// A part a sequence loop's body moves out of a variable of the enclosing
+/// frame and leaves moved when the loop is done (`break`, or a last pass):
+/// the capture's offset in the environment, and the take, its region
+/// relative to the capture.
+#[derive(Clone, PartialEq)]
+pub struct SeqPart {
+    offset: u32,
+    take: Take,
+}
+
+/// What a sequence loop's body does to the enclosing frame's variables it
+/// holds by reference.
+#[derive(Clone, PartialEq, Default)]
+pub struct SeqUse {
+    /// What it leaves moved.
+    parts: Vec<SeqPart>,
+    /// What it reads, moves included: the capture's offset and the bytes,
+    /// relative to the capture.
+    reads: BTreeSet<(u32, u32, u32)>,
 }
 
 /// What took the part a read moved out (`field_moves`): the name it was
@@ -1873,14 +1923,59 @@ fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<Lo
 /// where `let (n, list) = t` binds it, and where `let old = p.f` reads it
 /// ahead of `p.f = …`.
 fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
+    part_flow(frame, modes, program).0
+}
+
+/// The parts moved out of values this frame owns that a later read finds
+/// gone; and, for a sequence loop's body, what it leaves moved of the
+/// enclosing frame's variables (`SeqUse`).
+fn part_flow(frame: &Frame, modes: &Modes, program: &Program) -> (Vec<Finding>, SeqUse) {
     let func = frame.func;
     let replaces = &program.replaces;
     let mut takes: Vec<Take> = Vec::new();
     let mut made: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
     let mut walks_astray = Vec::new();
+    // The sequence loop bodies this frame makes, by the closure's local.
+    let seq_bodies: HashMap<LocalId, (&SeqUse, &Vec<ClosureCapture>)> = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::ClosureCreate { dst, func: body, captures, .. } => Some((*dst, (program.seq_uses.get(body)?, captures))),
+            _ => None,
+        })
+        .collect();
+    // The captures this frame holds by reference, as a sequence loop's
+    // body: their locals, by offset.
+    let offsets: HashMap<LocalId, u32> = match func.seq_body {
+        Some(_) => func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .filter_map(|s| match &s.kind {
+                MirStmtKind::LoadCapture { dst, offset, access, .. } if *access != crate::CaptureAccess::Taken => Some((*dst, *offset)),
+                _ => None,
+            })
+            .collect(),
+        None => HashMap::new(),
+    };
     for (bi, b) in func.blocks.iter().enumerate() {
         for (si, stmt) in b.statements.iter().enumerate() {
             let mut here = Vec::new();
+            // `for c in s.chars() { out.push(t.a); break }`: running the
+            // loop may move what its body moves of `t`.
+            let args = match &stmt.kind {
+                MirStmtKind::Call { args, .. } | MirStmtKind::ClosureCall { args, .. } => args.as_slice(),
+                _ => &[],
+            };
+            for (body, captures) in args.iter().filter_map(uses::operand_local).filter_map(|a| seq_bodies.get(&a)) {
+                for part in &body.parts {
+                    let Some(c) = captures.iter().find(|c| c.offset == part.offset) else { continue };
+                    let at = frame.region(c.local_id).unwrap_or(Region { root: c.local_id, off: 0, len: u32::MAX });
+                    let region = Region { root: at.root, off: at.off.saturating_add(part.take.region.off), len: part.take.region.len };
+                    here.push(Take { region, maybe: true, ..part.take.clone() });
+                }
+            }
             if let MirStmtKind::Call { dst: Some(d), func: callee, args } = &stmt.kind {
                 if callee.is_native(crate::runtime_ops::FIELD_TAKE) {
                     if let (Some(m), Some(MirOperand::Local(a)), Some(MirOperand::Constant(MirConst::Int(n)))) =
@@ -1895,7 +1990,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
                             });
                             continue;
                         }
-                        here.push(Take { region, path: m.path.clone(), at: m.at, into: taker(frame, modes, *d), named: None, by_instance: false });
+                        here.push(Take { region, path: m.path.clone(), at: m.at, into: taker(frame, modes, *d), named: None, by_instance: false, maybe: false });
                     }
                 }
                 // `o.bag.finish()` with `finish(take self)`: the call takes
@@ -1911,6 +2006,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
                             into: Some(Owner::TakeArg(written.clone())),
                             named: None,
                             by_instance: func.views[&v].by_instance,
+                            maybe: false,
                         });
                     }
                 }
@@ -1926,7 +2022,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
                     }
                     let path = part.shown.clone().or_else(|| frame.name_of(l)).unwrap_or_else(|| part.from.clone());
                     let named = frame.name_of(l).filter(|n| part.shown.is_some() && *n != path);
-                    here.push(Take { region, path, at: stmt.span, into: Some(into.clone()), named, by_instance: false });
+                    here.push(Take { region, path, at: stmt.span, into: Some(into.clone()), named, by_instance: false, maybe: false });
                 }
             }
             for (v, into) in frame.stored(stmt, modes, program) {
@@ -1934,7 +2030,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
                     continue;
                 }
                 for region in moved_parts(frame, v) {
-                    here.push(Take { region, path: func.views[&v].path.clone(), at: stmt.span, into: Some(into.clone()), named: None, by_instance: func.views[&v].by_instance });
+                    here.push(Take { region, path: func.views[&v].path.clone(), at: stmt.span, into: Some(into.clone()), named: None, by_instance: func.views[&v].by_instance, maybe: false });
                 }
             }
             if !here.is_empty() {
@@ -1944,10 +2040,6 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
             }
         }
     }
-    if takes.is_empty() {
-        return walks_astray;
-    }
-
     // What a statement reads, with every argument of a call read whole: a
     // value handed to a call is used whole, whatever the callee then reads.
     // A temporary that holds a part on one path (`o ?? mk(0)`) reads that
@@ -1980,15 +2072,39 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
             MirStmtKind::ClosureCall { args, .. } => {
                 out.extend(args.iter().filter_map(uses::operand_local).flat_map(whole));
             }
-            // What a closure's body reads of a capture isn't known here, so
-            // a capture counts as reading all of it.
-            MirStmtKind::ClosureCreate { captures, .. } => {
-                out.extend(captures.iter().flat_map(|c| whole(c.local_id)));
-            }
+            // A sequence loop's body reads what its summary says of each
+            // capture it holds by reference. What any other closure's body
+            // reads of a capture isn't known here, so a capture counts as
+            // reading all of it.
+            MirStmtKind::ClosureCreate { dst, captures, .. } => match seq_bodies.get(dst) {
+                Some((body, _)) => {
+                    for c in captures.iter() {
+                        if !c.by_ref {
+                            out.extend(whole(c.local_id));
+                            continue;
+                        }
+                        let at = frame.region(c.local_id).unwrap_or(Region { root: c.local_id, off: 0, len: u32::MAX });
+                        out.extend(body.reads.iter().filter(|(k, ..)| *k == c.offset).map(|&(_, off, len)| Region {
+                            root: at.root,
+                            off: at.off.saturating_add(off),
+                            len: if at.len == u32::MAX || len == u32::MAX { len } else { len.min(at.len.saturating_sub(off)) },
+                        }));
+                    }
+                }
+                None => out.extend(captures.iter().flat_map(|c| whole(c.local_id))),
+            },
             _ => {}
         }
         out
     };
+    let mut summary = SeqUse::default();
+    for b in &func.blocks {
+        let read = b.statements.iter().flat_map(|s| reads_of(s)).chain(frame.terminator_reads(&b.terminator));
+        summary.reads.extend(read.filter_map(|r| Some((*offsets.get(&r.root)?, r.off, r.len))));
+    }
+    if takes.is_empty() {
+        return (walks_astray, summary);
+    }
     // `size(r)`: a borrowing call handed the whole value, which reads
     // the part through its summary.
     let readers_of = |stmt: &MirStmt| -> Vec<(LocalId, String)> {
@@ -2073,7 +2189,9 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
             }
             for t in new {
                 live.may.insert(t);
-                live.must.insert(t);
+                if !takes[t].maybe {
+                    live.must.insert(t);
+                }
             }
         }
         check(frame.terminator_reads(&block.terminator), block.terminator.span, &[], live, false);
@@ -2086,7 +2204,10 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
         let bi = index[&b];
         let Some(mut live) = entry[bi].clone() else { continue };
         run(bi, &mut live, &mut |_, _, _, _, _, _| {});
-        for s in cfg::successors(&func.blocks[bi].terminator) {
+        // A sequence loop's body that goes on to the next item runs again
+        // from its entry, with what this pass moved still gone.
+        let again = func.seq_body.filter(|seq| func.blocks[bi].id == seq.next).map(|_| func.entry_block);
+        for s in cfg::successors(&func.blocks[bi].terminator).into_iter().chain(again) {
             let Some(&si) = index.get(&s) else { continue };
             let next = match &entry[si] {
                 Some(e) => Live {
@@ -2100,6 +2221,29 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
                 if !work.contains(&s) {
                     work.push(s);
                 }
+            }
+        }
+    }
+
+    // What a sequence loop's body may leave moved of the enclosing frame's
+    // variables: the takes out of a capture live where the body hands back
+    // to the loop. A `return` out of the enclosing function leaves it, so
+    // what that path moved is nobody's concern there.
+    if let Some(seq) = func.seq_body {
+        let mut left = BTreeSet::new();
+        for (bi, e) in entry.iter().enumerate() {
+            let block = &func.blocks[bi];
+            let (Some(e), MirTerminatorKind::Return { .. }) = (e, &block.terminator.kind) else { continue };
+            if block.id == seq.returns {
+                continue;
+            }
+            let mut live = e.clone();
+            run(bi, &mut live, &mut |_, _, _, _, _, _| {});
+            left.extend(live.may);
+        }
+        for t in left {
+            if let Some(&offset) = offsets.get(&takes[t].region.root) {
+                summary.parts.push(SeqPart { offset, take: takes[t].clone() });
             }
         }
     }
@@ -2165,7 +2309,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
     let mut keep = inner.into_iter().map(|i| !i);
     found.retain(|_| keep.next().unwrap_or(true));
     found.extend(walks_astray);
-    found
+    (found, summary)
 }
 
 /// What a `rask_field_take` of `n` bytes from `a` empties. Out of a box

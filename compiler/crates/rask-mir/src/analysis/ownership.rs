@@ -209,6 +209,12 @@ pub struct Facts {
     /// slot it was read from, so two names read out of one field are known
     /// to be the same value.
     pub moved_parts: BTreeMap<LocalId, PartSlot>,
+    /// Slots a closure or an `ensure` hook holds by reference. The body can
+    /// write through one (a new value, or a part moved out and its bytes
+    /// emptied), so a value one of them holds is released under it: under
+    /// another name holding the same bytes, the release would free what the
+    /// slot held before the body ran.
+    pub by_reference: BTreeSet<LocalId>,
 }
 
 /// A release to insert, under `name`. `made` is the name the value was made
@@ -1835,9 +1841,10 @@ fn at_scope_ends(
             // first such name, in value order. Asking every value ours which
             // names hold it scanned all names once per value (#2733).
             let mut ending: BTreeMap<Value, LocalId> = BTreeMap::new();
+            let rank = |n: LocalId| (!facts.by_reference.contains(&n), n);
             for &n in locals {
                 if let Some(v) = st.holds(n).filter(|v| st.owned(*v)) {
-                    ending.entry(v).and_modify(|m| *m = (*m).min(n)).or_insert(n);
+                    ending.entry(v).and_modify(|m| *m = if rank(n) < rank(*m) { n } else { *m }).or_insert(n);
                 }
             }
             for (v, name) in ending {
@@ -1940,7 +1947,7 @@ fn on_edges(
                 if !site {
                     continue;
                 }
-                if let Some(name) = pick(px, v, &[]) {
+                if let Some(name) = pick(px, v, facts) {
                     out.push((pi, bi, name, v, px.guard.get(&v).copied()));
                 }
             }
@@ -1984,7 +1991,7 @@ fn before_returns(
                 }
             };
             if *owned && here {
-                if let Some(name) = pick(&st, *v, &[]) {
+                if let Some(name) = pick(&st, *v, facts) {
                     let guard = flags.of(st.guard.get(v).copied());
                     out.push(Release::At { block: bi, at: len, name, made: v.made(), guard });
                 }
@@ -1993,16 +2000,10 @@ fn before_returns(
     }
 }
 
-/// The name to release `v` under: one that certainly holds it, preferring one
-/// the statement at hand touches.
-fn pick(st: &State, v: Value, touched: &[LocalId]) -> Option<LocalId> {
-    let holders = st.holders(v);
-    holders
-        .iter()
-        .copied()
-        .filter(|n| touched.contains(n))
-        .min()
-        .or_else(|| holders.iter().copied().min())
+/// The name to release `v` under: one that certainly holds it, preferring a
+/// slot a closure holds by reference (`Facts::by_reference`).
+fn pick(st: &State, v: Value, facts: &Facts) -> Option<LocalId> {
+    st.holders(v).into_iter().min_by_key(|n| (!facts.by_reference.contains(n), *n))
 }
 
 // ─── Unwind marks (ctrl.panic/U6) ──────────────────────────
@@ -2094,7 +2095,7 @@ fn unwind_marks(
         .collect();
     let pick_arm = |st: &State, v: Value| -> Option<LocalId> {
         let holders = st.holders(v);
-        holders.iter().copied().filter(|h| hooked.contains(h)).min().or_else(|| pick(st, v, &[]))
+        holders.iter().copied().filter(|h| hooked.contains(h)).min().or_else(|| pick(st, v, facts))
     };
     let mut half_built: BTreeSet<Value> = BTreeSet::new();
     for (bi, block) in facts.events.iter().enumerate() {
