@@ -3138,4 +3138,8 @@ pub enum NotIterableShape {
     /// A `Heap<C>`: the loop walks the payload, named with `*`. `source`
     /// is the loop's source as written (`hp`, `b.h`), when it's a path.
     Heap { source: Option<String> },
+    /// A generic function's type parameter: whatever it stands for, the
+    /// body can only walk a collection it was handed as one. `source` as
+    /// for `Heap`.
+    TypeParam { source: Option<String> },
 }

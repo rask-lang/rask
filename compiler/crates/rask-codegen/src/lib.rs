@@ -161,28 +161,27 @@ pub trait Backend {
 
     /// Generate benchmark runner entry point.
     ///
-    /// `const_inits` are the module-level constants' init thunks in
-    /// declaration order; the runner runs each before the first benchmark,
-    /// the same as a normal `main`.
+    /// `const_init_all` runs every module const's init thunk; the runner
+    /// calls it before the first benchmark, the same as a normal `main`.
     fn gen_benchmark_runner(
         &mut self,
         benchmarks: &[(String, rask_mir::FuncId)],
-        const_inits: &[rask_mir::FuncId],
+        const_init_all: rask_mir::FuncId,
     ) -> CodegenResult<()>;
 
     /// Generate test runner entry point. See `gen_benchmark_runner` for
-    /// `const_inits`.
+    /// `const_init_all`.
     fn gen_test_runner(
         &mut self,
         tests: &[(String, rask_mir::FuncId)],
-        const_inits: &[rask_mir::FuncId],
+        const_init_all: rask_mir::FuncId,
     ) -> CodegenResult<()>;
 
     /// Generate the claim runner entry point (type.claims).
     fn gen_claim_runner(
         &mut self,
         claims: &[(&ClaimRun, rask_mir::FuncId)],
-        const_inits: &[rask_mir::FuncId],
+        const_init_all: rask_mir::FuncId,
     ) -> CodegenResult<()>;
 
     /// Emit the compiled code as an object file.

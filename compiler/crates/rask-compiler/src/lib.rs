@@ -35,6 +35,7 @@ use rask_ast::Span;
 use rask_diagnostics::{mark_stage, Diagnostic, Severity, ToDiagnostic};
 
 pub mod emit;
+mod const_order;
 pub mod c_import;
 mod embed;
 pub mod c_macros;
