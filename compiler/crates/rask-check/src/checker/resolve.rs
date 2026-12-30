@@ -533,7 +533,16 @@ impl TypeChecker {
             if subst.contains_key(name.as_str()) {
                 continue;
             }
-            let bound = written.next().unwrap_or_else(|| self.ctx.fresh_var());
+            let bound = match written.next() {
+                Some(arg) => match self.method_arg_kind(method_sig, name, &arg, span) {
+                    Some(err) => {
+                        self.errors.push(err);
+                        Type::Error
+                    }
+                    None => arg,
+                },
+                None => self.ctx.fresh_var(),
+            };
             subst.insert(name.as_str(), bound);
         }
         self.note_method_type_args(call_node, method_sig, span, &subst);
@@ -622,6 +631,27 @@ impl TypeChecker {
             }
         }
         self.unify(actual, ret, span)
+    }
+
+    /// A number written for a method's type parameter, `p.mk<4>()`, or a
+    /// type for its `comptime` length, `p.len<i64>()`. Bound as written,
+    /// lowering met a length where a value's type goes, or a type with no
+    /// length, and crashed (#3021).
+    fn method_arg_kind(&self, method_sig: &MethodSig, param: &str, arg: &Type, span: Span) -> Option<TypeError> {
+        let is_length = match arg {
+            Type::Len(_) => true,
+            Type::UnresolvedNamed(n) => self.is_length_param(n),
+            Type::Var(_) | Type::Error => return None,
+            _ => false,
+        };
+        let wants_length = method_sig.lengths.iter().any(|l| l == param);
+        (is_length != wants_length).then(|| TypeError::TypeArgKind {
+            name: method_sig.name.clone(),
+            param: param.to_string(),
+            wants_length,
+            found: self.fmt_ty(arg),
+            span,
+        })
     }
 
     fn note_method_type_args(
