@@ -1082,18 +1082,23 @@ fn fields_left(
 ///
 /// Not a name whose value reaches a join that may hold two different
 /// fields (`x ?? g.tags`): which field such a join holds no flag says.
-fn part_or_own(st: &State, moved: &MovedParts, n: LocalId) -> Option<(Value, (LocalId, u32), Vec<GuardKey>)> {
+fn part_or_own(st: &State, moved: &MovedParts, n: LocalId) -> Option<HeldField> {
     if moved.into_two_fields.contains(&n) {
         return None;
     }
-    let binds = st.binds(n);
+    let held = moved.may_hold.get(&n)?;
     let mut part = None;
     let mut flags = Vec::new();
-    for b in binds {
+    for b in st.binds(n) {
         match b {
+            // The struct the field sits in. It may be ours only under a flag
+            // itself: released early on a path where a later join doesn't
+            // hold the field (`let z = if n > 5 { made() } else { y }`).
+            Bind::Part(v) if st.owned(v) && part.is_none() && held.iter().any(|(root, _)| *root == v.name) => {
+                part = Some(v)
+            }
             Bind::Own(v) | Bind::Part(v) if st.owned(v) => match st.guard.get(&v) {
                 Some(g) => flags.push(*g),
-                None if matches!(b, Bind::Part(_)) && part.is_none() => part = Some(v),
                 None => return None,
             },
             Bind::Other => {}
@@ -1105,16 +1110,29 @@ fn part_or_own(st: &State, moved: &MovedParts, n: LocalId) -> Option<(Value, (Lo
     // and emptying that left the field in the struct to be freed with it as
     // well as handed on.
     let part = part?;
-    let mut fields = moved.may_hold.get(&n)?.iter().filter(|(root, _)| *root == part.name);
+    let mut fields = held.iter().filter(|(root, _)| *root == part.name);
     let (Some(&field), None) = (fields.next(), fields.next()) else { return None };
-    (!flags.is_empty()).then_some((part, field, flags))
+    (!flags.is_empty()).then(|| HeldField { part, field, owns: flags, part_guard: st.guard.get(&part).copied() })
+}
+
+/// What `part_or_own` finds a name holds.
+struct HeldField {
+    /// The struct the field sits in.
+    part: Value,
+    /// The field, as struct root and offset.
+    field: (LocalId, u32),
+    /// Flags of the values the name holds instead of the field.
+    owns: Vec<GuardKey>,
+    /// The flag the struct itself is ours under, if only on some paths.
+    part_guard: Option<GuardKey>,
 }
 
 fn hand_over(st: &mut State, moved: &MovedParts, n: LocalId) {
-    if part_or_own(st, moved, n).is_some() {
+    if let Some(held) = part_or_own(st, moved, n) {
         for b in st.binds(n) {
             if let Bind::Own(v) | Bind::Part(v) = b {
-                if st.guard.remove(&v).is_some() {
+                // The struct stays ours, under its own flag if it has one.
+                if v != held.part && st.guard.remove(&v).is_some() {
                     st.own.insert(v, false);
                 }
             }
@@ -1797,9 +1815,17 @@ fn fields_moved_out(
                 }
                 if let Some((v, g)) = field_taken_from(st, &facts.moved_parts, n) {
                     out.push(MovedOut { block: bi, at: si, name: n, holders: st.holders(v), guard: flags.of(g), unless: Vec::new(), field: None });
-                } else if let (Event::HandOver(_), Some((v, field, owns))) = (ev, part_or_own(st, &facts.moved_parts, n)) {
-                    let unless = owns.into_iter().filter_map(|g| flags.of(Some(g))).collect();
-                    out.push(MovedOut { block: bi, at: si, name: n, holders: st.holders(v), guard: None, unless, field: Some(field) });
+                } else if let (Event::HandOver(_), Some(held)) = (ev, part_or_own(st, &facts.moved_parts, n)) {
+                    let unless = held.owns.into_iter().filter_map(|g| flags.of(Some(g))).collect();
+                    out.push(MovedOut {
+                        block: bi,
+                        at: si,
+                        name: n,
+                        holders: st.holders(held.part),
+                        guard: flags.of(held.part_guard),
+                        unless,
+                        field: Some(held.field),
+                    });
                 }
             }
         }

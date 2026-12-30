@@ -2944,19 +2944,9 @@ impl TypeChecker {
     /// Returned in argument order, which `unify` takes as (expected, found) —
     /// the same convention the `Mismatch` errors here use.
     fn shared_strategy_conflict(&self, t1: &Type, t2: &Type) -> Option<(String, String)> {
-        let s1 = self.named_strategy(self.shared_args(t1)?)?;
-        let s2 = self.named_strategy(self.shared_args(t2)?)?;
+        let s1 = self.named_strategy(self.types.shared_args(t1)?)?;
+        let s2 = self.named_strategy(self.types.shared_args(t2)?)?;
         if s1 == s2 { None } else { Some((s1, s2)) }
-    }
-
-    /// A `Shared`'s type arguments, whichever way the type is spelled.
-    fn shared_args<'t>(&self, ty: &'t Type) -> Option<&'t Vec<GenericArg>> {
-        match ty {
-            Type::UnresolvedGeneric { name, args } if name == "Shared" => Some(args),
-            Type::Generic { base, args }
-                if self.types.stdlib_type("Shared") == Some(*base) => Some(args),
-            _ => None,
-        }
     }
 
     /// The strategy a `Shared`'s arguments name, if they name one of the three.

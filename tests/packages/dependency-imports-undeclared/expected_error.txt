@@ -1,0 +1,1 @@
+`liba` imports `libb`, which its rask.toml doesn't declare

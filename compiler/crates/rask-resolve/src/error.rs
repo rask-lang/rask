@@ -118,6 +118,10 @@ impl ResolveError {
         }
     }
 
+    pub fn undeclared_dependency(importer: String, name: String, span: Span) -> Self {
+        Self { kind: ResolveErrorKind::UndeclaredDependency { importer, name }, span }
+    }
+
     pub fn unknown_package(path: Vec<String>, span: Span) -> Self {
         Self {
             kind: ResolveErrorKind::UnknownPackage { path },
@@ -161,6 +165,10 @@ impl ResolveError {
             kind: ResolveErrorKind::NoSuchPackageMember { package, member, suggestion },
             span,
         }
+    }
+
+    pub fn not_in_c_header(alias: String, member: String, skipped: Option<String>, span: Span) -> Self {
+        Self { kind: ResolveErrorKind::NotInCHeader { alias, member, skipped }, span }
     }
 
     pub fn shadows_module(name: String, module: String, imported_at: Span, span: Span) -> Self {
@@ -275,6 +283,11 @@ pub enum ResolveErrorKind {
     #[error("unknown package: `{}`", if path.is_empty() { "<empty>".to_string() } else { path.join(".") })]
     UnknownPackage { path: Vec<String> },
 
+    /// Dependency `importer` imports dependency `name`, which its own
+    /// manifest doesn't declare (struct.build/D3b).
+    #[error("`{importer}` imports `{name}`, which its rask.toml doesn't declare")]
+    UndeclaredDependency { importer: String, name: String },
+
     #[error("`{name}` is a `scope \"{scope}\"` dependency and this build doesn't link it")]
     ScopedDependencyUse { name: String, scope: String },
 
@@ -305,5 +318,14 @@ pub enum ResolveErrorKind {
         package: String,
         member: String,
         suggestion: Option<String>,
+    },
+
+    /// `c.member` where the imported C header's translation has no such name,
+    /// and why it was skipped, when it was.
+    #[error("`{alias}.{member}` isn't in the imported header")]
+    NotInCHeader {
+        alias: String,
+        member: String,
+        skipped: Option<String>,
     },
 }

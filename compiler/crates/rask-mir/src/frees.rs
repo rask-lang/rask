@@ -1674,12 +1674,41 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             // reads of the join's payload are reads of `h.tags` where it
             // sits, so taking the field into the option here as well moved
             // it twice and freed it twice.
+            // A copy of such a join is one too: `let r = if n > 5 { made() }
+            // else { x }` copies `x` on its way into the second join, and
+            // taking the field into that copy gave all of `h` away on the
+            // path where `x` was none, so nothing freed `h`.
             let joined_with_none = |p: &LocalId| {
-                joins_as_field.contains(p)
-                    || func.blocks.iter().flat_map(|b| &b.statements).any(|s| {
-                        matches!(&s.kind, MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) }
-                            if dst == p && empty_side.contains(v))
-                    })
+                let mut seen: HashSet<LocalId> = HashSet::new();
+                let mut at = *p;
+                while seen.insert(at) {
+                    if joins_as_field.contains(&at) {
+                        return true;
+                    }
+                    let mut src = None;
+                    for s in func.blocks.iter().flat_map(|b| &b.statements) {
+                        match &s.kind {
+                            MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) } if *dst == at => {
+                                if empty_side.contains(v) {
+                                    return true;
+                                }
+                                src = Some(*v);
+                            }
+                            // The join itself.
+                            MirStmtKind::Phi { dst, args } if *dst == at => {
+                                if args.iter().any(|(_, op)| uses::operand_local(op).is_some_and(|a| empty_side.contains(&a))) {
+                                    return true;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    match src {
+                        Some(v) => at = v,
+                        None => return false,
+                    }
+                }
+                false
             };
             for p in into.into_iter().filter(|p| parts.contains_key(p) && !joined_with_none(p)) {
                 let part = parts[&p];
