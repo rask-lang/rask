@@ -1418,6 +1418,17 @@ int  rask_in_ffi_boundary(void);
 // Thread-local panic location — codegen sets before panicking calls
 void rask_set_panic_location(const char *file, int32_t line, int32_t col);
 
+// The user's call into the stdlib body now running, which that body's panics
+// report (#2880). Codegen brackets each such call with these; `save` is a slot
+// in the caller's frame that keeps the outer site until the call returns.
+typedef struct RaskCallSite {
+    const char *file;
+    int32_t     line;
+    int32_t     col;
+} RaskCallSite;
+void rask_call_site_enter(RaskCallSite *save, const char *file, int32_t line, int32_t col);
+void rask_call_site_leave(const RaskCallSite *save);
+
 // Location-aware panic wrappers for codegen
 void rask_panic_unwrap(int32_t was_error);
 
@@ -1927,10 +1938,13 @@ void    rask_shared_release(int64_t shared);
 // acquire registers the discard on the unwind stack — so a panic runs one and an
 // ordinary exit the other, without either path knowing about the other.
 int64_t rask_mutex_staged_acquire(int64_t mutex);
+int64_t rask_mutex_staged_open(int64_t mutex);
 int64_t rask_mutex_staged_data(int64_t mutex);
 void    rask_mutex_staged_commit(int64_t mutex);
 void    rask_mutex_staged_discard(int64_t mutex);
 int64_t rask_shared_staged_acquire(int64_t shared);
+int64_t rask_shared_staged_open(int64_t shared);
+void    rask_staged_filled(int64_t handle);
 int64_t rask_shared_staged_data(int64_t shared);
 void    rask_shared_staged_commit(int64_t shared);
 void    rask_shared_staged_discard(int64_t shared);

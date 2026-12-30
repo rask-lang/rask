@@ -5,6 +5,7 @@ pub mod phase;
 pub mod analysis;
 pub mod api_file;
 pub mod annotate;
+pub mod annotate_sections;
 pub mod codegen;
 pub mod compile;
 pub mod run;

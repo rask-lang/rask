@@ -197,6 +197,10 @@ impl Found<'_> {
                 }
             }
             ExprKind::Match { arms, .. } => arms.iter().for_each(|a| self.hand_on(&a.body, at)),
+            // `return c as any Closer`: the box is the value handed on, and it
+            // owns what it boxes. A numeric cast reads a Copy value, which
+            // doesn't move.
+            ExprKind::Cast { expr: inner, .. } => self.hand_on(inner, at),
             // `make() catch e => fallback`: the fallback is the value when
             // the call fails.
             ExprKind::Catch { clause, .. } => self.hand_on(&clause.body, at),

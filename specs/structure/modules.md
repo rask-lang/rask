@@ -127,7 +127,7 @@ export internal.lexer.Lexer
 | **PS1: Const only** | Package-level declarations must be `const` |
 | **PS2: Sync required** | Mutable state requires `Atomic` or `Shared` — `Shared.new`, `Shared.mutex` (E0856) |
 | **PS3: No mutable globals** | `let` and `mut` at package level are compile errors (outside script mode) — bindings are local, `const` is the only package-level declaration |
-| **PS4: Script mode** | Files without `main()` may have interleaved `const` declarations and statements. All top-level code runs in source order within a synthetic entry point. Declarations (func, struct, enum, import) are hoisted; `const` is not. |
+| **PS4: Script mode** | Files without `main()` may have interleaved `const` declarations and statements. All top-level code runs in source order within a synthetic entry point. Declarations (func, struct, enum, import) are hoisted. A `const` is hoisted only when a declaration of the file reads it, or a hoisted `const` does; then it can't read a variable a statement sets (E0234). Any other `const` runs in source order. |
 
 ## Package Initialization
 
