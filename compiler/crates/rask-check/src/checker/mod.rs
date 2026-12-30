@@ -46,7 +46,7 @@ pub use type_defs::{CContext, Callee, CallModes, ConformanceCall, LiteralConvers
 pub use type_table::{primitive_spelling, Fit, CustomDecode, CustomEncode, TaskBound, TypeTable, WireHook, WrittenType};
 pub use operators::{operator_interface, OperatorTarget};
 pub use inference::{TypeConstraint, InferenceContext};
-pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSite, KeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, TwoBranch, FreeConversion, ExpectTextMisuse};
+pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSite, KeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, TwoBranch, FreeConversion, ExpectTextMisuse, NotIterableShape};
 pub use parse_type::resolve_type_expr;
 
 pub use generics::{bind_header_patterns, header_pattern_names};
@@ -140,6 +140,18 @@ pub struct PendingCall {
     pub bounds: HashMap<String, Vec<TypeExpr>>,
 }
 
+/// A `with s.staged() as x` whose payload is judged cloneable after solving:
+/// an integer literal inside it has a type only once defaults land.
+#[derive(Debug, Clone)]
+pub struct PendingStaged {
+    pub name: String,
+    pub payload: rask_types::Type,
+    /// The type parameter bounds where the block was written: a `T:
+    /// Cloneable` payload clones.
+    pub bounds: HashMap<String, Vec<TypeExpr>>,
+    pub span: rask_ast::Span,
+}
+
 /// A deferred `mutate self` check on a receiver whose type wasn't solved yet.
 /// See `pending_self_mutations`.
 #[derive(Debug, Clone)]
@@ -183,6 +195,8 @@ pub enum UnsafeCategory {
 pub struct TypeChecker {
     /// Symbol table from resolution.
     pub(super) resolved: ResolvedProgram,
+    /// The stdlib files the program carries, handed on to `TypedProgram`.
+    pub(super) stdlib_reach: rask_stdlib::Reach,
     /// Type registry.
     pub(super) types: TypeTable,
     /// Inference state.
@@ -388,6 +402,9 @@ pub struct TypeChecker {
     /// even when it did infer — `let x: f64 = "42".parse<i64>()!` type-checked
     /// and ran the float parse (#1029).
     pub(super) written_method_type_args: HashMap<NodeId, Vec<Type>>,
+    /// A `for` loop's source as written, when it's a path (`b.h`), by its
+    /// node: what an E0827 fix quotes.
+    pub(super) loop_sources: HashMap<NodeId, String>,
     /// TR5 checks whose container hadn't resolved yet when the call was walked
     /// — `(argument node, was it an `as any Interface`, receiver, argument)`.
     pub(super) pending_interface_elem_coercions:
@@ -668,6 +685,9 @@ pub struct TypeChecker {
     /// the receiver has a real type to answer from instead of the union of
     /// every stdlib method name (#928).
     pub(super) pending_self_mutations: Vec<PendingSelfMutation>,
+    /// Staged blocks whose payload must clone (ST1). Judged in
+    /// `validate_pending_staged`, after literal defaults.
+    pub(super) pending_staged: Vec<PendingStaged>,
     /// Closure accesses that collided with a call's loan while the body was
     /// walked (AL2), judged once types are solved.
     pub(super) pending_aliasing: Vec<borrow::PendingAliasing>,
@@ -893,6 +913,7 @@ impl TypeChecker {
         );
         Self {
             resolved,
+            stdlib_reach: rask_stdlib::Reach::everything(),
             conformance_disambiguation: HashMap::new(),
             conformance_interfaces: HashMap::new(),
             declared_methods: HashMap::new(),
@@ -954,6 +975,7 @@ impl TypeChecker {
             module_function_values: HashMap::new(),
             callee_ident: None,
             written_method_type_args: HashMap::new(),
+            loop_sources: HashMap::new(),
             pending_interface_elem_coercions: Vec::new(),
             pending_interface_coercions: Vec::new(),
             try_block_errors: Vec::new(),
@@ -1052,6 +1074,7 @@ impl TypeChecker {
             pending_lane_index: Vec::new(),
             pending_mutations: Vec::new(),
             pending_self_mutations: Vec::new(),
+            pending_staged: Vec::new(),
             pending_aliasing: Vec::new(),
             with_source_ids: std::collections::HashSet::new(),
             staged_reported: std::collections::HashSet::new(),
@@ -1226,6 +1249,7 @@ impl TypeChecker {
         self.check_resource_interfaces();
         self.check_type_names_as_values(decls);
         self.collect_gradual_fns(decls);
+        self.collect_uncalled_generics(decls);
 
         // Global scope for module-level bindings (imports, etc.)
         self.push_scope();
@@ -1259,11 +1283,12 @@ impl TypeChecker {
             }
         }
         let bodies: Vec<&Decl> =
-            decls.iter().filter(|d| Self::is_body_decl(d) && !self.is_gradual_original(d)).collect();
+            decls.iter().filter(|d| Self::is_body_decl(d) && !self.is_gradual_original(d) && !self.is_uncalled_generic(d)).collect();
         for decl in self.inferred_bodies_first(&bodies) {
             self.in_code_at(decl.span, |this| this.check_decl(decl));
         }
         self.check_gradual_copies();
+        self.check_uncalled_generics(decls);
         self.check_pending_derived();
         self.pop_scope();
 
@@ -1326,6 +1351,7 @@ impl TypeChecker {
         // literal defaults, so `Holder { item: 5 }` is checked as the `i64` it
         // became rather than skipped as an open variable (#1462).
         self.validate_pending_bound_checks();
+        self.validate_pending_staged();
 
         // Every callee is known now, so every label has something to name.
         self.validate_arg_labels();
@@ -1686,6 +1712,7 @@ impl TypeChecker {
         };
 
         let program = TypedProgram {
+            stdlib_reach: self.stdlib_reach,
             symbols: self.resolved.symbols,
             resolutions: self.resolved.resolutions,
             body_locals: self.resolved.body_locals,
@@ -2091,17 +2118,19 @@ pub fn typecheck(
     operator_calls: &std::collections::HashSet<NodeId>,
     target: rask_ast::Target,
     calls: &crate::CallConditions,
+    reach: &rask_stdlib::Reach,
 ) -> (TypedProgram, Vec<TypeError>) {
     let (resolved, pattern_modules) = drop_module_qualifiers(resolved, decls);
     write_header_params(&resolved, decls);
     let decided = crate::const_branches::decide(decls, &resolved, calls);
     let mut checker = TypeChecker::new(resolved, target);
+    checker.stdlib_reach = reach.clone();
     checker.operator_calls = operator_calls.clone();
     checker.decided_branches = decided.taken;
     checker.blanked_branches = decided.blanked;
     // Stdlib types register first so a program declaration of the same name
     // shadows rather than overwrites.
-    let mut stdlib_decls = rask_stdlib::StubRegistry::checked_decls();
+    let mut stdlib_decls = rask_stdlib::StubRegistry::checked_decls(reach);
     write_header_params(&checker.resolved, &mut stdlib_decls);
     let stdlib_decls = &stdlib_decls[..];
     checker.types.stdlib_mode = true;
@@ -2117,7 +2146,7 @@ pub fn typecheck(
     // itself) and list each method twice (#1553).
     // The stdlib's own operators go in the same set: its bodies are checked
     // here too, and `path / "x"` in path.rk is an operator like any other.
-    let stdlib = rask_stdlib::StubRegistry::compilable();
+    let stdlib = rask_stdlib::StubRegistry::compilable(reach);
     checker.operator_calls.extend(stdlib.operator_calls.iter().copied());
     // A module const goes ahead of the bodies, which read its type. An
     // extern goes in for its signature, which the backends read.

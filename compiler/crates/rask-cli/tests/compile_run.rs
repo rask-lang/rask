@@ -4951,6 +4951,38 @@ func main() {
     assert!(ok, "should type-check: {}", out);
 }
 
+// A libc header's declarations are the header's, whatever else is in the
+// build. fs.rk used to declare `strlen -> usize` and `fclose(*u8)` itself, and
+// those replaced the header's when fs was imported: `c.strlen` changed type
+// and `c.fclose(fp)` refused the header's own `FILE *` (#2984).
+#[test]
+fn c_import_type_does_not_depend_on_stdlib_imports() {
+    for prelude in ["", "import fs\n"] {
+        let rask = rask_binary();
+        let tmp = std::env::temp_dir().join(format!("rask_cstrlen_{}_{}.rk", std::process::id(), next_tmp_id()));
+        let source = format!(
+            "import c \"stdio.h\"\nimport c \"string.h\"\n{prelude}\n\
+             func main() {{\n\
+             \x20   let s = \"hello\".to_cstring()!\n\
+             \x20   let n: c_size = unsafe c.strlen(s.as_ptr())\n\
+             \x20   let m: usize = n.wrap<usize>()\n\
+             \x20   let back: c_size = m.wrap<c_size>()\n\
+             \x20   let fp = unsafe c.fopen(s.as_ptr(), \"r\".to_cstring()!.as_ptr())\n\
+             \x20   if fp != none {{\n\
+             \x20       unsafe c.fclose(fp)\n\
+             \x20   }}\n\
+             \x20   println(\"{{m}} {{back}}\")\n\
+             }}\n"
+        );
+        std::fs::write(&tmp, &source).unwrap();
+        let out = Command::new(&rask).arg("run").arg(&tmp).output().expect("failed to run rask run");
+        let _ = std::fs::remove_file(&tmp);
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "with {prelude:?}: {text}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "5 5", "with {prelude:?}: {text}");
+    }
+}
+
 // CI3: a C call needs `unsafe`, reached through the namespace or not.
 #[test]
 fn c_import_call_needs_unsafe() {
@@ -6827,6 +6859,193 @@ fn panic_reports_the_line_it_happened_on() {
                 "{backend}: line {not_want} is the call site, not where it failed:\n{out}"
             );
         }
+    }
+}
+
+const PANIC_IN_A_STDLIB_BODY_SRC: &str = r#"func main() {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    v.push(2)
+    let fine = v.modify_many([0, 1], |mutate parts: Vec<i64>| parts.len())
+    let r = v.modify_many([0, 0], |mutate parts: Vec<i64>| parts.len())
+    print("{fine ?? 0} {r ?? 0}")
+}
+"#;
+
+/// A panic inside a stdlib function written in Rask names the user's call
+/// into it. The stdlib source has no file to name, so it printed a bare
+/// `panic: modify_many: index 0 appears twice` (#2880). The earlier call at
+/// line 5 returns normally and must not be the line reported.
+#[test]
+fn panic_in_a_stdlib_body_names_the_users_call() {
+    for interp in [false, true] {
+        let backend = if interp { "interp" } else { "native" };
+        let out = run_rask_run_source(PANIC_IN_A_STDLIB_BODY_SRC, interp);
+        assert!(
+            out.contains("panic at") && out.contains(":6: modify_many: index 0 appears twice"),
+            "{backend}: expected the panic at line 6, the second modify_many:\n{out}"
+        );
+    }
+}
+
+/// Each program panics inside the stdlib at the line named, after an earlier
+/// stdlib call on another line stored a location of its own.
+const STDLIB_PANICS_AFTER_ANOTHER_CALL: &[(&str, &str, &str)] = &[
+    // `to_vec` is inlined into `main` and runs the closure `zip_with` built;
+    // the panic is in that closure. It reported line 8, the `modify_many`
+    // before it, because nothing at line 10 stored a location.
+    ("inlined stdlib code running a stdlib closure", r#"func main() {
+    mut a: Vec<i64> = Vec.new()
+    a.push(1)
+    a.push(2)
+    mut b: Vec<i64> = Vec.new()
+    b.push(1)
+    let w = a.wide().zip_with(b.wide(), |x: i64, y: i64| x + y)
+    let fine = a.modify_many([0, 1], |mutate parts: Vec<i64>| parts.len())
+    print("{fine ?? 0}\n")
+    let out = w.to_vec()
+    print("{out.len()}\n")
+}
+"#, ":10: zip_with: lane counts differ"),
+    // The callback calls the stdlib at line 6 and returns; `modify_many`
+    // then panics. Line 6 was reported, the callback's call.
+    ("a callback calling the stdlib", r#"func main() {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    v.push(2)
+    let r = v.modify_many([0, 1], |mutate parts: Vec<i64>| {
+        let w = parts.wide()
+        parts.push(9)
+        return 0
+    })
+    print("{r ?? 0}\n")
+}
+"#, ":5: modify_many: the callback resized its Vec from 2 to 3"),
+    // The same with a runtime call in the callback, which stores its line
+    // for its own panics.
+    ("a callback calling the runtime", r#"func main() {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    v.push(2)
+    let r = v.modify_many([0, 1], |mutate parts: Vec<i64>| {
+        parts.push(3)
+        let x = parts[0]
+        return x
+    })
+    print("{r ?? 0}\n")
+}
+"#, ":5: modify_many: the callback resized its Vec from 2 to 3"),
+    // A task run in place panics inside a stdlib callback of its own and
+    // is caught at the join. The panic skipped that call's restore, so the
+    // outer `modify_many` named line 12, inside the finished task.
+    ("a caught panic in a task run in place", r#"import thread.ThreadPool
+import async.JoinError
+func main() {
+    mut outer: Vec<i64> = Vec.new()
+    outer.push(1)
+    outer.push(2)
+    let r = outer.modify_many([0, 1], |mutate parts: Vec<i64>| {
+        let h = ThreadPool.spawn(requires_pool: false) {
+            mut v: Vec<i64> = Vec.new()
+            v.push(1)
+            v.push(2)
+            let q = v.modify_many([0, 1], |mutate p: Vec<i64>| {
+                panic("inner")
+                return 0
+            })
+            print("{q ?? 0}\n")
+        }
+        if h.join() is JoinError as e {
+            print("task failed: {e}\n")
+        }
+        parts.push(3)
+        return 0
+    })
+    print("{r ?? 0}\n")
+}
+"#, ":7: modify_many: the callback resized its Vec from 2 to 3"),
+    // A loop in a callback runs a sequence the stdlib built, whose closure
+    // divides by zero. It named line 7, the `modify_many` the loop is a
+    // callback of, not the loop.
+    ("a stdlib closure called from a callback", r#"func main() {
+    mut zs: Vec<i64> = Vec.new()
+    zs.push(0)
+    zs.push(1)
+    let z = zs[0]
+    let r = (0..10).step(z - z)
+    let s = zs.modify_many([0, 1], |mutate parts: Vec<i64>| {
+        mut n = 0
+        for x in r.map(|x: i64| x + 1) {
+            n = n + x
+        }
+        return n
+    })
+    print("{s ?? 0}\n")
+}
+"#, ":9: division by zero"),
+];
+
+#[test]
+fn a_stdlib_panic_names_the_call_it_came_from() {
+    for (what, src, want) in STDLIB_PANICS_AFTER_ANOTHER_CALL {
+        for interp in [false, true] {
+            let backend = if interp { "interp" } else { "native" };
+            let out = run_rask_run_source(src, interp);
+            assert!(out.contains("panic at") && out.contains(want), "{backend}, {what}: expected `{want}`:\n{out}");
+        }
+    }
+}
+
+/// A call into a stdlib body that returned leaves no line behind. Line 7
+/// made one and returned; the full `push` at line 9 stores no location of
+/// its own and reported line 7.
+const STDLIB_CALL_THAT_RETURNED_SRC: &str = r#"func main() {
+    mut v: Vec<i64> = Vec.fixed(1)
+    v.push(1)
+    mut w: Vec<i64> = Vec.new()
+    w.push(1)
+    w.push(2)
+    let r = w.contains(3)
+    print("{r}\n")
+    v.push(2)
+}
+"#;
+
+/// A test whose stdlib callback panicked left its call as the site, and the
+/// next test's division by zero in a stdlib closure named line 5 of the
+/// first test.
+const STDLIB_PANIC_IN_AN_EARLIER_TEST_SRC: &str = r#"test "a callback panics" {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    v.push(2)
+    let r = v.modify_many([0, 1], |mutate parts: Vec<i64>| {
+        panic("callback")
+        return 0
+    })
+    check (r ?? 0) == 0
+}
+
+test "a range with step zero" {
+    mut zs: Vec<i64> = Vec.new()
+    zs.push(0)
+    let z = zs[0]
+    let r = (0..10).step(z - z)
+    mut n = 0
+    for x in r.map(|x: i64| x + 1) {
+        n = n + x
+    }
+    check n == 0
+}
+"#;
+
+#[test]
+fn a_finished_stdlib_call_is_not_named_later() {
+    for interp in [false, true] {
+        let backend = if interp { "interp" } else { "native" };
+        let out = run_rask_run_source(STDLIB_CALL_THAT_RETURNED_SRC, interp);
+        assert!(out.contains("push failed") && !out.contains(":7:"), "{backend}: line 7 returned:\n{out}");
+        let out = run_rask_test_source(STDLIB_PANIC_IN_AN_EARLIER_TEST_SRC, interp);
+        assert!(out.contains(":18: division by zero") && !out.contains(":5: division"), "{backend}: expected the second test's loop:\n{out}");
     }
 }
 
@@ -12706,4 +12925,35 @@ fn a_read_only_rack_loop_registers_nothing() {
     assert!(!body("walk").contains("rask_link_register_vec"), "{}", body("walk"));
     // `prune`'s loop may be inlined into `main`; it registers wherever it is.
     assert!(mir.contains("rask_link_register_vec"), "the deleting loop registered nothing:\n{mir}");
+}
+
+/// A script's const read from a function is a module const; one read only
+/// by the script's statements runs in source order (#2820).
+#[test]
+fn a_script_const_is_visible_to_functions() {
+    for mode in ["--interp", "--native"] {
+        let (out, err, code) = run_capture(mode, "script_const_read_by_function.rk");
+        assert_eq!((out.as_str(), code), ("3 6 5\n", 0), "{mode}: {err}");
+    }
+}
+
+#[test]
+fn a_name_like_a_script_const_reads_nothing() {
+    for mode in ["--interp", "--native"] {
+        let (out, err, code) = run_capture(mode, "script_const_names_that_read_nothing.rk");
+        assert_eq!(
+            (out.as_str(), code),
+            ("first\ninit\n1 6 5 9 3 2 0 5\nlimit 3\n", 0),
+            "{mode}: {err}"
+        );
+    }
+}
+
+/// A delete that can't say which node it took (`r.delete(v[0])`) took one
+/// from `r`: links into other racks still name live nodes (#2894).
+#[test]
+fn an_unvouched_delete_spares_other_racks() {
+    let expected = "7 8 0\n";
+    assert_eq!(run_native("unvouched_delete_spares_other_racks.rk"), (expected.to_string(), 0), "native");
+    assert_eq!(run_interp("unvouched_delete_spares_other_racks.rk"), (expected.to_string(), 0), "interp");
 }

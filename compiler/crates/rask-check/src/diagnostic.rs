@@ -1989,6 +1989,15 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("staged access exists to make a multi-field update atomic against a panic that other tasks would observe. Under `Local` there is no other task to observe it, so the clone buys nothing and costs a copy [conc.sync/ST3a]")
             }
 
+            StagedNotCloneable { name, payload, span } => {
+                Diagnostic::error(format!("`staged()` needs a payload it can copy, and `{}` can't be cloned", payload))
+                    .with_code("E1033")
+                    .with_primary(*span, format!("this would work on a copy of `{}`'s payload", name))
+                    .with_help(format!("use `with {}.write() as …`, which edits the payload where it sits", name))
+                    .with_fix(format!("with {}.write() as …", name))
+                    .with_why("staged access edits a clone taken when the block starts and moves it in when the block exits, so a panic leaves the original untouched. A value holding a rack, a file or a resource has no clone: the copy would share it, and the commit would free it under the copy [conc.sync/ST1]")
+            }
+
             BareSharedWith { name, binding, span } => {
                 Diagnostic::error(format!("`with {} as {}` doesn't say which lock", name, binding))
                     .with_code("E0839")
@@ -2443,14 +2452,14 @@ impl ToDiagnostic for crate::TypeError {
                 "change the use in the body that expects `{used_as}`, or walk a source that yields `{used_as}`"
             )),
 
-            NotIterable { found, channel_end, span } => {
+            NotIterable { found, shape, span } => {
                 let ty = found.to_string();
                 let mut diag = Diagnostic::error(format!("`{}` can't be iterated", ty))
                     .with_code("E0827")
                     .with_primary(*span, "`for` needs a collection here")
                     .with_why(
-                        "`for` walks a Vec, Map, Pool, array, slice, range or iterator \
-                         chain. A single value has no elements to visit \
+                        "`for` walks a Vec, Map, Rack, array, slice, range or sequence. \
+                         A single value has no elements to visit \
                          [ctrl.control-flow]",
                     );
                 // Each of these is a specific slip with a specific answer, and
@@ -2460,14 +2469,25 @@ impl ToDiagnostic for crate::TypeError {
                     "i8" | "i16" | "i32" | "i64" | "i128"
                         | "u8" | "u16" | "u32" | "u64" | "u128"
                 );
+                let heap_fix = match shape {
+                    crate::checker::NotIterableShape::Heap { source: Some(source) } => {
+                        Some(format!("walk what the box holds: `for x in *{}`", source))
+                    }
+                    crate::checker::NotIterableShape::Heap { source: None } => {
+                        Some("walk what the box holds: put `*` in front of the box".to_string())
+                    }
+                    _ => None,
+                };
                 diag = match ty.as_str() {
                     // A string is a sequence, just not of itself.
                     "string" => diag.with_fix("ask for the elements: `for c in s.chars()`"),
                     // A count in the iterator position wants the range it counts.
                     _ if is_number => diag.with_fix("count with a range: `for i in 0..n`"),
+                    // A box isn't walked through; its payload is.
+                    _ if heap_fix.is_some() => diag.with_fix(heap_fix.unwrap_or_default()),
                     // A channel end has no elements to walk: you ask it for
                     // the next value, and it tells you when the channel closed.
-                    _ if *channel_end => diag.with_fix(
+                    _ if *shape == crate::checker::NotIterableShape::ChannelEnd => diag.with_fix(
                         "receive in a loop and stop on the error branch: `loop { let r = rx.receive(); if r? as v { use(v) } else { break } }`",
                     ),
                     _ => diag.with_fix(format!(

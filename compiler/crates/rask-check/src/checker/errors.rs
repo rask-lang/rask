@@ -737,6 +737,14 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// conc.sync/ST1: `staged()` on a payload that can't be cloned.
+    #[error("`staged()` needs a payload it can copy")]
+    StagedNotCloneable {
+        name: String,
+        payload: String,
+        span: Span,
+    },
+
     /// conc.sync/R4: bare `with shared as v` — the lock has to be named.
     #[error("`with {name} as {binding}` doesn't say which lock")]
     BareSharedWith {
@@ -948,8 +956,8 @@ pub enum TypeError {
     #[error("`{found}` can't be iterated")]
     NotIterable {
         found: Type,
-        /// A channel end: asked for its next value, not walked.
-        channel_end: bool,
+        /// What the source is, for the fix: its shape decides what to write.
+        shape: NotIterableShape,
         span: Span,
     },
     #[error("{operation} requires `unsafe` block")]
@@ -2874,6 +2882,7 @@ impl TypeError {
             | WithGuardEscapes { .. }
             | BareSharedWith { .. }
             | StagedOnLocal { .. }
+            | StagedNotCloneable { .. }
             | StagedOutsideWith { .. }
             | TornLockUpdate { .. }
             | UnreachableCode { .. }
@@ -3071,4 +3080,16 @@ pub enum Growing {
     Param(String),
     /// A type argument of the method's receiver, by the block's name for it.
     Receiver(String),
+}
+
+/// What a `for` loop was handed instead of something it can walk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotIterableShape {
+    /// A plain value, a number or a program's own type.
+    Value,
+    /// A channel end: asked for its next value, not walked.
+    ChannelEnd,
+    /// A `Heap<C>`: the loop walks the payload, named with `*`. `source`
+    /// is the loop's source as written (`hp`, `b.h`), when it's a path.
+    Heap { source: Option<String> },
 }

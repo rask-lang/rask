@@ -3,7 +3,7 @@
 
 use rask_ast::ty::TypeExpr;
 use std::collections::{HashMap, HashSet};
-use rask_ast::decl::{Decl, DeclKind, FnDecl, StructDecl, EnumDecl, InterfaceDecl, ImplDecl, ImportDecl, ExportDecl, TypeParam, UnionDecl};
+use rask_ast::decl::{Decl, DeclKind, ScriptConst, FnDecl, StructDecl, EnumDecl, InterfaceDecl, ImplDecl, ImportDecl, ExportDecl, TypeParam, UnionDecl};
 use rask_ast::stmt::{ForBinding, Stmt, StmtKind};
 use rask_ast::expr::{BinOp, Expr, ExprKind, Pattern, PatternKind, UnaryOp};
 use rask_ast::{NodeId, Span};
@@ -74,6 +74,9 @@ enum ImportItem {
     StdlibModule(String),
 }
 
+mod script_consts;
+pub use script_consts::place_script_consts;
+
 /// Why a name that reads as bound isn't visible where it's read.
 #[derive(Debug, Clone, Copy)]
 enum Hidden {
@@ -81,6 +84,9 @@ enum Hidden {
     ReadInElse,
     /// Bound inside an expression-form `unsafe` in the condition.
     InsideUnsafe { unsafe_span: Span, test: UnsafeTest },
+    /// Bound by a statement of a script, read by a const the script keeps
+    /// at module level (`Resolver::kept_const`).
+    SetByScript,
 }
 
 
@@ -256,6 +262,12 @@ pub struct Resolver {
     /// it guards is resolved. Reading one gets an error that says why
     /// rather than "undefined symbol"; the innermost frame naming it wins.
     hidden_names: Vec<Vec<(String, Hidden)>>,
+    /// The script's module-level const being resolved, and what keeps it
+    /// there, for `Hidden::SetByScript`.
+    kept_const: Option<(String, rask_ast::decl::ConstReader)>,
+    /// Consts named as array lengths (`[i64; N]`), which aren't expressions
+    /// and so get no entry in `resolutions`. Read by `place_script_consts`.
+    pub(crate) length_reads: HashSet<SymbolId>,
 }
 
 impl Resolver {
@@ -317,6 +329,8 @@ impl Resolver {
             glob_imports: Vec::new(),
             used_names: HashSet::new(),
             hidden_names: Vec::new(),
+            kept_const: None,
+            length_reads: HashSet::new(),
         };
 
         resolver.register_builtins();
@@ -2420,7 +2434,35 @@ impl Resolver {
                     self.resolve_impl(decl.id, impl_decl);
                 }
                 DeclKind::Const(const_decl) => {
+                    let Some(ScriptConst::Kept { reader }) = &const_decl.script else {
+                        self.resolve_expr(&const_decl.init);
+                        continue;
+                    };
+                    let script_vars: Vec<(String, Hidden)> = decls
+                        .iter()
+                        .find_map(|d| match &d.kind {
+                            DeclKind::Fn(f) if is_entry(f) && d.span.file_id == decl.span.file_id => Some(&f.body),
+                            _ => None,
+                        })
+                        .into_iter()
+                        .flatten()
+                        .flat_map(|s| s.bound_names())
+                        .map(|n| (n, Hidden::SetByScript))
+                        .collect();
+                    if script_vars.iter().any(|(n, _)| *n == const_decl.name) {
+                        self.errors.push(ResolveError {
+                            kind: ResolveErrorKind::ScriptRebindsKeptConst {
+                                konst: const_decl.name.clone(),
+                                reader: reader.clone(),
+                            },
+                            span: const_decl.name_span,
+                        });
+                    }
+                    self.kept_const = Some((const_decl.name.clone(), reader.clone()));
+                    self.hidden_names.push(script_vars);
                     self.resolve_expr(&const_decl.init);
+                    self.hidden_names.pop();
+                    self.kept_const = None;
                 }
                 DeclKind::Test(test_decl) => {
                     // Test blocks are function-like: allow return for early exit
@@ -3381,6 +3423,16 @@ impl Resolver {
         // A first segment with more after it is a module: `collections` in
         // `collections.Vec<i64>` needs its import even though `collections`
         // has no namespace type.
+        let mut lengths: Vec<String> = Vec::new();
+        ty.walk_array_lengths(&mut |len| lengths.push(len.to_string()));
+        for len in lengths {
+            if self.is_type_param(&len) {
+                continue;
+            }
+            if let Some(id) = self.scopes.lookup(&len) {
+                self.length_reads.insert(id);
+            }
+        }
         let mut paths: Vec<Vec<String>> = Vec::new();
         ty.walk_paths(&mut |path| paths.push(path.to_vec()));
         paths.retain(|p| !self.is_type_param(&p[0]));
@@ -3481,6 +3533,10 @@ impl Resolver {
                 Hidden::ReadInElse => ResolveErrorKind::ReadInElse { name: name.to_string() },
                 Hidden::InsideUnsafe { unsafe_span, test } => {
                     ResolveErrorKind::BoundInsideUnsafe { name: name.to_string(), unsafe_span, test }
+                }
+                Hidden::SetByScript => {
+                    let (konst, reader) = self.kept_const.clone().expect("a script variable is hidden only from a kept const");
+                    ResolveErrorKind::ConstReadsScriptVariable { name: name.to_string(), konst, reader }
                 }
             };
             self.errors.push(ResolveError { kind, span: expr.span });
@@ -3830,7 +3886,9 @@ impl Resolver {
                         } else {
                             self.resolutions.insert(expr.id, sym_id);
                         }
-                    } else {
+                    } else if !self.report_missing_module(parts[0], expr.span) {
+                        // An unimported module's `csv.CsvError.MissingColumn(…)`
+                        // is "`csv` is not in scope" and nothing more.
                         self.errors.push(ResolveError::undefined(name.clone(), expr.span));
                     }
                 } else {

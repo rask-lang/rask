@@ -40,7 +40,6 @@ struct Program<'a> {
     copy: &'a CopyLayouts,
     /// Each function's declared parameter modes, by name.
     modes: HashMap<FuncId, Vec<ParamMode>>,
-    vtables: &'a crate::vtable_layout::VtableBodies,
     /// Which bodies a call through a function value may reach.
     targets: crate::closure_targets::ClosureTargets,
     reach: crate::closure_reach::ClosureReach,
@@ -78,7 +77,7 @@ pub fn insert_frees(
             writes.remove(&f.id);
         }
     }
-    let program = Program { fields, copy, modes, vtables, targets, reach, kept, writes };
+    let program = Program { fields, copy, modes, targets, reach, kept, writes };
     for func in fns.iter_mut() {
         if func.blocks.is_empty() {
             continue;
@@ -236,17 +235,6 @@ impl Frame<'_> {
             Some(bodies) => bodies.iter().any(|b| mutates(*b)),
             None => self.program.reach.may_hold(func, closure).into_iter().any(mutates),
         }
-    }
-
-    /// Whether an interface call's argument `i` (not counting `self`) goes to
-    /// the method: when every body the slot can land in takes it.
-    fn interface_gives(&self, object: &LocalId, method: &str, i: usize) -> bool {
-        let Some(MirType::InterfaceObject { interface_name }) = self.ty_of.get(object) else { return true };
-        let Some(bodies) = self.program.vtables.bodies(interface_name, method) else { return true };
-        bodies.iter().any(|b| match b.and_then(|b| self.program.modes.get(&b)) {
-            Some(modes) if !modes.is_empty() => modes.get(i + 1) == Some(&ParamMode::Take),
-            _ => true,
-        })
     }
 }
 
@@ -1056,7 +1044,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                         ev.push(Event::Make(d));
                     }
                 }
-                MirStmtKind::InterfaceCall { dst, interface_object, method_name, args, takes_receiver, .. } => {
+                MirStmtKind::InterfaceCall { dst, interface_object, args, takes_receiver, taken, .. } => {
                     // A `take self` method released the value; the block is
                     // left, and nothing names it after the call.
                     if *takes_receiver && frame.tracked(interface_object) {
@@ -1071,10 +1059,8 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                             span,
                         ));
                     }
-                    for (i, arg) in args.iter().enumerate() {
-                        if frame.interface_gives(interface_object, method_name, i) {
-                            give(arg, &mut ev, &mut before);
-                        }
+                    for (arg, _) in args.iter().zip(taken).filter(|(_, t)| **t) {
+                        give(arg, &mut ev, &mut before);
                     }
                     if let Some(d) = dst.filter(|d| frame.named(d)) {
                         ev.push(Event::Make(d));

@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a box method taking an element that the Vec still holds
+//
+// Spec: type.interfaces, mem.ownership
+//
+// A `take` parameter through a box is a move like a direct call's, so it
+// can't take `vs[0]` out from under `vs`.
+
+interface Pot {
+    func absorb(self, take v: Vec<i64>) -> i64
+}
+
+struct Jar {
+    base: i64
+}
+
+Jar implements Pot {
+    public func absorb(self, take v: Vec<i64>) -> i64 {
+        mut keep = v
+        keep.push(self.base)
+        return keep.len().to<i64>()!
+    }
+}
+
+func main() {
+    let p = Jar(base: 5) as any Pot
+    let vs: Vec<Vec<i64>> = [[1, 2, 3], [4]]
+    // ERROR: `absorb` takes `vs[0]`, which `vs` still holds [E0906]
+    let n = p.absorb(vs[0])
+    println("n {n}")
+}
