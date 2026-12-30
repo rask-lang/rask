@@ -1,0 +1,2257 @@
+[[visible]]
+input = """
+alice: join lobby; say lobby hi there; like bob; leave lobby
+bob: join lobby; join dev; say dev ship it; say lobby x; like bob
+carol: say dev nope; dance
+"""
+output = """
+rooms
+dev members=1 messages=1 words=2
+lobby members=1 messages=2 words=3
+users
+alice said=1 rejected=0 likes=0
+bob said=2 rejected=1 likes=1
+carol said=0 rejected=2 likes=0"""
+
+[[visible]]
+input = """
+mika: like sura; say ops now; leave music; join lobby; say lobby
+dada: join; leave lobby
+kazean: join dev; like mivior; leave games; kick elpolo
+ratoel: like ridalo; join lobby; say dev hi lunch
+lora: dance; say random it; leave music; say dev; say games nice wat there rollback; like lora
+elpolo: say games; say; kick ridalo; dance
+ridalo: like ratoel; join music; join ops; say music ship lunch wat lgtm now; like ridalo
+raor: say games hi nice brb; say dev; say music brb
+orri: say help wat deploy it; leave dev
+pototo: join dev; say dev lunch ok rollback coffee; like kaorda
+mivior: say games brb; say help lunch; leave lobby
+kaorda: say lobby; say games hi rollback rollback ship
+"""
+output = """
+rooms
+dev members=2 messages=1 words=4
+lobby members=2 messages=1 words=0
+music members=1 messages=1 words=5
+ops members=1 messages=0 words=0
+users
+dada said=0 rejected=1 likes=0
+elpolo said=0 rejected=4 likes=0
+kaorda said=0 rejected=2 likes=1
+kazean said=0 rejected=1 likes=0
+lora said=0 rejected=5 likes=0
+mika said=1 rejected=1 likes=0
+mivior said=0 rejected=2 likes=1
+orri said=0 rejected=1 likes=0
+pototo said=1 rejected=0 likes=0
+raor said=0 rejected=3 likes=0
+ratoel said=0 rejected=1 likes=1
+ridalo said=1 rejected=1 likes=1
+sura said=0 rejected=0 likes=1"""
+
+[[visible]]
+input = """
+popo: join music; say music
+daneri: join ops; say dev ship nice
+sura: say dev ship ship nice; leave lobby; leave dev; join random
+minera: say music nice rollback ok there it; say dev brb ship wat lgtm nice; like ankato
+kaan: like orlo; join music; say music rollback ok; say music coffee rollback ok; like anlopo; shout lobby hey
+loda: kick ankato; say music brb coffee there; leave dev; like popo; say random hi lgtm wat wat lunch; say ops there lunch brb hi
+elkaze: leave games; say lobby now deploy; join ops; join random
+datoze: say ops; like datoze; say ops there brb; say games coffee coffee lgtm hi; join help; like datoze
+neravi: say dev now it; like orda
+poto: say help brb rollback nice lunch; join dev
+mipoel: like kalo; say music nice wat brb hi ok
+neze: like tora; join games; say games lunch it lgtm ship wat
+ansuvi: like neto; say help it ship rollback it
+antoda: dance; say dev brb brb brb; say; join music; say music brb lgtm it lunch; join dev
+neri: like elmi; say help rollback deploy lgtm now; like datoze; say games rollback ok wat lunch; say dev wat deploy
+antone: say dev rollback now; say games rollback rollback brb rollback; say music wat deploy ship; say help wat it it wat
+daka: say ops lunch brb now; say lobby; say dev; say lobby deploy coffee it wat; leave lobby; leave random
+elra: join ops; join; join help
+kalo: say ops wat; join help; like totoel
+kaoror: join random; join random; say games; join random
+rarami: join random; leave ops
+anneri: join dev; say dev rollback nice deploy it coffee; kick elor
+ankaze: join help; like elmi; leave ops; join dev; say dev it
+anlopo: join ops; like suanmi; say ops ship; say ops it lunch ship ok wat; say ops coffee
+suanmi: leave music; say random nice there now hi ship; like anka; leave lobby
+nelopo: join; say; say games nice ok; say; say help brb brb ok it brb; like darilo
+neelsu: say ops lunch rollback ok rollback wat; say random ship rollback there coffee; like neelsu; say dev coffee ship lgtm; dance; say dev
+suvi: join help; say help coffee; join games; leave help; leave games; like poto
+darilo: say lobby now lgtm there it lunch; say lobby lunch; leave games; leave random; join ops; shout lobby hey
+kael: kick zesura; say random nice ok; join lobby
+elmi: say lobby coffee lunch lgtm now now; join ops; shout lobby hey; say dev
+anka: say; like popo; like zeel; join help; say help ok; dance
+orvize: join music; say music now; like lovida
+rine: say help rollback rollback deploy nice; join dev
+risune: join help; say help ok now lunch; say help coffee now hi deploy it; leave help
+andapo: say games wat; join lobby; kick ananel; leave music; like andapo
+ananel: say games; join music; join random; leave random; leave ops; say music brb wat
+mivi: join music; leave music; join lobby; join help; say help rollback ship it
+katoor: leave ops; leave random; join random; leave games; join music
+lovida: like kael; join random; say random; join help; join ops
+eltovi: join games; dance; join ops; say games coffee now ok there hi
+dada: leave games; join help; like neravi; like kaan; join music
+ankato: say dev; leave lobby
+eltoan: say help deploy; join random
+rizevi: leave ops; leave dev
+neto: say ops coffee nice rollback rollback; join random; join ops; say random wat; leave ops; like toto
+poel: say games; say random; like nelopo; like elmi
+poloze: leave help; like orelan; join
+tone: join lobby; join dev; say lobby nice
+elze: join games; leave music; join ops
+rikaze: say help lgtm; join random
+anra: join music; say music; like zeraze; join
+orelan: say dev; join help; shout lobby hey
+lodael: join dev; join games; say dev lunch rollback now now there
+tomipo: say games now now ship brb hi; say games wat hi; join; like eltoan; like kaan; join music
+elor: leave lobby; kick zeraze; like antone; join random
+pone: join dev; like neravi; say dev nice ship now hi; say dev ship lgtm
+dari: say ops; say dev wat ok wat nice; join; say dev deploy lgtm deploy nice coffee; say ops brb there ok lunch; join random
+orda: join music; say music wat brb now there it; join lobby; join lobby; leave music; join help
+orlo: say ops lgtm rollback; say games now deploy now; join help; dance
+"""
+output = """
+rooms
+dev members=8 messages=5 words=17
+games members=4 messages=2 words=10
+help members=11 messages=5 words=13
+lobby members=5 messages=1 words=1
+music members=9 messages=8 words=17
+ops members=9 messages=3 words=7
+random members=11 messages=2 words=1
+users
+ananel said=1 rejected=1 likes=0
+andapo said=0 rejected=3 likes=0
+anka said=1 rejected=2 likes=1
+ankato said=0 rejected=1 likes=1
+ankaze said=1 rejected=0 likes=0
+anlopo said=3 rejected=0 likes=1
+anneri said=1 rejected=1 likes=0
+anra said=1 rejected=1 likes=0
+ansuvi said=0 rejected=1 likes=0
+antoda said=1 rejected=3 likes=0
+antone said=0 rejected=4 likes=1
+dada said=0 rejected=0 likes=0
+daka said=0 rejected=4 likes=0
+daneri said=0 rejected=1 likes=0
+dari said=0 rejected=5 likes=0
+darilo said=0 rejected=3 likes=1
+datoze said=0 rejected=5 likes=1
+elkaze said=0 rejected=1 likes=0
+elmi said=0 rejected=3 likes=3
+elor said=0 rejected=1 likes=0
+elra said=0 rejected=1 likes=0
+eltoan said=0 rejected=1 likes=1
+eltovi said=1 rejected=1 likes=0
+elze said=0 rejected=0 likes=0
+kaan said=2 rejected=1 likes=2
+kael said=0 rejected=2 likes=1
+kalo said=0 rejected=1 likes=1
+kaoror said=0 rejected=1 likes=0
+katoor said=0 rejected=0 likes=0
+loda said=0 rejected=4 likes=0
+lodael said=1 rejected=0 likes=0
+lovida said=1 rejected=0 likes=1
+minera said=0 rejected=2 likes=0
+mipoel said=0 rejected=1 likes=0
+mivi said=1 rejected=0 likes=0
+neelsu said=0 rejected=6 likes=0
+nelopo said=0 rejected=5 likes=1
+neravi said=0 rejected=1 likes=2
+neri said=0 rejected=3 likes=0
+neto said=1 rejected=1 likes=1
+neze said=1 rejected=0 likes=0
+orda said=1 rejected=0 likes=1
+orelan said=0 rejected=2 likes=1
+orlo said=0 rejected=3 likes=1
+orvize said=1 rejected=0 likes=0
+poel said=0 rejected=2 likes=0
+poloze said=0 rejected=1 likes=0
+pone said=2 rejected=0 likes=0
+popo said=1 rejected=0 likes=2
+poto said=0 rejected=1 likes=1
+rarami said=0 rejected=0 likes=0
+rikaze said=0 rejected=1 likes=0
+rine said=0 rejected=1 likes=0
+risune said=2 rejected=0 likes=0
+rizevi said=0 rejected=0 likes=0
+suanmi said=0 rejected=1 likes=1
+sura said=0 rejected=1 likes=0
+suvi said=1 rejected=0 likes=0
+tomipo said=0 rejected=3 likes=0
+tone said=1 rejected=0 likes=0
+tora said=0 rejected=0 likes=1
+toto said=0 rejected=0 likes=1
+totoel said=0 rejected=0 likes=1
+zeel said=0 rejected=0 likes=1
+zeraze said=0 rejected=0 likes=1"""
+
+[[hidden]]
+input = """
+"""
+output = """
+rooms
+users"""
+
+[[hidden]]
+input = """
+solo: like solo; say lobby; join lobby; say lobby
+"""
+output = """
+rooms
+lobby members=1 messages=1 words=0
+users
+solo said=1 rejected=2 likes=0"""
+
+[[hidden]]
+input = """
+dapo: like vizeka; say; say help ship nice
+lopoan: say dev rollback hi rollback lgtm lgtm; join help; join games; say
+orloze: like zeloze; like neor; leave dev; like mitoka; shout lobby hey; like vipori
+rine: say lobby hi hi coffee; say random; join dev; say dev coffee wat brb now nice
+mize: say lobby there nice ok; say dev ship hi ship lgtm; join games
+surara: like rael; say help lgtm nice; say games ok now lgtm hi now; join ops; say ops now coffee; join help
+kapoor: say music hi ok; say dev; say games coffee ok wat brb; say lobby lunch now coffee it; say music lunch there ship coffee
+danevi: leave music; join; like dari; say music brb
+nemior: say random; say random; leave music; say dev it there deploy; say random ship brb nice there brb
+miraze: say music it ship rollback lunch; like miraze; say music; like loanan
+supo: say; join help
+nelo: say music rollback rollback; dance; say; join games
+daelmi: like suzeor; shout lobby hey; join dev; like daelmi
+ormi: like orkari; join music; join; leave music
+kaanor: dance; say games lgtm ok ship; join dev; like toelan; like suda; like kaanor
+risu: like kapo; say games; say lobby lunch lunch; like elnemi; dance; join lobby
+nerine: say games lgtm lunch; say help now now nice; leave music; say music lgtm ship coffee there; join; join games
+ridalo: say random; join dev
+lodavi: leave random; join games; join lobby; say help; say games coffee ok
+anto: say ops ship; leave music; join lobby; like vikalo; leave lobby
+anloze: leave dev; say music hi now nice; kick kara; join help; like orviri
+rael: say help brb now; dance; like kaanto; like rael
+pone: say help it rollback; join lobby; say lobby lgtm; like losuel; like lopo
+loanan: leave lobby; like ankami; join music
+posu: kick zeto; say lobby now; dance; join help; join ops
+popo: join ops; kick nekasu
+dakaze: leave help; say music
+mivine: join music; join lobby
+miorra: say games lunch deploy; join lobby
+ormian: say music ok nice rollback coffee lgtm; join lobby
+anze: join help; join random; like miraze; join music; join ops
+rize: join random; say random; join dev; join music
+toan: say music wat rollback ship brb lgtm; join help; dance; kick rivilo; join games
+dadane: like vira; say random hi now wat nice deploy; like danevi
+razeel: say help nice nice; like daneda; like razeel; say random; say lobby
+oranka: say random lunch it; say help there now ok; join
+neanka: say games; say help lgtm
+rizemi: leave help; say random; say random coffee lgtm brb
+poorri: join music; like nean; say music; say music nice
+orkari: leave lobby; leave random; leave lobby
+midaor: dance; say random brb hi ship rollback; join music; join random; say music there nice; like ankami
+suneri: leave music; leave random
+rivilo: join lobby; say lobby rollback rollback there deploy brb; join help; join; say help hi ok; join help
+anrika: dance; like kaelze; join help
+neelsu: like dakara; join random; join random
+orsuto: join lobby; leave lobby; say ops wat; say ops there brb lunch hi now; like lomilo; join lobby
+dada: like vikalo; join games; join music; say games coffee hi nice hi deploy; leave music; say games ok
+orel: like tosu; like rinelo; join random; say random wat now there
+raanpo: say ops; say help it ship lunch rollback coffee; join help; like susune; say help lgtm lgtm lgtm hi ok; say help
+suanri: like suzeor; say help brb coffee rollback rollback
+elsu: join games; leave lobby; join random; say random now it now; like zerisu
+daka: dance; say dev hi lunch brb hi lunch; like loorpo; like ritovi
+rara: say games nice; say music brb nice rollback brb brb; like mivilo; join random
+miorri: say random brb rollback ship hi; say games now ok wat
+oranmi: say music there lunch it nice; like vipo; say help deploy hi wat it; join help; join random
+daorda: like nerira; say random coffee rollback ok; dance; like poor
+neda: leave music; join random; join random; join ops
+losumi: join random; join; say random coffee brb it lgtm hi; dance
+mida: join random; say random there it brb brb; say random there rollback ship lgtm lunch; dance; say random
+kaze: leave random; say music coffee ship it; join lobby; say lobby lgtm it hi; say ops lunch ok coffee
+kaanka: like suzeor; say music there wat ship; shout lobby hey; like ririsu; join dev
+rivi: shout lobby hey; say lobby; leave help
+ririne: join lobby; leave lobby
+neri: dance; say music hi wat now lgtm; leave games; say dev rollback
+rarasu: kick orsuto; like tovi; join random; join music; like popo
+elra: join help; say help deploy lunch there; say help now brb it
+rinene: say music coffee rollback hi; say dev rollback lgtm lgtm
+loelel: join random; kick oranmi; say random ship
+miraka: join games; like lomilo; say games rollback ok it there wat
+elvira: leave help; say lobby coffee ok nice
+ormisu: say dev brb lgtm lgtm now; like posulo; join random; join lobby; say music hi deploy deploy
+neka: say dev coffee now lunch; leave lobby; say ops there nice deploy; say lobby; join; say lobby brb
+nevi: leave games; join help; say random
+rasu: say music; join; join ops; say games; join games; say games lgtm coffee ship
+kaneri: say dev; like tora; say dev deploy rollback; say random brb deploy now; say random ok ship it wat wat
+rane: kick rito; say help nice coffee brb wat; shout lobby hey
+elmi: say help wat brb lgtm brb brb; join dev; say dev; join games; say dev lgtm; kick vielpo
+orne: say random ship wat; like ratovi; say ops hi; kick dazepo; like loan; like dato
+orvi: leave dev; like zera; join help
+suda: leave random; say random; say games brb there ship; say dev brb ship now; say ops now; join lobby
+rarami: say dev now rollback it rollback lgtm; say music wat; say lobby deploy wat; say games rollback; say lobby coffee ok there; join dev
+loorpo: kick poorri; say games rollback now; say lobby wat brb now; join help; join games
+susune: like nemior; join music; like raorri
+kaanne: say random ok deploy lgtm nice lgtm; say random hi; join dev; say dev hi ship lunch it nice; leave music
+datone: like nezevi; like zelovi
+risumi: dance; like mipo; join random; join games
+dazepo: join games; say games rollback lgtm ok
+dadalo: join random; say random there; join games; join dev; say random
+kapo: join dev; like rapori; say dev rollback ok
+mirira: say lobby; leave dev
+ananlo: say music brb deploy; like totoda; join music; say music nice rollback; join lobby; like mikada
+suorsu: like suorsu; say lobby brb hi; say ops hi rollback hi it; like lopoan
+kaka: like rarior; join games; say games nice ship lgtm it
+radato: like ankami; shout lobby hey; leave games
+ansura: join games; join games; join dev; join random; say games lunch rollback now lgtm; like ansuze
+mizeri: join random; leave random
+kaelri: say games wat nice there; join help; kick zeri; join ops; say ops there nice
+elvize: join music; kick andaka; say music lunch now lunch now; say music brb lunch; like virito
+supoda: join random; say random ok it lunch; leave lobby
+poka: leave ops; join help; like ravi; kick zesusu
+elsusu: like loelel; join help; say help lgtm nice brb brb
+suvi: like mitoda; say lobby; say help ok ship hi now lunch; join dev; join music
+daneda: say music coffee; say dev it nice; leave help
+porada: join music; join help
+kane: say lobby now deploy; say ops; say music nice rollback rollback
+rato: say music brb nice it; like pori; join; say music lgtm lgtm now; say dev lunch rollback lgtm ok ship; like supoda
+lopo: join music; leave help
+elnemi: join random; join dev; dance; say dev rollback deploy rollback lgtm brb; say random deploy
+anvivi: leave games; join lobby; say music ok now deploy; join help
+minesu: join games; say games
+ansu: like zezeto; like midalo; say games coffee; say music ship brb; say lobby coffee wat deploy
+kami: say ops there nice it ok; like lopopo
+elka: dance; say dev rollback ship rollback hi now; join help; say help now now
+poor: say random now; join ops; say ops coffee coffee nice; say ops now lgtm lunch now; join dev
+ratovi: join dev; say dev nice coffee lunch; like miraka; say dev; join lobby
+surika: say games brb; join music; say music nice; say music lgtm ship coffee; leave music
+pooran: say music coffee there; join music; say; kick dadaan
+miorka: leave lobby; say music; join games
+orka: say dev now ok brb coffee; leave music; join music; say music; leave music
+miloka: like anvivi; say ops it deploy; like totomi; join music
+rada: leave dev; join music; shout lobby hey; join ops; say ops brb rollback wat; say music nice hi now lgtm
+andaka: join; like raelor; join help; like andaka
+oran: leave lobby; leave lobby
+mika: leave lobby; join dev; say dev ship lunch wat rollback wat
+nerira: join dev; join music; join lobby; say music ok rollback hi
+loan: kick ralo; leave ops; join ops; kick porada
+dael: like mielel; like rizemi; leave ops; say games hi lgtm there ok; say random ok lgtm hi ship it; join lobby
+mineel: kick rael; dance; say ops lgtm; like mielel; like zetosu; say lobby lunch ok
+mivi: say ops deploy now; like dakaka; say ops; join help; join games; say games it coffee
+neel: say ops brb there coffee hi; kick vipovi; leave dev; join random; say random hi ok brb
+milo: join lobby; say lobby hi it wat; say lobby coffee hi brb wat
+loor: like mipo; say random nice rollback; join
+porilo: like elrize; join music; say music hi hi rollback wat lunch; join dev
+anmiel: say dev; dance
+nedasu: like vizesu; kick raelor
+kari: like elda; leave ops; join lobby; join; leave games
+orto: like toneor; join random; shout lobby hey; join ops; join random; say random
+lopoor: leave random; say lobby nice lgtm hi; join lobby; like nemior; join random; join games
+supomi: leave dev; say music; leave help; shout lobby hey
+neanto: like neanto; join help; kick dato; say help now now; say dev now ship hi now brb
+raorri: say help coffee; say games now deploy it nice deploy
+lopopo: like oranka; like tolo
+losune: join ops; join music; kick nelo; join games; join random
+loorda: say dev ok ok; say dev there wat; join games; say dev there coffee hi rollback
+poan: like mikaan; shout lobby hey; leave dev; like pone; join music
+kavi: join ops; like suze; join music; shout lobby hey
+rito: like kamize; say dev brb
+kasu: join games; join
+raelze: like kasu; like zemipo; say ops lunch wat wat hi
+raka: join dev; join; say dev there; join; like tosuze
+nerasu: join dev; join random
+losuel: like vipone; say music it coffee rollback lunch brb; say help it deploy wat lunch; join dev; like suvi; say
+ririsu: say; say games
+kamize: say help rollback; say ops now nice coffee coffee brb; say help lunch there there; join music; like neelsu; say music coffee now ok lunch deploy
+ansuri: join ops; join lobby; like losuel; say ops; like kadato
+mimi: like rize; leave random; leave music; join; join ops; say
+polo: join games; say games brb deploy ok; join dev
+lozepo: say lobby; shout lobby hey; shout lobby hey; say random hi ok
+supone: join ops; like kael; join music; leave lobby; like vimian; join
+lomiri: like pone; leave music; join help; say help rollback wat now coffee; join lobby
+poel: join help; say help coffee it; join dev; leave random; say help rollback brb deploy ship brb; say dev there brb ok it
+lovior: say random deploy brb there coffee wat; join help; say help now it now ship; like davi; like lovior; say help
+dakada: like kalo; say games brb now; say random coffee now coffee; leave random; join random
+elloto: join ops; like rian; join; say ops lgtm lgtm deploy hi
+nean: say music; leave ops; join games
+anrize: join ops; say ops there it deploy
+surari: say random lgtm; say dev rollback coffee hi ok; say games rollback ship brb; say help wat it lgtm; join games
+anoran: like neel; say games lunch hi now rollback lunch; join
+poda: join lobby; say
+elri: say random ok rollback lunch there; shout lobby hey; join lobby; say games coffee lgtm lgtm nice it; say dev rollback nice
+mielvi: say; like tolori
+lovi: join dev; leave dev; say ops wat; say games wat
+daormi: say help brb; like rapovi; join help; join help; say
+ankami: leave random; like tomi; like vipone
+elvilo: say music wat; join random; like suneri; join help; join ops
+dari: join lobby; leave lobby; say games coffee
+netolo: say ops; say; join games; say games it; shout lobby hey; join ops
+eldaan: join games; say games
+elpo: say games; shout lobby hey; say lobby lunch lgtm; say random brb it ship coffee; join lobby
+ravivi: join random; join random; say random hi rollback; say random brb it nice rollback; say lobby brb deploy deploy coffee there
+orvito: like orvi; say lobby lgtm lgtm rollback now now; join random; like kaelri
+neviel: like nekasu; like neviel
+ankaan: join ops; say ops ok brb; say ops wat ship now deploy; join help
+milori: say ops; like supone
+lokael: say help; say help coffee now lgtm ok; like lokael; leave music; join random; join ops
+antolo: say dev; say games; say music ok now; join dev
+suor: say ops now lunch; join lobby
+kaanto: say help deploy coffee deploy; say; join lobby; say lobby
+dato: leave lobby; say random; like todasu; join dev; leave lobby
+raze: dance; say music; leave music; join help
+mikaan: like zelovi; say games ship; say music deploy ok
+mimior: say dev lgtm; leave help
+elnesu: join lobby; say ops nice; say lobby
+suzeel: join ops; join lobby; shout lobby hey; join lobby; dance
+orviri: join dev; join music
+raelor: shout lobby hey; like rizemi; join ops; say ops ship lgtm lgtm; join random; like raelor
+elsuel: say lobby lunch hi deploy nice; dance; say music; say random; say ops brb rollback there; say
+orpo: say music coffee; say games ship lunch ship; join help; like suello; join random
+ritovi: say; say help nice lunch; like orto
+rikaka: kick ansuan; join games; join lobby; leave music; join games
+eltoel: say dev lgtm deploy deploy it coffee; say ops lunch hi ok; say games; say random deploy rollback coffee coffee hi
+riri: like surara; join music
+rami: join help; like popovi; join help; say
+elzepo: say ops nice lgtm wat; join music; like davi
+elrito: leave help; leave help; join music
+ansuan: join lobby; like rine; join lobby; say lobby hi hi lgtm coffee
+anpoan: join dev; say dev there hi brb wat; say help brb lgtm brb it; like davi; say random brb coffee hi wat nice; like pone
+eldara: say random nice wat lunch; join ops
+rian: join music; join
+lori: say music; say random; say games now; like rinene
+suri: shout lobby hey; like vizepo; join help; say help
+damiri: dance; like miriri; say games rollback lunch lunch; say music now lunch lunch ok ship
+elelze: join lobby; say music deploy rollback ship; join random; leave lobby
+suze: say ops lunch; join music; like tokami
+nezevi: join ops; join ops; say ops ok; say ops; say
+kara: join ops; like nesusu
+neor: join lobby; leave lobby; leave ops
+ridavi: dance; like ridavi
+lozemi: say dev wat; join dev; say dev hi there deploy; say dev hi; like toto
+rikasu: leave games; say dev brb nice; say random now lunch coffee; join random; join lobby
+nesu: say random hi ship lunch hi now; say help brb; like tora; say dev coffee it there; say dev now coffee rollback now; shout lobby hey
+loposu: join dev; say
+rinelo: say dev now wat; leave random; join games; say; like riri
+elda: join music; say music
+orda: join ops; say ops brb wat hi hi lunch; say ops rollback hi nice; leave ops
+ripo: say lobby wat there coffee ship hi; say dev now; say music hi hi; say ops rollback wat lunch; leave music
+kato: kick poan; join help; say help; dance; join lobby; join lobby
+lomilo: leave ops; say help lgtm wat ok; say lobby wat lgtm rollback lunch coffee; join games; say ops ok hi rollback now nice; join music
+poze: say music; join help; like poze; join help; like neelsu
+pori: say dev ship now hi; join random; join; like daneda
+sura: join games; say games brb brb deploy; like todapo; join; say; leave lobby
+popovi: join lobby; say lobby there now there; join lobby; say help rollback now
+midalo: say ops lunch; say help now there; leave games
+nerian: join lobby; shout lobby hey
+oranpo: join; like neel; join lobby; say random nice deploy ok; join help
+rimi: say dev it rollback; say games; say help rollback coffee ship there; say ops rollback now
+anor: like tovida; join music; say music deploy rollback; like kapo; join ops
+misumi: say help now hi brb there; say lobby; like neanvi; like toel; join dev
+mian: leave random; leave lobby
+nezeze: leave games; say music deploy now nice lgtm; say dev brb hi brb there brb; like visu; join music
+rior: like rior; join music; say games deploy deploy hi; join lobby; say music; join ops
+dadaan: leave ops; join lobby; like rize; say lobby there wat now lunch ship; say lobby lunch lunch lunch
+eldato: join games; kick elda
+elelka: say lobby it lgtm wat hi; say help brb deploy brb; leave ops; leave lobby
+anne: like oran; leave games; say ops ship wat rollback
+nesusu: leave dev; join music; join random; join help; like davize
+elrize: say help; join help; say help there hi; say help rollback
+kael: join games; like oranpo; leave games; say games it now deploy ok lgtm; say games there rollback wat ok; leave ops
+mivilo: like radato; join games; join random; say help there
+orneda: say lobby there rollback now coffee deploy; join lobby; say lobby now lgtm; say lobby there coffee; say lobby nice nice brb; say lobby deploy
+anel: say help rollback brb hi; like minesu; join ops
+suzeor: join help; join music; like suzeor; join random; leave music; leave random
+loelpo: say ops ok; join music; say music there; say music; like zean
+anmira: say music deploy coffee; say help; say help hi ship coffee deploy; leave music; leave random; say random ship
+miriri: leave help; join games; like surara; like loorda; join random; say random there
+poanne: join music; leave music; say games; say music lunch deploy; like andaka; say help
+ralo: dance; join random; join games; shout lobby hey; leave dev
+raelvi: like daormi; like dari; join music; leave help
+nevimi: say random it ship it lunch wat; leave games; say; say lobby coffee; say
+andael: join help; like visusu; like dakaka; say ops deploy ship
+mitoda: join games; say games it wat lunch hi; like mimi; join lobby; say lobby coffee; say games rollback rollback brb lgtm hi
+rapovi: like daka; like anrika; join; say dev hi lgtm
+mimisu: dance; say ops there wat
+kalo: join lobby; leave lobby
+ripolo: say music ok nice wat; join ops; join help
+kaor: like nerian; say music lunch
+suello: join ops; join music; say random
+posulo: say random nice ship brb; dance; say games wat wat deploy deploy rollback
+ritoel: say games ship ok; leave games
+mielel: like dadane; like andaka; like midaor; shout lobby hey; join games
+kasumi: join games; shout lobby hey; kick zeloze; join ops; say random wat lgtm
+losu: like vida; say music; leave ops
+mipo: join random; say; join ops; join lobby; say random now; like kavi
+mitoka: join; shout lobby hey; join ops; like lozemi; join games; join dev
+mikada: say help there; join ops; join lobby; join music
+rarior: join lobby; say lobby ok; say lobby lunch now; say lobby lunch ok lgtm lgtm
+nepoor: like lovi; join games
+loloto: leave music; join dev; join help; say; join games; join
+rira: kick rize; say random there; like ridavi; join lobby; like raanpo
+mipopo: join random; say random it; like tosuel
+dakara: like neri; leave lobby; like zeel; join dev
+daan: say ops wat ok ok coffee coffee; kick neor; say lobby lgtm ship now coffee deploy
+davi: leave music; like raelvi; like datone; kick zerisu; say; join dev
+annemi: join ops; say ops there ok lgtm; dance; say ops it wat coffee; join random
+kadato: say help lgtm deploy it brb; say games lunch brb; join help
+risupo: say help; like risupo; join ops; say ops wat lunch there ship rollback; like risupo
+raorka: like raorka; join ops; like nean; say ops hi wat
+anorze: join music; join games; dance; like anorze; join dev
+ansuze: leave music; join random; join ops; like ansuze
+riorri: join; say ops wat nice coffee hi; shout lobby hey; say lobby rollback; like tosu; say ops nice
+davize: say dev now it; leave help; say ops lgtm wat coffee lunch; leave games
+neto: join help; join dev; say help ok
+kaelze: join music; like orvi; join games; say games wat rollback coffee; say games ship it ship; join dev
+ravi: say dev; like datone; join help; say help coffee; say dev
+elto: say dev; join help; say help deploy; join games; say games
+darira: say music hi; join dev; join random; say dev ship; leave random
+dakaka: join random; like zezeto; like elka; like rinene; shout lobby hey
+nekasu: join; say help wat; join random
+neanvi: kick neanto; dance; say help coffee; say ops hi wat
+rapori: join lobby; say lobby ok now nice ok nice; say; join ops; say lobby lgtm wat it hi; join
+"""
+output = """
+rooms
+dev members=39 messages=15 words=40
+games members=46 messages=19 words=51
+help members=47 messages=20 words=42
+lobby members=44 messages=21 words=56
+music members=41 messages=18 words=35
+ops members=41 messages=19 words=52
+random members=44 messages=19 words=38
+users
+ananlo said=1 rejected=1 likes=0
+andael said=0 rejected=1 likes=0
+andaka said=0 rejected=2 likes=2
+anel said=0 rejected=1 likes=0
+ankaan said=2 rejected=0 likes=0
+ankami said=0 rejected=0 likes=3
+anloze said=0 rejected=2 likes=0
+anmiel said=0 rejected=2 likes=0
+anmira said=0 rejected=4 likes=0
+anne said=0 rejected=1 likes=0
+annemi said=2 rejected=1 likes=0
+anor said=1 rejected=0 likes=0
+anoran said=0 rejected=2 likes=0
+anorze said=0 rejected=2 likes=0
+anpoan said=1 rejected=2 likes=0
+anrika said=0 rejected=1 likes=1
+anrize said=1 rejected=0 likes=0
+ansu said=0 rejected=3 likes=0
+ansuan said=1 rejected=0 likes=0
+ansura said=1 rejected=0 likes=0
+ansuri said=1 rejected=0 likes=0
+ansuze said=0 rejected=1 likes=1
+anto said=0 rejected=1 likes=0
+antolo said=0 rejected=3 likes=0
+anvivi said=0 rejected=1 likes=1
+anze said=0 rejected=0 likes=0
+daan said=0 rejected=3 likes=0
+dada said=2 rejected=0 likes=0
+dadaan said=2 rejected=0 likes=0
+dadalo said=2 rejected=0 likes=0
+dadane said=0 rejected=1 likes=1
+dael said=0 rejected=2 likes=0
+daelmi said=0 rejected=2 likes=0
+daka said=0 rejected=2 likes=1
+dakada said=0 rejected=2 likes=0
+dakaka said=0 rejected=1 likes=2
+dakara said=0 rejected=0 likes=1
+dakaze said=0 rejected=1 likes=0
+damiri said=0 rejected=3 likes=0
+daneda said=0 rejected=2 likes=2
+danevi said=0 rejected=2 likes=1
+daorda said=0 rejected=2 likes=0
+daormi said=0 rejected=2 likes=1
+dapo said=0 rejected=2 likes=0
+dari said=0 rejected=1 likes=2
+darira said=1 rejected=1 likes=0
+dato said=0 rejected=1 likes=1
+datone said=0 rejected=0 likes=2
+davi said=0 rejected=2 likes=3
+davize said=0 rejected=2 likes=1
+dazepo said=1 rejected=0 likes=0
+elda said=1 rejected=0 likes=1
+eldaan said=1 rejected=0 likes=0
+eldara said=0 rejected=1 likes=0
+eldato said=0 rejected=1 likes=0
+elelka said=0 rejected=2 likes=0
+elelze said=0 rejected=1 likes=0
+elka said=1 rejected=2 likes=1
+elloto said=1 rejected=1 likes=0
+elmi said=2 rejected=2 likes=0
+elnemi said=2 rejected=1 likes=1
+elnesu said=1 rejected=1 likes=0
+elpo said=0 rejected=4 likes=0
+elra said=2 rejected=0 likes=0
+elri said=0 rejected=4 likes=0
+elrito said=0 rejected=0 likes=0
+elrize said=2 rejected=1 likes=1
+elsu said=1 rejected=0 likes=0
+elsuel said=0 rejected=6 likes=0
+elsusu said=1 rejected=0 likes=0
+elto said=2 rejected=1 likes=0
+eltoel said=0 rejected=4 likes=0
+elvilo said=0 rejected=1 likes=0
+elvira said=0 rejected=1 likes=0
+elvize said=2 rejected=1 likes=0
+elzepo said=0 rejected=1 likes=0
+kaanka said=0 rejected=2 likes=0
+kaanne said=1 rejected=2 likes=0
+kaanor said=0 rejected=3 likes=0
+kaanto said=1 rejected=2 likes=1
+kadato said=0 rejected=2 likes=1
+kael said=0 rejected=2 likes=1
+kaelri said=1 rejected=2 likes=1
+kaelze said=2 rejected=0 likes=1
+kaka said=1 rejected=0 likes=0
+kalo said=0 rejected=0 likes=1
+kami said=0 rejected=1 likes=0
+kamize said=1 rejected=3 likes=1
+kane said=0 rejected=3 likes=0
+kaneri said=0 rejected=4 likes=0
+kaor said=0 rejected=1 likes=0
+kapo said=1 rejected=0 likes=2
+kapoor said=0 rejected=5 likes=0
+kara said=0 rejected=0 likes=0
+kari said=0 rejected=1 likes=0
+kasu said=0 rejected=1 likes=1
+kasumi said=0 rejected=3 likes=0
+kato said=1 rejected=2 likes=0
+kavi said=0 rejected=1 likes=1
+kaze said=1 rejected=2 likes=0
+loan said=0 rejected=2 likes=1
+loanan said=0 rejected=0 likes=1
+lodavi said=1 rejected=1 likes=0
+loelel said=1 rejected=1 likes=1
+loelpo said=2 rejected=1 likes=0
+lokael said=0 rejected=3 likes=0
+loloto said=0 rejected=2 likes=0
+lomilo said=0 rejected=3 likes=2
+lomiri said=1 rejected=0 likes=0
+loor said=0 rejected=2 likes=0
+loorda said=0 rejected=3 likes=1
+loorpo said=0 rejected=3 likes=1
+lopo said=0 rejected=0 likes=1
+lopoan said=0 rejected=2 likes=1
+lopoor said=0 rejected=1 likes=0
+lopopo said=0 rejected=0 likes=1
+loposu said=0 rejected=1 likes=0
+lori said=0 rejected=3 likes=0
+losu said=0 rejected=1 likes=0
+losuel said=0 rejected=3 likes=2
+losumi said=1 rejected=2 likes=0
+losune said=0 rejected=1 likes=0
+lovi said=0 rejected=2 likes=1
+lovior said=2 rejected=2 likes=0
+lozemi said=2 rejected=1 likes=1
+lozepo said=0 rejected=4 likes=0
+mian said=0 rejected=0 likes=0
+mida said=3 rejected=1 likes=0
+midalo said=0 rejected=2 likes=1
+midaor said=1 rejected=2 likes=1
+mielel said=0 rejected=1 likes=2
+mielvi said=0 rejected=1 likes=0
+mika said=1 rejected=0 likes=0
+mikaan said=0 rejected=2 likes=1
+mikada said=0 rejected=1 likes=1
+milo said=2 rejected=0 likes=0
+miloka said=0 rejected=1 likes=0
+milori said=0 rejected=1 likes=0
+mimi said=0 rejected=2 likes=1
+mimior said=0 rejected=1 likes=0
+mimisu said=0 rejected=2 likes=0
+mineel said=0 rejected=4 likes=0
+minesu said=1 rejected=0 likes=1
+miorka said=0 rejected=1 likes=0
+miorra said=0 rejected=1 likes=0
+miorri said=0 rejected=2 likes=0
+mipo said=1 rejected=1 likes=2
+mipopo said=1 rejected=0 likes=0
+miraka said=1 rejected=0 likes=1
+miraze said=0 rejected=3 likes=1
+mirira said=0 rejected=1 likes=0
+miriri said=1 rejected=0 likes=1
+misumi said=0 rejected=2 likes=0
+mitoda said=3 rejected=0 likes=1
+mitoka said=0 rejected=2 likes=1
+mivi said=1 rejected=2 likes=0
+mivilo said=0 rejected=1 likes=1
+mivine said=0 rejected=0 likes=0
+mize said=0 rejected=2 likes=0
+mizeri said=0 rejected=0 likes=0
+nean said=0 rejected=1 likes=2
+neanka said=0 rejected=2 likes=0
+neanto said=1 rejected=3 likes=0
+neanvi said=0 rejected=4 likes=1
+neda said=0 rejected=0 likes=0
+nedasu said=0 rejected=1 likes=0
+neel said=1 rejected=2 likes=2
+neelsu said=0 rejected=0 likes=2
+neka said=0 rejected=5 likes=0
+nekasu said=0 rejected=2 likes=1
+nelo said=0 rejected=3 likes=0
+nemior said=0 rejected=4 likes=2
+neor said=0 rejected=0 likes=1
+nepoor said=0 rejected=0 likes=0
+nerasu said=0 rejected=0 likes=0
+neri said=0 rejected=3 likes=1
+nerian said=0 rejected=1 likes=1
+nerine said=0 rejected=4 likes=0
+nerira said=1 rejected=0 likes=1
+nesu said=0 rejected=5 likes=0
+nesusu said=0 rejected=0 likes=1
+neto said=1 rejected=0 likes=0
+netolo said=1 rejected=3 likes=0
+nevi said=0 rejected=1 likes=0
+neviel said=0 rejected=1 likes=0
+nevimi said=0 rejected=4 likes=0
+nezevi said=2 rejected=1 likes=1
+nezeze said=0 rejected=2 likes=0
+oran said=0 rejected=0 likes=1
+oranka said=0 rejected=3 likes=1
+oranmi said=0 rejected=2 likes=0
+oranpo said=0 rejected=2 likes=1
+orda said=2 rejected=0 likes=0
+orel said=1 rejected=0 likes=0
+orka said=1 rejected=1 likes=0
+orkari said=0 rejected=0 likes=1
+orloze said=0 rejected=1 likes=0
+ormi said=0 rejected=1 likes=0
+ormian said=0 rejected=1 likes=0
+ormisu said=0 rejected=2 likes=0
+orne said=0 rejected=3 likes=0
+orneda said=4 rejected=1 likes=0
+orpo said=0 rejected=2 likes=0
+orsuto said=0 rejected=2 likes=0
+orto said=1 rejected=1 likes=1
+orvi said=0 rejected=0 likes=2
+orviri said=0 rejected=0 likes=1
+orvito said=0 rejected=1 likes=0
+poan said=0 rejected=1 likes=0
+poanne said=0 rejected=3 likes=0
+poda said=0 rejected=1 likes=0
+poel said=3 rejected=0 likes=0
+poka said=0 rejected=1 likes=0
+polo said=1 rejected=0 likes=0
+pone said=1 rejected=1 likes=3
+poor said=2 rejected=1 likes=1
+pooran said=0 rejected=3 likes=0
+poorri said=2 rejected=0 likes=0
+popo said=0 rejected=1 likes=1
+popovi said=1 rejected=1 likes=1
+porada said=0 rejected=0 likes=0
+pori said=0 rejected=2 likes=1
+porilo said=1 rejected=0 likes=0
+posu said=0 rejected=3 likes=0
+posulo said=0 rejected=3 likes=1
+poze said=0 rejected=2 likes=0
+raanpo said=2 rejected=2 likes=1
+rada said=2 rejected=1 likes=0
+radato said=0 rejected=1 likes=1
+rael said=0 rejected=3 likes=1
+raelor said=1 rejected=2 likes=1
+raelvi said=0 rejected=0 likes=1
+raelze said=0 rejected=1 likes=0
+raka said=1 rejected=2 likes=0
+ralo said=0 rejected=2 likes=0
+rami said=0 rejected=1 likes=0
+rane said=0 rejected=3 likes=0
+raorka said=1 rejected=1 likes=0
+raorri said=0 rejected=2 likes=1
+rapori said=2 rejected=2 likes=1
+rapovi said=0 rejected=2 likes=1
+rara said=0 rejected=2 likes=0
+rarami said=0 rejected=5 likes=0
+rarasu said=0 rejected=1 likes=0
+rarior said=3 rejected=0 likes=1
+rasu said=1 rejected=3 likes=0
+rato said=0 rejected=4 likes=0
+ratovi said=2 rejected=0 likes=1
+ravi said=1 rejected=2 likes=1
+ravivi said=2 rejected=1 likes=0
+raze said=0 rejected=2 likes=0
+razeel said=0 rejected=4 likes=0
+rian said=0 rejected=1 likes=1
+ridalo said=0 rejected=1 likes=0
+ridavi said=0 rejected=2 likes=1
+rikaka said=0 rejected=1 likes=0
+rikasu said=0 rejected=2 likes=0
+rimi said=0 rejected=4 likes=0
+rine said=1 rejected=2 likes=1
+rinelo said=0 rejected=2 likes=1
+rinene said=0 rejected=2 likes=2
+rior said=1 rejected=2 likes=0
+riorri said=0 rejected=5 likes=0
+ripo said=0 rejected=4 likes=0
+ripolo said=0 rejected=1 likes=0
+rira said=0 rejected=2 likes=0
+riri said=0 rejected=0 likes=1
+ririne said=0 rejected=0 likes=0
+ririsu said=0 rejected=2 likes=1
+risu said=0 rejected=3 likes=0
+risumi said=0 rejected=1 likes=0
+risupo said=1 rejected=3 likes=0
+rito said=0 rejected=1 likes=0
+ritoel said=0 rejected=1 likes=0
+ritovi said=0 rejected=2 likes=1
+rivi said=0 rejected=2 likes=0
+rivilo said=2 rejected=1 likes=0
+rize said=1 rejected=0 likes=2
+rizemi said=0 rejected=2 likes=2
+suanri said=0 rejected=1 likes=0
+suda said=0 rejected=4 likes=1
+suello said=0 rejected=1 likes=1
+suneri said=0 rejected=0 likes=1
+suor said=0 rejected=1 likes=0
+suorsu said=0 rejected=3 likes=0
+supo said=0 rejected=1 likes=0
+supoda said=1 rejected=0 likes=1
+supomi said=0 rejected=2 likes=0
+supone said=0 rejected=1 likes=1
+sura said=1 rejected=2 likes=0
+surara said=1 rejected=2 likes=2
+surari said=0 rejected=4 likes=0
+suri said=1 rejected=1 likes=0
+surika said=2 rejected=1 likes=0
+susune said=0 rejected=0 likes=1
+suvi said=0 rejected=2 likes=1
+suze said=0 rejected=1 likes=1
+suzeel said=0 rejected=2 likes=0
+suzeor said=0 rejected=1 likes=3
+toan said=0 rejected=3 likes=0
+todapo said=0 rejected=0 likes=1
+todasu said=0 rejected=0 likes=1
+toel said=0 rejected=0 likes=1
+toelan said=0 rejected=0 likes=1
+tokami said=0 rejected=0 likes=1
+tolo said=0 rejected=0 likes=1
+tolori said=0 rejected=0 likes=1
+tomi said=0 rejected=0 likes=1
+toneor said=0 rejected=0 likes=1
+tora said=0 rejected=0 likes=2
+tosu said=0 rejected=0 likes=2
+tosuel said=0 rejected=0 likes=1
+tosuze said=0 rejected=0 likes=1
+toto said=0 rejected=0 likes=1
+totoda said=0 rejected=0 likes=1
+totomi said=0 rejected=0 likes=1
+tovi said=0 rejected=0 likes=1
+tovida said=0 rejected=0 likes=1
+vida said=0 rejected=0 likes=1
+vikalo said=0 rejected=0 likes=2
+vimian said=0 rejected=0 likes=1
+vipo said=0 rejected=0 likes=1
+vipone said=0 rejected=0 likes=2
+vipori said=0 rejected=0 likes=1
+vira said=0 rejected=0 likes=1
+virito said=0 rejected=0 likes=1
+visu said=0 rejected=0 likes=1
+visusu said=0 rejected=0 likes=1
+vizeka said=0 rejected=0 likes=1
+vizepo said=0 rejected=0 likes=1
+vizesu said=0 rejected=0 likes=1
+zean said=0 rejected=0 likes=1
+zeel said=0 rejected=0 likes=1
+zelovi said=0 rejected=0 likes=2
+zeloze said=0 rejected=0 likes=1
+zemipo said=0 rejected=0 likes=1
+zera said=0 rejected=0 likes=1
+zerisu said=0 rejected=0 likes=1
+zetosu said=0 rejected=0 likes=1
+zezeto said=0 rejected=0 likes=2"""
+
+[[hidden]]
+input = """
+mimize: dance; say help now ship lgtm; like zemiel; shout lobby hey
+pokalo: say lobby wat rollback ship there; like elsune; leave games; kick mida; say lobby coffee
+rior: join dev; say dev brb; join music
+orrasu: leave games; like orrasu; join games; say games it it lunch now; join random; join lobby
+elsupo: leave random; join lobby; say lobby; join music; leave music
+datomi: join games; say games ship it deploy there coffee; join dev; leave dev
+dadael: shout lobby hey; shout lobby hey; say help lunch brb
+andasu: join; say music; like suor; join random
+ponera: say random deploy there wat coffee; like poze; say games it deploy ship rollback; say dev wat rollback; join ops; like orelra
+kalomi: say help hi; join lobby; join music
+kada: say music ship; join music; join help; leave help; say
+nepopo: leave ops; like dasuto; shout lobby hey
+elsune: join random; join help; join music; say help coffee ok there nice; leave games; shout lobby hey
+ordapo: like kato; kick suan; join ops
+elorvi: like kaloka; say ops now ship; say lobby deploy now; like anpoor; join dev; say dev rollback rollback rollback hi wat
+anelda: dance; say dev ship rollback; join music
+riraze: join random; kick rapovi; say random deploy there; join ops
+rianan: like vielda; like anda; leave games; say dev wat there nice coffee; say help deploy
+mineze: join ops; say help; dance; join music; say music ship
+pone: say games now there; leave help; join games; say games hi hi; say games; say lobby nice ok lgtm nice nice
+suorze: join ops; leave ops; leave lobby; like ravida; join games
+ellora: say random wat it; join games; join; say games rollback now it lunch; like pomi; say help nice deploy ship
+kanera: kick lomiel; leave music; join help
+suneel: join games; say games ok brb coffee nice; dance; join random
+rimiel: join dev; say dev hi; like rimiel
+kaviri: like kaviri; join help; like toto; like orrane; leave help
+orpovi: join music; join; join help
+loda: like ellora; join random; leave lobby; like daorda
+neto: join lobby; like raanor; say lobby ship lunch deploy coffee rollback; join help; like lori
+nerari: leave dev; leave random; say random nice it there; say; leave random; kick orneda
+orneda: join dev; say dev now nice; leave music; leave ops; join lobby
+loanra: join lobby; join random; leave lobby; join lobby
+netolo: shout lobby hey; say help rollback lunch lunch nice; leave games; leave help
+loelmi: say lobby; say dev deploy lgtm wat deploy deploy; say ops there now there nice; join ops; join dev
+ravisu: kick loelra; say lobby lgtm ok hi lunch; leave help; like daelel; join games; join random
+pozeel: kick suri; say ops wat nice coffee; say random
+elto: shout lobby hey; say dev hi lgtm nice; join music; say music; leave music
+pora: say dev ok deploy ship; join; like neanan; shout lobby hey; say games; join random
+mimi: say random; say music now ok coffee hi; join games; leave games; leave music; say random
+mira: join ops; join random; leave ops; like tozevi; say games; like ravivi
+lovine: like susuri; like todael; join random; like suto; shout lobby hey
+ranesu: like miraka; dance; shout lobby hey
+orto: join games; leave games; join games; say games coffee ship; join games
+eldane: say music lgtm lunch; join games; say games coffee ok wat lunch it; join ops
+kazemi: join lobby; say lobby ok ship ok ok; say
+dapora: dance; say help lunch now; kick suda
+dazelo: like loto; say games now ok brb; like kaviri; say ops ship; say dev it wat deploy brb ship
+raorpo: say dev brb; kick rida; say games hi coffee lunch deploy coffee
+anrilo: say; say ops lunch coffee deploy ok lgtm; join help; join help
+elpo: leave random; say lobby rollback; join lobby; join dev; say
+rada: leave dev; join games; leave games
+kaelpo: like zeneel; shout lobby hey; say random lgtm rollback brb lunch lgtm; say lobby it there lunch; join random
+elne: like poanne; say help; say games brb; like elne; leave music; say dev now brb there
+nesu: leave music; like nesu; say help now hi; like kaor
+mirasu: say lobby it; join dev; join random; join dev
+loze: say dev wat lunch nice brb rollback; join games; join dev; like anvi
+ritora: join ops; say ops; like nerari
+anvimi: like daanto; say help ok there nice; like suravi; like daelel; say dev it ship wat deploy ship
+elpoze: say dev coffee brb brb; like toor; leave games; join ops; join random
+mivi: leave random; kick riorto; say dev coffee deploy ship now hi
+kaoran: join lobby; kick elkael; join games; say games
+orpo: leave lobby; leave lobby; kick nesuze; say dev coffee deploy
+elzelo: join music; join random; join help
+andaan: leave music; say music lunch there it; say lobby brb lunch now; say ops now coffee brb brb; say ops there coffee wat now coffee
+orrane: like dada; join random; say games coffee there ok brb; leave random; like rane; join music
+elrida: like miorda; say random brb brb; join dev; shout lobby hey; like tomi; like loze
+lodavi: say help ship rollback; join random; say ops; say; say random wat lgtm nice
+orsu: say ops hi now ok it there; join dev; join help; like vinelo; say help ok wat; like anel
+misulo: say ops deploy wat ship; like vivi; say games; like susuan
+orkari: say dev coffee lunch it lgtm brb; say games lgtm rollback ship lgtm; join ops
+lomi: like riel; say ops wat brb lgtm ok coffee; like elorri; join games; like mior; say
+andapo: join music; say music lunch ok brb ship; like zemiel; join music; kick elorri; join music
+elsumi: leave ops; join games; join ops
+rito: like loelra; say random lgtm deploy wat wat; like kaan; join help
+miel: say music lunch wat wat brb; say lobby ok; say lobby ok wat ok; join help
+rarari: join; say help lunch; say lobby wat nice hi now; like kaor
+anne: like dadari; join help; join lobby; say lobby nice ok there it
+lovito: say help coffee there lgtm ship; say games coffee it; join random
+rianor: join ops; say ops; join ops
+rami: join music; like suor; say lobby it; join random
+rimine: join lobby; shout lobby hey; say lobby rollback; say lobby it there ship ship; say lobby
+surari: like ritosu; say music deploy wat it deploy ship; like surari; dance
+elvira: say games; join; join lobby; say lobby wat ok hi; kick zekato
+kaloto: join music; say music lgtm nice now; join music
+losu: like mikael; join lobby; join games; like viel; join random
+raelri: say games; join ops; say ops brb nice coffee; leave music; like kazemi; leave ops
+rirapo: say dev deploy nice ship nice; leave lobby; join games; say games deploy coffee there; like loze
+kari: say music deploy now nice; join random; leave random; join random; say help hi lgtm there deploy; join ops
+riorto: join games; join random; like sura
+pomi: join music; say; like nevi; say music ship hi ship
+lone: join random; join help; join games; dance
+annelo: say lobby it deploy nice hi ship; leave games; like nean; kick elrito
+radaor: join ops; join dev; say dev brb hi; like nera; join ops; say ops there now
+antoor: kick rianan; like orrika; join lobby
+kaelne: join ops; like zeda; say ops nice brb
+poelpo: join lobby; say ops lunch lunch rollback nice ship; say lobby rollback rollback wat
+mize: say help nice coffee wat; like zeneel; join help; say help now rollback; join
+kasu: say help; like suravi; leave games; join music
+orda: kick tosuel; leave dev; dance; like elsupo; join random
+lokapo: join; say dev lunch brb ship; leave random; join lobby; join ops
+lodada: join music; like risura; join music; dance
+mikaze: leave music; say music lunch deploy; join lobby
+karira: join ops; say ops; join lobby; say ops wat ok lgtm nice rollback; like damipo; like viorsu
+lovi: join random; say random; like elri
+dariri: join ops; join dev; join help; say dev; join lobby
+elmi: say games ship deploy wat it lgtm; join dev; say dev hi brb; leave dev; shout lobby hey; say games ship deploy
+neri: like miel; like tomine; leave music; join ops; dance
+nesuze: say lobby lgtm rollback; say lobby nice wat; leave help
+suorvi: join random; join; say random wat wat lgtm; say random; say random lunch rollback lunch hi; join random
+poripo: join random; join help; like poripo; join random; join lobby
+anze: dance; say help now rollback coffee rollback; join lobby; kick poraan; say random rollback
+anmior: say games there; say help coffee wat coffee; kick torada
+raanri: join random; say; leave music; say random lgtm lgtm ok; leave random
+daanel: join help; say games now now; join help; dance
+kadato: join ops; say random lgtm coffee ship; say ops deploy nice rollback there ok; join games; say ops wat it
+rimi: join dev; say ops coffee; join lobby
+ridami: say help hi rollback ship wat it; say games coffee; join music; join help
+ansumi: say music; shout lobby hey; join lobby; say music rollback lgtm wat brb ship; say; join games
+lolovi: say games lunch coffee lunch; like suda; say games lunch it coffee it; join music; join random; say random it brb coffee ok
+eltoor: say ops lunch nice hi; join dev; join lobby; say dev wat hi now; join lobby; say dev lgtm nice coffee deploy now
+suka: say ops coffee wat brb rollback rollback; join ops; like lonera; like anorpo; say ops brb brb; join music
+anel: say; leave random; shout lobby hey
+ratoze: say help now wat now rollback; join music; leave music
+orrida: leave music; say; join games
+suneka: say; join music; join help
+damipo: join help; join music; like damipo; say music lgtm there wat; join help
+rapovi: say random; join games; say games wat brb ok; like orpo
+suneto: say dev hi; join music; dance; join music; say music
+elpolo: join music; say music now nice coffee; say music nice lunch nice rollback; say music rollback rollback; say music ship
+damito: leave ops; say dev brb; say dev deploy hi
+netoto: join dev; leave dev; leave dev; say ops now ok there coffee lunch; kick ordapo
+misuto: like kara; say random coffee coffee nice; say music ship; leave ops; join lobby; like zekada
+dael: like kasuor; say music ship now; say random it nice rollback; kick kavito; join; like lolovi
+popoda: join help; leave lobby; join random; say random brb rollback
+rian: join random; say random brb lgtm ok deploy; join games
+elri: join music; like neorra; say music nice ship ship brb; join lobby; like elpo; join
+lotoor: leave ops; like daanto; leave games; like lotoor; join games
+neze: join; say help lunch; like elda; join lobby; dance; say lobby it wat
+mikada: like suvi; like orda; join help; leave games; leave help
+milo: kick dato; leave music; join help; say help hi ship ship ok
+rizeto: say ops there hi it lgtm it; join help; join random; join lobby; like povi; join help
+poel: like orel; join lobby; say lobby coffee lunch hi brb
+neanan: say music rollback nice ship; leave ops; join; join games
+rize: leave games; say help it coffee hi it coffee; join lobby
+sulo: leave dev; kick lovine; say random ship wat rollback ship; say games hi ship rollback coffee
+kapo: join help; like dato; say help
+mitoor: join games; say games; shout lobby hey; like orpovi; say games lgtm there; join lobby
+dapo: say help it nice hi lgtm; say games wat now wat it deploy; shout lobby hey; join ops
+loello: like orpo; shout lobby hey; join dev; join ops; say dev hi wat nice; join help
+poanne: like zesu; say help hi brb ok ok; say ops there ship hi there rollback
+nesuor: dance; like elvika; like orpo
+loel: say ops; join dev; like nerito; say dev now ok lunch ship; join music
+elvi: join dev; join dev; join dev; join help; say help; join random
+elorri: join help; say help; join random
+dadari: leave ops; kick rianan; join music; join games
+lomiel: leave help; say lobby lunch hi; leave lobby; say music wat ok nice; say games nice lgtm
+nerada: like ansuda; join dev; shout lobby hey
+orrisu: leave lobby; join; join; like zedara; say ops now it nice; join help
+raor: say music ship nice now; say games nice wat lgtm; join ops; join ops
+sudalo: say help ship; leave help; say music nice lgtm; join help; join dev; join random
+mianka: say lobby coffee brb ok hi; join dev; say dev ship now coffee lunch; say help; say dev ship it ok ship
+poto: leave music; say dev ship ok; join lobby
+daorda: join dev; join games; like vitovi; say dev rollback ship lunch ship; join ops; say ops
+anan: kick datomi; join random; join music; say random rollback; say music deploy deploy
+orzeda: join; shout lobby hey; join games; say games rollback lgtm wat wat; say games; join help
+dari: like porize; join ops; like daloka; shout lobby hey; say ops ship there brb; say ops coffee coffee nice
+rakaka: say dev it coffee; like viripo; join dev; join music; say dev it now lgtm ship; say dev now
+orpoda: join help; leave help; say lobby rollback ok ok nice
+rine: join games; like surian; say games brb there brb coffee
+mimisu: say games lunch lunch coffee; leave dev; join
+raloel: join music; say music; say music there; say music there now wat now there; say music lunch nice deploy now; like orrika
+ravivi: like vipo; join games; join ops; say games nice hi lgtm; join dev; join games
+daor: say music hi ok now deploy; join lobby; leave help; join dev; say lobby ship nice wat brb; dance
+losura: say games; join lobby; like orlo; leave lobby; shout lobby hey
+lorilo: leave lobby; like riralo; say dev deploy; leave random; say music lunch brb deploy ship lunch; shout lobby hey
+kato: say random nice wat lunch; say dev lunch now there rollback rollback; join dev; join dev; join help
+datone: join games; say games; join random; join games; kick podael; join random
+poor: say help deploy now deploy coffee wat; say random; join games
+raanor: join games; say; join games; shout lobby hey; say music nice wat rollback
+mipo: leave music; say; join games; dance; kick loel; join random
+kadaze: join; join ops; like dapo
+netomi: say games deploy brb wat; say ops it lgtm ok nice nice; say dev nice ok ship deploy lgtm; join games
+kaze: join dev; like zelora; say dev now wat deploy wat; say dev lunch wat ship
+ralo: say random there ok coffee; say random nice deploy; join music; like mimisu; say music brb nice
+kasuor: like topo; join games; join random; leave help; like kasuor; join dev
+ravida: say random hi; like vizeel; kick anri; leave ops; like viraan
+elze: leave lobby; join help; join music; shout lobby hey
+kara: leave random; join lobby; join random
+raorri: like zeto; kick zeel; say dev it; say lobby there coffee ship nice
+miorda: dance; say dev brb coffee deploy; join dev
+ansuvi: join random; join random; say random; say random now it hi
+orrian: leave ops; shout lobby hey; say music coffee hi deploy wat ok; like anelda; like poze; dance
+riviri: say random lunch it ok it lgtm; say games deploy now deploy lunch; say help now hi there; shout lobby hey; say games now it lgtm brb lgtm
+mine: join random; say random coffee coffee rollback nice; say random now coffee deploy; leave random
+datoze: join music; join music; say dev lunch ok lunch lgtm; join games; say music it
+sukari: like lolovi; like orelra; join games; join ops
+elrika: leave dev; say random now lgtm deploy; join ops
+ormimi: like mirasu; like rize; say games brb; join lobby; say lobby lunch nice
+miraka: like rida; say help brb it; join ops
+kavize: say lobby; like rarito; join ops; like vianka; say ops wat deploy coffee; say lobby there ok rollback
+ritosu: join lobby; say ops lgtm brb ok coffee; join random; like zeto; join dev
+elvika: say games; say lobby ok lunch; join ops; say ops; join help
+davize: join dev; say dev there coffee; say dev; like toze
+neralo: shout lobby hey; say dev rollback deploy coffee wat deploy; say music
+orkada: join music; shout lobby hey; say music; join dev; like kazemi; join ops
+riri: say ops coffee coffee; join games; say lobby wat ship deploy rollback
+nevito: dance; like nevi; join lobby; say lobby ship wat lgtm; dance; shout lobby hey
+nezeda: say music; join random; join music; say dev rollback brb lunch ok nice; say random lgtm; say random hi it now
+anorpo: like elvi; say dev wat deploy it; say lobby lunch wat rollback hi lunch; say games brb brb deploy; join ops
+suor: join lobby; dance; like sudalo
+porize: leave lobby; shout lobby hey; join music; like orsu; join lobby
+rida: say dev; like orzelo; say games; like zekada; join ops
+rato: say games; join music; say music nice ship nice hi
+elkalo: say random it rollback; join help; like rakaka; say help lunch it rollback hi; join
+rizepo: join games; join lobby; say lobby ok lgtm ship brb lgtm; dance; like viorze
+sumi: kick lovi; say dev lgtm rollback lunch; join lobby; say games wat ship lgtm brb
+sulora: join games; join ops; say games coffee it now brb rollback; join games; like lonera
+ririra: join dev; say dev ship it deploy nice; join music; say dev ship lunch; leave dev; join dev
+ripone: leave games; join games; join ops
+anlo: join games; join ops; say ops
+darira: like suorvi; like nevi; join dev; join dev; say dev rollback nice it
+pomira: say ops wat lunch there; say games wat ok it; say lobby deploy brb ok ship there
+radane: like kael; join help; say help there coffee wat it; say games rollback
+nevi: say lobby; say dev hi hi deploy ok deploy; join games; join random
+mikael: say lobby deploy ship hi; say random ok; join random
+rarilo: say games ok; join games; like ratoze; kick orkada; join; shout lobby hey
+orraor: leave dev; say help deploy wat now; say dev; dance; say games deploy; join dev
+orel: leave music; like neanan; say lobby deploy ship ship ship coffee; say ops ship lgtm lgtm; leave random
+lolo: like kadaze; shout lobby hey; join; leave dev; say music; kick kasu
+dada: join lobby; say lobby coffee nice now; say; like orsu; join ops
+ellori: say random; say help; say help lunch lunch ok brb ok; say games brb there
+netosu: join random; join dev; join music; leave music; join random
+ritovi: leave lobby; join dev; like raloel
+suda: join lobby; join lobby; like suda; say lobby lunch it ship now
+anneto: leave games; leave lobby; like eltoor; like orzelo; like orlo; join dev
+anda: say music it rollback there hi; say random rollback it it hi coffee; join help; say help brb brb nice; join random; say help
+kaloka: dance; join games; join music; say music; join dev
+poloze: say games deploy lunch deploy lunch wat; say random; like vilo; say dev ship rollback coffee brb deploy; say dev nice there
+nera: say dev coffee now coffee; join dev; leave dev
+podael: kick kavi; join dev; like virivi; like dadael; leave help; say dev ok there deploy nice
+daelel: like orrian; say dev wat deploy wat ship ship; like risura; shout lobby hey; say games; join help
+neelri: like loelra; like neze; join random; join help; say help deploy hi there hi; like elrida
+popoan: say help lunch ship ship ship lunch; kick ananto; join; join dev; leave games
+ankato: join games; join help; join music; say help lunch it deploy ship; say games coffee nice lunch
+orsuka: join games; like orzelo; leave games; leave lobby
+ornemi: join; leave help; leave lobby; join music; join dev
+kaka: say music deploy deploy there it; like anvi; say games ok ship deploy wat there; like kavize; say games brb ok lgtm; say dev lunch lgtm it coffee
+raze: join games; say games hi ship; say ops now wat ok; say games brb now there; join dev
+dami: say help; leave games; say dev lgtm rollback lunch nice; say random rollback it ship; like dami; leave help
+rielan: say dev hi nice; join help; say help; join random
+orri: say ops hi there wat; shout lobby hey; say music lgtm brb; join games
+supo: say ops now; say random; say; join dev; join ops; shout lobby hey
+anto: like lorian; join help; join games; say lobby; join help
+sulomi: leave help; say music wat there; dance; join; say ops hi deploy rollback; join music
+orelra: join dev; join games; like orelra; say dev
+damiri: join music; say music ship ok nice nice hi; say; join ops; say dev
+ornene: join games; say games; join ops; say games ship there ok there; say games there; say help there it hi
+rane: say games wat there lunch; join dev; say music lgtm nice coffee; join music; join random
+daanto: join dev; join random; leave dev; join music
+daloka: like sukari; say ops lgtm lgtm there now ok; leave ops; join dev; say dev hi lunch
+pozeri: join; like lolori; join games; kick anrilo; say games nice hi coffee; join dev
+raan: say random rollback coffee; leave lobby; kick anvimi; like anpo; say ops there now lgtm lgtm lgtm
+anmi: say games coffee lgtm brb rollback; join; join random; join; join random
+losusu: join music; say games brb deploy wat rollback deploy; join games
+povira: leave random; say help wat now coffee; like lokapo; join dev
+anmida: say; join games; leave games; join music; join dev
+riorka: say music now; say dev there ok; join music; say music; like orkari; like rapovi
+rapo: like toorri; leave help; leave games; like lodada
+danesu: say games nice lunch there lunch; join games; say dev there there rollback there hi; say games there lunch ok wat; join music
+poka: say games deploy lunch brb; say dev lunch brb rollback hi; say lobby there brb wat it deploy; join
+ankasu: like elsumi; shout lobby hey; join lobby; dance; join ops
+elkael: say ops lgtm deploy coffee deploy now; say ops wat; leave games; say random lunch hi ship now brb
+ananor: leave music; join help; like viorsu; say help; leave dev; join ops
+ansu: join lobby; say lobby lgtm there coffee there; like mineor; say lobby rollback; leave lobby; join lobby
+misuda: join games; leave games; like kavize; leave random; dance
+orsumi: say games it; say games brb there; join ops; dance; dance; kick elri
+suan: like orpo; join help; say; join lobby
+mineor: say ops; like mikaze; say random; leave dev; say ops deploy
+mida: say dev lunch deploy; join music; join music; join; say music lgtm coffee
+kavito: say ops brb it lgtm coffee; join music; leave music
+daviel: kick orsumi; join random; say random lgtm ok brb; join random; join games
+rael: join random; join music; say random; say random now now nice brb
+sura: join lobby; say lobby rollback; join random; say help ok; join lobby; join lobby
+kavi: leave dev; say random; join; say random hi deploy; join help
+suelda: join lobby; say lobby deploy it it; join music; say dev brb; say games ship lunch nice brb rollback; join music
+dasuto: join; say games rollback lgtm ship ship coffee; say games rollback now rollback; say music brb deploy wat brb brb; join help
+oran: kick radaor; say random hi; say help brb there it it
+lorian: say ops; leave games; leave dev; shout lobby hey
+povi: kick kalomi; join games; join games; like misuze; join dev
+miravi: say; join music; join random; say music there deploy it
+ormi: say ops ship now lunch; like loze; say games rollback ship; join games; shout lobby hey
+lonera: join random; join dev; leave help; like rida
+rari: shout lobby hey; say random it coffee rollback; leave games; say lobby coffee now lunch; join ops; shout lobby hey
+mior: join random; say random coffee coffee; say random
+poorel: like elda; join ops; say lobby wat hi; join music
+daze: join help; join music; dance; say music
+dato: join random; like anpoor; say random rollback deploy rollback; join music; say random it lgtm it
+damisu: say music lunch coffee it there; say music hi hi ok ship hi; join random; like rirapo; join music; join dev
+loanda: join; say games brb; join help; join lobby
+danelo: say ops wat it brb lunch; dance; say help; like pomira; say lobby it; say games rollback
+loor: join ops; join help; say help hi; like pora
+neel: join; join music; like kasu; join; join; join
+kaan: like orpovi; join random; say random deploy lgtm it now lunch; join
+kadavi: like zeanra; join games; join dev
+loelra: shout lobby hey; say ops nice hi nice rollback; like orzelo; join lobby; join help; join ops
+ritoor: join dev; say music rollback brb lgtm deploy now; say dev hi; say dev; join random; say random
+anpo: leave music; say games ok it hi coffee deploy; like poripo; say ops; say help ok
+posu: shout lobby hey; say dev lunch; leave music; join lobby
+risura: like pozelo; like netosu; like eltoor; join random; shout lobby hey
+mianne: join music; join ops; shout lobby hey
+polopo: say ops brb hi there lgtm; say help rollback brb there lunch; leave random
+orzelo: like lori; join lobby; say lobby hi coffee nice rollback nice; say lobby hi coffee ok hi; shout lobby hey; like vipo
+orrika: say ops; join lobby; say lobby it brb; say lobby coffee there lunch now
+raelpo: join lobby; join help; say random rollback
+riorvi: join dev; say dev there hi; like elrito; join
+pozelo: say dev there nice; say ops lgtm nice deploy brb; leave random
+poze: join dev; say dev wat coffee ship hi; join lobby
+antori: like ripo; join dev; say lobby ok; say dev wat now brb; like orlo
+ello: like ello; join; say lobby ok
+dasulo: like vidael; join dev; join music; kick orrasu
+ranemi: leave dev; join games; say games lunch brb; say games
+neda: say games there; join help; say help rollback deploy now ship
+oranne: join lobby; join random; like damito; like miraka; say lobby lgtm it there lgtm
+lori: join games; join games; say games there ship hi; say games
+miorri: say ops; join games; say games now it it ok; dance; say games deploy coffee wat
+kaelel: like ornene; say music lunch; leave dev; say lobby lgtm brb; join music; like neel
+elkavi: join music; say music; say dev lgtm ok
+raorze: shout lobby hey; say lobby coffee; join dev; join music
+suanan: say music; join games; join lobby; say lobby lgtm now; say lobby ok ship
+sune: join help; say random nice; join music
+lozera: say ops wat; dance; like poorel
+poneel: join ops; say ops lgtm; join dev; join help; join help; say help
+anviri: join dev; kick zera; say lobby coffee nice it there; join music; join games
+supoan: say games brb it there it; leave games; leave dev; like daelel; like zekato
+anka: say ops lgtm wat hi there nice; dance; kick neka; join games; leave games
+mivior: like orsuka; say lobby hi now it nice there; join games; like ananor; say games now
+anvi: say lobby lgtm; say dev deploy; say music; say music lgtm ship wat ok deploy
+rivi: join ops; say ops brb now; leave help; join music
+poan: join ops; say dev; say ops ok brb; join help; say ops rollback
+mika: join games; leave ops; join games
+rara: say music there ok ship brb; say lobby; leave help; join games
+orlo: join random; join; like raan; say random
+lolori: like netolo; like viorsu; kick sulovi; like anne; like lovi
+elmilo: say help ship; say lobby brb lunch it ok; join music; say music; like rael; shout lobby hey
+neorvi: join ops; like eldane; join dev; join dev; say ops coffee deploy coffee rollback hi
+neorra: leave help; say dev deploy coffee lunch; like anne; say music; say games it now ok
+orzemi: say music there lunch it; say dev deploy now deploy lgtm nice; join; leave help; join random
+mitoto: say random lgtm nice ship; join random; say random wat wat brb; leave dev; say lobby wat lgtm; leave music
+orvimi: join music; kick elmi; say music hi coffee; like suri; join ops; join dev
+daoran: say random ok; say help; join lobby; join
+lotoel: say lobby; join games; join ops; join; join ops; like ansu
+anor: like zeneel; say ops wat lgtm there rollback it; leave music
+ortoor: join dev; join games; say dev it wat
+nene: say ops lunch wat ok; join music; dance; like kapo; join music
+neneka: like neneka; say dev coffee deploy deploy lgtm ok; say lobby ship ship rollback; say games wat ship lunch rollback; like sulovi
+neor: dance; like vianri; join games; say games coffee lgtm nice; join; leave games
+ripo: leave dev; leave help; say random it hi deploy
+anmian: say dev lgtm there hi; join music; leave music
+loan: join music; like zedael; like pone; like elkavi
+orka: leave ops; like nevian; say ops; join music; say music lgtm it wat it; kick daan
+ananto: say help there nice lunch ok hi; join random; join; leave random
+dakada: leave dev; join music; join ops; join random; dance
+nevian: join; say random there brb coffee; like kaoran
+loto: say music hi hi there hi; join music; like raorpo; join help; dance
+elmiel: dance; say help there; join dev; join dev; say dev brb nice hi nice lgtm; say dev coffee
+kaor: join ops; like anka; say ops wat lgtm nice lgtm; leave games; join help; say help
+kalo: like kazemi; like popoda; say help brb lgtm now; leave lobby; kick rianan
+elda: like mida; leave games; say ops; like miorri; like misuze; like riorto
+elrito: say help nice lunch it there there; leave ops; like rarari; say random wat nice ship it lgtm; say random now ok brb nice; like vilo
+rarito: join random; like suneka; say random rollback deploy ship nice; join lobby
+riralo: join music; like ortoor; say music deploy nice brb wat
+neka: say random it; say; say
+misupo: say games ship lgtm hi deploy lgtm; like viorri; join random; say; join random
+sulovi: like suor; say games coffee rollback; say random deploy ship; join help; join music
+kazeor: join games; say games now nice now there it; join dev; shout lobby hey
+anpoor: like lorian; say games lunch ship there; say games lgtm; join lobby; join random
+oror: say random lunch brb; like riorto; dance; say music nice coffee brb brb lunch; join games
+nean: join music; like anviri; say music there ok lgtm coffee coffee; join help; join lobby; leave help
+riel: say random deploy ok deploy coffee; say games nice; say lobby there lunch
+sumira: say random deploy nice; say help; leave games
+nenene: join ops; join music; say; kick suda; say dev it
+dane: say random wat ship nice wat lgtm; say games; leave help; say music deploy nice hi hi; say ops deploy coffee; like dane
+datosu: shout lobby hey; say dev ok wat; join dev; say; say dev coffee lgtm brb rollback coffee
+kael: say games wat nice lgtm brb; join music; join lobby
+nesulo: join dev; join music; leave lobby; say dev coffee hi brb; like pomi
+anvilo: join ops; join help; like kari
+ansuda: join ops; say ops brb rollback deploy deploy; leave ops
+popo: say dev it ok coffee hi now; like lomi; join help
+anri: join; say games ok nice brb rollback; say music nice deploy; say ops now
+daan: join lobby; say lobby rollback rollback now there now; say lobby; like kaka; say; say lobby ship
+nerito: dance; leave random; join games
+misuze: shout lobby hey; join games; say games ok
+ortosu: leave music; say games; say help deploy it ship nice brb; join random; say random ok lgtm now
+miloda: like neorra; say games lgtm rollback; say dev brb lunch lunch lunch
+polo: leave music; say music; dance
+poelor: leave music; like rizeto; join random; say random deploy lunch brb it; join dev
+lovilo: join lobby; say lobby ship ship it lgtm rollback; leave lobby; say; like rize
+darami: say lobby rollback; say help wat; say help lgtm; say music
+suel: like dapo; join dev; say dev ship rollback wat nice hi; join games; join random
+poraan: leave music; say help rollback now nice; join; shout lobby hey; say random wat coffee it ok; like poze
+"""
+output = """
+rooms
+dev members=70 messages=37 words=100
+games members=74 messages=37 words=92
+help members=57 messages=19 words=36
+lobby members=63 messages=32 words=94
+music members=77 messages=33 words=72
+ops members=60 messages=23 words=49
+random members=72 messages=31 words=74
+users
+anan said=2 rejected=1 likes=0
+ananor said=1 rejected=0 likes=1
+ananto said=0 rejected=2 likes=0
+anda said=2 rejected=2 likes=1
+andaan said=0 rejected=4 likes=0
+andapo said=1 rejected=1 likes=0
+andasu said=0 rejected=2 likes=0
+anel said=0 rejected=2 likes=1
+anelda said=0 rejected=2 likes=1
+anka said=0 rejected=3 likes=1
+ankasu said=0 rejected=2 likes=0
+ankato said=2 rejected=0 likes=0
+anlo said=1 rejected=0 likes=0
+anmi said=0 rejected=3 likes=0
+anmian said=0 rejected=1 likes=0
+anmida said=0 rejected=1 likes=0
+anmior said=0 rejected=3 likes=0
+anne said=1 rejected=0 likes=2
+annelo said=0 rejected=2 likes=0
+anneto said=0 rejected=0 likes=0
+anor said=0 rejected=1 likes=0
+anorpo said=0 rejected=3 likes=1
+anpo said=0 rejected=3 likes=1
+anpoor said=0 rejected=2 likes=2
+anri said=0 rejected=4 likes=0
+anrilo said=0 rejected=2 likes=0
+ansu said=2 rejected=0 likes=1
+ansuda said=1 rejected=0 likes=1
+ansumi said=0 rejected=4 likes=0
+ansuvi said=2 rejected=0 likes=0
+anto said=0 rejected=1 likes=0
+antoor said=0 rejected=1 likes=0
+antori said=1 rejected=1 likes=0
+anvi said=0 rejected=4 likes=2
+anvilo said=0 rejected=0 likes=0
+anvimi said=0 rejected=2 likes=0
+anviri said=0 rejected=2 likes=1
+anze said=0 rejected=4 likes=0
+daan said=3 rejected=1 likes=0
+daanel said=0 rejected=2 likes=0
+daanto said=0 rejected=0 likes=2
+dada said=1 rejected=1 likes=1
+dadael said=0 rejected=3 likes=1
+dadari said=0 rejected=1 likes=1
+dael said=0 rejected=4 likes=0
+daelel said=0 rejected=3 likes=3
+dakada said=0 rejected=1 likes=0
+daloka said=1 rejected=1 likes=1
+dami said=0 rejected=4 likes=0
+damipo said=1 rejected=1 likes=1
+damiri said=1 rejected=2 likes=0
+damisu said=0 rejected=2 likes=0
+damito said=0 rejected=2 likes=1
+dane said=0 rejected=5 likes=0
+danelo said=0 rejected=5 likes=0
+danesu said=1 rejected=2 likes=0
+daor said=1 rejected=2 likes=0
+daoran said=0 rejected=3 likes=0
+daorda said=2 rejected=0 likes=1
+dapo said=0 rejected=3 likes=2
+dapora said=0 rejected=3 likes=0
+darami said=0 rejected=4 likes=0
+dari said=2 rejected=1 likes=0
+darira said=1 rejected=0 likes=0
+dariri said=1 rejected=0 likes=0
+dasulo said=0 rejected=1 likes=0
+dasuto said=0 rejected=4 likes=1
+dato said=2 rejected=0 likes=1
+datomi said=1 rejected=0 likes=0
+datone said=1 rejected=1 likes=0
+datosu said=1 rejected=3 likes=0
+datoze said=1 rejected=1 likes=0
+daviel said=1 rejected=1 likes=0
+davize said=2 rejected=0 likes=0
+daze said=1 rejected=1 likes=0
+dazelo said=0 rejected=3 likes=0
+elda said=0 rejected=1 likes=2
+eldane said=1 rejected=1 likes=1
+elkael said=0 rejected=3 likes=0
+elkalo said=1 rejected=2 likes=0
+elkavi said=1 rejected=1 likes=1
+ello said=0 rejected=3 likes=0
+ellora said=1 rejected=3 likes=1
+ellori said=0 rejected=4 likes=0
+elmi said=1 rejected=3 likes=0
+elmiel said=2 rejected=2 likes=0
+elmilo said=1 rejected=3 likes=0
+elne said=0 rejected=4 likes=0
+elorri said=1 rejected=0 likes=1
+elorvi said=1 rejected=2 likes=0
+elpo said=0 rejected=2 likes=1
+elpolo said=4 rejected=0 likes=0
+elpoze said=0 rejected=1 likes=0
+elri said=1 rejected=1 likes=1
+elrida said=0 rejected=2 likes=1
+elrika said=0 rejected=1 likes=0
+elrito said=0 rejected=3 likes=1
+elsumi said=0 rejected=0 likes=1
+elsune said=1 rejected=1 likes=1
+elsupo said=1 rejected=0 likes=1
+elto said=1 rejected=2 likes=0
+eltoor said=2 rejected=1 likes=2
+elvi said=1 rejected=0 likes=1
+elvika said=1 rejected=2 likes=1
+elvira said=1 rejected=3 likes=0
+elze said=0 rejected=1 likes=0
+elzelo said=0 rejected=0 likes=0
+kaan said=1 rejected=1 likes=1
+kada said=0 rejected=2 likes=0
+kadato said=2 rejected=1 likes=0
+kadavi said=0 rejected=0 likes=0
+kadaze said=0 rejected=1 likes=1
+kael said=0 rejected=1 likes=1
+kaelel said=0 rejected=2 likes=0
+kaelne said=1 rejected=0 likes=0
+kaelpo said=0 rejected=3 likes=0
+kaka said=0 rejected=4 likes=1
+kalo said=0 rejected=2 likes=0
+kaloka said=1 rejected=1 likes=1
+kalomi said=0 rejected=1 likes=0
+kaloto said=1 rejected=0 likes=0
+kanera said=0 rejected=1 likes=0
+kaor said=2 rejected=0 likes=2
+kaoran said=1 rejected=1 likes=1
+kapo said=1 rejected=0 likes=1
+kara said=0 rejected=0 likes=1
+kari said=0 rejected=2 likes=1
+karira said=2 rejected=0 likes=0
+kasu said=0 rejected=1 likes=1
+kasuor said=0 rejected=1 likes=1
+kato said=0 rejected=2 likes=1
+kavi said=0 rejected=3 likes=0
+kaviri said=0 rejected=1 likes=1
+kavito said=0 rejected=1 likes=0
+kavize said=1 rejected=2 likes=2
+kaze said=2 rejected=0 likes=0
+kazemi said=1 rejected=1 likes=3
+kazeor said=1 rejected=1 likes=0
+loan said=0 rejected=0 likes=0
+loanda said=0 rejected=2 likes=0
+loanra said=0 rejected=0 likes=0
+loda said=0 rejected=0 likes=0
+lodada said=0 rejected=1 likes=1
+lodavi said=1 rejected=3 likes=0
+loel said=1 rejected=1 likes=0
+loello said=1 rejected=1 likes=0
+loelmi said=0 rejected=3 likes=0
+loelra said=0 rejected=2 likes=2
+lokapo said=0 rejected=2 likes=1
+lolo said=0 rejected=4 likes=0
+lolori said=0 rejected=1 likes=1
+lolovi said=1 rejected=2 likes=2
+lomi said=0 rejected=2 likes=1
+lomiel said=0 rejected=3 likes=0
+lone said=0 rejected=1 likes=0
+lonera said=0 rejected=0 likes=2
+loor said=1 rejected=0 likes=0
+lori said=2 rejected=0 likes=2
+lorian said=0 rejected=2 likes=2
+lorilo said=0 rejected=3 likes=0
+losu said=0 rejected=0 likes=0
+losura said=0 rejected=2 likes=0
+losusu said=0 rejected=1 likes=0
+loto said=0 rejected=2 likes=1
+lotoel said=0 rejected=2 likes=0
+lotoor said=0 rejected=1 likes=0
+lovi said=1 rejected=0 likes=1
+lovilo said=1 rejected=1 likes=0
+lovine said=0 rejected=1 likes=0
+lovito said=0 rejected=2 likes=0
+loze said=0 rejected=1 likes=3
+lozera said=0 rejected=2 likes=0
+mianka said=2 rejected=2 likes=0
+mianne said=0 rejected=1 likes=0
+mida said=1 rejected=2 likes=1
+miel said=0 rejected=3 likes=1
+mika said=0 rejected=0 likes=0
+mikada said=0 rejected=0 likes=0
+mikael said=0 rejected=2 likes=1
+mikaze said=0 rejected=1 likes=1
+milo said=1 rejected=1 likes=0
+miloda said=0 rejected=2 likes=0
+mimi said=0 rejected=3 likes=0
+mimisu said=0 rejected=2 likes=1
+mimize said=0 rejected=3 likes=0
+mine said=2 rejected=0 likes=0
+mineor said=0 rejected=3 likes=1
+mineze said=1 rejected=2 likes=0
+mior said=2 rejected=0 likes=1
+miorda said=0 rejected=2 likes=1
+miorri said=2 rejected=2 likes=1
+mipo said=0 rejected=3 likes=0
+mira said=0 rejected=1 likes=0
+miraka said=0 rejected=1 likes=2
+mirasu said=0 rejected=1 likes=1
+miravi said=1 rejected=1 likes=0
+misuda said=0 rejected=1 likes=0
+misulo said=0 rejected=2 likes=0
+misupo said=0 rejected=2 likes=0
+misuto said=0 rejected=2 likes=0
+misuze said=1 rejected=1 likes=2
+mitoor said=2 rejected=1 likes=0
+mitoto said=1 rejected=2 likes=0
+mivi said=0 rejected=2 likes=0
+mivior said=1 rejected=1 likes=0
+mize said=1 rejected=2 likes=0
+nean said=1 rejected=0 likes=1
+neanan said=0 rejected=2 likes=2
+neda said=1 rejected=1 likes=0
+neel said=0 rejected=4 likes=1
+neelri said=1 rejected=0 likes=0
+neka said=0 rejected=3 likes=0
+nene said=0 rejected=2 likes=0
+neneka said=0 rejected=4 likes=0
+nenene said=0 rejected=3 likes=0
+neor said=1 rejected=2 likes=0
+neorra said=0 rejected=3 likes=2
+neorvi said=1 rejected=0 likes=0
+nepopo said=0 rejected=1 likes=0
+nera said=0 rejected=1 likes=1
+nerada said=0 rejected=1 likes=0
+neralo said=0 rejected=3 likes=0
+nerari said=0 rejected=3 likes=1
+neri said=0 rejected=1 likes=0
+nerito said=0 rejected=1 likes=1
+nesu said=0 rejected=2 likes=0
+nesulo said=1 rejected=0 likes=0
+nesuor said=0 rejected=1 likes=0
+nesuze said=0 rejected=2 likes=0
+neto said=1 rejected=0 likes=0
+netolo said=0 rejected=2 likes=1
+netomi said=0 rejected=3 likes=0
+netosu said=0 rejected=0 likes=1
+netoto said=0 rejected=2 likes=0
+nevi said=0 rejected=2 likes=3
+nevian said=0 rejected=2 likes=1
+nevito said=1 rejected=3 likes=0
+neze said=1 rejected=3 likes=1
+nezeda said=2 rejected=2 likes=0
+oran said=0 rejected=3 likes=0
+oranne said=1 rejected=0 likes=0
+orda said=0 rejected=2 likes=1
+ordapo said=0 rejected=1 likes=0
+orel said=0 rejected=2 likes=1
+orelra said=1 rejected=1 likes=2
+orka said=1 rejected=2 likes=0
+orkada said=1 rejected=1 likes=0
+orkari said=0 rejected=2 likes=1
+orlo said=1 rejected=1 likes=3
+ormi said=0 rejected=3 likes=0
+ormimi said=1 rejected=1 likes=0
+orneda said=1 rejected=0 likes=0
+ornemi said=0 rejected=1 likes=0
+ornene said=3 rejected=1 likes=1
+oror said=0 rejected=3 likes=0
+orpo said=0 rejected=2 likes=4
+orpoda said=0 rejected=1 likes=0
+orpovi said=0 rejected=1 likes=2
+orrane said=0 rejected=1 likes=1
+orraor said=0 rejected=4 likes=0
+orrasu said=1 rejected=1 likes=0
+orri said=0 rejected=3 likes=0
+orrian said=0 rejected=3 likes=1
+orrida said=0 rejected=1 likes=0
+orrika said=2 rejected=1 likes=2
+orrisu said=0 rejected=3 likes=0
+orsu said=1 rejected=1 likes=2
+orsuka said=0 rejected=0 likes=1
+orsumi said=0 rejected=5 likes=0
+orto said=1 rejected=0 likes=0
+ortoor said=1 rejected=0 likes=1
+ortosu said=1 rejected=2 likes=0
+orvimi said=1 rejected=1 likes=0
+orzeda said=2 rejected=2 likes=0
+orzelo said=2 rejected=1 likes=4
+orzemi said=0 rejected=3 likes=0
+poan said=2 rejected=1 likes=0
+poanne said=0 rejected=2 likes=1
+podael said=1 rejected=1 likes=0
+poel said=1 rejected=0 likes=0
+poelor said=1 rejected=0 likes=0
+poelpo said=1 rejected=1 likes=0
+poka said=0 rejected=4 likes=0
+pokalo said=0 rejected=3 likes=0
+polo said=0 rejected=2 likes=0
+polopo said=0 rejected=2 likes=0
+poloze said=0 rejected=4 likes=0
+pomi said=1 rejected=1 likes=2
+pomira said=0 rejected=3 likes=1
+pone said=2 rejected=2 likes=1
+poneel said=2 rejected=0 likes=0
+ponera said=0 rejected=3 likes=0
+poor said=0 rejected=2 likes=0
+poorel said=0 rejected=1 likes=1
+popo said=0 rejected=1 likes=0
+popoan said=0 rejected=3 likes=0
+popoda said=1 rejected=0 likes=1
+pora said=0 rejected=4 likes=1
+poraan said=0 rejected=4 likes=0
+poripo said=0 rejected=1 likes=1
+porize said=0 rejected=1 likes=1
+posu said=0 rejected=2 likes=0
+poto said=0 rejected=1 likes=0
+povi said=0 rejected=1 likes=1
+povira said=0 rejected=1 likes=0
+poze said=1 rejected=0 likes=3
+pozeel said=0 rejected=3 likes=0
+pozelo said=0 rejected=2 likes=1
+pozeri said=1 rejected=2 likes=0
+raan said=0 rejected=3 likes=1
+raanor said=0 rejected=3 likes=1
+raanri said=1 rejected=1 likes=0
+rada said=0 rejected=0 likes=0
+radane said=1 rejected=1 likes=0
+radaor said=2 rejected=0 likes=0
+rael said=2 rejected=0 likes=1
+raelpo said=0 rejected=1 likes=0
+raelri said=1 rejected=1 likes=0
+rakaka said=2 rejected=1 likes=1
+ralo said=1 rejected=2 likes=0
+raloel said=4 rejected=0 likes=1
+rami said=0 rejected=1 likes=0
+rane said=0 rejected=2 likes=1
+ranemi said=2 rejected=0 likes=0
+ranesu said=0 rejected=2 likes=0
+raor said=0 rejected=2 likes=0
+raorpo said=0 rejected=3 likes=1
+raorri said=0 rejected=3 likes=0
+raorze said=0 rejected=2 likes=0
+rapo said=0 rejected=0 likes=0
+rapovi said=1 rejected=1 likes=1
+rara said=0 rejected=2 likes=0
+rarari said=0 rejected=3 likes=1
+rari said=0 rejected=4 likes=0
+rarilo said=0 rejected=4 likes=0
+rarito said=1 rejected=0 likes=1
+rato said=1 rejected=1 likes=0
+ratoze said=0 rejected=1 likes=1
+ravida said=0 rejected=2 likes=1
+ravisu said=0 rejected=2 likes=0
+ravivi said=1 rejected=0 likes=1
+raze said=2 rejected=1 likes=0
+rian said=1 rejected=0 likes=0
+rianan said=0 rejected=2 likes=0
+rianor said=1 rejected=0 likes=0
+rida said=0 rejected=2 likes=2
+ridami said=0 rejected=2 likes=0
+riel said=0 rejected=3 likes=1
+rielan said=1 rejected=1 likes=0
+rimi said=0 rejected=1 likes=0
+rimiel said=1 rejected=1 likes=0
+rimine said=3 rejected=1 likes=0
+rine said=1 rejected=0 likes=0
+rior said=1 rejected=0 likes=0
+riorka said=1 rejected=2 likes=0
+riorto said=0 rejected=0 likes=2
+riorvi said=1 rejected=1 likes=0
+ripo said=0 rejected=1 likes=1
+ripone said=0 rejected=0 likes=0
+riralo said=1 rejected=0 likes=1
+rirapo said=1 rejected=1 likes=1
+riraze said=1 rejected=1 likes=0
+riri said=0 rejected=2 likes=0
+ririra said=2 rejected=0 likes=0
+risura said=0 rejected=1 likes=2
+rito said=0 rejected=1 likes=0
+ritoor said=3 rejected=1 likes=0
+ritora said=1 rejected=0 likes=0
+ritosu said=0 rejected=1 likes=1
+ritovi said=0 rejected=0 likes=0
+rivi said=1 rejected=0 likes=0
+riviri said=0 rejected=5 likes=0
+rize said=0 rejected=1 likes=2
+rizepo said=1 rejected=1 likes=0
+rizeto said=0 rejected=1 likes=1
+suan said=0 rejected=1 likes=0
+suanan said=2 rejected=1 likes=0
+suda said=1 rejected=1 likes=1
+sudalo said=0 rejected=2 likes=1
+suel said=1 rejected=0 likes=0
+suelda said=1 rejected=2 likes=0
+suka said=1 rejected=1 likes=0
+sukari said=0 rejected=0 likes=1
+sulo said=0 rejected=3 likes=0
+sulomi said=0 rejected=4 likes=0
+sulora said=1 rejected=0 likes=0
+sulovi said=0 rejected=2 likes=1
+sumi said=0 rejected=3 likes=0
+sumira said=0 rejected=2 likes=0
+sune said=0 rejected=1 likes=0
+suneel said=1 rejected=1 likes=0
+suneka said=0 rejected=1 likes=1
+suneto said=1 rejected=2 likes=0
+suor said=0 rejected=1 likes=3
+suorvi said=3 rejected=1 likes=1
+suorze said=0 rejected=0 likes=0
+supo said=0 rejected=4 likes=0
+supoan said=0 rejected=1 likes=0
+sura said=1 rejected=1 likes=1
+surari said=0 rejected=3 likes=0
+suravi said=0 rejected=0 likes=2
+suri said=0 rejected=0 likes=1
+surian said=0 rejected=0 likes=1
+susuan said=0 rejected=0 likes=1
+susuri said=0 rejected=0 likes=1
+suto said=0 rejected=0 likes=1
+suvi said=0 rejected=0 likes=1
+todael said=0 rejected=0 likes=1
+tomi said=0 rejected=0 likes=1
+tomine said=0 rejected=0 likes=1
+toor said=0 rejected=0 likes=1
+toorri said=0 rejected=0 likes=1
+topo said=0 rejected=0 likes=1
+toto said=0 rejected=0 likes=1
+toze said=0 rejected=0 likes=1
+tozevi said=0 rejected=0 likes=1
+vianka said=0 rejected=0 likes=1
+vianri said=0 rejected=0 likes=1
+vidael said=0 rejected=0 likes=1
+viel said=0 rejected=0 likes=1
+vielda said=0 rejected=0 likes=1
+vilo said=0 rejected=0 likes=2
+vinelo said=0 rejected=0 likes=1
+viorri said=0 rejected=0 likes=1
+viorsu said=0 rejected=0 likes=3
+viorze said=0 rejected=0 likes=1
+vipo said=0 rejected=0 likes=2
+viraan said=0 rejected=0 likes=1
+viripo said=0 rejected=0 likes=1
+virivi said=0 rejected=0 likes=1
+vitovi said=0 rejected=0 likes=1
+vivi said=0 rejected=0 likes=1
+vizeel said=0 rejected=0 likes=1
+zeanra said=0 rejected=0 likes=1
+zeda said=0 rejected=0 likes=1
+zedael said=0 rejected=0 likes=1
+zedara said=0 rejected=0 likes=1
+zekada said=0 rejected=0 likes=2
+zekato said=0 rejected=0 likes=1
+zelora said=0 rejected=0 likes=1
+zemiel said=0 rejected=0 likes=2
+zeneel said=0 rejected=0 likes=3
+zesu said=0 rejected=0 likes=1
+zeto said=0 rejected=0 likes=2"""
+
+[[hidden]]
+input = """
+kamize: join; join random; leave random; join help; say help; say help brb ok it
+neorka: join random; say random it ok; say random lunch wat now deploy
+mira: join music; join random; say random
+nera: join games; say help; join lobby; like tozeka
+kavian: join random; say random lgtm lgtm coffee lgtm rollback; join lobby; say random hi lgtm lunch coffee; like raelri
+damiri: leave dev
+oranel: join help; join music; like posu; say music nice coffee ship nice wat; say music hi
+nerine: dance; like rineka; say music; like rapo; leave lobby; like davi
+rakane: join music; like ratosu; say help nice lunch
+suelra: leave ops; say games coffee lunch; join
+pora: join lobby
+davi: dance; like zelora
+pokaze: say dev nice ship coffee; like raan; say dev; say games now there hi brb
+lolo: say music brb rollback; join; join help
+rane: say lobby
+lora: say dev lgtm hi nice; like rapo; say ops nice brb now nice coffee; say music it
+anra: say help nice it lunch there; say music brb ship nice ok now; join ops; join games
+orsumi: say games now coffee rollback coffee; join music; kick poka; join ops; say music rollback; say ops now deploy
+antoor: join games; join help; say help it
+daka: say random lgtm; say games coffee it lgtm now; say music ship; say games hi it coffee deploy lunch; leave dev
+poka: leave dev; say lobby; join lobby
+sunesu: join help; join lobby
+rapoel: leave help; say music lunch now nice; say ops coffee
+orsu: say ops
+posune: join music; say random ok; dance; join music; join help; join random
+orneri: say games; say games lunch
+nelori: join random; join dev; join games; kick orvi; shout lobby hey
+orpoze: leave games
+milolo: say games ok brb; join lobby; say lobby
+kasu: join help; say dev hi wat lgtm; say help coffee wat it nice; say help ok nice rollback ok; like loan; like zesuan
+riorsu: join music; say music there rollback lgtm
+sumior: join; say random deploy ok wat brb deploy; say lobby lunch hi ship
+rato: leave lobby; join games; say dev ship brb; like orsu
+kaanda: say games lgtm lgtm nice there; like rineka; join games; join music; leave random; join help
+mivira: leave music; leave ops; join random; join random
+dazeto: like zeralo; leave ops
+posu: say ops ship nice; like dakada; leave help
+neloda: leave random; like miri
+suel: say music rollback rollback; join ops; join ops; shout lobby hey; say ops lgtm rollback
+rizeka: join games
+rineda: join random; say random now hi wat; say random lunch brb it nice; say random there lunch brb brb brb; like toloan
+darara: leave lobby
+porato: say dev now hi; say ops there; join; join ops; join lobby; join
+miri: join help; say help it lunch nice lunch now; like sulo
+anpo: say music brb lgtm; like anpo; say music deploy
+orel: shout lobby hey; leave games; leave lobby; say games ok wat ship now; leave random; join dev
+lodapo: join lobby; leave music; say lobby lunch coffee deploy hi; join; join ops; like dakada
+mior: say help ok rollback rollback there; like anorze; say help brb lunch hi lunch; kick elor; like neorra; leave games
+dadapo: say ops there hi wat lunch ok; like radara; say ops
+mirize: like zetora; say dev there coffee lgtm; say lobby; say ops hi deploy brb; leave help
+ritori: say lobby; join games; like zeka; join lobby
+riloka: say games wat there there lgtm it
+sukada: like neda
+miel: say lobby nice it brb there
+suka: join random; join music; say; join music; leave music
+katosu: say help it it ship coffee
+sukato: join help
+daan: leave dev; like vielel
+midaze: like dakada; say help deploy hi rollback there
+lotoze: join ops; say random hi wat lgtm ok; leave ops; like viorra; join music; kick nepo
+dari: say random there nice; leave lobby; kick neri; say ops ship wat it lunch; say help ship rollback hi lunch
+nepo: join; join ops; like nepo; like miri; like katora; say games lunch coffee there hi
+nean: join; say games deploy rollback; like zeelpo; join random; say random
+poorto: join games; say games wat rollback ship lgtm there; say games; like torivi
+orze: say help hi lunch brb ship; join lobby; like orze; like orze; like orlora
+ratosu: join dev; say dev; say dev lgtm lgtm lunch lgtm now; join random; say dev lgtm now ship ok there
+ririka: say music now deploy; leave help
+raor: say help brb ship
+dami: like dami
+karisu: like vianor; leave random; leave random; say random brb deploy coffee lgtm; say music lgtm it; say dev there lunch nice
+elneor: join dev; like tomi; join
+miloto: say; say ops lunch brb ship there; leave music; say random wat deploy now brb brb; join lobby
+orne: say random there it ok deploy now; say games rollback lunch hi rollback; say lobby ok
+orriri: say music; join random
+milo: like suan
+pokada: say help now coffee nice; dance; join ops; join music; say ops rollback ship coffee it hi; leave ops
+mimivi: say lobby nice nice brb it; join lobby
+surira: say ops lgtm hi lgtm brb; leave dev; say dev ship ship; leave games; say ops coffee coffee
+poorne: say ops
+rimito: join music
+elanvi: leave games; say music lunch it now lgtm; join games; join lobby; join help; say games it
+elto: say lobby; say ops coffee coffee; join random; like elto
+mito: say ops lunch hi now
+lopoze: say music lunch; say lobby brb coffee; join music; say music coffee; say music it wat; say music brb wat
+elda: kick midaan
+rineka: join lobby; say lobby; join games; join music
+riorto: leave music; like radalo; say; say ops; join games
+ripo: say help ok coffee rollback nice deploy; say dev rollback lgtm wat hi brb; join help
+porine: dance; join ops; say ops hi now there coffee
+kamiri: say lobby lgtm; say games deploy; like posu
+raanto: say ops lgtm lunch lunch; leave music; say; join random; shout lobby hey
+poor: say music nice; join music; say music; join dev; join help; leave music
+neorra: leave games; say music; join dev
+nevi: join dev; say random wat nice coffee it; join games; dance; join lobby
+kaan: say ops it hi now; join lobby; join music
+pototo: say games wat lgtm it coffee; join ops; leave help
+poto: say games; say help; say help rollback now nice brb; like raor
+riorvi: shout lobby hey; leave games
+anvi: say games hi wat rollback; join
+anorze: leave music; say music hi
+anneda: like rizeze; say games deploy wat brb there now; say ops brb there ship there wat; say random it; join; join ops
+rasu: say dev lunch now ok coffee wat; like damito
+ormi: say dev rollback hi coffee coffee; join dev
+elra: say dev wat; like loto
+nene: say random lgtm there lunch lgtm; leave lobby; join dev; leave dev; like nene; say lobby deploy ok
+orelne: join ops; say ops lunch ship; join help; say lobby coffee
+daor: say lobby it
+anpora: like anpora
+kakaor: like orsu; leave music; leave ops; join help; like anka; leave help
+misu: join music
+anpoel: say; join music; join lobby; say music rollback wat coffee ship
+dalo: say help rollback lgtm there ship; like tonean
+anka: say help wat; dance
+davilo: leave music; join ops; join games; say games; like elka
+elan: join random; say random ship; say random it
+risu: say ops ok ship lunch ship ship; like daanka; say random hi brb rollback; leave dev; join help; say help
+suri: say help there ok brb lunch; say dev lunch wat ok coffee; say; join random; like rapoel
+loor: like rineda
+dara: leave random
+riel: leave dev; say help ok wat hi
+elzevi: say music coffee coffee nice coffee brb; say; say help lunch ok wat lunch lgtm
+mirito: say dev lunch; like mipo; say games lgtm it; join
+elri: join games; say; say games; say games nice
+mianlo: leave random
+kada: join dev; say dev; leave dev
+orvi: say dev nice hi ship lunch; join lobby; join random; join music; say music now coffee lunch
+raka: say ops there now wat it; join lobby; say lobby; join help
+elrato: leave music; kick toelsu; join music; like raan
+daraka: say music ok ok rollback
+sunepo: say games ok; say games ok coffee; say help coffee; say dev rollback; like dara; join games
+kamiel: like midaze
+kaka: say dev lunch hi brb wat hi; join music; like rasu
+ello: say help ok hi brb; join lobby; join music; join random
+oran: like orsura; join games; join games; say games deploy it rollback now coffee
+raorto: like zelora; join dev; join games; like oranel; say games ok nice there now; shout lobby hey
+ororor: say random; say music nice ship
+nevito: say random lgtm hi
+sulo: say games coffee ok ship; join random; leave random; join random; say random ship lgtm
+kara: join music; join help; say music coffee there coffee lgtm; leave help; like vielmi; leave music
+lorira: join ops; join dev; join
+elel: say; join music; dance; leave lobby
+rinelo: say help; say music; leave help; say lobby
+rian: say; join games; join games; join games; like viriel; say games hi
+katoto: join ops; say ops lgtm there brb
+anrato: say help now brb wat
+oranor: say random it coffee brb hi brb; leave random; join help; say help now coffee deploy; say help nice brb hi; dance
+orlo: like vielmi; like zepoel; say ops deploy hi lunch; join random; like katoto; say random nice deploy lunch lunch
+riraan: say help now lunch; join games
+radalo: join dev; say games there lunch now brb now; shout lobby hey; like radalo
+rika: join dev; join ops; say ops; say ops now; join random; like zevi
+elmika: join dev; like elmika; like orze; kick zeto; shout lobby hey
+anpoka: say; like torivi
+neri: say ops rollback; shout lobby hey; dance
+sura: like daorda; say ops now coffee it there; say random; join help; shout lobby hey
+surika: join random; say games rollback
+nelo: dance; join; join ops; join lobby; join lobby
+rizelo: shout lobby hey; join games
+mikara: say random rollback coffee wat it hi; leave random; join random; join random
+karipo: like anrato
+dato: say random brb deploy ship deploy
+mikaor: join random
+nesu: like nesu; dance; like elmika; leave dev; join music; join help
+ripoel: say random nice lgtm ok; join help; leave help; like suka; join random; join games
+mida: join games
+elravi: kick loda; shout lobby hey; leave ops; say dev hi wat; say music
+elka: leave games; join random
+elor: join dev; say dev rollback; say dev it it rollback there; join games; like zeor
+rizeto: say lobby lgtm now there; join help; leave music; say help lunch nice
+losu: say random it ok there it hi; say music nice now; join lobby; say lobby; join ops
+eldaor: like loze
+katora: say music; say lobby
+povine: leave help; join lobby; say lobby wat ok; say
+supo: join games; join music; join music
+oror: like oror; join games
+daanka: say music ship nice nice; say dev it there nice now coffee; join help; like daanka; join random; like rine
+mikane: say dev; join music; join ops; join random; say music hi there wat hi; join random
+anri: join games; join random; leave random; join random; join lobby
+polo: join music; like kavian; like zeda; say music now hi
+rivisu: dance; like rivisu; join dev; say lobby coffee ok coffee; leave dev
+anzeel: say help there hi; say dev coffee it now
+nerato: join random; join ops; say random deploy
+neda: like daan; dance
+loan: say dev; like anrato; say lobby; like loan; join ops; say lobby it lgtm hi
+midara: like mianlo; say dev ship it; join games; join music
+mipo: kick anri; like poorto; say ops coffee; say random; say help ok; join music
+loze: join games; kick orsu; join games; say games
+neraka: say; say music wat lgtm; say lobby now there coffee
+kaor: say ops deploy hi brb wat; join dev; say dev wat there deploy deploy deploy; leave dev
+elsu: like orriri; say ops deploy lgtm
+suan: say games; say dev there lgtm now; join help
+radara: say help now nice ship; leave random; say random lunch ok; say music; join help
+orraan: join help; join games; like suri; join random; dance; join
+rior: shout lobby hey
+raelmi: say lobby lgtm now it nice; join dev; say; say dev ship hi now ship coffee
+popo: shout lobby hey; leave ops; say music lgtm ok lgtm; join ops; like nerato; say ops rollback rollback lunch nice it
+kane: say random rollback lunch there it hi; dance; join games; say games rollback wat
+raelri: like oror
+ororpo: dance; join games; join music; say dev; like toanvi
+ordaze: like toanvi; like suvize; like elan
+loel: join help; say; say help deploy; join random
+rivian: join random
+riloor: join music; join dev; join dev; say dev lgtm coffee; join dev; say dev hi hi lunch
+nerisu: join games; join games
+anpopo: join random
+loto: join help; join; join lobby; like tonean; join games; join random
+darira: join random; join games; say random wat deploy there now rollback; say random brb nice ship; leave random; leave ops
+rapo: say random ok wat now wat; say music rollback deploy there; say games; say random brb brb ok it brb; join music
+lorika: say random lunch nice rollback lunch it; join random; say random it lunch; say random lgtm coffee now ship; join dev; say dev it it lunch now it
+dakada: dance; join help
+mize: like orze; say help brb brb there lunch there; say music ship there ship it; join help
+mitoka: leave games
+neze: leave dev; say dev now; like tovi
+risuor: join music; say music nice; join music
+dadaor: say help; say help lunch lgtm coffee there; say random there ok now; say games ok hi; leave games; join games
+ellopo: dance; leave help; join random; say random now
+mitoda: say lobby deploy wat nice rollback brb; like mitoda
+rami: say; join dev; say dev coffee nice rollback now; join dev; like mivira; like pokada
+kavi: say help ok lgtm; leave lobby; say lobby lunch lgtm now brb it; say lobby ok ship; join games; say games ship coffee
+loanda: like anpoel; leave games
+lorine: say lobby; say lobby; join music
+rianor: say ops there lgtm; say dev coffee coffee; say; join lobby; say lobby ok deploy hi it
+orlora: say help ok lunch hi brb
+anlo: join help; say games deploy ship now it now; join ops; join
+rizeze: join random; join
+lodara: say help nice hi lgtm now now; like rizeka; join games; say games nice brb ship ship; say games
+poel: say lobby wat; join help; join random; leave ops; join help; join help
+midaan: say help now wat coffee nice lgtm; say help ok deploy brb now; join ops; join lobby
+orsura: say random lgtm
+damito: say lobby; leave ops; join music
+potomi: leave ops; like kamiri; leave games; say games lgtm; join
+raneri: join help
+suda: leave random; like riraan; say music there wat ship lgtm rollback
+rarito: say dev it nice it hi now; kick rane
+daorda: kick orvi
+dasu: join lobby; dance; join ops; say ops hi; say music coffee; say lobby
+kapo: say ops brb there lunch rollback nice; say help lgtm there coffee coffee ship
+loda: join random; like miel; like raan
+rielne: say help nice deploy ok lunch; say help
+raan: say lobby ok; join ops; like nerine
+anpoto: say games; leave ops; say games ok nice lgtm; like rapoel; join random; dance
+rine: say ops rollback; say games deploy ship brb wat; say ops; say dev wat lunch nice; say lobby nice brb
+loanze: join music; say music it wat it coffee now
+elne: leave music; join random; join ops; say ops lunch now there rollback; like tone; dance
+nerimi: leave games; like raorto
+elvi: like zevilo
+suorsu: like elel
+anto: like rimito; say dev rollback
+nesune: say ops ok brb
+rioran: leave games; dance; join ops; say ops ship lunch deploy
+loka: join ops; like zevilo; say ops; join help; like mivira; join random
+"""
+output = """
+rooms
+dev members=18 messages=12 words=39
+games members=38 messages=14 words=25
+help members=32 messages=11 words=26
+lobby members=28 messages=8 words=10
+music members=33 messages=15 words=38
+ops members=27 messages=13 words=32
+random members=42 messages=19 words=51
+users
+anka said=0 rejected=2 likes=1
+anlo said=0 rejected=2 likes=0
+anneda said=0 rejected=4 likes=0
+anorze said=0 rejected=1 likes=1
+anpo said=0 rejected=3 likes=0
+anpoel said=1 rejected=1 likes=1
+anpoka said=0 rejected=1 likes=0
+anpopo said=0 rejected=0 likes=0
+anpora said=0 rejected=1 likes=0
+anpoto said=0 rejected=3 likes=0
+anra said=0 rejected=2 likes=0
+anrato said=0 rejected=1 likes=2
+anri said=0 rejected=0 likes=0
+anto said=0 rejected=1 likes=0
+antoor said=1 rejected=0 likes=0
+anvi said=0 rejected=2 likes=0
+anzeel said=0 rejected=2 likes=0
+daan said=0 rejected=0 likes=1
+daanka said=0 rejected=3 likes=1
+dadaor said=0 rejected=4 likes=0
+dadapo said=0 rejected=2 likes=0
+daka said=0 rejected=4 likes=0
+dakada said=0 rejected=1 likes=3
+dalo said=0 rejected=1 likes=0
+dami said=0 rejected=1 likes=0
+damiri said=0 rejected=0 likes=0
+damito said=0 rejected=1 likes=1
+daor said=0 rejected=1 likes=0
+daorda said=0 rejected=1 likes=1
+dara said=0 rejected=0 likes=1
+daraka said=0 rejected=1 likes=0
+darara said=0 rejected=0 likes=0
+dari said=0 rejected=4 likes=0
+darira said=2 rejected=0 likes=0
+dasu said=2 rejected=2 likes=0
+dato said=0 rejected=1 likes=0
+davi said=0 rejected=1 likes=1
+davilo said=1 rejected=0 likes=0
+dazeto said=0 rejected=0 likes=0
+elan said=2 rejected=0 likes=1
+elanvi said=1 rejected=1 likes=0
+elda said=0 rejected=1 likes=0
+eldaor said=0 rejected=0 likes=0
+elel said=0 rejected=2 likes=1
+elka said=0 rejected=0 likes=1
+ello said=0 rejected=1 likes=0
+ellopo said=1 rejected=1 likes=0
+elmika said=0 rejected=3 likes=1
+elne said=1 rejected=1 likes=0
+elneor said=0 rejected=1 likes=0
+elor said=2 rejected=0 likes=0
+elra said=0 rejected=1 likes=0
+elrato said=0 rejected=1 likes=0
+elravi said=0 rejected=4 likes=0
+elri said=2 rejected=1 likes=0
+elsu said=0 rejected=1 likes=0
+elto said=0 rejected=3 likes=0
+elvi said=0 rejected=0 likes=0
+elzevi said=0 rejected=3 likes=0
+kaan said=0 rejected=1 likes=0
+kaanda said=0 rejected=1 likes=0
+kada said=1 rejected=0 likes=0
+kaka said=0 rejected=1 likes=0
+kakaor said=0 rejected=0 likes=0
+kamiel said=0 rejected=0 likes=0
+kamiri said=0 rejected=2 likes=1
+kamize said=2 rejected=1 likes=0
+kane said=1 rejected=2 likes=0
+kaor said=1 rejected=1 likes=0
+kapo said=0 rejected=2 likes=0
+kara said=1 rejected=0 likes=0
+karipo said=0 rejected=0 likes=0
+karisu said=0 rejected=3 likes=0
+kasu said=2 rejected=1 likes=0
+katora said=0 rejected=2 likes=1
+katosu said=0 rejected=1 likes=0
+katoto said=1 rejected=0 likes=1
+kavi said=1 rejected=3 likes=0
+kavian said=2 rejected=0 likes=1
+loan said=0 rejected=4 likes=1
+loanda said=0 rejected=0 likes=0
+loanze said=1 rejected=0 likes=0
+loda said=0 rejected=0 likes=0
+lodapo said=1 rejected=1 likes=0
+lodara said=2 rejected=1 likes=0
+loel said=1 rejected=1 likes=0
+loka said=1 rejected=0 likes=0
+lolo said=0 rejected=2 likes=0
+loor said=0 rejected=0 likes=0
+lopoze said=3 rejected=2 likes=0
+lora said=0 rejected=3 likes=0
+lorika said=3 rejected=1 likes=0
+lorine said=0 rejected=2 likes=0
+lorira said=0 rejected=1 likes=0
+losu said=1 rejected=2 likes=0
+loto said=0 rejected=1 likes=1
+lotoze said=0 rejected=2 likes=0
+loze said=1 rejected=1 likes=1
+mianlo said=0 rejected=0 likes=1
+mida said=0 rejected=0 likes=0
+midaan said=0 rejected=2 likes=0
+midara said=0 rejected=1 likes=0
+midaze said=0 rejected=1 likes=1
+miel said=0 rejected=1 likes=1
+mikane said=1 rejected=1 likes=0
+mikaor said=0 rejected=0 likes=0
+mikara said=0 rejected=1 likes=0
+milo said=0 rejected=0 likes=0
+milolo said=1 rejected=1 likes=0
+miloto said=0 rejected=3 likes=0
+mimivi said=0 rejected=1 likes=0
+mior said=0 rejected=3 likes=0
+mipo said=0 rejected=4 likes=1
+mira said=1 rejected=0 likes=0
+miri said=1 rejected=0 likes=2
+mirito said=0 rejected=3 likes=0
+mirize said=0 rejected=3 likes=0
+misu said=0 rejected=0 likes=0
+mito said=0 rejected=1 likes=0
+mitoda said=0 rejected=2 likes=0
+mitoka said=0 rejected=0 likes=0
+mivira said=0 rejected=0 likes=2
+mize said=0 rejected=2 likes=0
+nean said=1 rejected=2 likes=0
+neda said=0 rejected=1 likes=1
+nelo said=0 rejected=2 likes=0
+neloda said=0 rejected=0 likes=0
+nelori said=0 rejected=2 likes=0
+nene said=0 rejected=3 likes=0
+neorka said=2 rejected=0 likes=0
+neorra said=0 rejected=1 likes=1
+nepo said=0 rejected=3 likes=0
+nera said=0 rejected=1 likes=0
+neraka said=0 rejected=3 likes=0
+nerato said=1 rejected=0 likes=1
+neri said=0 rejected=3 likes=0
+nerimi said=0 rejected=0 likes=0
+nerine said=0 rejected=2 likes=1
+nerisu said=0 rejected=0 likes=0
+nesu said=0 rejected=2 likes=0
+nesune said=0 rejected=1 likes=0
+nevi said=0 rejected=2 likes=0
+nevito said=0 rejected=1 likes=0
+neze said=0 rejected=1 likes=0
+oran said=1 rejected=0 likes=0
+oranel said=2 rejected=0 likes=1
+oranor said=2 rejected=2 likes=0
+ordaze said=0 rejected=0 likes=0
+orel said=0 rejected=2 likes=0
+orelne said=1 rejected=1 likes=0
+orlo said=1 rejected=1 likes=0
+orlora said=0 rejected=1 likes=1
+ormi said=0 rejected=1 likes=0
+orne said=0 rejected=3 likes=0
+orneri said=0 rejected=2 likes=0
+oror said=0 rejected=1 likes=1
+ororor said=0 rejected=2 likes=0
+ororpo said=0 rejected=2 likes=0
+orpoze said=0 rejected=0 likes=0
+orraan said=0 rejected=2 likes=0
+orriri said=0 rejected=1 likes=1
+orsu said=0 rejected=1 likes=2
+orsumi said=2 rejected=2 likes=0
+orsura said=0 rejected=1 likes=1
+orvi said=1 rejected=1 likes=0
+orze said=0 rejected=3 likes=2
+poel said=0 rejected=1 likes=0
+poka said=0 rejected=1 likes=0
+pokada said=1 rejected=2 likes=1
+pokaze said=0 rejected=3 likes=0
+polo said=1 rejected=0 likes=0
+poor said=1 rejected=1 likes=0
+poorne said=0 rejected=1 likes=0
+poorto said=2 rejected=0 likes=1
+popo said=1 rejected=2 likes=0
+pora said=0 rejected=0 likes=0
+porato said=0 rejected=4 likes=0
+porine said=1 rejected=1 likes=0
+posu said=0 rejected=1 likes=2
+posune said=0 rejected=2 likes=0
+poto said=0 rejected=3 likes=0
+potomi said=0 rejected=2 likes=0
+pototo said=0 rejected=1 likes=0
+povine said=1 rejected=1 likes=0
+raan said=0 rejected=1 likes=3
+raanto said=0 rejected=3 likes=0
+radalo said=0 rejected=3 likes=1
+radara said=0 rejected=3 likes=1
+raelmi said=1 rejected=2 likes=0
+raelri said=0 rejected=0 likes=1
+raka said=1 rejected=1 likes=0
+rakane said=0 rejected=1 likes=0
+rami said=1 rejected=1 likes=0
+rane said=0 rejected=1 likes=0
+raneri said=0 rejected=0 likes=0
+raor said=0 rejected=1 likes=1
+raorto said=1 rejected=1 likes=1
+rapo said=0 rejected=4 likes=2
+rapoel said=0 rejected=2 likes=2
+rarito said=0 rejected=2 likes=0
+rasu said=0 rejected=1 likes=1
+rato said=0 rejected=1 likes=0
+ratosu said=3 rejected=0 likes=1
+rian said=1 rejected=1 likes=0
+rianor said=1 rejected=3 likes=0
+riel said=0 rejected=1 likes=0
+rielne said=0 rejected=2 likes=0
+rika said=2 rejected=0 likes=0
+riloka said=0 rejected=1 likes=0
+riloor said=2 rejected=0 likes=0
+rimito said=0 rejected=0 likes=1
+rine said=0 rejected=5 likes=1
+rineda said=3 rejected=0 likes=1
+rineka said=1 rejected=0 likes=2
+rinelo said=0 rejected=3 likes=0
+rior said=0 rejected=1 likes=0
+rioran said=1 rejected=1 likes=0
+riorsu said=1 rejected=0 likes=0
+riorto said=0 rejected=2 likes=0
+riorvi said=0 rejected=1 likes=0
+ripo said=0 rejected=2 likes=0
+ripoel said=0 rejected=1 likes=0
+riraan said=0 rejected=1 likes=1
+ririka said=0 rejected=1 likes=0
+risu said=1 rejected=2 likes=0
+risuor said=1 rejected=0 likes=0
+ritori said=0 rejected=1 likes=0
+rivian said=0 rejected=0 likes=0
+rivisu said=0 rejected=3 likes=0
+rizeka said=0 rejected=0 likes=1
+rizelo said=0 rejected=1 likes=0
+rizeto said=1 rejected=1 likes=0
+rizeze said=0 rejected=1 likes=1
+suan said=0 rejected=2 likes=1
+suda said=0 rejected=1 likes=0
+suel said=1 rejected=2 likes=0
+suelra said=0 rejected=2 likes=0
+suka said=0 rejected=1 likes=1
+sukada said=0 rejected=0 likes=0
+sukato said=0 rejected=0 likes=0
+sulo said=1 rejected=1 likes=1
+sumior said=0 rejected=3 likes=0
+sunepo said=0 rejected=4 likes=0
+sunesu said=0 rejected=0 likes=0
+suorsu said=0 rejected=0 likes=0
+supo said=0 rejected=0 likes=0
+sura said=0 rejected=3 likes=0
+suri said=0 rejected=3 likes=1
+surika said=0 rejected=1 likes=0
+surira said=0 rejected=3 likes=0
+suvize said=0 rejected=0 likes=1
+toanvi said=0 rejected=0 likes=2
+toloan said=0 rejected=0 likes=1
+tomi said=0 rejected=0 likes=1
+tone said=0 rejected=0 likes=1
+tonean said=0 rejected=0 likes=2
+torivi said=0 rejected=0 likes=2
+tovi said=0 rejected=0 likes=1
+tozeka said=0 rejected=0 likes=1
+vianor said=0 rejected=0 likes=1
+vielel said=0 rejected=0 likes=1
+vielmi said=0 rejected=0 likes=2
+viorra said=0 rejected=0 likes=1
+viriel said=0 rejected=0 likes=1
+zeda said=0 rejected=0 likes=1
+zeelpo said=0 rejected=0 likes=1
+zeka said=0 rejected=0 likes=1
+zelora said=0 rejected=0 likes=2
+zeor said=0 rejected=0 likes=1
+zepoel said=0 rejected=0 likes=1
+zeralo said=0 rejected=0 likes=1
+zesuan said=0 rejected=0 likes=1
+zetora said=0 rejected=0 likes=1
+zevi said=0 rejected=0 likes=1
+zevilo said=0 rejected=0 likes=2"""
