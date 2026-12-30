@@ -12,7 +12,7 @@
 //! whether the last statement is the list's value. A list whose last statement
 //! is its value (a block used as an expression, a `using` or `with` body, a
 //! closure body) doesn't count that statement; a function's, a loop's or an
-//! `ensure`'s `else` body counts all of them, because none has a value of its
+//! `ensure`'s `catch` handler counts all of them, because none has a value of its
 //! own. An `ensure` body's last statement is the cleanup: what it fails with is
 //! the ensure's to handle.
 //!
@@ -236,11 +236,11 @@ impl<'a> Visit<'a> for Walk<'_> {
         // ensure's own business: its `else` takes it, and without one it's
         // dropped by design (ensure's error rule). Nothing can propagate out
         // of the body or the handler, since cleanup runs at scope exit.
-        if let StmtKind::Ensure { body, else_handler } = &stmt.kind {
+        if let StmtKind::Ensure { body, catch_handler } = &stmt.kind {
             let outer = std::mem::replace(&mut self.exit, Exit::Nowhere);
             self.count_list(body, true);
             visit_body(body, self);
-            if let Some((_, handler)) = else_handler {
+            if let Some((_, handler)) = catch_handler {
                 self.count_list(handler, false);
                 visit_body(handler, self);
             }

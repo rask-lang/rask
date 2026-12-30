@@ -2081,11 +2081,11 @@ impl<'a> Monomorphizer<'a> {
                     self.visit_stmt(s);
                 }
             }
-            StmtKind::Ensure { body, else_handler } => {
+            StmtKind::Ensure { body, catch_handler } => {
                 for s in body {
                     self.visit_stmt(s);
                 }
-                if let Some((_param, handler)) = else_handler {
+                if let Some((_param, handler)) = catch_handler {
                     for s in handler {
                         self.visit_stmt(s);
                     }

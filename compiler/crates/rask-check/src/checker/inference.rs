@@ -96,7 +96,7 @@ pub enum TypeConstraint {
     /// ER14a: `value ?? default`. Which of the three cases applies depends on
     /// the right side's shape, which often isn't known until a method-call
     /// return type resolves — so the whole decision waits here.
-    /// ctrl.ensure/ER2: `ensure expr else |e| { … }` — `e` is the error branch of
+    /// ctrl.ensure/ER2: `ensure expr catch e => { … }` — `e` is the error branch of
     /// whatever the body's last expression turns out to produce. That is almost
     /// never known at the `ensure`: the body is a method call, and its return
     /// type is still a variable when the handler is checked. Same shape as

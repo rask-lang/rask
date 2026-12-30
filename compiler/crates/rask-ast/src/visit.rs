@@ -67,7 +67,7 @@ pub trait Visit<'a> {
     /// are visited. `last_is_value` says whether the final statement is what
     /// the list evaluates to (a block, `using`, `with`, `unsafe`, `comptime`
     /// block, an `ensure`'s cleanup) or the list runs for effect and every
-    /// statement's value is dropped (a loop body, an `ensure`'s `else`).
+    /// statement's value is dropped (a loop body, an `ensure`'s `catch` handler).
     ///
     /// Every place the walk enters a statement list says which, so a new
     /// block form has to pick one here rather than being skipped by a visitor
@@ -381,9 +381,9 @@ pub fn visit_stmt<'a>(stmt: &'a Stmt, v: &mut impl Visit<'a>) {
             visit_expr(iter, v);
             visit_list(body, false, v);
         }
-        StmtKind::Ensure { body, else_handler } => {
+        StmtKind::Ensure { body, catch_handler } => {
             visit_list(body, true, v);
-            if let Some((_, handler)) = else_handler {
+            if let Some((_, handler)) = catch_handler {
                 visit_list(handler, false, v);
             }
         }
