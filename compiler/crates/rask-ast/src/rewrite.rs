@@ -310,9 +310,9 @@ pub fn rewrite_stmt(stmt: &mut Stmt, r: &mut impl Rewrite) {
             rewrite_expr(iter, r);
             rewrite_body(body, r);
         }
-        StmtKind::Ensure { body, else_handler } => {
+        StmtKind::Ensure { body, catch_handler } => {
             rewrite_body(body, r);
-            if let Some((_, handler)) = else_handler {
+            if let Some((_, handler)) = catch_handler {
                 rewrite_body(handler, r);
             }
         }

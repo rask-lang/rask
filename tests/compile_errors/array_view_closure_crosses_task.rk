@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a closure that captured a `[T]` parameter carries the
+// caller's elements, which the caller lent only for the call
+// (type.arrays/AR4). A closure over a plain parameter is fine: that value
+// is the caller's to hand on.
+
+import thread.Thread
+
+func detached(s: [i64]) {
+    let f = || s[0]
+    Thread.spawn {
+        // ERROR: `f` points into `s` and can't cross into a task [E0930]
+        println(f())
+    }.detach()
+}
+
+func sent(s: [i64]) {
+    mut (tx, rx) = Channel<func() -> i64>.buffered(4)
+    // ERROR: this sends a pointer into `s` to another task [E0930]
+    tx.send(|| s[0])!
+    println(rx.receive()!())
+}
+
+func plain(s: Vec<i64>) {
+    let f = || s[0]
+    Thread.spawn {
+        println(f())
+    }.detach()
+}
+
+func main() {
+    detached(Vec.from([1])[..])
+    sent(Vec.from([1])[..])
+    plain(Vec.from([1]))
+}

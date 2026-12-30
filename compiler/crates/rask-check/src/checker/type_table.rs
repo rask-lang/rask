@@ -19,6 +19,8 @@ pub enum TaskBound {
     Link,
     /// Only ever answered by `side_bound` and `holds_rack`.
     Rack,
+    /// Only ever answered by `holds_view`.
+    View,
     /// A struct, enum or interface declared `@local` (mem.resources/RL1,
     /// type.interfaces/TR17).
     Marked(TypeId),
@@ -39,6 +41,8 @@ enum BoundMode {
     Cut,
     /// Does it hold a `Local` box.
     LocalBoxes,
+    /// Does it hold a `[T]`.
+    Views,
 }
 
 /// MN3/XC3: an `T implements Interface` block, as the conformance table remembers
@@ -3917,6 +3921,12 @@ impl TypeTable {
         self.task_bound_inner(ty, &mut Vec::new(), BoundMode::Racks).is_some()
     }
 
+    /// Whether a value of this type is or holds a `[T]`, however deep: in a
+    /// field, a `Vec`'s elements or a type argument.
+    pub fn holds_view(&self, ty: &Type) -> bool {
+        self.task_bound_inner(ty, &mut Vec::new(), BoundMode::Views).is_some()
+    }
+
     /// Whether a value of this type has to be walked as it leaves for another
     /// task: for racks to cut (mem.racks/RK24), or for a closure that captured
     /// a link, a `Local` box or a `@local` value (conc.sync/SH7). It holds a
@@ -4116,7 +4126,7 @@ impl TypeTable {
             }
         }
         let generic = |base: &str, args: &[GenericArg], seen: &mut Vec<TypeId>| match base {
-            "Link" => (!matches!(mode, BoundMode::Racks | BoundMode::Cut | BoundMode::LocalBoxes))
+            "Link" => (!matches!(mode, BoundMode::Racks | BoundMode::Cut | BoundMode::LocalBoxes | BoundMode::Views))
                 .then_some(TaskBound::Link),
             "Rack" => match mode {
                 BoundMode::Side | BoundMode::Racks | BoundMode::Cut => Some(TaskBound::Rack),
@@ -4126,7 +4136,7 @@ impl TypeTable {
                 BoundMode::Task => args.iter().find_map(|a| match a {
                     GenericArg::Type(t) => self.task_bound_inner(t, &mut Vec::new(), BoundMode::LocalBoxes),
                 }),
-                BoundMode::LocalBoxes => args.iter().find_map(|a| match a {
+                BoundMode::LocalBoxes | BoundMode::Views => args.iter().find_map(|a| match a {
                     GenericArg::Type(t) => self.task_bound_inner(t, seen, mode),
                 }),
             },
@@ -4138,6 +4148,7 @@ impl TypeTable {
             }),
         };
         match ty {
+            Type::ArrayView(_) if mode == BoundMode::Views => Some(TaskBound::View),
             Type::Named(id) => self.def_task_bound(*id, seen, mode),
             Type::UnresolvedNamed(name) => {
                 self.type_names.get(name).and_then(|&id| self.def_task_bound(id, seen, mode))
@@ -4849,6 +4860,22 @@ impl TypeTable {
         }
     }
 
+    /// What a newtype wraps, at the arguments `ty` gives it: `Ids` is
+    /// `Vec<i64>`, `Wrap<string>` is what `Wrap<T>` wraps with `T` as
+    /// `string`. One layer only. `None` when `ty` isn't a newtype.
+    pub fn newtype_wraps(&self, ty: &Type) -> Option<Type> {
+        let (id, args) = match ty {
+            Type::Named(id) => (*id, &[][..]),
+            Type::Generic { base, args } => (*base, &args[..]),
+            _ => return None,
+        };
+        let Some(TypeDef::NominalAlias { type_params, underlying, .. }) = self.get(id) else {
+            return None;
+        };
+        let subst = Self::generic_field_subst(type_params, args);
+        Some(Self::substitute_generic_field(underlying, &subst))
+    }
+
     /// Get the name of a nominal alias, if this type ID is one.
     /// A nominal type's name as written, for a message.
     pub fn get_nominal_name(&self, id: TypeId) -> Option<String> {
@@ -4949,6 +4976,7 @@ impl TypeTable {
                 name: name.clone(),
             },
             Type::RawPtr(inner) => Type::RawPtr(Box::new(self.named(inner, spelling))),
+            Type::ArrayView(inner) => Type::ArrayView(Box::new(self.named(inner, spelling))),
             Type::InterfaceObject { interface_name, decl, args } => Type::InterfaceObject {
                 // A message names the interface as declared, never by the
                 // `Name#id` symbol a same-named one from another package gets.

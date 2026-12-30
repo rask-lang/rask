@@ -261,9 +261,9 @@ impl<'a> WarnContext<'a> {
                 self.in_loop = was_in_loop;
             }
 
-            StmtKind::Ensure { body, else_handler } => {
+            StmtKind::Ensure { body, catch_handler } => {
                 self.check_stmts(body, warnings);
-                if let Some((_, handler)) = else_handler {
+                if let Some((_, handler)) = catch_handler {
                     self.check_stmts(handler, warnings);
                 }
             }

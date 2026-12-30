@@ -201,8 +201,8 @@ pub enum StmtKind {
     /// Ensure block (deferred cleanup)
     Ensure {
         body: Vec<Stmt>,
-        /// Optional else clause: (param_name, handler_body)
-        else_handler: Option<(String, Vec<Stmt>)>,
+        /// `catch e => handler`: the binder and the handler's statements (ctrl.ensure/ER2)
+        catch_handler: Option<(String, Vec<Stmt>)>,
     },
     /// Comptime block (compile-time evaluated)
     Comptime(Vec<Stmt>),

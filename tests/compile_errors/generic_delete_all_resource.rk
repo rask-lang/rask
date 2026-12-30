@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A generic body that deletes nodes with `delete_all`, called with a resource
+// node type (E0849). One error: the `delete` inside `delete_all` is the same
+// mistake, not a second one.
+import memory.Rack
+import memory.Link
+
+@resource
+struct Tex {
+    id: i64
+}
+
+extend Tex {
+    func free(take self) {
+        println("free {self.id}")
+    }
+}
+
+func kill<T>(deleting r: Rack<T>, take v: Vec<Link<T>>) {
+    r.delete_all(v)
+}
+
+func main() {
+    mut r: Rack<Tex> = Rack.new()
+    ensure r.consume(|take t| t.free())
+    let a = r.insert(Tex(id: 1))
+    // ERROR: `kill` would drop a `Tex` it was told to consume [E0849]
+    kill(deleting r, [a])
+}

@@ -187,7 +187,7 @@ BL = lines in a validation program that exist only to satisfy the language: flag
 | grep_clone | 0 | 0 | |
 | http_api_server | 12 | 0 | `UserResponse` copied `User` field by field out of each `with` block; `.clone()` does it |
 | text_editor | 9 | 5 | explicit `i32`→`i64` conversions at `Vec` indexing, because the program counts lines in `i32`. Rask has no implicit widening, on purpose |
-| game_loop | 25 | 6 | a staging `Vec` to delete a shot and the enemy it killed (#2730) |
+| game_loop | 25 | 2 | an `else` repeating the shot's delete: the enemy and shot go together in one `delete_all`, the shot alone in a `delete` (#2730) |
 | sensor_processor | 14 | 0 | a count-based drain loop where the channel closing ends the loop, and push loops filling ring buffers a repeat literal builds |
 
 ### 7. Innovation Factor (IF)

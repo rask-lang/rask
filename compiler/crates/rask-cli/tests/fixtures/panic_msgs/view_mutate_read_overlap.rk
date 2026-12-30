@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `mutate` cut and a read-only cut of one Vec in one call share elements:
+// the callee's write would change what the other parameter reads (AR6, AR8).
+func g(mutate xs: [i64], ys: [i64]) {
+    xs[0] = ys[0]
+}
+
+func main() {
+    mut v = Vec.from([1, 2, 3, 4])
+    g(mutate v[..], v[..])
+}

@@ -597,9 +597,9 @@ fn classify_stmt(stmt: &Stmt, effects: &mut Effects, callees: &mut HashSet<Strin
             classify_expr(iter, effects, callees, t);
             classify_body(body, effects, callees, t);
         }
-        StmtKind::Ensure { body, else_handler } => {
+        StmtKind::Ensure { body, catch_handler } => {
             classify_body(body, effects, callees, t);
-            if let Some((_, handler)) = else_handler {
+            if let Some((_, handler)) = catch_handler {
                 classify_body(handler, effects, callees, t);
             }
         }
@@ -955,9 +955,9 @@ fn rt_scan_stmt(stmt: &Stmt, held: Runtimes, rs: &mut ReachScan<'_>) -> Runtimes
         StmtKind::For { iter, body, .. } => {
             rt_scan_expr(iter, held, rs) | rt_scan_stmts(body, held, rs)
         }
-        StmtKind::Ensure { body, else_handler } => {
+        StmtKind::Ensure { body, catch_handler } => {
             let mut r = rt_scan_stmts(body, held, rs);
-            if let Some((_, handler)) = else_handler {
+            if let Some((_, handler)) = catch_handler {
                 r |= rt_scan_stmts(handler, held, rs);
             }
             r
