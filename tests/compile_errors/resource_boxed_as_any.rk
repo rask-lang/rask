@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // type.interfaces/TR19: an `any I` releases what it holds without calling
 // anything on it, so a value that has to be consumed can't become one
-// (E1017, #2747). Boxed, a `Conn` was freed with nothing closing it. In a
+// (E1020, #2747). Boxed, a `Conn` was freed with nothing closing it. In a
 // generic body the conversion is judged per call (E0904). Lending a value to
 // a borrowing `any I` parameter, and a generic `T: Closer`, must compile.
 
@@ -76,19 +76,19 @@ func show(n: any Named) -> string {
 
 func boxed_by_name() {
     let c = Conn(id: 1)
-    let _b: any Closer = c        // ERROR: a `Conn` can't become an `any Closer` [E1017]
+    let _b: any Closer = c        // ERROR: a `Conn` can't become an `any Closer` [E1020]
 }
 
 func boxed_by_cast() -> any Closer {
-    return Conn(id: 2) as any Closer   // ERROR: a `Conn` can't become an `any Closer` [E1017]
+    return Conn(id: 2) as any Closer   // ERROR: a `Conn` can't become an `any Closer` [E1020]
 }
 
 func boxed_holder(take p: Pool) -> any Named {
-    return p as any Named         // ERROR: a `Pool` can't become an `any Named` [E1017]
+    return p as any Named         // ERROR: a `Pool` can't become an `any Named` [E1020]
 }
 
 func boxed_by_try(n: i64) -> i64 or any Error {
-    let x = try find(n)           // ERROR: a `Lost` can't become an `any Error` [E1017]
+    let x = try find(n)           // ERROR: a `Lost` can't become an `any Error` [E1020]
     return x
 }
 

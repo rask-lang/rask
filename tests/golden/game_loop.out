@@ -1,7 +1,12 @@
 Game started! Score: 0
 Frame 0: Entities=1, Health=100, Score=0
-Frame 60: Entities=3, Health=100, Score=0
-Frame 120: Entities=5, Health=100, Score=0
-Frame 180: Entities=8, Health=100, Score=0
-Frame 240: Entities=10, Health=100, Score=0
-Demo complete! Final Score: 0
+Frame 90: Entities=2, Health=100, Score=0
+Frame 180: Entities=2, Health=100, Score=100
+Frame 270: Entities=5, Health=100, Score=100
+Frame 360: Entities=5, Health=100, Score=200
+Frame 450: Entities=5, Health=100, Score=300
+Frame 540: Entities=5, Health=100, Score=400
+Frame 630: Entities=4, Health=90, Score=500
+Frame 720: Entities=6, Health=80, Score=500
+Frame 810: Entities=5, Health=80, Score=600
+Demo complete! Final Score: 700

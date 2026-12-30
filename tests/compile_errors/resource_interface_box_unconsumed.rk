@@ -2,7 +2,7 @@
 // type.interfaces/TR20: the box of a `@resource interface` is linear. It has
 // to be consumed by one of the interface's `take self` methods, once, like
 // any resource, even when what it holds is plain data. Boxing a resource
-// into an interface that isn't `@resource` stays E1017.
+// into an interface that isn't `@resource` stays E1020.
 
 @resource
 interface Closer {
@@ -59,7 +59,7 @@ func closed_twice() {
 }
 
 func not_a_resource_interface() {
-    // ERROR: a resource boxed into a plain interface [E1017]
+    // ERROR: a resource boxed into a plain interface [E1020]
     let n = Conn(n: 3) as any Named
     println("{n.name()}")
 }

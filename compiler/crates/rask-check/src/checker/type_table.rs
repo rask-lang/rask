@@ -312,8 +312,9 @@ pub struct TypeTable {
     pub(super) result_type_id: Option<TypeId>,
     /// The declarations the compiler needs by identity, filed as they register.
     lang: HashMap<rask_types::LangItem, TypeId>,
-    /// `import time as tm`: `tm` → `time`.
-    module_aliases: HashMap<String, String>,
+    /// Every stdlib module the program imports, by the name it was bound
+    /// to: `time` → `time`, and for `import time as tm`, `tm` → `time`.
+    module_imports: HashMap<String, String>,
     /// Field names of a struct-shaped enum variant, keyed by
     /// `(enum TypeId, variant name)` and in declaration order.
     ///
@@ -470,7 +471,7 @@ impl TypeTable {
             option_type_id: None,
             result_type_id: None,
             lang: HashMap::new(),
-            module_aliases: HashMap::new(),
+            module_imports: HashMap::new(),
             type_method_decls: HashMap::new(),
             method_access: HashMap::new(),
             conformances: HashMap::new(),
@@ -764,12 +765,27 @@ impl TypeTable {
         if rask_stdlib::modules::is_module(spelled) {
             return Some(spelled);
         }
-        self.module_aliases.get(spelled).map(String::as_str)
+        self.module_imports.get(spelled).map(String::as_str)
     }
 
-    /// Record `import m as alias`.
-    pub(super) fn register_module_alias(&mut self, alias: String, module: String) {
-        self.module_aliases.insert(alias, module);
+    /// The stdlib module the program imported under `bound`.
+    pub fn imported_module(&self, bound: &str) -> Option<&str> {
+        self.module_imports.get(bound).map(String::as_str)
+    }
+
+    /// Record `import m`, or `import m as alias`.
+    pub(super) fn register_module_import(&mut self, bound: String, module: String) {
+        self.module_imports.insert(bound, module);
+    }
+
+    /// `io.IoError` where the program imports `io`. A module it doesn't
+    /// import names nothing here, even one the stdlib has.
+    fn imported_module_type_id(&self, bound: &str, name: &str) -> Option<TypeId> {
+        let module = self.imported_module(bound)?;
+        if !rask_stdlib::modules::exports_type(module, name) {
+            return None;
+        }
+        self.stdlib_type_names.get(name).copied()
     }
 
     /// The stdlib's type of this name, when the program declares its own.
@@ -2722,7 +2738,11 @@ impl TypeTable {
         if let Some(target) = self.alias_target_name(name) {
             return self.resolve_name(&target);
         }
-        None
+        // `io.IoError`: a module-qualified pattern keeps its module while the
+        // program is checked, because the bare name means the program's own
+        // type when it declares one (#2298).
+        let (module, member) = name.split_once('.')?;
+        self.imported_module_type_id(module, member)
     }
 
     /// Check if a type name refers to a `@resource` struct.
@@ -3376,15 +3396,22 @@ impl TypeTable {
     /// box nothing to call.
     pub fn box_clones(&self, interface: TypeId) -> bool {
         let Some(TypeDef::Interface { methods, .. }) = self.get(interface) else { return false };
-        methods.iter().any(|m| Self::is_box_clone(m, interface))
+        methods.iter().any(|m| self.is_box_clone(m, interface))
     }
 
-    /// `func clone(self) -> any I` on interface `I`.
-    pub fn is_box_clone(m: &rask_types::MethodSig, interface: TypeId) -> bool {
+    /// `func clone(self) -> any I` on interface `I`, as `I` declares it. A
+    /// generic `I` names its own box with its own parameters in order: in
+    /// `interface Sub<U>`, `any Sub<U>`. A `clone` giving `any Sub<i64>` hands
+    /// a `Sub<string>` box's copy back as a box of another type (#2687).
+    pub fn is_box_clone(&self, m: &rask_types::MethodSig, interface: TypeId) -> bool {
+        let Type::InterfaceObject { decl: Some(d), args, .. } = &m.ret else { return false };
+        let Some(TypeDef::Interface { type_params, .. }) = self.get(interface) else { return false };
         m.name == "clone"
             && m.self_param == rask_types::SelfParam::Value
             && m.params.is_empty()
-            && matches!(&m.ret, Type::InterfaceObject { decl: Some(d), .. } if *d == interface)
+            && *d == interface
+            && args.len() == type_params.len()
+            && args.iter().zip(type_params).all(|(a, p)| matches!(a, Type::UnresolvedNamed(n) if *n == p.name))
     }
 
     /// The `clone` an `any I` box's interface declares. One that returns

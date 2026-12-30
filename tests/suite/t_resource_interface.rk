@@ -3,7 +3,7 @@
 // A `@resource interface` (type.interfaces/TR20): its box is linear, so it can
 // hold a value that has to be consumed, and the box is consumed by calling one
 // of the interface's `take self` methods. Before, boxing a `Conn` into any
-// interface was refused (E1017), since a plain box releases what it holds
+// interface was refused (E1020), since a plain box releases what it holds
 // without closing it. These are the shapes that must compile and close each
 // value exactly once; the leak and memcheck gates see a double close or a
 // box that was never released.

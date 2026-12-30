@@ -119,13 +119,13 @@ test "wide results come back whole" {
 
 test "one per turn of a loop" {
     using Multitasking {
-        mut hs = Handles<u64>.new()
+        mut hs = Handles<usize>.new()
         ensure hs.detach()
         for i in 0..3 {
             let items: Vec<i64> = [i, i]
             hs.add(spawn { return items.len() })
         }
-        mut sum: u64 = 0
+        mut sum: usize = 0
         for r in hs.join_all() {
             sum += r!
         }

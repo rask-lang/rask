@@ -1713,13 +1713,7 @@ impl Resolver {
     /// The stdlib module that exports `name`, for the message. `None` when the
     /// name came from a package rather than the stdlib.
     fn owning_module(name: &str) -> Option<String> {
-        rask_stdlib::modules::module_names()
-            .iter()
-            .find(|m| {
-                rask_stdlib::modules::exports(m).exports(name)
-                    || rask_stdlib::modules::exports_interface(m, name)
-            })
-            .map(|m| m.to_string())
+        owning_module(name)
     }
 
     fn declare_function(&mut self, fn_decl: &FnDecl, span: Span, is_pub: bool) -> SymbolId {
@@ -3093,22 +3087,7 @@ impl Resolver {
                 return None;
             }
         }
-        let owned = rask_stdlib::mir_metadata::stdlib_module_names().contains(name)
-            || rask_stdlib::mir_metadata::stdlib_type_names().contains(name)
-            // A stdlib interface needs its module like a struct does: `Reader`
-            // resolved bare because the type list above holds only structs and
-            // enums (#2379). The language's own interfaces are the exception.
-            || rask_stdlib::modules::interface_needs_import(name)
-            || crate::symbol::BUILTIN_TYPES
-                .iter()
-                .any(|t| t.name == name && t.module.is_some())
-            || crate::symbol::module_builtin_type("math", name).is_some();
-        if !owned {
-            return None;
-        }
-        // A module imports as itself; a type imports out of the module that
-        // exports it.
-        Some(Self::owning_module(name).unwrap_or_else(|| name.to_string()))
+        import_for(name)
     }
 
     /// Report `name` as needing an import, once. True when it did.
@@ -3942,6 +3921,21 @@ impl Resolver {
         }
     }
 
+    /// A variant or type a pattern names. A module at its head needs an
+    /// import like it does in an expression: `io.IoError.NotFound(p)` with no
+    /// `import io` names nothing, and the checker could only say the pattern
+    /// can't match, not why (#2298). A type at its head doesn't:
+    /// `JoinError.Panicked(m)` names a variant of the matched value's type,
+    /// which the checker finds from the value.
+    fn note_pattern_name(&mut self, name: &str, span: Span) {
+        match name.split_once('.') {
+            Some((head, _)) if rask_stdlib::mir_metadata::stdlib_module_names().contains(head) => {
+                self.report_missing_import(head, span);
+            }
+            _ => self.note_use(name, span),
+        }
+    }
+
     fn resolve_pattern_names(&mut self, pattern: &Pattern, mutable: bool) {
         match &pattern.kind {
             PatternKind::Wildcard => {}
@@ -3961,7 +3955,7 @@ impl Resolver {
                 // A dotted name (`ReceiveError.Cancelled`, `j.JsonError`)
                 // names a variant or a type; a binding is one identifier.
                 if name.contains('.') || self.pattern_name_is_not_a_binding(name) {
-                    self.note_use(name, pattern.span);
+                    self.note_pattern_name(name, pattern.span);
                     // A constant read here is a use like any other, also one
                     // reached through its package: `libpkg.LIMIT => …`.
                     let through_package = name.split_once('.').and_then(|(head, member)| {
@@ -3983,13 +3977,13 @@ impl Resolver {
                 self.resolve_expr(expr);
             }
             PatternKind::Constructor { name, fields, .. } => {
-                self.note_use(name, pattern.span);
+                self.note_pattern_name(name, pattern.span);
                 for field_pattern in fields {
                     self.resolve_pattern(field_pattern, mutable);
                 }
             }
             PatternKind::Struct { name, fields, .. } => {
-                self.note_use(name, pattern.span);
+                self.note_pattern_name(name, pattern.span);
                 for (field, field_pattern) in fields {
                     // `Cash(amount: i32)`: after the colon goes a pattern, and a
                     // bare type name there tests the field's type (ER27); it
@@ -4158,7 +4152,7 @@ mod tests {
                 attrs: vec![],
                 doc: None,
                 span: Span::new(0, 10),
-                decl_start: 0,
+                decl_start: 0, header: None,
             }),
             span: Span::new(0, 10),
         }
@@ -4505,7 +4499,7 @@ mod tests {
                 attrs: vec![],
                 doc: None,
                 span: Span::new(0, 10),
-                decl_start: 0,
+                decl_start: 0, header: None,
             }),
             span: Span::new(0, 10),
         }
@@ -4834,7 +4828,7 @@ mod tests {
                 attrs: vec![],
                 doc: None,
                 span: Span::new(0, 20),
-                decl_start: 0,
+                decl_start: 0, header: None,
             }),
             span: Span::new(0, 20),
         };
@@ -4882,4 +4876,40 @@ fn private_stdlib_name(decl: &Decl) -> Option<&str> {
         DeclKind::Extern(e) => Some(&e.name),
         _ => None,
     }
+}
+
+fn owning_module(name: &str) -> Option<String> {
+    rask_stdlib::modules::module_names()
+        .iter()
+        .find(|m| {
+            rask_stdlib::modules::exports(m).exports(name)
+                || rask_stdlib::modules::exports_interface(m, name)
+        })
+        .map(|m| m.to_string())
+}
+
+/// What a file imports to name the stdlib's `name`: the module for a module,
+/// the exporting module for a type or interface. `None` for a name in scope
+/// with no import (BI1, the language's own interfaces) and for names the
+/// stdlib doesn't own. Says nothing about what a program declares itself.
+pub fn import_for(name: &str) -> Option<String> {
+    if crate::symbol::is_always_in_scope(name) {
+        return None;
+    }
+    let owned = rask_stdlib::mir_metadata::stdlib_module_names().contains(name)
+        || rask_stdlib::mir_metadata::stdlib_type_names().contains(name)
+        // A stdlib interface needs its module like a struct does: `Reader`
+        // resolved bare because the type list above holds only structs and
+        // enums (#2379). The language's own interfaces are the exception.
+        || rask_stdlib::modules::interface_needs_import(name)
+        || crate::symbol::BUILTIN_TYPES
+            .iter()
+            .any(|t| t.name == name && t.module.is_some())
+        || crate::symbol::module_builtin_type("math", name).is_some();
+    if !owned {
+        return None;
+    }
+    // A module imports as itself; a type imports out of the module that
+    // exports it.
+    Some(owning_module(name).unwrap_or_else(|| name.to_string()))
 }

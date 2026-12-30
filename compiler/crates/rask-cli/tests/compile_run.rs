@@ -3201,6 +3201,15 @@ fn derived_eq_on_a_growing_type_stops_at_the_limit() {
 }
 
 #[test]
+fn derived_clone_through_a_newtype_stops_at_the_limit() {
+    for backend in ["--native", "--interp"] {
+        let (_stdout, stderr, code) = run_capture(backend, "derived_clone_through_newtype_grows.rk");
+        assert_ne!(code, 0, "{backend}: {stderr}");
+        assert!(stderr.contains("E0927"), "{backend}: {stderr}");
+    }
+}
+
+#[test]
 fn error_rack_delete_while_held() {
     let (failed, out) = compile_error_output("rack_delete_while_held.rk");
     assert!(failed, "a delete of a held node, or through a closure, must be rejected: {}", out);
@@ -5582,6 +5591,56 @@ fn a_panic_cancels_the_borrowing_task_it_waits_for() {
     }
 }
 
+// A cancelled task's join hands the cancel on to the task it joins, and so on
+// down (conc.async/CN6). The outer task below is parked joining an inner one
+// that waits on a receive nobody sends to. The cancel used to stop at the
+// outer task's join, and the scheduler reported a deadlock (#2414).
+#[test]
+fn a_cancel_reaches_the_task_being_joined() {
+    for mode in ["--interp", "--native"] {
+        let out = Command::new("timeout")
+            .arg("60")
+            .arg(rask_binary())
+            .args(["run", mode])
+            .arg(fixture("panic_cancels_nested_borrowing_task.rk"))
+            .env("RASK_RUNTIME_DIR", runtime_dir())
+            .output()
+            .expect("failed to run rask");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(101), "{mode}: the panic's exit, not a hang; stderr: {stderr}");
+        assert!(!stderr.contains("deadlock"), "{mode}: stderr: {stderr}");
+        assert!(stderr.contains("before the send"), "{mode}: stderr: {stderr}");
+        assert_eq!(stdout, "unwound\n", "{mode}: the unwind reaches the ensure");
+
+        let out = Command::new("timeout")
+            .arg("60")
+            .arg(rask_binary())
+            .args(["run", mode])
+            .arg(fixture("cancel_reaches_nested_borrowing_task.rk"))
+            .env("RASK_RUNTIME_DIR", runtime_dir())
+            .output()
+            .expect("failed to run rask");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{mode}: stderr: {stderr}");
+        assert_eq!(stdout, "-1\n", "{mode}: the inner receive was cancelled; stderr: {stderr}");
+
+        let out = Command::new("timeout")
+            .arg("60")
+            .arg(rask_binary())
+            .args(["run", mode])
+            .arg(fixture("cancel_reaches_joined_handles.rk"))
+            .env("RASK_RUNTIME_DIR", runtime_dir())
+            .output()
+            .expect("failed to run rask");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{mode}: stderr: {stderr}");
+        assert_eq!(stdout, "-3\n", "{mode}: every joined task's sleep was cancelled; stderr: {stderr}");
+    }
+}
+
 // ctrl.panic/U3, U4, LK1–LK3: the locks a dying task holds get released.
 //
 // Codegen emits the acquire and the release around a `with` block, but only the
@@ -5929,6 +5988,15 @@ fn an_enum_payload_mismatch_names_the_declared_type() {
         output.contains("expected `Vec<i32>`, found `string`"),
         "same for a collection payload:\n{output}"
     );
+}
+
+/// #2405: an open integer literal is the slot `v.push("x")` fills, so it is
+/// the expectation.
+#[test]
+fn a_literal_slot_is_the_expectation() {
+    let (failed, output) = compile_error_output("literal_slot_mismatch_direction.rk");
+    assert!(failed, "a string is not an integer:\n{output}");
+    assert!(output.contains("expected `i64`, found `string`"), "the vector's element is the expectation:\n{output}");
 }
 
 /// #950: `catch e =>` bound a value that type-checked against anything, so

@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A function or method generic over a `comptime N` that nothing calls still
+// gets its ownership check (#2621). It used to be checked only per call, so a
+// use-after-move in an uncalled one compiled.
+
+func twice<comptime N: usize>(take arr: [u8; N]) -> u8 {
+    let v: Vec<u8> = Vec.new()
+    let _x = v
+    let _y = v                        // ERROR: E0800
+    return arr[0]
+}
+
+struct Buf<comptime N: usize> {
+    data: [u8; N]
+}
+
+extend Buf<N> {
+    func first(self) -> u8 {
+        let v: Vec<u8> = Vec.new()
+        let _x = v
+        let _y = v                    // ERROR: E0800
+        return self.data[0]
+    }
+
+    func pick<comptime M: usize>(self, other: [u8; M]) -> u8 {
+        let v: Vec<u8> = Vec.new()
+        let _x = v
+        let _y = v                    // ERROR: E0800
+        return other[0]
+    }
+}
+
+func fine<comptime N: usize>(arr: [u8; N]) -> u8 {
+    return arr[0]
+}
+
+func main() {
+    println("hi")
+}

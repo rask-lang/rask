@@ -2096,6 +2096,7 @@ impl<'a> MirContext<'a> {
                 .collect(),
             struct_links: (0..self.struct_layouts.len()).map(|id| self.struct_link_slots(id)).collect(),
             struct_racks: (0..self.struct_layouts.len()).map(|id| self.struct_rack_ranges(id, 0, 0)).collect(),
+            struct_offsets: self.struct_layouts.iter().map(|l| l.fields.iter().map(|f| f.offset).collect()).collect(),
         }
     }
 
@@ -5585,7 +5586,7 @@ impl<'a> MirLowerer<'a> {
                 attrs: Vec::new(),
                 doc: None,
                 span: Span::new(0, 0),
-                decl_start: 0,
+                decl_start: 0, header: None,
             }),
         };
         Self::lower_function_inner(&decl, all_decls, ctx, (id, name, None), Some((key, &c.init)))
@@ -8432,7 +8433,7 @@ mod tests {
                 attrs: vec![],
                 doc: None,
                 span: sp(),
-                decl_start: sp().start,
+                decl_start: sp().start, header: None,
             }),
             span: sp(),
         }
