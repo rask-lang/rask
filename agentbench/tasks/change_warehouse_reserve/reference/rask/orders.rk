@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Orders: placing, reserving, shipping and cancelling them.
+
+// How an order would be picked from the units no other order has claimed:
+// the picks, or the first line that can't be filled and how many units it
+// is short.
+enum Plan {
+    Ready(picks: Vec<Pick>)
+    Short(qty: i64, sku: string)
+}
+
+// Merges lines that name the same item, keeping the first one's place.
+func merge_lines(lines: Vec<Line>) -> Vec<Line> {
+    mut merged: Vec<Line> = Vec.new()
+    for line in lines {
+        mut found = false
+        for i in 0..merged.len() {
+            if merged[i].sku == line.sku {
+                merged[i].qty += line.qty
+                found = true
+                break
+            }
+        }
+        if !found { merged.push(Line(sku: line.sku.clone(), qty: line.qty)) }
+    }
+    return merged
+}
+
+extend Warehouse {
+    // Takes each line from the bins in pick order, as much as each can give.
+    func plan(self, lines: Vec<Line>) -> Plan {
+        let order = self.pick_order()
+        mut picks: Vec<Pick> = Vec.new()
+        for line in lines {
+            mut need = line.qty
+            for id in order {
+                if need == 0 { break }
+                let free = self.bins[id].available(line.sku)
+                let amount = if free < need { free } else { need }
+                if amount > 0 {
+                    picks.push(Pick(bin: id.clone(), sku: line.sku.clone(), qty: amount))
+                    need -= amount
+                }
+            }
+            if need > 0 { return Plan.Short(qty: need, sku: line.sku.clone()) }
+        }
+        return Plan.Ready(picks: picks)
+    }
+
+    func place(mutate self, id: string, lines: Vec<Line>, mutate out: Vec<string>) -> string? {
+        if self.find_order(id)? { return "error: order {id} already exists" }
+        for line in lines {
+            if !self.items.contains(line.sku) { return "error: no item {line.sku}" }
+        }
+        self.orders.push(Order(id: id, lines: merge_lines(lines), status: Status.Waiting,
+                               picks: Vec.new()))
+        self.try_reserve(self.orders.len() - 1, mutate out)
+        return none
+    }
+
+    // Claims stock for a waiting order if all of it is there.
+    func try_reserve(mutate self, index: usize, mutate out: Vec<string>) {
+        let plan = self.plan(self.orders[index].lines.clone())
+        let Plan.Ready(picks) = plan else { return }
+        for pick in picks {
+            self.bins[pick.bin].add_reserved(pick.sku, pick.qty)
+        }
+        self.orders[index].picks = picks
+        self.orders[index].status = Status.Reserved
+        out.push("reserved {self.orders[index].id}")
+    }
+
+    // Gives every waiting order, oldest first, another chance at the stock.
+    func retry_waiting(mutate self, mutate out: Vec<string>) {
+        for i in 0..self.orders.len() {
+            if self.orders[i].status == Status.Waiting { self.try_reserve(i, mutate out) }
+        }
+    }
+
+    func ship(mutate self, id: string, mutate out: Vec<string>) -> string? {
+        let index = self.find_order(id) ?? return "error: no order {id}"
+        let status = self.orders[index].status
+        if status != Status.Reserved { return "error: order {id} is {status.name()}" }
+        out.push("shipped {id}")
+        let picks = self.orders[index].picks.clone()
+        for pick in picks {
+            self.bins[pick.bin].add_units(pick.sku, 0 - pick.qty)
+            self.bins[pick.bin].add_reserved(pick.sku, 0 - pick.qty)
+            out.push("  pick {pick.bin} {pick.sku} {pick.qty}")
+            self.record(pick.sku, "picked {pick.qty} from {pick.bin} for {id}")
+        }
+        self.orders[index].picks = Vec.new()
+        self.orders[index].status = Status.Shipped
+        return none
+    }
+
+    func cancel(mutate self, id: string, mutate out: Vec<string>) -> string? {
+        let index = self.find_order(id) ?? return "error: no order {id}"
+        let status = self.orders[index].status
+        if status != Status.Reserved && status != Status.Waiting {
+            return "error: order {id} is {status.name()}"
+        }
+        let picks = self.orders[index].picks.clone()
+        for pick in picks {
+            self.bins[pick.bin].add_reserved(pick.sku, 0 - pick.qty)
+        }
+        self.orders[index].picks = Vec.new()
+        self.orders[index].status = Status.Cancelled
+        self.retry_waiting(mutate out)
+        return none
+    }
+}

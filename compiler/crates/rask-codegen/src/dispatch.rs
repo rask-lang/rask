@@ -115,10 +115,9 @@ pub fn stdlib_entries() -> &'static [StdlibEntry] {
 pub fn declared_entries() -> Vec<Result<StdlibEntry, String>> {
     let reg = rask_stdlib::StubRegistry::load();
     let fieldless_enums: Vec<String> = rask_stdlib::StubRegistry::all_type_decls()
-        .into_iter()
-        .filter_map(|d| match d.kind {
+        .filter_map(|d| match &d.kind {
             rask_ast::decl::DeclKind::Enum(e) if e.variants.iter().all(|v| v.fields.is_empty()) => {
-                Some(e.name)
+                Some(e.name.clone())
             }
             _ => None,
         })

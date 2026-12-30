@@ -1086,7 +1086,7 @@ impl<'a> MirLowerer<'a> {
                 if matches!(&target.kind, ExprKind::Field { .. } | ExprKind::Index { .. })
                     && self.through_pointer(target)
                 {
-                    let (addr, ty) = self.pointer_place_address(target)?;
+                    let (addr, ty) = self.pointer_place_address(target, true)?;
                     self.emit_pointer_check(&addr, true, rask_layout::size_of(&ty, self.ctx.target()) as i64);
                     let addr = match addr {
                         MirOperand::Local(id) => id,
@@ -2351,7 +2351,7 @@ impl<'a> MirLowerer<'a> {
     /// result, a temporary).
     pub(crate) fn place_addr(&mut self, expr: &Expr) -> Result<Option<(MirOperand, MirType)>, LoweringError> {
         if self.through_pointer(expr) {
-            let (addr, ty) = self.pointer_place_address(expr)?;
+            let (addr, ty) = self.pointer_place_address(expr, true)?;
             self.emit_pointer_check(&addr, true, rask_layout::size_of(&ty, self.ctx.target()) as i64);
             return Ok(Some((addr, ty)));
         }

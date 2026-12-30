@@ -10,7 +10,9 @@ struct Holder<T> {
 }
 
 extend Holder<T> {
-    func get(self) -> T {
+    // Public, so `self` stays as written: a private method would be
+    // inferred `take self` instead (GC9).
+    public func get(self) -> T {
         // ERROR: `self.item` is the caller's, and `T` may not copy [E0872]
         return self.item
     }

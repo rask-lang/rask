@@ -22,6 +22,19 @@ func write_plain(p: *i64) {
     unsafe { *p = 3 }
 }
 
+struct Two { a: i64, b: i64 }
+struct Bag { a: i64, t: Two, items: Vec<i64> }
+
+// The field sits past the pointer, so the address read is 8 or more, not
+// null; the check is on the pointer itself.
+func field_method(p: *Bag) -> usize {
+    return unsafe (*p).items.len()
+}
+
+func field_write(p: *Bag) {
+    unsafe { p.t.b = 5 }
+}
+
 func main() {
     let fine: Vec<i64> = [41]
     let p = fine.as_ptr()
@@ -37,6 +50,12 @@ func main() {
         println("{read_checked(null)}")
     } else if which == 3 {
         write_plain(null)
+    } else if which == 5 {
+        let zero_bag: usize = 0
+        println("{field_method(unsafe zero_bag as *Bag)}")
+    } else if which == 6 {
+        let zero_bag: usize = 0
+        field_write(unsafe zero_bag as *Bag)
     } else {
         println("{read_unchecked(null)}")
     }
