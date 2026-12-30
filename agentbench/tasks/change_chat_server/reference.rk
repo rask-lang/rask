@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A chat server over simulated connections. Each input line is one client's
+// connection: `<user>: <command>; <command>; ...`. Every command arrives
+// through `receive`, which waits as a network read would, and then changes
+// the server's rooms and users.
+//
+// Every connection gets its own green task, so all their waits overlap. The
+// server sits behind one lock, taken only to apply a command that has already
+// arrived, never across a wait.
+import time
+import time.Duration
+import sync.{Shared, Mutex}
+import async.Handles
+
+struct Room {
+    members: Set<string>
+    messages: i64
+    words: i64
+}
+
+struct User {
+    said: i64
+    rejected: i64
+    likes: i64
+}
+
+struct Server {
+    rooms: Map<string, Room>
+    users: Map<string, User>
+}
+
+struct Connection {
+    user: string
+    commands: Vec<string>
+}
+
+// Stands in for reading one request off the network: about 40ms each.
+func receive(command: string) -> string {
+    time.sleep(Duration.millis(40))!
+    return command
+}
+
+func parse(input: string) -> Vec<Connection> {
+    mut out: Vec<Connection> = Vec.new()
+    for line in input.split("\n").to_strings() {
+        let halves = line.split(":").to_strings()
+        if halves.len() != 2 { continue }
+        mut commands: Vec<string> = Vec.new()
+        for part in halves[1].split(";").to_strings() {
+            let c = part.trim().to_string()
+            if !c.is_empty() { commands.push(c) }
+        }
+        out.push(Connection(user: halves[0].trim().to_string(), commands: commands))
+    }
+    return out
+}
+
+extend Server {
+    func new() -> Server {
+        return Server(rooms: Map.new(), users: Map.new())
+    }
+
+    // Makes the user's record on first sight.
+    func touch(mutate self, name: string) {
+        if !self.users.contains(name) {
+            self.users[name] = User(said: 0, rejected: 0, likes: 0)
+        }
+    }
+
+    func handle(mutate self, name: string, command: string) {
+        self.touch(name)
+        let w = command.split_whitespace().to_strings()
+        if w.len() < 2 {
+            self.users[name].rejected += 1
+            return
+        }
+        let target = w[1]
+        match w[0] {
+            "join" => {
+                if !self.rooms.contains(target) {
+                    self.rooms[target] = Room(members: Set.new(), messages: 0, words: 0)
+                }
+                self.rooms[target].members.insert(name)
+            }
+            "leave" => {
+                if self.rooms.contains(target) {
+                    self.rooms[target].members.remove(name)
+                }
+            }
+            "say" => {
+                if self.rooms.contains(target) && self.rooms[target].members.contains(name) {
+                    self.rooms[target].messages += 1
+                    self.rooms[target].words += (w.len() - 2).to<i64>()!
+                    self.users[name].said += 1
+                } else {
+                    self.users[name].rejected += 1
+                }
+            }
+            "like" => {
+                if target == name {
+                    self.users[name].rejected += 1
+                } else {
+                    self.touch(target)
+                    self.users[target].likes += 1
+                }
+            }
+            _ => self.users[name].rejected += 1
+        }
+    }
+
+    func report(self) -> string {
+        mut lines: Vec<string> = Vec.new()
+        lines.push("rooms")
+        mut rooms = self.rooms.keys().to_vec()
+        rooms.sort()
+        for r in rooms {
+            let room = self.rooms[r]
+            lines.push("{r} members={room.members.len()} messages={room.messages} words={room.words}")
+        }
+        lines.push("users")
+        mut users = self.users.keys().to_vec()
+        users.sort()
+        for u in users {
+            let user = self.users[u]
+            lines.push("{u} said={user.said} rejected={user.rejected} likes={user.likes}")
+        }
+        return lines.join("\n")
+    }
+}
+
+func serve(server: Shared<Server, Mutex>, conn: Connection) {
+    for c in conn.commands {
+        let command = receive(c)
+        server.write().handle(conn.user, command)
+    }
+}
+
+func solve(input: string) -> string {
+    let server = Shared.mutex(Server.new())
+    mut conns = parse(input)
+    using Multitasking {
+        // Leaving the block waits for every task.
+        mut tasks = Handles<void>.new()
+        ensure tasks.join_all()
+        while conns.pop()? as conn {
+            let mine = server.clone()
+            tasks.add(spawn { serve(mine, conn) })
+        }
+    }
+    return server.read().report()
+}

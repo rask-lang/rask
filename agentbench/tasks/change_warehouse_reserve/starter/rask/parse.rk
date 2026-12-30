@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Turns an input line into a command. Only the shape of a line is checked
+// here; whether its items, bins and orders exist is the warehouse's business.
+
+enum Command {
+    NewItem(sku: string, weight: i64, kind: string)
+    NewBin(id: string, zone: string, kind: string, cap: i64)
+    Receive(sku: string, qty: i64, bin: string)
+    Move(sku: string, qty: i64, from: string, to: string)
+    Count(bin: string, sku: string, qty: i64)
+    Place(id: string, lines: Vec<Line>)
+    Ship(id: string)
+    Cancel(id: string)
+    Stock(sku: string)
+    Bins(zone: string?)
+    Orders
+    Low(threshold: i64)
+    History(sku: string)
+    Zones
+    BadArguments(name: string)
+    Unknown(name: string)
+}
+
+// A whole number written with digits only. Zero counts only if `zero_ok`.
+func number(text: string, zero_ok: bool) -> i64? {
+    if text.is_empty() { return none }
+    for c in text.chars() {
+        if !c.is_digit() { return none }
+    }
+    let value = text.parse<i64>() catch _ => return none
+    if value == 0 && !zero_ok { return none }
+    return value
+}
+
+func is_kind(text: string) -> bool {
+    return text == "dry" || text == "cold"
+}
+
+// The `sku:qty` pairs after `order <id>`; none if any is malformed.
+func order_lines(words: Vec<string>) -> Vec<Line>? {
+    mut lines: Vec<Line> = Vec.new()
+    for i in 2..words.len() {
+        let parts = words[i].split(":").to_strings()
+        if parts.len() != 2 || parts[0].is_empty() { return none }
+        let qty = number(parts[1], false) ?? return none
+        lines.push(Line(sku: parts[0].clone(), qty: qty))
+    }
+    return lines
+}
+
+// None for a blank line.
+func parse(line: string) -> Command? {
+    let words = line.split_whitespace().to_strings()
+    if words.is_empty() { return none }
+    let name = words[0].clone()
+    mut args: Vec<string> = Vec.new()
+    for i in 1..words.len() { args.push(words[i].clone()) }
+    let bad = Command.BadArguments(name: name.clone())
+    match name {
+        "item" => {
+            if args.len() != 3 || !is_kind(args[2]) { return bad }
+            let weight = number(args[1], false) ?? return bad
+            return Command.NewItem(sku: args[0].clone(), weight: weight, kind: args[2].clone())
+        }
+        "bin" => {
+            if args.len() != 4 || !is_kind(args[2]) { return bad }
+            let cap = number(args[3], false) ?? return bad
+            return Command.NewBin(id: args[0].clone(), zone: args[1].clone(), kind: args[2].clone(), cap: cap)
+        }
+        "receive" => {
+            if args.len() != 3 { return bad }
+            let qty = number(args[1], false) ?? return bad
+            return Command.Receive(sku: args[0].clone(), qty: qty, bin: args[2].clone())
+        }
+        "move" => {
+            if args.len() != 4 { return bad }
+            let qty = number(args[1], false) ?? return bad
+            return Command.Move(sku: args[0].clone(), qty: qty, from: args[2].clone(), to: args[3].clone())
+        }
+        "count" => {
+            if args.len() != 3 { return bad }
+            let qty = number(args[2], true) ?? return bad
+            return Command.Count(bin: args[0].clone(), sku: args[1].clone(), qty: qty)
+        }
+        "order" => {
+            if args.len() < 2 { return bad }
+            let lines = order_lines(words) ?? return bad
+            return Command.Place(id: args[0].clone(), lines: lines)
+        }
+        "ship" => {
+            if args.len() != 1 { return bad }
+            return Command.Ship(id: args[0].clone())
+        }
+        "cancel" => {
+            if args.len() != 1 { return bad }
+            return Command.Cancel(id: args[0].clone())
+        }
+        "stock" => {
+            if args.len() != 1 { return bad }
+            return Command.Stock(sku: args[0].clone())
+        }
+        "bins" => {
+            if args.len() > 1 { return bad }
+            if args.is_empty() { return Command.Bins(zone: none) }
+            return Command.Bins(zone: args[0].clone())
+        }
+        "orders" => {
+            if !args.is_empty() { return bad }
+            return Command.Orders
+        }
+        "low" => {
+            if args.len() != 1 { return bad }
+            let threshold = number(args[0], false) ?? return bad
+            return Command.Low(threshold: threshold)
+        }
+        "history" => {
+            if args.len() != 1 { return bad }
+            return Command.History(sku: args[0].clone())
+        }
+        "zones" => {
+            if !args.is_empty() { return bad }
+            return Command.Zones
+        }
+        _ => return Command.Unknown(name: name)
+    }
+}

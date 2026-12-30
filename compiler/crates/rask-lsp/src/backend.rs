@@ -233,6 +233,8 @@ pub(crate) fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOut
         );
     }
 
+    rask_resolve::place_script_consts(&mut parse_result.decls);
+
     let current_file_spans: Vec<Span> = parse_result.decls.iter().map(|d| d.span).collect();
     let current_file_decl_count = parse_result.decls.len();
 
@@ -267,9 +269,13 @@ pub(crate) fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOut
             packages: &Default::default(),
         },
         );
+        rask_resolve::place_script_consts(&mut sibling_decls);
         parse_result.decls.extend(sibling_decls);
     }
-    let stdlib_bodies = if is_stdlib { Vec::new() } else { rask_stdlib::StubRegistry::compilable_decls() };
+    // The stdlib libraries the file and its packages import (#2903).
+    let package_decls = pkg_ctx.iter().flat_map(|ctx| ctx.registry.packages().iter().flat_map(|p| p.all_decls()));
+    let reach = rask_compiler::stdlib_reach(parse_result.decls.iter().chain(package_decls));
+    let stdlib_bodies: &[rask_ast::decl::Decl] = if is_stdlib { &[] } else { rask_stdlib::StubRegistry::compilable_decls(&reach) };
     // No dependency names are rewritten here, so every use is still visible.
     let no_copies = std::collections::HashSet::new();
     let input = if is_stdlib {
@@ -277,7 +283,7 @@ pub(crate) fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOut
     } else {
         rask_resolve::ResolveInput {
             decls: &parse_result.decls,
-            stdlib: &stdlib_bodies,
+            stdlib: stdlib_bodies,
             package: pkg_ctx.as_ref().map(|ctx| rask_resolve::PackageBuild { registry: &ctx.registry, id: ctx.root_id }),
             copies: &no_copies,
         }
@@ -313,12 +319,13 @@ pub(crate) fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOut
     }
 
     // --- Typecheck (lenient so ownership/effects still run) ---
-    let stdlib_decls = rask_stdlib::StubRegistry::typecheck_decls();
+    let stdlib_decls = rask_stdlib::StubRegistry::typecheck_decls(&reach);
     let calls = rask_compiler::settle_call_conditions(
         &resolved,
         &parse_result.decls,
         &desugared.operator_calls,
         cfg.target(),
+        &reach,
         &[],
     );
     let (mut typed, type_errors) =
@@ -328,6 +335,7 @@ pub(crate) fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOut
             &desugared.operator_calls,
             cfg.target(),
             &calls,
+            &reach,
         );
     for error in &type_errors {
         let diag = error.to_diagnostic();

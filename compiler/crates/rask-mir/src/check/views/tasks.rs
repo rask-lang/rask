@@ -40,6 +40,10 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                         .collect::<Vec<_>>(),
                 )
                 .collect();
+            // `discard v` frees `v` in place: as much a write as giving it away.
+            if let MirStmtKind::Drop { local } = &stmt.kind {
+                writes.push(frame.written(*local, 0, u32::MAX));
+            }
             let mut reads = frame.reads(stmt, &program.reads, &program.bodies);
             if let MirStmtKind::Call { dst, func: callee, args } = &stmt.kind {
                 // Handing a value on ends it for the task as much as a write.
@@ -115,7 +119,7 @@ pub(super) fn footprint(frame: &Frame, program: &Program, closure: LocalId) -> (
     let mut reads = Vec::new();
     for c in footprint_closures(frame, closure) {
         let (body, captures) = frame.closure_fn[&c];
-        let through = |via: Through, block: Option<u32>, off: u32, len: u32| match via {
+        let through = |via: Through, block: super::Blocks, off: u32, len: u32| match via {
             Through::Capture(k) => {
                 captures.iter().find(|c| c.by_ref && c.offset == k).map(|c| frame.handed(c.local_id, block, off, len))
             }

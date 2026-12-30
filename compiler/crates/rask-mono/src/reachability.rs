@@ -85,9 +85,9 @@ fn symbol_spelling(ty: &Type) -> String {
 pub struct Monomorphizer<'a> {
     /// Lookup table: function name → original declaration
     fn_table: HashMap<String, &'a Decl>,
-    /// Methods extracted from struct/enum/impl declarations (owned).
+    /// Methods extracted from struct/enum/impl declarations.
     /// Keyed by qualified name: "Type_method".
-    method_table: HashMap<String, Decl>,
+    method_table: HashMap<String, Method<'a>>,
     /// Every function's symbol by its declaration, and what a method call
     /// runs (`crate::Symbols`).
     pub symbols: crate::Symbols,
@@ -231,6 +231,31 @@ fn header_owner(target: &TypeExpr, header_params: Option<&[String]>) -> Option<M
     Some(MethodOwner { params, template: target.clone(), bounds: Vec::new(), comptime_params: Vec::new() })
 }
 
+/// A method as `method_table` files it: the method, the declaration it
+/// sits in, and the type its `self` is.
+///
+/// The declaration lowering reads, with `self`'s type written in, is made by
+/// `decl` when an instance needs one. Making it up front copied every method
+/// of the program and the stdlib, about 2,500 of them, on each of the three
+/// runs `rask check` makes, to instantiate a few dozen (#2903).
+struct Method<'a> {
+    /// Its own name, or for an operator conformance's method the name with
+    /// the applied argument in it (OR4).
+    func: std::borrow::Cow<'a, FnDecl>,
+    parent: &'a Decl,
+    owner: TypeExpr,
+}
+
+impl Method<'_> {
+    fn span(&self) -> rask_ast::Span {
+        self.parent.span
+    }
+
+    fn decl(&self) -> Decl {
+        Decl { id: self.parent.id, kind: DeclKind::Fn(with_self_type(&self.func, &self.owner)), span: self.parent.span }
+    }
+}
+
 /// Methods declared directly by a type declaration or an `extend` block.
 fn methods_of(decl: &Decl) -> &[FnDecl] {
     match &decl.kind {
@@ -340,17 +365,16 @@ fn method_owner(
 
 /// Wrap a method FnDecl as a top-level Decl and register it under its
 /// qualified name (Type_method).
-fn register_method(
+fn register_method<'a>(
     target: &TypeExpr,
-    method: &FnDecl,
-    parent_decl: &Decl,
-    method_table: &mut HashMap<String, Decl>,
+    method: std::borrow::Cow<'a, FnDecl>,
+    parent_decl: &'a Decl,
+    method_table: &mut HashMap<String, Method<'a>>,
     method_owners: &mut HashMap<String, MethodOwner>,
     owner_params: &HashMap<String, Vec<String>>,
 ) {
     let Some(type_name) = target.name() else { return };
     let qualified = format!("{}_{}", type_name, method.name);
-    let method = with_self_type(method, &TypeExpr::named(type_name.as_str()));
     let fallback = owner_params.get(&type_name).map(Vec::as_slice);
     let comptime: Vec<String> = match &parent_decl.kind {
         DeclKind::Struct(s) => s.type_params.iter().filter(|tp| tp.is_comptime).map(|tp| tp.name.clone()).collect(),
@@ -360,12 +384,8 @@ fn register_method(
     if let Some(owner) = method_owner(target, parent_decl, fallback, &comptime, None) {
         method_owners.insert(qualified.clone(), owner);
     }
-    let wrapped = Decl {
-        id: parent_decl.id,
-        kind: DeclKind::Fn(method.clone()),
-        span: parent_decl.span,
-    };
-    method_table.insert(qualified, wrapped);
+    let owner = TypeExpr::named(type_name.as_str());
+    method_table.insert(qualified, Method { func: method, parent: parent_decl, owner });
 }
 
 /// An expression being visited, for `Monomorphizer::entered_at`.
@@ -440,7 +460,7 @@ impl<'a> Monomorphizer<'a> {
                 DeclKind::Struct(s) => {
                     for method in &s.methods {
                         register_method(
-                            &TypeExpr::named(s.name.as_str()), method, decl,
+                            &TypeExpr::named(s.name.as_str()), std::borrow::Cow::Borrowed(method), decl,
                             &mut method_table,
                             &mut method_owners, &owner_params,
                         );
@@ -449,7 +469,7 @@ impl<'a> Monomorphizer<'a> {
                 DeclKind::Enum(e) => {
                     for method in &e.methods {
                         register_method(
-                            &TypeExpr::named(e.name.as_str()), method, decl,
+                            &TypeExpr::named(e.name.as_str()), std::borrow::Cow::Borrowed(method), decl,
                             &mut method_table,
                             &mut method_owners, &owner_params,
                         );
@@ -462,13 +482,9 @@ impl<'a> Monomorphizer<'a> {
                         // between them would mean the second body overwrote the
                         // first. The applied argument goes into the name, the
                         // same rule the checker files them under.
-                        let filed;
                         let method = match operator_filed_name(decl, method, conformance_interfaces) {
-                            Some(name) => {
-                                filed = FnDecl { name, ..method.clone() };
-                                &filed
-                            }
-                            None => method,
+                            Some(name) => std::borrow::Cow::Owned(FnDecl { name, ..method.clone() }),
+                            None => std::borrow::Cow::Borrowed(method),
                         };
                         register_method(
                             &i.target_ty, method, decl,
@@ -562,11 +578,13 @@ impl<'a> Monomorphizer<'a> {
         mono.symbols.instantiable = mono
             .method_table
             .values()
-            .chain(mono.fn_table.values().copied())
-            .filter_map(|d| match &d.kind {
-                DeclKind::Fn(f) if !f.body_lives_elsewhere() => Some(f.id),
+            .map(|m| &*m.func)
+            .chain(mono.fn_table.values().filter_map(|d| match &d.kind {
+                DeclKind::Fn(f) => Some(f),
                 _ => None,
-            })
+            }))
+            .filter(|f| !f.body_lives_elsewhere())
+            .map(|f| f.id)
             .collect();
         mono
     }
@@ -576,11 +594,17 @@ impl<'a> Monomorphizer<'a> {
     /// registered under one name each.
     fn symbols_by_decl(&self) -> HashMap<NodeId, String> {
         let mut out: HashMap<NodeId, String> = self.bound_symbols.clone();
-        let mut entries: Vec<(&String, &Decl)> =
-            self.method_table.iter().chain(self.fn_table.iter().map(|(k, d)| (k, *d))).collect();
+        let mut entries: Vec<(&String, &FnDecl)> = self
+            .method_table
+            .iter()
+            .map(|(k, m)| (k, &*m.func))
+            .chain(self.fn_table.iter().filter_map(|(k, d)| match &d.kind {
+                DeclKind::Fn(f) => Some((k, f)),
+                _ => None,
+            }))
+            .collect();
         entries.sort_by(|a, b| a.0.cmp(b.0));
-        for (name, decl) in entries {
-            let DeclKind::Fn(f) = &decl.kind else { continue };
+        for (name, f) in entries {
             out.entry(f.id).or_insert_with(|| name.clone());
         }
         out
@@ -632,17 +656,13 @@ impl<'a> Monomorphizer<'a> {
                     // `comptime N` unbound (#2864).
                     if let Some(written) = target.name().map(|t| format!("{t}_{name}")) {
                         let stale = written != qualified
-                            && matches!(self.method_table.get(&written), Some(d) if matches!(&d.kind, DeclKind::Fn(f) if f.id == method.id));
+                            && matches!(self.method_table.get(&written), Some(m) if m.func.id == method.id);
                         if stale {
                             self.method_table.remove(&written);
                             self.symbols.owners.remove(&written);
                         }
                     }
-                    let body = Decl {
-                        id: decl.id,
-                        kind: DeclKind::Fn(with_self_type(method, &self_owner)),
-                        span: decl.span,
-                    };
+                    let body = Method { func: std::borrow::Cow::Borrowed(method), parent: decl, owner: self_owner.clone() };
                     // The owner goes under the same symbol, so a call on
                     // `Staged<f64>` finds the parameters to copy the body at.
                     // The owning type's parameters come from the checker: by
@@ -830,11 +850,12 @@ impl<'a> Monomorphizer<'a> {
             .method_table
             .iter()
             .filter(|(name, _)| !self.symbols.owners.contains_key(*name))
-            .filter(|(_, d)| {
-                !rask_stdlib::is_stdlib_span(d.span)
-                    && matches!(&d.kind, DeclKind::Fn(f) if !f.body_lives_elsewhere()
+            .filter(|(_, m)| {
+                let f = &*m.func;
+                !rask_stdlib::is_stdlib_span(m.span())
+                    && !f.body_lives_elsewhere()
                     && !self.typed.is_some_and(|t| t.waiting_for_a_call.contains(&f.id))
-                    && rask_ast::type_params::signature_type_param_names(f).is_empty())
+                    && rask_ast::type_params::signature_type_param_names(f).is_empty()
             })
             .map(|(name, _)| name.clone())
             .collect();
@@ -872,9 +893,9 @@ impl<'a> Monomorphizer<'a> {
         let mut methods: Vec<(String, Vec<String>, Vec<String>)> = self
             .method_table
             .iter()
-            .filter_map(|(name, d)| {
-                let DeclKind::Fn(f) = &d.kind else { return None };
-                if f.body_lives_elsewhere() || rask_stdlib::is_stdlib_span(d.span) {
+            .filter_map(|(name, m)| {
+                let f = &*m.func;
+                if f.body_lives_elsewhere() || rask_stdlib::is_stdlib_span(m.span()) {
                     return None;
                 }
                 let owner = self.symbols.owners.get(name);
@@ -907,7 +928,7 @@ impl<'a> Monomorphizer<'a> {
             .chain(
                 self.method_table
                     .iter()
-                    .filter(|(_, d)| matches!(&d.kind, DeclKind::Fn(f) if typed.waiting_for_a_call.contains(&f.id)))
+                    .filter(|(_, m)| typed.waiting_for_a_call.contains(&m.func.id))
                     .map(|(name, _)| name.clone()),
             )
             .collect();
@@ -1042,10 +1063,10 @@ impl<'a> Monomorphizer<'a> {
             self.in_instance = !item.type_args.is_empty();
             self.instance_args = item.type_args.clone();
 
-            let original = match self.fn_table.get(&item.name) {
-                Some(decl) => *decl,
+            let concrete = match self.fn_table.get(&item.name) {
+                Some(decl) => (*decl).clone(),
                 None => match self.method_table.get(&item.name) {
-                    Some(decl) => decl,
+                    Some(method) => method.decl(),
                     None => continue, // External or unknown function
                 },
             };
@@ -1054,7 +1075,6 @@ impl<'a> Monomorphizer<'a> {
             // Otherwise use original decl directly.
             // A generic body is lowered once per instance as it is; what
             // differs is read through the instance (`Instance`).
-            let concrete = original.clone();
             let projections = if item.type_args.is_empty() {
                 HashMap::new()
             } else {
@@ -2091,10 +2111,7 @@ impl<'a> Monomorphizer<'a> {
     /// type it is called on, `Pair<i64>.show`, not the symbol `Pair_show`.
     /// `args` are `type_args` spelled out.
     fn shown_name(&self, name: &str, type_args: &[TypeBinding], args: &[String]) -> String {
-        let method = self.method_table.get(name).and_then(|d| match &d.kind {
-            DeclKind::Fn(f) => Some(f.name.as_str()),
-            _ => None,
-        });
+        let method = self.method_table.get(name).map(|m| m.func.name.as_str());
         let (Some(owner), Some(method)) = (self.symbols.owners.get(name), method) else {
             return format!("{}<{}>", name, args.join(", "));
         };
@@ -2504,6 +2521,16 @@ impl<'a> Monomorphizer<'a> {
             ExprKind::WithAs { bindings, body } => {
                 for binding in bindings {
                     self.visit_expr(&binding.source);
+                    // A staged working copy is the payload's clone, which
+                    // lowering calls where it runs program code. No call node
+                    // names it.
+                    if let ExprKind::MethodCall { method, args, .. } = &binding.source.kind {
+                        if method == "staged" && args.is_empty() {
+                            if let Some(payload) = self.node_type(binding.source.id) {
+                                self.note_elem_clone(&payload);
+                            }
+                        }
+                    }
                 }
                 for s in body {
                     self.visit_stmt(s);

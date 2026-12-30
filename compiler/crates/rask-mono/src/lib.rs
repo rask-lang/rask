@@ -496,6 +496,7 @@ fn compute_layouts(
                     compute_struct_layout(def, &[], &layout_cache)
                 };
                 layout.key = Some(LayoutKey::of(id));
+                layout.name = types.type_name(id);
                 let size_align = (layout.size, layout.align);
                 struct_layouts.push(layout);
                 size_align
@@ -507,6 +508,7 @@ fn compute_layouts(
                     compute_enum_layout(def, &[], &layout_cache)
                 };
                 layout.key = Some(LayoutKey::of(id));
+                layout.name = types.type_name(id);
                 let size_align = (layout.size, layout.align);
                 enum_layouts.push(layout);
                 size_align
@@ -514,6 +516,7 @@ fn compute_layouts(
             TypeDef::Union { .. } => {
                 let mut layout = compute_union_layout(def, &layout_cache);
                 layout.key = Some(LayoutKey::of(id));
+                layout.name = types.type_name(id);
                 let size_align = (layout.size, layout.align);
                 struct_layouts.push(layout);
                 size_align
@@ -675,7 +678,7 @@ fn instance_steps(
         }
         // The instance's name, for the backends that still find layouts by
         // it. An argument that can't be named has no settled identity yet.
-        let Some(name) = generic_instance_name(declared[decl].def.name(), args, type_names) else { continue };
+        let Some(name) = generic_instance_name(&type_names[base], args, type_names) else { continue };
         if seen.insert(LayoutKey::instance(*base, args.clone())) {
             out.push(LayoutStep::Instance { decl, args: args.clone(), name });
         }
@@ -978,22 +981,7 @@ pub fn monomorphize(
         return Err(MonomorphizeError::NotDisplayableInInstance(unrendered));
     }
 
-    let type_names: HashMap<rask_types::TypeId, String> = program
-        .types
-        .iter()
-        .enumerate()
-        .map(|(i, def)| {
-            let name = match def {
-                rask_types::TypeDef::Struct { name, .. }
-                | rask_types::TypeDef::Enum { name, .. }
-                | rask_types::TypeDef::Interface { name, .. }
-                | rask_types::TypeDef::Union { name, .. }
-                | rask_types::TypeDef::NominalAlias { name, .. }
-                | rask_types::TypeDef::Primitive { name, .. } => name.clone(),
-            };
-            (rask_types::TypeId(i as u32), name)
-        })
-        .collect();
+    let type_names: HashMap<rask_types::TypeId, String> = program.types.type_name_map();
 
     // Every instantiation the program mentions: in an expression's type, as a
     // call's type argument, or as a field of a concrete type. A generic body's
@@ -1408,12 +1396,14 @@ mod tests {
 
     fn dummy_typed_program() -> TypedProgram {
         TypedProgram {
+            stdlib_reach: rask_stdlib::Reach::everything(),
             moving_reads: std::collections::HashSet::new(),
             taking_matches: std::collections::HashSet::new(),
             decl_symbols: HashMap::new(),
             moved_captures: std::collections::HashMap::new(),
             symbols: rask_resolve::SymbolTable::new(),
             mutate_self_fns: std::collections::HashSet::new(),
+            take_self_fns: std::collections::HashSet::new(),
             fn_sigs: HashMap::new(),
             const_types: HashMap::new(),
             extern_sigs: HashMap::new(),

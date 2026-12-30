@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Runs a warehouse script: one command per line, output lines in order.
+
+func run(mutate house: Warehouse, command: Command, mutate out: Vec<string>) -> string? {
+    match command {
+        Command.NewItem(sku, weight, kind) => return house.add_item(sku, weight, kind)
+        Command.NewBin(id, zone, kind, cap) => return house.add_bin(id, zone, kind, cap)
+        Command.Receive(sku, qty, bin) => return house.receive(sku, qty, bin, mutate out)
+        Command.Move(sku, qty, from, to) => return house.move_units(sku, qty, from, to)
+        Command.Count(bin, sku, qty) => return house.count(bin, sku, qty, mutate out)
+        Command.Place(id, lines) => return house.place(id, lines, mutate out)
+        Command.Ship(id) => return house.ship(id, mutate out)
+        Command.Cancel(id) => return house.cancel(id, mutate out)
+        Command.Stock(sku) => return house.stock(sku, mutate out)
+        Command.Bins(zone) => house.list_bins(zone, mutate out)
+        Command.Orders => house.list_orders(mutate out)
+        Command.Low(threshold) => house.low(threshold, mutate out)
+        Command.History(sku) => return house.show_history(sku, mutate out)
+        Command.Zones => house.zones(mutate out)
+        Command.BadArguments(name) => return "error: bad arguments to {name}"
+        Command.Unknown(name) => return "error: unknown command {name}"
+    }
+    return none
+}
+
+func solve(input: string) -> string {
+    mut house = Warehouse.new()
+    mut out: Vec<string> = Vec.new()
+    for line in input.lines() {
+        let command = parse(line.to_string()) ?? continue
+        if run(mutate house, command, mutate out)? as err { out.push(err) }
+    }
+    return out.join("\n")
+}

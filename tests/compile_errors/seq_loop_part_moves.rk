@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A part moved out of a variable inside a `for` over a sequence
+// (`s.chars()`) is gone on the next pass and after the loop, as in a loop
+// over a `Vec` (#2755). The body is a callback the sequence calls once per
+// item; the check followed parts within one call only, so these built, and
+// every pass handed out the same bytes: two `Vec` entries shared one buffer
+// and both freed it. Whole moves are in seq_loop_moves.rk; the legal
+// versions (a `break` right after the move) are in
+// tests/suite/t_seq_loop_parts.rk.
+
+struct Two {
+    a: Vec<i64>,
+    b: Vec<i64>,
+}
+
+enum Ev {
+    A(Vec<i64>),
+    B,
+}
+
+func payload_every_pass(s: string) -> Vec<Vec<i64>> {
+    let o: Vec<i64>? = Vec.from([1])
+    mut out: Vec<Vec<i64>> = Vec.new()
+    for c in s.chars() {
+        if o? as v {   // ERROR: the payload went on the previous pass [E0959]
+            out.push(v)
+        }
+    }
+    return out
+}
+
+func forced_every_pass(s: string) -> Vec<Vec<i64>> {
+    let o: Vec<i64>? = Vec.from([1])
+    mut out: Vec<Vec<i64>> = Vec.new()
+    for c in s.chars() {
+        out.push(o!)   // ERROR: the payload went on the previous pass [E0959]
+    }
+    return out
+}
+
+func match_every_pass(s: string) -> Vec<Vec<i64>> {
+    let e = Ev.A(Vec.from([1]))
+    mut out: Vec<Vec<i64>> = Vec.new()
+    for c in s.chars() {
+        match e {   // ERROR: the payload went on the previous pass [E0959]
+            Ev.A(v) => out.push(v),
+            Ev.B => {}
+        }
+    }
+    return out
+}
+
+func destructure_every_pass(s: string) -> Vec<Vec<i64>> {
+    let t = (Vec.from([1]), Vec.from([2]))
+    mut out: Vec<Vec<i64>> = Vec.new()
+    for c in s.chars() {
+        let (a, b) = t   // ERROR: `t.0` went on the previous pass [E0959]
+        out.push(a)
+    }
+    return out
+}
+
+func field_after_the_loop(s: string) -> usize {
+    let t = Two(a: Vec.from([1]), b: Vec.from([2]))
+    mut out: Vec<Vec<i64>> = Vec.new()
+    for c in s.chars() {
+        out.push(t.a)
+        break
+    }
+    return t.a.len() + out.len()   // ERROR: `t.a` may be gone [E0959]
+}
+
+func payload_after_the_loop(s: string) -> usize {
+    let o: Vec<i64>? = Vec.from([1])
+    mut out: Vec<Vec<i64>> = Vec.new()
+    for c in s.chars() {
+        if o? as v {
+            out.push(v)
+            break
+        }
+    }
+    return o!.len() + out.len()   // ERROR: the payload may be gone [E0959]
+}
+
+func whole_after_the_loop(s: string) -> usize {
+    let t = Two(a: Vec.from([1]), b: Vec.from([2]))
+    mut out: Vec<Vec<i64>> = Vec.new()
+    for c in s.chars() {
+        out.push(t.a)
+        break
+    }
+    let u = t   // ERROR: `t` used whole with `t.a` maybe gone [E0959]
+    return u.b.len() + out.len()
+}
+
+func nested_loops(s: string) -> usize {
+    let t = Two(a: Vec.from([1]), b: Vec.from([2]))
+    mut out: Vec<Vec<i64>> = Vec.new()
+    for c in s.chars() {
+        for d in s.chars() {
+            out.push(t.a)
+            break
+        }
+        break
+    }
+    return t.a.len() + out.len()   // ERROR: `t.a` may be gone [E0959]
+}
+
+func second_loop_moves_again(s: string) -> usize {
+    let t = Two(a: Vec.from([1]), b: Vec.from([2]))
+    mut out: Vec<Vec<i64>> = Vec.new()
+    for c in s.chars() {
+        out.push(t.a)
+        break
+    }
+    for c in s.chars() {   // ERROR: the second loop's body reads `t.a` [E0959]
+        out.push(t.a)
+        break
+    }
+    return out.len()
+}
+
+// `discard` inside the body: the body didn't capture the variable, so the
+// discard was dropped and the frame read a value it believed freed.
+func discard_then_use(s: string) -> usize {
+    let v = Vec.from([1, 2])
+    for c in s.chars() {
+        discard v
+        break
+    }
+    return v.len()   // ERROR: discarded inside the loop [E0813]
+}
+
+func main() {
+}

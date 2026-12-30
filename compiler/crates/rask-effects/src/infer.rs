@@ -1147,7 +1147,7 @@ mod tests {
     /// Inference over `decls` as the program, with the real stdlib beside it,
     /// the way the compiler runs it.
     fn infer_std(decls: &[Decl], targets: &CallTargets) -> EffectMap {
-        let stdlib = rask_stdlib::StubRegistry::typecheck_decls();
+        let stdlib = rask_stdlib::StubRegistry::typecheck_decls(&rask_stdlib::Reach::everything());
         infer_with_reach(decls, &stdlib, targets, &Default::default()).effects
     }
 

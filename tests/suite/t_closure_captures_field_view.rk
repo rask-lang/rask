@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure pointing at `let c = o.i` reads the field where it sits.
+//
+// `c` is a view of `o.i` until it's handed on (mem.ownership/O12), and a
+// closure that doesn't outlive the frame points at it (mem.closures/CM1). The
+// closure needs `c` at an address, so `c` got a slot of its own, and filling
+// that slot took the field out of `o`: `o.i.v.len()` read 0 afterwards (#2644).
+
+struct In {
+    v: Vec<i64>
+}
+
+struct Out {
+    i: In
+    n: i64
+}
+
+func eat(take x: In) -> usize {
+    return x.v.len()
+}
+
+func make() -> Out {
+    mut v: Vec<i64> = Vec.new()
+    v.push(7)
+    return Out(i: In(v: v), n: 1)
+}
+
+test "mem.closures — a pointing closure leaves a field view in place" {
+    let o = make()
+    let c = o.i
+    let f = |k: usize| -> usize { return c.v.len() + k }
+    assert f(0) == 1
+    assert o.i.v.len() == 1
+}
+
+test "mem.closures — the view handed on after the closure moves the field" {
+    let o = make()
+    let c = o.i
+    let f = |k: usize| -> usize { return c.v.len() + k }
+    assert f(1) == 2
+    assert eat(c) == 1
+    assert o.n == 1
+}
