@@ -8617,8 +8617,11 @@ impl<'a> MirLowerer<'a> {
                 .is_some_and(|ty| !self.ctx.type_defs.clone_runs_program_code(&ty));
         // Dropping a rack element frees its nodes; MIR can't see that the
         // elements are racks, so the call says so (#2160). `pop` and `remove`
-        // hand the rack out instead, and its nodes live on in it.
-        let frees = func.shape.is_some() && func.effects().loses_any() && !func.moves_out()
+        // hand the rack out instead, and its nodes live on in it. A stdlib
+        // method with a Rask body (`remove_where`) counts too: its
+        // declaration says what it drops, so the caller answers for it and
+        // the body doesn't (#2667).
+        let frees = func.effects().loses_any() && !func.moves_out()
             && self.ctx.lookup_raw_type(object.id).is_some_and(|ty| {
                 !self.ctx.type_defs.is_rack(&ty) && self.carries_nodes(&ty)
             });
