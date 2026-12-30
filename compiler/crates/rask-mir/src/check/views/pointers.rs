@@ -122,6 +122,10 @@ enum Pointee {
     /// (mem.unsafe/PT1). The slot always holds a value, unlike a vector's
     /// spare capacity.
     At(LocalId),
+    /// An element of collection `x`, by `&e` with `e` a loop item or a
+    /// `with` binding: lost as storage `x` owns is, though it is an address
+    /// like a slot.
+    Elem(LocalId),
     /// `x`'s value read through its slot (`*p` with `p = &x`): the same
     /// handle `x` holds, so growing it grows `x`, and replacing or moving
     /// `x` leaves it stale.
@@ -135,14 +139,14 @@ enum Pointee {
 impl Pointee {
     fn var(self) -> LocalId {
         match self {
-            Pointee::Into(x) | Pointee::At(x) | Pointee::Is(x) | Pointee::Arg(x) => x,
+            Pointee::Into(x) | Pointee::At(x) | Pointee::Elem(x) | Pointee::Is(x) | Pointee::Arg(x) => x,
         }
     }
 
     fn lost_by(self, x: LocalId, loss: &PointerLoss) -> bool {
         let slot = matches!(loss, PointerLoss::Moved | PointerLoss::OutOfScope);
         match self {
-            Pointee::Into(y) => y == x,
+            Pointee::Into(y) | Pointee::Elem(y) => y == x,
             Pointee::At(y) => y == x && slot,
             Pointee::Is(y) => y == x && !matches!(loss, PointerLoss::Resized { .. }),
             Pointee::Arg(_) => false,
@@ -255,6 +259,49 @@ impl<'f, 'a> Walk<'f, 'a> {
         self.named(r).then_some(r)
     }
 
+    /// What `&x` points at: `x`'s slot, or, when `x` is an element (a loop
+    /// item, a `with` binding), the collection's storage it sits in, which
+    /// moves when the collection grows.
+    fn addr_of(&self, x: LocalId) -> Option<Pointee> {
+        let r = self.frame.region(x).map(|r| r.root).unwrap_or_else(|| self.frame.place(x).root);
+        let lent = self.lenders.contains_key(&x) || self.lenders.contains_key(&r) || self.frame.containers.contains_key(&x);
+        self.root(x).map(|r| if lent { Pointee::Elem(r) } else { Pointee::At(r) })
+    }
+
+    /// The parameters whose caller's memory `l`'s pointers reach.
+    fn callers(&self, state: &State, l: LocalId) -> Vec<LocalId> {
+        self.of(state, l)
+            .into_iter()
+            .filter_map(|p| match p {
+                Pointee::Arg(q) => Some(q),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A pointer stored through `p` (`*pp = &y`, `pp.replace(&y)`): each
+    /// variable whose slot `p` points at now points where `from` does, and
+    /// a caller's memory reached through a parameter keeps it.
+    fn store_through(&self, state: &mut State, p: LocalId, from: &Pointees, at: Span, report: &mut impl FnMut(Event)) {
+        let slots = self.slots(state, p);
+        for q in self.callers(state, p) {
+            report(Event::Stored { param: q, to: from.clone(), at });
+        }
+        let one = slots.len() == 1;
+        for x in slots {
+            if !may_hold(self.ty(x), self.known.fields) {
+                continue;
+            }
+            if one {
+                state.dead.remove(&x);
+                state.into.remove(&x);
+            }
+            if !from.is_empty() {
+                state.into.entry(x).or_default().extend(from.iter().copied());
+            }
+        }
+    }
+
     /// What `l`'s pointers point at, including those of the variable it
     /// was read out of. A type that can't hold a raw pointer keeps only a
     /// slot `&x` made: lowering's own addresses (`Ptr`) point into nothing
@@ -263,7 +310,7 @@ impl<'f, 'a> Walk<'f, 'a> {
         let mut s = state.into.get(&l).cloned().unwrap_or_default();
         if !may_hold(self.ty(l), self.known.fields) {
             let slot = may_be_slot(self.ty(l));
-            s.retain(|p| slot && matches!(p, Pointee::At(_)));
+            s.retain(|p| slot && matches!(p, Pointee::At(_) | Pointee::Elem(_)));
             return s;
         }
         if let Some(r) = self.root(l).filter(|r| *r != l) {
@@ -479,6 +526,16 @@ impl<'f, 'a> Walk<'f, 'a> {
                     self.kill(state, *dst, PointerLoss::Replaced, stmt.span);
                 }
             }
+            // `b.items = v` frees the old `items`: what pointed into it is
+            // gone. A pointer at `b`'s slot (`&b.items`) still holds.
+            MirStmtKind::Store { addr, value: MirOperand::Local(v), .. }
+                if !matches!(self.ty(frame.place(*addr).root), Some(MirType::RawPtr))
+                    && self.ty(*v).is_some_and(|t| crate::frees::owns(t, self.known.fields)) =>
+            {
+                if let Some(r) = self.root(*addr) {
+                    self.kill(state, r, PointerLoss::Replaced, stmt.span);
+                }
+            }
             // `*hb = v` replaces the payload a box owns: what was read out
             // of it through a pointer to `hb` (`(*(*p)).v`) was freed, as
             // `hb = v` frees what was read out of a plain struct.
@@ -495,7 +552,7 @@ impl<'f, 'a> Walk<'f, 'a> {
             state.dead.remove(&dst);
             if !may_hold(self.ty(dst), self.known.fields) {
                 let slot = may_be_slot(self.ty(dst));
-                from.retain(|p| slot && matches!(p, Pointee::At(_)));
+                from.retain(|p| slot && matches!(p, Pointee::At(_) | Pointee::Elem(_)));
             }
             if from.is_empty() {
                 state.into.remove(&dst);
@@ -506,7 +563,7 @@ impl<'f, 'a> Walk<'f, 'a> {
         match &stmt.kind {
             MirStmtKind::Assign { dst, rvalue } => {
                 let from = match rvalue {
-                    MirRValue::Ref(x) => self.root(*x).map(Pointee::At).into_iter().collect(),
+                    MirRValue::Ref(x) => self.addr_of(*x).into_iter().collect(),
                     // `&n` on a `mutate` parameter passed by address is
                     // the parameter's pointer: it points at the caller's slot.
                     MirRValue::Use(MirOperand::Local(p)) if self.mutate_slot(*p) => [Pointee::At(*p)].into(),
@@ -531,7 +588,7 @@ impl<'f, 'a> Walk<'f, 'a> {
                         left: MirOperand::Local(base),
                         right: MirOperand::Constant(_),
                     } if matches!(self.ty(*base), Some(MirType::Struct(_) | MirType::Tuple(_))) => {
-                        self.root(*base).map(Pointee::At).into_iter().collect()
+                        self.addr_of(*base).into_iter().collect()
                     }
                     // A pointer plus an offset (`&p.field`, `&v[i]`) points
                     // where the pointer does, a slot included.
@@ -553,6 +610,8 @@ impl<'f, 'a> Walk<'f, 'a> {
                 if matches!(self.ty(root), Some(MirType::RawPtr)) {
                     report(Event::Write { into: self.of(state, root), at: pos, span: stmt.span });
                     self.replace_through(state, root, stmt.span);
+                    let from = self.op_of(state, value);
+                    self.store_through(state, root, &from, stmt.span, report);
                 } else {
                     let from = self.op_of(state, value);
                     if func.params.iter().any(|p| p.id == root) {
@@ -580,6 +639,8 @@ impl<'f, 'a> Walk<'f, 'a> {
                             }
                         }
                         self.replace_through(state, p, stmt.span);
+                        let from = args.get(1).map(|v| self.op_of(state, v)).unwrap_or_default();
+                        self.store_through(state, p, &from, stmt.span, report);
                     }
                 }
                 if let Some(d) = dst {
@@ -600,6 +661,11 @@ impl<'f, 'a> Walk<'f, 'a> {
                 if let (Some(MirOperand::Local(recv)), false) = (args.first(), kept.is_empty()) {
                     if !keeps_arg(self.known.modes, callee, 0) {
                         let to = self.root(*recv).unwrap_or(*recv);
+                        // `out.push(&y)` on a `mutate` parameter hands the
+                        // caller the pointer.
+                        if func.params.iter().any(|p| p.id == to) {
+                            report(Event::Stored { param: to, to: kept.clone(), at: stmt.span });
+                        }
                         state.into.entry(to).or_default().extend(kept);
                     }
                 }
@@ -769,7 +835,7 @@ pub(super) fn check(frame: &Frame, known: &Known, capture_uses: &HashMap<FuncId,
             Some(i) => !captured.contains(&l) && func.param_modes.get(i) != Some(&ParamMode::Mutate),
             None => dies(l),
         },
-        Pointee::Into(l) | Pointee::Is(l) => dies(l),
+        Pointee::Into(l) | Pointee::Elem(l) | Pointee::Is(l) => dies(l),
         Pointee::Arg(_) => false,
     };
     let name = |l: LocalId| frame.name_of(l).unwrap_or_else(|| "a value".to_string());

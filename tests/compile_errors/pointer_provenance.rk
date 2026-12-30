@@ -200,6 +200,60 @@ func allowed() {
     println(null_seen)
 }
 
+struct Bag {
+    items: Vec<i64>
+    n: i64
+}
+
+func written_through_a_pointer() {
+    let z: Vec<i64> = Vec.new()
+    mut holder: *Vec<i64> = &z
+    let pp = &holder
+    if true {
+        mut y: Vec<i64> = [1]
+        unsafe { *pp = &y }
+    }
+    println(unsafe (*holder).len())  // ERROR: E0929
+}
+
+func pushed_into_a_caller(mutate out: Vec<*Vec<i64>>, mutate keep: Vec<i64>) {
+    out.push(&keep)              // fine: the caller's slot
+    mut y: Vec<i64> = [1]
+    out.push(&y)                 // ERROR: E0930
+}
+
+func field_replaced_under_an_element() {
+    mut b = Bag(items: [1, 2], n: 0)
+    let e = &b.items[1]
+    b.items = Vec.new()
+    println(unsafe *e)           // ERROR: E0929
+}
+
+func loop_item_address() {
+    mut bags: Vec<Bag> = Vec.new()
+    bags.push(Bag(items: Vec.new(), n: 0))
+    let z: Vec<i64> = Vec.new()
+    mut p: *Vec<i64> = &z
+    for mutate b in bags {
+        p = &b.items
+    }
+    println(unsafe (*p).len())   // fine: nothing changed `bags`
+    bags.push(Bag(items: Vec.new(), n: 1))
+    println(unsafe (*p).len())   // ERROR: E0929
+}
+
+func view_address() {
+    mut v: Vec<string> = ["first"]
+    let z = "z"
+    mut p: *string = &z
+    with v[0] as e {
+        p = &e
+    }
+    println(unsafe *p)           // fine: nothing changed `v`
+    v.push("second")
+    println(unsafe *p)           // ERROR: E0929
+}
+
 func main() {
     resized()
     resized_through_a_call()
@@ -213,5 +267,12 @@ func main() {
     sent_to_a_task()
     handed_back_to_a_task()
     handed_back_out_of_scope()
+    written_through_a_pointer()
+    mut out: Vec<*Vec<i64>> = Vec.new()
+    mut keep: Vec<i64> = [1]
+    pushed_into_a_caller(mutate out, mutate keep)
+    field_replaced_under_an_element()
+    loop_item_address()
+    view_address()
     allowed()
 }
