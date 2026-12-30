@@ -4463,7 +4463,15 @@ impl TypeChecker {
             // `open_generic_return`. Test the return as declared: a written
             // `-> R` becomes a Var only through the substitution, and that
             // one is already the call's own type.
+            //
+            // Not for a function checked per call: `gradual_reference` gave
+            // its instance this call's variables already, and its copy
+            // settles the return. Settled, that return can name the
+            // caller's own `T`; substituting it again by name read it as the
+            // callee's `T` (`second(7, b, 1)` inside `relay_same<T>`).
+            let per_call = self.resolved.resolutions.get(&func.id).is_some_and(|s| self.is_gradual(*s));
             let open_ret = match &func_ty {
+                _ if per_call => None,
                 Type::Fn { ret, .. } => match self.ctx.apply(ret) {
                     v @ Type::Var(_) => Some(v),
                     _ => None,

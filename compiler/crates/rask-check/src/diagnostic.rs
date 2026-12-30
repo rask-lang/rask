@@ -1503,7 +1503,7 @@ impl ToDiagnostic for crate::TypeError {
                     .with_primary(*span, "not inside a function or test")
                     .with_help("handle it where it happens: `?? fallback` for an optional, `catch e => …` for a result")
                     .with_fix("const LIMIT: i64 = parse_limit() ?? 100")
-                    .with_why("`try` leaves through the enclosing function's error branch, or ends the enclosing test; a constant's initializer has neither")
+                    .with_why("`try` leaves through the enclosing function's error branch, or ends the enclosing test; a constant's initializer has neither. Under `comptime`, `!` turns an error into a compile error (ctrl.comptime/CT47)")
             }
 
             MissingReturn { function_name: Some(function_name), expected_type, span } => Diagnostic::error(format!(
@@ -3036,6 +3036,15 @@ impl ToDiagnostic for crate::TypeError {
                     .with_secondary(*first, "first defined here")
                     .with_fix(format!("a type has one `{m}`. If both interfaces want the same `{m}`, define it once and leave it out of the other block. If they want different ones, rename the method in the interface you own, or conform a nominal type of your own instead: `type … = {t}`", m = method, t = ty))
                     .with_why("a type has one method per name (type.generics/MN1), and the block read last used to win without a word, so reordering two files changed what a program did. This is a rule about one name, not about who owns the type or the interface: there is no orphan rule [type.generics/MN2]")
+            }
+
+            BinaryMethodClash { ty, method, first, span } => {
+                Diagnostic::error(format!("`{}` is `@binary`, so it already has `{}`", ty, method))
+                    .with_code("E1039")
+                    .with_primary(*span, "defined again here")
+                    .with_secondary(*first, format!("`@binary` writes `{}` from the fields", method))
+                    .with_fix(format!("rename this method, or drop it and use the generated `{}`", method))
+                    .with_why("a `@binary` struct gets `build`, `build_into`, `parse` and `from_bytes` written from its field specifiers (type.binary/G1–G3), and a type has one method per name [type.generics/MN2]")
             }
 
             BuiltinMethodClash { ty, method, interface, span } => {

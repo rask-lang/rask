@@ -957,6 +957,48 @@ fn a_bad_escape_is_the_only_error() {
     assert!(out.contains("error[E0003]"), "{out}");
 }
 
+/// Under `comptime`, `!` on an error or `none` says what it met and points at
+/// the `!`, even inside a function the call reaches; a plain panic whose text
+/// looks the same is still a panic, and a `!` in an `ensure` running after
+/// another panic doesn't take over the report (#309).
+#[test]
+fn a_comptime_bang_says_what_it_met() {
+    let cases: &[(&str, &[&str], &[&str])] = &[
+        (
+            "comptime_parse_rejects_literal.rk",
+            &["the value computed here is an error: URL scheme \"ht!tp\"", "`!` found an error here"],
+            &[],
+        ),
+        (
+            "comptime_forced_error_in_callee.rk",
+            &["the value computed here is an error: URL scheme", "8 |     let u = url.parse", "`!` found an error here"],
+            &[],
+        ),
+        ("comptime_forced_none.rk", &["the value computed here is `none`", "`!` found `none` here"], &[]),
+        (
+            "comptime_panic_reads_like_forced.rk",
+            &["can't compute this at compile time: ! on a value that was an error: fake"],
+            &["the value computed here is an error", "`!` found"],
+        ),
+        (
+            "comptime_bang_in_ensure_is_secondary.rk",
+            &["error[R0001]"],
+            &["is `none`", "`!` found", "is called here"],
+        ),
+    ];
+    for (fixture, says, not) in cases {
+        let (failed, out) = compile_error_output(fixture);
+        assert!(failed, "{fixture}: {out}");
+        assert_eq!(out.matches("error[").count(), 1, "{fixture}: {out}");
+        for s in *says {
+            assert!(out.contains(s), "{fixture}: should say `{s}`: {out}");
+        }
+        for s in *not {
+            assert!(!out.contains(s), "{fixture}: shouldn't say `{s}`: {out}");
+        }
+    }
+}
+
 /// A name bound inside `unsafe p.q? as q` ends with the `unsafe`, so the
 /// branch's `q` is the parameter: one unused-binding error, no mismatch
 /// (#2932).
@@ -3523,6 +3565,25 @@ fn polymorphic_recursion_stops_at_the_depth_limit() {
 // `Vec<Grow<(i64, i64)>>`, whose `eq` needs a bigger `Grow` again. The type
 // doubles each level, so building copies hung `rask check` before the
 // size limit caught it (#2471 review).
+// The same limit for json: encoding a `Gx<i64>` encodes a `Gx<Vec<i64>>`,
+// and decoding a `Nest<i64>` decodes a `Nest<Vec<i64>>`, each a bigger type
+// again. Building their encoders and decoders overflowed the compiler's
+// stack (#3121).
+#[test]
+fn json_on_a_growing_type_stops_at_the_limit() {
+    for (file, chain) in [
+        ("json_type_grows.rk", "`Gx<i64>` needs `Vec<Gx<Vec<i64>>>`"),
+        ("json_decode_type_grows.rk", "`Nest<i64>` needs `Vec<Nest<Vec<i64>>>`"),
+    ] {
+        for backend in ["--native", "--interp"] {
+            let (_stdout, stderr, code) = run_capture(backend, file);
+            assert_ne!(code, 0, "{file} {backend}: {stderr}");
+            assert!(stderr.contains("E0927"), "{file} {backend}: {stderr}");
+            assert!(stderr.contains(chain), "{file} {backend}: {stderr}");
+        }
+    }
+}
+
 #[test]
 fn derived_eq_on_a_growing_type_stops_at_the_limit() {
     for backend in ["--native", "--interp"] {

@@ -1207,6 +1207,16 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// MN2 against the methods a `@binary` struct is given (type.binary/G1–G3):
+    /// a block writing `build` or `build_into` again.
+    #[error("`{ty}` is `@binary`, so it already has `{method}`")]
+    BinaryMethodClash {
+        ty: String,
+        method: String,
+        first: Span,
+        span: Span,
+    },
+
     /// MN2 across the stdlib boundary: a program conformance writes a method
     /// the stdlib already gives the type.
     #[error("`{ty}` already has `{method}` from the standard library")]
@@ -2971,6 +2981,7 @@ impl TypeError {
             | MethodOutsideInterface { .. }
             | StaticCallOnInterface { .. }
             | DuplicateMethod { .. }
+            | BinaryMethodClash { .. }
             | BuiltinMethodClash { .. }
             | TypeArgCount { .. }
             | TypeArgKind { .. }

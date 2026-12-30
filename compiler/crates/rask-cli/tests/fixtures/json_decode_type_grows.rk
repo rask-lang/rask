@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Decoding a `Nest<T>` decodes a `Nest<Vec<T>>`, and so on without end.
+import json
+
+struct Nest<T> {
+    v: T
+    more: Vec<Nest<Vec<T>>>
+}
+
+func main() -> void or json.JsonError {
+    let n = try json.decode<Nest<i64>>("\{\"v\":1,\"more\":[]\}")
+    println(n.v)
+}

@@ -257,6 +257,9 @@ pub struct TypeChecker {
     /// MN2: where each method name on a type was first defined by a block in
     /// this program, so a second block defining it is reported as a duplicate.
     pub(super) declared_methods: HashMap<(rask_types::TypeId, String), (rask_ast::Span, Option<String>)>,
+    /// The `declared_methods` the compiler wrote for a `@binary` struct
+    /// (type.binary/G1–G3), so writing one again says that, not "two blocks".
+    pub(super) binary_methods: std::collections::HashSet<(rask_types::TypeId, String)>,
     pub(super) reported_ambiguous_conformances:
         std::collections::HashSet<(rask_types::TypeId, String, String)>,
     /// Current function's return type (for checking return statements).
@@ -360,6 +363,11 @@ pub struct TypeChecker {
     /// While auto-derive runs: which types will derive which methods, decided
     /// up front so a type can lean on its own (`derivable_methods`).
     pub(super) derive_assumed: std::collections::HashSet<(rask_types::TypeId, &'static str)>,
+    /// The newtypes `type_has_method_in` is answering for, with the method.
+    /// `type Tree = Vec<Tree>` has `clone` when `Vec<Tree>` does, which asks
+    /// `Tree` again; asked a second time, the answer is yes, the same as a
+    /// recursive struct is assumed to derive (#3119).
+    pub(super) newtypes_asked: std::cell::RefCell<Vec<(rask_types::TypeId, String)>>,
     /// The `eq`/`hash` pairs written for wrapper types, and their symbols.
     pub(super) wrapper_fns: Vec<derive::WrapperFns>,
     pub(super) wrapper_symbols: HashMap<String, rask_resolve::SymbolId>,
@@ -953,6 +961,7 @@ impl TypeChecker {
             conformance_disambiguation: HashMap::new(),
             conformance_interfaces: HashMap::new(),
             declared_methods: HashMap::new(),
+            binary_methods: std::collections::HashSet::new(),
             reported_ambiguous_conformances: std::collections::HashSet::new(),
             types,
             ctx: InferenceContext::new(),
@@ -990,6 +999,7 @@ impl TypeChecker {
             derived_decls: Vec::new(),
             derived_written: std::collections::HashSet::new(),
             derive_assumed: std::collections::HashSet::new(),
+            newtypes_asked: std::cell::RefCell::new(Vec::new()),
             wrapper_fns: Vec::new(),
             wrapper_symbols: HashMap::new(),
             generic_wrapper_clones: Vec::new(),
