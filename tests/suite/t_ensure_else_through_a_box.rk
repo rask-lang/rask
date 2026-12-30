@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An `ensure … else |e|` handler fires when a call through an `any I` box fails.
+//
+// The handler used to branch on the last plain function call in the cleanup.
+// A call through a box is a different kind of call, so the handler saw none:
+// with a `take self` method the cleanup failed to compile, and with a `self`
+// method the error was dropped and the handler never ran (#2859). The
+// handler now branches on the cleanup's own value, including what a last
+// assignment stores.
+
+import sync.Atomic
+
+const SEEN: Atomic<i64> = Atomic<i64>.new(0)
+
+struct Oops {
+    code: i64
+}
+
+extend Oops {
+    public func message(self) -> string {
+        return "oops {self.code}"
+    }
+}
+
+interface Closer {
+    func close(take self) -> void or Oops
+}
+
+interface Checker {
+    func check(self) -> void or Oops
+}
+
+struct Res {
+    n: i64
+}
+
+Res implements Closer {
+    func close(take self) -> void or Oops {
+        if self.n > 100 { return Oops(code: self.n) }
+        return
+    }
+}
+
+Res implements Checker {
+    func check(self) -> void or Oops {
+        if self.n > 100 { return Oops(code: self.n + 1000) }
+        return
+    }
+}
+
+func close_boxed(n: i64) {
+    let c = Res(n: n) as any Closer
+    ensure c.close() else |e| { SEEN.store(e.code) }
+}
+
+func check_boxed(n: i64) {
+    let c = Res(n: n) as any Checker
+    ensure c.check() else |e| { SEEN.store(e.code) }
+}
+
+test "a failing take-self call through a box reaches the handler" {
+    SEEN.store(0)
+    close_boxed(101)
+    assert SEEN.load() == 101
+}
+
+test "a failing self call through a box reaches the handler" {
+    SEEN.store(0)
+    check_boxed(102)
+    assert SEEN.load() == 1102
+}
+
+test "a call through a box that succeeds leaves the handler alone" {
+    SEEN.store(7)
+    close_boxed(1)
+    check_boxed(2)
+    assert SEEN.load() == 7
+}
+
+func fails(n: i64) -> i64 or Oops {
+    if n > 100 { return Oops(code: n) }
+    return n
+}
+
+func assigns_in_cleanup() {
+    mut r = fails(1)
+    ensure { r = fails(103) } else |e| { SEEN.store(e.code) }
+    SEEN.store(r catch _ => 0)
+}
+
+test "a cleanup that ends in an assignment reaches the handler" {
+    SEEN.store(0)
+    assigns_in_cleanup()
+    assert SEEN.load() == 103
+}

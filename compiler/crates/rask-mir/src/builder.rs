@@ -822,18 +822,6 @@ impl BlockBuilder {
         self.function.blocks[block.0 as usize].terminator.clone()
     }
 
-    /// Get the destination local of the last Call statement in the current block.
-    /// Used to check the result of an ensure body's cleanup call.
-    pub fn last_call_dst(&self) -> Option<LocalId> {
-        let block = &self.function.blocks[self.current_block.0 as usize];
-        for stmt in block.statements.iter().rev() {
-            if let MirStmtKind::Call { dst, .. } = &stmt.kind {
-                return *dst;
-            }
-        }
-        None
-    }
-
     /// Check if the current block still has the default Unreachable terminator.
     /// Does any terminator jump to `target`?
     ///
