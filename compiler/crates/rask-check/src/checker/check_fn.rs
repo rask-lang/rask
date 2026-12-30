@@ -1126,30 +1126,31 @@ impl TypeChecker {
 
     /// GC9's `take self`: does the body give the receiver away? Read off the
     /// declarations, for a place that is `self` or a field chain off it and
-    /// isn't Copy:
+    /// isn't Copy — or a local bound to one (`let n = self.tags`), which is a
+    /// view of the same storage:
     ///
-    /// - `return self.items`. Under a borrowed `self` that's the caller's
-    ///   value handed out under a second name (E0872).
-    /// - `Stats(tags: self.tags)`, `(self.tags, 1)`, `[self.tags]`: the new
-    ///   value would share the field with the caller's (E0909).
-    /// - `self.done()` where `done` is `take self`, written or inferred.
+    /// - `return self.items`, `return n`, or either as a branch of a returned
+    ///   `if` or `match`. Under a borrowed `self` that's the caller's value
+    ///   handed out under a second name (E0872).
+    /// - `Stats(tags: self.tags)`, `(self.tags, 1)`, `[self.tags]`,
+    ///   `Wrap.One(self.tags)`: the new value would share the field with the
+    ///   caller's (E0909).
+    /// - `self.done()` or `self.inner.finish()` where the method is
+    ///   `take self`, written or inferred: the call moves the place.
     ///
-    /// Anything subtler (a `take` argument, a local bound to a field and then
-    /// returned) isn't inferred; the ownership check still refuses it and its
-    /// fix says to write `take self`. A `@resource` receiver isn't inferred
-    /// either: the interpreter's leak tracking reads `take self` off the
-    /// syntax, so an inferred one would be reported as never consumed.
-    /// Workaround; #2915 hands the decision to the interpreter and drops it.
+    /// Anything subtler (a `take` argument to a function) isn't inferred; the
+    /// ownership check still refuses it and its fix says to write
+    /// `take self`.
     pub(super) fn body_gives_away_self(&self, body: &[Stmt], self_ty: &Type) -> bool {
-        if self.types.is_linear_value(self_ty) {
-            return false;
-        }
-        struct Scan<'c> {
+        struct Scan<'c, 'a> {
             checker: &'c TypeChecker,
             self_ty: &'c Type,
+            /// Locals bound to a self place, as the walk reaches them. A
+            /// later binding of the same name that isn't one takes it out.
+            views: std::collections::HashSet<&'a str>,
             found: bool,
         }
-        impl Scan<'_> {
+        impl<'a> Scan<'_, 'a> {
             /// `self` or a field chain off it, not Copy.
             fn moves_self_place(&self, e: &Expr) -> bool {
                 let mut at = e;
@@ -1163,6 +1164,46 @@ impl TypeChecker {
                         .is_some_and(|ty| !self.copies(&ty))
             }
 
+            /// A self place, or a local that views one.
+            fn self_storage(&self, e: &Expr) -> bool {
+                match &e.kind {
+                    ExprKind::Ident(n) if self.views.contains(n.as_str()) => true,
+                    _ => self.moves_self_place(e),
+                }
+            }
+
+            /// Does returning `e` hand out self storage? Looks through the
+            /// branches of an `if` or `match` to the value each ends in.
+            fn yields_self_storage(&self, e: &Expr) -> bool {
+                match &e.kind {
+                    ExprKind::If { then_branch, else_branch, .. } => {
+                        self.yields_self_storage(then_branch)
+                            || else_branch.as_ref().is_some_and(|b| self.yields_self_storage(b))
+                    }
+                    ExprKind::IfLet { then_branch, else_branch, .. } => {
+                        self.yields_self_storage(then_branch)
+                            || else_branch.as_ref().is_some_and(|b| self.yields_self_storage(b))
+                    }
+                    ExprKind::Match { arms, .. } => arms.iter().any(|a| self.yields_self_storage(&a.body)),
+                    ExprKind::Block(stmts) => match stmts.last().map(|s| &s.kind) {
+                        Some(StmtKind::Expr(tail)) => self.yields_self_storage(tail),
+                        _ => false,
+                    },
+                    _ => self.self_storage(e),
+                }
+            }
+
+            /// `Name.Variant(…)`, which parses as a method call on `Name`,
+            /// where `Name` is an enum with that variant.
+            fn is_variant_ctor(&self, object: &Expr, field: &str) -> bool {
+                let ExprKind::Ident(name) = &object.kind else { return false };
+                let Some(id) = self.checker.types.get_type_id(name) else { return false };
+                matches!(
+                    self.checker.types.get(id),
+                    Some(rask_types::TypeDef::Enum { variants, .. }) if variants.iter().any(|v| v.0 == field)
+                )
+            }
+
             /// Copy, with the bounds the method and its block put on their
             /// parameters: `T` moves, `T: Copy` doesn't.
             fn copies(&self, ty: &Type) -> bool {
@@ -1174,20 +1215,28 @@ impl TypeChecker {
                 })
             }
         }
-        impl<'a> rask_ast::visit::Visit<'a> for Scan<'_> {
+        impl<'a> rask_ast::visit::Visit<'a> for Scan<'_, 'a> {
             fn expr(&mut self, e: &'a Expr) -> bool {
                 match &e.kind {
                     // A closure's `return` is the closure's.
                     ExprKind::Closure { .. } => return false,
-                    ExprKind::StructLit { fields, .. } if fields.iter().any(|f| self.moves_self_place(&f.value)) => {
+                    ExprKind::StructLit { fields, .. } if fields.iter().any(|f| self.self_storage(&f.value)) => {
                         self.found = true;
                     }
-                    ExprKind::Tuple(parts) | ExprKind::Array(parts) if parts.iter().any(|p| self.moves_self_place(p)) => {
+                    ExprKind::Tuple(parts) | ExprKind::Array(parts) if parts.iter().any(|p| self.self_storage(p)) => {
+                        self.found = true;
+                    }
+                    ExprKind::MethodCall { object, method, args, .. }
+                        if self.is_variant_ctor(object, method) && args.iter().any(|a| self.self_storage(&a.expr)) =>
+                    {
                         self.found = true;
                     }
                     ExprKind::MethodCall { object, method, .. }
-                        if matches!(&object.kind, ExprKind::Ident(n) if n == "self")
-                            && self.checker.method_takes_self_ty(self.self_ty, method) =>
+                        if (matches!(&object.kind, ExprKind::Ident(n) if n == "self") || self.moves_self_place(object))
+                            && self
+                                .checker
+                                .self_place_type(object, self.self_ty)
+                                .is_some_and(|ty| self.checker.method_takes_self_ty(&ty, method)) =>
                     {
                         self.found = true;
                     }
@@ -1196,15 +1245,21 @@ impl TypeChecker {
                 !self.found
             }
             fn stmt(&mut self, st: &'a Stmt) -> bool {
-                if let StmtKind::Return(Some(e)) = &st.kind {
-                    if self.moves_self_place(e) {
-                        self.found = true;
+                match &st.kind {
+                    StmtKind::Return(Some(e)) if self.yields_self_storage(e) => self.found = true,
+                    StmtKind::Let { name, init, .. } | StmtKind::Mut { name, init, .. } => {
+                        if self.self_storage(init) {
+                            self.views.insert(name);
+                        } else {
+                            self.views.remove(name.as_str());
+                        }
                     }
+                    _ => {}
                 }
                 !self.found
             }
         }
-        let mut scan = Scan { checker: self, self_ty, found: false };
+        let mut scan = Scan { checker: self, self_ty, views: Default::default(), found: false };
         rask_ast::visit::visit_body(body, &mut scan);
         scan.found
     }

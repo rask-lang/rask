@@ -1179,10 +1179,14 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 } else {
                     ""
                 };
+                // `name` can be a field path (`self.inner`, `p.items`); what
+                // the signature marks `take` is the parameter it starts at.
+                let param = name.split('.').next().unwrap_or(name);
+                let take_it = if param == "self" { "take self".to_string() } else { format!("take {}: …", param) };
                 Diagnostic::error(format!("cannot give away `{}` — it's borrowed, not owned", name))
                     .with_code("E0835")
                     .with_primary(self.span, label)
-                    .with_secondary(*declared_at, format!("`{}` is declared as a {}", name, how))
+                    .with_secondary(*declared_at, format!("`{}` is declared as a {}", param, how))
                     .with_fix(if *of_closure {
                         // An unmarked parameter already takes when the slot
                         // the closure fills takes it (mem.closures/CP1), so a
@@ -1190,18 +1194,20 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         // wouldn't fit it. Only a closure bound to a name
                         // picks its own modes.
                         format!(
-                            "hand over a copy: `{n}.clone()` — the slot this closure fills lends `{n}`. A closure bound with `let` can take it instead: `|take {n}: …|`",
-                            n = name
+                            "hand over a copy: `{n}.clone()` — the slot this closure fills lends `{p}`. A closure bound with `let` can take it instead: `|take {p}: …|`",
+                            n = name,
+                            p = param
                         )
                     } else if *cloneable && *only_a_copy {
                         format!("hand over a copy: `{n}.clone()` — taking `{n}` wouldn't help here", n = name)
                     } else if *cloneable {
                         format!(
-                            "hand over a copy: `{n}.clone()`, or, if this function should own it, `take {n}: …` in the signature so the caller can see it goes",
-                            n = name
+                            "hand over a copy: `{n}.clone()`, or, if this function should own it, `{t}` in the signature so the caller can see it goes",
+                            n = name,
+                            t = take_it
                         )
                     } else {
-                        format!("take it: `take {}: …` in the signature — then the caller can see it goes", name)
+                        format!("take it: `{}` in the signature — then the caller can see it goes", take_it)
                     })
                     .with_why(format!(
                         "the caller keeps a parameter it didn't mark `take` and goes on using it, so consuming it here would leave them holding something that's gone. For a `@resource` that's a second close of a real handle.{} [mem.parameters/PM1, mem.linear/L1]",
