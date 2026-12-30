@@ -957,14 +957,26 @@ impl TypeChecker {
 
             ExprKind::MethodCall { .. } => return self.infer_method_call_expr(expr),
 
-            ExprKind::Field { object, field, reflected, .. } => {
+            ExprKind::Field { object, field, reflected, type_args, .. } => {
                 if *reflected {
                     self.reflected_reads.insert(expr.span);
                 }
                 let named = self
                     .module_named_by(object)
                     .and_then(|module| self.module_function_value(expr.id, module, field, expr.span));
-                named.unwrap_or_else(|| self.check_field_access(object, field, expr.span))
+                let ty = named.unwrap_or_else(|| self.check_field_access(object, field, expr.span));
+                // A type written through its package with its arguments,
+                // `libpkg.Opt<i64>`, is that instance: `.Empty` on it is an
+                // `Opt<i64>`. The arguments were dropped (#3129).
+                match ty {
+                    Type::Named(id)
+                        if !type_args.is_empty()
+                            && self.package_named_by(object).and_then(|p| self.types.package_type(p, field)) == Some(id) =>
+                    {
+                        self.static_receiver(id, type_args, expr.span).unwrap_or(ty)
+                    }
+                    ty => ty,
+                }
             }
 
             ExprKind::DynamicField { .. } => return self.infer_dynamic_field_expr(expr),
@@ -6189,6 +6201,13 @@ impl TypeChecker {
                 id.is_some() && matches!(obj_ty, Type::Named(named) if Some(named) == id)
             }
             _ => false,
+        };
+        // An alias pins its target's declaration: `type alias LB =
+        // libpkg.Buf<6>` names a type the importer can't spell bare, so the
+        // receiver didn't infer to it and `LB.new()` stayed open.
+        let obj_ty = match via_alias.as_ref().and_then(|a| a.declared) {
+            Some(id) if !matches!(obj_ty, Type::Named(_) | Type::Generic { .. }) => Type::Named(id),
+            _ => obj_ty,
         };
         let obj_ty = match &obj_ty {
             Type::Named(id) if names_type => {

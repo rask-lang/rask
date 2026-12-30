@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a method call writes no more type arguments than the method
+// declares. The extra ones were dropped without a word, on a concrete
+// receiver and through an interface bound alike.
+interface Sizer {
+    func sz<comptime M: usize>(self) -> usize
+    func plain(self) -> usize
+}
+
+struct Pt {
+    x: usize
+}
+
+Pt implements Sizer {
+    func sz<comptime M: usize>(self) -> usize {
+        return M + self.x
+    }
+    func plain(self) -> usize {
+        return self.x
+    }
+}
+
+func through<T: Sizer>(x: T) -> usize {
+    // ERROR: `sz` takes 1 type argument, found 2 [E0885]
+    let a = x.sz<3, 4>()
+    // ERROR: `plain` takes no type arguments, found 1 [E0885]
+    let b = x.plain<i64>()
+    return a + b
+}
+
+func main() {
+    let p = Pt(x: 1)
+    // ERROR: `sz` takes 1 type argument, found 2 [E0885]
+    let a = p.sz<3, 4>()
+    // ERROR: `plain` takes no type arguments, found 1 [E0885]
+    let b = p.plain<i64>()
+    println("{a + b} {through(p)}")
+}

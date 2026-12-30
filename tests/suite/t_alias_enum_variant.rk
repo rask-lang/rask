@@ -31,3 +31,12 @@ test "a generic alias still infers its arguments" {
     let s: Opt<i64> = Sack.Empty
     assert unwrap_or(s, 9) == 9
 }
+
+test "a variant through an alias, matched on" {
+    let g = OptI.Empty
+    let r = match g {
+        Opt.Some(v) => v
+        Opt.Empty => 4
+    }
+    assert r == 4
+}

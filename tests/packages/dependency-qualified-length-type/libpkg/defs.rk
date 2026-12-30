@@ -5,3 +5,7 @@ public struct Buf<comptime N: usize> {
 extend Buf<N> {
     public func new() -> Buf<N> { return Buf(n: N) }
 }
+public enum Opt<T> {
+    Some(T)
+    Empty
+}

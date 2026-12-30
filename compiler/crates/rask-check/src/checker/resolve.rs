@@ -528,6 +528,15 @@ impl TypeChecker {
         let written = call_node
             .and_then(|n| self.written_method_type_args.get(&n).cloned())
             .unwrap_or_default();
+        let open: Vec<&String> = method_sig
+            .type_params
+            .iter()
+            .map(|(n, _)| n)
+            .filter(|n| !subst.contains_key(n.as_str()))
+            .collect();
+        if let Some(err) = self.too_many_method_type_args(method_sig, &open, written.len(), span) {
+            self.errors.push(err);
+        }
         let mut written = written.into_iter();
         for (name, _) in &method_sig.type_params {
             if subst.contains_key(name.as_str()) {
@@ -650,6 +659,20 @@ impl TypeChecker {
             param: param.to_string(),
             wants_length,
             found: self.fmt_ty(arg),
+            span,
+        })
+    }
+
+    /// More type arguments written on a method call than the method has
+    /// parameters left to bind: `p.sz<3, 4>()`. The extra ones were dropped
+    /// without a word.
+    fn too_many_method_type_args(&self, sig: &MethodSig, open: &[&String], written: usize, span: Span) -> Option<TypeError> {
+        (written > open.len()).then(|| TypeError::TypeArgCount {
+            name: sig.name.clone(),
+            params: open.iter().map(|n| n.to_string()).collect(),
+            expected: open.len(),
+            found: written,
+            site: super::errors::TypeArgSite::Type,
             span,
         })
     }
@@ -2515,32 +2538,32 @@ impl TypeChecker {
         // `T: Render<Html>`, `render` takes an `Html`, and through `T: Add`,
         // `add` takes the default `Rhs = Self`, a `T`. Left unsubstituted, a
         // later step read `Rhs` as whatever the program declared by that name.
-        let declaring: Vec<(MethodSig, TypeExpr)> = declaring
+        //
+        // Kept apart from the signature until the method's own parameters are
+        // bound too, and then substituted in one pass: the method's `T` and
+        // the caller's `T` are different names that read alike, and two
+        // passes replaced the caller's with the method's (#3127).
+        let declaring: Vec<(MethodSig, Vec<(String, Type)>, TypeExpr)> = declaring
             .into_iter()
-            .map(|(mut m, tr)| {
+            .map(|(m, tr)| {
                 let meanings = crate::interfaces::InterfaceChecker::new(&self.types)
-                    .conformance_substitution(&receiver, &tr);
-                let subst: HashMap<&str, Type> = meanings
-                    .iter()
+                    .conformance_substitution(&receiver, &tr)
+                    .into_iter()
                     .filter(|(n, _)| !n.starts_with("Self."))
-                    .map(|(n, t)| (n.as_str(), t.clone()))
                     .collect();
-                if !subst.is_empty() {
-                    for (p, _) in &mut m.params {
-                        *p = Self::substitute_type_params(p, &subst);
-                    }
-                    m.ret = Self::substitute_type_params(&m.ret, &subst);
-                }
-                (m, tr)
+                (m, meanings, tr)
             })
             .collect();
         let chosen = if declaring.len() > 1 {
-            let fitting: Vec<&(MethodSig, TypeExpr)> = declaring
+            let fitting: Vec<&(MethodSig, Vec<(String, Type)>, TypeExpr)> = declaring
                 .iter()
-                .filter(|(m, _)| {
+                .filter(|(m, meanings, _)| {
+                    let subst: HashMap<&str, Type> = meanings.iter().map(|(n, t)| (n.as_str(), t.clone())).collect();
                     m.params.len() == args.len()
-                        && all_fit(m.params.iter().zip(&args).map(|((p, _), a)| self.arg_fits(p, a, &own_params(m), LiteralTier::OwnKind)))
-                            != Some(false)
+                        && all_fit(m.params.iter().zip(&args).map(|((p, _), a)| {
+                            let p = Self::substitute_type_params(p, &subst);
+                            self.arg_fits(&p, a, &own_params(m), LiteralTier::OwnKind)
+                        })) != Some(false)
                 })
                 .collect();
             match fitting.as_slice() {
@@ -2550,7 +2573,10 @@ impl TypeChecker {
         } else {
             declaring.first().cloned()
         };
-        let (sig, bound) = chosen.unzip();
+        let (sig, meanings, bound) = match chosen {
+            Some((sig, meanings, bound)) => (Some(sig), meanings, Some(bound)),
+            None => (None, Vec::new(), None),
+        };
         if let (Some(b), Some(node)) = (&bound, call_node) {
             if let Some(id) = self.types.interface_decl(b) {
                 self.interface_calls.insert(node, id);
@@ -2657,11 +2683,15 @@ impl TypeChecker {
         // The method's own parameters are chosen per call, through a bound as
         // on a concrete receiver: `x.sz<3>()` binds `M` to 3. Left out, the
         // instance for each `T` never had `M` bound (#3127).
-        let mut written = call_node
+        let written = call_node
             .and_then(|n| self.written_method_type_args.get(&n).cloned())
-            .unwrap_or_default()
-            .into_iter();
-        let mut own: HashMap<&str, Type> = HashMap::new();
+            .unwrap_or_default();
+        let open: Vec<&String> = sig.type_params.iter().map(|(n, _)| n).collect();
+        if let Some(err) = self.too_many_method_type_args(&sig, &open, written.len(), span) {
+            self.errors.push(err);
+        }
+        let mut written = written.into_iter();
+        let mut own: HashMap<&str, Type> = meanings.iter().map(|(n, t)| (n.as_str(), t.clone())).collect();
         for (name, _) in &sig.type_params {
             let bound = match written.next() {
                 Some(arg) => match self.method_arg_kind(&sig, name, &arg, span) {
@@ -2679,16 +2709,16 @@ impl TypeChecker {
 
         let mut progress = false;
         for (i, ((param_ty, _mode), arg)) in sig.params.iter().zip(args.iter()).enumerate() {
-            let substituted = Self::substitute_self_placeholder(param_ty, &receiver);
-            let substituted = Self::substitute_type_params(&substituted, &own);
+            let substituted = Self::substitute_type_params(param_ty, &own);
+            let substituted = Self::substitute_self_placeholder(&substituted, &receiver);
             // Same direction as above, same one call (#649, #701).
             let node = self.method_arg(call_node, i);
             if self.coerce_arg(&substituted, arg, node, span)? {
                 progress = true;
             }
         }
-        let substituted_ret = Self::substitute_self_placeholder(&sig.ret, &receiver);
-        let substituted_ret = Self::substitute_type_params(&substituted_ret, &own);
+        let substituted_ret = Self::substitute_type_params(&sig.ret, &own);
+        let substituted_ret = Self::substitute_self_placeholder(&substituted_ret, &receiver);
         if self.unify(&substituted_ret, &ret, span)? {
             progress = true;
         }
