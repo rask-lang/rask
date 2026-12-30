@@ -27,6 +27,7 @@ use super::graph::Edges;
 use super::rack_flow::RackFlow;
 use super::tasks::footprint_closures;
 use super::{Frame, Program, Region};
+use crate::analysis::dominators::DominatorTree;
 use crate::analysis::{cfg, uses};
 use crate::check::{keeps_arg, Finding, LinkLoss, LinkReader, Modes};
 use crate::{BlockId, ContainerKind, LocalId, MirConst, MirOperand, MirRValue, MirStmt, MirStmtKind, MirType, NodesGone};
@@ -631,6 +632,26 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     let reaches = |a: (usize, usize), b: (usize, usize)| {
         (a.0 == b.0 && a.1 < b.1) || after_entry[a.0].contains(&func.blocks[b.0].id)
     };
+    // Does the statement at `a` run exactly once on every path to `b`, not
+    // only before it on the paths it is on? A put or take under an `if`
+    // that `b` is past may not have run, and one in a loop `b` is past may
+    // have run many times.
+    let dom = DominatorTree::build(func);
+    let surely_before = |a: (usize, usize), b: (usize, usize)| {
+        (a.0 == b.0 && a.1 < b.1)
+            || comes_before(a, b) && !reaches(a, a) && dom.dominates(func.blocks[a.0].id, func.blocks[b.0].id)
+    };
+    // Order steps that each surely run before one point: they lie on one
+    // chain, so each pair is ordered.
+    let chain_order = |a: &(usize, usize), b: &(usize, usize)| {
+        if a == b {
+            std::cmp::Ordering::Equal
+        } else if comes_before(*a, *b) {
+            std::cmp::Ordering::Less
+        } else {
+            std::cmp::Ordering::Greater
+        }
+    };
 
     // The element a call took out of a container (`v[0] = r2` hands back
     // the old `v[0]`), with the index or key it was taken at, if the call
@@ -918,9 +939,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         })
     };
     // How many elements the vector at `on` holds just before `put`: known
-    // when it was made empty earlier in the same block and only pushes,
-    // pops and reads ran on it since (`v.push(a)`, `v.push(r)`: `r` is
-    // `v[1]`).
+    // when it was made empty on every path to `put` and only pushes, pops
+    // and reads that surely ran in between touched it since (`v.push(a)`,
+    // `v.push(r)`: `r` is `v[1]`).
     let len_before = |on: Spot, put: (usize, usize)| -> Option<i64> {
         if !on.exact() {
             return None;
@@ -938,13 +959,12 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 _ => break,
             }
         }
-        let made = made.filter(|m| m.0 == put.0 && m.1 < put.1 && on.at.off == 0)?;
+        let made = made.filter(|&m| surely_before(m, put) && on.at.off == 0)?;
         let mut n = 0i64;
-        for &(c, p, step) in &vec_calls {
-            if c.nested || !c.same(on) || p == put || comes_before(put, p) {
-                continue;
-            }
-            if !c.exact() || p.0 != put.0 || p.1 < made.1 || p.1 > put.1 {
+        let mut steps: Vec<_> = vec_calls.iter().filter(|&&(c, p, _)| !c.nested && c.same(on) && p != put && !comes_before(put, p)).collect();
+        steps.sort_unstable_by(|a, b| chain_order(&a.1, &b.1));
+        for &&(c, p, step) in &steps {
+            if !c.exact() || !surely_before(made, p) || !surely_before(p, put) {
                 return None;
             }
             match step {
@@ -970,11 +990,11 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         // (`for i in 0..2 { v.pop() }`) isn't followed.
         let in_order = !reaches(put, put)
             && !reaches(until, until)
-            && steps.iter().all(|&(p, _)| p.0 == put.0 && p.1 > put.1 && (until.0 != put.0 || p.1 < until.1));
+            && steps.iter().all(|&(p, _)| surely_before(put, p) && surely_before(p, until));
         let follow = |start: Slot| -> Slot {
             let mut pos = if in_order { start } else { Slot::Lost };
             let mut steps = steps.clone();
-            steps.sort_unstable_by_key(|&(p, _)| p.1);
+            steps.sort_unstable_by(|a, b| chain_order(&a.0, &b.0));
             for (p, step) in steps {
                 pos = pos.after(step, &constant);
                 if pos == Slot::Out {
@@ -1051,10 +1071,10 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 _ => return None,
             }
         }
-        if !steps.iter().all(|&(p, _)| p.0 == put.0 && p.1 > put.1 && (taken.0 != put.0 || p.1 < taken.1)) {
+        if !steps.iter().all(|&(p, _)| surely_before(put, p) && surely_before(p, taken)) {
             return None;
         }
-        steps.sort_unstable_by_key(|&(p, _)| p.1);
+        steps.sort_unstable_by(|a, b| chain_order(&a.0, &b.0));
         for (p, step) in steps {
             for pos in std::iter::once(&mut end).chain(front.as_mut()) {
                 *pos = pos.after(step, &constant);

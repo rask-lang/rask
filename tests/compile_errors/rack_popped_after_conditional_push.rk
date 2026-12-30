@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Where a rack sits in a vector is followed across `if` blocks only
+// through steps that run on every path (#2868). A push that may or may
+// not have run leaves the rack's place unknown, and a pop inside a loop
+// may run many times, so both may take the linked rack.
+import memory.Rack
+
+struct Conn { fd: i64 }
+
+func cond() -> bool {
+    return true
+}
+
+func push_under_if() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(Rack.new())
+    v.push(r)
+    if cond() {
+        v.push(Rack.new())
+    }
+    v.pop()
+    // ERROR: without the push the pop took the linked rack [E0328]
+    println("{a.fd}")
+}
+
+func pops_in_a_loop() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 2))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    v.push(Rack.new())
+    v.push(Rack.new())
+    loop {
+        v.pop()
+        if v.len() < 2 {
+            break
+        }
+    }
+    v.pop()
+    // ERROR: the loop may have popped down to the linked rack [E0328]
+    println("{a.fd}")
+}
+
+func main() {
+    push_under_if()
+    pops_in_a_loop()
+}
