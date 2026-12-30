@@ -108,6 +108,35 @@ func first(v: Vec<i64>) {
     return x
 }
 
+func checked(n: i64) -> i64 or Bad {
+    if n < 0 {
+        return Bad(n: n)
+    }
+    return n
+}
+
+// A returned `T or E` beside a `try`: its error is one more the function
+// can fail with. `try small` adds `Worse`, so the returned value is tried too.
+func passed_on(n: i64) {
+    try small(n)
+    return try checked(n)
+}
+
+// The same error on both sides, so the returned value goes back whole.
+func whole(n: i64) {
+    try positive(n + 100)
+    return checked(n)
+}
+
+// A returned `T?` beside a `try` on an optional: `T?`.
+func second_or_first(v: Vec<i64>) {
+    let x = try v.get(1)
+    if x > 5 {
+        return v.get(0)
+    }
+    return x
+}
+
 test "a body that only propagates is void or E" {
     assert !(validate(1) is Bad)
     match validate(-3) {
@@ -157,4 +186,30 @@ test "a try and a returned value make T or E" {
 test "try on an optional with a returned value is T?" {
     assert first(Vec.from([7])) == 7
     assert first(Vec.new()) == none
+}
+
+test "a returned T or E adds its error to the try's" {
+    assert (passed_on(3) catch _ => 0) == 3
+    match passed_on(-3) {
+        Bad as b => assert b.n == -3
+        _ => assert false
+    }
+    match passed_on(500) {
+        Worse as w => assert w.n == 500
+        _ => assert false
+    }
+    match whole(-5) {
+        Bad as b => assert b.n == -5
+        _ => assert false
+    }
+    match whole(-500) {
+        Bad as b => assert b.n == -400
+        _ => assert false
+    }
+}
+
+test "a returned T? with a try on an optional is T?" {
+    assert second_or_first(Vec.from([1, 9])) == 1
+    assert second_or_first(Vec.from([1, 2])) == 2
+    assert second_or_first(Vec.from([1])) == none
 }

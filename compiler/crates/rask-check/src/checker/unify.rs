@@ -2009,6 +2009,25 @@ impl TypeChecker {
                 }
             }
             match &resolved_ret {
+                // GC7: no `->`, a `try`, and a returned value that is
+                // already a `T or E` or a `T?`. Its success side is the
+                // function's; its error side (or `none`) is one more thing
+                // the function can fail with, collected beside the `try`s'.
+                // Unified whole, it settled the error side to its own `Bad`
+                // and the `try`'s `Other` was thrown away, so a failing `try`
+                // handed the caller an `Other` read as a `Bad`.
+                Type::Result { ok: ret_ok, err: ret_err }
+                    if self.accumulate_errors
+                        && site == CoercionSite::Return
+                        && matches!(self.ctx.apply(err), Type::Var(_))
+                        && !matches!(self.ctx.apply(ret_err), Type::Var(_)) =>
+                {
+                    let ret_err = self.ctx.apply(ret_err);
+                    self.unify(ok, ret_ok, span)?;
+                    self.inferred_errors.push((ret_err.clone(), span));
+                    self.whole_error_returns.push((ret_err, span));
+                    Ok(true)
+                }
                 Type::Result { err: ret_err, .. } => {
                     // ER9: in a `T? or E` function, a `T?` value is the success
                     // branch — not a sum to match against the whole return

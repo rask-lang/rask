@@ -606,6 +606,11 @@ pub struct TypeChecker {
     /// ER20: Collected error types from `try` calls in error-accumulation
     /// mode, each with where it came from.
     pub(super) inferred_errors: Vec<(Type, rask_ast::Span)>,
+    /// GC7: the error sides of whole `T or E` / `T?` values returned while
+    /// the error union was being collected (`return positive(n)` beside a
+    /// `try`). Also in `inferred_errors`; kept here so the finished union can
+    /// be checked against each, as a written signature would be.
+    pub(super) whole_error_returns: Vec<(Type, rask_ast::Span)>,
     /// ER20: Whether we're collecting errors instead of unifying them.
     pub(super) accumulate_errors: bool,
     /// Types for binding names and parameters, keyed by (span.start, span.end).
@@ -1014,6 +1019,7 @@ impl TypeChecker {
             else_binding_types: HashMap::new(),
             coalesce_index_operands: std::collections::HashSet::new(),
             inferred_errors: Vec::new(),
+            whole_error_returns: Vec::new(),
             span_types: HashMap::new(),
             mutate_self_fns: std::collections::HashSet::new(),
             take_self_fns: std::collections::HashSet::new(),

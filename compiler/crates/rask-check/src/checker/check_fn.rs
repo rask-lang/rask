@@ -209,6 +209,7 @@ impl TypeChecker {
         // ER20: Save outer accumulation state and detect if we should accumulate
         let old_accumulate = self.accumulate_errors;
         let old_inferred_errors = std::mem::take(&mut self.inferred_errors);
+        let old_whole_error_returns = std::mem::take(&mut self.whole_error_returns);
         let resolved_for_accum = self.ctx.apply(self.current_return_type.as_ref().unwrap());
         // The success side is already fixed (`-> T or _`, or a body that only
         // propagates): the error union can't take a `none` (ER47, below).
@@ -409,9 +410,43 @@ impl TypeChecker {
                         span,
                     });
                 } else {
-                    errors.push(ty);
+                    errors.push((ty, span));
                 }
             }
+            let whole_returns = std::mem::take(&mut self.whole_error_returns);
+            let whole_return_at = |span: rask_ast::Span| whole_returns.iter().any(|(_, s)| *s == span);
+            // With the whole return open, a `none` makes it a `T?`, and a
+            // `T?` has no error side (ER47). A `try` on a `T or E` beside it,
+            // or a returned `T or E`, is refused as it is under a written
+            // `-> T?`. Collected into one union instead, the `none` swallowed
+            // the error: lint said `i64?` and a failing `try` came back as
+            // `none` without a word.
+            if !success_pinned && errors.iter().any(|(t, _)| self.ctx.apply(t) == Type::None) {
+                let failures: Vec<_> =
+                    errors.iter().filter(|(t, _)| self.ctx.apply(t) != Type::None).cloned().collect();
+                if !failures.is_empty() {
+                    absence_refused = true;
+                    errors.retain(|(t, _)| self.ctx.apply(t) == Type::None);
+                    let ok = match &resolved_ret {
+                        Type::Result { ok, .. } => self.ctx.apply(ok),
+                        _ => Type::Error,
+                    };
+                    let return_ty = Type::option(ok.clone());
+                    for (ty, span) in failures {
+                        if whole_return_at(span) {
+                            self.errors.push(TypeError::Mismatch {
+                                expected: return_ty.clone(),
+                                found: Type::Result { ok: Box::new(ok.clone()), err: Box::new(self.ctx.apply(&ty)) },
+                                span,
+                                convert: Default::default(),
+                            });
+                        } else {
+                            self.errors.push(TypeError::TryErrorIntoOptional { return_ty: return_ty.clone(), span });
+                        }
+                    }
+                }
+            }
+            let errors: Vec<Type> = errors.into_iter().map(|(t, _)| t).collect();
             // Only recursive calls propagated: no error of its own to name,
             // so the error side is left for whatever else pins it.
             let error_union = if errors.is_empty() && own_err.is_some() && !absence_refused {
@@ -437,6 +472,24 @@ impl TypeChecker {
                     let _ = self.unify(&resolved_ret, &ret_result, f.span);
                 }
                 _ => {}
+            }
+            // A returned `T or E` has to carry the function's whole error
+            // side, as under a written signature: `return positive(n)` is a
+            // `Bad`, and a function that can also fail with `Other` wants
+            // `return try positive(n)`.
+            if let Type::Result { err, .. } = self.ctx.apply(&ret) {
+                let final_err = self.resolve_named(&self.ctx.apply(&err));
+                for (ty, span) in whole_returns {
+                    let ty = self.resolve_named(&self.ctx.apply(&ty));
+                    if ty != Type::None && ty != final_err && !matches!(final_err, Type::None | Type::Error | Type::Var(_)) {
+                        self.errors.push(TypeError::Mismatch {
+                            expected: final_err.clone(),
+                            found: ty,
+                            span,
+                            convert: Default::default(),
+                        });
+                    }
+                }
             }
         }
 
@@ -508,6 +561,7 @@ impl TypeChecker {
         // ER20: Restore outer accumulation state
         self.accumulate_errors = old_accumulate;
         self.inferred_errors = old_inferred_errors;
+        self.whole_error_returns = old_whole_error_returns;
 
         // @no_alloc enforcement: scan body for heap allocations
         if f.attrs.iter().any(|a| a.is("no_alloc")) {
