@@ -1404,9 +1404,17 @@ impl Frame<'_> {
                 .filter(|(i, a)| self.gives(func, *i, a))
                 .filter_map(|(_, a)| uses::operand_local(a).and_then(part))
                 .collect(),
-            MirStmtKind::InterfaceCall { interface_object, takes_receiver: true, .. } => {
-                part(*interface_object).into_iter().collect()
-            }
+            MirStmtKind::InterfaceCall { interface_object, takes_receiver, args, taken, .. } => takes_receiver
+                .then_some(*interface_object)
+                .into_iter()
+                .chain(
+                    args.iter()
+                        .zip(taken)
+                        .filter(|(a, t)| **t && !self.is_address(a))
+                        .filter_map(|(a, _)| uses::operand_local(a)),
+                )
+                .filter_map(part)
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -1447,6 +1455,10 @@ impl Frame<'_> {
             MirStmtKind::ClosureCall { args, modes, .. } => {
                 args.iter().zip(modes).filter(|(a, m)| self.gives_to_closure(**m, a)).map(|(a, _)| a).collect()
             }
+            // A `take` parameter of a method called through a box.
+            MirStmtKind::InterfaceCall { args, taken, .. } => {
+                args.iter().zip(taken).filter(|(a, t)| **t && !self.is_address(a)).map(|(a, _)| a).collect()
+            }
             MirStmtKind::Assign { dst, .. } | MirStmtKind::Store { addr: dst, .. } if self.func.copies_in.contains(dst) || self.func.lent_wraps.contains(dst) =>
             {
                 Vec::new()
@@ -1466,9 +1478,13 @@ impl Frame<'_> {
     /// The variables one statement hands on.
     fn moves(&self, kind: &MirStmtKind) -> Vec<LocalId> {
         match kind {
-            MirStmtKind::InterfaceCall { interface_object, takes_receiver: true, .. } => {
-                self.variable(*interface_object).into_iter().collect()
-            }
+            // A `take self` method through a box takes the box, and its
+            // `take` parameters what they're given.
+            MirStmtKind::InterfaceCall { interface_object, takes_receiver: true, .. } => self
+                .variable(*interface_object)
+                .into_iter()
+                .chain(self.handed_on(kind).into_iter().filter_map(|op| self.op_owed(op)))
+                .collect(),
             // A closure that keeps its own copy of a capture (`own`, `spawn`,
             // one that escapes) takes it; the free pass reads the same flags.
             // A task carrying off what this frame only borrows is reported
@@ -2841,7 +2857,7 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
                             found.push(Finding::GaveAwayPart { path, at: stmt.span, holder, to: None, returned: false });
                         }
                     }
-                    continue;
+                    (frame.handed_on(&stmt.kind), None)
                 }
                 // `if d.c is Conn as c` binds a part where it sits. What `c`
                 // is later handed to is traced back to it: as a borrowed
@@ -3481,8 +3497,13 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
                 }
             }
             MirStmtKind::Store { value, .. } | MirStmtKind::ArrayStore { value, .. } => frame.settle_part(value, state),
-            MirStmtKind::InterfaceCall { interface_object, takes_receiver: true, .. } => {
-                frame.settle_part(&MirOperand::Local(*interface_object), state)
+            MirStmtKind::InterfaceCall { interface_object, takes_receiver, .. } => {
+                if *takes_receiver {
+                    frame.settle_part(&MirOperand::Local(*interface_object), state);
+                }
+                for a in frame.handed_on(&stmt.kind) {
+                    frame.settle_part(a, state);
+                }
             }
             _ => {}
         }

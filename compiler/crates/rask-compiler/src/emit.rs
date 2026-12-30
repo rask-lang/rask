@@ -197,7 +197,7 @@ fn run_passes(
             vtable_bodies.insert(&boxed.interface, &slot.method, slot.func);
         }
     }
-    rask_mir::transform::addr_taken::run_all(&mut functions, target, &vtable_bodies);
+    rask_mir::transform::addr_taken::run_all(&mut functions, target);
     for func in &mut functions {
         rask_mir::transform::ssa::construct(func);
     }
@@ -602,6 +602,7 @@ fn emit_inner(
     // DWARF tables are codegen's call, by build mode.
     codegen.set_sources(input.sources.clone()).map_err(fail)?;
     codegen.set_inline_regions(pipeline.inline_regions);
+    codegen.set_inline_sites(pipeline.inline_sites);
     codegen.set_field_types(field_types).map_err(fail)?;
 
     let vtables = collect_vtables(&functions, input.mono);

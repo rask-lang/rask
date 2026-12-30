@@ -57,7 +57,7 @@ fn builtin_bodies(typed: &TypedProgram) -> Vec<rask_ast::decl::FnDecl> {
     if wanted.is_empty() {
         return Vec::new();
     }
-    rask_stdlib::StubRegistry::compilable_decls()
+    rask_stdlib::StubRegistry::compilable_decls(&typed.stdlib_reach)
         .iter()
         .filter_map(|d| match &d.kind {
             DeclKind::Fn(f) if wanted.contains(&f.id) => Some(f.clone()),

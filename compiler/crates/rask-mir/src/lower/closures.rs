@@ -1921,6 +1921,7 @@ impl<'a> MirLowerer<'a> {
                     vtable_offset: crate::vtable_layout::method_offset(idx),
                     args: Vec::new(),
                     mutated: Vec::new(),
+                    taken: Vec::new(),
                     takes_receiver: false,
                 }));
                 writes.push(CopyWrite::Store { offset, cloned, ty: ty.clone() });
