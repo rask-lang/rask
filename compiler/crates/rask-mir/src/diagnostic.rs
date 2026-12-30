@@ -1406,10 +1406,10 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     )
             }
             SharedGraphWrite { what, freed: true } => {
-                Diagnostic::error("a rack is freed while a task beside it reads its nodes".to_string())
+                Diagnostic::error("a rack ends while a task beside it reads its nodes".to_string())
                     .with_code("E0962")
                     .with_primary(self.span, what.clone())
-                    .with_fix("free the rack after the task's join")
+                    .with_fix("keep the rack where it is until the task's join")
                     .with_why(
                         "the task holds links into this rack and reads through them until \
                          its join. Freeing the rack frees every node those links point at \

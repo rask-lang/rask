@@ -123,3 +123,25 @@ func freed() {
     discard world
     println("{h.join()!}")
 }
+
+func eat(take r: Rack<Entity>) -> usize {
+    return r.len()
+}
+
+func given_away() {
+    mut world: Rack<Entity> = Rack.new()
+    let a = world.insert(Entity(id: 1, health: 1, target: none))
+    let h = ThreadPool.spawn(requires_pool: false) { a.health }
+    // ERROR: handing the rack to `eat` frees it there, nodes and all [E0962]
+    let n = eat(world)
+    println("{h.join()!}{n}")
+}
+
+func replaced() {
+    mut world: Rack<Entity> = Rack.new()
+    let a = world.insert(Entity(id: 1, health: 1, target: none))
+    let h = ThreadPool.spawn(requires_pool: false) { a.health }
+    // ERROR: a new rack in `world` frees the old one the task reads [E0962]
+    world = Rack.new()
+    println("{h.join()!}")
+}

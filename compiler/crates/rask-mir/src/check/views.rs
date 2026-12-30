@@ -2955,7 +2955,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     });
     found.extend(held);
     found.extend(at_once::check(&frame, program));
-    found.extend(graph::check(&frame, program));
+    found.extend(graph::check(&frame, program, modes));
     found.extend(graph::deferred_holds_link(&frame));
     let known = pointers::Known {
         replaces,
