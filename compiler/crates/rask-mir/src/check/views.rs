@@ -1298,10 +1298,15 @@ impl<'a> Frame<'a> {
             MirStmtKind::Call { func, args, .. } if func.func_id().is_some_and(|id| bodies.contains(&id)) => {
                 self.read_through(reads, func.func_id().expect("checked above"), args, 0, &[])
             }
-            MirStmtKind::ClosureCall { closure, args, .. } => match self.closure_fn.get(closure) {
-                Some((f, caps)) if bodies.contains(f) => self.read_through(reads, *f, args, 1, caps),
-                _ => locals(args),
-            },
+            // Calling a function value reads it, even one this frame knows:
+            // a task may replace `c` and free the closure being called.
+            MirStmtKind::ClosureCall { closure, args, .. } => {
+                let through = match self.closure_fn.get(closure) {
+                    Some((f, caps)) if bodies.contains(f) => self.read_through(reads, *f, args, 1, caps),
+                    _ => locals(args),
+                };
+                through.into_iter().chain([whole(*closure)]).collect()
+            }
             MirStmtKind::Store { value, .. } => locals(std::slice::from_ref(value)),
             MirStmtKind::Assign { dst, .. } if self.places.contains_key(dst) => Vec::new(),
             // Asking whether `h.o` is present reads its tag, not the
@@ -1392,6 +1397,12 @@ impl<'a> Frame<'a> {
                     if let Some(v) = self.view_op(a).filter(|_| keeps_arg(modes, func, i)) {
                         out.push((v, Owner::TakeArg(modes.written(func))));
                     }
+                }
+            }
+            // A `take self` method through a box keeps the box (#2858).
+            MirStmtKind::InterfaceCall { interface_object, method_name, takes_receiver: true, .. } => {
+                if let Some(v) = self.view_op(&MirOperand::Local(*interface_object)) {
+                    out.push((v, Owner::TakeArg(method_name.clone())));
                 }
             }
             // `drop(c.v)` frees what `c` still holds, as a `take` argument
@@ -1716,6 +1727,11 @@ fn handed_on(frame: &Frame, stmt: &MirStmt, modes: &Modes) -> Vec<(LocalId, Owne
                 if let Some(l) = plain(a).filter(|_| keeps_arg(modes, func, i)) {
                     out.push((l, Owner::TakeArg(modes.written(func))));
                 }
+            }
+        }
+        MirStmtKind::InterfaceCall { interface_object, method_name, takes_receiver: true, .. } => {
+            if let Some(l) = plain(&MirOperand::Local(*interface_object)) {
+                out.push((l, Owner::TakeArg(method_name.clone())));
             }
         }
         MirStmtKind::ClosureCall { closure, args, modes: ms, .. } => {
