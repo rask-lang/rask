@@ -3512,6 +3512,25 @@ fn polymorphic_recursion_stops_at_the_depth_limit() {
 // `Vec<Grow<(i64, i64)>>`, whose `eq` needs a bigger `Grow` again. The type
 // doubles each level, so building copies hung `rask check` before the
 // size limit caught it (#2471 review).
+// The same limit for json: encoding a `Gx<i64>` encodes a `Gx<Vec<i64>>`,
+// and decoding a `Nest<i64>` decodes a `Nest<Vec<i64>>`, each a bigger type
+// again. Building their encoders and decoders overflowed the compiler's
+// stack (#3121).
+#[test]
+fn json_on_a_growing_type_stops_at_the_limit() {
+    for (file, chain) in [
+        ("json_type_grows.rk", "`Gx<i64>` needs `Vec<Gx<Vec<i64>>>`"),
+        ("json_decode_type_grows.rk", "`Nest<i64>` needs `Vec<Nest<Vec<i64>>>`"),
+    ] {
+        for backend in ["--native", "--interp"] {
+            let (_stdout, stderr, code) = run_capture(backend, file);
+            assert_ne!(code, 0, "{file} {backend}: {stderr}");
+            assert!(stderr.contains("E0927"), "{file} {backend}: {stderr}");
+            assert!(stderr.contains(chain), "{file} {backend}: {stderr}");
+        }
+    }
+}
+
 #[test]
 fn derived_eq_on_a_growing_type_stops_at_the_limit() {
     for backend in ["--native", "--interp"] {
