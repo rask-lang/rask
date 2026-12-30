@@ -653,6 +653,28 @@ impl TypeChecker {
         }
     }
 
+    /// A generic free function with an untyped parameter that nothing outside
+    /// its own body names. Checked once rather than per call (GC18), so it
+    /// has no copies to tell it is uncalled; the resolver's references do. A
+    /// public one may be called from another package.
+    fn generic_and_uncalled(&self, decl: &Decl, f: &FnDecl, sym: rask_resolve::SymbolId) -> bool {
+        let untyped = f.params.iter().any(|p| p.name != "self" && p.ty.is_none());
+        let generic = !f.type_params.is_empty() || !signature_type_param_names(f).is_empty();
+        if !untyped || !generic || f.is_pub || f.is_comptime || f.abi.is_some() || f.body_lives_elsewhere() {
+            return false;
+        }
+        struct Own(std::collections::HashSet<rask_ast::NodeId>);
+        impl<'a> rask_ast::visit::Visit<'a> for Own {
+            fn expr(&mut self, e: &'a rask_ast::expr::Expr) -> bool {
+                self.0.insert(e.id);
+                true
+            }
+        }
+        let mut own = Own(Default::default());
+        rask_ast::visit::visit_decl(decl, &mut own);
+        !self.resolved.resolutions.iter().any(|(node, s)| *s == sym && !own.0.contains(node))
+    }
+
     /// Create fresh type vars for functions with omitted parameter types or return types.
     /// Stores them in `symbol_types` (for callers) and `inferred_fn_types` (for check_fn).
     fn pre_register_inferred_fns(&mut self, decls: &[Decl]) {
@@ -684,7 +706,19 @@ impl TypeChecker {
                     continue;
                 }
 
-                let (param_vars, ret_ty) = self.inferred_fn_signature(f);
+                let (mut param_vars, ret_ty) = self.inferred_fn_signature(f);
+                if sym.is_some_and(|s| self.generic_and_uncalled(decl, f, s)) {
+                    // GC17, as `check_uncalled` does for a function checked
+                    // per call: with nothing calling it, an untyped parameter
+                    // is the error type, and what depends on it waits for a
+                    // call that never comes. A variable left open would be
+                    // "couldn't work out the type" on `let n = x` (#2831).
+                    for ((_, ty), p) in param_vars.iter_mut().zip(f.params.iter().filter(|p| p.name != "self")) {
+                        if p.ty.is_none() {
+                            *ty = Type::Error;
+                        }
+                    }
+                }
                 let param_types = f
                     .params
                     .iter()

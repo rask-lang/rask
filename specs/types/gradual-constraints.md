@@ -94,7 +94,7 @@ public func find_best<T: Copy, U: Comparable>(items: Vec<T>, score_fn: |T| -> U)
 
 | Rule | Description |
 |------|-------------|
-| **GC18: Keyed by argument types** | A copy is identified by the function and the settled types of its untyped parameters (GC22). `count(a)` and `count(b)` with `a`, `b` both `Vec<i32>` are one copy. Generic functions and methods are included: their copies stay generic over the function's own type parameters, so `pair<T>(a: T, x)` called as `pair(1, 5)` and `pair("s", 5)` is one copy |
+| **GC18: Keyed by argument types** | A copy is identified by the function and the settled types of its untyped parameters (GC22). `count(a)` and `count(b)` with `a`, `b` both `Vec<i32>` are one copy |
 | **GC19: A copy is a concrete function** | Inside a copy every untyped parameter has the type the call gave it. Method calls, operators, field access and indexing resolve exactly as in a function written with those types |
 | **GC20: Order doesn't matter** | Which call is checked first never changes the result. A copy's return type can feed another call's argument, so the compiler keeps making copies until no call needs a new one; GC16 is what makes that end |
 | **GC21: A closure is its function type** | A closure argument contributes its function type, `func(i32) -> i32` (`type.functions`). Function types are structural, so two closures with the same parameter and return types share a copy and two with different ones make two |

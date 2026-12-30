@@ -26,6 +26,22 @@ func second(n) {
     return n
 }
 
+// A generic function is checked once rather than per call, so nothing makes
+// a copy that would tell it apart from a called one. Uncalled, its untyped
+// parameter waited on callers that never came, and `let n = x` was
+// "couldn't work out the type of `n`" (#2831).
+func both<T>(a: T, x) {
+    let n = x
+    let k = x.len()
+}
+
+// Naming itself doesn't count as a call.
+func again<T>(a: T, x) {
+    if x.len() > 3 {
+        again(a, x)
+    }
+}
+
 // A function nothing calls and something does: only the called one runs.
 func used(x) {
     return x.len()
