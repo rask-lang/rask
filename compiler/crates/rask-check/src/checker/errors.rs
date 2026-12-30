@@ -503,11 +503,15 @@ pub enum TypeError {
     },
     #[error("generic argument error: {0}")]
     GenericError(String, Span),
-    #[error("cannot mutate `{var}` while borrowed")]
+    #[error("closure touches `{var}` while `{method}` holds it")]
     AliasingViolation {
         var: String,
         borrow_span: Span,
         access_span: Span,
+        /// The closure changes `var`; otherwise it reads it while the call changes it.
+        access_changes: bool,
+        /// The method holding `var` while the closure runs.
+        method: String,
     },
     #[error("cannot mutate parameter `{name}`")]
     MutateReadOnlyParam {
@@ -885,6 +889,13 @@ pub enum TypeError {
     /// the store would lose the value it writes over.
     #[error("a plain store through a pointer can't write a `{ty}`")]
     OwningStoreThroughPointer {
+        ty: String,
+        span: Span,
+    },
+    /// `p.read()` of a pointee that moves: the copy and the value still at
+    /// `p` would both own what it holds (mem.unsafe).
+    #[error("`read()` through a pointer can't copy a `{ty}`")]
+    PointeeReadMoves {
         ty: String,
         span: Span,
     },
@@ -2880,6 +2891,7 @@ impl TypeError {
             | ZipOfLentItems { .. }
             | RepeatNotCopy { .. }
             | OwningStoreThroughPointer { .. }
+            | PointeeReadMoves { .. }
             | CCallbackCaptures { .. }
             | ClosureCrossesToC { .. }
             | WithNeedsElementOrBox { .. }

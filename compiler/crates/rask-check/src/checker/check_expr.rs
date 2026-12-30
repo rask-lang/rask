@@ -3315,6 +3315,17 @@ impl TypeChecker {
                     }
                     _ => false,
                 };
+                if lock_on_shared {
+                    if let ExprKind::MethodCall { object, .. } = &binding.source.kind {
+                        let strategy = self
+                            .node_types
+                            .get(&object.id)
+                            .map(|t| self.shared_strategy_name(&self.resolve_named(&self.ctx.apply(t))));
+                        if strategy.as_deref() != Some("Local") {
+                            self.lock_withs.insert(expr.id);
+                        }
+                    }
+                }
                 if !indexes && !is_box && !lock_on_shared {
                     match &binding.source.kind {
                         ExprKind::MethodCall { object, method, args, .. } => {
@@ -4016,10 +4027,7 @@ impl TypeChecker {
                     return Type::Unit;
                 }
                 for arg in args {
-                    let ty = self.infer_expr(&arg.expr);
-                    if name == "drop" {
-                        self.pending_element_uses.push((span, ty, "drop".to_string()));
-                    }
+                    self.infer_expr(&arg.expr);
                 }
                 // What the declaration in `builtins.rk` says it returns: a
                 // `@noreturn` one (`panic`, `exit`) never comes back.
@@ -4408,10 +4416,8 @@ impl TypeChecker {
                 for arg in args { self.infer_expr(&arg.expr); }
                 match self.types.get(type_id) {
                     Some(TypeDef::Struct { name, fields, .. }) => {
-                        // As written: a program `Color` shadowing the
-                        // stdlib's carries a `Color#N` symbol in the table.
                         let (name, fields) = (
-                            self.types.written_name(name).to_string(),
+                            name.clone(),
                             fields.iter().map(|(f, _)| f.clone()).collect(),
                         );
                         self.errors.push(TypeError::TypeCalledAsFunction {
@@ -4423,7 +4429,7 @@ impl TypeChecker {
                         Type::Error
                     }
                     Some(TypeDef::Enum { name, .. }) => {
-                        let name = self.types.written_name(name).to_string();
+                        let name = name.clone();
                         self.errors.push(TypeError::TypeCalledAsFunction {
                             name,
                             kind: "an enum".to_string(),
@@ -5392,10 +5398,10 @@ impl TypeChecker {
             // A program type of a stdlib type's name is the program's: the
             // stub registry answers by spelling, so `Wide<4>.Full(…)` on a
             // program `enum Wide<comptime N>` was checked as a call on the
-            // stdlib's `Wide<T>` and its payload never seen (#2650).
-            let program_type = aliased.is_none()
-                && module.is_none()
-                && self.types.get_type_id(spelled).is_some_and(|id| !self.types.declared_in_stdlib(id));
+            // stdlib's `Wide<T>` and its payload never seen (#2650), and
+            // `Rack.new<Pair>()` on a program `struct Rack<T>` built the
+            // stdlib's rack and read its fields at the wrong offsets (#2872).
+            let program_type = aliased.is_none() && module.is_none() && self.types.program_declares(spelled);
             if !shadowed
                 && !program_type
                 // `Heap` is in this list rather than in the stub registry
@@ -5421,7 +5427,7 @@ impl TypeChecker {
         // A template copy's `Vec<T>.new()` names `Vec` by declaration; its
         // methods resolve by name all the same (#2369).
         if let ExprKind::Type(TypeExpr::Declared { name, args: type_args, .. }) = &object.kind {
-            if Self::resolved_by_name(name) {
+            if Self::resolved_by_name(name) && !self.types.program_declares(name) {
                 return Some(self.static_call_on_stdlib_type(call_id, None, name, type_args, object.span, method, args, span));
             }
         }
@@ -5769,7 +5775,7 @@ impl TypeChecker {
                 if let Some(kind) = self.lookup_binding_kind(var_name) {
                     self.pending_self_mutations.push(super::PendingSelfMutation {
                         root: var_name.to_string(),
-                        ty: recv_ty,
+                        ty: recv_ty.clone(),
                         kind,
                         method: method.to_string(),
                         span: object.span,
@@ -5814,7 +5820,18 @@ impl TypeChecker {
             }
 
 
-            self.push_borrow(var_name.to_string(), mode, object.span);
+            let call = super::borrow::LendingCall {
+                id: call_id,
+                span,
+                receiver_ty: recv_ty.clone(),
+                method: method.to_string(),
+                args: args
+                    .iter()
+                    .filter(|a| !matches!(a.expr.kind, ExprKind::Closure { .. }))
+                    .map(|a| (a.expr.id, a.expr.span))
+                    .collect(),
+            };
+            self.push_borrow(var_name.to_string(), mode, object.span, call);
         }
 
         let obj_ty_raw = match self.inferred_receiver.take() {
@@ -8453,7 +8470,7 @@ impl TypeChecker {
     ///
     /// Callers guard on `type_is_shared` first; anything unreadable lands on the
     /// default, which is the safe side of both rules that read this.
-    fn shared_strategy_name(&self, ty: &Type) -> String {
+    pub(super) fn shared_strategy_name(&self, ty: &Type) -> String {
         let args = match ty {
             Type::UnresolvedGeneric { args, .. } | Type::Generic { args, .. } => args.as_slice(),
             _ => return "Readers".to_string(),
@@ -9294,7 +9311,7 @@ impl TypeChecker {
                 // (#620). A `Sequence<T>` yields `T`, which MIR has known since
                 // #1046.
                 if self.types.is_lang(ty, rask_types::LangItem::Range)
-                    || matches!(self.generic_name_of(ty).as_deref(), Some("Sequence") | Some("SequenceMut"))
+                    || matches!(self.types.builtin_generic_name(ty).as_deref(), Some("Sequence" | "SequenceMut"))
                 {
                     return arg(0).map_or(ContainerElem::Deferred, ContainerElem::Known);
                 }
@@ -9326,27 +9343,10 @@ impl TypeChecker {
         }
     }
 
-    /// The head name of a generic type, whatever spelling it's in.
-    /// `generic_base_name` only answers for the six container names it knows.
-    fn generic_name_of(&self, ty: &Type) -> Option<String> {
-        match ty {
-            Type::UnresolvedGeneric { name, .. } => Some(name.clone()),
-            Type::Generic { base, .. } => Some(self.types.type_name(*base)),
-            _ => None,
-        }
-    }
-
     pub(super) fn generic_base_name(&self, ty: &Type) -> Option<&'static str> {
         const NAMES: [&str; 4] = ["Vec", "Map", "Rack", "Link"];
-        match ty {
-            Type::UnresolvedGeneric { name, .. } => {
-                NAMES.iter().copied().find(|n| *n == name)
-            }
-            Type::Generic { base, .. } => NAMES.iter().copied().find(|n| {
-                self.types.get_type_id(n).map_or(false, |id| id == *base)
-            }),
-            _ => None,
-        }
+        let name = self.types.builtin_generic_name(ty)?;
+        NAMES.iter().copied().find(|n| *n == name)
     }
 
     /// #310: validate deferred index sites. Runs after constraint solving but

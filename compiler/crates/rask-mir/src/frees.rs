@@ -541,6 +541,17 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
     // in one block may be taken in a later-numbered one. An offset from such
     // an address is into the same slot.
     let mut ref_of: HashMap<LocalId, LocalId> = HashMap::new();
+    // Names bound by address (`with c[i] as e`, `for mutate e in c`): their
+    // slot is the element's, so `&e` is an address into the array.
+    let placed: HashSet<LocalId> = func
+        .blocks
+        .iter()
+        .flat_map(|b| b.statements.iter())
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::BindPlace { dst, .. } => Some(*dst),
+            _ => None,
+        })
+        .collect();
     loop {
         let before = ref_of.len();
         for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
@@ -560,6 +571,11 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             }
             let MirStmtKind::Assign { dst, rvalue } = &stmt.kind else { continue };
             let root = match rvalue {
+                // `reset(mutate e)` writes into the array the element sits in.
+                MirRValue::Ref(src) if placed.contains(src) => match ref_of.get(src) {
+                    Some(r) => *r,
+                    None => continue,
+                },
                 MirRValue::Ref(src) if frame.named(src) => *src,
                 // `let pb = &bo` binds a copy of the address: writes through
                 // `pb` land in `bo`'s slot all the same. Only into an
@@ -586,13 +602,17 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
     }
 
     // `&s` itself, not an address inside it: a call writing through one
-    // writes the whole value.
+    // writes the whole value. `&e` of a name bound by address is inside the
+    // array it was bound from: the array holds what the call stores, so
+    // counting it `e`'s too released a replaced string element twice.
     let mut whole_ref: HashMap<LocalId, LocalId> = func
         .blocks
         .iter()
         .flat_map(|b| b.statements.iter())
         .filter_map(|s| match &s.kind {
-            MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(src) } if frame.named(src) => Some((*dst, *src)),
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(src) } if frame.named(src) && !placed.contains(src) => {
+                Some((*dst, *src))
+            }
             _ => None,
         })
         .collect();
@@ -1081,6 +1101,27 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                         }
                     }
                 }
+                // `let c = o.i` whose variable lives in a slot because a
+                // closure points at it: the address-taken rewrite turned the
+                // binding into a zeroing of the slot and a store of the whole
+                // value. The slot is the variable, so it names the value the
+                // way the binding did, and a part stays a view of `o` until it
+                // is handed on (mem.ownership/O12). Given to the slot, the
+                // part left `o` at once, and `o.i` read empty (#2644).
+                MirStmtKind::Store { addr, offset: 0, value: MirOperand::Local(v), .. }
+                    if old[..si]
+                        .iter()
+                        .rev()
+                        .find(|s| !matches!(s.kind, MirStmtKind::UnwindArm { .. }))
+                        .is_some_and(|s| matches!(s.kind, MirStmtKind::ZeroAggregate { local } if local == *addr))
+                        && frame.named(addr)
+                        && frame.kind(addr) == Some(Kind::Moves)
+                        && frame.kind(v) == Some(Kind::Moves)
+                        && frame.ty_of.get(addr) == frame.ty_of.get(v) =>
+                {
+                    ev.push(Event::Alias { dst: *addr, src: *v });
+                    copies.push((*addr, *v));
+                }
                 // A write into an aggregate's slot changes those bytes only:
                 // a copy made by `x = y` is a slot of its own (`lower_assign`),
                 // so after `h2 = h; h2.label = …` it is `h2` that holds the
@@ -1277,6 +1318,26 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 lent_cells.sort_by_key(|l| l.0);
                 lent_cells.dedup();
                 ev.extend(lent_cells.into_iter().map(Event::WriteThrough));
+                // A closure reaching a name bound by address (`with c[i] as
+                // e`) writes into the array it names an element of, as
+                // `reset(mutate e)` does. Missed, the array's drop landed on
+                // a stale copy and freed the replaced box twice.
+                let mut into_arrays: Vec<LocalId> = reaches
+                    .iter()
+                    .filter(|(c, _)| uses::stmt_reads(stmt, **c))
+                    .flat_map(|(_, cs)| cs.iter())
+                    .filter(|c| placed.contains(c))
+                    .filter_map(|c| ref_of.get(c).copied())
+                    .filter(|r| frame.tracked(r))
+                    .collect();
+                into_arrays.sort_by_key(|l| l.0);
+                into_arrays.dedup();
+                for root in into_arrays {
+                    ev.push(Event::Rewrite(root));
+                    if frame.by_address(&root) {
+                        ev.push(Event::WriteThrough(root));
+                    }
+                }
             }
             for s in before {
                 stmts.push(s);
@@ -1474,6 +1535,18 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             })
             .collect(),
         },
+        by_reference: func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .filter_map(|s| match &s.kind {
+                MirStmtKind::ClosureCreate { captures, .. } | MirStmtKind::EnsureHookRegister { captures, .. } => Some(captures),
+                _ => None,
+            })
+            .flatten()
+            .filter(|c| c.by_ref)
+            .map(|c| c.local_id)
+            .collect(),
     };
     let mut def_count: HashMap<LocalId, usize> = HashMap::new();
     for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {

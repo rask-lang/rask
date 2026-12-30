@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: using a receiver after a call that was inferred to take it
+//
+// A private method with a bare `self` whose body gives the receiver away,
+// `return self.items`, is `take self` (GC9, #2737). The call moves `b`, so
+// reading `b` afterwards is a use after move, as with a written `take self`.
+
+struct Builder { items: Vec<i32> }
+
+extend Builder {
+    func finish(self) -> Vec<i32> {
+        return self.items
+    }
+}
+
+func main() {
+    let b = Builder(items: [1, 2])
+    let v = b.finish()
+    println(v.len())
+    // ERROR: `b` went to `finish` [E0800]
+    println(b.items.len())
+}

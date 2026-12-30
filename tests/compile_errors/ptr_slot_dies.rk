@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a pointer made by `&x` outliving `x`
+// Rejects: returning `&x` or `&param`, using `&x` after `x` moves or its
+// block ends, a pointer made through `&v` or by `&v[i]` after `v` grows, and
+// replacing `v` through `&v` under a `for mutate` loop
+//
+// `&x` points at the variable itself. Assigning to `x` keeps the slot, but
+// a move takes the value somewhere else and the end of the block frees the
+// slot, so the pointer has nothing left to read (#2607). A borrowed
+// parameter's slot may be a copy, so it is this frame's. What's reached
+// through `&v`, like the buffer, is `v`'s and moves when `v` grows.
+
+import thread.Thread
+
+struct Box2 { v: Vec<i64> }
+
+func leak() -> *i64 {
+    let x = 5
+    return &x                          // [E0930]
+}
+
+func after_move() {
+    let b = Box2(v: Vec.new())
+    let p = &b
+    let c = b
+    println("{c.v.len()}")
+    println("{unsafe (*p).v.len()}")   // [E0929]
+}
+
+func after_block() {
+    let z = 0
+    mut p = &z
+    if true {
+        let y = 7
+        p = &y
+    }
+    println("{unsafe *p}")             // [E0929]
+}
+
+func param_slot(n: i64) -> *i64 {
+    return &n                          // [E0930]
+}
+
+func through_slot() {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    let p = &v
+    let d = unsafe (*p).as_ptr()
+    for i in 0..1000 {
+        v.push(i)
+    }
+    println("{unsafe *d}")             // [E0929]
+}
+
+func element() {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    let e = &v[0]
+    for i in 0..1000 {
+        v.push(i)
+    }
+    println("{unsafe *e}")             // [E0929]
+}
+
+func under_loop() {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    let p = &v
+    for mutate item in v {
+        let old = unsafe p.replace(Vec.new())   // [E0931]
+        item = item + 1
+    }
+}
+
+struct Hold { p: *Vec<i64> }
+
+func in_struct() -> Hold {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    return Hold(p: &v)                 // [E0930]
+}
+
+func pushed() {
+    mut ps: Vec<*Vec<i64>> = Vec.new()
+    if true {
+        mut v: Vec<i64> = Vec.new()
+        v.push(1)
+        ps.push(&v)
+    }
+    println("{unsafe (*ps[0]).len()}")   // [E0929]
+}
+
+func grow_through() {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    let p = &v
+    for mutate item in v {
+        unsafe { (*p).push(5) }        // [E0931]
+        item = item + 1
+    }
+}
+
+func replace_through() {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    let e = &v[0]
+    let p = &v
+    let old = unsafe p.replace(Vec.new())
+    println("{unsafe *e}")             // [E0929]
+}
+
+// A `mutate` parameter's slot is the caller's variable: it lives no longer
+// than the caller's frame, so it can't be returned out of it or sent to a
+// task that may outlive the call.
+func mutate_slot(mutate n: i64) -> *i64 {
+    return &n
+}
+
+func leak_caller() -> *i64 {
+    mut n = 3
+    return mutate_slot(mutate n)       // [E0930]
+}
+
+func send_slot(mutate n: i64) {
+    let p = &n
+    let t = Thread.spawn { return unsafe *p }  // [E0930]
+    t.detach()
+}
+
+func main() {
+    let p = leak()
+    println("{unsafe *p}")
+    after_move()
+    after_block()
+    let q = param_slot(1)
+    println("{unsafe *q}")
+    through_slot()
+    element()
+    under_loop()
+    let h = in_struct()
+    pushed()
+    grow_through()
+    replace_through()
+    let r = leak_caller()
+    mut k = 1
+    send_slot(mutate k)
+}

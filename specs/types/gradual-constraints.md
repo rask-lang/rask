@@ -300,9 +300,9 @@ extend Player {
     }
     // Ghost label (tool.annotate): damage: (mutate self, i32)
 
-    // Private: self mode inferred as take (self consumed)
+    // Private: self mode inferred as take (the inventory moves into Stats)
     func into_stats(self) -> Stats {
-        Stats(health: self.health, name: self.name)
+        return Stats(health: self.health, items: self.inventory)
     }
     // IDE ghost text: func into_stats(take self) -> Stats
 
@@ -316,7 +316,7 @@ extend Player {
 Inference rules:
 - Read-only access to any `self` field → borrow (unchanged from default)
 - Write to any `self` field → `mutate self`
-- Move of `self` or field that triggers ownership transfer → `take self`
+- Move of `self` or a non-Copy field (returned, or put in a struct, tuple or array), or a call to a `take self` method on `self` → `take self`. A `@resource` receiver isn't inferred: consuming one is written
 - Conflict (read in one branch, write in another) → `mutate self` (conservative)
 
 ## Edge Cases

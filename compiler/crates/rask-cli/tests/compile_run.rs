@@ -957,6 +957,29 @@ fn a_bad_escape_is_the_only_error() {
     assert!(out.contains("error[E0003]"), "{out}");
 }
 
+/// A refused hand-on of a borrowed part is one error: the value went on,
+/// wrongly, so the leak checks don't also ask for the drop (#2542).
+#[test]
+fn a_refused_hand_on_is_not_also_a_leak() {
+    let (failed, out) = compile_error_output("refused_hand_on_not_leaked.rk");
+    assert!(failed, "{out}");
+    assert_eq!(out.matches("error[").count(), 2, "{out}");
+    assert!(out.contains("error[E0899]") && out.contains("error[E0835]"), "{out}");
+}
+
+/// The capture clash names the holder the code goes on to use, the same one
+/// every run: it was picked in hash order, so `run` and `s2` alternated
+/// (#2606). Hash order changes per process, so check several runs.
+#[test]
+fn a_capture_clash_names_the_holder_used_later() {
+    for _ in 0..6 {
+        let (failed, out) = compile_error_output("sequence_holds_mutate_receiver.rk");
+        assert!(failed, "{out}");
+        assert!(out.contains("captured for writing by `run`"), "{out}");
+        assert!(!out.contains("captured for writing by `s2`"), "{out}");
+    }
+}
+
 /// A generic written out per instance reports a mistake every instance
 /// makes once, naming the instances (#2812).
 #[test]
@@ -1108,6 +1131,11 @@ fn raw_pointer_null_checks_follow_build_mode_and_attributes() {
     assert!(!panicked(&release_plain, "null pointer"), "{release_plain:?}");
     let debug_unchecked = run(false, &["a", "b", "c"]);
     assert!(!panicked(&debug_unchecked, "null pointer"), "{debug_unchecked:?}");
+    // Through a field of the pointee: the address read is past null (#2785).
+    let field_method = run(false, &["a", "b", "c", "d"]);
+    assert!(panicked(&field_method, "null pointer read"), "{field_method:?}");
+    let field_write = run(false, &["a", "b", "c", "d", "e"]);
+    assert!(panicked(&field_write, "null pointer write"), "{field_write:?}");
 }
 
 /// struct.build/PR1-PR4: a profile from the root's `[profiles]` builds into
@@ -1415,6 +1443,18 @@ fn a_field_default_that_does_io_is_rejected() {
     assert!(out.contains("the default for field `retries`"), "{out}");
     assert!(out.contains("the default for field `tries`"), "{out}");
     assert!(!out.contains("__decode_default"), "the generated name leaked into the message: {out}");
+}
+
+/// #2801: a generic copy with two resource parameters blames each lost value
+/// on the parameter that put it there, not on the first linear one.
+#[test]
+fn a_lost_resource_names_the_type_parameter_it_came_from() {
+    let (failed, out) = compile_error_output("generic_frees_resource.rk");
+    assert!(failed, "{out}");
+    assert!(out.contains("`pair_kill` frees a `Heap`, and this call puts `B` = `Tok` in it"), "{out}");
+    assert!(out.contains("`pair_kill` frees a `Heap`, and this call puts `A` = `Tik` in it"), "{out}");
+    assert!(out.contains("`pair_toss` drops elements with `discard`, and this call gives it `B` = `Tok`"), "{out}");
+    assert!(out.contains("`pair_toss` drops elements with `discard`, and this call gives it `A` = `Tik`"), "{out}");
 }
 
 /// A compile-time call reading a run-time variable names it. It used to say
@@ -4192,6 +4232,20 @@ fn check_output_with(source: &str, flags: &[&str]) -> String {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     format!("{}{}", stdout, stderr)
+}
+
+// A mistake elsewhere in the program used to stop the branch a `comptime
+// func` call drops from being dropped, so its errors were reported on top
+// of the real one (#2766). Now only the real one is.
+#[test]
+fn comptime_call_drops_branch_despite_other_error() {
+    let out = check_output(
+        "comptime func small() -> bool {\n    return true\n}\n\n\
+         func other() -> i64 {\n    return \"oops\"\n}\n\n\
+         func main() {\n    comptime if small() {\n        println(\"small\")\n    } else {\n        let s: string = 1\n    }\n}\n",
+    );
+    assert!(out.contains("Check FAILED: 1 error"), "{out}");
+    assert!(out.contains(":6:5"), "the error is the one in `other`: {out}");
 }
 
 // E1015 names where an instance was made (#2567). A function value makes
@@ -8747,13 +8801,14 @@ fn error_closure_consumes_borrowed_capture() {
 }
 
 // The carrying side of the same rule: a returned closure and one a `take`
-// keeps (#1318). Each consumption is one E0891 or E0907, and the legal shapes
+// keeps (#1318), and one that gives away a variant's payload (#2396). Each
+// consumption is one E0891 or E0907, and the legal shapes
 // beside them stay clean.
 #[test]
 fn error_carrying_closure_consumes_capture() {
     let (failed, out) = compile_error_output("closure_consumes_capture.rk");
     assert!(failed, "{}", out);
-    assert_eq!(out.matches("error[E0891]").count(), 3, "{}", out);
+    assert_eq!(out.matches("error[E0891]").count(), 4, "{}", out);
     assert_eq!(out.matches("error[E0907]").count(), 1, "{}", out);
     assert!(out.contains("`b.clone()`"), "a non-linear capture can offer a copy: {}", out);
 }
@@ -8889,6 +8944,11 @@ fn error_field_view_stored_says_why_it_stays() {
         "`push` takes `bags[0].items`, which `bags` still holds",
         "`push` takes `items`, which `h` still holds",
         "hand on a copy: `items.clone()`",
+        // #2658: the whole written place, not the first field on its path.
+        "`h.u.v` and `n.v` would be the same `Vec<i64>`",
+        "`h.u.v = n.v.clone()`",
+        "`*hv` and `src.v` would be the same `Vec<i64>`",
+        "`*hv = src.v.clone()`",
     ] {
         assert!(out.contains(said), "should say {said:?}: {out}");
     }
@@ -11861,6 +11921,33 @@ fn sub_packages_keep_apart_and_keep_their_private_names() {
     std::fs::write(dir.join("main.rk"), "import pc\n\nfunc main() {\n    println(\"{pc.hidden()}\")\n}\n").unwrap();
     let (out, ok) = run_project("--native", &dir);
     assert!(!ok && out.contains("E0877") && out.contains("private to `pc`"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A method's inferred `self` mode (GC9) belongs to the type its block
+/// declares, as that block's package names it. Inference looked the type up
+/// by bare name, so a sub-package's `Bag.add` that pushes made the program's
+/// own reading `Bag.add` a `mutate self`, refused on a `let`; and a program
+/// `Bag` hid the sub-package's from it, so the sub-package's `let` was
+/// written through (#2949's fix, found by review).
+#[test]
+fn inferred_self_modes_keep_to_their_own_package() {
+    let pa = "public struct Bag {\n    public items: Vec<string>\n\n    func add(self) {\n        self.items.push(\"x\")\n    }\n}\n\npublic func run() -> usize {\n    mut b = Bag(items: Vec.new())\n    b.add()\n    b.add()\n    return b.items.len()\n}\n";
+    let dir = temp_project(
+        "self_mode_namesake",
+        &[
+            ("pa/a.rk", pa),
+            ("main.rk", "import pa\n\nstruct Bag {\n    items: Vec<string>\n\n    func add(self) -> usize {\n        return self.items.len()\n    }\n}\n\nfunc main() {\n    let b = Bag(items: Vec.new())\n    println(\"{b.add()} {pa.run()}\")\n}\n"),
+        ],
+    );
+    for mode in ["--native", "--interp"] {
+        let (out, ok) = run_project(mode, &dir);
+        assert!(ok && out.contains("0 2"), "{mode}:\n{out}");
+    }
+    std::fs::write(dir.join("pa/a.rk"), pa.replace("mut b", "let b")).unwrap();
+    std::fs::write(dir.join("main.rk"), "import pa\n\nstruct Bag {\n    n: i64\n}\n\nfunc main() {\n    println(\"{pa.run()}\")\n}\n").unwrap();
+    let (out, ok) = run_project("--native", &dir);
+    assert!(!ok && out.matches("E0302").count() == 2, "{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

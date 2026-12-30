@@ -760,6 +760,9 @@ impl TypeChecker {
             if let Some(&s) = self.resolved.statement_symbols.get(&old) {
                 self.resolved.statement_symbols.insert(new, s);
             }
+            if let Some(r) = self.resolved.pattern_bindings.get(&old).cloned() {
+                self.resolved.pattern_bindings.insert(new, r);
+            }
             if self.resolved.patterns_hiding_constants.contains(&old) {
                 self.resolved.patterns_hiding_constants.insert(new);
             }
@@ -769,6 +772,14 @@ impl TypeChecker {
         }
         if let Some(link) = self.resolved.link_symbols.get(&original_id).cloned() {
             self.resolved.link_symbols.insert(decl.id, link);
+        }
+        // GC9: a method inferred to take its receiver takes it in every copy.
+        // check_fn and lowering look the mode up by the function's id, and
+        // the copy's is new (#2950).
+        if let (DeclKind::Fn(copy), DeclKind::Fn(original)) = (&decl.kind, &self.gradual.fns[&of].kind) {
+            if self.take_self_fns.contains(&original.id) {
+                self.take_self_fns.insert(copy.id);
+            }
         }
 
         // GC23: a copy made at a caller's `T` is generic over that `T`, with

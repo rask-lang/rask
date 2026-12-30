@@ -604,6 +604,11 @@ pub struct TypeChecker {
     /// ER20: Collected error types from `try` calls in error-accumulation
     /// mode, each with where it came from.
     pub(super) inferred_errors: Vec<(Type, rask_ast::Span)>,
+    /// GC7: the error sides of whole `T or E` / `T?` values returned while
+    /// the error union was being collected (`return positive(n)` beside a
+    /// `try`). Also in `inferred_errors`; kept here so the finished union can
+    /// be checked against each, as a written signature would be.
+    pub(super) whole_error_returns: Vec<(Type, rask_ast::Span)>,
     /// ER20: Whether we're collecting errors instead of unifying them.
     pub(super) accumulate_errors: bool,
     /// Types for binding names and parameters, keyed by (span.start, span.end).
@@ -613,6 +618,13 @@ pub struct TypeChecker {
     /// the method's span so lowering can look up the answer instead of working
     /// the rule out a second time.
     pub(super) mutate_self_fns: std::collections::HashSet<NodeId>,
+    /// GC9: private methods with a plain `self` the inference decided give
+    /// it away, so they're `take self` (#2737). Filled with the signatures
+    /// (`infer_self_mode_from_places`), read by check_fn. Not in
+    /// `mutate_self_fns`.
+    pub(super) take_self_fns: std::collections::HashSet<NodeId>,
+    /// `with` blocks that hold a lock for their body (see `TypedProgram`).
+    pub(super) lock_withs: std::collections::HashSet<NodeId>,
     /// Each checked function's signature, by `FnDecl::id`, with inference
     /// variables still in it until the program is finished.
     pub(super) fn_sigs: HashMap<NodeId, rask_types::FnSignature>,
@@ -656,6 +668,9 @@ pub struct TypeChecker {
     /// the receiver has a real type to answer from instead of the union of
     /// every stdlib method name (#928).
     pub(super) pending_self_mutations: Vec<PendingSelfMutation>,
+    /// Closure accesses that collided with a call's loan while the body was
+    /// walked (AL2), judged once types are solved.
+    pub(super) pending_aliasing: Vec<borrow::PendingAliasing>,
     /// Suppressions from the enclosing function's `@allow(...)` attributes.
     /// Statements carry no attributes, so a per-site `@allow` isn't expressible;
     /// the function is the smallest scope the AST offers.
@@ -1007,8 +1022,11 @@ impl TypeChecker {
             else_binding_types: HashMap::new(),
             coalesce_index_operands: std::collections::HashSet::new(),
             inferred_errors: Vec::new(),
+            whole_error_returns: Vec::new(),
             span_types: HashMap::new(),
             mutate_self_fns: std::collections::HashSet::new(),
+            take_self_fns: std::collections::HashSet::new(),
+            lock_withs: std::collections::HashSet::new(),
             fn_sigs: HashMap::new(),
             method_spans: HashMap::new(),
             const_types: HashMap::new(),
@@ -1034,6 +1052,7 @@ impl TypeChecker {
             pending_lane_index: Vec::new(),
             pending_mutations: Vec::new(),
             pending_self_mutations: Vec::new(),
+            pending_aliasing: Vec::new(),
             with_source_ids: std::collections::HashSet::new(),
             staged_reported: std::collections::HashSet::new(),
             allowed_warnings: Vec::new(),
@@ -1312,6 +1331,7 @@ impl TypeChecker {
         self.validate_arg_labels();
         self.validate_static_calls_on_values();
         self.validate_method_visibility();
+        self.validate_pending_aliasing();
 
         // An integer literal has to fit the type it landed in.
         self.validate_pending_int_literals();
@@ -1726,6 +1746,7 @@ impl TypeChecker {
             closure_captures: HashMap::new(),
             // Filled by `typecheck` once the bodies are rewritten.
             moving_reads: std::collections::HashSet::new(),
+            taking_matches: std::collections::HashSet::new(),
             moved_captures: HashMap::new(),
             field_reuses: std::collections::HashSet::new(),
             quiet_loops: std::collections::HashSet::new(),
@@ -1739,6 +1760,8 @@ impl TypeChecker {
             unsafe_ops,
             span_types,
             mutate_self_fns: self.mutate_self_fns,
+            take_self_fns: self.take_self_fns,
+            lock_withs: self.lock_withs,
             fn_sigs,
             const_types,
             extern_sigs,
@@ -2094,20 +2117,15 @@ pub fn typecheck(
     // itself) and list each method twice (#1553).
     // The stdlib's own operators go in the same set: its bodies are checked
     // here too, and `path / "x"` in path.rk is an operator like any other.
-    let mut stdlib = rask_stdlib::StubRegistry::compilable();
-    write_header_params(&checker.resolved, &mut stdlib.decls);
-    checker.operator_calls.extend(stdlib.operator_calls);
+    let stdlib = rask_stdlib::StubRegistry::compilable();
+    checker.operator_calls.extend(stdlib.operator_calls.iter().copied());
     // A module const goes ahead of the bodies, which read its type. An
     // extern goes in for its signature, which the backends read.
-    let (consts, rest): (Vec<Decl>, Vec<Decl>) = stdlib
-        .decls
-        .into_iter()
-        .partition(|d| matches!(d.kind, rask_ast::decl::DeclKind::Const(_)));
-    let bodies: Vec<Decl> = consts
-        .into_iter()
-        .chain(rest.into_iter().filter(|d| matches!(d.kind,
-            rask_ast::decl::DeclKind::Fn(_) | rask_ast::decl::DeclKind::Impl(_) | rask_ast::decl::DeclKind::Extern(_))))
-        .collect();
+    use rask_ast::decl::DeclKind;
+    let consts = stdlib.decls.iter().filter(|d| matches!(d.kind, DeclKind::Const(_)));
+    let rest = stdlib.decls.iter().filter(|d| matches!(d.kind, DeclKind::Fn(_) | DeclKind::Impl(_) | DeclKind::Extern(_)));
+    let mut bodies: Vec<Decl> = consts.chain(rest).cloned().collect();
+    write_header_params(&checker.resolved, &mut bodies);
     let (mut typed, mut errors) = checker.check_lenient_with_stdlib(&bodies, decls);
     // Functions checked per call are compiled as their copies. Which copy
     // came from which function stays on `typed` for the tools that show it.
@@ -2131,10 +2149,13 @@ pub fn typecheck(
     let mut bodies = bodies;
     typed.rewrite_checked_nodes(&mut bodies);
     let all: [&[Decl]; 2] = [&decls[..], &bodies[..]];
-    let (moving_reads, consumed, payloads) = crate::moving_reads::find(&typed, &all);
-    typed.moving_reads = moving_reads;
-    let ensures = crate::ensure_cancels::find(&typed, &consumed, &all);
-    let closures = crate::closures::find(&typed, &typed.moving_reads, &consumed, &payloads, &ensures.subject_symbols, &all);
+    let moves = crate::moving_reads::find(&typed, &all);
+    typed.moving_reads = moves.reads.clone();
+    let (consumed, payloads) = (&moves.consumed, &moves.payloads);
+    let ensures = crate::ensure_cancels::find(&typed, consumed, &all);
+    let closures = crate::closures::find(&typed, &typed.moving_reads, consumed, payloads, &ensures.subject_symbols, &all);
+    typed.taking_matches =
+        crate::moving_reads::taking_matches(&typed, &moves, closures.moved_symbols.values().flatten().copied());
     typed.ensure_cancels = ensures.cancels;
     typed.ensure_subjects = ensures.subjects;
     typed.escaping_closures = closures.escaping;
