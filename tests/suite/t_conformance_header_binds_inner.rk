@@ -22,7 +22,7 @@ struct Holder<T> {
     h: T
 }
 
-Holder<Vec<T>> implements Render<T> {
+Holder<Vec<T>> implements Render<T> where T: Displayable {
     public func render(self, x: T) -> string {
         return "n={self.h.len()} x={x}"
     }

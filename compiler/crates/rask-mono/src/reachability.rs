@@ -31,7 +31,7 @@ struct WorkItem {
     /// How many generic instantiations in a row demanded this one (CT68).
     depth: usize,
     /// A copy at the declaration's own type parameters, for checking only
-    /// (`add_generic_stand_ins`).
+    /// (`add_stand_ins`).
     stand_in: bool,
 }
 
@@ -798,8 +798,8 @@ impl<'a> Monomorphizer<'a> {
             // Generic counts a parameter written without `<T>` (`value: T`).
             // One with untyped parameters that no call reached has nothing
             // to lower at: its parameters have no types (type.gradual/GC17).
-            // The ownership check runs on MIR, so it skips the whole body
-            // for now, not only what depends on a parameter (#2675).
+            // The ownership check gets a stand-in for it instead
+            // (`add_stand_ins`).
             let waiting = self.typed.is_some_and(|t| t.waiting_for_a_call.contains(&decl.id));
             if !f.body_lives_elsewhere()
                 && !waiting
@@ -831,7 +831,8 @@ impl<'a> Monomorphizer<'a> {
     }
 
     /// Every generic function and method the program declares, at its own
-    /// type parameters: a stand-in copy, for checking only. A type
+    /// type parameters, and every one with untyped parameters no call
+    /// reached: a stand-in copy, for checking only. A type
     /// parameter moves unless bounded `Copy` (type.generics/G1a), so the body
     /// is checked once as written, whatever its callers pick and whether or
     /// not anything calls it. Code generation skips stand-ins
@@ -841,7 +842,7 @@ impl<'a> Monomorphizer<'a> {
     /// to lay it out, so the stand-in binds it to `STAND_IN_LEN`. Skipping
     /// such a function left a use-after-move in its body unreported until
     /// something called it (#2621).
-    pub fn add_generic_stand_ins(&mut self) {
+    pub fn add_stand_ins(&mut self) {
         for decl in self.decls {
             let DeclKind::Fn(f) = &decl.kind else { continue };
             let params = rask_ast::type_params::signature_type_param_names(f);
@@ -875,6 +876,31 @@ impl<'a> Monomorphizer<'a> {
         methods.sort();
         for (name, params, comptime) in methods {
             self.enqueue_stand_in(name, &params, &comptime);
+        }
+        // A function with untyped parameters that no call reached: the
+        // checker typed each such parameter as an error, and lowering treats
+        // what touches one as a value it knows nothing about. The rest of
+        // the body is checked like any other, so a use after move of a
+        // local in it is still reported (#2818).
+        let Some(typed) = self.typed else { return };
+        let mut waiting: Vec<String> = self
+            .decls
+            .iter()
+            .filter_map(|d| match &d.kind {
+                DeclKind::Fn(f) if typed.waiting_for_a_call.contains(&d.id) => Some(self.fn_symbol(f)),
+                _ => None,
+            })
+            .chain(
+                self.method_table
+                    .iter()
+                    .filter(|(_, d)| matches!(&d.kind, DeclKind::Fn(f) if typed.waiting_for_a_call.contains(&f.id)))
+                    .map(|(name, _)| name.clone()),
+            )
+            .collect();
+        waiting.sort();
+        waiting.dedup();
+        for name in waiting {
+            self.enqueue_stand_in(name, &[], &[]);
         }
     }
 

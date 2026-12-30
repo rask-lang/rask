@@ -61,18 +61,16 @@ fn collect_methods(decls: &[Decl]) -> Vec<MethodContext<'_>> {
 }
 
 fn make_diagnostic(
-    rule: &str,
     severity: Severity,
     message: String,
     fix: String,
     source: &str,
     span: rask_ast::Span,
-) -> LintDiagnostic {
+) -> Finding {
     let (line, col) = util::line_col(source, span.start);
     let source_line = util::get_source_line(source, line);
 
-    LintDiagnostic {
-        rule: rule.to_string(),
+    Finding {
         severity,
         message,
         location: LintLocation {
@@ -88,7 +86,7 @@ fn make_diagnostic(
 ///
 /// A generic `from_value<T>(…) -> T` builds whatever `T` is, so its own type
 /// parameter stands where `Self` would.
-pub fn check_from(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
+pub fn check_from(decls: &[Decl], source: &str) -> Vec<Finding> {
     let mut diags = Vec::new();
     for ctx in collect_methods(decls) {
         if !ctx.method.name.starts_with("from_") {
@@ -99,7 +97,6 @@ pub fn check_from(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
             let own_param = |n: &str| ctx.method.type_params.iter().any(|p| p.name == n);
             if !ret.mentions(&|n| n.to_lowercase() == type_lower || n == "Self" || own_param(n)) {
                 diags.push(make_diagnostic(
-                    "naming/from",
                     Severity::Warning,
                     format!(
                         "`{}` should return `{}` or `{} or E`, found `{}`",
@@ -119,7 +116,7 @@ pub fn check_from(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
 }
 
 /// naming/into: `into_*` should have `take self`.
-pub fn check_into(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
+pub fn check_into(decls: &[Decl], source: &str) -> Vec<Finding> {
     let mut diags = Vec::new();
     for ctx in collect_methods(decls) {
         if !ctx.method.name.starts_with("into_") {
@@ -133,7 +130,6 @@ pub fn check_into(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
             .unwrap_or(false);
         if !has_take_self {
             diags.push(make_diagnostic(
-                "naming/into",
                 Severity::Warning,
                 format!(
                     "`{}` should take ownership of self",
@@ -165,7 +161,7 @@ pub fn check_into(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
 /// The old test asked whether the return type started with `&`. No Rask type
 /// string ever does — that is a Rust reference sigil — so the clause was dead
 /// and every `as_ptr` in the stdlib was reported as possibly allocating (#993).
-pub fn check_as(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
+pub fn check_as(decls: &[Decl], source: &str) -> Vec<Finding> {
     let mut diags = Vec::new();
     for ctx in collect_methods(decls) {
         if !ctx.method.name.starts_with("as_") {
@@ -175,7 +171,6 @@ pub fn check_as(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
             let is_cheap = cheap_view_type(ret) || returns_without_building(&ctx.method.body);
             if !is_cheap {
                 diags.push(make_diagnostic(
-                    "naming/as",
                     Severity::Warning,
                     format!(
                         "`{}` returns `{}` which may allocate — `as_*` should be a cheap view",
@@ -292,7 +287,7 @@ fn walk_returns_in_expr(expr: &Expr, f: &mut impl FnMut(&Expr)) {
 ///
 /// What the canon actually calls a violation is a `to_*` that consumes the
 /// source: that one is `into_*`, and this is now what the rule checks.
-pub fn check_to(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
+pub fn check_to(decls: &[Decl], source: &str) -> Vec<Finding> {
     let mut diags = Vec::new();
     for ctx in collect_methods(decls) {
         if !ctx.method.name.starts_with("to_") {
@@ -305,7 +300,6 @@ pub fn check_to(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
             .is_some_and(|p| p.name == "self" && p.is_take);
         if consumes_self {
             diags.push(make_diagnostic(
-                "naming/to",
                 Severity::Warning,
                 format!(
                     "`{}` takes `take self`, so it consumes the value it converts — that is `into_*`",
@@ -324,7 +318,7 @@ pub fn check_to(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
 }
 
 /// naming/is: `is_*` must return `bool`.
-pub fn check_is(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
+pub fn check_is(decls: &[Decl], source: &str) -> Vec<Finding> {
     let mut diags = Vec::new();
 
     // Check methods
@@ -335,7 +329,6 @@ pub fn check_is(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
         if let Some(ret) = &ctx.method.ret_ty {
             if !ret.is_name("bool") {
                 diags.push(make_diagnostic(
-                    "naming/is",
                     Severity::Error,
                     format!(
                         "`{}` must return `bool`, found `{}`",
@@ -360,7 +353,6 @@ pub fn check_is(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
             if let Some(ret) = &f.ret_ty {
                 if !ret.is_name("bool") {
                     diags.push(make_diagnostic(
-                        "naming/is",
                         Severity::Error,
                         format!("`{}` must return `bool`, found `{}`", f.name, ret.source()),
                         "change return type to `bool`, or rename to remove the `is_` prefix"
@@ -377,7 +369,7 @@ pub fn check_is(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
 }
 
 /// naming/with: `with_*` should return Self.
-pub fn check_with(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
+pub fn check_with(decls: &[Decl], source: &str) -> Vec<Finding> {
     let mut diags = Vec::new();
     for ctx in collect_methods(decls) {
         if !ctx.method.name.starts_with("with_") {
@@ -386,7 +378,6 @@ pub fn check_with(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
         if let Some(ret) = &ctx.method.ret_ty {
             if ret.name().as_deref() != Some(ctx.type_name.as_str()) && !ret.is_name("Self") {
                 diags.push(make_diagnostic(
-                    "naming/with",
                     Severity::Warning,
                     format!(
                         "`{}` should return `{}` (builder pattern), found `{}`",
@@ -422,7 +413,7 @@ fn answers_whether_it_worked(ret: &TypeExpr) -> bool {
 ///
 /// What it still catches is the thing worth catching: a `try_*` that answers
 /// a bare `T`, or a bool, and makes the caller guess.
-pub fn check_try(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
+pub fn check_try(decls: &[Decl], source: &str) -> Vec<Finding> {
     let mut diags = Vec::new();
 
     // Check methods
@@ -433,7 +424,6 @@ pub fn check_try(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
         if let Some(ret) = &ctx.method.ret_ty {
             if !answers_whether_it_worked(ret) {
                 diags.push(make_diagnostic(
-                    "naming/try",
                     Severity::Error,
                     format!(
                         "`{}` must say whether it worked — `T or E`, or `T?` when \
@@ -457,7 +447,6 @@ pub fn check_try(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
             if let Some(ret) = &f.ret_ty {
                 if !answers_whether_it_worked(ret) {
                     diags.push(make_diagnostic(
-                        "naming/try",
                         Severity::Error,
                         format!(
                             "`{}` must say whether it worked — `T or E`, or `T?` when \
@@ -477,7 +466,7 @@ pub fn check_try(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
 }
 
 /// naming/or_suffix: `*_or(default)` should return unwrapped T.
-pub fn check_or_suffix(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
+pub fn check_or_suffix(decls: &[Decl], source: &str) -> Vec<Finding> {
     let mut diags = Vec::new();
     for ctx in collect_methods(decls) {
         if !ctx.method.name.ends_with("_or") {
@@ -486,7 +475,6 @@ pub fn check_or_suffix(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
         if let Some(ret) = &ctx.method.ret_ty {
             if matches!(ret, TypeExpr::Result { .. } | TypeExpr::Optional(_)) {
                 diags.push(make_diagnostic(
-                    "naming/or_suffix",
                     Severity::Warning,
                     format!(
                         "`{}` should return unwrapped `T`, found `{}`",
