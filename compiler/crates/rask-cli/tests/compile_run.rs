@@ -3342,6 +3342,30 @@ fn error_resource_unconsumed_in_test_body() {
     );
 }
 
+// A `??` whose fallback settles only in the retry of deferred calls (#2817).
+#[test]
+fn run_coalesce_late_fallback() {
+    let (out, code) = compile_and_run("coalesce_late_fallback.rk");
+    assert_eq!(code, 0);
+    assert_eq!(out.trim(), "2");
+}
+
+// A call that builds a new closure from a string, like `chars()`, gives
+// each side of a task its own (#2813).
+#[test]
+fn run_task_beside_fresh_sequences() {
+    let (out, code) = compile_and_run("task_fresh_sequences.rk");
+    assert_eq!(code, 0);
+    assert_eq!(out.trim(), "2 2");
+}
+
+#[test]
+fn run_tasks_on_separate_counters() {
+    let (out, code) = compile_and_run("task_separate_counters.rk");
+    assert_eq!(code, 0);
+    assert_eq!(out.trim(), "3 3");
+}
+
 // conc.sync/SH7. `Shared.local` is the opt-out — no lock at all — and this rule
 // is what makes it safe to reach for: taking one to a second task doesn't
 // compile. The default and both explicit locks pass, so the test also pins down
