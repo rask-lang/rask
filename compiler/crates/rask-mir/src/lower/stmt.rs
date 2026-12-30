@@ -4014,16 +4014,17 @@ impl<'a> MirLowerer<'a> {
         if let Some(placed) = placed {
             let mut bound = Vec::new();
             let offsets = rask_layout::tuple_offsets(pair_tys, self.ctx.target());
-            for (i, name) in names.iter().enumerate() {
+            // The checker matched the names against the tuple's fields, so
+            // each name has a field type and an offset.
+            for (i, (name, field_ty)) in names.iter().zip(pair_tys).enumerate() {
                 let local = if i == 0 {
                     binding_local
                 } else {
-                    let field_ty = pair_tys.get(i).cloned().unwrap_or_else(|| crate::fallback::unknown_type("lower/stmt:split_placed"));
                     let local = self.builder.alloc_local(name.clone(), field_ty.clone());
-                    self.locals.insert(name.clone(), (local, field_ty));
+                    self.locals.insert(name.clone(), (local, field_ty.clone()));
                     local
                 };
-                let off = offsets.get(i).copied().unwrap_or(0);
+                let off = offsets[i];
                 let addr = self.offset_address(MirOperand::Local(placed.addr), MirOperand::Constant(MirConst::Int(i64::from(off))));
                 self.bind_place(local, addr);
                 // A field holding links is counted against the container
