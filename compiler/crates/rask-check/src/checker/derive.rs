@@ -654,8 +654,10 @@ impl TypeChecker {
                         // calls `Color`.
                         let outer_mode = self.types.stdlib_mode;
                         let outer_pkg = self.types.package;
+                        let outer_file = self.types.stdlib_file;
                         self.types.stdlib_mode = matches!(self.types.declared_by(id), TypeOwner::Stdlib);
                         self.types.package = self.types.type_package(id);
+                        self.types.stdlib_file = self.types.stdlib_file_of(id);
                         let params = super::declarations::header_type_params(&imp, &self.types);
                         // A derived `eq` over a `T` field calls `T`'s `eq`,
                         // which it may: it exists only where `T: Equal`
@@ -694,6 +696,7 @@ impl TypeChecker {
                         });
                         self.types.stdlib_mode = outer_mode;
                         self.types.package = outer_pkg;
+                        self.types.stdlib_file = outer_file;
                         self.current_self_type = outer;
                         name_self(&mut imp);
                         // Filed with its type, so mono reads the owner by

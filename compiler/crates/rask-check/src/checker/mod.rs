@@ -1255,11 +1255,9 @@ impl TypeChecker {
         self.push_scope();
 
         if !stdlib_bodies.is_empty() {
-            self.types.stdlib_mode = true;
             for decl in stdlib_bodies {
-                self.check_decl(decl);
+                self.in_code_at(decl.span, |this| this.check_decl(decl));
             }
-            self.types.stdlib_mode = false;
             // Everything recorded up to here came from a stdlib declaration.
             // Only collected when the census is on — it's a set of every node id
             // so far, which is not worth building otherwise.
@@ -1914,6 +1912,34 @@ fn drop_module_qualifiers(resolved: ResolvedProgram, decls: &mut [Decl]) -> (Res
     (resolved, modules)
 }
 
+/// Which type names each stdlib file keeps private (by file id), and the
+/// type names more than one stdlib declaration uses. A private type is its
+/// file's own: another file's type of the name is a different type (#2944).
+fn stdlib_type_visibility(
+    decls: &[Decl],
+) -> (HashMap<u16, HashSet<String>>, HashSet<String>) {
+    let mut private: HashMap<u16, HashSet<String>> = HashMap::new();
+    let mut seen = HashSet::new();
+    let mut repeated = HashSet::new();
+    for decl in decls {
+        let (name, public) = match &decl.kind {
+            rask_ast::decl::DeclKind::Struct(s) => (s.name.as_str(), s.is_pub),
+            rask_ast::decl::DeclKind::Enum(e) => (e.name.as_str(), e.is_pub),
+            rask_ast::decl::DeclKind::Interface(i) => (i.name.as_str(), i.is_pub),
+            rask_ast::decl::DeclKind::Union(u) => (u.name.as_str(), u.is_pub),
+            rask_ast::decl::DeclKind::TypeAlias(a) => (a.name.as_str(), a.is_pub),
+            _ => continue,
+        };
+        if !seen.insert(name) {
+            repeated.insert(name.to_string());
+        }
+        if !public {
+            private.entry(decl.span.file_id).or_default().insert(name.to_string());
+        }
+    }
+    (private, repeated)
+}
+
 /// Each `extend` block learns which of its header's words are type
 /// parameters (`ImplDecl::header_params`), from the resolver, which knows what
 /// is in scope where the block is written. A block the resolver never saw
@@ -2135,6 +2161,8 @@ pub fn typecheck(
     let mut stdlib_decls = rask_stdlib::StubRegistry::checked_decls(reach);
     write_header_params(&checker.resolved, &mut stdlib_decls);
     let stdlib_decls = &stdlib_decls[..];
+    let (private, repeated) = stdlib_type_visibility(stdlib_decls);
+    checker.types.set_stdlib_visibility(private, repeated);
     checker.types.stdlib_mode = true;
     checker.collect_type_declarations(stdlib_decls);
     checker.types.stdlib_mode = false;

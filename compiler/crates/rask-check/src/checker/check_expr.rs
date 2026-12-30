@@ -815,10 +815,7 @@ impl TypeChecker {
         // `MemoryOrder.SeqCst` there means the stdlib's enum even in a program
         // that declares its own `MemoryOrder`.
         if !self.types.stdlib_mode && rask_stdlib::is_stdlib_span(expr.span) {
-            self.types.stdlib_mode = true;
-            let ty = self.infer_expr(expr);
-            self.types.stdlib_mode = false;
-            return ty;
+            return self.in_code_at(expr.span, |this| this.infer_expr(expr));
         }
         let reach = std::mem::replace(
             &mut self.binding_reach,
@@ -9374,7 +9371,7 @@ impl TypeChecker {
                     // only methods that return a `Sequence<T>`. Left to the
                     // body, `for x in bag` passed the checker and crashed
                     // lowering (#2893).
-                    _ if matches!(ty, Type::Generic { base, .. } if !self.types.declared_in_stdlib(*base)) => {
+                    _ if matches!(ty, Type::Generic { base, .. } if !self.types.declared_by_stdlib(*base)) => {
                         ContainerElem::NotIterable
                     }
                     _ => ContainerElem::Deferred,

@@ -96,10 +96,15 @@ impl TypeChecker {
     pub(super) fn in_code_at<R>(&mut self, span: Span, f: impl FnOnce(&mut Self) -> R) -> R {
         let outer_mode = self.types.stdlib_mode;
         let outer_pkg = self.types.package;
+        let outer_file = self.types.stdlib_file;
         let written_by_compiler = span.start == span.end;
         if !written_by_compiler {
-            if outer_mode || rask_stdlib::is_stdlib_span(span) {
+            if rask_stdlib::is_stdlib_span(span) {
                 self.types.stdlib_mode = true;
+                self.types.stdlib_file = Some(span.file_id);
+            } else if outer_mode {
+                // A program's span inside stdlib code: a template's copy.
+                // Its names stay the stdlib file's.
             } else {
                 self.types.package = self.resolved.file_packages.get(&span.file_id).copied();
             }
@@ -107,6 +112,7 @@ impl TypeChecker {
         let out = f(self);
         self.types.stdlib_mode = outer_mode;
         self.types.package = outer_pkg;
+        self.types.stdlib_file = outer_file;
         out
     }
 }

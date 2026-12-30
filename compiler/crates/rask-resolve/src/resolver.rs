@@ -206,7 +206,11 @@ pub struct Resolver {
     stdlib_mode: bool,
     /// The stdlib's top-level declarations not marked `public`. Program code
     /// can't see them; the stdlib's own bodies and its template copies can.
-    stdlib_private: HashSet<SymbolId>,
+    /// Each stdlib file's own scope, keyed by file id: its private
+    /// declarations and its imports. Public stdlib declarations go in the
+    /// global scope, which this one's parent is, so two files can each keep
+    /// a private `Target` without either meaning the other's (#2944).
+    stdlib_file_scopes: HashMap<u16, ScopeId>,
     /// Symbols defined during stdlib_mode — imports may override these.
     stdlib_symbols: HashSet<SymbolId>,
     /// What a program's `import <stdlib module>.<Type>` bound. Such a symbol
@@ -223,11 +227,11 @@ pub struct Resolver {
     /// module brings, for the qualified spelling to resolve to. Not in any
     /// scope; `import sync.Shared` binds its own.
     module_builtin_types: HashMap<(&'static str, &'static str), SymbolId>,
-    /// Stdlib functions registered from the stubs, by name. When the stdlib's
+    /// Public stdlib functions registered from the stubs, by declaration. When the stdlib's
     /// own body for one is declared it takes this symbol rather than a second
     /// one: calls resolve to the stub's, and two symbols for one function left
     /// its type parameters filed under the one nobody calls.
-    stub_functions: HashMap<String, SymbolId>,
+    stub_functions: HashMap<NodeId, SymbolId>,
     /// Enums (and their variants) the compiler puts in scope itself: the
     /// prelude's, and the ones a module import carries. Span (0,0) used to
     /// stand in for this, which was wrong the moment anything else synthesised
@@ -313,7 +317,7 @@ impl Resolver {
             package_imports: HashMap::new(),
             dependency_paths: HashMap::new(),
             stdlib_mode: false,
-            stdlib_private: HashSet::new(),
+            stdlib_file_scopes: HashMap::new(),
             stdlib_symbols: HashSet::new(),
             stdlib_imports: HashSet::new(),
             stdlib_types: HashMap::new(),
@@ -420,7 +424,11 @@ impl Resolver {
         // Skip names already claimed by hardcoded builtins above so println,
         // print, format, etc. keep their BuiltinFunction symbol kind.
         let stub_reg = rask_stdlib::StubRegistry::load();
-        for f in stub_reg.functions() {
+        // Only the public ones: a private helper is its own file's, declared
+        // in that file's scope with the stdlib's bodies. Two files may keep a
+        // helper of one name, and pre-binding the name here handed both files
+        // the first one's symbol (#2944).
+        for f in stub_reg.functions().iter().filter(|f| f.is_pub) {
             if let Some(bound) = self.scopes.lookup(&f.name) {
                 // A builtin the stdlib declares with a body: the symbol the
                 // name already has is that declaration's.
@@ -485,7 +493,7 @@ impl Resolver {
                 true,
             );
             let _ = self.scopes.define(f.name.clone(), sym_id, Span::new(0, 0));
-            self.stub_functions.insert(f.name.clone(), sym_id);
+            self.stub_functions.insert(f.fn_id, sym_id);
             self.decl_symbols.insert(f.decl_id, sym_id);
             // These come from the stubs, so a stdlib file importing one of them
             // (`import async.cancelled`) is replacing its own symbol, not
@@ -811,12 +819,6 @@ impl Resolver {
         resolver.collect_declarations(stdlib);
         resolver.check_annotations(stdlib);
         resolver.stdlib_mode = false;
-        let global = resolver.scopes.get(ScopeId::GLOBAL).expect("the global scope");
-        resolver.stdlib_private = stdlib
-            .iter()
-            .filter_map(private_stdlib_name)
-            .filter_map(|name| global.bindings.get(name).copied())
-            .collect();
         resolver.root_has_entry = decls.iter().any(|d| {
             matches!(&d.kind, DeclKind::Fn(f) if is_entry(f)) && !resolver.in_dependency(d)
         });
@@ -1374,7 +1376,15 @@ impl Resolver {
                 | DeclKind::Union(_)
                 | DeclKind::Const(_)
         );
-        let scope = if own_scope || !self.in_dependency(decl) { self.top_level_scope(decl) } else { ScopeId::GLOBAL };
+        // A stdlib declaration program code may name goes in the global
+        // scope; a private one and an import stay in their file's.
+        let scope = if self.stdlib_mode && stdlib_global(decl) {
+            ScopeId::GLOBAL
+        } else if own_scope || !self.in_dependency(decl) {
+            self.top_level_scope(decl)
+        } else {
+            ScopeId::GLOBAL
+        };
         self.scopes.enter(scope);
         {
             match &decl.kind {
@@ -1404,10 +1414,11 @@ impl Resolver {
                         } else if self.stdlib_mode && !fn_decl.is_pub && !self.instances.contains(&decl.id) {
                             // A private helper's name is free for anything
                             // else: url.rk's `url_decode` is also the symbol
-                            // of the module function `url.decode`. Like a
-                            // private const, it gets one nothing else can spell.
-                            self.link_symbols
-                                .insert(decl.id, rask_types::conformance_symbol(&fn_decl.name, "std"));
+                            // of the module function `url.decode`, and
+                            // another file may keep a private helper of the
+                            // name. Like a private const, it gets one nothing
+                            // else can spell.
+                            self.link_symbols.insert(decl.id, private_stdlib_symbol(&fn_decl.name, decl.span));
                         }
                     }
                     return Some(sym);
@@ -1448,7 +1459,7 @@ impl Resolver {
                         // checker consts are held by symbol, so the stdlib's
                         // gets one no program can declare.
                         self.link_symbols
-                            .insert(decl.id, rask_types::conformance_symbol(&const_decl.name, "std"));
+                            .insert(decl.id, private_stdlib_symbol(&const_decl.name, decl.span));
                     }
                     return Some(sym_id);
                 }
@@ -1812,7 +1823,7 @@ impl Resolver {
     fn declare_function(&mut self, fn_decl: &FnDecl, span: Span, is_pub: bool) -> SymbolId {
         let base = fn_decl.name.clone();
         if self.stdlib_mode {
-            if let Some(&sym_id) = self.stub_functions.get(&base) {
+            if let Some(&sym_id) = self.stub_functions.get(&fn_decl.id) {
                 let _ = self.scopes.define(base, sym_id, span);
                 return sym_id;
             }
@@ -1857,7 +1868,9 @@ impl Resolver {
         }
         if self.stdlib_mode {
             self.stdlib_symbols.insert(sym_id);
-            self.stdlib_types.entry(base.clone()).or_insert(sym_id);
+            if self.scopes.current() == ScopeId::GLOBAL {
+                self.stdlib_types.entry(base.clone()).or_insert(sym_id);
+            }
         }
 
         // Store type params for extend block resolution
@@ -1938,7 +1951,9 @@ impl Resolver {
         }
         if self.stdlib_mode {
             self.stdlib_symbols.insert(sym_id);
-            self.stdlib_types.entry(base.clone()).or_insert(sym_id);
+            if self.scopes.current() == ScopeId::GLOBAL {
+                self.stdlib_types.entry(base.clone()).or_insert(sym_id);
+            }
         }
 
         // Store type params for extend block resolution
@@ -2509,19 +2524,22 @@ impl Resolver {
         outer_type_params: &[TypeParam],
         fn_sym: Option<SymbolId>,
     ) {
-        // A stdlib interface's default, copied into a program type's `extend`
-        // block (`Bytes implements io.Reader` inherits `read_text`). Its body
-        // says `IoError` and calls io.rk's private helpers, so it resolves the
-        // way the stdlib's own bodies do.
-        if !self.stdlib_mode && rask_stdlib::stubs::is_stdlib_span(fn_decl.span) {
+        // A stdlib interface's default, copied into another type's `extend`
+        // block (`Bytes implements io.Reader` inherits `read_text`, and so
+        // does a type in another stdlib file). Its body says `IoError` and
+        // calls io.rk's private helpers, so it resolves in io.rk's own scope,
+        // the way io.rk's bodies do (#2944).
+        let file_scope = rask_stdlib::stubs::is_stdlib_span(fn_decl.span)
+            .then(|| self.stdlib_file_scope(fn_decl.span))
+            .filter(|&scope| scope != self.scopes.top_level());
+        if let Some(file_scope) = file_scope {
             let outer_scope = self.scopes.current();
-            self.scopes.enter(ScopeId::GLOBAL);
+            let outer_mode = self.stdlib_mode;
+            self.scopes.enter(file_scope);
             let outer_see_root = self.scopes.set_see_root(true);
             self.stdlib_mode = true;
-            let outer_hidden = self.scopes.set_hidden_symbols(HashSet::new());
             self.resolve_function_body(fn_decl, outer_type_params, fn_sym);
-            self.scopes.set_hidden_symbols(outer_hidden);
-            self.stdlib_mode = false;
+            self.stdlib_mode = outer_mode;
             self.scopes.set_see_root(outer_see_root);
             self.scopes.enter(outer_scope);
             return;
@@ -2652,8 +2670,6 @@ impl Resolver {
             None if copy => None,
             None => Some(self.package_of(decl.span)),
         };
-        let program = !self.stdlib_mode && !copy;
-        self.scopes.set_hidden_symbols(if program || home.is_some() { self.stdlib_private.clone() } else { HashSet::new() });
         self.scopes.set_see_root((self.stdlib_mode && copy) || home.is_some());
         let scope = match home {
             Some(pkg) => *self.package_scopes.entry(pkg).or_insert_with(|| self.scopes.package_scope()),
@@ -2722,7 +2738,7 @@ impl Resolver {
     /// copy belongs to the program that reached it.
     fn top_level_scope(&mut self, decl: &Decl) -> ScopeId {
         if self.stdlib_mode {
-            return ScopeId::GLOBAL;
+            return self.stdlib_file_scope(decl.span);
         }
         if self.instances.contains(&decl.id) {
             return ScopeId::ROOT;
@@ -2731,6 +2747,11 @@ impl Resolver {
             Some(pkg) => *self.package_scopes.entry(pkg).or_insert_with(|| self.scopes.package_scope()),
             None => ScopeId::ROOT,
         }
+    }
+
+    /// The scope of the stdlib file `span` is in.
+    fn stdlib_file_scope(&mut self, span: Span) -> ScopeId {
+        *self.stdlib_file_scopes.entry(span.file_id).or_insert_with(|| self.scopes.package_scope())
     }
 
     /// The package a span's file belongs to; `None` outside a package build.
@@ -4396,6 +4417,45 @@ mod tests {
         }
     }
 
+    /// Parse `source` as if it were the stdlib file with `file_id`, its node
+    /// ids starting at `first_id`.
+    fn parse_as_stdlib_file(source: &str, file_id: u16, first_id: u32) -> Vec<Decl> {
+        let lexed = rask_lexer::Lexer::new_with_file_id(source, file_id).tokenize();
+        assert!(lexed.is_ok());
+        rask_parser::Parser::new_with_file_id(lexed.tokens, first_id, file_id).parse().decls
+    }
+
+    /// Two stdlib files each keep a private `Target` and `is_secure` of their
+    /// own. Each file's code reaches its own: they used to share one table,
+    /// so the second file's call reached the first file's function (#2944).
+    #[test]
+    fn stdlib_files_keep_their_private_names_apart() {
+        let source = |field: &str| {
+            format!(
+                "struct Target {{ {field}: bool }}\n\
+                 func is_secure(t: Target) -> bool {{ return t.{field} }}\n\
+                 public func probe_{field}() -> bool {{ return is_secure(Target({field}: true)) }}\n"
+            )
+        };
+        let base = rask_stdlib::stubs::STDLIB_FILE_ID_BASE;
+        let mut stdlib = parse_as_stdlib_file(&source("a"), base, 10_000_000);
+        stdlib.extend(parse_as_stdlib_file(&source("b"), base + 1, 20_000_000));
+        let resolved = crate::resolve(ResolveInput { decls: &[], stdlib: &stdlib, package: None, copies: &Default::default() })
+            .unwrap_or_else(|errs| panic!("two files' private names clash: {errs:?}"));
+
+        let mut reached = 0;
+        for (node, sym) in &resolved.resolutions {
+            let sym = resolved.symbols.get(*sym).unwrap();
+            if sym.name != "is_secure" && sym.name != "Target" {
+                continue;
+            }
+            let used_in = if node.0 < 20_000_000 { base } else { base + 1 };
+            assert_eq!(sym.span.file_id, used_in, "`{}` at {node:?} reached another file's", sym.name);
+            reached += 1;
+        }
+        assert!(reached >= 4, "expected uses of both names in both files, found {reached}");
+    }
+
     #[test]
     fn test_stdlib_import() {
         let decls = vec![make_import_decl(vec!["io"], None, false, false)];
@@ -5165,20 +5225,30 @@ mod tests {
     }
 }
 
-/// The name of a stdlib declaration program code can't see: one not marked
-/// `public`. A module's lowercase namespace struct (`struct fs { }`) stays
-/// visible, because `fs.read_text` names the module through it.
-fn private_stdlib_name(decl: &Decl) -> Option<&str> {
+/// The link symbol of a private stdlib function or const: `helper~std.http`
+/// for http.rk's `helper`, which neither a program nor another stdlib file
+/// can spell.
+fn private_stdlib_symbol(name: &str, span: Span) -> String {
+    let file = rask_stdlib::stubs::stdlib_file_stem(span).unwrap_or("");
+    rask_types::conformance_symbol(name, &format!("std.{file}"))
+}
+
+/// Whether a stdlib declaration binds in the global scope, where program
+/// code and every other stdlib file see it: one marked `public`, and a
+/// module's lowercase namespace struct (`struct fs { }`), because
+/// `fs.read_text` names the module through it. A private declaration, an
+/// extern and an import belong to their file.
+fn stdlib_global(decl: &Decl) -> bool {
     match &decl.kind {
-        DeclKind::Fn(f) if !f.is_pub => Some(&f.name),
-        DeclKind::Struct(s) if !s.is_pub && !s.name.starts_with(|c: char| c.is_ascii_lowercase()) => Some(&s.name),
-        DeclKind::Enum(e) if !e.is_pub => Some(&e.name),
-        DeclKind::Const(c) if !c.is_pub => Some(&c.name),
-        DeclKind::TypeAlias(a) if !a.is_pub => Some(&a.name),
-        DeclKind::Union(u) if !u.is_pub => Some(&u.name),
-        DeclKind::Interface(i) if !i.is_pub => Some(&i.name),
-        DeclKind::Extern(e) => Some(&e.name),
-        _ => None,
+        DeclKind::Fn(f) => f.is_pub,
+        DeclKind::Struct(s) => s.is_pub || s.name.starts_with(|c: char| c.is_ascii_lowercase()),
+        DeclKind::Enum(e) => e.is_pub,
+        DeclKind::Const(c) => c.is_pub,
+        DeclKind::TypeAlias(a) => a.is_pub,
+        DeclKind::Union(u) => u.is_pub,
+        DeclKind::Interface(i) => i.is_pub,
+        DeclKind::Annotation(_) => true,
+        _ => false,
     }
 }
 

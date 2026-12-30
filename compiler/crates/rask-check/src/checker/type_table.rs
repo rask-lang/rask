@@ -248,6 +248,18 @@ pub struct TypeTable {
     pub(super) stdlib_type_names: HashMap<String, TypeId>,
     /// Every type the stdlib declares, by identity.
     stdlib_decls: HashSet<TypeId>,
+    /// The stdlib file being read, by file id, while `stdlib_mode` is on.
+    pub(crate) stdlib_file: Option<u16>,
+    /// Each stdlib file's private type names, known before any is
+    /// registered, and the names more than one stdlib file declares.
+    stdlib_private: HashMap<u16, HashSet<String>>,
+    stdlib_repeated: HashSet<String>,
+    /// Each stdlib file's private types by name. Its own code reads these
+    /// first, so http.rk's private `Target` is not build.rk's public one
+    /// (#2944).
+    stdlib_file_types: HashMap<u16, HashMap<String, TypeId>>,
+    /// The stdlib file each stdlib type was declared in.
+    stdlib_type_file: HashMap<TypeId, u16>,
     /// What each written type name named, by where it is written: the
     /// navigation tools' (tool.navigate) only way from a type's spelling back
     /// to its declaration, since a `TypeExpr` has no node id.
@@ -465,6 +477,11 @@ impl TypeTable {
             type_names: HashMap::new(),
             stdlib_type_names: HashMap::new(),
             stdlib_decls: HashSet::new(),
+            stdlib_file: None,
+            stdlib_private: HashMap::new(),
+            stdlib_repeated: HashSet::new(),
+            stdlib_file_types: HashMap::new(),
+            stdlib_type_file: HashMap::new(),
             written_at: Default::default(),
             own_symbols: HashSet::new(),
             stdlib_mode: false,
@@ -687,9 +704,27 @@ impl TypeTable {
                 let previous = self.lang.insert(item, id);
                 assert!(previous.is_none(), "two stdlib declarations claim {item:?}");
             }
+            self.stdlib_decls.insert(id);
+            let file = self.stdlib_file;
+            if let Some(file) = file {
+                self.stdlib_type_file.insert(id, file);
+            }
+            let private = file.is_some_and(|f| self.stdlib_private.get(&f).is_some_and(|names| names.contains(&name)));
+            if private {
+                // Its own file reads it by name. Elsewhere it goes by its
+                // symbol when another stdlib file declares the name too.
+                self.stdlib_file_types.entry(file.unwrap()).or_default().insert(name.clone(), id);
+                if self.stdlib_repeated.contains(&name) {
+                    self.own_symbols.insert(id);
+                    let symbol = Self::symbol_of(&name, id);
+                    self.stdlib_type_names.insert(symbol.clone(), id);
+                    self.type_names.insert(symbol, id);
+                    self.types.push(def);
+                    return id;
+                }
+            }
             // Stdlib code always means this one.
             self.stdlib_type_names.insert(name.clone(), id);
-            self.stdlib_decls.insert(id);
             // Program code means it too, unless the program declares its
             // own. Registering stdlib first and not overwriting later is
             // what makes a program type shadow rather than collide.
@@ -722,6 +757,13 @@ impl TypeTable {
         }
         self.types.push(def);
         id
+    }
+
+    /// Take in which type names each stdlib file keeps private, before
+    /// the stdlib's declarations are registered.
+    pub(super) fn set_stdlib_visibility(&mut self, private: HashMap<u16, HashSet<String>>, repeated: HashSet<String>) {
+        self.stdlib_private = private;
+        self.stdlib_repeated = repeated;
     }
 
     /// Does a program declaration of `name` share it with a stdlib type?
@@ -818,11 +860,14 @@ impl TypeTable {
         if self.stdlib_mode { &self.type_names } else { &self.stdlib_type_names }
     }
 
-    /// Was this type declared by the stdlib? A program type of the same name
-    /// shadows it in `type_names`, never in `stdlib_type_names`.
-    pub(crate) fn declared_in_stdlib(&self, id: TypeId) -> bool {
-        self.get(id)
-            .is_some_and(|def| self.stdlib_type_names.get(def.name()) == Some(&id))
+    /// The stdlib file that declared `id`, for a stdlib type.
+    pub(crate) fn stdlib_file_of(&self, id: TypeId) -> Option<u16> {
+        self.stdlib_type_file.get(&id).copied()
+    }
+
+    /// A private type of stdlib file `file` called `name`.
+    fn stdlib_file_type(&self, file: Option<u16>, name: &str) -> Option<TypeId> {
+        self.stdlib_file_types.get(&file?)?.get(name).copied()
     }
 
     /// A name as the code that declared `owner` reads it.
@@ -831,8 +876,11 @@ impl TypeTable {
     /// a program one shadows it, and the program's checks reach stdlib
     /// interfaces through their parents too (#1329).
     pub fn resolve_name_as_declared_by(&self, owner: TypeId, name: &str) -> Option<TypeId> {
-        if self.declared_in_stdlib(owner) {
-            return self.stdlib_type_names.get(name).or_else(|| self.type_names.get(name)).copied();
+        if self.declared_by_stdlib(owner) {
+            let file = self.stdlib_type_file.get(&owner).copied();
+            return self
+                .stdlib_file_type(file, name)
+                .or_else(|| self.stdlib_type_names.get(name).or_else(|| self.type_names.get(name)).copied());
         }
         match self.type_package.get(&owner) {
             Some(&pkg) => self.resolve_in_package(pkg, name),
@@ -893,6 +941,11 @@ impl TypeTable {
     pub(crate) fn resolve_name(&self, name: &str) -> Option<TypeId> {
         if let (false, Some(pkg)) = (self.stdlib_mode, self.package) {
             return self.resolve_in_package(pkg, name);
+        }
+        if self.stdlib_mode {
+            if let Some(id) = self.stdlib_file_type(self.stdlib_file, name) {
+                return Some(id);
+            }
         }
         self.primary_names()
             .get(name)
