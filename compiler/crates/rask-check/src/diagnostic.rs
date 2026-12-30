@@ -638,6 +638,18 @@ impl ToDiagnostic for crate::TypeError {
                         "an array is a row of values, not a number, so `{l} {op} {r}` has no meaning of its \
                          own. Native computed on the array's address instead of saying so [type.operators]"
                     ))
+                } else if let crate::Type::UnresolvedNamed(param) = right {
+                    // Only a type parameter in scope reaches here unresolved
+                    // (`reject_incomparable_operand`). Nobody can `extend T`,
+                    // so the answer is a bound, or a value of a known type.
+                    diag.with_fix(format!(
+                        "make both sides `{r}`: with `<{param}: Numeric>` a literal can be a `{r}` \
+                         (`0 {op} value`), or apply `{op}` to a value whose type you know"
+                    ))
+                    .with_why(format!(
+                        "`{r}` is whatever type the caller picks, and most types have no `{op}` with \
+                         `{l}`. The body can only use what `{r}`'s bounds promise [type.generics]"
+                    ))
                 } else if is_primitive(&l) && !is_primitive(&r) {
                     // A struct or enum on the right of a primitive operator.
                     // "convert one side" is no help — there is nothing to
