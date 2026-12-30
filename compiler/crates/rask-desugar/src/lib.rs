@@ -1412,7 +1412,8 @@ impl<'a> Desugarer<'a> {
     /// which is why the new forms cost so little below this line.
     ///
     /// Deliberately narrow: exactly one type argument, no value arguments, and
-    /// a type argument that names a numeric primitive. `x.floor()` on an `f64`
+    /// a type argument that names a numeric primitive (or a C scalar name,
+    /// which is one under a per-target spelling). `x.floor()` on an `f64`
     /// is a different method — it answers `f64` and stays a method call — and
     /// the type argument is what tells the two apart.
     fn desugar_conversion_method(expr: &mut Expr) {
@@ -1424,7 +1425,9 @@ impl<'a> Desugarer<'a> {
         }
         let Some(targets) = type_args.as_ref() else { return };
         let [target] = targets.as_slice() else { return };
-        if !target.bare_name().is_some_and(is_numeric_primitive) {
+        // The C scalar names (`c_size`, `c_int`) are numeric primitives too,
+        // spelled per target: `n.wrap<c_size>()` is a `u64` on a 64-bit one.
+        if !target.bare_name().is_some_and(|n| is_numeric_primitive(n) || rask_ast::target::is_c_scalar(n)) {
             return;
         }
         let kind = match method.as_str() {

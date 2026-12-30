@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+@copies
+struct Pt { x: i64 }
+
+@copies
+struct S0 { a: i8 }
+
+enum E1 {
+    n(a: i8)
+    v(a: S0)
+}
+
+func main() {
+    let p = Pt(x: 240)
+    let f = |a: i64| (p, a).0.x
+    let g = |a: i64| [p][0].x + a
+    let h = |a: i64| Vec.from([p])[0].x + a
+    println("{f(1)} {g(1)} {h(2)}")
+    let n = S0(a: 5)
+    let k = || {
+        let e = E1.v(a: n)
+        if e is E1.v(a as a) {
+            return a.a
+        }
+        return 1
+    }
+    println("{k()}")
+}

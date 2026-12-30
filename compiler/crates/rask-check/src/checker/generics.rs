@@ -109,6 +109,16 @@ impl TypeChecker {
         self.types.get(id).map(|d| d.type_params().to_vec()).unwrap_or_default()
     }
 
+    /// The type declares `method` and the method has no type parameters of
+    /// its own.
+    pub(super) fn method_takes_no_type_params(&self, id: rask_types::TypeId, method: &str) -> bool {
+        let methods = match self.types.get(id) {
+            Some(TypeDef::Struct { methods, .. }) | Some(TypeDef::Enum { methods, .. }) => methods,
+            _ => return false,
+        };
+        methods.iter().find(|m| m.name == method).is_some_and(|m| m.type_params.is_empty())
+    }
+
     pub(super) fn resolve_named(&self, ty: &Type) -> Type {
         match ty {
             // AT6: read the associated type off the conformance. A lookup —

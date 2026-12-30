@@ -224,8 +224,7 @@ pub fn build_package_test_binary(
     }
 
     let input = rask_compiler::emit::BackEnd::of(&compiled);
-    let link_opts = super::link::LinkOptions { sim: target == TestTarget::Sim, ..prepared.link_opts };
-    let exec = make_test_exec(&input, &tests, target, &link_opts, &profile, None).ok_or(TestOutcome::Failed)?;
+    let exec = make_test_exec(&input, &tests, target, &prepared.link_opts, &profile, None).ok_or(TestOutcome::Failed)?;
     let expect_texts = super::expect_text::Sites::new(sites, pipeline_sources);
     Ok(TestBinary { exec, tests, comptime_records: String::new(), comptime_count: 0, expect_texts })
 }
@@ -560,8 +559,7 @@ pub fn build_test_binary(
     }
 
     let input = rask_compiler::emit::BackEnd::of(&result);
-    let link_opts = super::link::LinkOptions { sim: target == TestTarget::Sim, ..Default::default() };
-    let exec = make_test_exec(&input, &tests, target, &link_opts, &rask_ast::Profile::debug(), Some(path)).ok_or(TestOutcome::Failed)?;
+    let exec = make_test_exec(&input, &tests, target, &super::link::LinkOptions::default(), &rask_ast::Profile::debug(), Some(path)).ok_or(TestOutcome::Failed)?;
     let expect_texts = super::expect_text::Sites::new(sites, source_files);
     Ok(TestBinary { exec, tests, comptime_records, comptime_count, expect_texts })
 }
@@ -602,6 +600,7 @@ fn make_test_exec(
         Some(f) => eprintln!("{}: {what}: {f}: {e}", output::error_label()),
         None => eprintln!("{}: {what}: {e}", output::error_label()),
     };
+    let profile = &rask_ast::Profile { sim: target == TestTarget::Sim, ..profile.clone() };
     let entry = rask_compiler::emit::Entry::Tests(tests);
     if target == TestTarget::Interp {
         return match super::compile::interp_program(input, &entry, profile) {

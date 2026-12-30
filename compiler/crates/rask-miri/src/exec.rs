@@ -10,10 +10,11 @@
 
 use std::alloc::Layout;
 use std::mem::MaybeUninit;
+use std::sync::atomic::Ordering::SeqCst;
 use std::sync::OnceLock;
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
-use cranelift_codegen::ir::{self, types, ExternalName, GlobalValueData, InstructionData, Opcode, Type};
+use cranelift_codegen::ir::{self, types, AtomicRmwOp, ExternalName, GlobalValueData, InstructionData, Opcode, Type};
 
 use crate::{ct, ffi, track, DataAddr, Program, Trap};
 
@@ -51,6 +52,8 @@ struct DInst {
     /// The immediate, offset, callee index, signature or global value number.
     imm: i64,
     cond: Cond,
+    /// An `atomic_rmw`'s operation.
+    rmw: Option<AtomicRmwOp>,
     dests: Box<[Dest]>,
     /// The `SourceLoc` bits codegen gave the instruction.
     loc: u32,
@@ -158,6 +161,10 @@ fn decode(p: &Program, func: &ir::Function) -> Result<Decoded, String> {
                 })
                 .collect();
             let mut cond = Cond::None;
+            let rmw = match *data {
+                InstructionData::AtomicRmw { op, .. } => Some(op),
+                _ => None,
+            };
             let imm = match *data {
                 InstructionData::UnaryImm { imm, .. } => imm.bits(),
                 InstructionData::UnaryIeee64 { imm, .. } => imm.bits() as i64,
@@ -188,7 +195,7 @@ fn decode(p: &Program, func: &ir::Function) -> Result<Decoded, String> {
                 _ => 0,
             };
             let loc = func.srcloc(inst).bits();
-            insts.push(DInst { op: data.opcode(), args, results, res_ty, arg_ty, imm, cond, dests, loc });
+            insts.push(DInst { op: data.opcode(), args, results, res_ty, arg_ty, imm, cond, rmw, dests, loc });
         }
         blocks[block.as_u32() as usize] = DBlock { pos: pos as u32, params, insts: insts.into_boxed_slice() };
     }
@@ -435,6 +442,26 @@ fn run(p: &'static Program, idx: usize, d: &Decoded, args: &[u128], frame: usize
                     unsafe { write(addr, inst.arg_ty, a(0)) };
                     continue;
                 }
+                // The program's own atomics, on its own memory: other
+                // threads may be at the same cell, natively or interpreted.
+                // SAFETY: as for `Load` and `Store`; codegen aligns a cell.
+                Opcode::AtomicLoad => unsafe { atomic_load(a(0) as usize, inst.res_ty) },
+                Opcode::AtomicStore => {
+                    // SAFETY: as above.
+                    unsafe { atomic_store(a(1) as usize, inst.arg_ty, a(0)) };
+                    continue;
+                }
+                // SAFETY: as above.
+                Opcode::AtomicCas => unsafe { atomic_cas(a(0) as usize, inst.res_ty, a(1), a(2)) },
+                Opcode::AtomicRmw => {
+                    let op = inst.rmw.expect("an atomic_rmw decodes with its operation");
+                    // SAFETY: as above.
+                    unsafe { atomic_rmw(a(0) as usize, inst.res_ty, op, a(1)) }
+                }
+                Opcode::Fence => {
+                    std::sync::atomic::fence(SeqCst);
+                    continue;
+                }
                 Opcode::StackAddr => (frame + inst.imm as usize) as u128,
                 // SAFETY: inside this frame's slots, as codegen laid them out.
                 Opcode::StackLoad => unsafe { read(frame + inst.imm as usize, inst.res_ty) },
@@ -679,6 +706,72 @@ fn fcmp(cc: FloatCC, x: f64, y: f64) -> bool {
         FloatCC::UnorderedOrLessThanOrEqual => uno || x <= y,
         FloatCC::UnorderedOrGreaterThan => uno || x > y,
         FloatCC::UnorderedOrGreaterThanOrEqual => uno || x >= y,
+    }
+}
+
+// Cranelift's atomics are all sequentially consistent, and so are these.
+
+macro_rules! at_width {
+    ($ty:expr, $addr:expr, |$cell:ident, $t:ident| $body:expr) => {
+        match $ty.bytes() {
+            1 => { type $t = u8; let $cell = std::sync::atomic::AtomicU8::from_ptr($addr as *mut u8); $body }
+            2 => { type $t = u16; let $cell = std::sync::atomic::AtomicU16::from_ptr($addr as *mut u16); $body }
+            4 => { type $t = u32; let $cell = std::sync::atomic::AtomicU32::from_ptr($addr as *mut u32); $body }
+            _ => { type $t = u64; let $cell = std::sync::atomic::AtomicU64::from_ptr($addr as *mut u64); $body }
+        }
+    };
+}
+
+/// # Safety
+/// `addr` must hold `ty.bytes()` bytes, aligned to that, that every other
+/// access while this one runs reaches atomically.
+unsafe fn atomic_load(addr: usize, ty: Type) -> u128 {
+    at_width!(ty, addr, |cell, T| cell.load(SeqCst) as u128)
+}
+
+/// # Safety
+/// As for `atomic_load`.
+unsafe fn atomic_store(addr: usize, ty: Type, v: u128) {
+    at_width!(ty, addr, |cell, T| cell.store(v as T, SeqCst))
+}
+
+/// What the cell held; it now holds `new` if that was `expected`.
+///
+/// # Safety
+/// As for `atomic_load`.
+unsafe fn atomic_cas(addr: usize, ty: Type, expected: u128, new: u128) -> u128 {
+    at_width!(ty, addr, |cell, T| match cell.compare_exchange(expected as T, new as T, SeqCst, SeqCst) {
+        Ok(v) | Err(v) => v as u128,
+    })
+}
+
+/// What the cell held before `op` with `x` replaced it.
+///
+/// # Safety
+/// As for `atomic_load`.
+unsafe fn atomic_rmw(addr: usize, ty: Type, op: AtomicRmwOp, x: u128) -> u128 {
+    let w = ty.bits();
+    let mut old = atomic_load(addr, ty);
+    loop {
+        let (sold, sxx) = (sx(old, w), sx(x, w));
+        let new = match op {
+            AtomicRmwOp::Add => mask(old.wrapping_add(x), w),
+            AtomicRmwOp::Sub => mask(old.wrapping_sub(x), w),
+            AtomicRmwOp::And => old & x,
+            AtomicRmwOp::Nand => mask(!(old & x), w),
+            AtomicRmwOp::Or => old | x,
+            AtomicRmwOp::Xor => old ^ x,
+            AtomicRmwOp::Xchg => x,
+            AtomicRmwOp::Umin => old.min(x),
+            AtomicRmwOp::Umax => old.max(x),
+            AtomicRmwOp::Smin => if sold <= sxx { old } else { x },
+            AtomicRmwOp::Smax => if sold >= sxx { old } else { x },
+        };
+        let seen = atomic_cas(addr, ty, old, new);
+        if seen == old {
+            return old;
+        }
+        old = seen;
     }
 }
 

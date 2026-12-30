@@ -58,7 +58,13 @@ impl TypeChecker {
     ) -> Option<Result<bool, TypeError>> {
         let (field, field_ty) = self.reads_as_field(ty)?;
         let Type::Named(id) = self.resolve_named(&self.ctx.apply(ty)) else { return None };
-        if self.types.declares_method(id, method) {
+        // `{x:debug}` is checked as `to_string` and recorded as `debug`
+        // later, so it asks after `debug`: a type that writes its own renders
+        // through it (std.fmt/G3), and a derived one reads through in MIR.
+        let debug = call_node
+            .and_then(|n| self.fmt_spec_calls.get(&n))
+            .is_some_and(|s| *s == rask_ast::fmt_spec::SpecType::Debug);
+        if self.types.declares_method(id, if debug { "debug" } else { method }) {
             return None;
         }
         let call = call_node?;

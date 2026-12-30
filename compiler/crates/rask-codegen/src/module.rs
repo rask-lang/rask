@@ -2177,6 +2177,7 @@ impl CodeGenerator {
         }
         builder.set_c_abi_plans(&self.c_abi_plans);
         builder.set_debug_checks(self.profile.checks);
+        builder.set_inline_atomics(!self.profile.sim);
         // The interpreter runs scalar IR only, so a program kept for it takes
         // the scalar path; both give every lane the same bits.
         builder.set_vector_lanes(

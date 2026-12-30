@@ -853,8 +853,9 @@ impl<'a> MirLowerer<'a> {
     fn lower_stmt_kind(&mut self, stmt: &Stmt) -> Result<(), LoweringError> {
         match &stmt.kind {
             StmtKind::Expr(e) => {
-                let (value, _) = self.lower_expr(e)?;
+                let (value, ty) = self.lower_expr(e)?;
                 self.note_unnamed_linear(e, &value);
+                self.last_stmt_value = Some((value, ty));
                 Ok(())
             }
 
@@ -931,12 +932,17 @@ impl<'a> MirLowerer<'a> {
                     // `type Code = i64` error in a `string or Code` function:
                     // to MIR that's an `i64`, and the function handed back a
                     // bare 3 the caller read as a string.
-                    let final_op = if inlined_closure {
-                        op
+                    if inlined_closure {
+                        Some(op)
+                    } else if matches!(ret_ty, MirType::Void) && matches!(op_ty, MirType::Void) {
+                        // `return apply(f)` in a void function: the call ran
+                        // for its effect and there is no value to hand back.
+                        // Returning its void local gave Cranelift a return
+                        // value the signature doesn't have (#2924).
+                        None
                     } else {
-                        self.shape_returned(e.id, op, &op_ty, &ret_ty)?
-                    };
-                    Some(final_op)
+                        Some(self.shape_returned(e.id, op, &op_ty, &ret_ty)?)
+                    }
                 } else if self.inline_return_target.as_ref().is_some_and(|t| t.2.is_none()) {
                     // An inlined closure's empty `return` answers the closure.
                     None
@@ -1019,6 +1025,7 @@ impl<'a> MirLowerer<'a> {
                 // Before any widening into `T?`: a link stored into a slot is
                 // registered as the link, not as the optional around it.
                 let unwrapped_val = val_op.clone();
+                self.last_stmt_value = Some((val_op.clone(), val_ty.clone()));
                 self.mark_consumed_by(value);
                 // OPT6/#380: widen a bare `T` into `Some(T)` when the lvalue is an
                 // `Option<T>` place (reassignment or index/field store). The checker
@@ -2988,11 +2995,7 @@ impl<'a> MirLowerer<'a> {
         // An `if`/`match` whose every arm is such a read is one too (#2480):
         // `let x = if k == 1 { c[0] } else { c[1] }` names whichever element
         // the arms picked, and `c` still pays for both.
-        // A `loop`'s join isn't an expression value noted where it's lowered.
-        let joined_views = matches!(init_op, MirOperand::Local(l) if self.builder.is_held_join(l) || self.builder.joins_held_views(l));
-        if let (true, MirOperand::Local(l)) = (joined_views, &init_op) {
-            self.builder.note_held_join(*l);
-        }
+        let joined_views = matches!(init_op, MirOperand::Local(l) if self.builder.is_held_join(l));
         let held_view = joined_views
             || self.viewing_local(init).and_then(|v| self.builder.view(v)).is_some_and(crate::View::held_where_read);
         let linear = !held_view && binding_checked.as_ref().is_some_and(|t| self.ctx.type_defs.is_linear_value(t));
@@ -4930,15 +4933,29 @@ impl<'a> MirLowerer<'a> {
         let mut result = Ok(());
         self.in_ensure_body += 1;
         for s in body {
+            self.last_stmt_value = None;
             result = self.lower_stmt(s);
             if result.is_err() {
                 break;
             }
         }
         self.in_ensure_body -= 1;
+        // The body's value is its last statement's: an expression's own, or
+        // what a binding or an assignment stores, as the checker types `e`
+        // from (`ensure_body_value`). Read before the body's scope closes,
+        // while the names it bound are still in `locals`.
+        let tail = match body.last().map(|s| &s.kind) {
+            Some(StmtKind::Expr(_)) => self.last_stmt_value.take(),
+            Some(StmtKind::Let { name, .. } | StmtKind::Mut { name, .. }) => self
+                .locals
+                .get(name)
+                .map(|(l, ty)| (MirOperand::Local(*l), ty.clone())),
+            Some(StmtKind::Assign { op: None, .. }) => self.last_stmt_value.take(),
+            _ => None,
+        };
         if result.is_ok() {
             if let Some((param_name, handler_body)) = else_handler {
-                result = self.lower_ensure_else_handler(param_name, handler_body);
+                result = self.lower_ensure_else_handler(tail, param_name, handler_body);
             }
         }
         if result.is_ok() && self.builder.current_block_unterminated() {
@@ -4951,11 +4968,16 @@ impl<'a> MirLowerer<'a> {
         result
     }
 
-    /// ER2: route an error out of an `ensure` body into its `else |e|` handler.
+    /// Route an error out of an `ensure` body into its `else |e|` handler.
     ///
-    /// Assumes the body has just been lowered into the current block, so the
-    /// last `Call` in it is the operation whose `T or E` decides the branch.
-    /// Leaves the builder on the merge block, unterminated — the caller decides
+    /// `tail` is the body's value: its last statement's, when that is an
+    /// expression. Only a `T or E` there can send control to the handler. The
+    /// last `Call` statement in the block used to stand in for it, which an
+    /// interface call (a different statement kind) never was: the handler
+    /// bound nothing and an `any I` cleanup failed to lower (#2859), or it
+    /// branched on whatever call came before.
+    ///
+    /// Leaves the builder on the merge block, unterminated: the caller decides
     /// how a cleanup that ran to completion continues (the inline path splices
     /// a sentinel, the panic thunk returns).
     ///
@@ -4963,17 +4985,33 @@ impl<'a> MirLowerer<'a> {
     /// normal return takes and the one a panic takes.
     pub(super) fn lower_ensure_else_handler(
         &mut self,
+        tail: Option<super::TypedOperand>,
         param_name: &str,
         handler_body: &[Stmt],
     ) -> Result<(), LoweringError> {
         let handler_block = self.builder.create_block();
         let done_block = self.builder.create_block();
 
-        let Some(call_dst) = self.builder.last_call_dst() else {
-            // No call in the body — nothing can fail, so the handler never fires.
-            self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: done_block }));
+        let Some((value, MirType::Result { ok, err })) = tail else {
+            // Not a result, so nothing can fail and the handler never fires.
+            if self.builder.current_block_unterminated() {
+                self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: done_block }));
+            }
             self.builder.switch_to_block(done_block);
             return Ok(());
+        };
+        let result_ty = MirType::Result { ok, err: err.clone() };
+        let err_ty = *err;
+        let call_dst = match value {
+            MirOperand::Local(l) => l,
+            other => {
+                let l = self.builder.alloc_temp(result_ty.clone());
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst: l,
+                    rvalue: MirRValue::Use(other),
+                }));
+                l
+            }
         };
 
         // Result tag: 0 = ok, 1 = err.
@@ -4988,19 +5026,12 @@ impl<'a> MirLowerer<'a> {
             else_block: done_block,
         }));
 
-        // Handler binds the error payload; its type comes from the call's own
-        // return type.
-        let err_ty = self.builder.local_type(call_dst)
-            .and_then(|t| match t {
-                MirType::Result { err, .. } => Some(*err),
-                _ => None,
-            })
-            .unwrap_or_else(|| crate::fallback::unknown_type("lower/stmt:ensure_else"));
+        // The handler binds the error payload.
         self.builder.switch_to_block(handler_block);
         let err_local = self.builder.alloc_local(param_name.to_string(), err_ty.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
             dst: err_local,
-            rvalue: self.payload_field(MirOperand::Local(call_dst), &MirType::Result { ok: Box::new(MirType::Void), err: Box::new(err_ty.clone()) }, &err_ty),
+            rvalue: self.payload_field(MirOperand::Local(call_dst), &result_ty, &err_ty),
         }));
         self.locals.insert(param_name.to_string(), (err_local, err_ty));
         for s in handler_body {

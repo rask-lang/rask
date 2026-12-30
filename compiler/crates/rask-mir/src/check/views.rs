@@ -282,6 +282,8 @@ pub struct Program {
     pub capture_uses: HashMap<FuncId, HashMap<u32, Span>>,
     /// The parameters what each function returns can point into.
     pub pointer_returns: pointers::PointerReturns,
+    /// Which parameters' pointers each function stores into another's.
+    pub pointer_keeps: pointers::PointerKeeps,
     /// The parameters whose raw pointer each function writes a new one over.
     pub pointer_stores: pointers::PointerStores,
     /// Per function, which parameters are declared `deleting`.
@@ -293,6 +295,10 @@ pub struct Program {
     pub declared_drops: HashSet<FuncId>,
     /// What calling each closure body deletes of what its caller holds.
     pub link_kills: HashMap<FuncId, dead_links::Kill>,
+    /// Per function, the `take` link parameters whose node it deletes.
+    pub take_kills: dead_links::TakeKills,
+    /// Functions whose every return is a link to a node they inserted.
+    pub fresh_links: HashSet<FuncId>,
     pub capture_writes: deleting::CaptureWrites,
     /// Where each function sends the closures handed to it: back to its
     /// caller, or through a `mutate` parameter.
@@ -317,12 +323,20 @@ impl Program {
         let mut frames: Vec<Frame> = fns.iter().filter(|f| !f.blocks.is_empty()).map(|f| Frame::new(f, target)).collect();
         let seq_kept = seq_kept_of(&mut frames);
         let replaces = replaces_of(fns, target);
-        let (pointer_stores, pointer_returns) = {
-            let none = (pointers::PointerStores::new(), pointers::PointerReturns::new());
-            let known = pointers::Known { replaces: &replaces, stores: &none.0, bodies: &bodies, returns: &none.1, modes, fields: edges.fields() };
+        let (pointer_stores, pointer_returns, pointer_keeps) = {
+            let none = (pointers::PointerStores::new(), pointers::PointerReturns::new(), pointers::PointerKeeps::new());
+            let known = pointers::Known {
+                replaces: &replaces,
+                stores: &none.0,
+                bodies: &bodies,
+                returns: &none.1,
+                keeps: &none.2,
+                modes,
+                fields: edges.fields(),
+            };
             let stores = pointers::stores_of(&frames, &known);
-            let returns = pointers::returns_of(&frames, &pointers::Known { stores: &stores, ..known });
-            (stores, returns)
+            let (returns, keeps) = pointers::flows_of(&frames, &pointers::Known { stores: &stores, ..known });
+            (stores, returns, keeps)
         };
         let rack_params: HashMap<FuncId, Vec<bool>> = fns
             .iter()
@@ -371,7 +385,9 @@ impl Program {
             declared_drops.extend(more);
         }
         let rack_flow = rack_flow::rack_flow_of(fns, &rack_params, &deleting, modes);
-        let racks = dead_links::Racks { params: &rack_params, flow: &rack_flow };
+        let take_kills = dead_links::take_kills_of(&frames, modes, &edges);
+        let fresh_links = deleting::fresh_links_of(&frames);
+        let racks = dead_links::Racks { params: &rack_params, flow: &rack_flow, took: &take_kills, fresh: &fresh_links };
         let capture_writes: deleting::CaptureWrites = fns
             .iter()
             .map(|f| (f.id, deleting::capture_writes(f)))
@@ -393,8 +409,11 @@ impl Program {
             rack_params,
             rack_flow,
             link_kills,
+            take_kills,
+            fresh_links,
             capture_writes,
             pointer_returns,
+            pointer_keeps,
             pointer_stores,
             replaces,
             reads: reads_of(fns, target, &bodies),
@@ -1202,8 +1221,8 @@ impl<'a> Frame<'a> {
     /// `keep.push(b)`, `let c = b`. Their storage goes with them, so a view
     /// of one of their fields reads what the new owner may free (#2257).
     fn gives_whole(&self, stmt: &MirStmt, modes: &Modes) -> Vec<LocalId> {
-        let ops: Vec<&MirOperand> = match &stmt.kind {
-            MirStmtKind::Drop { local } => return self.whole(*local).into_iter().collect(),
+        match &stmt.kind {
+            MirStmtKind::Drop { local } => self.whole(*local).into_iter().collect(),
             // `eat(v)` with `v` a `mutate` parameter takes the caller's value
             // out whole through the pointer.
             MirStmtKind::Call { dst, func, args } if func.is_native(crate::runtime_ops::FIELD_TAKE) => {
@@ -1211,21 +1230,31 @@ impl<'a> Frame<'a> {
                 let p = self.place(addr);
                 let param = self.func.declared_params.iter().any(|d| d.local == p.root)
                     && self.func.params.iter().position(|x| x.id == p.root).and_then(|i| self.func.param_modes.get(i)) == Some(&ParamMode::Mutate);
-                return if param && p.off == 0 && !p.dynamic && crate::check::takes_all_of(self.func, p.root, *dst) {
+                if param && p.off == 0 && !p.dynamic && crate::check::takes_all_of(self.func, p.root, *dst) {
                     vec![p.root]
                 } else {
                     Vec::new()
-                };
+                }
             }
             // Moved into a closure's environment (`spawn { eat(v) }`, a
             // closure handed to a `take` parameter): the closure owns it now.
             MirStmtKind::ClosureCreate { captures, .. } => {
-                return captures
+                captures
                     .iter()
                     .filter(|c| !c.by_ref && !c.copy && !c.lent)
                     .filter_map(|c| self.whole(self.slot_read.get(&c.local_id).copied().unwrap_or(c.local_id)))
-                    .collect();
+                    .collect()
             }
+            _ => self.hands_on(stmt, modes).into_iter().filter_map(|l| self.whole(l)).collect(),
+        }
+    }
+
+    /// The locals whose values one statement hands on to a new owner: a
+    /// `take` argument, a named variable bound to it, or a struct, tuple,
+    /// optional, field or array element it's stored into. As read, before
+    /// asking what they hold (`takes_out`, `whole`).
+    fn hands_on(&self, stmt: &MirStmt, modes: &Modes) -> Vec<LocalId> {
+        let ops: Vec<&MirOperand> = match &stmt.kind {
             MirStmtKind::Call { func, args, .. } => {
                 args.iter().enumerate().filter(|(i, _)| keeps_arg(modes, func, *i)).map(|(_, a)| a).collect()
             }
@@ -1243,7 +1272,67 @@ impl<'a> Frame<'a> {
             MirStmtKind::Store { value, .. } | MirStmtKind::ArrayStore { value, .. } => vec![value],
             _ => Vec::new(),
         };
-        ops.into_iter().filter_map(uses::operand_local).filter_map(|l| self.whole(l)).collect()
+        ops.into_iter().filter_map(uses::operand_local).collect()
+    }
+
+    /// The variables one statement takes an owning value out of, however
+    /// it got there: handed on (`hands_on`) or freed (`drop`), whole or a
+    /// part, directly or through the unnamed temporaries an `if`, `match`,
+    /// `??` or `!` passes its result along in. `let o = if c { v } else
+    /// { w }` takes `v` out on one path, which is enough.
+    fn takes_out(&self, stmt: &MirStmt, modes: &Modes) -> Vec<LocalId> {
+        let mut todo = self.hands_on(stmt, modes);
+        if let MirStmtKind::Drop { local } = &stmt.kind {
+            todo.push(*local);
+        }
+        let owning = |l: LocalId| {
+            matches!(
+                self.ty_of(l),
+                Some(
+                    MirType::Struct(_)
+                        | MirType::Enum(_)
+                        | MirType::Tuple(_)
+                        | MirType::Array { .. }
+                        | MirType::Option(_)
+                        | MirType::Result { .. }
+                        | MirType::Heap(_)
+                        | MirType::Container(_)
+                )
+            )
+        };
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        while let Some(l) = todo.pop() {
+            if !seen.insert(l) || !owning(l) {
+                continue;
+            }
+            let p = self.place(l);
+            if p.root != l {
+                out.push(p.root);
+                continue;
+            }
+            if self.func.locals.iter().any(|x| x.id == l && x.name.is_some()) {
+                out.push(l);
+                continue;
+            }
+            for s in self.func.blocks.iter().flat_map(|b| &b.statements) {
+                if let MirStmtKind::Assign { dst, rvalue } = &s.kind {
+                    if *dst != l {
+                        continue;
+                    }
+                    match rvalue {
+                        MirRValue::Use(MirOperand::Local(u)) => todo.push(*u),
+                        rv @ MirRValue::Field { .. } => {
+                            if let Some(p) = self.place_of_rvalue(rv, false) {
+                                out.push(p.root);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The variables one statement changes where they live: a new value
@@ -1863,6 +1952,11 @@ fn kept_whole(frame: &Frame, root: LocalId) -> Option<KeptWhole> {
     }
     if matches!(frame.ty_of(root), Some(MirType::Heap(_))) {
         return Some(KeptWhole::Heap);
+    }
+    // `l.field` is the node's field, read in place (mem.racks/RK2): the
+    // rack still holds the node, and frees the field with it.
+    if matches!(frame.ty_of(root), Some(MirType::Link(_))) {
+        return Some(KeptWhole::Node);
     }
     if param.is_none() && matches!(frame.ty_of(root), Some(MirType::Ptr)) {
         return Some(KeptWhole::Other);
@@ -3111,13 +3205,14 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     });
     found.extend(held);
     found.extend(at_once::check(&frame, program));
-    found.extend(graph::check(&frame, program));
+    found.extend(graph::check(&frame, program, modes));
     found.extend(graph::deferred_holds_link(&frame));
     let known = pointers::Known {
         replaces,
         stores: &program.pointer_stores,
         bodies: &program.bodies,
         returns: &program.pointer_returns,
+        keeps: &program.pointer_keeps,
         modes,
         fields: program.edges.fields(),
     };
