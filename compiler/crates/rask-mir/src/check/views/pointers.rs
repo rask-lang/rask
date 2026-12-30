@@ -53,13 +53,31 @@ pub(super) struct Known<'a> {
     pub fields: &'a crate::FieldTypes,
 }
 
-/// Can a value of this type hold a raw pointer somewhere inside it.
-fn may_hold(ty: Option<&MirType>) -> bool {
-    ty.is_none_or(|ty| {
-        !(ty.is_int_like()
-            || ty.is_float()
-            || matches!(ty, MirType::Void | MirType::Bool | MirType::Char | MirType::Ptr | MirType::Buffer | MirType::SimdVector { .. }))
-    })
+/// Can a value of this type hold a raw pointer, or a handle a pointer can
+/// reach through, somewhere inside it. Aggregates hold one when a part
+/// does: a `@copies` struct of two `i64`s or a payload-free enum is plain
+/// bytes.
+fn may_hold(ty: Option<&MirType>, fields: &crate::FieldTypes) -> bool {
+    ty.is_none_or(|ty| holds(ty, fields, &mut BTreeSet::new()))
+}
+
+fn holds(ty: &MirType, fields: &crate::FieldTypes, seen: &mut BTreeSet<(bool, u32)>) -> bool {
+    match ty {
+        _ if ty.is_int_like() || ty.is_float() => false,
+        MirType::Void | MirType::Bool | MirType::Char | MirType::Ptr | MirType::Buffer | MirType::SimdVector { .. } => false,
+        MirType::Struct(id) => match fields.structs.get(id.id as usize) {
+            Some(parts) => seen.insert((false, id.id)) && parts.iter().any(|t| holds(t, fields, seen)),
+            None => true,
+        },
+        MirType::Enum(id) => match fields.variants.get(id.id as usize) {
+            Some(variants) => seen.insert((true, id.id)) && variants.iter().flatten().any(|t| holds(t, fields, seen)),
+            None => true,
+        },
+        MirType::Option(t) | MirType::Array { elem: t, .. } => holds(t, fields, seen),
+        MirType::Result { ok, err } => holds(ok, fields, seen) || holds(err, fields, seen),
+        MirType::Tuple(ts) | MirType::Union(ts) => ts.iter().any(|t| holds(t, fields, seen)),
+        _ => true,
+    }
 }
 
 /// Can a value of this type be the address `&x` made. Lowering's own
@@ -227,7 +245,7 @@ impl<'f, 'a> Walk<'f, 'a> {
     /// the program can lose.
     fn of(&self, state: &State, l: LocalId) -> Pointees {
         let mut s = state.into.get(&l).cloned().unwrap_or_default();
-        if !may_hold(self.ty(l)) {
+        if !may_hold(self.ty(l), self.known.fields) {
             let slot = may_be_slot(self.ty(l));
             s.retain(|p| slot && matches!(p, Pointee::At(_)));
             return s;
@@ -373,7 +391,7 @@ impl<'f, 'a> Walk<'f, 'a> {
         // can't hold one out of it (`h.n` beside a dead `h.p`) isn't one.
         let reads_part = match &stmt.kind {
             MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base: MirOperand::Local(b), .. } }
-                if !may_hold(self.ty(*dst)) =>
+                if !may_hold(self.ty(*dst), self.known.fields) =>
             {
                 Some(*b)
             }
@@ -439,7 +457,7 @@ impl<'f, 'a> Walk<'f, 'a> {
         // Where the statement's result points.
         let set = |state: &mut State, dst: LocalId, mut from: Pointees| {
             state.dead.remove(&dst);
-            if !may_hold(self.ty(dst)) {
+            if !may_hold(self.ty(dst), self.known.fields) {
                 let slot = may_be_slot(self.ty(dst));
                 from.retain(|p| slot && matches!(p, Pointee::At(_)));
             }
@@ -631,7 +649,7 @@ pub(super) fn stores_of(frames: &[Frame], known: &Known) -> PointerStores {
 /// settles on what some path actually returns.
 pub(super) fn returns_of(frames: &[Frame], known: &Known) -> PointerReturns {
     let mut returns = PointerReturns::new();
-    let frames: Vec<&Frame> = frames.iter().filter(|f| may_hold(Some(&f.func.ret_ty))).collect();
+    let frames: Vec<&Frame> = frames.iter().filter(|f| may_hold(Some(&f.func.ret_ty), known.fields)).collect();
     loop {
         let mut changed = false;
         for frame in &frames {
