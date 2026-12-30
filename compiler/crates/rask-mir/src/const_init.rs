@@ -3,7 +3,7 @@
 // The function that runs every module const's init thunk, in the order
 // `rask_compiler::const_order` worked out: each const after the ones it reads.
 
-use crate::function::{BlockId, MirBlock, MirFunction};
+use crate::function::{BlockId, Locals, MirBlock, MirFunction};
 use crate::lower::CONST_INIT_ALL_FN;
 use crate::operand::FunctionRef;
 use crate::stmt::{MirStmt, MirStmtKind, MirTerminator, MirTerminatorKind};
@@ -70,7 +70,7 @@ pub fn build_const_init_all(id: crate::FuncId, thunks: &[crate::FuncId]) -> MirF
         lends_from: None,
         params: Vec::new(),
         ret_ty: MirType::Void,
-        locals: Vec::new(),
+        locals: Locals::new(),
         blocks: vec![MirBlock {
             id: BlockId(0),
             statements,
