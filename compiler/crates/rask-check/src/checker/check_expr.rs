@@ -3943,6 +3943,9 @@ impl TypeChecker {
     }
 
     pub(super) fn index_result_type(&self, obj_ty: &Type) -> Option<Type> {
+        // `hb[i]` on a `Heap<[T; N]>` indexes the array in the block (HP5),
+        // not the box's own type argument.
+        let obj_ty = obj_ty.peel_heap();
         match obj_ty {
             Type::Array { elem, .. }
             | Type::SimdVector { elem, .. }
@@ -9511,6 +9514,7 @@ impl TypeChecker {
     /// Recognize the indexable stdlib containers. Returns `None` for anything
     /// whose index type we don't police (user generics, type vars, `Handle`).
     fn classify_index_container(&self, ty: &Type) -> Option<IndexContainer> {
+        let ty = ty.peel_heap();
         match ty {
             Type::Array { .. }
             | Type::ArrayView(_)

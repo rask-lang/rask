@@ -5310,6 +5310,8 @@ impl<'a> MirLowerer<'a> {
                 return self.lower_view_index(object, index, &elem);
             }
             let (obj_op, obj_ty) = self.lower_expr(object)?;
+            // `hb[i]` on a `Heap<…>` indexes the payload (mem.heap/HP5).
+            let (obj_op, obj_ty) = self.peel_heap_value(obj_op, obj_ty);
             let idx_op = self.lower_index_of(object, index)?;
 
             // Fixed-size arrays and lane vectors (type.simd/LA1): direct
@@ -5336,15 +5338,16 @@ impl<'a> MirLowerer<'a> {
 
             // Vec/Map/etc: dispatch through runtime
             let result_ty = self.index_result_ty(expr, object);
-            let type_prefix = self.type_base_of(object);
-            let lang = self.lang_of_expr(object);
+            let seen = self.indexed_type_of(object);
+            let type_prefix = seen.as_ref().and_then(|t| super::MirContext::type_prefix(t, self.ctx.type_names)).map(|p| p.trim().to_string());
+            let lang = seen.as_ref().and_then(|t| self.ctx.lang_of(t));
 
             let func = match type_prefix.as_deref() {
                 _ if lang == Some(rask_types::LangItem::Map) => crate::runtime_ops::map_index(),
                 _ if lang == Some(rask_types::LangItem::Vec) => crate::runtime_ops::vec_index(),
                 // One byte read out of the text; nothing is kept.
                 Some("string") => FunctionRef::borrowing("rask_string_index"),
-                Some(_) => match self.checked_type_of(object).and_then(|t| self.ctx.method_on(&t, "index")) {
+                Some(_) => match seen.as_ref().and_then(|t| self.ctx.method_on(t, "index")) {
                     Some(callee) => self.ctx.call_ref(callee),
                     None => {
                         return Err(LoweringError::InvalidConstruct(

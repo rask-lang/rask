@@ -3284,6 +3284,19 @@ impl<'a> MirLowerer<'a> {
         self.ctx.lang_of(&self.checked_type_of(expr)?)
     }
 
+    /// The container `object[i]` indexes: `object`'s checked type with
+    /// every `Heap` taken off. `hb[0]` on a `Heap<[T; 2]>` indexes the
+    /// array in the block (mem.heap/HP5).
+    pub(crate) fn indexed_type_of(&self, object: &Expr) -> Option<Type> {
+        self.checked_type_of(object).map(|t| t.peel_heap().clone())
+    }
+
+    /// Whether `object[i]` indexes a fixed array or lane vector, seen
+    /// through any box (`indexed_type_of`).
+    pub(crate) fn indexes_fixed_array(&self, object: &Expr) -> bool {
+        matches!(self.indexed_type_of(object), Some(Type::Array { .. } | Type::SimdVector { .. }))
+    }
+
     pub(crate) fn type_base_of(&self, expr: &Expr) -> Option<String> {
         let ty = self.checked_type_of(expr)?;
         MirContext::type_prefix(&ty, self.ctx.type_names).map(|p| p.trim().to_string())

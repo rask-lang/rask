@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Indexing a `Heap` indexes what it holds: `hb[i]` on a `Heap<[T; N]>` is
+// element i of the array in the block, as `(*hb)[i]` is (#2988). The checker
+// used to index the box's own type argument and lowering called a missing
+// `Heap_index`. The leak gate runs this: a store through the box must release
+// the element it replaces.
+import memory.Heap
+
+test "reads and stores through a boxed fixed array" {
+    mut hi: Heap<[i64; 3]> = Heap([1, 2, 3])
+    ensure drop(hi)
+    hi[2] = 9
+    hi[1] += 10
+    let i = 0
+    hi[i] = 4
+    assert hi[0] == 4
+    assert hi[1] == 12
+    assert hi[2] == 9
+}
+
+test "replacing an owned element through the box" {
+    mut hb: Heap<[Vec<i64>; 2]> = Heap([Vec.from([1]), Vec.from([2])])
+    ensure drop(hb)
+    hb[0] = Vec.from([5])
+    assert hb[0][0] == 5
+    assert hb[1][0] == 2
+    mut hs: Heap<[string; 2]> = Heap(["a", "b"])
+    ensure drop(hs)
+    hs[1] = "c"
+    assert "{hs[0]}{hs[1]}" == "ac"
+}
+
+test "a boxed Vec indexes the Vec" {
+    mut hv: Heap<Vec<i64>> = Heap(Vec.from([7, 8]))
+    ensure drop(hv)
+    hv[1] = 80
+    hv[0] += 1
+    assert hv[0] == 8
+    assert hv[1] == 80
+}
