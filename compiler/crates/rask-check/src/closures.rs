@@ -769,11 +769,6 @@ impl Escapes<'_, '_, '_> {
                 ids
             }
             ExprKind::Match { arms, .. } => arms.iter().flat_map(|a| self.closure_ids_of(&a.body, named)).collect(),
-            // An answer that holds nothing to release (a number, a bool, a
-            // struct of those) has no room for a closure, so the call keeps
-            // none of its arguments: `return apply(|a| a + v.len(), v.len())`
-            // borrows `v`, and its second argument still reads it.
-            ExprKind::Call { .. } | ExprKind::MethodCall { .. } if self.answers_plain_data(expr) => Vec::new(),
             ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } => args
                 .iter()
                 .flat_map(|a| self.closure_ids_of(&a.expr, named))
@@ -781,15 +776,6 @@ impl Escapes<'_, '_, '_> {
                 .collect(),
             _ => Vec::new(),
         }
-    }
-
-    fn answers_plain_data(&self, call: &Expr) -> bool {
-        let body = self.frame.body;
-        self.frame
-            .typed
-            .node_types
-            .get(&call.id)
-            .is_some_and(|t| self.frame.typed.types.holds_nothing(t, &|n| body.is_param(n)) == Some(true))
     }
 
     fn mark(&mut self, expr: &Expr, named: &Named) {

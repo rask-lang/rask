@@ -3141,15 +3141,6 @@ fn error_resource_unconsumed_in_test_body() {
     );
 }
 
-// A closure handed to a borrowing parameter inside a `return` borrows its
-// captures when the call answers plain data.
-#[test]
-fn run_closure_arg_in_return() {
-    let (out, code) = compile_and_run("closure_arg_in_return.rk");
-    assert_eq!(code, 0);
-    assert_eq!(out.trim(), "17");
-}
-
 // A `??` whose fallback settles only in the retry of deferred calls (#2817).
 #[test]
 fn run_coalesce_late_fallback() {
