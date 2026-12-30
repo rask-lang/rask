@@ -208,7 +208,7 @@ test "not literal" {
     for line in [3, 8, 13, 19] {
         assert!(run.out.contains(&format!("t.rk:{line}:")), "no error at line {line}\n{}", run.out);
     }
-    assert_eq!(run.out.matches("error[E1016]").count(), 4, "{}", run.out);
+    assert_eq!(run.out.matches("error[E1026]").count(), 4, "{}", run.out);
 }
 
 #[test]
