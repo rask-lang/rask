@@ -7,13 +7,26 @@
 // value goes.
 import memory.Rack
 
+struct Kid {
+    y: i64
+}
+
 struct Ent {
     x: i64
     kids: Rack<Ent>
+    toys: Rack<Kid>
 }
 
 func leaf(x: i64) -> Ent {
-    return Ent(x: x, kids: Rack.new())
+    return Ent(x: x, kids: Rack.new(), toys: Rack.new())
+}
+
+func eat(take r: Rack<Ent>) {
+    println("{r.len()}")
+}
+
+func consume(take e: Ent) {
+    println("{e.x}")
 }
 
 func one_down() {
@@ -45,6 +58,34 @@ func taken_then_freed() {
     println("{b.x}")
 }
 
+func cleared() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(leaf(1))
+    let b = a.toys.insert(Kid(y: 42))
+    r.clear()
+    // ERROR: `clear` freed `a`, and `b`'s rack with it [E0328]
+    println("{b.y}")
+}
+
+func rack_given_away() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(leaf(1))
+    let b = a.toys.insert(Kid(y: 42))
+    eat(r)
+    // ERROR: `eat` freed the rack, `a`'s node and `b`'s rack [E0328]
+    println("{b.y}")
+}
+
+func taken_then_consumed() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(leaf(1))
+    let b = a.toys.insert(Kid(y: 42))
+    let n = r.take(a)
+    consume(n)
+    // ERROR: `consume` freed the taken node and its racks [E0328]
+    println("{b.y}")
+}
+
 // Fine: the taken node still holds its rack.
 func taken() {
     mut r: Rack<Ent> = Rack.new()
@@ -65,7 +106,19 @@ func other() {
     println("{b.x}")
 }
 
+// Fine: a closure that takes the node out and keeps it.
+func closure_takes() {
+    mut r: Rack<Ent> = Rack.new()
+    mut keep: Vec<Ent> = Vec.new()
+    let a = r.insert(leaf(1))
+    let b = a.toys.insert(Kid(y: 42))
+    let f = || keep.push(r.take(a))
+    f()
+    println("{b.y}")
+}
+
 func main() {
     taken()
     other()
+    closure_takes()
 }
