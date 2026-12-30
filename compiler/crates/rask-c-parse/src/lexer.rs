@@ -13,6 +13,120 @@ pub struct CToken {
     /// Index into the lexer's `files`: where the preprocessor said this
     /// token came from.
     pub file: u32,
+    /// What layout attributes were written just before this token.
+    pub layout: LayoutAttr,
+}
+
+/// What `__attribute__((aligned(N)))`, `packed` and `_Alignas(N)` ask of a
+/// record or field's layout. Nothing else in an attribute changes what a
+/// binding has to say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LayoutAttr {
+    /// The strictest alignment asked for.
+    pub align: Option<u64>,
+    pub packed: bool,
+    /// An alignment that isn't a plain number (`aligned(__alignof__(long))`).
+    pub unknown_align: bool,
+}
+
+impl LayoutAttr {
+    pub const NONE: LayoutAttr = LayoutAttr { align: None, packed: false, unknown_align: false };
+
+    pub fn is_none(&self) -> bool {
+        *self == LayoutAttr::NONE
+    }
+
+    pub fn merge(&mut self, other: LayoutAttr) {
+        self.align = match (self.align, other.align) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        self.packed |= other.packed;
+        self.unknown_align |= other.unknown_align;
+    }
+
+    fn ask_align(&mut self, arg: Option<&str>) {
+        // A bare `aligned` is the strictest alignment the C compiler's
+        // flags allow: 16 on x86-64 by default, 32 with `-mavx`. bindc can't
+        // see those flags, so it isn't a plain number.
+        let n = arg.and_then(plain_number);
+        match n {
+            Some(n) if n.is_power_of_two() => self.merge(LayoutAttr { align: Some(n), ..LayoutAttr::NONE }),
+            _ => self.unknown_align = true,
+        }
+    }
+}
+
+/// `16`, `(16)`, `0x10`, `16u`: a number written out, which is all an
+/// alignment can be without evaluating C types.
+fn plain_number(text: &str) -> Option<u64> {
+    let mut t = text.trim();
+    while let Some(inner) = t.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
+        t = inner.trim();
+    }
+    let t = t.trim_end_matches(['u', 'U', 'l', 'L']);
+    match t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        Some(hex) => u64::from_str_radix(hex, 16).ok(),
+        None => t.parse().ok(),
+    }
+}
+
+/// The layout requests in an attribute list's text: `aligned`, `aligned(N)`
+/// and `packed`, in either spelling. Strings are skipped, so a deprecation
+/// message that says "packed" asks for nothing.
+fn layout_in(text: &str) -> LayoutAttr {
+    let b = text.as_bytes();
+    let mut out = LayoutAttr::NONE;
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'"' || c == b'\'' {
+            i += 1;
+            while i < b.len() && b[i] != c {
+                i += if b[i] == b'\\' { 2 } else { 1 };
+            }
+            i += 1;
+        } else if c.is_ascii_alphabetic() || c == b'_' {
+            let start = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            let word = &text[start..i];
+            let mut j = i;
+            while j < b.len() && b[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            let arg = if j < b.len() && b[j] == b'(' {
+                let open = j;
+                let mut depth = 0;
+                while j < b.len() {
+                    match b[j] {
+                        b'(' => depth += 1,
+                        b')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                i = (j + 1).min(b.len());
+                Some(&text[open + 1..j.min(b.len())])
+            } else {
+                None
+            };
+            match word {
+                "aligned" | "__aligned__" => out.ask_align(arg),
+                "packed" | "__packed__" => out.packed = true,
+                _ => {}
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -121,6 +235,8 @@ pub struct CLexer<'a> {
     /// newline is whitespace: a declaration can span lines, and the
     /// preprocessor splits one wherever a macro expanded.
     in_directive: bool,
+    /// Layout attributes read since the last token, for the next one.
+    pending: LayoutAttr,
 }
 
 impl<'a> CLexer<'a> {
@@ -132,13 +248,15 @@ impl<'a> CLexer<'a> {
             files: vec![String::new()],
             file: 0,
             in_directive: false,
+            pending: LayoutAttr::NONE,
         }
     }
 
     pub fn tokenize(&mut self) -> Result<Vec<CToken>, ParseError> {
         let mut tokens = Vec::new();
         loop {
-            let tok = self.next_token()?;
+            let mut tok = self.next_token()?;
+            tok.layout = std::mem::take(&mut self.pending);
             let is_eof = tok.kind == CTokenKind::Eof;
             tokens.push(tok);
             if is_eof {
@@ -197,7 +315,7 @@ impl<'a> CLexer<'a> {
 
     fn next_token_raw(&mut self) -> Result<CToken, ParseError> {
         if self.pos >= self.source.len() {
-            return Ok(CToken { kind: CTokenKind::Eof, line: self.line, space_before: false, file: 0 });
+            return Ok(CToken { kind: CTokenKind::Eof, line: self.line, space_before: false, file: 0, layout: LayoutAttr::NONE });
         }
 
         let line = self.line;
@@ -210,7 +328,7 @@ impl<'a> CLexer<'a> {
                 return self.next_token();
             }
             self.in_directive = false;
-            return Ok(CToken { kind: CTokenKind::Newline, line, space_before: false, file: 0 });
+            return Ok(CToken { kind: CTokenKind::Newline, line, space_before: false, file: 0, layout: LayoutAttr::NONE });
         }
 
         // Line continuation
@@ -226,7 +344,7 @@ impl<'a> CLexer<'a> {
             // ## ?
             if self.peek() == b'#' {
                 self.advance();
-                return Ok(CToken { kind: CTokenKind::DoubleHash, line, space_before: false, file: 0 });
+                return Ok(CToken { kind: CTokenKind::DoubleHash, line, space_before: false, file: 0, layout: LayoutAttr::NONE });
             }
             self.skip_whitespace_no_newline();
             if self.peek().is_ascii_digit() {
@@ -267,7 +385,7 @@ impl<'a> CLexer<'a> {
                 "line" => CTokenKind::PPLine,
                 _ => CTokenKind::Hash, // unknown directive, treat as hash
             };
-            return Ok(CToken { kind, line, space_before: false, file: 0 });
+            return Ok(CToken { kind, line, space_before: false, file: 0, layout: LayoutAttr::NONE });
         }
 
         // Numbers
@@ -313,7 +431,14 @@ impl<'a> CLexer<'a> {
                 "_Alignof" | "alignof" => CTokenKind::Alignof,
                 // GCC/Clang attributes and glibc macros — skip entirely
                 "__attribute__" | "__attribute" => {
-                    self.skip_attribute();
+                    let text = self.read_parens();
+                    self.pending.merge(layout_in(&text));
+                    return self.next_token();
+                }
+                "_Alignas" | "alignas" => {
+                    let text = self.read_parens();
+                    let inner = text.strip_prefix('(').and_then(|t| t.strip_suffix(')')).unwrap_or("");
+                    self.pending.ask_align(Some(inner));
                     return self.next_token();
                 }
                 "__declspec" => {
@@ -349,7 +474,7 @@ impl<'a> CLexer<'a> {
                 }
                 _ => CTokenKind::Ident(ident),
             };
-            return Ok(CToken { kind, line, space_before: false, file: 0 });
+            return Ok(CToken { kind, line, space_before: false, file: 0, layout: LayoutAttr::NONE });
         }
 
         // Punctuation
@@ -435,7 +560,7 @@ impl<'a> CLexer<'a> {
                 ));
             }
         };
-        Ok(CToken { kind, line, space_before: false, file: 0 })
+        Ok(CToken { kind, line, space_before: false, file: 0, layout: LayoutAttr::NONE })
     }
 
     fn read_ident(&mut self) -> String {
@@ -467,7 +592,7 @@ impl<'a> CLexer<'a> {
                 (true, false) => CTokenKind::UIntLit(val),
                 (false, false) => CTokenKind::HexLit(val),
             };
-            return Ok(CToken { kind, line, space_before: false, file: 0 });
+            return Ok(CToken { kind, line, space_before: false, file: 0, layout: LayoutAttr::NONE });
         }
 
         // Octal check
@@ -507,7 +632,7 @@ impl<'a> CLexer<'a> {
             let clean: String = text.chars().filter(|c| !matches!(c, 'f' | 'F' | 'l' | 'L')).collect();
             let val: f64 = clean.parse()
                 .map_err(|e| ParseError::new(format!("bad float literal: {}", e), line))?;
-            return Ok(CToken { kind: CTokenKind::FloatLit(val, single), line, space_before: false, file: 0 });
+            return Ok(CToken { kind: CTokenKind::FloatLit(val, single), line, space_before: false, file: 0, layout: LayoutAttr::NONE });
         }
 
         let text = String::from_utf8_lossy(&self.source[start..self.pos]);
@@ -523,12 +648,12 @@ impl<'a> CLexer<'a> {
         let (unsigned, long) = self.skip_int_suffix();
         let is_unsigned = unsigned || val > i64::MAX as u64;
         if long {
-            return Ok(CToken { kind: CTokenKind::LongLit(val, is_unsigned), line, space_before: false, file: 0 });
+            return Ok(CToken { kind: CTokenKind::LongLit(val, is_unsigned), line, space_before: false, file: 0, layout: LayoutAttr::NONE });
         }
         if is_unsigned {
-            Ok(CToken { kind: CTokenKind::UIntLit(val), line, space_before: false, file: 0 })
+            Ok(CToken { kind: CTokenKind::UIntLit(val), line, space_before: false, file: 0, layout: LayoutAttr::NONE })
         } else {
-            Ok(CToken { kind: CTokenKind::IntLit(val as i64), line, space_before: false, file: 0 })
+            Ok(CToken { kind: CTokenKind::IntLit(val as i64), line, space_before: false, file: 0, layout: LayoutAttr::NONE })
         }
     }
 
@@ -574,7 +699,7 @@ impl<'a> CLexer<'a> {
                 _ => s.push(ch as char),
             }
         }
-        Ok(CToken { kind: CTokenKind::StringLit(s), line, space_before: false, file: 0 })
+        Ok(CToken { kind: CTokenKind::StringLit(s), line, space_before: false, file: 0, layout: LayoutAttr::NONE })
     }
 
     fn read_char_lit(&mut self, line: usize) -> Result<CToken, ParseError> {
@@ -596,7 +721,7 @@ impl<'a> CLexer<'a> {
         if self.peek() == b'\'' {
             self.advance();
         }
-        Ok(CToken { kind: CTokenKind::CharLit(ch), line, space_before: false, file: 0 })
+        Ok(CToken { kind: CTokenKind::CharLit(ch), line, space_before: false, file: 0, layout: LayoutAttr::NONE })
     }
 
     /// Skip `__attribute__((...))` or `__declspec(...)` or `asm(...)`.
@@ -606,6 +731,18 @@ impl<'a> CLexer<'a> {
             return;
         }
         self.skip_balanced_parens();
+    }
+
+    /// The text of the parenthesized group at the cursor, parentheses
+    /// included, consumed. Empty when no `(` follows.
+    fn read_parens(&mut self) -> String {
+        self.skip_whitespace_no_newline();
+        if self.peek() != b'(' {
+            return String::new();
+        }
+        let start = self.pos;
+        self.skip_balanced_parens();
+        String::from_utf8_lossy(&self.source[start..self.pos]).into_owned()
     }
 
     /// Skip optional parenthesized arguments (for glibc macros like `__nonnull ((1, 2))`).
