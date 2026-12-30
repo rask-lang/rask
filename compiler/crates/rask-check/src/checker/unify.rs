@@ -258,6 +258,15 @@ impl TypeChecker {
                         self.deferred_shapes.push(c);
                     }
                 }
+                // A `??` whose fallback is a closure parameter its caller pins
+                // late: `.map(|x| … v.map(|y| f(y) ?? x) …)` on a receiver that
+                // settles only in the retry of deferred calls. Dropped here, the
+                // inner closure's return type stayed open (#2817).
+                c @ TypeConstraint::Coalesce { .. } => {
+                    if Self::shape_waits_on(&c).is_some_and(|t| matches!(self.ctx.apply(t), Type::Var(_))) {
+                        self.deferred_shapes.push(c);
+                    }
+                }
                 // A widening into `T?` whose value never settled. The coercion
                 // re-defers while the value is a variable, waiting to find out
                 // whether it's already optional — and if nothing ever tells it,
@@ -422,6 +431,7 @@ impl TypeChecker {
             TypeConstraint::TakePlace { place, .. } => Some(place),
             TypeConstraint::Projection { base, .. } => Some(base),
             TypeConstraint::Lanewise { arg, .. } => Some(arg),
+            TypeConstraint::Coalesce { default, .. } => Some(default),
             _ => None,
         }
     }
@@ -3077,46 +3087,6 @@ impl TypeChecker {
     /// is how `v.push(big_u64)` on a `Vec<u8>` type-checked and then the
     /// backends disagreed about it — the interpreter kept 300, native truncated
     /// to 44 (#649).
-    /// Two pointees are the same type, filling open variables as it goes:
-    /// shape for shape, with `unify` only where one side is still a variable
-    /// (an integer literal's variable settles to the other side's width there).
-    fn same_pointee(&mut self, a: &Type, b: &Type, span: Span) -> bool {
-        let a = self.ctx.apply(a);
-        let b = self.ctx.apply(b);
-        if a == b {
-            return true;
-        }
-        if matches!(a, Type::Var(_)) || matches!(b, Type::Var(_)) {
-            return self.unify(&a, &b, span).is_ok();
-        }
-        let all = |this: &mut Self, xs: &[Type], ys: &[Type]| {
-            xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| this.same_pointee(x, y, span))
-        };
-        let args = |this: &mut Self, xs: &[rask_types::GenericArg], ys: &[rask_types::GenericArg]| {
-            use rask_types::GenericArg::Type as T;
-            xs.len() == ys.len() && xs.iter().zip(ys).all(|(T(x), T(y))| this.same_pointee(x, y, span))
-        };
-        match (&a, &b) {
-            (Type::Generic { base: b1, args: a1 }, Type::Generic { base: b2, args: a2 }) => b1 == b2 && args(self, a1, a2),
-            (Type::UnresolvedGeneric { name: n1, args: a1 }, Type::UnresolvedGeneric { name: n2, args: a2 }) => {
-                n1 == n2 && args(self, a1, a2)
-            }
-            (Type::Tuple(x), Type::Tuple(y)) => all(self, x, y),
-            (Type::Array { elem: e1, len: l1 }, Type::Array { elem: e2, len: l2 }) => {
-                let len = match (l1, l2) {
-                    (rask_types::ArrayLen::Of(x), rask_types::ArrayLen::Of(y)) => self.same_pointee(x, y, span),
-                    _ => l1 == l2,
-                };
-                len && self.same_pointee(e1, e2, span)
-            }
-            (Type::Result { ok: o1, err: e1 }, Type::Result { ok: o2, err: e2 }) => {
-                self.same_pointee(o1, o2, span) && self.same_pointee(e1, e2, span)
-            }
-            (Type::RawPtr(x), Type::RawPtr(y)) => self.same_pointee(x, y, span),
-            _ => false,
-        }
-    }
-
     pub(super) fn check_fits(
         &mut self,
         source: &Type,
@@ -3148,33 +3118,24 @@ impl TypeChecker {
         if let (Type::RawPtr(from), Type::RawPtr(to)) = (&source, &target) {
             let from_inner = self.resolve_named(&self.ctx.apply(from));
             let to_inner = self.resolve_named(&self.ctx.apply(to));
-            // An open pointee has nothing to compare yet.
-            let open = matches!(from_inner, Type::Var(_) | Type::Error)
-                || matches!(to_inner, Type::Var(_) | Type::Error);
             // `*T` into a `*void` slot is the whole point of `*void`. The other
             // direction isn't: an address with no element type doesn't become
             // one by being assigned somewhere, so it needs `cast<T>()`.
             if to_inner == Type::Unit {
                 return Ok(());
             }
-            // A pointee still open inside (`&v` on `Vec.from([1])`, whose
-            // element is a literal not yet settled) is settled by the slot:
-            // the two must be the same type, so unifying them is the check.
-            // Compared as they stood, `Vec<?>` against `Vec<i64>` was a
-            // mismatch, reported once inference had printed both as
-            // `Vec<i64>` (#2611).
-            // Not plain `unify`: that lets a `Heap<T>` stand for a `T`, right
-            // for a value and wrong for the bytes behind an address.
-            if !open && from_inner != to_inner && (from_inner.has_unsolved_var() || to_inner.has_unsolved_var()) {
-                if self.same_pointee(&from_inner, &to_inner, span) {
-                    return Ok(());
-                }
-                return Err(TypeError::PointeeMismatch { from: source, to: target, span });
-            }
-            if !open && from_inner != to_inner {
+            // A pointer reads and writes its pointee, so the two pointees are
+            // one type. Unify first so a pointee still open inside (`Vec<?T>`
+            // from `Vec.from([1])`) settles to the `Vec<i64>` it is about to
+            // become (#2611); then compare, because `unify` lets integers
+            // widen and `*i64` is not a `*i32` (#947).
+            let settled = self.unify(&from_inner, &to_inner, span).is_ok()
+                && self.resolve_named(&self.ctx.apply(&from_inner))
+                    == self.resolve_named(&self.ctx.apply(&to_inner));
+            if !settled {
                 return Err(TypeError::PointeeMismatch {
-                    from: source,
-                    to: target,
+                    from: self.ctx.apply(&source),
+                    to: self.ctx.apply(&target),
                     span,
                 });
             }

@@ -22,7 +22,7 @@ struct Two<A, B> {
 }
 
 func g(p: *Two<Big, Vec<i64>>) -> usize {
-    return unsafe p.read().b.len()
+    return unsafe p.b.len()
 }
 
 func main() {

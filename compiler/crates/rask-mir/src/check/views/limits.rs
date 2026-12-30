@@ -125,10 +125,14 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
     // footprint doesn't say.
     let used_of = |c: LocalId, var: LocalId| -> Vec<Bytes> {
         let (w, r) = footprint(c);
-        let mine: Vec<Bytes> = w.iter().chain(&r).filter(|x| x.root == var).map(|x| (x.off, x.len)).collect();
+        let mine: Vec<Bytes> = w.iter().chain(&r).filter(|x| x.root == var).map(|x| match x.block {
+            // Bytes in a box's block are reached through its pointer.
+            Some(slot) => (slot, 1),
+            None => (x.off, x.len),
+        }).collect();
         if mine.is_empty() { vec![WHOLE] } else { mine }
     };
-    let reaches = |&(var, _, _, (off, len)): &Limit, part: super::Region| super::Region { root: var, off, len }.overlaps(part);
+    let reaches = |&(var, _, _, (off, len)): &Limit, part: super::Region| super::Region::new(var, off, len).overlaps(part);
     // A closure that writes `part` itself shares the variable with the one
     // being called (`let g = f.clone()`); it is another writer, not a reader.
     let writes = |h: LocalId, part: super::Region| {

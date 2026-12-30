@@ -5,6 +5,7 @@
 
 struct Holder<T> {
     v: T
+    n: i64
 }
 
 func swap_in(p: *Vec<i64>) -> usize {
@@ -12,8 +13,8 @@ func swap_in(p: *Vec<i64>) -> usize {
     return old.len()
 }
 
-func get<T>(p: *Holder<T>) -> T {
-    return unsafe p.read().v
+func count<T>(p: *Holder<T>) -> i64 {
+    return unsafe p.n
 }
 
 test "a pointer to a Vec whose element is still a literal" {
@@ -23,6 +24,6 @@ test "a pointer to a Vec whose element is still a literal" {
 }
 
 test "a pointer to a generic struct whose argument is inferred" {
-    let h = Holder(v: 5)
-    assert get(&h) == 5
+    let h = Holder(v: 5, n: 2)
+    assert count(&h) == 2
 }

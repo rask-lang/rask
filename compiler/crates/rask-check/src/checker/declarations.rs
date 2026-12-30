@@ -581,6 +581,9 @@ impl TypeChecker {
                     });
                 }
                 let id = self.register_interface(t);
+                if rask_ast::attr::has(&t.attrs, "resource") {
+                    self.pending_resource_interfaces.push((id, decl.span));
+                }
                 self.types.record_declared_type(decl.id, id);
             }
             DeclKind::Union(u) => {
@@ -2753,11 +2756,23 @@ impl TypeChecker {
             is_duck: t.is_duck,
             by_shape: rask_ast::attr::has(&t.attrs, "by_shape"),
             local: rask_ast::attr::has(&t.attrs, "local"),
+            resource: rask_ast::attr::has(&t.attrs, "resource"),
         });
         if !defaults.is_empty() {
             self.types.interface_defaults.insert(id, defaults);
         }
         id
+    }
+
+    /// TR20: something has to be able to consume a `@resource` interface's
+    /// box. Runs once every interface is registered, so inherited methods count.
+    pub(super) fn check_resource_interfaces(&mut self) {
+        for (id, span) in std::mem::take(&mut self.pending_resource_interfaces) {
+            if crate::interfaces::box_consumers(&self.types, id).is_empty() {
+                let name = self.types.type_name(id);
+                self.errors.push(TypeError::ResourceInterfaceWithoutTake { name, span });
+            }
+        }
     }
 
     /// Put a transparent alias in the table. Runs before any other declaration

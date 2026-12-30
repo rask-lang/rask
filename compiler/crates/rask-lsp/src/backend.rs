@@ -372,7 +372,7 @@ pub(crate) fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOut
         // The whole program, not the leading slice: the checker swaps an
         // untyped function for its copies at the end of `decls`. The
         // current file is file 0 (`is_current_file_diagnostic`).
-        rask_annotate::annotate(&parse_result.decls, &typed, &effect_report.effects)
+        rask_annotate::annotate(&parse_result.decls, &typed, &effect_report.effects, &effect_report.pausing_calls)
             .into_iter()
             .filter(|a| a.tier == rask_annotate::Tier::Review && a.span.file_id == 0)
             .collect()
