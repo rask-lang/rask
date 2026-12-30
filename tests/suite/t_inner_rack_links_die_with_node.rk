@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A node that owns a rack takes that rack with it when it is deleted, and
+// every link into the inner rack goes the way a delete takes links (#2901):
+// a list or map loses the entry, an optional field becomes `none`. The links
+// used to stay in their holders and read freed memory.
+
+import memory.{Rack, Link}
+
+struct Kid {
+    y: i64
+}
+
+struct Ent {
+    x: i64
+    toys: Rack<Kid>
+}
+
+struct Holder {
+    k: Link<Kid>?
+}
+
+func ent(x: i64) -> Ent {
+    return Ent(x: x, toys: Rack.new())
+}
+
+func main() {}
+
+test "a list of links into a deleted node's rack loses them" {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(ent(1))
+    let b = r.insert(ent(2))
+    mut v: Vec<Link<Kid>> = Vec.new()
+    v.push(a.toys.insert(Kid(y: 42)))
+    v.push(b.toys.insert(Kid(y: 7)))
+    v.push(a.toys.insert(Kid(y: 43)))
+    r.delete(a)
+    assert v.len() == 1
+    assert v[0].y == 7
+}
+
+test "a map of links into a deleted node's rack loses them" {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(ent(1))
+    let b = r.insert(ent(2))
+    mut m: Map<i64, Link<Kid>> = Map.new()
+    m.insert(1, a.toys.insert(Kid(y: 42)))
+    m.insert(2, b.toys.insert(Kid(y: 7)))
+    r.delete(a)
+    assert m.len() == 1
+    assert m.contains(2)
+}
+
+test "an optional field linking into a deleted node's rack becomes none" {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(ent(1))
+    mut h = Holder(k: a.toys.insert(Kid(y: 42)))
+    r.delete(a)
+    assert h.k == none
+}
