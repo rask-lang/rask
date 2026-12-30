@@ -268,7 +268,7 @@ fn leaves_types_out(f: &FnDecl) -> bool {
 /// `-> T or _`: the success type written, the errors left to the body.
 fn infers_errors(f: &FnDecl) -> bool {
     use rask_ast::ty::TypeExpr;
-    matches!(&f.ret_ty, Some(TypeExpr::Result { err, .. }) if matches!(err.as_ref(), TypeExpr::Named { path, args } if args.is_empty() && path.len() == 1 && path[0] == "_"))
+    matches!(&f.ret_ty, Some(TypeExpr::Result { err, .. }) if matches!(err.as_ref(), TypeExpr::Named { path, args, .. } if args.is_empty() && path.len() == 1 && path[0] == "_"))
 }
 
 /// The program's functions and methods, by effect-map name.

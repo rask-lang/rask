@@ -1619,6 +1619,28 @@ impl TypeChecker {
                                 arg_ty, method, args, ret, span, call_node,
                             );
                         }
+                        // `0 - s` with `s: T`: the literal is a `T`, so the
+                        // line is a `T` minus a `T` and `T`'s bounds say
+                        // whether it has `sub` and takes a literal. Left open,
+                        // the `0` defaulted to `i64` after the body was
+                        // walked, the retried `i64 - T` was never judged, and
+                        // an unbounded `T` subtracted (#2681). `s - 0` was
+                        // already refused, as `T` has no `sub`.
+                        if matches!(&arg_ty, Type::UnresolvedNamed(n) if self.types.is_type_param_in_scope(n)) {
+                            if self.unify(&ty, &arg_ty, span).is_err() {
+                                let kind = self.ctx.literal_vars[id];
+                                let left = self.ctx.literal_default(*id, kind);
+                                self.poison(&ty);
+                                self.poison(&ret);
+                                return Err(TypeError::IncomparableOperands {
+                                    left,
+                                    right: arg_ty,
+                                    op: Self::operator_spelling(&method).to_string(),
+                                    span,
+                                });
+                            }
+                            return self.resolve_method(arg_ty, method, args, ret, span, call_node);
+                        }
                         // Both sides are still bare literals (`let r = 100`
                         // then `1000 / r`). Tie them together and give the
                         // result its type from the operator, so literal
@@ -2193,6 +2215,9 @@ impl TypeChecker {
                 let interface_methods = checker.interface_object_methods(&interface_name, *decl);
 
                 if let Some(method_sig) = interface_methods.iter().find(|m| m.name == method) {
+                    if let (Some(id), Some(node)) = (decl, call_node) {
+                        self.interface_calls.insert(node, *id);
+                    }
                     let mut method_sig = method_sig.clone();
                     for (param, _) in &mut method_sig.params {
                         *param = crate::interfaces::substitute_type(param, &interface_params);
@@ -2467,6 +2492,11 @@ impl TypeChecker {
             declaring.first().cloned()
         };
         let (sig, bound) = chosen.unzip();
+        if let (Some(b), Some(node)) = (&bound, call_node) {
+            if let Some(id) = self.types.interface_decl(b) {
+                self.interface_calls.insert(node, id);
+            }
+        }
 
         // GT7: the bound names the conformance, and which body that is depends
         // on the type `T` turns out to be. Monomorphization and the
@@ -3800,8 +3830,9 @@ impl TypeChecker {
         // has already been followed. `Generic` is one too, with arguments:
         // whatever they turn out to be, `Vec<f32>` is no number, and `k + v`
         // printed a different garbage number on each backend.
-        // `UnresolvedNamed` may still turn into something that fits, so it,
-        // and every inference variable, is left to the rest of inference.
+        // Any other `UnresolvedNamed` may still turn into something that
+        // fits, so it, and every inference variable, is left to the rest of
+        // inference.
         //
         // A `T or E` and a `T?` are resolved too, and they were the ones that
         // survived the first pass: `total + rx.receive()` type-checked and
@@ -3814,7 +3845,12 @@ impl TypeChecker {
         // value have their shape whatever their parts turn out to be: `k *
         // arr` with `arr: [f32; 2]` reached the numeric method and printed
         // garbage (#2495).
-        let arg_is_resolved = matches!(
+        // A type parameter in scope is settled too: it stands for one type
+        // the body knows nothing about, so it never turns into a number.
+        // `z - s` with `z: i64` and `s: T` went through, and so did `z == s`
+        // (#2681).
+        let param = matches!(&arg, Type::UnresolvedNamed(n) if self.types.is_type_param_in_scope(n));
+        let arg_is_resolved = param || matches!(
             arg,
             Type::Bool | Type::Char | Type::String | Type::Bytes
             | Type::F32 | Type::F64

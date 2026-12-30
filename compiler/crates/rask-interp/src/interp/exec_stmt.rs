@@ -104,7 +104,7 @@ impl Interpreter {
                 let moves_from = self.pending_moves.len();
                 let value = self.eval_owned(init)?;
                 if let (PatternKind::Struct { fields, .. }, None) = (&pattern.kind, else_branch) {
-                    if fields.iter().all(|(_, p)| matches!(p.kind, PatternKind::Ident(_))) {
+                    if fields.iter().all(|(_, _, p)| matches!(p.kind, PatternKind::Ident(_))) {
                         if let Some((whole, ty)) = self.moved_whole(init, moves_from) {
                             self.move_struct_parts(fields, whole, &ty);
                         }

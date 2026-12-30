@@ -156,7 +156,7 @@ impl Rewrite for AnySymbols<'_> {
         let Type::InterfaceObject { decl, .. } = self.0.interface_object(&name) else { return };
         let symbol = self.0.interface_symbol(&name, decl);
         if symbol != name {
-            **inner = TypeExpr::Named { path: vec![symbol], args: inner.args().to_vec() };
+            **inner = TypeExpr::Named { path: vec![symbol], args: inner.args().to_vec(), at: rask_ast::WrittenAt::NONE };
         }
     }
 }

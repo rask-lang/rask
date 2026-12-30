@@ -1,0 +1,4 @@
+schema = "rask-package@1"
+[package]
+name = "nav"
+version = "0.1.0"

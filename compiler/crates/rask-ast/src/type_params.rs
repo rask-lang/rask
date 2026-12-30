@@ -86,7 +86,7 @@ pub fn owner_type_param_names(target: &TypeExpr) -> Vec<String> {
         .args()
         .iter()
         .filter_map(|a| match a {
-            TypeExpr::Named { path, args } if path.len() == 1 && args.is_empty() => Some(path[0].clone()),
+            TypeExpr::Named { path, args, .. } if path.len() == 1 && args.is_empty() => Some(path[0].clone()),
             _ => None,
         })
         .collect()

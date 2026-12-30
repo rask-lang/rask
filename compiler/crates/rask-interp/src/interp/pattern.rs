@@ -234,13 +234,13 @@ impl Interpreter {
             PatternKind::Struct {
                 name: pat_name,
                 fields: pat_fields,
-                rest: _,
+                rest: _, ..
             } => {
                 if let Value::Struct(ref s) = value {
                     let guard = s.lock().unwrap();
                     if guard.name == *pat_name {
                         let mut bindings = HashMap::new();
-                        for (field_name, field_pattern) in pat_fields {
+                        for (field_name, _, field_pattern) in pat_fields {
                             if let Some(field_val) = guard.fields.get(field_name) {
                                 if let Some(sub_bindings) =
                                     self.match_pattern(field_pattern, field_val)
@@ -291,7 +291,7 @@ impl Interpreter {
                         .and_then(|e| e.variants.iter().find(|v| v.name == *variant))
                         .map(|v| &v.fields)?;
                     let mut bindings = HashMap::new();
-                    for (field_name, field_pattern) in pat_fields {
+                    for (field_name, _, field_pattern) in pat_fields {
                         let idx = decl_fields.iter().position(|f| f.name == *field_name)?;
                         let field_val = payload.get(idx)?;
                         bindings.extend(self.match_pattern(field_pattern, field_val)?);
@@ -708,7 +708,7 @@ fn variant_payload(fields: &[Value]) -> Value {
 fn runtime_type_matches(value: &Value, ty: &TypeExpr) -> bool {
     // `Heap(x)` evaluates to `x` here: the box has no value of its own, so
     // `Heap<i64> as b` asks about what it holds (#1791).
-    if let TypeExpr::Named { path, args } = ty {
+    if let TypeExpr::Named { path, args, .. } = ty {
         if let ([name], [inner]) = (path.as_slice(), args.as_slice()) {
             if name == "Heap" {
                 return runtime_type_matches(value, inner);
@@ -754,7 +754,7 @@ fn runtime_type_matches(value: &Value, ty: &TypeExpr) -> bool {
 /// `MyErr.Worse` as a pattern's type: the enum and the variant it names.
 fn enum_variant_path(ty: &TypeExpr) -> Option<(&str, &str)> {
     match ty {
-        TypeExpr::Named { path, args } if args.is_empty() => match path.as_slice() {
+        TypeExpr::Named { path, args, .. } if args.is_empty() => match path.as_slice() {
             [enum_name, variant] => Some((enum_name, variant)),
             _ => None,
         },
