@@ -661,7 +661,7 @@ impl TypeChecker {
                 continue;
             }
             let Type::Generic { base, args } = &recv else { continue };
-            if !super::TypeTable::is_obligation_container(&self.types.type_name(*base)) {
+            if !self.types.is_obligation_container(&recv) {
                 continue;
             }
             if self.types.copies_into_storage(*base, &method) && !reported.contains(&span) {
@@ -716,7 +716,7 @@ impl TypeChecker {
     pub(super) fn validate_pending_owned_loops(&mut self) {
         for (span, ty) in std::mem::take(&mut self.pending_owned_loops) {
             let ty = self.ctx.apply(&ty);
-            if super::receiver_name(&ty, &self.types).is_some_and(|n| super::TypeTable::is_obligation_container(&n))
+            if self.types.is_obligation_container(&ty)
                 && self.types.holds_linear_value(&ty)
             {
                 self.errors.push(TypeError::OwnedLoopOverLinear { container: ty, span });

@@ -5392,10 +5392,10 @@ impl TypeChecker {
             // A program type of a stdlib type's name is the program's: the
             // stub registry answers by spelling, so `Wide<4>.Full(…)` on a
             // program `enum Wide<comptime N>` was checked as a call on the
-            // stdlib's `Wide<T>` and its payload never seen (#2650).
-            let program_type = aliased.is_none()
-                && module.is_none()
-                && self.types.get_type_id(spelled).is_some_and(|id| !self.types.declared_in_stdlib(id));
+            // stdlib's `Wide<T>` and its payload never seen (#2650), and
+            // `Rack.new<Pair>()` on a program `struct Rack<T>` built the
+            // stdlib's rack and read its fields at the wrong offsets (#2872).
+            let program_type = aliased.is_none() && module.is_none() && self.types.program_declares(spelled);
             if !shadowed
                 && !program_type
                 // `Heap` is in this list rather than in the stub registry
@@ -5421,7 +5421,7 @@ impl TypeChecker {
         // A template copy's `Vec<T>.new()` names `Vec` by declaration; its
         // methods resolve by name all the same (#2369).
         if let ExprKind::Type(TypeExpr::Declared { name, args: type_args, .. }) = &object.kind {
-            if Self::resolved_by_name(name) {
+            if Self::resolved_by_name(name) && !self.types.program_declares(name) {
                 return Some(self.static_call_on_stdlib_type(call_id, None, name, type_args, object.span, method, args, span));
             }
         }
@@ -9294,7 +9294,7 @@ impl TypeChecker {
                 // (#620). A `Sequence<T>` yields `T`, which MIR has known since
                 // #1046.
                 if self.types.is_lang(ty, rask_types::LangItem::Range)
-                    || matches!(self.generic_name_of(ty).as_deref(), Some("Sequence") | Some("SequenceMut"))
+                    || matches!(self.types.builtin_generic_name(ty).as_deref(), Some("Sequence" | "SequenceMut"))
                 {
                     return arg(0).map_or(ContainerElem::Deferred, ContainerElem::Known);
                 }
@@ -9326,27 +9326,10 @@ impl TypeChecker {
         }
     }
 
-    /// The head name of a generic type, whatever spelling it's in.
-    /// `generic_base_name` only answers for the six container names it knows.
-    fn generic_name_of(&self, ty: &Type) -> Option<String> {
-        match ty {
-            Type::UnresolvedGeneric { name, .. } => Some(name.clone()),
-            Type::Generic { base, .. } => Some(self.types.type_name(*base)),
-            _ => None,
-        }
-    }
-
     pub(super) fn generic_base_name(&self, ty: &Type) -> Option<&'static str> {
         const NAMES: [&str; 4] = ["Vec", "Map", "Rack", "Link"];
-        match ty {
-            Type::UnresolvedGeneric { name, .. } => {
-                NAMES.iter().copied().find(|n| *n == name)
-            }
-            Type::Generic { base, .. } => NAMES.iter().copied().find(|n| {
-                self.types.get_type_id(n).map_or(false, |id| id == *base)
-            }),
-            _ => None,
-        }
+        let name = self.types.builtin_generic_name(ty)?;
+        NAMES.iter().copied().find(|n| *n == name)
     }
 
     /// #310: validate deferred index sites. Runs after constraint solving but

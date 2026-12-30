@@ -465,6 +465,16 @@ impl Resolver {
 
     }
 
+    /// `name` is a struct or enum the program declares, not the stdlib's
+    /// type of that name. A program's own `Thread<T>` with a static `spawn`
+    /// was told "`Thread.spawn` takes a block" (#2936).
+    fn names_program_type(&self, name: &str) -> bool {
+        self.scopes
+            .lookup(name)
+            .and_then(|id| self.symbols.get(id))
+            .is_some_and(|sym| matches!(sym.kind, SymbolKind::Struct { .. } | SymbolKind::Enum { .. }))
+    }
+
     /// The name `spawn_with(name, …)` handed its task, for E0915's fix.
     fn handed_to_spawn_with(form: &str, args: &[rask_ast::expr::CallArg]) -> Option<String> {
         if form != "spawn_with" {
@@ -3499,7 +3509,8 @@ impl Resolver {
             }
             ExprKind::MethodCall { object, method, args, .. }
                 if (method == "spawn" || method == "spawn_with")
-                    && matches!(&object.kind, ExprKind::Ident(n) if n == "Thread" || n == "ThreadPool") =>
+                    && matches!(&object.kind, ExprKind::Ident(n)
+                        if (n == "Thread" || n == "ThreadPool") && !self.names_program_type(n)) =>
             {
                 let receiver = object.name().map(str::to_string);
                 self.errors.push(ResolveError {

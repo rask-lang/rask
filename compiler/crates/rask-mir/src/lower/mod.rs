@@ -3434,23 +3434,12 @@ impl<'a> MirLowerer<'a> {
         self.ctx.const_slot_types.borrow().get(name).cloned()
     }
 
-    /// Element MIR type of a checker `Vec<T>`, in either the pre-resolve
-    /// (`UnresolvedGeneric`) or resolved (`Generic`) spelling.
-    /// The name and type arguments of a possibly-generic checker type.
-    ///
-    /// `type_names` stores the *declaration* form, so a resolved `Generic` for a
-    /// Map comes back as `"Map<K, V>"`, not `"Map"`. Comparing that against a
-    /// bare name never matched, which quietly disabled the resolved-`Generic`
-    /// path entirely — only `UnresolvedGeneric`, which carries a bare name, ever
-    /// resolved. Strip the parameters before comparing.
-    pub(crate) fn generic_head<'t>(&self, ty: &'t Type) -> Option<(String, &'t Vec<rask_types::GenericArg>)> {
-        let (name, args) = match ty {
-            Type::UnresolvedGeneric { name, args } => (name.clone(), args),
-            Type::Generic { base, args } => (self.ctx.type_names.get(base)?.clone(), args),
-            _ => return None,
-        };
-        let bare = name.as_str().trim().to_string();
-        Some((bare, args))
+    /// The type arguments of a generic type, written or resolved.
+    pub(crate) fn generic_args<'t>(&self, ty: &'t Type) -> Option<&'t Vec<rask_types::GenericArg>> {
+        match ty {
+            Type::UnresolvedGeneric { args, .. } | Type::Generic { args, .. } => Some(args),
+            _ => None,
+        }
     }
 
     /// What a collection holds: the element of a `Vec`, the *value* of a
@@ -3473,9 +3462,13 @@ impl<'a> MirLowerer<'a> {
         // A box holding a collection is transparent here: `Shared<Map<K, V>>`
         // holds what its `Map` holds, and `self.counters.read().get(k)` asks
         // exactly that.
-        if let Some((name, args)) = self.generic_head(ty) {
-            let shared = matches!(ty, Type::Generic { base, .. } if self.ctx.handle_releases.is_shared(*base));
-            if shared || name == "Heap" {
+        // A program's own `struct Heap<T>` is no box: the built-in one is the
+        // only `Heap` the checker leaves unresolved (#2872).
+        if let Some(inner) = ty.heap_payload() {
+            return self.collection_elem_type(inner);
+        }
+        if let Type::Generic { base, args } = ty {
+            if self.ctx.handle_releases.is_shared(*base) {
                 let rask_types::GenericArg::Type(inner) = args.first()? else { return None };
                 return self.collection_elem_type(inner);
             }
@@ -3866,14 +3859,12 @@ impl<'a> MirLowerer<'a> {
     /// program otherwise treats as a plain `T` (OW5) — the rest of the family is
     /// opaque, reached through `with`. So it's the only one where a store or a
     /// read has to cross the boundary.
+    ///
+    /// The built-in box is the only `Heap` the checker leaves unresolved. Read
+    /// by name, a program's own `struct Heap<T>` in a field was boxed on store
+    /// and the box never freed (#2872).
     pub(crate) fn owned_payload(&self, ty: &rask_types::Type) -> Option<rask_types::Type> {
-        let (name, args) = self.generic_head(ty)?;
-        if name != "Heap" {
-            return None;
-        }
-        match args.first()? {
-            rask_types::GenericArg::Type(inner) => Some(inner.as_ref().clone()),
-        }
+        ty.heap_payload().cloned()
     }
 
     /// When `callee` names a local holding a function value: the local with
