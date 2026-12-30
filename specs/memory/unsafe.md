@@ -341,13 +341,13 @@ unsafe {
 
 Instead of "all pointer errors are UB" regardless of build mode, Rask provides debug-mode runtime checks. Crash loudly in development, run fast in production.
 
-**Build modes:**
+The profile's `checks` key decides (`struct.build/PR1`):
 
-| Mode | Pointer Checks | Use Case |
-|------|----------------|----------|
+| Profile | Pointer Checks | Use Case |
+|---------|----------------|----------|
 | `debug` | Runtime checks enabled | Development, testing |
 | `release` | Checks removed (UB if wrong) | Production |
-| `release-safe` | Checks kept | Safety-critical production |
+| Inherits `release`, `checks = true` | Checks kept | Safety-critical production |
 
 **Debug-mode checks:**
 

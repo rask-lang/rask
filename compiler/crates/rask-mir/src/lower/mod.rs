@@ -8151,7 +8151,7 @@ impl std::fmt::Display for LoweringError {
                      machine word, and would silently corrupt an f64, a string or \
                      a struct.\n         \
                      A type annotation on the binding usually settles it \
-                     (`const xs: Vec<i64> = …`).\n         \
+                     (`let xs: Vec<i64> = …`).\n         \
                      Gave up in: {where_}"
                 )
             }
