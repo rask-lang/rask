@@ -4,6 +4,9 @@
 // `A` read `B`'s slot before `B` was filled and came out 1, not 11 (#2980).
 // Now each runs after every const it reads, also through a function it calls,
 // and comptime keeps the same order.
+//
+// The checker read them in declaration order too: `A` had no type yet when
+// `comptime A * 2` used it, and comptime refused it as a pointer (#3065).
 
 func h() -> i64 {
     return 5
@@ -25,6 +28,10 @@ comptime func twice_a() -> i64 {
 
 const T = comptime twice_a()
 
+const E = F + 1
+const F = 4
+const G = comptime E * 2
+
 test "a const reading a later const sees its value" {
     assert A == 11
     assert B == 10
@@ -37,4 +44,8 @@ test "a const reading a later const through a function sees its value" {
 
 test "comptime reads consts in the same order" {
     assert T == 22
+}
+
+test "comptime reads a const that reads a later literal const" {
+    assert G == 10
 }
