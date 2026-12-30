@@ -54,6 +54,15 @@ impl TypeChecker {
         // Aliases are per package; the import's file says whose.
         let outer_pkg = self.types.package;
         for (name, target, span) in aliases {
+            // The resolver makes these only for a stdlib import, so the target
+            // is the stdlib's declaration. Left a name, it read as a program
+            // type of that name: `import time.Duration as Span` beside a
+            // program `struct Duration` made `Span.millis(1)` a call on the
+            // program's struct (#2640).
+            let target = match target.bare_name().and_then(|n| self.types.stdlib_type(n).map(|id| (n.to_string(), id))) {
+                Some((n, id)) => TypeExpr::Declared { id: id.0, name: n, args: Vec::new() },
+                None => target,
+            };
             self.types.package = self.resolved.file_packages.get(&span.file_id).copied().or(outer_pkg);
             if self.types.check_alias_cycle(&name, &target).is_none() {
                 self.types.register_alias(name, Vec::new(), target);
@@ -1736,10 +1745,6 @@ impl TypeChecker {
             }
             return;
         }
-        if self.types.stdlib_mode && i.interface.is_none() && base_name == "Shared" {
-            self.register_shared_methods(i);
-            return;
-        }
         let type_id = match self.impl_target_id(&i.target_ty) {
             Some(id) => id,
             None => {
@@ -3041,17 +3046,6 @@ impl TypeChecker {
             }
         }
         changed
-    }
-
-    /// stdlib/sync.rk's `extend Shared<T, S>`: compiler-provided, so there is
-    /// no type to register on; the signatures are kept for the resolver.
-    fn register_shared_methods(&mut self, i: &ImplDecl) {
-        let owner_params: Vec<String> = i.target_ty.args().iter().filter_map(|a| a.name()).collect();
-        for m in &i.methods {
-            let sig = self.method_signature(m, &owner_params, &[], &[]);
-            self.types.shared_methods.push(sig);
-        }
-        self.types.shared_params = owner_params;
     }
 
     /// The interfaces whose methods the language calls on any type with a

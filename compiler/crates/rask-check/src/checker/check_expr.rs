@@ -3203,21 +3203,11 @@ impl TypeChecker {
                     ExprKind::MethodCall { method, .. }
                         if matches!(method.as_str(), "read" | "write" | "staged")
                 );
-                let unwraps = |name: &str| {
-                    !names_a_lock && name == "Shared"
-                };
-                let inner_of = |args: &[GenericArg]| match args.first() {
-                    Some(GenericArg::Type(inner)) => Some((**inner).clone()),
-                    _ => None,
-                };
-                let unwrapped = match &source_ty {
-                    Type::Generic { base, args } if !args.is_empty() => {
-                        let base_name = self.types.type_name(*base);
-                        unwraps(&base_name).then(|| inner_of(args)).flatten()
-                    }
-                    Type::UnresolvedGeneric { name, args } if !args.is_empty() => {
-                        unwraps(name).then(|| inner_of(args)).flatten()
-                    }
+                let unwrapped = match self.types.shared_args(&source_ty) {
+                    Some(args) if !names_a_lock => match args.first() {
+                        Some(GenericArg::Type(inner)) => Some((**inner).clone()),
+                        _ => None,
+                    },
                     _ => None,
                 };
                 let is_box = unwrapped.is_some();
@@ -5342,7 +5332,8 @@ impl TypeChecker {
                     || rask_stdlib::StubRegistry::load().get_type(base_name).is_some())
             {
                 let base_name = base_name.to_string();
-                return Some(self.static_call_on_stdlib_type(call_id, None, &base_name, type_args, object.span, method, args, span));
+                let declared = aliased.is_some().then(|| self.types.alias_target_id(spelled)).flatten();
+                return Some(self.static_call_on_stdlib_type(call_id, declared, &base_name, type_args, object.span, method, args, span));
             }
         }
 
@@ -8147,7 +8138,7 @@ impl TypeChecker {
     /// The stdlib types whose static methods `resolve_method` matches by their
     /// bare name (`Type::UnresolvedNamed("Vec")`).
     fn resolved_by_name(name: &str) -> bool {
-        matches!(name, "Vec" | "Map" | "Rack" | "Random" | "Thread" | "ThreadPool" | "Shared" | "Channel" | "Atomic" | "Heap")
+        matches!(name, "Vec" | "Map" | "Rack" | "Random" | "Thread" | "ThreadPool" | "Channel" | "Atomic" | "Heap")
     }
 
     /// A stdlib static method's parameter types, one per parameter, `None`
@@ -9326,14 +9317,16 @@ impl TypeChecker {
         if self.types.is_channel_end(ty) {
             return true;
         }
+        if self.is_shared_box(ty) {
+            return true;
+        }
         let name = match ty {
             Type::Named(id) | Type::Generic { base: id, .. } => self.types.type_name(*id),
             Type::UnresolvedNamed(n) => n.clone(),
             Type::UnresolvedGeneric { name, .. } => name.clone(),
             _ => return false,
         };
-        name.starts_with("Atomic")
-            || matches!(name.as_str(), "Shared" | "Channel")
+        name.starts_with("Atomic") || name == "Channel"
     }
 
     pub(super) fn validate_pending_mutations(&mut self) {

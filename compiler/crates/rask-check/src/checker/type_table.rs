@@ -199,12 +199,6 @@ pub struct TypeTable {
     /// those into every conformer, so by the time a type declares the
     /// interface it has them; a type that doesn't declare it never needs them.
     pub(super) interface_defaults: HashMap<TypeId, std::collections::HashSet<String>>,
-    /// The methods stdlib/sync.rk's `extend Shared<T, S>` declares. `Shared`
-    /// is compiler-provided and has no entry of its own to hang them on, so
-    /// they wait here for `resolve_shared_method`, read like any declaration.
-    pub(super) shared_methods: Vec<MethodSig>,
-    /// The block header's names for `Shared`'s value and strategy.
-    pub(super) shared_params: Vec<String>,
     /// A method name that two `extend` blocks with different headers both
     /// declare on one type → the names the later blocks' methods are filed
     /// under (`extend Sequence<string>` and `extend Sequence<StringSlice>`
@@ -491,8 +485,6 @@ impl TypeTable {
             lanes_id: None,
             filed_methods: HashMap::new(),
             interface_defaults: HashMap::new(),
-            shared_methods: Vec::new(),
-            shared_params: Vec::new(),
             conformance_methods: HashMap::new(),
             builtin_methods: std::collections::HashSet::new(),
             conformers_by_pair: HashMap::new(),
@@ -1244,6 +1236,15 @@ impl TypeTable {
     }
 
     /// The name an alias stands for, when its target is a plain named type.
+    /// The declaration an alias without arguments names, when it is pinned to
+    /// one (`import time.Duration as Span`).
+    pub fn alias_target_id(&self, name: &str) -> Option<TypeId> {
+        match self.alias_target(name)? {
+            TypeExpr::Declared { id, args, .. } if args.is_empty() => Some(TypeId(*id)),
+            _ => None,
+        }
+    }
+
     pub fn alias_target_name(&self, name: &str) -> Option<String> {
         self.alias_target(name).and_then(Self::plain_type_name)
     }
@@ -3946,11 +3947,16 @@ impl TypeTable {
             .any(|(_, ty)| concrete(ty).is_some_and(|ty| self.task_bound(&ty).is_some()))
     }
 
+    /// Is `id` the stdlib's `Shared` (stdlib/sync.rk)? Asked by declaration,
+    /// so a program's own `struct Shared` is never the box (#2640).
+    pub fn is_shared_id(&self, id: TypeId) -> bool {
+        self.stdlib_type("Shared") == Some(id)
+    }
+
     /// The type arguments of a `Shared<T, S>`, or `None` for any other type.
     pub fn shared_args<'t>(&self, ty: &'t Type) -> Option<&'t [GenericArg]> {
         match ty {
-            Type::Generic { base, args } if self.type_name(*base) == "Shared" => Some(args),
-            Type::UnresolvedGeneric { name, args } if name == "Shared" => Some(args),
+            Type::Generic { base, args } if self.is_shared_id(*base) => Some(args),
             _ => None,
         }
     }
