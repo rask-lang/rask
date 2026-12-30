@@ -498,7 +498,7 @@ fn resolve_generic(
             Ok(generic_named(name, pinned, args, types))
         }
         // type.simd/T1: `Lanes<T, N>`, compiler-provided like `Heap`.
-        super::type_table::LANES if pinned.is_none() && types.get_type_id(name).is_none() => lanes(args, types),
+        _ if names_builtin_lanes(name, pinned, types) => lanes(args, types),
         "Option" if args.len() == 1 => match args.into_iter().next() {
             Some(GenericArg::Type(ty)) => Ok(Type::option(*ty)),
             _ => Err(TypeError::GenericError(
@@ -568,6 +568,9 @@ fn declared_params(name: &str, pinned: Option<TypeId>, types: &TypeTable) -> Opt
     if names_shared(name, pinned, types) {
         return Some((vec!["T".to_string(), "S".to_string()], 1));
     }
+    if names_builtin_lanes(name, pinned, types) {
+        return None;
+    }
     let id = match pinned {
         Some(id) => id,
         None if types.is_type_param_in_scope(name) => return None,
@@ -580,6 +583,14 @@ fn declared_params(name: &str, pinned: Option<TypeId>, types: &TypeTable) -> Opt
         }
         _ => None,
     }
+}
+
+/// Does this spelling name the compiler's `Lanes<T, N>`? The stdlib's code
+/// always means it: it found a program's own `struct Lanes<T>` through the
+/// program's names and refused `Lanes<T, N>` in stdlib/math.rk as one type
+/// argument too many (#3046).
+fn names_builtin_lanes(name: &str, pinned: Option<TypeId>, types: &TypeTable) -> bool {
+    name == super::type_table::LANES && pinned.is_none() && (types.stdlib_mode || types.get_type_id(name).is_none())
 }
 
 /// Does this spelling name the stdlib's `Shared`? By the declaration it

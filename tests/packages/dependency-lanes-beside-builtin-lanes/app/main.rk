@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// libpkg declares its own `struct Lanes<T>`. The stdlib's `Lanes<T, N>` and
+// the app's `f32x4` are still the built-in SIMD type (#3046).
+import libpkg
+import math.f32x4
+import math.splat
+
+func main() {
+    let a: f32x4 = [1.0, 2.0, 3.0, 4.0]
+    let c = a + splat<f32, 4>(5.0)
+    println("{c[0]} {c[3]}")
+    let theirs = libpkg.three()
+    println("{theirs.count()}")
+}

@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+public struct Lanes<T> {
+    public items: Vec<T>
+}
+
+extend Lanes<T> {
+    public func count(self) -> usize {
+        return self.items.len()
+    }
+}
+
+public func three() -> Lanes<i64> {
+    return Lanes(items: [1, 2, 3])
+}
