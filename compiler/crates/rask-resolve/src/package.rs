@@ -376,6 +376,16 @@ fn load_manifest(path: &Path) -> Result<PackageDecl, PackageError> {
     loader(path).map_err(|message| PackageError::Manifest { file: path.to_path_buf(), message })
 }
 
+/// The `[profiles]` of the manifest in `dir`, the root of a build: only the
+/// root's are used (`struct.build/PR4`). No manifest declares none.
+pub fn root_profiles(dir: &Path) -> Result<Vec<rask_ast::decl::ProfileDecl>, PackageError> {
+    let manifest_path = dir.join(MANIFEST_FILE);
+    if !manifest_path.is_file() {
+        return Ok(Vec::new());
+    }
+    Ok(load_manifest(&manifest_path)?.profiles)
+}
+
 /// Read what a package directory declares: the manifest from `rask.toml`,
 /// and the declarations of `build.rk` for running `func build()`. Either
 /// file may be missing (PK4).

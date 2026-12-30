@@ -15,7 +15,8 @@ use rask_mono::{MonoProgram};
 use crate::builder::FunctionBuilder;
 use crate::types::mir_to_cranelift_type;
 use rask_mir::c_call::extern_mir_type;
-use crate::{BuildMode, CodegenError, CodegenResult};
+use crate::{CodegenError, CodegenResult};
+use rask_ast::{OptLevel, Profile};
 
 /// Runtime symbols codegen calls itself rather than through a MIR call: a
 /// string comparison operator lowers to compare/eq, a string temporary codegen
@@ -89,7 +90,7 @@ pub struct CodeGenerator {
     /// C-convention thunks (`c_entry`).
     pub(crate) c_entries: Vec<crate::c_entry::CEntry>,
     /// Debug or Release — controls inlining of pool checks
-    build_mode: BuildMode,
+    profile: Profile,
     /// VTable data sections for interface objects (vtable_name → DataId)
     vtable_data: HashMap<String, cranelift_module::DataId>,
     /// Vtable entries that load a by-value `self` out of the box.
@@ -117,11 +118,11 @@ struct Capture {
 }
 
 impl CodeGenerator {
-    pub fn new(build_mode: BuildMode) -> CodegenResult<Self> {
+    pub fn new(profile: Profile) -> CodegenResult<Self> {
         let isa_builder = cranelift_native::builder()
             .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
         let mut flag_builder = settings::builder();
-        let _ = flag_builder.set("opt_level", "speed");
+        let _ = flag_builder.set("opt_level", cranelift_opt_level(profile.opt));
         // Without this Cranelift refuses an `i128` in any signature, including
         // the runtime imports 128-bit arithmetic calls into. The extension is
         // LLVM's own convention — a register pair on SysV — which is what a C
@@ -185,7 +186,7 @@ impl CodeGenerator {
             stack_checks,
             panicking_fns: crate::dispatch::panicking_functions(),
             program_fns: HashMap::new(),
-            build_mode,
+            profile,
             vtable_data: HashMap::new(),
             load_self_thunks: HashMap::new(),
             debug_srclocs: Vec::new(),
@@ -202,7 +203,7 @@ impl CodeGenerator {
     /// one into the other. Going straight to `Triple::from_str` is what made
     /// `aarch64-macos` an ELF object — the parse is lenient and defaults every
     /// field the name doesn't spell (#1185).
-    pub fn new_with_target(name: &str, build_mode: BuildMode) -> CodegenResult<Self> {
+    pub fn new_with_target(name: &str, profile: Profile) -> CodegenResult<Self> {
         use std::str::FromStr;
         if let Some(why) = crate::targets::no_backend(name) {
             return Err(CodegenError::UnknownTarget(why));
@@ -212,7 +213,7 @@ impl CodeGenerator {
             .map_err(|e| CodegenError::CraneliftError(format!("invalid target '{}': {}", triple, e)))?;
 
         let mut flag_builder = settings::builder();
-        let _ = flag_builder.set("opt_level", "speed");
+        let _ = flag_builder.set("opt_level", cranelift_opt_level(profile.opt));
         // See `new` — 128-bit values in signatures need this (#762).
         let _ = flag_builder.set("enable_llvm_abi_extensions", "true");
         // See `new`: stack probes, so nothing steps over the guard (#2066).
@@ -282,7 +283,7 @@ impl CodeGenerator {
             stack_checks,
             panicking_fns: crate::dispatch::panicking_functions(),
             program_fns: HashMap::new(),
-            build_mode,
+            profile,
             vtable_data: HashMap::new(),
             load_self_thunks: HashMap::new(),
             debug_srclocs: Vec::new(),
@@ -2142,7 +2143,7 @@ impl CodeGenerator {
         )?;
         builder.set_sources(&self.sources);
         builder.set_c_abi_plans(&self.c_abi_plans);
-        builder.set_debug_checks(self.build_mode == BuildMode::Debug);
+        builder.set_debug_checks(self.profile.checks);
         // The interpreter runs scalar IR only, so a program kept for it takes
         // the scalar path; both give every lane the same bits.
         builder.set_vector_lanes(
@@ -2189,7 +2190,7 @@ impl CodeGenerator {
             .map_err(|e| CodegenError::CraneliftError(format!("{:?}", e)))?;
 
         // Collect debug info (srclocs, variables, inline regions)
-        if self.build_mode == BuildMode::Debug {
+        if self.profile.debug_info {
             if let Some(compiled) = self.ctx.compiled_code() {
                 let inline_regions = self.inline_regions.get(&mir_fn.id)
                     .map(|v| v.as_slice()).unwrap_or(&[]);
@@ -2619,8 +2620,8 @@ impl CodeGenerator {
 
     /// A generator that keeps each function's IR rather than compiling it,
     /// for `finish_interp`.
-    pub fn new_for_interp(build_mode: BuildMode) -> CodegenResult<Self> {
-        let mut gen = Self::new(build_mode)?;
+    pub fn new_for_interp(profile: Profile) -> CodegenResult<Self> {
+        let mut gen = Self::new(profile)?;
         gen.capture = Some(Capture::default());
         Ok(gen)
     }
@@ -2707,8 +2708,7 @@ impl CodeGenerator {
             product.object.set_macho_build_version(version);
         }
 
-        // Emit DWARF debug info in debug builds
-        if self.build_mode == BuildMode::Debug {
+        if self.profile.debug_info {
             let resolved = crate::debug_info::resolve_debug_info(
                 &self.debug_srclocs, &product,
             );
@@ -2896,4 +2896,12 @@ pub fn program_fn_symbol(name: &str) -> String {
 /// undone, or the symbol itself for one C calls by name.
 pub fn program_fn_name(symbol: &str) -> &str {
     symbol.strip_prefix("rask_fn.").unwrap_or(symbol)
+}
+
+fn cranelift_opt_level(opt: OptLevel) -> &'static str {
+    match opt {
+        OptLevel::None => "none",
+        OptLevel::Speed => "speed",
+        OptLevel::Size => "speed_and_size",
+    }
 }

@@ -969,19 +969,16 @@ pub struct FeatureOption {
     pub deps: Vec<DepDecl>,
 }
 
-/// A build profile from the manifest's `[profiles]`.
-///
-/// ```rask
-/// profile "embedded" {
-///     inherits: "release"
-///     opt_level: "z"
-///     panic: "abort"
-/// }
-/// ```
-#[derive(Debug, Clone)]
+/// A build profile from the manifest's `[profiles]`, as written: an absent
+/// key comes from the parent (`struct.build/PR2`).
+#[derive(Debug, Clone, Default)]
 pub struct ProfileDecl {
     pub name: String,
-    pub settings: Vec<(String, String)>,
+    pub inherits: Option<String>,
+    pub opt_level: Option<crate::profile::OptLevel>,
+    pub debug_info: Option<bool>,
+    pub checks: Option<bool>,
+    pub strip: Option<bool>,
 }
 
 /// A dependency from one of the manifest's dependency tables.

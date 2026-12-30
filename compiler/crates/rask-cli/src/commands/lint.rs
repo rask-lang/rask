@@ -216,7 +216,7 @@ fn check(unit: &Path) -> Option<CheckResult> {
 /// The unit's check result, or the first error it stops on. `overlay`
 /// holds text to read in place of files on disk, by canonical path.
 fn check_reporting(unit: &Path, overlay: &HashMap<PathBuf, String>) -> Result<CheckResult, String> {
-    let config = crate::compiler_config(rask_compiler::CfgConfig::from_host("debug", vec![]));
+    let config = crate::compiler_config(rask_compiler::CfgConfig::from_host(&rask_ast::Profile::debug(), vec![]));
     let out = rask_compiler::check_file_with_sources(&unit.to_string_lossy(), &config, overlay);
     let first_error = out.diagnostics.iter()
         .find(|d| matches!(d.severity, rask_diagnostics::Severity::Error))

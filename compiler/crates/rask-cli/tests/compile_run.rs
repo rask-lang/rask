@@ -1110,6 +1110,109 @@ fn raw_pointer_null_checks_follow_build_mode_and_attributes() {
     assert!(!panicked(&debug_unchecked, "null pointer"), "{debug_unchecked:?}");
 }
 
+/// struct.build/PR1-PR4: a profile from the root's `[profiles]` builds into
+/// `build/<name>/` with its own keys over its parent's. `release-safe` keeps
+/// the pointer checks a release drops; `tiny` inherits that and strips the
+/// binary. `cfg.debug` follows the base, `cfg.profile` the name.
+#[test]
+fn declared_profiles_build_with_their_settings() {
+    let rask = rask_binary();
+    let dir = std::env::temp_dir()
+        .join(format!("rask_profiles_{}_{}", std::process::id(), next_tmp_id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("rask.toml"),
+        "schema = \"rask-package@3\"\n\n[package]\nname = \"prof\"\nversion = \"0.1.0\"\n\
+         description = \"profiles\"\nlicense = \"MIT\"\n\n\
+         [profiles.release-safe]\ninherits = \"release\"\nchecks = true\n\n\
+         [profiles.tiny]\ninherits = \"release-safe\"\nopt-level = \"size\"\nstrip = true\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.rk"),
+        "func read(p: *i64) -> i64 {\n    return unsafe { *p }\n}\n\n\
+         func main() {\n\
+         \x20   comptime if cfg.debug {\n        println(\"debug base\")\n    } else {\n        println(\"release base\")\n    }\n\
+         \x20   comptime if cfg.profile == \"tiny\" {\n        println(\"named tiny\")\n    }\n\
+         \x20   let zero: i64 = 0\n\
+         \x20   let null: *i64 = unsafe transmute(zero)\n\
+         \x20   println(\"{read(null)}\")\n}\n",
+    )
+    .unwrap();
+
+    let build = |profile: &str| {
+        let out = Command::new(&rask)
+            .args(["build", "--profile", profile])
+            .arg(&dir)
+            .env("RASK_RUNTIME_DIR", runtime_dir())
+            .output()
+            .expect("rask build");
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        (out.status.success(), text)
+    };
+    let run = |profile: &str| {
+        let ran = Command::new(dir.join("build").join(profile).join("prof")).output().expect("run");
+        format!("{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr))
+    };
+    // Section names, from the ELF section header string table. Enough to
+    // tell whether the link kept `.symtab` and `.debug_info`.
+    #[cfg(target_os = "linux")]
+    let sections = |profile: &str| {
+        let bytes = std::fs::read(dir.join("build").join(profile).join("prof")).unwrap();
+        let has = |name: &[u8]| bytes.windows(name.len()).any(|w| w == name);
+        (has(b"\0.symtab\0"), has(b"\0.debug_info\0"))
+    };
+
+    for profile in ["release", "release-safe", "tiny"] {
+        let (ok, text) = build(profile);
+        assert!(ok, "--profile {profile} failed:\n{text}");
+    }
+    let safe = run("release-safe");
+    assert!(safe.contains("release base"), "{safe}");
+    assert!(safe.contains("null pointer read"), "checks = true keeps the check:\n{safe}");
+    assert!(!run("release").contains("null pointer read"), "release drops it");
+    let tiny = run("tiny");
+    assert!(tiny.contains("named tiny"), "{tiny}");
+    assert!(tiny.contains("null pointer read"), "inherited from release-safe:\n{tiny}");
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(sections("release-safe"), (true, false), "symbols kept, no DWARF");
+        assert_eq!(sections("tiny"), (false, false), "strip = true");
+    }
+
+    let (ok, text) = build("ghost");
+    assert!(!ok);
+    assert!(text.contains("no profile `ghost`; pick one of `debug`, `release`, `release-safe`, `tiny`"), "{text}");
+
+    // A broken profile fails every build, used or not.
+    std::fs::write(
+        dir.join("rask.toml"),
+        "schema = \"rask-package@3\"\n\n[package]\nname = \"prof\"\nversion = \"0.1.0\"\n\
+         description = \"profiles\"\nlicense = \"MIT\"\n\n\
+         [profiles.a]\ninherits = \"b\"\n\n[profiles.b]\ninherits = \"a\"\n\n\
+         [profiles.release]\ninherits = \"debug\"\n",
+    )
+    .unwrap();
+    let (ok, text) = build("debug");
+    assert!(!ok);
+    assert!(text.contains("profiles inherit from each other in a circle"), "{text}");
+    assert!(text.contains("`release` is built in and inherits from nothing"), "{text}");
+
+    // A single file has no manifest, so only the built-ins.
+    let single = Command::new(&rask)
+        .args(["run", "--profile", "tiny"])
+        .arg(dir.join("main.rk"))
+        .env("RASK_RUNTIME_DIR", runtime_dir())
+        .output()
+        .expect("rask run");
+    let text = String::from_utf8_lossy(&single.stderr);
+    assert!(!single.status.success());
+    assert!(text.contains("no profile `tiny` for a single file"), "{text}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// mem.unsafe/PT7: a pointer from `as_ptr()` on a local `Vec`, `string` or
 /// array is checked against that local's storage in a debug build: in-bounds
 /// accesses (a string's terminator included) run, one past the end panics

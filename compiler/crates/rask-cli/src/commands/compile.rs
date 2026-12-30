@@ -2,7 +2,8 @@
 //! Emitting an object file through `rask_compiler::emit`, with its MIR
 //! diagnostics printed.
 
-use rask_compiler::emit::{BackEnd, BuildMode, Entry};
+use rask_ast::Profile;
+use rask_compiler::emit::{BackEnd, Entry};
 use rask_diagnostics::formatter::DiagnosticFormatter;
 
 /// Compile to `obj_path`, printing the MIR analyses' diagnostics. On failure
@@ -11,10 +12,10 @@ pub fn emit_object(
     input: &BackEnd,
     entry: &Entry,
     target: Option<&str>,
-    build_mode: BuildMode,
+    profile: &Profile,
     obj_path: &str,
 ) -> Result<(), Vec<String>> {
-    let emitted = rask_compiler::emit::emit(input, entry, target, build_mode, obj_path);
+    let emitted = rask_compiler::emit::emit(input, entry, target, profile, obj_path);
     if !emitted.diagnostics.is_empty() {
         let fmt = DiagnosticFormatter::new("").with_sources(input.sources);
         for d in &emitted.diagnostics {
@@ -34,7 +35,7 @@ pub fn emit_object(
 /// analyses' diagnostics. On failure the errors that aren't diagnostics come
 /// back.
 pub fn interp_program(input: &BackEnd, entry: &Entry) -> Result<&'static rask_miri::Program, Vec<String>> {
-    let (program, emitted) = rask_compiler::emit::emit_interp(input, entry, BuildMode::Debug);
+    let (program, emitted) = rask_compiler::emit::emit_interp(input, entry, &Profile::debug());
     if !emitted.diagnostics.is_empty() {
         let fmt = DiagnosticFormatter::new("").with_sources(input.sources);
         for d in &emitted.diagnostics {

@@ -32,7 +32,7 @@ use crate::comptime_eval::{
     no_constant_form, quota_of, targets, Target, DEFAULT_BRANCH_QUOTA,
 };
 use crate::comptime_read::{Side, Typed};
-use crate::emit::{BackEnd, BuildMode, Entry};
+use crate::emit::{BackEnd, Entry};
 use crate::{comptime_fn_decls, is_comptime_init};
 
 /// Interpreted frames deep a comptime run may go (CT29).
@@ -92,7 +92,7 @@ pub(crate) fn fold(
         package_modules,
         sources,
     };
-    let (interp, emitted) = crate::emit::emit_interp(&input, &Entry::Comptime, BuildMode::Debug);
+    let (interp, emitted) = crate::emit::emit_interp(&input, &Entry::Comptime, &rask_ast::Profile::debug());
     let failed = emitted.diagnostics.iter().any(|d| d.severity == rask_diagnostics::Severity::Error);
     diags.extend(emitted.diagnostics.into_iter().filter(|d| d.severity == rask_diagnostics::Severity::Error));
     let first = jobs.iter().find_map(|j| j.span()).unwrap_or(Span::new(0, 0));

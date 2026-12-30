@@ -195,32 +195,37 @@ FIX: Override in the root rask.toml:
 
 | Rule | Description |
 |------|-------------|
-| **PR1: Built-in** | `debug` and `release` are built-in profiles |
-| **PR2: Inheritance** | Custom profiles inherit from another via `inherits` |
-
-**Not implemented.** Custom profiles are specified but not built. The manifest
-loader checks every key below, and then nothing reads them. `--profile <name>` only
-picks the output directory (`build/<name>/`), and the build is a release build only
-when the name is literally `release`. So `[profiles.embedded]` with
-`inherits = "release"` currently produces a debug build. Tracked in #1933.
+| **PR1: Built-in** | `debug` and `release` are built in. A package may declare either to change its settings, without `inherits` |
+| **PR2: Inheritance** | Any other profile names its parent in `inherits`: `debug` (the default), `release` or another profile of the same package. A key the profile leaves out comes from the parent. An unknown parent or a circle is an error when the package builds |
+| **PR3: Base** | Every chain ends at `debug` or `release`, its base. A release-based build strips `test` blocks and leaves out `[dev-dependencies]` (`std.testing/T1`). `cfg.debug` is true for a debug-based build. Everything else is a key |
+| **PR4: Root only** | The manifest of the directory being built decides: the package, or the workspace root for a workspace. A member's or a dependency's `[profiles]` are unused |
 
 ```toml
 [profiles.embedded]
 inherits = "release"
-opt-level = "z"
-panic = "abort"
+opt-level = "size"
+strip = true
+
+[profiles.release-safe]
+inherits = "release"
+checks = true
 ```
 
-| Key | Type | Values |
-|-----|------|--------|
-| `inherits` | string | Profile name |
-| `opt-level` | string | `"0"`-`"3"`, `"s"`, `"z"` |
-| `debug-info` | bool | Include debug symbols |
-| `overflow-checks` | bool | Runtime integer overflow checks |
-| `lto` | string | `"off"`, `"thin"`, `"fat"` |
-| `codegen-units` | int | 1-256 |
-| `strip` | bool | Strip debug symbols |
-| `panic` | string | `"unwind"`, `"abort"` |
+| Key | Type | Values | `debug` | `release` |
+|-----|------|--------|---------|-----------|
+| `inherits` | string | Profile name | | |
+| `opt-level` | string | `"none"`, `"speed"`, `"size"` | `"none"` | `"speed"` |
+| `debug-info` | bool | DWARF for the program and the runtime | `true` | `false` |
+| `checks` | bool | The debug checks: unsafe pointer checks (`mem.unsafe`) and the C runtime's assertions | `true` | `false` |
+| `strip` | bool | Strip the symbol table from the binary | `false` | `false` |
+
+`opt-level` applies to the program, the C runtime and a build script's `compile_c` alike: `none` is Cranelift's `none` and `-O0`, `speed` is `speed` and `-O2`, `size` is `speed_and_size` and `-Os`. `compile_c` puts those flags, and `-g` with `debug-info`, ahead of the package's own (`ctx.profile.cflags()` gives them to a script that runs `cc` itself). `compile_rust` builds with `--release` unless it is `none`.
+
+`rask build --profile embedded` and `rask run --profile embedded` build into `build/embedded/`. `rask test` always builds `debug`, as the root declares it. The profile's name is `cfg.profile`; a library that asks whether it is in a release build tests `!cfg.debug`, since the root may name its profiles anything.
+
+I left out four keys other build systems have. `overflow-checks` would contradict `type.overflow/OV4`, which keeps overflow the same in every build. `lto` and `codegen-units` have nothing to act on: Cranelift writes one object per package and there's no link-time optimiser behind it. `panic = "abort"` waits on the bare-metal mode (`analysis.bare-metal`); `ctrl.panic` keeps unwind semantics either way.
+
+Release 3 of the `rask-package` schema removed those four, so an older manifest that sets one still loads and the value is dropped. It did nothing then either. The old numbered `opt-level` values become `"0"` → `none`, `"1"`, `"2"`, `"3"` → `speed`, `"s"`, `"z"` → `size`; going back down, `speed` is `"2"` and `size` is `"s"`.
 
 ## Build Scripts
 
@@ -258,6 +263,10 @@ struct BuildContext {
 struct ProfileInfo {
     public name: string
     public release: bool
+    public opt_level: string
+    public debug_info: bool
+    public checks: bool
+    public strip: bool
 }
 
 struct Target {
@@ -279,7 +288,7 @@ struct RustCrateOptions {
 }
 ```
 
-`arch`, `os` and `env` are spelled as `cfg.arch`, `cfg.os` and `cfg.env` are (`env` is `gnu`, `musl`, `msvc` or `unknown`); `triple` is the full one, for tools that want it. `features` holds the names this build enabled, defaults included. `ProfileInfo` is the profile's name and whether it is the release build, which is all the compiler goes by until `[profiles.*]` settings are applied (#1933).
+`arch`, `os` and `env` are spelled as `cfg.arch`, `cfg.os` and `cfg.env` are (`env` is `gnu`, `musl`, `msvc` or `unknown`); `triple` is the full one, for tools that want it. `features` holds the names this build enabled, defaults included. `ProfileInfo` is the resolved profile: its name, whether its base is `release` (PR3), and every key, with `opt_level` spelled as in the manifest.
 
 `CompileOptions.sources` are relative to the package; a `*` in the last part matches any run of characters (`"vendor/zlib/*.c"`), and a pattern that matches nothing is an error. Each `include` becomes a `-I`.
 
@@ -450,7 +459,7 @@ All commands live under the `rask` binary. No separate tools.
 |---------|-------------|
 | `rask build` | Build current package (debug profile) |
 | `rask build --release` | Build with release profile |
-| `rask build --profile <name>` | Build with custom profile (not implemented: only picks the output directory) |
+| `rask build --profile <name>` | Build with a profile from `[profiles]` (PR2); `rask run` takes it too |
 | `rask build --target <triple>` | Cross-compile |
 | `rask run [file] [-- args]` | Build and execute |
 | `rask test [filter]` | Build and run tests |
@@ -862,6 +871,7 @@ func build(ctx: BuildContext) -> void or Error {
 | `rask targets` (XT9) | Implemented |
 | `rask watch` (WA1-WA8) | Implemented |
 | CLI flags: --release, --target, --verbose (CL1-CL4) | Implemented |
+| Profiles (PR1-PR4) | Implemented |
 | Remote registry (RG1-RG4) | Implemented |
 | Vendoring (VD1-VD5) | Implemented |
 | Workspaces (WS1-WS3) | Implemented |

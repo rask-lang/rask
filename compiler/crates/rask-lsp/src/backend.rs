@@ -218,7 +218,7 @@ pub(crate) fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOut
     // decls flow through resolve/typecheck so hover still works.
 
     // --- Build configuration into `comptime` code (CC1) ---
-    let cfg = rask_compiler::CfgConfig::from_host("debug", vec![]);
+    let cfg = rask_compiler::CfgConfig::from_host(&rask_ast::Profile::debug(), vec![]);
     rask_compiler::apply_cfg(&mut parse_result.decls, &cfg);
 
     // --- Desugar (operators + default/named args) ---

@@ -153,6 +153,7 @@ pub fn print_run_help() {
     println!("  {}    Use the interpreter instead of compiling", output::arg("--interp"));
     println!("  {}    Compile and run natively (the default; can't go with --interp)", output::arg("--native"));
     println!("  {}   Build in release mode", output::arg("--release"));
+    println!("  {} {}  A profile from the manifest's [profiles] (a directory only)", output::arg("--profile"), output::arg("<name>"));
     println!("  {}   Verbose output", output::arg("--verbose"));
     println!("  {}        Output diagnostics as structured JSON", output::arg("--json"));
     println!("  {}             Pass arguments to the program (after --)", output::arg("--"));
@@ -228,7 +229,7 @@ pub fn print_build_help() {
     println!();
     println!("{}", output::section_header("Options:"));
     println!("  {}          Build with release profile", output::arg("--release"));
-    println!("  {} {}  Custom profile (not implemented: only picks the output directory)", output::arg("--profile"), output::arg("<name>"));
+    println!("  {} {}  Build with a profile from the manifest's [profiles]", output::arg("--profile"), output::arg("<name>"));
     println!("  {} {} Cross-compile for target", output::arg("--target"), output::arg("<triple>"));
     println!("  {}           Bypass all caching (build script + compilation)", output::arg("--force"));
     println!("  {} Leave out features marked `default: true`", output::arg("--no-default-features"));

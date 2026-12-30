@@ -199,7 +199,7 @@ fn first_failing_stage(code: &str) -> Option<FailStage> {
 /// diagnostic with the pass that raised it, which is what a `compile-fail`
 /// block names.
 fn check_front_end(code: &str) -> Result<(), (FailStage, String)> {
-    let config = rask_compiler::CompilerConfig::new(rask_compiler::CfgConfig::from_host("debug", vec![]));
+    let config = rask_compiler::CompilerConfig::new(rask_compiler::CfgConfig::from_host(&rask_ast::Profile::debug(), vec![]));
     let out = rask_compiler::check_source("<spec block>", code, &config);
     let errors: Vec<&rask_diagnostics::Diagnostic> = out
         .diagnostics
