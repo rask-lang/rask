@@ -662,8 +662,10 @@ fn add_claims_package(
 ) -> Option<ClaimsPackage> {
     let mut prepared = prepared;
     let root_id = prepared.root_id;
+    let claims_dir = prepared.registry.get(root_id).map(|p| p.root_dir.clone()).unwrap_or_default();
     let claims_id = match prepared.registry.add_source_package(
         &format!("{root_name}_claims"),
+        claims_dir,
         claim_sources
             .iter()
             .cloned()

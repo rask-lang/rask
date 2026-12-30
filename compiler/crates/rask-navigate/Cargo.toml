@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: (MIT OR Apache-2.0)
+[package]
+name = "rask-navigate"
+version.workspace = true
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+rask-ast = { path = "../rask-ast" }
+rask-check = { path = "../rask-check" }
+rask-compiler = { path = "../rask-compiler" }
+rask-resolve = { path = "../rask-resolve" }
+rask-types = { path = "../rask-types" }
