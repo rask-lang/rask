@@ -170,9 +170,11 @@ void rask_shared_drop_i64(int64_t shared) {
 
 // ─── Staged access (conc.sync/ST1–ST4) ─────────────────────
 //
-// `with box.staged() as v { … }` binds a working copy under the exclusive lock.
-// Every non-panic exit commits it as one move (ST2); unwinding discards it (ST3),
-// so a panic between two field writes leaves survivors the last committed state
+// `with box.staged() as v { … }` binds a working copy under the exclusive lock:
+// a clone of the payload, so the body's writes and replacements touch nothing
+// the box holds (ST1). Every non-panic exit commits it as one move, releasing
+// the value it replaces (ST2); unwinding releases the copy instead (ST3), so a
+// panic between two field writes leaves survivors the last committed state
 // rather than a half-written one.
 //
 // The commit/discard split rides the machinery already here: codegen schedules
@@ -189,6 +191,7 @@ typedef struct StagedFrame {
     int64_t             handle;   // the box, as codegen names it
     void               *scratch;  // the working copy
     void               *payload;  // where a commit puts it back
+    const RaskElemStrs *owned;    // what a payload owns, to clone and release
     int64_t             size;
     struct StagedFrame *next;
 } StagedFrame;
@@ -203,20 +206,22 @@ void *rask_staged_stack_swap(void *head) {
     return old;
 }
 
-// Copy the payload aside and hand back the copy's address. The caller has
+// Clone the payload aside and hand back the copy's address. The caller has
 // already taken the lock.
-static int64_t staged_begin(int64_t handle, void *payload, int64_t size, int64_t align,
-                            RaskReleaseFn discard) {
+static int64_t staged_begin(int64_t handle, void *payload, const RaskElemStrs *owned,
+                            int64_t size, int64_t align, RaskReleaseFn discard) {
     StagedFrame *f = (StagedFrame *)malloc(sizeof(StagedFrame));
     void *scratch = rask_alloc_aligned(size, align);
     if (!f || !scratch) {
         rask_panic("out of memory staging a locked value");
     }
     memcpy(scratch, payload, (size_t)size);
+    rask_owned_retain_all((char *)scratch, owned->offsets, owned->count);
     *f = (StagedFrame){
         .handle = handle,
         .scratch = scratch,
         .payload = payload,
+        .owned = owned,
         .size = size,
         .next = tl_staged,
     };
@@ -246,22 +251,25 @@ static void staged_free(StagedFrame *f) {
     free(f);
 }
 
-// ST2: commit the copy as one move, then release. `rask_access_pop` cancels the
-// discard this box registered — the block exited the ordinary way.
+// ST2: release the value the copy replaces, move the copy in, then unlock.
+// `rask_access_pop` cancels the discard this box registered — the block exited
+// the ordinary way.
 static int staged_commit(int64_t handle) {
     StagedFrame *f = staged_take(handle);
     if (!f) return 0;
+    rask_owned_release_all((char *)f->payload, f->owned->offsets, f->owned->count);
     memcpy(f->payload, f->scratch, (size_t)f->size);
     staged_free(f);
     rask_access_pop(handle);
     return 1;
 }
 
-// ST3: drop the copy uncommitted. Reached from the unwind drain, so the access
-// entry is already gone.
+// ST3: release the copy uncommitted. Reached from the unwind drain, so the
+// access entry is already gone.
 static int staged_abandon(int64_t handle) {
     StagedFrame *f = staged_take(handle);
     if (!f) return 0;
+    rask_owned_release_all((char *)f->scratch, f->owned->offsets, f->owned->count);
     staged_free(f);
     return 1;
 }
@@ -276,7 +284,7 @@ void rask_mutex_staged_discard(int64_t mutex) {
 int64_t rask_mutex_staged_acquire(int64_t mutex) {
     RaskMutex *m = (RaskMutex *)(intptr_t)mutex;
     user_lock(&m->lock, "Mutex lock");
-    return staged_begin(mutex, m->data, m->data_size, m->data_align, rask_mutex_staged_discard);
+    return staged_begin(mutex, m->data, &m->payload, m->data_size, m->data_align, rask_mutex_staged_discard);
 }
 
 // The working copy's address, for a word-sized payload codegen loaded into a
@@ -308,7 +316,7 @@ void rask_shared_staged_discard(int64_t shared) {
 int64_t rask_shared_staged_acquire(int64_t shared) {
     RaskShared *s = (RaskShared *)(intptr_t)shared;
     user_wrlock(&s->lock, "Shared write");
-    return staged_begin(shared, s->data, s->data_size, s->data_align, rask_shared_staged_discard);
+    return staged_begin(shared, s->data, &s->payload, s->data_size, s->data_align, rask_shared_staged_discard);
 }
 
 int64_t rask_shared_staged_data(int64_t shared) {

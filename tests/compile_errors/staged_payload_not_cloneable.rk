@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// conc.sync/ST1: `staged()` edits a clone taken at entry. A payload holding a
+// rack or a resource has no clone, so the copy would share it and the commit
+// would free it under the copy. Plain payloads below must compile.
+
+import sync.Shared
+import memory.Rack
+
+struct Node {
+    v: i64
+}
+
+struct World {
+    nodes: Rack<Node>
+    tick: i64
+}
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) {}
+}
+
+struct Plain {
+    tags: Vec<string>
+    tick: i64
+}
+
+func main() {
+    let w = Shared.mutex(World(nodes: Rack.new(), tick: 0))
+    // ERROR: a `Rack` can't be cloned [E1031]
+    with w.staged() as x {
+        x.tick += 1
+    }
+    let c = Shared.mutex(Conn(id: 1))
+    ensure c.take().close()
+    // ERROR: nor can a resource [E1031]
+    with c.staged() as k {
+        k.id = 2
+    }
+    let p = Shared.mutex(Plain(tags: ["a"], tick: 0))
+    with p.staged() as x {
+        x.tick += 1
+        x.tags.push("b")
+    }
+    with w.write() as x {
+        x.tick += 1
+    }
+}

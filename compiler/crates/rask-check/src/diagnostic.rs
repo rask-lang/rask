@@ -1981,6 +1981,15 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("staged access exists to make a multi-field update atomic against a panic that other tasks would observe. Under `Local` there is no other task to observe it, so the clone buys nothing and costs a copy [conc.sync/ST3a]")
             }
 
+            StagedNotCloneable { name, payload, span } => {
+                Diagnostic::error(format!("`staged()` needs a payload it can copy, and `{}` can't be cloned", payload))
+                    .with_code("E1031")
+                    .with_primary(*span, format!("this would work on a copy of `{}`'s payload", name))
+                    .with_help(format!("use `with {}.write() as …`, which edits the payload where it sits", name))
+                    .with_fix(format!("with {}.write() as …", name))
+                    .with_why("staged access edits a clone taken when the block starts and moves it in when the block exits, so a panic leaves the original untouched. A value holding a rack, a file or a resource has no clone: the copy would share it, and the commit would free it under the copy [conc.sync/ST1]")
+            }
+
             BareSharedWith { name, binding, span } => {
                 Diagnostic::error(format!("`with {} as {}` doesn't say which lock", name, binding))
                     .with_code("E0839")

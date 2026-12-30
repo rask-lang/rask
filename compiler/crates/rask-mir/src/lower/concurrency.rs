@@ -239,7 +239,6 @@ impl<'a> MirLowerer<'a> {
         &mut self,
         object: &Expr,
         binding: &rask_ast::expr::WithBinding,
-        in_place: bool,
         read_only: bool,
         body: &[rask_ast::stmt::Stmt],
         syms: &BoxWithSyms,
@@ -281,10 +280,11 @@ impl<'a> MirLowerer<'a> {
         let depth = self.ensure_stack.len();
         self.push_guard_cleanup(&box_op, syms);
 
-        // `read` and `write` bind the payload where it sits, so the box still
-        // owns it and the body may not give it away. `staged` binds a copy.
+        // `read` and `write` bind the payload where it sits, and `staged` the
+        // working copy the exit commits back into it. Either way the box owns
+        // what `x` is, so the body may not give it away.
         let hold = match &box_op {
-            MirOperand::Local(b) if in_place => Some(self.builder.open_hold(
+            MirOperand::Local(b) => Some(self.builder.open_hold(
                 *b,
                 None,
                 Self::held_name(object),

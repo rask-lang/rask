@@ -6749,7 +6749,7 @@ impl<'a> MirLowerer<'a> {
                             } else {
                                 strategy.with_syms(method == "write")
                             };
-                            return self.lower_box_with_block(object, binding, method != "staged", method == "read", body, &syms);
+                            return self.lower_box_with_block(object, binding, method == "read", body, &syms);
                         }
                     }
                 }

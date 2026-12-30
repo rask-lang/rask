@@ -733,6 +733,14 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// conc.sync/ST1: `staged()` on a payload that can't be cloned.
+    #[error("`staged()` needs a payload it can copy")]
+    StagedNotCloneable {
+        name: String,
+        payload: String,
+        span: Span,
+    },
+
     /// conc.sync/R4: bare `with shared as v` — the lock has to be named.
     #[error("`with {name} as {binding}` doesn't say which lock")]
     BareSharedWith {
@@ -2870,6 +2878,7 @@ impl TypeError {
             | WithGuardEscapes { .. }
             | BareSharedWith { .. }
             | StagedOnLocal { .. }
+            | StagedNotCloneable { .. }
             | StagedOutsideWith { .. }
             | TornLockUpdate { .. }
             | UnreachableCode { .. }
