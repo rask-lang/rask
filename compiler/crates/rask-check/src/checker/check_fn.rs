@@ -95,6 +95,15 @@ impl TypeChecker {
     pub(super) fn check_fn(&mut self, f: &FnDecl) {
         // The type parameters of the type a method is for, already in scope.
         let owner = self.types.type_params_in_scope();
+        // A stdlib interface's default copied into a program type is the
+        // stdlib's code, written against the stdlib's names (#1624).
+        self.with_fn_type_params(f, |this| this.in_code_at(f.span, |this| this.check_fn_scoped(f, &owner)));
+    }
+
+    /// Run `body` with `f`'s own type parameters in scope, the ones its
+    /// `<…>` declares and the single letters its signature implies, on top
+    /// of whatever encloses it.
+    pub(super) fn with_fn_type_params<R>(&mut self, f: &FnDecl, body: impl FnOnce(&mut Self) -> R) -> R {
         let declared: Vec<String> = f.type_params.iter().map(|tp| tp.name.clone()).collect();
         let implied: Vec<String> = rask_ast::type_params::signature_type_param_names(f)
             .into_iter()
@@ -102,10 +111,9 @@ impl TypeChecker {
             .collect();
         let outer = self.types.push_type_params(declared);
         let _ = self.types.push_implied_type_params(implied);
-        // A stdlib interface's default copied into a program type is the
-        // stdlib's code, written against the stdlib's names (#1624).
-        self.in_code_at(f.span, |this| this.check_fn_scoped(f, &owner));
+        let out = body(self);
         self.types.pop_type_params(outer);
+        out
     }
 
     fn check_fn_scoped(&mut self, f: &FnDecl, owner: &[String]) {

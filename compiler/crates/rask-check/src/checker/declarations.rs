@@ -389,7 +389,11 @@ impl TypeChecker {
         self.write_derived_methods();
 
         // GC1/GC2: Pre-register type vars for functions with inferred params/returns
-        self.per_decl(decls, Self::pre_register_inferred_fns);
+        // A method's signature may name its type's parameters.
+        self.per_decl(decls, |this, decls| {
+            let params = decls.iter().flat_map(|d| owner_type_params(&d.kind, &this.types)).collect();
+            this.with_type_params(params, |this| this.pre_register_inferred_fns(decls))
+        });
     }
 
     /// Re-resolve a struct's fields or an enum's payloads now that every
@@ -709,7 +713,15 @@ impl TypeChecker {
 
     /// The signature of a function whose parameter or return types are
     /// left to inference: a fresh variable for each one not written.
+    ///
+    /// The written parts are read with the function's own type parameters
+    /// in scope: `[i64; N]` under `comptime N` is an array of `N`, not an
+    /// unknown length, and a call binds `N` from its argument.
     pub(super) fn inferred_fn_signature(&mut self, f: &FnDecl) -> (Vec<(String, Type)>, Type) {
+        self.with_fn_type_params(f, |this| this.inferred_fn_signature_scoped(f))
+    }
+
+    fn inferred_fn_signature_scoped(&mut self, f: &FnDecl) -> (Vec<(String, Type)>, Type) {
         let inferred_error_ok = match &f.ret_ty {
             Some(TypeExpr::Result { ok, err }) if err.is_name("_") => Some(ok.as_ref()),
             _ => None,
