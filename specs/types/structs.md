@@ -320,10 +320,20 @@ struct Marker {}
 | (default) | `@layout(Rask)` — compiler reorders fields for minimal padding. User writes logical order; compiler uses optimal physical order |
 | `@layout(C)` | C layout rules: declaration order, C alignment, no reordering. Required for FFI structs |
 | `@packed` | Remove padding: fields back to back in declaration order, alignment 1. Field reads may be unaligned |
-| `@align(N)` | Minimum alignment of N bytes, a power of two up to 2^29. The size rounds up to a multiple of N, and a struct holding one is aligned to N too. Every place the value lives honours it: frame slots, `Vec`/`Map` buffers, `Heap`, rack nodes, `Shared` payloads, closure environments, interface boxes. Can't be combined with `@packed` |
+| `@align(N)` | Minimum alignment of N bytes, a power of two up to 2^29. The size rounds up to a multiple of N, and a struct holding one is aligned to N too. Every place the value lives honours it: frame slots, `Vec`/`Map` buffers, `Heap`, rack nodes, `Shared` payloads, closure environments, interface boxes. With `@packed` the fields stay back to back and only the struct's alignment and tail padding change, as C's `packed, aligned(N)` does |
+| `@align(N)` on a field | Only in a `@layout(C)` struct, C's `aligned(N)` on a member. The field starts at a multiple of N: its alignment is the larger of N and what it would have anyway (1 under `@packed`), so in a packed struct it can lower one too. The struct is aligned to N at least, and its size rounds up to that. Not on a bitfield, which shares its unit with its neighbours. Any other struct refuses it: the attribute means what C's member alignment means, and only C's layout says what that is |
 | `@binary` | Binary wire format (see [Binary Structs](binary.md)) |
 
 The default `@layout(Rask)` means users don't think about field ordering for performance. The compiler sorts fields largest-alignment-first to minimize padding. Since field access is by name, reordering has no semantic effect.
+
+<!-- test: parse -->
+```rask
+@layout(C)
+struct Request {
+    tag: u8
+    @align(16) payload: u64     // offset 16; Request is 32 bytes, aligned to 16
+}
+```
 
 IDE shows actual memory layout (field offsets, total size, padding) on hover over a struct definition.
 

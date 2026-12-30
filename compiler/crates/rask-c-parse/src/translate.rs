@@ -665,6 +665,9 @@ extern \"C\" func {}({}) -> _\n", d.text.trim(), attr, d.name, ps.join(", "))
             if let Some(w) = f.bit_width {
                 out.push_str(&format!("@bits({}) ", w));
             }
+            if let Some(n) = f.align {
+                out.push_str(&format!("@align({}) ", n));
+            }
             out.push_str(&format!("public {}: {}\n", n, self.ty(&f.ty)));
         }
         out.push_str("}\n");

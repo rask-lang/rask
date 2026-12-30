@@ -929,6 +929,15 @@ fn struct_layout(
             field.3 = 1;
         }
     }
+    // A field's `@align(N)` starts it at a multiple of N, packed or not, as
+    // C's `aligned(N)` on a member does. Only `@layout(C)` takes it.
+    if c_layout {
+        for field in &mut resolved {
+            if let Ok(Some(n)) = rask_ast::attr::field_align(&field.4.attrs) {
+                field.3 = field.3.max(n);
+            }
+        }
+    }
 
     // S1/L4: Default @layout(Rask) reorders by alignment (largest first).
     // Stable sort preserves source order for fields with equal alignment.

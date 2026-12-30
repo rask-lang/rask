@@ -23,13 +23,6 @@ struct Named {
     x: u8
 }
 
-// ERROR[E0923]: packed means alignment 1
-@packed
-@align(8)
-struct Both {
-    x: u8
-}
-
 // ERROR[E0923]: `@packed` takes no arguments
 @packed(2)
 struct PackedTwo {
@@ -41,6 +34,26 @@ struct PackedTwo {
 enum Colour {
     Red
     Blue
+}
+
+// ERROR[E0923]: needs `@layout(C)`
+struct Loose {
+    tag: u8
+    @align(16) data: u64
+}
+
+// ERROR[E0923]: a field's alignment is a power of two too
+@layout(C)
+struct OddField {
+    tag: u8
+    @align(3) data: u64
+}
+
+// ERROR[E0923]: a bitfield shares its unit
+@layout(C)
+struct AlignedBits {
+    tag: u8
+    @bits(3) @align(4) flags: u32
 }
 
 func main() {}

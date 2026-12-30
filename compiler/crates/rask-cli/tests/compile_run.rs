@@ -12150,8 +12150,8 @@ fn a_large_c_struct_goes_by_value_on_both_backends() {
 
 /// C's `aligned(16)` and `packed` reach Rask's layout, so a struct with
 /// either crosses by value where C puts it: an aligned one at a 16-byte
-/// stack offset, both ways, and a packed one through memory. One whose
-/// layout Rask can't write is opaque (#3085).
+/// stack offset, both ways, and a packed one through memory (#3085). An
+/// aligned member becomes an aligned field, packed struct or not.
 #[test]
 fn c_layout_attributes_cross_by_value_on_both_backends() {
     let dir = temp_project(
@@ -12172,11 +12172,17 @@ fn c_layout_attributes_cross_by_value_on_both_backends() {
                  static inline long pkx(struct pk p) { return p.x; }\n\
                  static inline long pksize(void) { return sizeof(struct pk); }\n\
                  struct fa { char c; _Alignas(16) long x; };\n\
-                 static inline struct fa *mkfa(void) { static struct fa f = { 'a', 9 }; return &f; }\n",
+                 static inline struct fa mkfa(long x) { struct fa f = { 'a', x }; return f; }\n\
+                 static inline long fax(struct fa f) { return f.x; }\n\
+                 static inline long fasize(void) { return sizeof(struct fa); }\n\
+                 struct __attribute__((packed)) pa { char c; int i __attribute__((aligned(2))); long z; };\n\
+                 static inline struct pa mkpa(int i) { struct pa p = { 'a', i, 7 }; return p; }\n\
+                 static inline long paz(struct pa p) { return p.i + p.z; }\n\
+                 static inline long pasize(void) { return sizeof(struct pa); }\n",
             ),
             (
                 "main.rk",
-                "import c \"pa/s.h\"\n\n\
+                "import c \"pa/s.h\"\nimport reflect\n\n\
                  extern \"C\" func mix_back(p1: c_long, p2: c_long, p3: c_long, p4: c_long, p5: c_long, p6: c_long, p7: c_long, s: c.Al16) -> c_long {\n\
                  \x20   return p7 + s.a + s.b * 10 + s.c * 100\n\
                  }\n\n\
@@ -12186,8 +12192,10 @@ fn c_layout_attributes_cross_by_value_on_both_backends() {
                  \x20   println(\"back {unsafe c.call_with(mix_back, 1)}\")\n\
                  \x20   let p = unsafe c.mkpk(42)\n\
                  \x20   println(\"packed {p.x} {unsafe c.pkx(p)} {unsafe c.pksize()}\")\n\
-                 \x20   let f = unsafe c.mkfa()\n\
-                 \x20   println(\"opaque {f is none}\")\n\
+                 \x20   let f = unsafe c.mkfa(9)\n\
+                 \x20   println(\"field {f.x} {unsafe c.fax(f)} {unsafe c.fasize()} {reflect.size_of<c.Fa>()}\")\n\
+                 \x20   let q = unsafe c.mkpa(5)\n\
+                 \x20   println(\"packed field {q.i} {q.z} {unsafe c.paz(q)} {unsafe c.pasize()} {reflect.size_of<c.Pa>()}\")\n\
                  }\n",
             ),
         ],
@@ -12195,7 +12203,7 @@ fn c_layout_attributes_cross_by_value_on_both_backends() {
     for mode in ["--native", "--interp"] {
         let (out, ok) = run_project(mode, &dir);
         assert!(ok, "{mode}: {out}");
-        for want in ["there 328", "back 328", "packed 42 42 9", "opaque false"] {
+        for want in ["there 328", "back 328", "packed 42 42 9", "field 9 9 32 32", "packed field 5 7 12 14 14"] {
             assert!(out.contains(want), "{mode}: no `{want}` in {out}");
         }
     }

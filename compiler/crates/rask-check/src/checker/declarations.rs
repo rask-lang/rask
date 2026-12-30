@@ -2309,6 +2309,7 @@ impl TypeChecker {
     fn check_bitfields(&mut self, s: &StructDecl) {
         let c_layout = s.attrs.iter().any(|a| a.is("layout") && a.positional().and_then(|v| v.ident()) == Some("C"));
         for f in &s.fields {
+            self.check_field_align(f, c_layout, &s.name);
             let Some(a) = f.attrs.iter().find(|a| a.is("bits")) else { continue };
             let width = rask_layout::bit_width(&f.attrs);
             let ty = resolve_type_expr(&f.ty, &self.types).unwrap_or(Type::Error);
@@ -2338,6 +2339,27 @@ impl TypeChecker {
             if let Some(problem) = problem {
                 self.errors.push(TypeError::LayoutAttribute { problem, span: a.span });
             }
+        }
+    }
+
+    /// A field's `@align(N)` is C's `aligned(N)` on a member (type.structs).
+    /// A Rask-layout struct reorders its fields, so there's no fixed place
+    /// for N to round; a bitfield shares its unit with its neighbours, so
+    /// it has no start of its own.
+    fn check_field_align(&mut self, f: &rask_ast::decl::Field, c_layout: bool, owner: &str) {
+        let Some(a) = f.attrs.iter().find(|a| a.is("align")) else { return };
+        let problem = match rask_ast::attr::field_align(&f.attrs) {
+            Err((_, problem)) => Some(problem),
+            Ok(_) if !c_layout => Some(format!(
+                "a field's `@align` is C's `aligned(N)` on a member, so `{owner}` needs `@layout(C)`"
+            )),
+            Ok(_) if f.attrs.iter().any(|b| b.is("bits")) => {
+                Some(format!("`{}` is a bitfield, which shares its storage and so can't be aligned on its own", f.name))
+            }
+            Ok(_) => None,
+        };
+        if let Some(problem) = problem {
+            self.errors.push(TypeError::LayoutAttribute { problem, span: a.span });
         }
     }
 

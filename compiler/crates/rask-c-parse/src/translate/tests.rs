@@ -182,13 +182,33 @@ fn layout_attributes_carry_over_or_make_the_type_opaque() {
     has(&out, "@layout(C)\n@align(32)\n@c_name(\"Wide\"");
     // An alignment a field has anyway changes nothing.
     has(&out, "@layout(C)\n@c_name(\"struct ok\", header: \"lib.h\")\npublic struct Ok {");
-    has(&out, "// skipped `fa`: its layout: a field aligned to 16 bytes");
-    has(&out, "extern \"C\" struct Fa\n");
+    // A field aligned past its type says so on the field.
+    has(&out, "public struct Fa {\n    public c: c_char\n    @align(16) public x: c_long\n}");
     has(&out, "// skipped `ua`: its layout: a union with its own alignment");
-    has(&out, "// skipped `both`");
-    // By value it can't cross; by pointer it can.
-    has(&out, "// skipped `sink`: it passes `Fa` by value, whose layout Rask can't write");
+    // Packed and aligned: fields back to back, the struct aligned to 4.
+    has(&out, "@layout(C)\n@packed\n@align(4)\n@c_name(\"struct both\"");
+    has(&out, "func sink(f: Fa) -> c_long");
     has(&out, "func keep(f: *Fa?) -> c_long");
+}
+
+/// A member's `aligned(N)` becomes the field's `@align(N)` where it moves
+/// the field: past its type's alignment, or anywhere in a packed struct.
+/// A union field or a bitfield can't take one, so those stay opaque.
+#[test]
+fn an_aligned_member_becomes_an_aligned_field() {
+    let out = bind(
+        "struct __attribute__((packed)) pa { char c; int i __attribute__((aligned(2))); };
+         struct two { char c; int a, b __attribute__((aligned(8))); };
+         struct all { char c; int __attribute__((aligned(8))) a, b; };
+         union uf { char c; int i __attribute__((aligned(16))); };
+         struct bf { char c; int b : 3 __attribute__((aligned(8))); };",
+    );
+    has(&out, "@packed\n@c_name(\"struct pa\", header: \"lib.h\")\npublic struct Pa {\n    public c: c_char\n    @align(2) public i: c_int\n}");
+    // After a declarator it's that one's; before the first, every one's.
+    has(&out, "public struct Two {\n    public c: c_char\n    public a: c_int\n    @align(8) public b: c_int\n}");
+    has(&out, "public struct All {\n    public c: c_char\n    @align(8) public a: c_int\n    @align(8) public b: c_int\n}");
+    has(&out, "// skipped `uf`: its layout: a union field aligned to 16 bytes");
+    has(&out, "// skipped `bf`: its layout: a bitfield aligned to 8 bytes");
 }
 
 /// A Rask alias is its target exactly, so a typedef aligned differently is
