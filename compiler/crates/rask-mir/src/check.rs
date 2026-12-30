@@ -478,6 +478,9 @@ pub enum Finding {
     /// A value that holds a link, a `Local` box or a `@local` value is
     /// converted to `any interface`, which may cross tasks.
     TaskBoundBoxed { interface: String, var: crate::TaskBoundVar, at: Span },
+    /// A value that has to be consumed converted to an `any I`, whose
+    /// release would drop it unconsumed.
+    LinearBoxed { interface: String, ty: String, at: Span },
 }
 
 /// How a body deletes rack nodes its caller never named.
@@ -485,8 +488,9 @@ pub enum Finding {
 pub enum UnnamedDelete {
     /// A `delete` of a link this body can't vouch for.
     Delete,
-    /// A `clear`.
-    Clear,
+    /// A call that drops nodes or racks without naming them, by the name
+    /// the program wrote (`clear`, `remove_where`).
+    Dropped(String),
     /// A link this body derived, handed to a call that consumes it.
     Consumed(String),
     /// The rack handed to a `deleting` parameter.
@@ -2811,6 +2815,7 @@ fn check_moves(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> V
         | Finding::NodeWriteNeedsWritableRack { at, .. }
         | Finding::TaskBoundSent { at, .. }
         | Finding::TaskBoundBoxed { at, .. }
+        | Finding::LinearBoxed { at, .. }
         | Finding::PointedAtGiven { at, .. }
         | Finding::PointedAtChanged { at, .. }
         | Finding::OutlivesLimit { at, .. } => (at.start, 0),

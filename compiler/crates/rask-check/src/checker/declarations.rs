@@ -1995,24 +1995,59 @@ impl TypeChecker {
         // The later block's method is filed under a name of its own, so each
         // body has one symbol on every backend; a call picks the block whose
         // header its receiver fits (`resolve_method`).
+        //
+        // Only headers that can't fit one instance may do that. `Opt<T>` and
+        // `Opt<string>` both fit an `Opt<string>`, so the two `greet`s are two
+        // definitions of one method there: E0898, as for two blocks with one
+        // header (MN2). A call used to take whichever block it found first and
+        // the other body never ran (#2590).
         let mut new_methods = new_methods;
         if interface.is_none() && !header_args.is_empty() {
-            let existing: Vec<(String, Vec<TypeExpr>)> = match self.types.get(type_id) {
+            let existing: Vec<MethodSig> = match self.types.get(type_id) {
                 Some(TypeDef::Struct { methods, .. })
                 | Some(TypeDef::Enum { methods, .. })
-                | Some(TypeDef::NominalAlias { methods, .. }) => {
-                    methods.iter().map(|m| (m.name.clone(), m.owner_patterns.clone())).collect()
-                }
+                | Some(TypeDef::NominalAlias { methods, .. }) => methods.clone(),
                 _ => Vec::new(),
             };
+            let here = self.package_of(span).map(str::to_string);
             for sig in &mut new_methods {
-                let clashes = existing
+                let mut clashes = false;
+                // Every earlier block with the method, the one that kept the
+                // plain name and those filed under names of their own: with
+                // `Pair<i64, i64>` and `Pair<string, U>` in, the second is
+                // `m__string_U`, and `Pair<T, string>` meets it.
+                let filed = self.types.filed_methods.get(&(type_id, sig.name.clone())).cloned().unwrap_or_default();
+                for other in existing
                     .iter()
-                    .any(|(name, patterns)| *name == sig.name && *patterns != sig.owner_patterns);
-                if !clashes {
-                    continue;
+                    .filter(|m| (m.name == sig.name || filed.contains(&m.name)) && m.owner_patterns != sig.owner_patterns)
+                {
+                    clashes = true;
+                    if self.types.stdlib_mode {
+                        continue;
+                    }
+                    // The program's own blocks, in one package: a stdlib
+                    // method or another package's block isn't recorded here,
+                    // and its clash is XC2's.
+                    let Some((first, pkg)) = self.declared_methods.get(&(type_id, other.name.clone())).cloned() else {
+                        continue;
+                    };
+                    if pkg != here {
+                        continue;
+                    }
+                    if let Some(at) = self.headers_meet(base_name, other, sig) {
+                        self.errors.push(TypeError::DuplicateMethod {
+                            ty: i.target_ty.to_string(),
+                            method: sig.name.clone(),
+                            first,
+                            meets_at: Some(at),
+                            span: i.methods.iter().find(|m| m.name == sig.name).map_or(span, |m| m.span),
+                        });
+                        break;
+                    }
                 }
-                self.file_method(type_id, decl_id, sig);
+                if clashes {
+                    self.file_method(type_id, decl_id, sig);
+                }
             }
         }
         // G1: an empty operator conformance answers with the type's own
@@ -2152,6 +2187,7 @@ impl TypeChecker {
                             ty: i.target_ty.to_string(),
                             method: m.name.clone(),
                             first,
+                            meets_at: None,
                             span: m.span,
                         });
                     }
@@ -3463,6 +3499,68 @@ impl TypeChecker {
     /// from its block's header: `join` in `extend Sequence<string>` becomes
     /// `join__string`. A call reaches it through `TypeTable::filed_methods`,
     /// which `resolve_method` and the lookups by plain name all read.
+    /// The instance two `extend` headers both fit, written out, or `None`
+    /// when no instance fits both. Each block's own parameters stand for any
+    /// type, and a `where` clause narrows them: `extend Opt<T> where T: Show`
+    /// and `extend Opt<string>` meet only if `string` is a `Show`.
+    fn headers_meet(&self, base: &str, a: &MethodSig, b: &MethodSig) -> Option<String> {
+        if a.owner_patterns.len() != b.owner_patterns.len() {
+            return None;
+        }
+        // The two blocks name their parameters independently, and both may
+        // say `T`; the first block's are renamed apart.
+        let rename = |p: &str| format!("{p}'0");
+        let renamed: std::collections::HashMap<String, Type> =
+            a.header_params.iter().map(|p| (p.clone(), Type::UnresolvedNamed(rename(p)))).collect();
+        let resolve = |t: &TypeExpr| {
+            super::parse_type::resolve_type_expr(t, &self.types).unwrap_or_else(|_| Type::UnresolvedNamed(t.to_string()))
+        };
+        let params: Vec<String> =
+            a.header_params.iter().map(|p| rename(p)).chain(b.header_params.iter().cloned()).collect();
+        let mut bound = std::collections::HashMap::new();
+        let mut instance = Vec::new();
+        for (x, y) in a.owner_patterns.iter().zip(&b.owner_patterns) {
+            let x = crate::interfaces::substitute_type(&resolve(x), &renamed);
+            let y = resolve(y);
+            if !self.could_coincide(&x, &y, &params, &mut bound) {
+                return None;
+            }
+            instance.push(y);
+        }
+        // A parameter bound to a type that is fully known has to meet the
+        // block's `where` clause there.
+        let settled = |p: &str| -> Option<Type> {
+            let mut t = bound.get(p)?.clone();
+            for _ in 0..params.len() {
+                t = crate::interfaces::substitute_type(&t, &bound);
+            }
+            (!params.iter().any(|q| super::resolve::mentions_param(&t, q))).then_some(t)
+        };
+        let clauses = a
+            .owner_bounds
+            .iter()
+            .map(|(p, bs)| (rename(p), bs))
+            .chain(b.owner_bounds.iter().map(|(p, bs)| (p.clone(), bs)));
+        for (p, bs) in clauses {
+            if let Some(t) = settled(&p) {
+                if !bs.iter().all(|iface| self.meets_bound(&t, iface, &[])) {
+                    return None;
+                }
+            }
+        }
+        let shown: Vec<String> = instance
+            .iter()
+            .map(|t| {
+                let mut t = t.clone();
+                for _ in 0..params.len() {
+                    t = crate::interfaces::substitute_type(&t, &bound);
+                }
+                self.types.display_type(&t)
+            })
+            .collect();
+        Some(format!("{base}<{}>", shown.join(", ")))
+    }
+
     fn file_method(&mut self, type_id: rask_types::TypeId, block: rask_ast::NodeId, sig: &mut MethodSig) {
         let suffix: String = sig
             .owner_patterns
@@ -3979,7 +4077,7 @@ impl TypeChecker {
     /// counts whether `Pt` is declared before the struct or after, and a
     /// `Tree` holding `Map<string, Tree>` counts too. The conformance table
     /// only has what is already recorded.
-    fn meets_bound(&self, ty: &Type, iface: &TypeExpr, params: &[String]) -> bool {
+    pub(super) fn meets_bound(&self, ty: &Type, iface: &TypeExpr, params: &[String]) -> bool {
         let needs: &[&str] = match iface.bare_name() {
             Some("Equal") => &["eq"],
             Some("Hashable") => &["eq", "hash"],
@@ -4886,7 +4984,6 @@ impl TypeChecker {
             .map(|(p, b)| (p.clone(), b.clone()))
             .collect()
     }
-
 }
 
 /// The bounds the type's own declaration puts on the parameters an `extend`
@@ -4902,8 +4999,17 @@ types: &crate::TypeTable,
         return out;
     };
     let declared = types.param_bounds(type_id);
-    let header = i.target_ty.args();
     let params = header_type_params(i, types);
+    // `extend Labelled { }` names no arguments and means the declaration's
+    // own (`header_type_params`), so its methods get the declared bounds
+    // under the declared names.
+    let written = i.target_ty.args();
+    let header: Vec<TypeExpr> = if written.is_empty() {
+        declared.iter().map(|(p, _)| TypeExpr::named(p.clone())).collect()
+    } else {
+        written.to_vec()
+    };
+    let header = header.as_slice();
     if declared.len() != header.len() {
         return out;
     }

@@ -2276,7 +2276,8 @@ impl TypeChecker {
                 // answered yes. The literal becomes i64 later, and nothing
                 // asked again: the string block's body ran on an integer.
                 if found.has_unsolved_var() {
-                    self.pending_box_checks.push((found, interface_name, decl, args, span));
+                    let boxing = self.pending_boxing(found, interface_name, decl, args, span);
+                    self.pending_boxings.push(boxing);
                 }
                 return Ok(false);
             }
