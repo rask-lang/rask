@@ -189,10 +189,6 @@ pub struct TypeChecker {
     pub(super) ctx: InferenceContext,
     /// Types assigned to nodes.
     pub(super) node_types: HashMap<NodeId, Type>,
-    /// The `import c` aliases (`c`, or `mylib` under `as mylib`). Every name
-    /// the header has was rewritten to its declaration before resolve, so a
-    /// dotted type still under one names nothing.
-    pub(super) c_namespaces: std::collections::HashSet<String>,
     /// Bindings of the `comptime for` loops enclosing the code being checked.
     /// `has<A>()`, `get<A>()` and `is<T>()` on a reflect item are answered
     /// while the loop unrolls, so only these may ask them.
@@ -525,7 +521,7 @@ pub struct TypeChecker {
     /// CB3: externs whose callback takes a closure through a context pointer.
     pub(super) c_contexts: HashMap<String, type_defs::CContext>,
     /// PP4: each extern that stands for a C function-like macro, by symbol.
-    pub(super) c_macros: HashMap<String, type_defs::CMacroDef>,
+    pub(super) c_macros: HashMap<NodeId, type_defs::CMacroDef>,
     /// PP4: each macro call, as typed.
     pub(super) c_macro_calls: HashMap<NodeId, rask_c_parse::cexpr::MacroCall>,
     /// PP4: C spellings of C structs whose Rask name differs (`@c_name`), by
@@ -603,8 +599,9 @@ pub struct TypeChecker {
     /// about the `??` itself (#645). Recorded during the walk because by the
     /// time the operand's type settles, the syntax is out of reach.
     pub(super) coalesce_index_operands: std::collections::HashSet<NodeId>,
-    /// ER20: Collected error types from `try` calls in error-accumulation mode.
-    pub(super) inferred_errors: Vec<Type>,
+    /// ER20: Collected error types from `try` calls in error-accumulation
+    /// mode, each with where it came from.
+    pub(super) inferred_errors: Vec<(Type, rask_ast::Span)>,
     /// ER20: Whether we're collecting errors instead of unifying them.
     pub(super) accumulate_errors: bool,
     /// Types for binding names and parameters, keyed by (span.start, span.end).
@@ -887,7 +884,6 @@ impl TypeChecker {
             ctx: InferenceContext::new(),
             node_types: HashMap::new(),
             node_origins: HashMap::new(),
-            c_namespaces: std::collections::HashSet::new(),
             comptime_for_bindings: Vec::new(),
             pending_reflect_items: Vec::new(),
             stdlib_typed_nodes: None,
@@ -1084,6 +1080,72 @@ impl TypeChecker {
     /// Declarations that carry a body to check, as opposed to ones that only
     /// introduce a name or a value. Bodies are checked in a second pass so
     /// they see module-level consts already typed.
+    /// The order bodies are checked in: a function whose signature is left
+    /// to inference before anything that names it, the rest as written.
+    ///
+    /// A caller checked first sees the callee's error side still open, and
+    /// the first thing it does with it pins it: `main` matching `both(n)` on
+    /// a `Bad as b` arm made `both`'s error `Bad`, and `both`'s own
+    /// `try small(n)` was then refused for propagating `Worse`. With `main`
+    /// written last the same program ran. Among inferred functions, each
+    /// one's callees go first; a cycle is checked in source order.
+    fn inferred_bodies_first<'d>(&self, bodies: &[&'d Decl]) -> Vec<&'d Decl> {
+        use rask_ast::decl::DeclKind;
+        let inferred: HashMap<&str, usize> = bodies
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| match &d.kind {
+                DeclKind::Fn(f) if self.inferred_fn_types.contains_key(&f.id) => Some((f.name.as_str(), i)),
+                _ => None,
+            })
+            .collect();
+        struct Names<'a>(Vec<&'a str>);
+        impl<'a> rask_ast::visit::Visit<'a> for Names<'a> {
+            fn expr(&mut self, e: &'a rask_ast::expr::Expr) -> bool {
+                if let rask_ast::expr::ExprKind::Ident(n) = &e.kind {
+                    self.0.push(n);
+                }
+                true
+            }
+        }
+        fn place<'d>(
+            i: usize,
+            bodies: &[&'d Decl],
+            inferred: &HashMap<&str, usize>,
+            state: &mut [u8],
+            order: &mut Vec<&'d Decl>,
+        ) {
+            if state[i] != 0 {
+                return;
+            }
+            state[i] = 1;
+            if let rask_ast::decl::DeclKind::Fn(f) = &bodies[i].kind {
+                let mut names = Names(Vec::new());
+                rask_ast::visit::visit_body(&f.body, &mut names);
+                for n in names.0 {
+                    if let Some(&j) = inferred.get(n) {
+                        place(j, bodies, inferred, state, order);
+                    }
+                }
+            }
+            state[i] = 2;
+            order.push(bodies[i]);
+        }
+        let mut state = vec![0u8; bodies.len()];
+        let mut order = Vec::with_capacity(bodies.len());
+        let mut firsts: Vec<usize> = inferred.values().copied().collect();
+        firsts.sort_unstable();
+        for i in firsts {
+            place(i, bodies, &inferred, &mut state, &mut order);
+        }
+        for (i, d) in bodies.iter().enumerate() {
+            if state[i] == 0 {
+                order.push(d);
+            }
+        }
+        order
+    }
+
     fn is_body_decl(decl: &Decl) -> bool {
         use rask_ast::decl::DeclKind;
         matches!(
@@ -1117,13 +1179,6 @@ impl TypeChecker {
         decls: &[Decl],
     ) -> (TypedProgram, Vec<TypeError>) {
         self.collect_import_aliases();
-        self.c_namespaces = decls
-            .iter()
-            .filter_map(|d| match &d.kind {
-                rask_ast::decl::DeclKind::CImport(c) => Some(c.alias.clone()),
-                _ => None,
-            })
-            .collect();
         self.collect_type_declarations(decls);
         self.file_primitive_assoc_defaults();
         self.file_conformance_methods();
@@ -1180,10 +1235,10 @@ impl TypeChecker {
                 self.in_code_at(decl.span, |this| this.check_decl(decl));
             }
         }
-        for decl in decls {
-            if Self::is_body_decl(decl) && !self.is_gradual_original(decl) {
-                self.in_code_at(decl.span, |this| this.check_decl(decl));
-            }
+        let bodies: Vec<&Decl> =
+            decls.iter().filter(|d| Self::is_body_decl(d) && !self.is_gradual_original(d)).collect();
+        for decl in self.inferred_bodies_first(&bodies) {
+            self.in_code_at(decl.span, |this| this.check_decl(decl));
         }
         self.check_gradual_copies();
         self.check_pending_derived();
@@ -1640,10 +1695,10 @@ impl TypeChecker {
             c_macro_calls: std::mem::take(&mut self.c_macro_calls),
             c_macro_bodies: self
                 .c_macros
-                .values()
-                .filter_map(|m| {
+                .iter()
+                .filter_map(|(&decl, m)| {
                     let (_, body) = m.body.as_ref().ok()?;
-                    Some((m.name.clone(), rask_ast::decl::CMacroBody {
+                    Some((decl, rask_ast::decl::CMacroBody {
                         touches_memory: rask_c_parse::cexpr::touches_memory(body),
                         calls: rask_c_parse::cexpr::calls(body),
                     }))

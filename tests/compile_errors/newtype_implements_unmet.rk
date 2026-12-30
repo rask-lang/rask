@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a newtype lists an interface the type it wraps doesn't
+// have (type.aliases/T11, #2686).
+//
+// `type Wr<T> = T implements Cloneable` used to pass, and `x.clone()` on a
+// `Wr<T>` then ran a `clone` that `T` never promised. The clause runs the
+// wrapped value's methods, so the wrapped type has to have them, unless the
+// newtype writes its own in an `extend` block.
+
+@resource
+struct Handle {
+    fd: i64
+}
+
+type Wr<T> = T implements Cloneable // ERROR: `T` does not implement `Cloneable` [E0333]
+type Vw<T> = Vec<T> implements Cloneable // ERROR: `T` does not implement `Cloneable` [E0333]
+type Fh = Handle implements Cloneable // ERROR: `Handle` does not implement `Cloneable` [E0333]
+
+// Fine: the bound, a wrapped type that has the methods, or the newtype's own.
+type Ok<T: Cloneable> = T implements Cloneable
+type Uid = u64 implements Equal, Hashable, Comparable, Debug
+type Own = Handle implements Cloneable
+
+extend Own {
+    public func clone(self) -> Own {
+        return Own(Handle(fd: self.value.fd))
+    }
+}
+
+func main() {
+    let u = Uid(7)
+    println("{u.value}")
+}
