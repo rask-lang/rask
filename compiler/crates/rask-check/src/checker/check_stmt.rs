@@ -911,6 +911,11 @@ impl TypeChecker {
     /// Validate E5 rules for a top-level expression statement.
     /// Called from check_stmt after type inference.
     pub(super) fn check_bare_sync_access(&mut self, expr: &Expr) {
+        // A method call's result type is settled by the solver. Unsolved,
+        // `w.read().inner` had no type yet, so its own `.read()` wasn't
+        // counted, and `{lw.read().inner.read().a} {r.read().a}` passed with
+        // two locks once a `Local` read stopped counting (#2890).
+        self.solve_constraints();
         // Rule 1: Bare sync access at statement level
         if let Some((ty_name, method, span)) = self.is_sync_access(expr) {
             self.errors.push(TypeError::BareSyncAccess {
@@ -1120,7 +1125,10 @@ impl TypeChecker {
         match &expr.kind {
             ExprKind::MethodCall { object, method, args, .. } => {
                 // Check if this node itself is a sync access
-                if args.is_empty() && matches!(method.as_str(), "read" | "write") {
+                // A `Local` box takes no lock, so it can't be one of two
+                // locks that deadlock: `{l.read().c} {m.read().a}` on two
+                // `Shared.local` boxes is fine (#2890).
+                if args.is_empty() && matches!(method.as_str(), "read" | "write") && !self.takes_no_lock(object) {
                     if self.sync_type_of(object).is_some() {
                         out.push(SyncAccess {
                             method: method.clone(),
@@ -1181,6 +1189,14 @@ impl TypeChecker {
     }
 
     /// `Some("Shared")` when the expression is a `Shared` box.
+    /// A `Shared` under the `Local` strategy: its accessors take no lock.
+    fn takes_no_lock(&self, expr: &Expr) -> bool {
+        self.node_types
+            .get(&expr.id)
+            .map(|t| self.resolve_named(&self.ctx.apply(t)))
+            .is_some_and(|ty| self.is_shared_box(&ty) && self.shared_strategy_name(&ty) == "Local")
+    }
+
     pub(super) fn sync_type_of(&self, expr: &Expr) -> Option<String> {
         let ty = self.node_types.get(&expr.id)?;
         self.is_shared_box(&self.ctx.apply(ty)).then(|| "Shared".to_string())

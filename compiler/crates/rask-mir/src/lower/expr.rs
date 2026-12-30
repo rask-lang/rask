@@ -9666,13 +9666,29 @@ impl<'a> MirLowerer<'a> {
     /// pointer. `p[i]` is `*p.add(i)`, `i` elements of the pointee's size on.
     /// Each step is a new pointer into the block the first one points into,
     /// so the debug bounds check (mem.unsafe/PT7) sees the address accessed.
-    pub(crate) fn pointer_place_address(&mut self, expr: &Expr) -> Result<(MirOperand, MirType), LoweringError> {
+    ///
+    /// The caller checks the address it accesses. That catches a null `p`
+    /// only while the address is `p` itself: `p.b` on a null `*Two` reads
+    /// address 8, which isn't null. So the pointer a step moves away from is
+    /// checked for null here, once, when the first step does (`write` picks
+    /// the message).
+    pub(crate) fn pointer_place_address(&mut self, expr: &Expr, write: bool) -> Result<(MirOperand, MirType), LoweringError> {
+        let (addr, ty, _) = self.pointer_place_steps(expr, write)?;
+        Ok((addr, ty))
+    }
+
+    /// `pointer_place_address`, and whether the address is already some
+    /// steps on from a checked pointer.
+    fn pointer_place_steps(&mut self, expr: &Expr, write: bool) -> Result<(MirOperand, MirType, bool), LoweringError> {
         use crate::operand::BinOp as Op;
         let pointee = |this: &Self, e: &Expr| match this.ctx.lookup_raw_type(e.id).as_deref() {
             Some(rask_types::Type::RawPtr(inner)) => Some(this.ctx.type_to_mir(inner)),
             _ => None,
         };
-        let offset = |this: &mut Self, base: MirOperand, by: MirOperand| {
+        let offset = |this: &mut Self, base: MirOperand, moved: bool, by: MirOperand| {
+            if !moved {
+                this.emit_null_check(&base, write);
+            }
             let dst = this.builder.alloc_temp(MirType::Ptr);
             this.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                 dst,
@@ -9687,7 +9703,7 @@ impl<'a> MirLowerer<'a> {
                     "`*p` on something the checker didn't type as a pointer".to_string(),
                 ))?;
                 let (p, _) = self.lower_expr(operand)?;
-                Ok((p, ty))
+                Ok((p, ty, false))
             }
             ExprKind::Index { object, index } => {
                 let ty = pointee(self, object).ok_or_else(|| LoweringError::InvalidConstruct(
@@ -9704,20 +9720,20 @@ impl<'a> MirLowerer<'a> {
                         right: MirOperand::Constant(MirConst::Int(rask_layout::size_of(&ty, self.ctx.target()) as i64)),
                     },
                 }));
-                Ok((offset(self, p, MirOperand::Local(bytes)), ty))
+                Ok((offset(self, p, false, MirOperand::Local(bytes)), ty, true))
             }
             ExprKind::Field { object, field, .. } => {
-                let (base, base_ty) = match pointee(self, object) {
-                    Some(ty) => (self.lower_expr(object)?.0, ty),
-                    None => self.pointer_place_address(object)?,
+                let (base, base_ty, moved) = match pointee(self, object) {
+                    Some(ty) => (self.lower_expr(object)?.0, ty, false),
+                    None => self.pointer_place_steps(object, write)?,
                 };
                 let (foff, fty, _) = self.field_offset_ty_size(&base_ty, field).ok_or_else(|| {
                     LoweringError::InvalidConstruct(format!("no layout for `.{}` through a pointer", field))
                 })?;
                 if foff == 0 {
-                    return Ok((base, fty));
+                    return Ok((base, fty, moved));
                 }
-                Ok((offset(self, base, MirOperand::Constant(MirConst::Int(foff as i64))), fty))
+                Ok((offset(self, base, moved, MirOperand::Constant(MirConst::Int(foff as i64))), fty, true))
             }
             _ => Err(LoweringError::InvalidConstruct("not a place through a pointer".to_string())),
         }
@@ -9726,7 +9742,7 @@ impl<'a> MirLowerer<'a> {
     /// Read a place through a pointer. An aggregate is used where it lies,
     /// the way `*p` on one is; anything else is loaded at its own width.
     fn read_pointer_place(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
-        let (addr, ty) = self.pointer_place_address(expr)?;
+        let (addr, ty) = self.pointer_place_address(expr, false)?;
         if ty.passed_by_address() {
             self.emit_pointer_check(&addr, false, rask_layout::size_of(&ty, self.ctx.target()) as i64);
             return Ok((self.copy_aggregate_at(addr, &ty), ty));
@@ -9852,6 +9868,25 @@ impl<'a> MirLowerer<'a> {
             dst: None,
             func: FunctionRef::probing("ptr_check"),
             args,
+        }));
+    }
+
+    /// The null half of `emit_pointer_check`, for a pointer a place steps
+    /// away from: it isn't the address accessed, so it gets no bounds check.
+    fn emit_null_check(&mut self, ptr: &MirOperand, write: bool) {
+        let always = match self.pointer_checks {
+            super::PointerChecks::Never => return,
+            super::PointerChecks::Always => true,
+            super::PointerChecks::DebugOnly => false,
+        };
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: None,
+            func: FunctionRef::probing("ptr_check"),
+            args: vec![
+                ptr.clone(),
+                MirOperand::Constant(MirConst::Bool(always)),
+                MirOperand::Constant(MirConst::Bool(write)),
+            ],
         }));
     }
 
