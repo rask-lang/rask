@@ -28,7 +28,7 @@ func run() -> i32 or CloseErr9 {
         let n = try s.close()
     }
     // ER3: in the handler, which is the last thing that runs.
-    ensure s.close() else |e| {
+    ensure s.close() catch e => {
         let n = try s.retry()
     }
     // ER4 via `break`: the scan walked statements but had no arm for `break`,

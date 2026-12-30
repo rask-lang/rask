@@ -603,7 +603,7 @@ impl TypeChecker {
             StmtKind::Continue(label) => {
                 self.check_exit_from_ensure("continue", label.as_deref(), stmt.span);
             }
-            StmtKind::Ensure { body, else_handler } => {
+            StmtKind::Ensure { body, catch_handler } => {
                 // ER4/ER3: cleanup has no caller to propagate to. Report the
                 // `try` itself, then keep checking — the rest of the body is
                 // still worth type-checking.
@@ -616,7 +616,7 @@ impl TypeChecker {
                         body_ty = self.node_types.get(&e.id).cloned();
                     }
                 }
-                if let Some((name, handler)) = else_handler {
+                if let Some((name, handler)) = catch_handler {
                     Self::report_try_in(handler, &|span| TypeError::TryInEnsure { region: "in an `ensure` error handler", span }, &mut self.errors);
                     self.ensure_floor = Some(self.loop_forms.len());
                     // ER2: the handler binds the error branch of whatever the
