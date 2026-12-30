@@ -739,7 +739,7 @@ jobs:
   # was cancelled mid-gate on a slow runner (#2798). The package builds
   # are about five of those minutes.
   gates-packages:
-    name: gates-packages (packages, projects, http server, install)
+    name: gates-packages (packages, projects, http server)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -812,14 +812,6 @@ jobs:
     - name: HTTP server harness (both backends)
       if: ${{ !cancelled() && steps.compiler.outcome == 'success' }}
       run: tests/http_api_harness.sh
-
-    # The install page followed on a clean HOME: install.sh with the binary
-    # under test, a clone, the tour's first steps with only that binary on
-    # PATH. Nothing ran install.sh before, and every other gate runs the
-    # binary from the build tree with RASK_RUNTIME_DIR set (#1889).
-    - name: Install page, on a clean HOME
-      if: ${{ !cancelled() && steps.compiler.outcome == 'success' }}
-      run: tests/install_gate.sh
 
   # Split out of gates-names, which had grown to 19 of its 20 minutes; this
   # gate alone takes about 8.

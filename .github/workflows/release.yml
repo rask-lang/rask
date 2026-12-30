@@ -134,11 +134,3 @@ jobs:
         name: Rask ${{ needs.preflight.outputs.tag }}
         body_path: release-notes/${{ needs.preflight.outputs.tag }}.md
         files: artifacts/**/*
-
-    # The install page clones this branch, so the tour a reader gets matches
-    # the binary install.sh fetched. Clone main and a step can use a fix the
-    # release doesn't have yet: v0.7.0 crashed on main's step 29 (#1889).
-    # A plain push, not --force: releases are cut from main in order, so this
-    # is always a fast-forward, and one that isn't is worth stopping for.
-    - name: Move the release branch to this tag
-      run: git push origin "HEAD:refs/heads/release"
