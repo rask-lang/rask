@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An alias that fixes an enum's type arguments fixes them for its variants:
+// `OptI.Empty` is an `Opt<i64>`. It was left with `T` open and the checker
+// couldn't work out the binding's type (#3128).
+enum Opt<T> {
+    Some(T)
+    Empty
+}
+
+type alias OptI = Opt<i64>
+type alias Sack<T> = Opt<T>
+
+func unwrap_or(o: Opt<i64>, d: i64) -> i64 {
+    match o {
+        Opt.Some(v) => { return v }
+        Opt.Empty => { return d }
+    }
+}
+
+test "a payload-free variant through an alias has the alias's type" {
+    let g = OptI.Empty
+    assert unwrap_or(g, 7) == 7
+}
+
+test "a payload variant through an alias" {
+    let f = OptI.Some(3)
+    assert unwrap_or(f, 7) == 3
+}
+
+test "a generic alias still infers its arguments" {
+    let s: Opt<i64> = Sack.Empty
+    assert unwrap_or(s, 9) == 9
+}

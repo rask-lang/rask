@@ -527,16 +527,27 @@ impl TypeChecker {
     /// The written count has to match the declared one; a mismatch is reported
     /// at `span` and answers `None`, so checking carries on as if none were
     /// written rather than cascading (#1480).
+    ///
+    /// An alias that fixes the arguments counts as writing them:
+    /// `type alias OptI = Opt<i64>` makes `OptI.Empty` an `Opt<i64>`. It was
+    /// left with `T` open, "couldn't work out the type" (#3128).
     fn spelled_out_enum(&mut self, name: &str, type_args: &[TypeExpr], span: Span) -> Option<Type> {
-        if type_args.is_empty() {
+        let base = rask_stdlib::modules::strip_module_qualifier(name);
+        let aliased = self.types.alias_target(base).is_some() && self.lookup_local(name).is_none();
+        if type_args.is_empty() && !aliased {
             return None;
         }
-        let base = rask_stdlib::modules::strip_module_qualifier(name);
-        let type_id = self.types.get_type_id(base)?;
-        if !matches!(self.types.get(type_id), Some(TypeDef::Enum { .. })) {
-            return None;
+        if !aliased {
+            let type_id = self.types.get_type_id(base)?;
+            if !matches!(self.types.get(type_id), Some(TypeDef::Enum { .. })) {
+                return None;
+            }
         }
         match resolve_type_expr(&TypeExpr::generic(base, type_args.to_vec()), &self.types) {
+            Ok(Type::Generic { base: id, .. }) if !matches!(self.types.get(id), Some(TypeDef::Enum { .. })) => None,
+            // A bare generic alias (`Sack<T> = Opt<T>`) written without
+            // arguments infers them, as `Opt.Empty` does.
+            Err(_) if aliased && type_args.is_empty() => None,
             Ok(ty @ Type::Generic { .. }) => match self.misplaced_type_arg(&ty, span) {
                 Some(err) => {
                     self.errors.push(err);
