@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `unsafe e` with one expression names the place `e` does, so
+// `(unsafe *p).x = v` writes through `p` like `unsafe { (*p).x = v }`
+// (mem.unsafe/U3). It used to store into a copy of the pointee (#2861).
+
+struct Named { id: i64, tags: Vec<string> }
+struct Pt { x: i64, y: i64 }
+struct Line { a: Pt, b: Pt }
+
+test "a field through the pointer" {
+    mut n = Named(id: 7, tags: Vec.new())
+    let pn = &n
+    (unsafe *pn).id = 3
+    assert n.id == 3
+    (unsafe *pn).id += 4
+    assert n.id == 7
+}
+
+test "an owned field through the pointer" {
+    mut n = Named(id: 1, tags: ["a"])
+    let pn = &n
+    (unsafe *pn).tags = ["b", "c"]
+    assert n.tags.len() == 2
+    assert n.tags[1] == "c"
+}
+
+test "a nested field and the whole pointee" {
+    mut l = Line(a: Pt(x: 1, y: 2), b: Pt(x: 3, y: 4))
+    let pl = &l
+    (unsafe *pl).b.y = 40
+    assert l.b.y == 40
+    mut q = Pt(x: 0, y: 0)
+    let pq = &q
+    (unsafe *pq) = Pt(x: 5, y: 6)
+    assert q.x == 5 && q.y == 6
+}

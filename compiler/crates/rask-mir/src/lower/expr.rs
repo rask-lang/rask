@@ -4570,11 +4570,8 @@ impl<'a> MirLowerer<'a> {
             return Some(*t);
         }
         // `(unsafe *p).tags`: the block is its one expression.
-        if let ExprKind::Unsafe { body } = &expr.kind {
-            return match body.as_slice() {
-                [rask_ast::stmt::Stmt { kind: rask_ast::stmt::StmtKind::Expr(e), .. }] => self.viewing_local(e),
-                _ => None,
-            };
+        if let Some(e) = Self::unsafe_operand(expr) {
+            return self.viewing_local(e);
         }
         let ExprKind::Ident(name) = &expr.kind else { return None };
         self.locals.get(name).map(|(l, _)| *l).filter(|l| self.builder.view(*l).is_some())
@@ -9656,7 +9653,17 @@ impl<'a> MirLowerer<'a> {
             ExprKind::Unary { op: UnaryOp::Deref, operand } => raw(operand),
             ExprKind::Index { object, .. } => raw(object),
             ExprKind::Field { object, .. } => raw(object) || self.through_pointer(object),
-            _ => false,
+            _ => Self::unsafe_operand(expr).is_some_and(|e| self.through_pointer(e)),
+        }
+    }
+
+    /// `unsafe e`: the one expression an `unsafe` block is. It names the
+    /// place `e` does, so `(unsafe *p).x = v` writes through `p`.
+    pub(crate) fn unsafe_operand(expr: &Expr) -> Option<&Expr> {
+        let ExprKind::Unsafe { body } = &expr.kind else { return None };
+        match body.as_slice() {
+            [rask_ast::stmt::Stmt { kind: rask_ast::stmt::StmtKind::Expr(e), .. }] => Some(e),
+            _ => None,
         }
     }
 
@@ -9735,7 +9742,10 @@ impl<'a> MirLowerer<'a> {
                 }
                 Ok((offset(self, base, moved, MirOperand::Constant(MirConst::Int(foff as i64))), fty, true))
             }
-            _ => Err(LoweringError::InvalidConstruct("not a place through a pointer".to_string())),
+            _ => match Self::unsafe_operand(expr) {
+                Some(e) => self.pointer_place_steps(e, write),
+                None => Err(LoweringError::InvalidConstruct("not a place through a pointer".to_string())),
+            },
         }
     }
 
