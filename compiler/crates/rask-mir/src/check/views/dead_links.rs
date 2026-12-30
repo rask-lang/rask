@@ -829,9 +829,31 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     let mut vec_calls: Vec<(Spot, (usize, usize), VecStep)> = Vec::new();
     // For a call on a vector inside an element, which element, if named.
     let mut nested_at: HashMap<(usize, usize), Option<&MirOperand>> = HashMap::new();
-    // A vector or map moved whole into a variable's bytes, the one value
-    // ever stored there (`Holder(v: v)`), lives at those bytes from then
-    // on: `v.push(r)` and a later `s.v.pop()` work on one vector (#3006).
+    // A vector or map moved whole into a literal under construction, the
+    // one value ever stored at those bytes (`Holder(v: v)`), lives there
+    // from then on: `v.push(r)` and a later `s.v.pop()` work on one vector
+    // (#3006). Only a literal's zeroed bytes: they held no vector before
+    // the store, so no call on them can come before it. A store into a
+    // struct that came from elsewhere (`s.v = v` after `s = mk()`) frees
+    // the vector there first, which isn't `v`'s.
+    let literal: HashSet<LocalId> = {
+        let mut zeroed: HashMap<LocalId, u32> = HashMap::new();
+        for s in func.blocks.iter().flat_map(|b| &b.statements) {
+            if let MirStmtKind::ZeroAggregate { local } = &s.kind {
+                *zeroed.entry(*local).or_default() += 1;
+            }
+        }
+        zeroed
+            .into_iter()
+            .filter(|&(l, n)| {
+                n == 1
+                    && func.blocks.iter().flat_map(|b| &b.statements).all(|s| {
+                        uses::stmt_def(s) != Some(l) || matches!(&s.kind, MirStmtKind::ZeroAggregate { .. })
+                    })
+            })
+            .map(|(l, _)| l)
+            .collect()
+    };
     let moved_into: HashMap<LocalId, Region> = {
         let mut into_place: HashMap<(LocalId, u32), u32> = HashMap::new();
         let mut of_value: HashMap<LocalId, u32> = HashMap::new();
@@ -846,7 +868,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             *into_place.entry((at.root, at.off)).or_default() += 1;
             let Some(v) = uses::operand_local(value) else { continue };
             *of_value.entry(known.root(v)).or_default() += 1;
-            if matches!(func.local_ty(v), Some(MirType::Container(_))) {
+            if matches!(func.local_ty(v), Some(MirType::Container(_))) && literal.contains(&p.root) {
                 found.push((known.root(v), at));
             }
         }
