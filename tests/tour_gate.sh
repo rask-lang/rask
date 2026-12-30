@@ -87,7 +87,7 @@ printf '\nfunc planted(n: i32) -> i32 {\n    return match n { _ => 0 }\n}\n' \
 if out="$(python3 "$ROOT/tests/tour_ideas.py" "$PLANT/learn" 2>&1)"; then
     echo "FAIL tour_ideas.py passed a step 5 that uses \`match\`"
     failed=1
-elif ! grep -q "05-if.rk.*12-enums" <<<"$out"; then
+elif ! grep -q "05-if.rk.*13-enums" <<<"$out"; then
     echo "FAIL tour_ideas.py failed the planted copy, but not on the planted line:"
     echo "$out"
     failed=1

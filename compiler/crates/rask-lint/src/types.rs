@@ -24,6 +24,20 @@ pub struct LintDiagnostic {
     pub fix: String,
 }
 
+impl LintDiagnostic {
+    /// A finding at byte `offset` of `source`.
+    pub fn at(rule: &str, severity: Severity, message: String, fix: String, source: &str, offset: usize) -> Self {
+        let (line, column) = crate::util::line_col(source, offset);
+        LintDiagnostic {
+            rule: rule.to_string(),
+            severity,
+            message,
+            location: LintLocation { line, column, source_line: crate::util::get_source_line(source, line) },
+            fix,
+        }
+    }
+}
+
 /// Source location.
 #[derive(Debug, Serialize)]
 pub struct LintLocation {

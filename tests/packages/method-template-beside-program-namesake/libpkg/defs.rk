@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+import reflect
+
+public struct Box<T> {
+    public v: T
+}
+
+extend Box<T> {
+    public func describe(self) -> string {
+        mut s = "box"
+        comptime for f in reflect.fields<T>() {
+            s = "{s} {f.name}"
+        }
+        return s
+    }
+}
+
+public func wrap<T>(take v: T) -> Box<T> {
+    return Box(v: v)
+}

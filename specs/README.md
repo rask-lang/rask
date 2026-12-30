@@ -127,6 +127,7 @@ Quick navigation by task or concept:
 | [racks.md](memory/racks.md) | Racks and links, delete-time edge fixup, link lifetime |
 | [cell.md](memory/cell.md) | Retired — folded into `Shared<T, Local>` |
 | [unsafe.md](memory/unsafe.md) | Unsafe blocks, raw pointers, FFI |
+| [memory-model.md](memory/memory-model.md) | The complete list of undefined behaviour, C11 atomics, lent values, debug checks |
 | [atomics.md](memory/atomics.md) | Atomic types, memory orderings, lock-free primitives |
 
 ## Control — How execution flows

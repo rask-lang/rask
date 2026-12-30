@@ -579,6 +579,14 @@ void rask_sender_drop(RaskSender *tx) {
     channel_end_gone(ch);
 }
 
+RaskRecver *rask_recver_clone(RaskRecver *rx) {
+    atomic_fetch_add_explicit(&rx->chan->recver_count, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&rx->chan->ends, 1, memory_order_relaxed);
+    RaskRecver *clone = (RaskRecver *)rask_alloc(sizeof(RaskRecver));
+    *clone = (RaskRecver){ .chan = rx->chan };
+    return clone;
+}
+
 void rask_recver_drop(RaskRecver *rx) {
     RASK_SIM_POINT();
     RaskChannel *ch = rx->chan;
@@ -654,6 +662,10 @@ int64_t rask_sender_close_i64(int64_t tx) {
 int64_t rask_recver_close_i64(int64_t rx) {
     rask_recver_drop((RaskRecver *)(intptr_t)rx);
     return 0; // Ok(())
+}
+
+int64_t rask_recver_clone_i64(int64_t rx) {
+    return (int64_t)(intptr_t)rask_recver_clone((RaskRecver *)(intptr_t)rx);
 }
 
 int64_t rask_sender_clone_i64(int64_t tx) {

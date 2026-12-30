@@ -168,6 +168,11 @@ pub struct Program {
     pub pointer_stores: pointers::PointerStores,
     /// Per function, which parameters are declared `deleting`.
     pub deleting: HashMap<FuncId, Vec<bool>>,
+    /// Stdlib methods with a Rask body whose declaration says they drop
+    /// elements (`remove_where`), and the helpers only they call. Each call
+    /// carries that, so the caller answers for the racks dropped and the
+    /// body doesn't (#2667).
+    pub declared_drops: HashSet<FuncId>,
     /// What calling each closure body deletes of what its caller holds.
     pub link_kills: HashMap<FuncId, dead_links::Kill>,
     pub capture_writes: deleting::CaptureWrites,
@@ -208,6 +213,38 @@ impl Program {
                 (f.id, f.params.iter().map(|p| declared(p.id)).collect())
             })
             .collect();
+        let mut declared_drops: HashSet<FuncId> = fns
+            .iter()
+            .flat_map(|f| f.blocks.iter().flat_map(|b| &b.statements))
+            .filter_map(|s| match &s.kind {
+                MirStmtKind::Call { func: f, .. } if f.shape.is_none() && f.effects().loses_any() => f.func_id(),
+                _ => None,
+            })
+            .collect();
+        // A helper only those bodies call (`OrderedMap.remove` calls
+        // `pack`) is part of them: what it drops, the declaration already
+        // said.
+        let mut callers: HashMap<FuncId, HashSet<FuncId>> = HashMap::new();
+        for f in fns {
+            for s in f.blocks.iter().flat_map(|b| &b.statements) {
+                if let MirStmtKind::Call { func: g, .. } = &s.kind {
+                    if let Some(g) = g.func_id().filter(|&g| g != f.id) {
+                        callers.entry(g).or_default().insert(f.id);
+                    }
+                }
+            }
+        }
+        loop {
+            let more: Vec<FuncId> = callers
+                .iter()
+                .filter(|(g, from)| !declared_drops.contains(g) && from.iter().all(|c| declared_drops.contains(c)))
+                .map(|(g, _)| *g)
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            declared_drops.extend(more);
+        }
         let rack_flow = rack_flow::rack_flow_of(fns, &rack_params, &deleting, modes);
         let racks = dead_links::Racks { params: &rack_params, flow: &rack_flow };
         let capture_writes: deleting::CaptureWrites = fns
@@ -224,6 +261,7 @@ impl Program {
             call_flows,
             view_captures: node_writes::view_captures_of(fns),
             deleting,
+            declared_drops,
             rack_params,
             rack_flow,
             link_kills,
@@ -2324,7 +2362,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     found.extend(tasks::lost_writes(&frame, program));
     found.extend(tasks::carried_loans(&frame, program));
     found.extend(tasks::task_bound(&frame, program));
-    found.extend(tasks::task_bound_boxes(&frame));
+    found.extend(tasks::refused_boxes(&frame));
     let held = exclusive::check(&frame, program, modes);
     // A closure that writes `n` holds it outright: changing `n` while it
     // lives is MC2's report, not a second one about reading.
@@ -2502,15 +2540,25 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
             e.1 |= matches!(s.kind, MirStmtKind::Drop { .. });
         }
     }
-    let mut seen = BTreeSet::new();
+    let mut seen: BTreeMap<(LocalId, usize, usize), usize> = BTreeMap::new();
     for (bi, e) in entry.iter().enumerate() {
         let Some(e) = e else { continue };
         let mut state = e.clone();
-        run_block(&frame, replaces, modes, bi, &mut state, &mut |v, write, _read, reader| {
+        run_block(&frame, replaces, modes, bi, &mut state, &mut |v, write, read, reader| {
             if matches!(func.views[&v].kind, ViewKind::Box { .. }) {
                 return;
             }
-            if seen.insert((v, write.start, write.end)) {
+            // The earliest read after the write is the one to name.
+            if let Some(&i) = seen.get(&(v, write.start, write.end)) {
+                if let Finding::ViewReplaced { read: r, .. } = &mut found[i] {
+                    if read.start < r.start {
+                        *r = read;
+                    }
+                }
+                return;
+            }
+            {
+                seen.insert((v, write.start, write.end), found.len());
                 // A path of a join (`let x = if c { a.items } else { b.items }`)
                 // is unnamed: the name that reads it is the one to report.
                 let mut view = view(v);
@@ -2521,7 +2569,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
                     let g = g.iter().find(|g| frame.roots(v).contains(g))?;
                     Some(Gone { what: frame.name_of(*g)?, freed: *freed })
                 });
-                found.push(Finding::ViewReplaced { view, at: write, given });
+                found.push(Finding::ViewReplaced { view, at: write, read, given });
             }
         });
     }

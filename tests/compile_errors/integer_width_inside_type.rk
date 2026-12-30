@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A whole integer widens into a wider slot, `let x: i64 = small` say, because
+// the value is converted where it lands. Inside another type nothing converts
+// it: a closure taking `i64` called through `func(i32) -> i32` got 32-bit
+// arguments and its 64-bit sum was cut to 32 bits, and a `Vec<i32>` read as a
+// `Vec<i64>` paired up its elements (#2641). A narrowing into an optional
+// was let through the same way and cut the value.
+
+func apply(f: func(take i32, take i32) -> i32) -> i32 {
+    return f(1, 2)
+}
+
+func first(v: Vec<i64>) -> i64 {
+    return v[0]
+}
+
+func main() {
+    // ERROR: mismatched types [E0308]
+    let a = apply(|a: i64, b: i64| { return a + b + 3000000000 })
+    let g = |a: i64, b: i64| { return a + b }
+    // ERROR: mismatched types [E0308]
+    let b = apply(g)
+    // ERROR: mismatched types [E0308]
+    let h: func(i32) -> i32 = |a: i64| { return 1i32 }
+    mut v: Vec<i32> = Vec.new()
+    v.push(5)
+    // ERROR: mismatched types [E0308]
+    let c = first(v)
+    let small: i32 = 7
+    let wide: i64 = small
+    let held: i64? = small
+    let big: i64 = 5000000000
+    // ERROR: doesn't fit in `i32` [E0370]
+    let cut: i32? = big
+    println("{a} {b} {h(1)} {c} {wide} {held ?? 0} {cut ?? 0}")
+}

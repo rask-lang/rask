@@ -21,7 +21,7 @@ func twice(f: func()) {
     f()
 }
 
-func maker() -> func() -> u64 {
+func maker() -> func() -> usize {
     mut l = Line(text: heap("carried"))
     return || {
         l = Line(text: heap("swapped"))

@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Cancelling a task reaches the borrowing task it is joining: that task is
+// part of its work (conc.async/CN6, #2414). The inner receive returns
+// `Cancelled`, the inner task returns -1, and so does the cancelled task. It
+// used to wait forever on the receive.
+
+func main() {
+    using Multitasking(workers: 2) {
+        let (tx, rx) = Channel<i64>.buffered(4)
+        let h = spawn {
+            let inner = spawn {
+                let v = rx.receive() catch _ => -1
+                return v
+            }
+            return inner.join()!
+        }
+        println(h.cancel()!)
+    }
+}

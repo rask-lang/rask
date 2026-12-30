@@ -14,7 +14,7 @@ struct Pairs<T> {
     item: T
 }
 
-extend Pairs<(K, V)> {
+extend Pairs<(K, V)> where K: Cloneable, V: Cloneable {
     func second(take self) -> func() -> i64 {
         let (k, v) = self.item.clone()
         return || {

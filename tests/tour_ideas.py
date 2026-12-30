@@ -32,6 +32,7 @@ IDEAS = {
     "if": [r"\bif\b", r"\belse\b"],
     "while": [r"\bwhile\b"],
     "for": [r"\bfor\b", r"\.\."],
+    "loop": [r"\bloop\b", r"\bbreak\b", r"\bcontinue\b"],
     "vec": [r"\bVec\b"],
     # `for x in name {`, over a collection rather than a range
     "for-vec": [r"\bfor\s+\w+\s+in\s+[a-z_]\w*(\.\w+(\(\))?)*\s*\{"],
@@ -58,11 +59,15 @@ IDEAS = {
     "generics": [r"\bfunc\s+\w+\s*<"],
     "interfaces": [r"\binterface\b", r"\bimplements\b"],
     "ensure": [r"\bensure\b"],
+    "resources": [r"@resource\b"],
     "racks": [r"\bRack\b", r"\bLink\b", r"\bimport\b"],
+    "heap": [r"\bHeap\b"],
     "tasks": [r"\bspawn\b", r"\bChannel\b", r"\bMultitasking\b"],
+    "select": [r"\bselect\b", r"\bReceiver\b"],
     "shared": [r"\bShared\b"],
     "comptime": [r"\bcomptime\b", r"\bconst\b"],
     "packages": [r"\bpublic\b"],
+    "c": [r"\bextern\b", r"\bunsafe\b"],
 }
 
 NEW = re.compile(r"^// new:\s*(\S+)\s*$", re.M)

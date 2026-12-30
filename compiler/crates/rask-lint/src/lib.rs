@@ -8,16 +8,24 @@ pub mod style;
 pub mod types;
 mod util;
 
-pub use types::{LintOpts, LintReport, Severity};
+pub use rules::{rule_enabled, SEMANTIC_RULES};
+pub use types::{LintDiagnostic, LintOpts, LintReport, Severity};
 
 /// Parse source and run lint rules.
 pub fn lint(source: &str, file: &str, opts: LintOpts) -> LintReport {
+    lint_with(source, file, opts, Vec::new())
+}
+
+/// `lint`, plus the findings of rules that need the checked program
+/// (`SEMANTIC_RULES`), which the caller worked out. They go through the
+/// same `--rule`/`--exclude` filter and `@allow` as the rest.
+pub fn lint_with(source: &str, file: &str, opts: LintOpts, semantic: Vec<LintDiagnostic>) -> LintReport {
     let mut lexer = rask_lexer::Lexer::new(source);
     let lex_result = lexer.tokenize();
     let mut parser = rask_parser::Parser::new(lex_result.tokens);
     let parse_result = parser.parse();
 
-    let diagnostics = rules::run_rules(&parse_result.decls, source, &opts);
+    let diagnostics = rules::run_rules(&parse_result.decls, source, &opts, semantic);
 
     let error_count = diagnostics
         .iter()
@@ -36,6 +44,13 @@ pub fn lint(source: &str, file: &str, opts: LintOpts) -> LintReport {
         error_count,
         warning_count,
     }
+}
+
+/// Whether `@allow(rule)` covers byte `offset` of `source`.
+pub fn is_allowed(source: &str, rule: &str, offset: usize) -> bool {
+    let mut lexer = rask_lexer::Lexer::new(source);
+    let mut parser = rask_parser::Parser::new(lexer.tokenize().tokens);
+    rules::is_allowed(&parser.parse().decls, source, rule, offset)
 }
 
 /// Serialize a lint report to JSON.
@@ -223,6 +238,7 @@ func main() {}
     #[test]
     fn every_rule_id_is_an_allow_name() {
         let mut registry = crate::rules::rule_ids();
+        registry.extend(crate::SEMANTIC_RULES);
         let mut names: Vec<&str> = rask_ast::allow_names::LINT_RULES.to_vec();
         registry.sort_unstable();
         names.sort_unstable();

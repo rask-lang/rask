@@ -11,7 +11,7 @@ func g(s: string) -> func() -> string {
     return || s
 }
 
-func size(s: string) -> func() -> u64 {
+func size(s: string) -> func() -> usize {
     return || s.len()
 }
 
