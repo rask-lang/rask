@@ -151,6 +151,11 @@ pub fn resolve_type_expr(ty: &TypeExpr, types: &TypeTable) -> Result<Type, TypeE
             // the declaration's check (`check_param_kinds`).
             let len = if let Ok(n) = len.parse() {
                 ArrayLen::Known(n)
+            } else if let Some(bound) = types.bound_type_param(len) {
+                // A copy checked for `Ring<3>` binds `N` to the length 3.
+                // Missing this, `[i64; N]` in that copy said `N` isn't an
+                // array length (#3025).
+                ArrayLen::of(bound.clone())
             } else if types.is_type_param_in_scope(len) {
                 ArrayLen::Of(Box::new(Type::UnresolvedNamed(len.clone())))
             } else if let Some(n) = types.const_length(len) {

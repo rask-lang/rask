@@ -436,12 +436,16 @@ pub enum Finding {
     /// `into` a variable that lives longer. The value is a closure or
     /// sequence pointing at it, or a link (`link`) into it as a rack;
     /// `carried`: the value holds links rather than being one.
-    /// `caller`: `into` is a `mutate` parameter.
+    /// `caller`: `into` is a `mutate` parameter. `task`: the value goes to
+    /// another task, carried by one that leaves its block or sent on a
+    /// channel.
     OutlivesLimit {
         value: Option<String>,
         limit: String,
+        limiter: error::Limiter,
         into: Option<String>,
         caller: bool,
+        task: bool,
         link: bool,
         carried: bool,
         at: Span,

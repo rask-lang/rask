@@ -738,11 +738,11 @@ impl<'f> Links<'f> {
             .iter()
             .flat_map(|b| &b.statements)
             .filter_map(|s| match &s.kind {
-                MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(u) } if self.root(*u) == rack => Some(*dst),
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(u) } if self.names(*u, rack) => Some(*dst),
                 _ => None,
             })
             .collect();
-        let ours = |u: LocalId| self.root(u) == rack || lent.contains(&u);
+        let ours = |u: LocalId| self.names(u, rack) || lent.contains(&u);
         let stmt_ok = |stmt: &crate::MirStmt| match &stmt.kind {
             MirStmtKind::Drop { .. } | MirStmtKind::ScopeEnd { .. } => true,
             MirStmtKind::ZeroAggregate { .. } => true,
@@ -1080,10 +1080,31 @@ impl<'f> Links<'f> {
             && self.stays_home(rack)
     }
 
+    /// The local `l` is a copy of through once-assigned copies only, not
+    /// through a variable given several values: whether that variable's
+    /// value stays this body's is judged at the variable (#2948).
+    pub(super) fn own_root(&self, mut l: LocalId) -> LocalId {
+        for _ in 0..16 {
+            match self.frame.copied_from.get(&l) {
+                Some(&from) => l = from,
+                None => break,
+            }
+        }
+        l
+    }
+
+    /// Does `u` go by `rack`'s value: followed back to it, or a copy of it
+    /// through once-assigned copies? After `mut w = v`, `let t = w`,
+    /// `w = Vec.new()`, `t` goes back to `v`, and is `w`'s copy too: a move
+    /// of `t` moves what `w` held (#2948).
+    fn names(&self, u: LocalId, rack: LocalId) -> bool {
+        self.root(u) == rack || self.own_root(u) == rack
+    }
+
     /// The local `l` is a copy of, followed back as far as it goes.
     pub(super) fn root(&self, mut l: LocalId) -> LocalId {
         for _ in 0..16 {
-            match self.frame.copied_from.get(&l) {
+            match self.frame.copied_through.get(&l).or_else(|| self.frame.copied_from.get(&l)) {
                 Some(&from) => l = from,
                 None => break,
             }
