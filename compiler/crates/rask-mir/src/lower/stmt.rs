@@ -5072,7 +5072,7 @@ impl<'a> MirLowerer<'a> {
         // what a binding or an assignment stores, as the checker types `e`
         // from (`ensure_body_value`). Read before the body's scope closes,
         // while the names it bound are still in `locals`.
-        let tail = match body.last().map(|s| &s.kind) {
+        let mut tail = match body.last().map(|s| &s.kind) {
             Some(StmtKind::Expr(_)) => self.last_stmt_value.take(),
             Some(StmtKind::Let { name, .. } | StmtKind::Mut { name, .. }) => self
                 .locals
@@ -5084,6 +5084,7 @@ impl<'a> MirLowerer<'a> {
         // The body is a block: its own `ensure`s run as it ends, before the
         // handler looks at its value (#2919).
         if result.is_ok() && self.builder.current_block_unterminated() {
+            tail = tail.map(|v| self.settle_block_value(v, depth));
             self.emit_scope_cleanup(depth);
         }
         self.ensure_stack.truncate(depth);

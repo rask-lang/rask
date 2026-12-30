@@ -3114,6 +3114,22 @@ impl<'a> MirLowerer<'a> {
             Ok((MirOperand::Local(result_local), result_ty))
         }
 
+    /// A block's value is what its last expression gave as the block
+    /// ended, before the block's own `ensure`s run. Read in place after
+    /// them, `{ mut r = f(); ensure { r = g() }; r }` gave `g()`'s value.
+    /// Moved out first, an ensure that writes `r` writes the variable, and
+    /// one that reads it is refused as reading a value given away, as with
+    /// `return r`.
+    pub(super) fn settle_block_value(&mut self, value: TypedOperand, depth: usize) -> TypedOperand {
+        let (MirOperand::Local(l), ty) = &value else { return value };
+        if self.ensure_stack.len() <= depth {
+            return value;
+        }
+        let t = self.builder.alloc_temp(ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: t, rvalue: MirRValue::Use(MirOperand::Local(*l)) }));
+        (MirOperand::Local(t), ty.clone())
+    }
+
     fn lower_unsafe(&mut self, body: &[Stmt]) -> Result<TypedOperand, LoweringError> {
             self.lower_block(body)
         }
@@ -15306,6 +15322,7 @@ impl<'a> MirLowerer<'a> {
         // `continue` drain back to the loop's depth. Only the fall-through
         // exit is left to us.
         if self.builder.current_block_unterminated() {
+            (last_val, last_ty) = self.settle_block_value((last_val, last_ty), ensure_depth);
             self.emit_scope_cleanup(ensure_depth);
         }
         self.ensure_stack.truncate(ensure_depth);

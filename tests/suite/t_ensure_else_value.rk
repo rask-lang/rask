@@ -2,7 +2,8 @@
 // An `ensure … catch e =>` handler looks at the value the cleanup block ends
 // with (ctrl.ensure/ER2), whatever expression gives it: an `if` or a `match`
 // whose arms each fail differently (#2918). The block runs its own nested
-// `ensure` as it ends, before the handler sees that value (#2919).
+// `ensure` as it ends, before the handler sees that value (#2919), and the
+// value is the one the block ended with, whatever those ensures write after.
 import sync.Atomic
 
 const HANDLED: Atomic<i64> = Atomic<i64>.new(0)
@@ -71,6 +72,25 @@ func nested(n: i64) {
     }
 }
 
+func overwritten_after(n: i64) {
+    ensure {
+        mut r = close(n)
+        ensure { r = close(1) }
+        r
+    } catch e => {
+        HANDLED.fetch_add(e.code)
+    }
+}
+
+func block_value(n: i64) -> i64 {
+    let v = {
+        mut r = close(n)
+        ensure { r = close(1) }
+        r
+    }
+    return v catch e => e.code
+}
+
 func not_fallible() {
     ensure {
         let r = close(500) catch _ => 0
@@ -115,6 +135,18 @@ test "the cleanup's own ensure runs before the handler" {
     ORDER.store(0)
     nested(1)
     assert ORDER.load() == 1
+}
+
+test "an ensure inside the cleanup that rewrites its value doesn't change what the handler sees" {
+    HANDLED.store(0)
+    overwritten_after(500)
+    assert HANDLED.load() == 500
+    overwritten_after(700)
+    assert HANDLED.load() == 1200
+    overwritten_after(2)
+    assert HANDLED.load() == 1200
+    assert block_value(500) == 500
+    assert block_value(3) == 3
 }
 
 test "a cleanup that ends in something that can't fail never runs the handler" {
