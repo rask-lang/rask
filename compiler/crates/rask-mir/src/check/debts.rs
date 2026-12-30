@@ -64,11 +64,13 @@ impl Owed {
 }
 
 /// `never` holds the edges the move check found never taken (block index,
-/// successor); debts aren't carried along them.
+/// successor); debts aren't carried along them. `partly` holds the edges
+/// from an exit into a cleanup whose flag is set along only some paths.
 pub(super) fn unpaid(
     frame: &Frame,
     index: &HashMap<BlockId, usize>,
     never: &std::collections::HashSet<(usize, BlockId)>,
+    partly: &std::collections::HashSet<(usize, BlockId)>,
 ) -> Vec<Finding> {
     let func = frame.func;
     let debts = &func.field_debts;
@@ -113,7 +115,13 @@ pub(super) fn unpaid(
             for place in paid(frame, stmt) {
                 pay(owed, &place, stmt.span, twice);
             }
-            if let Some(def) = uses::stmt_def(stmt) {
+            // Written whole: `h = Holder(…)` assigns, or clears and fills
+            // an `h` an `ensure` reaches by address.
+            let whole = match &stmt.kind {
+                MirStmtKind::ZeroAggregate { local } => frame.variable(*local),
+                _ => uses::stmt_def(stmt),
+            };
+            if let Some(def) = whole {
                 for (d, debt) in debts.iter().enumerate() {
                     if debt.owner == def {
                         owed.owe(d);
@@ -143,12 +151,25 @@ pub(super) fn unpaid(
         // time (ctrl.ensure/C1), so its call only pays what is still owed.
         if let MirTerminatorKind::CleanupReturn { cleanup_chain, .. } = &block.terminator.kind {
             for &body in cleanup_chain {
+                // Cancelled: its flag was set before the exit (ctrl.ensure/C7).
+                if never.contains(&(bi, body)) {
+                    continue;
+                }
+                let before = owed.all.clone();
                 for b in frame.reach(index, body) {
                     let Some(&ci) = index.get(&b) else { continue };
                     for stmt in &func.blocks[ci].statements {
                         for place in paid(frame, stmt) {
                             pay(owed, &place, stmt.span, &mut Vec::new());
                         }
+                    }
+                }
+                // Owed along every path, the flag set along some: there the
+                // part was written again after the consume, and the cleanup
+                // doesn't run to pay it.
+                if partly.contains(&(bi, body)) {
+                    for d in before.into_iter().filter(|d| !owed.all.contains(d)) {
+                        owed.some.insert(d);
                     }
                 }
             }
