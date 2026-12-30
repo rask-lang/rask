@@ -485,6 +485,24 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 )
             }
 
+            MixedJoin { part, holder, ty, part_at } => {
+                Diagnostic::error(format!(
+                    "this gives `{part}`, which `{holder}` still holds, on one path and a new `{ty}` on another"
+                ))
+                .with_code("E1024")
+                .with_primary(self.span, "whatever holds this value would own it on one path and only borrow it on the other")
+                .with_secondary(*part_at, format!("`{part}` stays in `{holder}`, which frees it"))
+                .with_fix(format!(
+                    "copy the part so every path gives a value of its own: `{part}.clone()`; \
+                     or give the new `{ty}` a name of its own and pick between borrowed values"
+                ))
+                .with_why(
+                    "a name either owns its value, and frees it when it goes, or borrows it from \
+                     what still holds it. It has to be the same on every path, because nothing \
+                     at run time records which path ran [mem.ownership/O12]",
+                )
+            }
+
             DropOfAnOwnedField { path, root, field_ty } => {
                 Diagnostic::error(format!(
                     "`{}` belongs to `{}` — dropping it here frees it twice",

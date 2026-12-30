@@ -2941,17 +2941,21 @@ impl<'a> MirLowerer<'a> {
         // wraps it (`let o: Heap<T>? = boxes[0]`).
         // A name for a box's payload (`let hi = *ho` of a `Heap<Heap<T>>`)
         // is lent the same way: `ho`'s drop frees what it holds.
+        // So is a name for a field (`let x = p.a` of a `Heap<T>` field):
+        // `p` frees it unless the name hands it on, which moves the part
+        // out (mem.ownership/O12).
         //
-        // An `if`/`match` whose every arm is such an element is one too
-        // (#2480): `let x = if k == 1 { c[0] } else { c[1] }` names whichever
-        // element the arms picked, and `c` still pays for both.
-        let joined_elements = matches!(init_op, MirOperand::Local(l) if self.builder.joins_element_views(l));
-        let element_view = joined_elements
-            || self
-                .viewing_local(init)
-                .and_then(|v| self.builder.view(v))
-                .is_some_and(|v| matches!(v.kind, crate::ViewKind::Element { .. }) || v.path.starts_with('*'));
-        let linear = !element_view && binding_checked.as_ref().is_some_and(|t| self.ctx.type_defs.is_linear_value(t));
+        // An `if`/`match` whose every arm is such a read is one too (#2480):
+        // `let x = if k == 1 { c[0] } else { c[1] }` names whichever element
+        // the arms picked, and `c` still pays for both.
+        // A `loop`'s join isn't an expression value noted where it's lowered.
+        let joined_views = matches!(init_op, MirOperand::Local(l) if self.builder.is_held_join(l) || self.builder.joins_held_views(l));
+        if let (true, MirOperand::Local(l)) = (joined_views, &init_op) {
+            self.builder.note_held_join(*l);
+        }
+        let held_view = joined_views
+            || self.viewing_local(init).and_then(|v| self.builder.view(v)).is_some_and(crate::View::held_where_read);
+        let linear = !held_view && binding_checked.as_ref().is_some_and(|t| self.ctx.type_defs.is_linear_value(t));
         let local_box = binding_checked.as_ref().is_some_and(|t| self.ctx.type_defs.holds_local_box(t));
         let debts = binding_checked.as_ref().filter(|_| linear).map(|t| self.field_debts(t, 0)).unwrap_or_default();
         let consume = binding_checked.as_ref().filter(|_| linear).map(|t| self.owed(t, name)).unwrap_or_default();
@@ -2966,7 +2970,7 @@ impl<'a> MirLowerer<'a> {
         // Nor a join of elements: renamed, each arm's element would be stored
         // into a name, which the view check reads as a second owner. Left
         // unnamed, the view check joins the arms' views into it.
-        if matches!(var_ty, MirType::Heap(_)) && !joined_elements {
+        if matches!(var_ty, MirType::Heap(_)) && !joined_views {
             if let MirOperand::Local(src) = init_op {
                 if matches!(self.builder.local_type(src), Some(MirType::Heap(_))) && self.builder.is_temp(src) {
                     self.builder.name_local(src, name.to_string());

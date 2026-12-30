@@ -277,6 +277,7 @@ pub enum Finding {
     /// A pattern over a value this frame owns matched a linear part and
     /// named nothing for it.
     DroppedPart(crate::DroppedPart),
+    MixedJoin(crate::MixedJoin),
     /// A resource bound by a test with another test after it in an `&&`
     /// chain: where that test fails, nothing can consume it.
     BoundMidChain { name: String, ty: String, at: Span, next_test: Span },
@@ -1319,6 +1320,7 @@ impl Frame<'_> {
             MirStmtKind::Call { func, args, .. } => {
                 args.iter().enumerate().filter(|(i, a)| self.gives(func, *i, a)).map(|(_, a)| a).collect()
             }
+            MirStmtKind::Assign { dst, .. } if self.func.held_joins.contains(dst) => Vec::new(),
             // Rebinding a lent part hands nothing on (`rebound`).
             MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) } if self.keeps(*dst) => {
                 if self.rebound.contains_key(dst) && self.lent_part(op).is_some() {
@@ -2046,6 +2048,7 @@ pub fn check(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> Vec
     found.extend(parts);
     found.extend(owned_field_drops(func));
     found.extend(func.dropped_parts.iter().cloned().map(Finding::DroppedPart));
+    found.extend(func.mixed_joins.iter().cloned().map(Finding::MixedJoin));
     found.extend(func.chain_bindings.iter().map(|b| Finding::BoundMidChain {
         name: name(b.local),
         ty: b.ty.clone(),
@@ -2070,12 +2073,23 @@ fn owned_field_drops(func: &MirFunction) -> Vec<Finding> {
         })
     };
     // The variable a temporary's value was read out of, and whether a
-    // field projection was on the way.
-    let source = |mut l: LocalId| {
+    // field projection was on the way. A name bound to a field (`let x =
+    // p.a`) is that field still in `p`, so `drop(x)` is `drop(p.a)`: the
+    // walk reports the field it names.
+    let source = |mut l: LocalId| -> Option<(String, bool, Option<String>)> {
         let mut projected = false;
         loop {
             if let Some(n) = named(l) {
-                return Some((n, projected));
+                // Bound in place (a taken-over temporary) or copied from one.
+                let viewed = match def(l) {
+                    Some(MirRValue::Use(MirOperand::Local(t))) => *t,
+                    _ => l,
+                };
+                let field = func.views.get(&viewed).filter(|v| v.kind == crate::ViewKind::Field);
+                if let Some(v) = field {
+                    return Some((v.root.clone(), true, Some(v.path.clone())));
+                }
+                return Some((n, projected, None));
             }
             match def(l)? {
                 MirRValue::Use(MirOperand::Local(x)) => l = *x,
@@ -2090,9 +2104,9 @@ fn owned_field_drops(func: &MirFunction) -> Vec<Finding> {
     func.hand_drops
         .iter()
         .filter_map(|d| {
-            let (root, true) = source(d.block)? else { return None };
+            let (root, true, field) = source(d.block)? else { return None };
             Some(Finding::DropOfOwnedField {
-                path: d.path.clone().unwrap_or_else(|| root.clone()),
+                path: field.or_else(|| d.path.clone()).unwrap_or_else(|| root.clone()),
                 root,
                 ty: d.ty.clone(),
                 at: d.at,
@@ -2777,6 +2791,7 @@ fn check_moves(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> V
         Finding::UseAfterFree { used, freed, .. } => (used.start, freed.start),
         Finding::DropOfOwnedField { at, .. } => (at.start, at.end),
         Finding::DroppedPart(p) => (p.at.start, p.at.end),
+        Finding::MixedJoin(j) => (j.at.start, j.at.end),
         Finding::BoundMidChain { at, .. } => (at.start, at.end),
         Finding::GaveAwayBorrowed { at, .. }
         | Finding::ReturnedBorrowed { at, .. }

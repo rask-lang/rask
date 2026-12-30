@@ -986,6 +986,37 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 !matches!(x, Finding::GaveAwayBorrowed { owner: rask_mir::check::Lender::Part { .. }, at, .. }
                     if viewed.iter().any(|v| v.start < at.end && at.start < v.end))
             });
+            // A join that borrows on one path and owns on another is the one
+            // mistake; what its arms' values owe or hand on says it again.
+            let mixed: Vec<rask_ast::Span> = found
+                .iter()
+                .filter_map(|x| match x {
+                    Finding::MixedJoin(j) => Some(j.at),
+                    _ => None,
+                })
+                .collect();
+            found.retain(|x| {
+                let at = match x {
+                    Finding::Discarded { at, .. } | Finding::GaveAwayPart { at, .. } => *at,
+                    _ => return true,
+                };
+                !mixed.iter().any(|m| m.start <= at.start && at.end <= m.end)
+            });
+            // `let x = p.a` then `drop(x)` is `drop(p.a)`: the free is the
+            // mistake, and the views pass reading it as `p.a` written over
+            // under `x` says it again.
+            let dropped: Vec<rask_ast::Span> = found
+                .iter()
+                .filter_map(|x| match x {
+                    Finding::DropOfOwnedField { at, .. } => Some(*at),
+                    _ => None,
+                })
+                .collect();
+            found.retain(|x| {
+                !matches!(x, Finding::ViewReplaced { at, view, .. }
+                    if view.kind == rask_mir::ViewKind::Field
+                        && dropped.iter().any(|d| at.start <= d.start && d.end <= at.end))
+            });
             // `v.push(rows[0].h)` with `h` linear is one mistake too: the move
             // check reports the part given away out of the container, and
             // the views pass the element it reads (#2527). The move check's
@@ -1117,6 +1148,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 Finding::BoundMidChain { name, ty, at, next_test } => {
                     (K::ResourceBoundMidChain { name, type_name: ty, next_test }, at)
                 }
+                Finding::MixedJoin(j) => (K::MixedJoin { part: j.part, holder: j.holder, ty: j.ty, part_at: j.part_at }, j.at),
                 Finding::DroppedPart(p) => {
                     use rask_mir::DropPosition as D;
                     use rask_mir::check::error::LinearDiscardPosition as L;

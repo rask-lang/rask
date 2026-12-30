@@ -25,6 +25,20 @@ pub struct FieldMove {
     pub walk: bool,
 }
 
+/// An `if`/`match` whose value is a part something else still holds on
+/// one path (`c[0]`) and a value of its own on another (`mk(7)`): a name
+/// for it would borrow on one path and own on the other.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MixedJoin {
+    /// The part one arm reads, `c[0]`, and what holds it, `c`.
+    pub part: String,
+    pub holder: String,
+    pub ty: String,
+    pub part_at: rask_ast::Span,
+    /// The whole `if`/`match`.
+    pub at: rask_ast::Span,
+}
+
 /// A linear part a pattern matched without naming it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DroppedPart {
@@ -276,6 +290,15 @@ pub struct View {
     /// The generic body as written copies this value; only this copy of it,
     /// at the caller's type, lends it (type.generics/G1b).
     pub by_instance: bool,
+}
+
+impl View {
+    /// What this read names stays where it was read, and what holds it
+    /// there frees it: a name bound to it borrows it and owes nothing.
+    /// An element, a field, a box's payload, a pointee.
+    pub fn held_where_read(&self) -> bool {
+        matches!(self.kind, ViewKind::Element { .. } | ViewKind::Field) || self.path.starts_with('*')
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -594,6 +617,7 @@ pub struct MirFunction {
     /// Where a pattern over a value this frame owns matched a linear part
     /// and named nothing for it: the part is dropped.
     pub dropped_parts: Vec<DroppedPart>,
+    pub mixed_joins: Vec<MixedJoin>,
     /// Resources bound mid-chain; each leaks where a later test fails.
     pub chain_bindings: Vec<ChainBinding>,
     /// Temporaries that take a variable's value where they are assigned,
@@ -605,6 +629,11 @@ pub struct MirFunction {
     /// reaches the end hands its value into it, even when only one does:
     /// `let t = if c { mk(1) } else { return }` moves `mk(1)` into it.
     pub branch_results: std::collections::BTreeSet<LocalId>,
+    /// Joins whose every value is held where it was read
+    /// ([`View::held_where_read`]): `if k == 1 { v[0] } else { v[1] }`. Such
+    /// a join is a view of its arms, owing nothing, and a value moved into
+    /// it is not handed on.
+    pub held_joins: std::collections::BTreeSet<LocalId>,
     /// Temporaries holding a linear field read, with the path as written
     /// (`p.a`, for messages). Handing one on gives that part of the
     /// variable away; handing on a Copy field's value gives nothing.

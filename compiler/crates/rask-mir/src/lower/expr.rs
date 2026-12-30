@@ -14322,6 +14322,20 @@ impl<'a> MirLowerer<'a> {
         }
         if let MirOperand::Local(l) = value {
             self.builder.note_branch_result(*l);
+            if self.builder.joins_held_views(*l) {
+                self.builder.note_held_join(*l);
+            } else if let Some(mixed) = self.builder.mixed_join(*l) {
+                let ty = self.checked_type_of(e).filter(|t| self.ctx.type_defs.is_linear_value(t));
+                if let Some(ty) = ty {
+                    if let Some(view) = mixed {
+                        let ty = self.ctx.type_defs.display_type_names(&ty).to_string();
+                        let (part, holder, part_at) = (view.path, view.root, view.at);
+                        self.builder.note_mixed_join(crate::MixedJoin { part, holder, ty, part_at, at: e.span });
+                    }
+                    // Reported as that, once: neither a view nor an owner.
+                    self.builder.note_held_join(*l);
+                }
+            }
         }
         self.note_unnamed_linear(e, value);
     }
@@ -14333,6 +14347,10 @@ impl<'a> MirLowerer<'a> {
             place = object;
         }
         if matches!(place.kind, ExprKind::Ident(_)) || self.builder.is_linear(*l) || !self.ctx.type_defs.is_linear_value(&ty) {
+            return;
+        }
+        // An element or field read stays where it was read, which pays for it.
+        if self.builder.view(*l).is_some_and(crate::View::held_where_read) || self.builder.is_held_join(*l) {
             return;
         }
         let shown = self.ctx.type_defs.display_type_names(&ty).to_string();

@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A join that gives a part something else still holds on one path and a fresh
+// box on another. The name would own the box on one path and only borrow it
+// on the other, and nothing at run time records which path ran, so either the
+// fresh box leaks or the held one is freed twice (#2736).
+import memory.Heap
+
+struct Item { tag: string, n: i64 }
+struct Pair { a: Heap<Item>, b: Heap<Item> }
+
+func mk(n: i64) -> Heap<Item> { return Heap(Item(tag: "tag-long-enough-to-allocate-{n}", n: n)) }
+func show(h: Heap<Item>) -> i64 { return (*h).n }
+
+func array_element_or_fresh(k: i64) {
+    let c: [Heap<Item>; 2] = [mk(1), mk(2)]
+    // ERROR: this gives `c[0]`, which `c` still holds, on one path and a new `Heap<Item>` on another [E1024]
+    let x = if k == 1 { c[0] } else { mk(7) }
+    println(x.n)
+}
+
+func fresh_or_vec_element(k: i64) {
+    mut v: Vec<Heap<Item>> = Vec.new()
+    ensure v.consume(|take h| drop(h))
+    v.push(mk(1))
+    // ERROR: a held part on one path, a new box on another [E1024]
+    println(show(if k == 1 { mk(7) } else { v[0] }))
+}
+
+func field_or_fresh(k: i64) {
+    let p = Pair(a: mk(1), b: mk(2))
+    // ERROR: this gives `p.a`, which `p` still holds, on one path and a new `Heap<Item>` on another [E1024]
+    let x = match k { 1 => p.a, _ => mk(7) }
+    println(x.n)
+}
+
+func nested(k: i64) {
+    let c: [Heap<Item>; 2] = [mk(1), mk(2)]
+    // ERROR: a held part on one path, a new box on another [E1024]
+    let x = if k == 1 { c[0] } else { if k == 2 { c[1] } else { mk(3) } }
+    println(x.n)
+}
+
+func drop_named_field() {
+    let p = Pair(a: mk(1), b: mk(2))
+    let x = p.a
+    // ERROR: `p.a` belongs to `p` — dropping it here frees it twice [E0880]
+    drop(x)
+}
+
+func give_away_vec_join(k: i64) {
+    mut v: Vec<Heap<Item>> = Vec.new()
+    ensure v.consume(|take h| drop(h))
+    v.push(mk(1))
+    v.push(mk(2))
+    // ERROR: `drop` takes `v[0]`, which `v` still holds [E0906]
+    drop(if k == 1 { v[0] } else { v[1] })
+}
+
+func main() {}

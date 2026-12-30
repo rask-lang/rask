@@ -166,6 +166,15 @@ pub enum OwnershipErrorKind {
     ///
     /// Storing a box in a field moves it in and the aggregate's release gives it
     /// back. A hand-drop is a second owner, and both of them run.
+    /// An `if`/`match` giving a part something else holds on one path and
+    /// a value of its own on another (#2736).
+    MixedJoin {
+        part: String,
+        holder: String,
+        ty: String,
+        part_at: Span,
+    },
+
     DropOfAnOwnedField {
         /// `h.inner`, `direct.inner`.
         path: String,
