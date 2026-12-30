@@ -1528,6 +1528,14 @@ impl<'a> Monomorphizer<'a> {
                         fields.iter().map(|(_, t)| t.clone()).collect()
                     }
                     rask_types::TypeDef::Enum { variants, .. } => variants.iter().flat_map(|(_, p)| p.iter().cloned()).collect(),
+                    // A newtype has no layout of its own: what it wraps, at
+                    // these arguments, is what gets built.
+                    rask_types::TypeDef::NominalAlias { .. } => {
+                        if let Some(wraps) = typed.types.newtype_wraps(ty) {
+                            self.queue_decode_defaults(&wraps, seen);
+                        }
+                        return;
+                    }
                     _ => return,
                 };
                 self.decoded_instances.push((*base, arg_tys));

@@ -924,8 +924,9 @@ impl<'a> InterfaceChecker<'a> {
                             .find_map(|p| self.find_wire_type(&Self::apply_subst(p, &subst), visited, pick))
                     })
                 }
-                Some(TypeDef::NominalAlias { underlying, .. }) => {
-                    self.find_wire_type(&underlying.clone(), visited, pick)
+                Some(TypeDef::NominalAlias { underlying, type_params, .. }) => {
+                    let subst = Self::build_subst(type_params, targs);
+                    self.find_wire_type(&Self::apply_subst(underlying, &subst), visited, pick)
                 }
                 _ => None,
             },
@@ -1083,8 +1084,9 @@ impl<'a> InterfaceChecker<'a> {
                         .all(|pty| self.type_is_encodable(&Self::apply_subst(pty, &subst), visited))
                 })
             }
-            Some(TypeDef::NominalAlias { underlying, .. }) => {
-                self.type_is_encodable(&underlying.clone(), visited)
+            Some(TypeDef::NominalAlias { underlying, type_params, .. }) => {
+                let subst = Self::build_subst(type_params, targs);
+                self.type_is_encodable(&Self::apply_subst(underlying, &subst), visited)
             }
             _ => false,
         };
