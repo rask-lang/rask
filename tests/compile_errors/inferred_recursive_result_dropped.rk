@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: dropping the result of a recursive function whose error union is
+// inferred (type.errors/ER50, #2728).
+//
+// `walk` has no `->` and only propagates, so it is `void or Bad`. Its
+// recursive `try walk(n - 1)` passes on its own error, which is still being
+// worked out when the body is checked. That call used to be collected into the
+// union as if it were another error, the union then failed to settle, and
+// `walk` came out `void or <error>`. An unknown error side counts as nothing
+// to drop, so `walk(x)` below compiled and threw the failure away. The same
+// went for a written `-> void or _`.
+
+struct Bad {
+    n: i64
+}
+
+extend Bad {
+    func message(self) -> string {
+        return "bad {self.n}"
+    }
+}
+
+func positive(n: i64) -> void or Bad {
+    if n <= 0 {
+        return Bad(n: n)
+    }
+}
+
+func walk(n: i64) {
+    try positive(n)
+    if n > 1 {
+        try walk(n - 1)
+    }
+}
+
+func main() {
+    for x in Vec.from([3, -1, 2]) {
+        walk(x)
+    }
+}

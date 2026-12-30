@@ -995,7 +995,7 @@ impl TypeChecker {
 
     #[inline(never)]
     fn infer_method_call_expr(&mut self, expr: &Expr) -> Type {
-        let ExprKind::MethodCall { object, method, args, type_args } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ExprKind::MethodCall { object, method, args, type_args, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
         let ty = {
             let ty = self
                 .check_method_call(expr.id, object, method, args, type_args.as_deref(), expr.span);
@@ -1790,7 +1790,7 @@ impl TypeChecker {
 
     #[inline(never)]
     fn infer_struct_lit_expr(&mut self, expr: &Expr) -> Type {
-        let ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, declared, reflected } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, declared, reflected, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
         // `T(comptime for f in reflect.fields<T>() { (f.name): v })`: the
         // fields the loops write are known once template expansion unrolls
         // them, and the recheck after it checks the literal in full. Until
@@ -2319,7 +2319,7 @@ impl TypeChecker {
                     if let Some(return_ty) = &self.current_return_type {
                         let resolved_ret = self.ctx.apply(return_ty);
                         if self.accumulate_errors {
-                            self.inferred_errors.push(*err.clone());
+                            self.inferred_errors.push((*err.clone(), expr.span));
                         } else if let Type::Result { err: ret_err, .. } = &resolved_ret {
                             let (err, ret_err) = (err.clone(), ret_err.clone());
                             self.propagate_try_error(expr.id, &err, &ret_err, expr.span);
@@ -2370,7 +2370,7 @@ impl TypeChecker {
                                 };
                                 let _ = self.unify(&inner_ty, &result_ty, expr.span);
                                 if self.accumulate_errors {
-                                    self.inferred_errors.push(err_ty);
+                                    self.inferred_errors.push((err_ty, expr.span));
                                 } else {
                                     let ret_err = ret_err.clone();
                                     self.propagate_try_error(expr.id, &err_ty, &ret_err, expr.span);
@@ -2388,7 +2388,7 @@ impl TypeChecker {
                                 };
                                 let _ = self.unify(&inner_ty, &inner_result, expr.span);
                                 if self.accumulate_errors {
-                                    self.inferred_errors.push(err_ty.clone());
+                                    self.inferred_errors.push((err_ty.clone(), expr.span));
                                 }
                                 let ret_ok = self.ctx.fresh_var();
                                 let ret_result = Type::Result {
@@ -3596,7 +3596,7 @@ impl TypeChecker {
 
     #[inline(never)]
     fn infer_optional_field_expr(&mut self, expr: &Expr) -> Type {
-        let ExprKind::OptionalField { object, field } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ExprKind::OptionalField { object, field, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
         let ty = {
             let inferred = self.infer_expr(object);
             let obj_ty = self.ctx.apply(&inferred);
@@ -3758,7 +3758,7 @@ impl TypeChecker {
             return;
         }
         if self.accumulate_errors {
-            self.inferred_errors.push(err.clone());
+            self.inferred_errors.push((err.clone(), span));
             return;
         }
         let Some(return_ty) = self.current_return_type.clone() else { return };
@@ -6051,7 +6051,7 @@ impl TypeChecker {
     /// element type with no method call. Anything else goes through the method
     /// as before, with the range handed over rather than inferred twice.
     pub(super) fn infer_loop_iterable(&mut self, iter: &Expr) -> (Type, bool) {
-        let ExprKind::MethodCall { object, method, args, type_args: None } = &iter.kind else {
+        let ExprKind::MethodCall { object, method, args, type_args: None, .. } = &iter.kind else {
             return (self.infer_expr(iter), false);
         };
         if method != "step" || args.len() != 1 || !matches!(object.kind, ExprKind::Range { .. }) {
@@ -7654,7 +7654,7 @@ impl TypeChecker {
                 }
             }
             PatternKind::Struct { fields, .. } => {
-                for (_, f) in fields {
+                for (_, _, f) in fields {
                     self.reject_pattern_hiding_constant(f);
                 }
             }
@@ -7753,7 +7753,7 @@ impl TypeChecker {
                     PatternKind::Struct { fields: given, .. } => Some(
                         fields
                             .iter()
-                            .map(|(f, _)| given.iter().find(|(g, _)| g == f).map_or(&WILDCARD, |(_, p)| p))
+                            .map(|(f, _)| given.iter().find(|(g, _, _)| g == f).map_or(&WILDCARD, |(_, _, p)| p))
                             .collect(),
                     ),
                     _ => None,
@@ -7880,7 +7880,7 @@ impl TypeChecker {
                         match declared {
                             Some(declared) if declared.len() == n => declared
                                 .iter()
-                                .map(|f| given.iter().find(|(g, _)| g == f).map_or(&WILDCARD, |(_, p)| p))
+                                .map(|f| given.iter().find(|(g, _, _)| g == f).map_or(&WILDCARD, |(_, _, p)| p))
                                 .collect(),
                             _ => vec![&WILDCARD; n],
                         }
@@ -9280,10 +9280,7 @@ impl TypeChecker {
                     },
                     // A rack iterates its links.
                     Some("Rack") => match arg(0) {
-                        Some(node) => ContainerElem::Known(Type::UnresolvedGeneric {
-                            name: "Link".to_string(),
-                            args: vec![GenericArg::Type(Box::new(node))],
-                        }),
+                        Some(node) => ContainerElem::Known(self.stdlib_ty("Link", vec![node])),
                         None => ContainerElem::Deferred,
                     },
                     // A channel end isn't a sequence. There's no cursor to

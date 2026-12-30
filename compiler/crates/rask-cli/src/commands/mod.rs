@@ -15,6 +15,7 @@ pub mod claims;
 pub mod claims_git;
 pub mod claims_tools;
 pub mod mcp;
+pub mod navigate;
 pub mod build;
 pub mod link;
 pub mod tools;

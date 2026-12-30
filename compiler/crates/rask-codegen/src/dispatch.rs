@@ -202,7 +202,7 @@ fn declared_entry(
     let optional = |t: &TypeExpr| -> Option<TypeExpr> {
         match t {
             TypeExpr::Optional(inner) => Some((**inner).clone()),
-            TypeExpr::Named { path, args }
+            TypeExpr::Named { path, args, .. }
                 if path.len() == 1 && path[0] == "Option" && args.len() == 1 =>
             {
                 Some(args[0].clone())
@@ -215,7 +215,7 @@ fn declared_entry(
     let result_ok = |t: &TypeExpr| -> Option<TypeExpr> {
         match t {
             TypeExpr::Result { ok, .. } => Some((**ok).clone()),
-            TypeExpr::Named { path, args }
+            TypeExpr::Named { path, args, .. }
                 if path.len() == 1 && path[0] == "Result" && args.len() == 2 =>
             {
                 Some(args[0].clone())

@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+/// A walker on a line.
+public struct Walker {
+    public step: i32
+    pos: i32
+}
+
+interface Mover {
+    func advance(self) -> i32
+}
+
+Walker implements Mover {
+    func advance(self) -> i32 {
+        return self.pos + self.step
+    }
+}
+
+extend Walker {
+    func reset(mutate self) {
+        self.pos = 0
+    }
+}
+
+func make(step: i32) -> Walker {
+    return Walker(step, pos: 0)
+}
+
+func describe(w: Walker) -> string {
+    if w is Walker(step, pos: _) {
+        return "step {step}"
+    }
+    return "none"
+}
+
+func main() {
+    let w = make(step: 3)
+    mut v = make(4)
+    v.reset()
+    println(w.advance())
+    println(describe(w))
+    let s = w.step
+    println(s)
+}
+
+test "walks" {
+    let w = make(2)
+    assert w.advance() == 2
+}

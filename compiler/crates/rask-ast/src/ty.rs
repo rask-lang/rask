@@ -9,12 +9,17 @@
 
 use std::fmt;
 
+use crate::WrittenAt;
+
+
 /// A written type.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TypeExpr {
     /// A named type with its arguments: `i64`, `Point`, `io.Buffer`,
-    /// `Map<K, V>`, `Buffer<u8, 256>`. `path` holds the dotted segments.
-    Named { path: Vec<String>, args: Vec<TypeExpr> },
+    /// `Map<K, V>`, `Buffer<u8, 256>`. `path` holds the dotted segments;
+    /// `at` is where the last one is written, which navigation and rename
+    /// read (tool.navigate).
+    Named { path: Vec<String>, args: Vec<TypeExpr>, at: WrittenAt },
     /// An integer in type position: the `256` of `Buffer<u8, 256>`.
     Int(String),
     /// `T?`
@@ -121,12 +126,12 @@ impl fmt::Display for FuncParam {
 impl TypeExpr {
     /// A plain name with no arguments.
     pub fn named(name: impl Into<String>) -> TypeExpr {
-        TypeExpr::Named { path: vec![name.into()], args: Vec::new() }
+        TypeExpr::Named { path: vec![name.into()], args: Vec::new(), at: WrittenAt::NONE }
     }
 
     /// A name with arguments.
     pub fn generic(name: impl Into<String>, args: Vec<TypeExpr>) -> TypeExpr {
-        TypeExpr::Named { path: vec![name.into()], args }
+        TypeExpr::Named { path: vec![name.into()], args, at: WrittenAt::NONE }
     }
 
     /// The written name of a named type, dotted path joined: `io.Buffer`.
@@ -157,14 +162,14 @@ impl TypeExpr {
     /// The name, when this is a single bare name: `i64`, `T`, `Point`.
     pub fn bare_name(&self) -> Option<&str> {
         match self {
-            TypeExpr::Named { path, args } if args.is_empty() && path.len() == 1 => Some(&path[0]),
+            TypeExpr::Named { path, args, .. } if args.is_empty() && path.len() == 1 => Some(&path[0]),
             _ => None,
         }
     }
 
     /// Is this the bare name `name`, with no arguments and no path?
     pub fn is_name(&self, name: &str) -> bool {
-        matches!(self, TypeExpr::Named { path, args } if args.is_empty() && path.len() == 1 && path[0] == name)
+        matches!(self, TypeExpr::Named { path, args, .. } if args.is_empty() && path.len() == 1 && path[0] == name)
     }
 
     /// Replace every bare name in `subst` with what it maps to. A name that
@@ -174,13 +179,13 @@ impl TypeExpr {
         let sub = |t: &TypeExpr| t.substitute(subst);
         let sub_box = |t: &TypeExpr| Box::new(t.substitute(subst));
         match self {
-            TypeExpr::Named { path, args } => {
+            TypeExpr::Named { path, args, at } => {
                 if args.is_empty() && path.len() == 1 {
                     if let Some(to) = subst(&path[0]) {
                         return to;
                     }
                 }
-                TypeExpr::Named { path: path.clone(), args: args.iter().map(sub).collect() }
+                TypeExpr::Named { path: path.clone(), args: args.iter().map(sub).collect(), at: *at }
             }
             TypeExpr::Int(n) => match subst(n) {
                 Some(to) => to,
@@ -222,7 +227,7 @@ impl TypeExpr {
 
     fn replace_projections(&mut self, f: &dyn Fn(&str, &str) -> Option<TypeExpr>) {
         match self {
-            TypeExpr::Named { path, args } => {
+            TypeExpr::Named { path, args, .. } => {
                 if let ([head, tail], true) = (path.as_slice(), args.is_empty()) {
                     if let Some(to) = f(head, tail) {
                         *self = to;
@@ -253,7 +258,7 @@ impl TypeExpr {
     /// arguments, and walk into everything.
     pub fn rename(&mut self, f: &dyn Fn(&str) -> Option<String>) {
         match self {
-            TypeExpr::Named { path, args } => {
+            TypeExpr::Named { path, args, .. } => {
                 if path.len() == 1 {
                     if let Some(to) = f(&path[0]) {
                         path[0] = to;
@@ -283,7 +288,7 @@ impl TypeExpr {
     /// name without its arguments: `Map` for `Map<K, V>`.
     pub fn mentions(&self, f: &dyn Fn(&str) -> bool) -> bool {
         match self {
-            TypeExpr::Named { path, args } => {
+            TypeExpr::Named { path, args, .. } => {
                 f(&path.join(".")) || args.iter().any(|a| a.mentions(f))
             }
             TypeExpr::Declared { args, .. } => args.iter().any(|a| a.mentions(f)),
@@ -305,9 +310,10 @@ impl TypeExpr {
         let sub = |t: &TypeExpr| t.substitute_paths(f);
         let sub_box = |t: &TypeExpr| Box::new(t.substitute_paths(f));
         match self {
-            TypeExpr::Named { path, args } => TypeExpr::Named {
+            TypeExpr::Named { path, args, at } => TypeExpr::Named {
                 path: f(path).unwrap_or_else(|| path.clone()),
                 args: args.iter().map(sub).collect(),
+                at: *at,
             },
             TypeExpr::Declared { id, name, args } => {
                 TypeExpr::Declared { id: *id, name: name.clone(), args: args.iter().map(sub).collect() }
@@ -336,11 +342,11 @@ impl TypeExpr {
         let sub = |t: &TypeExpr| t.replace_named(f);
         let sub_box = |t: &TypeExpr| Box::new(t.replace_named(f));
         match self {
-            TypeExpr::Named { path, args } => {
+            TypeExpr::Named { path, args, at } => {
                 let args: Vec<TypeExpr> = args.iter().map(sub).collect();
                 match f(path, &args) {
                     Some(to) => to,
-                    None => TypeExpr::Named { path: path.clone(), args },
+                    None => TypeExpr::Named { path: path.clone(), args, at: *at },
                 }
             }
             TypeExpr::Declared { id, name, args } => {
@@ -367,7 +373,7 @@ impl TypeExpr {
     /// `["Vec"]` then `["time", "Duration"]`.
     pub fn walk_paths(&self, f: &mut dyn FnMut(&[String])) {
         match self {
-            TypeExpr::Named { path, args } => {
+            TypeExpr::Named { path, args, .. } => {
                 f(path);
                 args.iter().for_each(|a| a.walk_paths(f));
             }
@@ -422,7 +428,7 @@ impl TypeExpr {
     /// Every bare name in this type, in written order, duplicates included.
     pub fn walk_names(&self, f: &mut dyn FnMut(&str)) {
         match self {
-            TypeExpr::Named { path, args } => {
+            TypeExpr::Named { path, args, .. } => {
                 if args.is_empty() && path.len() == 1 {
                     f(&path[0]);
                 }
@@ -472,7 +478,7 @@ impl TypeExpr {
             ts.iter().map(TypeExpr::source).collect::<Vec<_>>().join(sep)
         };
         match self {
-            TypeExpr::Named { path, args } => {
+            TypeExpr::Named { path, args, .. } => {
                 let base = path.join(".");
                 if args.is_empty() {
                     base
@@ -536,7 +542,7 @@ fn join(f: &mut fmt::Formatter<'_>, ts: &[TypeExpr], sep: &str) -> fmt::Result {
 impl fmt::Display for TypeExpr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            TypeExpr::Named { path, args } => {
+            TypeExpr::Named { path, args, .. } => {
                 f.write_str(&path.join("."))?;
                 if !args.is_empty() {
                     f.write_str("<")?;
