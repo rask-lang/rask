@@ -1798,7 +1798,7 @@ impl<'a> MirLowerer<'a> {
             // lowers it; without an `else` the checker proved it can't fail.
             StmtKind::LetPattern { pattern, init, else_branch: None, .. }
                 if matches!(&pattern.kind, PatternKind::Struct { fields, .. }
-                    if fields.iter().all(|(_, p)| matches!(p.kind, PatternKind::Ident(_)))) =>
+                    if fields.iter().all(|(_, _, p)| matches!(p.kind, PatternKind::Ident(_)))) =>
             {
                 self.lower_struct_destructure(pattern, init)
             }
@@ -3207,7 +3207,7 @@ impl<'a> MirLowerer<'a> {
         // rather than a type the Copy rule can answer for.
         let checked_fields = self.ctx.lookup_raw_type(init.id).and_then(|t| self.struct_fields_of(t.peel_heap()));
         let copied_fields = if self.reads_borrowed_storage(init) { checked_fields.clone() } else { None };
-        for (field_name, field_pat) in fields {
+        for (field_name, _, field_pat) in fields {
             let PatternKind::Ident(binding) = &field_pat.kind else {
                 return Err(LoweringError::InvalidConstruct(format!(
                     "field `{}` in a destructuring binding must bind a name",
@@ -3264,7 +3264,7 @@ impl<'a> MirLowerer<'a> {
         // are as borrowed as the item (#1594).
         let names: Vec<String> = fields
             .iter()
-            .filter_map(|(_, p)| match &p.kind {
+            .filter_map(|(_, _, p)| match &p.kind {
                 PatternKind::Ident(n) => Some(n.clone()),
                 _ => None,
             })

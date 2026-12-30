@@ -1138,6 +1138,7 @@ impl Resolver {
         let (first, rest): (Vec<&Decl>, Vec<&Decl>) = decls.iter().partition(|d| exported(self, d));
         for decl in first {
             if let Some(sym) = self.collect_declaration(decl) {
+                self.decl_symbols.entry(decl.id).or_insert(sym);
                 let pkg = self.package_of(decl.span).expect("a dependency's declaration has a package");
                 let name = match &decl.kind {
                     DeclKind::Extern(e) => e.name.clone(),
@@ -1150,7 +1151,9 @@ impl Resolver {
             self.pick_import_names(&rest);
         }
         for decl in rest {
-            self.collect_declaration(decl);
+            if let Some(sym) = self.collect_declaration(decl) {
+                self.decl_symbols.entry(decl.id).or_insert(sym);
+            }
         }
         self.scopes.enter(ScopeId::GLOBAL);
     }
@@ -1358,7 +1361,7 @@ impl Resolver {
                 }
                 DeclKind::Impl(_) => {}
                 DeclKind::Import(import_decl) => {
-                    self.resolve_import(import_decl, decl.span);
+                    self.resolve_import(import_decl, decl.id, decl.span);
                     self.record_program_import(import_decl, decl.span);
                 }
                 DeclKind::Export(export_decl) => {
@@ -1908,7 +1911,7 @@ impl Resolver {
     // Import Resolution
     // =========================================================================
 
-    fn resolve_import(&mut self, import_decl: &ImportDecl, span: Span) {
+    fn resolve_import(&mut self, import_decl: &ImportDecl, decl_id: NodeId, span: Span) {
         let path = &import_decl.path;
 
         if path.is_empty() {
@@ -2060,6 +2063,9 @@ impl Resolver {
             if let Some((pkg_id, _)) = found.filter(|(_, n)| *n == path.len() - 1) {
                 if let Some(exports) = self.package_exports.get(&pkg_id) {
                     if let Some(&exported_sym) = exports.get(symbol_name) {
+                        // The decl resolves to what it imports, so tools can
+                        // find the name the import writes.
+                        self.resolutions.insert(decl_id, exported_sym);
                         // Bind the actual exported symbol into scope
                         if let Err(e) = self.scopes.define(binding_name.clone(), exported_sym, span) {
                             self.errors.push(e);
@@ -3353,7 +3359,7 @@ impl Resolver {
             ExprKind::Int(_, _) | ExprKind::Float(_, _) | ExprKind::String(_) |
             ExprKind::StringInterp(_) | ExprKind::Bytes(_) | ExprKind::EmbedFile { .. } | ExprKind::Char(_) | ExprKind::Bool(_) | ExprKind::None => {}
             ExprKind::Ident(name) => self.resolve_name(expr, name),
-            ExprKind::GenericName { name, type_args } => {
+            ExprKind::GenericName { name, type_args, .. } => {
                 self.resolve_name(expr, name);
                 for arg in type_args {
                     self.check_type_annotation(arg, expr.span);
@@ -3414,7 +3420,7 @@ impl Resolver {
                     self.resolve_expr(&arg.expr);
                 }
             }
-            ExprKind::MethodCall { object, method, type_args, args } => {
+            ExprKind::MethodCall { object, method, type_args, args, .. } => {
                 for arg in type_args.iter().flatten() {
                     self.check_type_annotation(arg, expr.span);
                 }
@@ -3574,7 +3580,7 @@ impl Resolver {
                     // ER22: `else as e` scopes its binding to the else branch.
                     self.scopes.push(ScopeKind::Block);
                     if let Some(name) = else_binding {
-                        self.define_pattern_binding(name, false);
+                        self.define_pattern_binding(name, false, Span::new(0, 0));
                     }
                     self.resolve_expr(else_br);
                     self.scopes.pop();
@@ -3905,7 +3911,7 @@ impl Resolver {
                 self.resolve_expr(expr);
                 if let Some(name) = binding {
                     let first = self.symbols.len() as u32;
-                    self.define_pattern_binding(name, false);
+                    self.define_pattern_binding(name, false, Span::new(0, 0));
                     self.pattern_bindings.insert(cond.id, first..first + 1);
                 }
             }
@@ -3944,15 +3950,12 @@ impl Resolver {
         }
     }
 
-    fn define_pattern_binding(&mut self, name: &str, mutable: bool) {
-        let sym_id = self.symbols.insert(
-            name.to_string(),
-            SymbolKind::Variable { mutable },
-            None,
-            Span::new(0, 0),
-            false,
-        );
-        if let Err(e) = self.scopes.define(name.to_string(), sym_id, Span::new(0, 0)) {
+    /// `at` is where the name is written: the binding pattern's span, or
+    /// `Span::new(0, 0)` for a name with no node of its own (`else as e`,
+    /// `is present as v`).
+    fn define_pattern_binding(&mut self, name: &str, mutable: bool, at: Span) {
+        let sym_id = self.symbols.insert(name.to_string(), SymbolKind::Variable { mutable }, None, at, false);
+        if let Err(e) = self.scopes.define(name.to_string(), sym_id, at) {
             self.errors.push(e);
         }
     }
@@ -4019,7 +4022,7 @@ impl Resolver {
                     return;
                 }
                 self.note_constant_hidden(name, pattern);
-                self.define_pattern_binding(name, mutable);
+                self.define_pattern_binding(name, mutable, pattern.span);
             }
             PatternKind::Literal(expr) => {
                 self.resolve_expr(expr);
@@ -4032,7 +4035,7 @@ impl Resolver {
             }
             PatternKind::Struct { name, fields, .. } => {
                 self.note_qualified_name(name, pattern.span);
-                for (field, field_pattern) in fields {
+                for (field, _, field_pattern) in fields {
                     // `Cash(amount: i32)`: after the colon goes a pattern, and a
                     // bare type name there tests the field's type (ER27); it
                     // binds nothing. Whether the test means anything depends on
@@ -4135,6 +4138,7 @@ mod tests {
                 implicit: false,
                 from_glob: false,
                 member_span: None,
+                name_span: None,
             }),
             span: Span::new(0, 10),
         }
@@ -4325,7 +4329,7 @@ mod tests {
                 methods: vec![],
                 is_pub: false,
                 attrs: vec![],
-                doc: None,
+                doc: None, name_span: rask_ast::Span::new(0, 0)
             }),
             span: Span::new(0, 10),
         }];
@@ -4346,7 +4350,7 @@ mod tests {
                 is_pub: false,
                 attrs: vec![],
                 doc: None,
-                backing_type: None,
+                backing_type: None, name_span: rask_ast::Span::new(0, 0)
             }),
             span: Span::new(0, 10),
         }];
@@ -4365,7 +4369,7 @@ mod tests {
                 methods: vec![],
                 is_pub: false,
                 attrs: vec![],
-                doc: None,
+                doc: None, name_span: rask_ast::Span::new(0, 0)
             }),
             span: Span::new(0, 10),
         }
@@ -4567,7 +4571,7 @@ mod tests {
                 methods: vec![],
                 is_pub: true,
                 attrs: vec![],
-                doc: None,
+                doc: None, name_span: rask_ast::Span::new(0, 0)
             }),
             span: Span::new(0, 10),
         }
@@ -4761,7 +4765,7 @@ mod tests {
                 methods: vec![],
                 is_pub: false,
                 attrs: vec![],
-                doc: None,
+                doc: None, name_span: rask_ast::Span::new(0, 0)
             }),
             span: Span::new(0, 10),
         }];
@@ -4782,7 +4786,7 @@ mod tests {
                 is_pub: false,
                 attrs: vec![],
                 doc: None,
-                backing_type: None,
+                backing_type: None, name_span: rask_ast::Span::new(0, 0)
             }),
             span: Span::new(0, 10),
         }];
@@ -4808,7 +4812,7 @@ mod tests {
                 is_pub: true,
                 attrs: vec![],
                 doc: None,
-                backing_type: None,
+                backing_type: None, name_span: rask_ast::Span::new(0, 0)
             }),
             span: Span::new(0, 10),
         }
@@ -4850,7 +4854,7 @@ mod tests {
                     span: Span::new(0, 7),
                 }),
                 field: "NotFound".to_string(),
-                reflected: false, type_args: Vec::new(),
+                reflected: false, type_args: Vec::new(), field_span: rask_ast::Span::new(0, 0)
             },
             span: Span::new(0, 16),
         };

@@ -229,16 +229,16 @@ fn is_positional_name(name: &str) -> bool {
 
 /// `a.b.C` as segments, with the type arguments written on it:
 /// `Slot<i64>.Pair`, `Pair<i32, string>`.
-fn callee_path(e: &Expr) -> Option<(Vec<String>, Vec<TypeExpr>)> {
+fn callee_path(e: &Expr) -> Option<(Vec<String>, Vec<TypeExpr>, Span)> {
     match &e.kind {
-        ExprKind::Ident(n) => Some((n.split('.').map(str::to_string).collect(), Vec::new())),
-        ExprKind::GenericName { name, type_args } => {
-            Some((name.split('.').map(str::to_string).collect(), type_args.clone()))
+        ExprKind::Ident(n) => Some((n.split('.').map(str::to_string).collect(), Vec::new(), e.span)),
+        ExprKind::GenericName { name, name_span, type_args } => {
+            Some((name.split('.').map(str::to_string).collect(), type_args.clone(), *name_span))
         }
-        ExprKind::Field { object, field, .. } => {
-            let (mut path, args) = callee_path(object)?;
+        ExprKind::Field { object, field, field_span, .. } => {
+            let (mut path, args, _) = callee_path(object)?;
             path.push(field.clone());
-            Some((path, args))
+            Some((path, args, *field_span))
         }
         _ => None,
     }
@@ -260,7 +260,7 @@ fn suggestion(fields: &[Field], index: usize, value: &str) -> String {
 /// E0423, so the fix is the bare field. Any other name is a binding the field
 /// should go to: `field as name`. A rename written `field: name` is E0100.
 fn bare_pattern_fix(fields: &[Field], index: usize, name: &str, names_type: bool) -> String {
-    let exact = |f: &Field| matches!(&f.ty, TypeExpr::Named { path, args } if args.is_empty() && path.as_slice() == [name]);
+    let exact = |f: &Field| matches!(&f.ty, TypeExpr::Named { path, args, .. } if args.is_empty() && path.as_slice() == [name]);
     match fields.get(index).or(fields.first()) {
         Some(f) if !names_type => format!("`{} as {}` to bind it, or just `{}`", f.name, name, f.name),
         Some(f) if exact(f) => {
@@ -342,7 +342,7 @@ impl Construct<'_> {
     /// `name(args)` as a struct literal. A value that can't be a field — a
     /// positional one, or a bare name that isn't a field — is reported with
     /// the field its position suggests.
-    fn struct_literal(&mut self, name: String, type_args: Vec<TypeExpr>, args: &[CallArg], declared: &[Field]) -> ExprKind {
+    fn struct_literal(&mut self, name: String, name_span: Span, type_args: Vec<TypeExpr>, args: &[CallArg], declared: &[Field]) -> ExprKind {
         let mut fields = Vec::new();
         let mut spread = None;
         let mut comptime_fields = Vec::new();
@@ -360,13 +360,13 @@ impl Construct<'_> {
                     arg.expr.span,
                 ),
                 (ArgMode::Default, Some(label)) => {
-                    fields.push(FieldInit { name: label.clone(), value: arg.expr.clone() })
+                    fields.push(FieldInit { name: label.clone(), value: arg.expr.clone(), name_span: arg.name_span })
                 }
                 (ArgMode::Default, None) => match &arg.expr.kind {
                     // `Point(x)` is `Point(x: x)`. With no declaration to
                     // hand, the checker says whether `x` is a field.
                     ExprKind::Ident(n) if declared.is_empty() || declared.iter().any(|f| f.name == *n) => {
-                        fields.push(FieldInit { name: n.clone(), value: arg.expr.clone() })
+                        fields.push(FieldInit { name: n.clone(), value: arg.expr.clone(), name_span: arg.expr.span })
                     }
                     ExprKind::Ident(n) => {
                         self.error(
@@ -390,7 +390,7 @@ impl Construct<'_> {
                 },
             }
         }
-        ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, declared: None, reflected: Vec::new() }
+        ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, declared: None, reflected: Vec::new(), name_span }
     }
 
     /// After reporting a value with no field name, carry on as if it filled
@@ -399,7 +399,7 @@ impl Construct<'_> {
     fn assume_positional(&self, fields: &mut Vec<FieldInit>, declared: &[Field], index: usize, arg: &CallArg) {
         if let Some(field) = declared.get(index) {
             if !fields.iter().any(|f| f.name == field.name) {
-                fields.push(FieldInit { name: field.name.clone(), value: arg.expr.clone() });
+                fields.push(FieldInit { name: field.name.clone(), value: arg.expr.clone(), name_span: Span::new(0, 0) });
             }
         }
     }
@@ -426,7 +426,7 @@ impl Rewrite for Construct<'_> {
         // be.
         let unrolls = |args: &[CallArg]| args.iter().any(|a| a.mode == ArgMode::ComptimeFor);
         let built = match &e.kind {
-            ExprKind::Call { func, args } => callee_path(func).and_then(|(path, type_args)| {
+            ExprKind::Call { func, args } => callee_path(func).and_then(|(path, type_args, name_span)| {
                 let fields = match self.shapes.built_fields(self.package, &path, labelled(args), false) {
                     Some(fields) => fields,
                     None if unrolls(args)
@@ -436,12 +436,12 @@ impl Rewrite for Construct<'_> {
                     }
                     None => return None,
                 };
-                Some((path.join("."), type_args, args.clone(), fields))
+                Some((path.join("."), name_span, type_args, args.clone(), fields))
             }),
             // `libpkg.Box<i64>(item: 3)` parses as the method `Box` on
             // `libpkg`, with the struct's type arguments on the method.
-            ExprKind::MethodCall { object, method, type_args: method_args, args } => {
-                callee_path(object).and_then(|(mut path, object_args)| {
+            ExprKind::MethodCall { object, method, method_span, type_args: method_args, args } => {
+                callee_path(object).and_then(|(mut path, object_args, _)| {
                     path.push(method.clone());
                     let fields = self.shapes.built_fields(self.package, &path, labelled(args), true)?;
                     let type_args = match method_args {
@@ -449,13 +449,13 @@ impl Rewrite for Construct<'_> {
                         Some(_) => return None,
                         None => object_args,
                     };
-                    Some((path.join("."), type_args, args.clone(), fields))
+                    Some((path.join("."), *method_span, type_args, args.clone(), fields))
                 })
             }
             _ => None,
         };
-        if let Some((name, type_args, args, fields)) = built {
-            e.kind = self.struct_literal(name, type_args, &args, &fields);
+        if let Some((name, name_span, type_args, args, fields)) = built {
+            e.kind = self.struct_literal(name, name_span, type_args, &args, &fields);
             return;
         }
         // A `..base` or a `comptime for` anywhere else has nothing to fill.
@@ -511,7 +511,7 @@ impl Construct<'_> {
                 }
             }
             PatternKind::Struct { fields, .. } => {
-                for (_, f) in fields {
+                for (_, _, f) in fields {
                     self.place(f, at);
                 }
             }
@@ -524,7 +524,7 @@ impl Construct<'_> {
     }
 
     fn convert(&mut self, p: &mut Pattern, at: Span) {
-        let PatternKind::Constructor { name, fields, as_type } = &mut p.kind else { return };
+        let PatternKind::Constructor { name, fields, as_type, name_span } = &mut p.kind else { return };
         let ambiguous = match as_type {
             Some(ty) => self.shapes.struct_and_variant(self.package, name, ty),
             None => self.shapes.struct_or_variant(self.package, name),
@@ -536,16 +536,16 @@ impl Construct<'_> {
         let Some(declared) = self.shapes.matched_fields(self.package, &path) else { return };
         let mut named = Vec::new();
         for (i, field) in fields.iter().enumerate() {
-            if let Some((f, b)) = field.as_field_rename() {
+            if let Some((f, f_span, b, b_span)) = field.as_field_rename() {
                 if declared.is_empty() || declared.iter().any(|d| d.name == f) {
-                    let renamed = Pattern::new(field.id, PatternKind::Ident(b.to_string()), field.span);
-                    named.push((f.to_string(), renamed));
+                    let renamed = Pattern::new(field.id, PatternKind::Ident(b.to_string()), b_span);
+                    named.push((f.to_string(), f_span, renamed));
                     continue;
                 }
             }
             let problem = match &field.kind {
                 PatternKind::Ident(n) if declared.is_empty() || declared.iter().any(|f| f.name == *n) => {
-                    named.push((n.clone(), field.clone()));
+                    named.push((n.clone(), field.span, field.clone()));
                     continue;
                 }
                 PatternKind::Ident(n) => format!(
@@ -557,6 +557,6 @@ impl Construct<'_> {
             self.error(problem, "in this pattern", at);
             return;
         }
-        p.kind = PatternKind::Struct { name: name.clone(), fields: named, rest: false };
+        p.kind = PatternKind::Struct { name: name.clone(), fields: named, rest: false, name_span: *name_span };
     }
 }

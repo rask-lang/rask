@@ -218,6 +218,7 @@ func compute() -> i32 {
 "hi {name}"         // Interpolation (std.fmt)
 "\{ \}"             // Literal braces are escaped
 r"C:\{dir}"         // Raw: no escapes, no holes, text as written
+r#"a "b" {c}"#      // Raw that holds quotes and may span lines; more #s if the text has "#
 """
 Multi-line
 string literal, {name}
