@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: two module consts whose initializers need each other.
+//
+// Consts with a computed value are filled in at startup, each after the
+// consts it reads. `A` reads `B`, and `B` calls `h`, which reads `A`, so
+// neither can go first. Startup used to run them in declaration order and
+// hand `A` the 0 of `B`'s still-empty slot, with no error (#2980).
+
+func h() -> i64 {
+    return A
+}
+
+// ERROR: module consts read each other while they are initialized [E1037]
+const A = B + 1
+const B = h() * 2
+
+func main() {
+    println("{A} {B}")
+}

@@ -240,6 +240,9 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     crate::check::LinkReader::Holder { name } => d.with_note(format!(
                         "`{name}` holds a closure that may have captured `{link}`, so calling it may follow `{link}`"
                     )),
+                    crate::check::LinkReader::Callee { name } => d
+                        .with_note(format!("this call is also handed a closure that may delete `{name}`'s node, and it may run that closure and then read `{name}`"))
+                        .with_fix(format!("delete after the call returns, or let the closure reach the node itself instead of also passing `{name}`")),
                     crate::check::LinkReader::View { name, path } => d
                         .with_note(format!("`{name}` views `{path}` where it sits in the node, so reading `{name}` reads that node"))
                         .with_fix(format!("bind a copy that outlives the node: `let {name} = {path}.clone()`")),

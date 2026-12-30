@@ -354,6 +354,9 @@ pub struct MethodSig {
     /// from the receiver type's own parameters: these get a fresh variable per
     /// *call*, not per receiver.
     pub type_params: Vec<(String, Vec<rask_ast::ty::TypeExpr>)>,
+    /// The ones of `type_params` declared `comptime` (`comptime M: usize`):
+    /// a call writes a number for them, not a type.
+    pub lengths: Vec<String>,
     /// The extend header's target arguments as written, one per parameter the
     /// receiving type declares: `["(K, V)"]` for `extend Sequence<(K, V)>` on a
     /// `Sequence<T>`, `["K", "V"]` for `extend Map<K, V>`.

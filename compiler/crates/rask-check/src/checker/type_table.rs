@@ -704,13 +704,17 @@ impl TypeTable {
             // def name, which has to be unique across the build: a second
             // program type of the name, or one sharing a stdlib type's, gets
             // its symbol (`Cat#57`). The first program type of a name also
-            // answers to it between declarations.
+            // answers to it between declarations, unless the name is a stdlib
+            // type's or the built-in `Heap`: the root program reads this
+            // table, and found a dependency's `struct Heap<T>` for its own
+            // `Heap<i64>` (#2945).
             let other_program = self.type_names.get(&name).is_some_and(|o| !self.stdlib_decls.contains(o));
-            if other_program || self.shadows_stdlib_type(&name, &def) {
+            let shadows = self.shadows_stdlib_type(&name, &def);
+            if other_program || shadows {
                 self.own_symbols.insert(id);
                 self.type_names.insert(Self::symbol_of(&name, id), id);
             }
-            if !other_program {
+            if !other_program && !shadows {
                 self.type_names.insert(name.clone(), id);
             }
             self.package_types.entry(pkg).or_default().insert(name, id);
@@ -729,8 +733,14 @@ impl TypeTable {
     }
 
     /// Does a program declaration of `name` share it with a stdlib type?
+    ///
+    /// The built-in `Heap` counts: it has no declaration, and every pass
+    /// after the checker knows it by the name alone (`Type::heap_payload`).
+    /// A package's `struct Heap<T>` left holding the name was what those
+    /// passes found for the program's own `Heap<i64>` (#2945).
     fn shadows_stdlib_type(&self, name: &str, def: &TypeDef) -> bool {
-        !matches!(def, TypeDef::Primitive { .. }) && self.stdlib_type_names.contains_key(name)
+        !matches!(def, TypeDef::Primitive { .. })
+            && (self.stdlib_type_names.contains_key(name) || name == "Heap")
     }
 
     /// Hand each written name back to the stdlib once checking is done
@@ -740,8 +750,14 @@ impl TypeTable {
     pub(super) fn release_written_names(&mut self) {
         for id in &self.own_symbols {
             let written = self.written_type_name(*id);
-            if let Some(std) = self.stdlib_type_names.get(&written) {
-                self.type_names.insert(written, *std);
+            match self.stdlib_type_names.get(&written) {
+                Some(std) => {
+                    self.type_names.insert(written, *std);
+                }
+                None if written == "Heap" => {
+                    self.type_names.remove(&written);
+                }
+                None => {}
             }
         }
     }
@@ -1280,6 +1296,81 @@ impl TypeTable {
         }
     }
 
+    /// The declaration an alias's target is spelled with, whatever its
+    /// arguments and through any chain of aliases: `Bag` for `Sack<T> =
+    /// Bag<T>`, `IntBag = Bag<i64>` and `Tote<T> = Sack<T>` alike. A static
+    /// call through an alias is a call on that declaration (IM3).
+    pub fn alias_head_name_at(&self, name: &str, at: Span) -> Option<String> {
+        let package = self.file_packages.get(&at.file_id).copied().or(self.package);
+        self.alias_head_in(package, name)
+    }
+
+    pub fn alias_head(&self, name: &str) -> Option<String> {
+        self.alias_head_in(self.package, name)
+    }
+
+    fn alias_head_in(&self, package: Option<PackageId>, name: &str) -> Option<String> {
+        let mut head = Self::head_name(&self.alias_in(package, name)?.target)?;
+        let mut seen = vec![name.to_string()];
+        // A cycle was rejected at registration; `seen` only keeps a bad table
+        // from looping.
+        while let Some(next) = self.alias_in(package, &head) {
+            if seen.contains(&head) {
+                return None;
+            }
+            seen.push(std::mem::replace(&mut head, Self::head_name(&next.target)?));
+        }
+        Some(head)
+    }
+
+    fn head_name(target: &TypeExpr) -> Option<String> {
+        match target {
+            TypeExpr::Declared { name, .. } => Some(name.clone()),
+            t => t.name(),
+        }
+    }
+
+    /// What alias `name` stands for with `args` written on it, through any
+    /// chain of aliases and with aliases inside expanded: `Sack<string>`
+    /// under `type alias Sack<T> = Bag<T>` is `Bag<string>`, `IntBag` is
+    /// `Bag<i64>`, `Tote<string>` under `Tote<T> = Sack<T>` is `Bag<string>`.
+    /// `None` when `name` isn't an alias or a count is wrong.
+    pub fn alias_applied(&self, name: &str, args: &[TypeExpr]) -> Option<TypeExpr> {
+        let mut applied = self.alias_once(name, args)?;
+        let mut seen = vec![name.to_string()];
+        while let Some(head) = Self::head_name(&applied).filter(|h| self.alias(h).is_some()) {
+            if seen.contains(&head) {
+                return None;
+            }
+            applied = self.alias_once(&head, &applied.args().to_vec())?;
+            seen.push(head);
+        }
+        Some(self.expand_aliases(&applied))
+    }
+
+    fn alias_once(&self, name: &str, args: &[TypeExpr]) -> Option<TypeExpr> {
+        let alias = self.alias(name)?;
+        match alias.params.is_empty() {
+            true if args.is_empty() => Some(alias.target.clone()),
+            true => None,
+            false => self.alias_at(name, args),
+        }
+    }
+
+    /// Whether generic alias `name` hands its parameters to its target
+    /// unchanged and in order, `Sack<T> = Bag<T>`, down a chain of aliases:
+    /// then a bare `Sack` is `Bag` with its arguments left to inference.
+    pub fn alias_renames(&self, name: &str) -> bool {
+        let Some(alias) = self.alias(name) else { return false };
+        let args = alias.target.args();
+        !alias.params.is_empty()
+            && args.len() == alias.params.len()
+            && args.iter().zip(&alias.params).all(|(a, p)| a.bare_name() == Some(p.as_str()))
+            && Self::head_name(&alias.target)
+                .filter(|h| h != name && self.alias(h).is_some())
+                .is_none_or(|h| self.alias_renames(&h))
+    }
+
     /// `alias_target_name` for a name written at `at`, in that file's
     /// package. For readers past the checker, where no package is current.
     pub fn alias_target_name_at(&self, name: &str, at: Span) -> Option<String> {
@@ -1810,10 +1901,13 @@ impl TypeTable {
         self.stdlib_type_names.get(name).copied()
     }
 
-    /// Whether `name` is a type the program declares itself, in place of the
-    /// stdlib's or a compiler-provided one of that name.
+    /// Whether `name`, read where the code being checked is, means a type the
+    /// program declares, in place of the stdlib's or a compiler-provided one
+    /// of that name. Asked across every package, a dependency's own
+    /// `struct Heap<T>` took the app's `Heap<Big>` away from the built-in box
+    /// (#2945).
     pub fn program_declares(&self, name: &str) -> bool {
-        self.type_names.get(name).is_some_and(|id| self.stdlib_type(name) != Some(*id))
+        self.resolve_name(name).is_some_and(|id| self.stdlib_type(name) != Some(id))
     }
 
     /// The name of the stdlib or compiler-provided generic `ty` instantiates:
@@ -1822,9 +1916,10 @@ impl TypeTable {
     /// took the program's type for the stdlib's (#2872).
     pub fn builtin_generic_name(&self, ty: &Type) -> Option<String> {
         match ty {
+            // By declaration: which package's code asks doesn't change what
+            // the type is.
             Type::Generic { base, .. } => {
-                let name = self.type_name(*base);
-                (self.stdlib_type(&name) == Some(*base) || !self.program_declares(&name)).then_some(name)
+                (self.declared_by(*base) == TypeOwner::Stdlib).then(|| self.type_name(*base))
             }
             Type::UnresolvedGeneric { name, .. } => (!self.program_declares(name)).then(|| name.clone()),
             _ => None,

@@ -50,6 +50,10 @@ func open_slot(n: i64) -> Slot or Fail {
     return Slot.Open(n: try get(n), c: Conn(id: n))
 }
 
+func close_pair(take p: Pair) {
+    p.c.close()
+}
+
 func open_pair(n: i64) -> Pair or Fail {
     return Pair(a: [1, 2, try get(n)], c: Conn(id: n))
 }
@@ -70,8 +74,27 @@ test "the same in a variant and beside a vector" {
         Slot.Open(n, c) => assert n + c.close() == 8
         Slot.Shut => assert false
     }
-    assert open_slot(-1) is Fail
+    // A bare `open_slot(-1) is Fail` would drop the `Slot` unclosed on
+    // the path where the call succeeds, so each side is handled.
+    match open_slot(-1) {
+        Slot as s => {
+            match s {
+                Slot.Open(c) => c.close()
+                Slot.Shut => {}
+            }
+            assert false
+        }
+        Fail as e => assert e.message() == "neg"
+    }
     let p = open_pair(5)!
     assert p.a[2] + p.c.close() == 10
-    assert open_pair(-1) is Fail
+    match open_pair(-1) {
+        Pair as q => {
+            // Workaround for #2803: `q.c.close()` on the arm's binding is
+            // refused, so the whole pair goes to a function that closes it.
+            close_pair(q)
+            assert false
+        }
+        Fail as e => assert e.message() == "neg"
+    }
 }

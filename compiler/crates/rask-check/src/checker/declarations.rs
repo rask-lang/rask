@@ -1189,7 +1189,7 @@ impl TypeChecker {
             return Err(P::ParamCount(sig.params.len()));
         };
         if *mode != rask_ast::ty::ParamMode::Borrow {
-            return Err(P::NotPlain);
+            return Err(P::NotPlain { wire: Some(self.types.display_type(wire)) });
         }
         let Type::Result { ok, err } = &sig.ret else {
             return Err(P::Returns { found: self.types.display_type(&sig.ret) });
@@ -1213,7 +1213,7 @@ impl TypeChecker {
         match sig.self_param {
             rask_types::SelfParam::None => return Err(P::NeedsSelf),
             rask_types::SelfParam::Value => {}
-            _ => return Err(P::NotPlain),
+            _ => return Err(P::NotPlain { wire: None }),
         }
         if !sig.params.is_empty() {
             return Err(P::ParamCount(sig.params.len()));
@@ -2211,6 +2211,14 @@ impl TypeChecker {
             for (m, sig) in i.methods.iter().zip(new_methods.iter()) {
                 let key = (type_id, sig.name.clone());
                 match self.declared_methods.get(&key) {
+                    Some((first, _)) if self.binary_methods.contains(&key) => {
+                        self.errors.push(TypeError::BinaryMethodClash {
+                            ty: i.target_ty.to_string(),
+                            method: m.name.clone(),
+                            first: *first,
+                            span: m.span,
+                        });
+                    }
                     Some((first, pkg)) if *pkg == here => {
                         let first = *first;
                         self.errors.push(TypeError::DuplicateMethod {
@@ -2462,6 +2470,19 @@ impl TypeChecker {
         self.check_own_shapes(&s.name, type_id, &s.methods, &sigs, None);
         for m in &s.methods {
             self.note_method_access(type_id, m);
+        }
+        // The methods a struct carries itself (a `@binary` struct's generated
+        // `build`, `build_into`, `parse`, `from_bytes`) count as declared, so
+        // an `extend` block writing one again is E0898 at that block. Without
+        // this both bodies went through and codegen found neither (#1539).
+        if !self.types.stdlib_mode {
+            for m in &s.methods {
+                let here = self.package_of(m.span).map(str::to_string);
+                self.declared_methods.entry((type_id, m.name.clone())).or_insert((m.span, here));
+                if is_binary {
+                    self.binary_methods.insert((type_id, m.name.clone()));
+                }
+            }
         }
         self.types.note_layout_type(type_id);
         type_id
@@ -3401,6 +3422,7 @@ impl TypeChecker {
                     })
                     .collect()
             },
+            lengths: m.type_params.iter().filter(|tp| tp.is_comptime).map(|tp| tp.name.clone()).collect(),
             owner_patterns: owner_patterns.to_vec(),
             header_params: header_params.to_vec(),
             owner_bounds: Vec::new(),
@@ -3752,6 +3774,7 @@ impl TypeChecker {
                 owner_patterns: Vec::new(),
                 header_params: Vec::new(),
                 owner_bounds: Vec::new(),
+                lengths: Vec::new(),
                 type_params: Vec::new(),
                 name: name.to_string(),
                 self_param,
