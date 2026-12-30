@@ -1742,11 +1742,11 @@ static void snapshot_remap_key_cb(char *key, void *ctx) {
     snapshot_remap_slot_cb((void **)key, ctx);
 }
 
-// A link key moves to the copy in the same slot, which hashes the same
-// (`rask_hash_link_key`), so the entry stays in its bucket.
+// A link key re-pointed at the copy can sit in another slot (the copy
+// compacts holes), so its entry is placed again.
 static void rask_map_remap_links(RaskMap *m, const RaskRack *r, void **origin, int64_t n_slots) {
     SnapshotCtx ctx = { r, origin, n_slots };
-    if (rask_map_keys_are_links(m)) rask_map_each_key(m, snapshot_remap_key_cb, &ctx);
+    if (rask_map_keys_are_links(m)) rask_map_rekey(m, snapshot_remap_key_cb, &ctx);
     if (rask_map_holds_struct_links(m)) {
         SnapshotValuesCtx vc = { rask_map_val_strs(m), &ctx };
         rask_map_each_value(m, snapshot_remap_value_cb, &vc);

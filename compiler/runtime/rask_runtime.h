@@ -1096,6 +1096,7 @@ int64_t   rask_map_values_are_links(RaskMap *m);
 const RaskElemStrs *rask_map_val_strs(const RaskMap *m);
 void      rask_map_each_value(RaskMap *m, void (*fn)(char *value, void *ctx), void *ctx);
 void      rask_map_each_key(RaskMap *m, void (*fn)(char *key, void *ctx), void *ctx);
+void      rask_map_rekey(RaskMap *m, void (*fn)(char *key, void *ctx), void *ctx);
 void      rask_link_register_element_fields(RaskVec *v, const void *elem);
 void      rask_link_register_entry_fields(RaskMap *m, const void *value);
 // A `for` over a vector of links registers its cursor, so a delete in the body

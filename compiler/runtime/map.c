@@ -280,14 +280,14 @@ void rask_map_release_elem(RaskMap *m) {
 static int64_t map_insert_impl(RaskMap *m, const void *key, const void *val,
                                void **displaced_out);
 
-static void map_rehash(RaskMap *m) {
-    map_check_no_borrows(m, "insert");
+// Place every entry again in fresh tables of `new_cap`.
+static void map_reseat(RaskMap *m, int64_t new_cap) {
     int64_t old_cap = m->cap;
     uint8_t *old_states = m->states;
     char *old_keys = m->keys;
     char *old_vals = m->vals;
 
-    map_alloc_tables(m, old_cap * 2);
+    map_alloc_tables(m, new_cap);
     m->len = 0;
     m->tombstones = 0;
 
@@ -303,6 +303,11 @@ static void map_rehash(RaskMap *m) {
     rask_realloc(old_states, old_cap, 0);
     rask_realloc(old_keys, rask_safe_mul(old_cap, m->key_size), 0);
     rask_realloc(old_vals, rask_safe_mul(old_cap, m->val_size), 0);
+}
+
+static void map_rehash(RaskMap *m) {
+    map_check_no_borrows(m, "insert");
+    map_reseat(m, m->cap * 2);
 }
 
 // ─── Public API ─────────────────────────────────────────────
@@ -587,14 +592,23 @@ void rask_map_each_value(RaskMap *m, void (*fn)(char *value, void *ctx), void *c
     }
 }
 
-// The keys in place. A caller that rewrites one keeps its hash and equality:
-// `Rack.snapshot()` re-points a link key at the copy in the same slot, which
-// buckets where the original did (`rask_hash_link_key`).
+// The keys in place, for reading.
 void rask_map_each_key(RaskMap *m, void (*fn)(char *key, void *ctx), void *ctx) {
     if (!m) return;
     for (int64_t i = 0; i < m->cap; i++) {
         if (m->states[i] == MAP_OCCUPIED) fn(m->keys + i * m->key_size, ctx);
     }
+}
+
+// Rewrite each key in place, then place every entry again, since a rewritten
+// key can hash elsewhere. `fn` must keep distinct keys distinct.
+// `Rack.snapshot()` uses it: the copy compacts a rack with holes, so a link
+// key re-pointed at the copy can land in another slot and so another bucket.
+void rask_map_rekey(RaskMap *m, void (*fn)(char *key, void *ctx), void *ctx) {
+    if (!m || m->len == 0) return;
+    map_check_no_borrows(m, "rekey");
+    rask_map_each_key(m, fn, ctx);
+    map_reseat(m, m->cap);
 }
 
 // `Map.insert` is declared `-> V?`, so this is what it calls: a pointer to the
