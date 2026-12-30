@@ -7,7 +7,7 @@ use crate::types::*;
 use crate::util;
 
 /// style/snake-case-func: Function names should be snake_case.
-pub fn check_snake_case_func(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
+pub fn check_snake_case_func(decls: &[Decl], source: &str) -> Vec<Finding> {
     let mut diags = Vec::new();
 
     for decl in decls {
@@ -39,13 +39,12 @@ fn check_fn_snake_case(
     f: &FnDecl,
     source: &str,
     span: rask_ast::Span,
-    diags: &mut Vec<LintDiagnostic>,
+    diags: &mut Vec<Finding>,
 ) {
     if !is_snake_case(&f.name) {
         let (line, col) = util::line_col(source, span.start);
         let source_line = util::get_source_line(source, line);
-        diags.push(LintDiagnostic {
-            rule: "style/snake-case-func".to_string(),
+        diags.push(Finding {
             severity: Severity::Warning,
             message: format!("`{}` should be `snake_case`", f.name),
             location: LintLocation {
@@ -66,7 +65,7 @@ fn check_fn_snake_case(
 /// `string`. Neither declares any data, and in both the lowercase spelling is
 /// the point — "rename to `Net`" was wrong thirteen times out of thirteen in
 /// the stdlib, which is how a rule teaches people to stop reading it.
-pub fn check_pascal_case_type(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
+pub fn check_pascal_case_type(decls: &[Decl], source: &str) -> Vec<Finding> {
     let mut diags = Vec::new();
 
     for decl in decls {
@@ -81,8 +80,7 @@ pub fn check_pascal_case_type(decls: &[Decl], source: &str) -> Vec<LintDiagnosti
         if !is_pascal_case(name) {
             let (line, col) = util::line_col(source, decl.span.start);
             let source_line = util::get_source_line(source, line);
-            diags.push(LintDiagnostic {
-                rule: "style/pascal-case-type".to_string(),
+            diags.push(Finding {
                 severity: Severity::Warning,
                 message: format!("{} `{}` should be `PascalCase`", kind, name),
                 location: LintLocation {
@@ -99,7 +97,7 @@ pub fn check_pascal_case_type(decls: &[Decl], source: &str) -> Vec<LintDiagnosti
 }
 
 /// style/public-return-type: Public functions should have explicit return types.
-pub fn check_public_return_type(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
+pub fn check_public_return_type(decls: &[Decl], source: &str) -> Vec<Finding> {
     let mut diags = Vec::new();
 
     for decl in decls {
@@ -131,7 +129,7 @@ fn check_fn_return_type(
     f: &FnDecl,
     source: &str,
     span: rask_ast::Span,
-    diags: &mut Vec<LintDiagnostic>,
+    diags: &mut Vec<Finding>,
 ) {
     if !f.is_pub {
         return;
@@ -140,8 +138,7 @@ fn check_fn_return_type(
     if f.ret_ty.is_none() && !f.body.is_empty() {
         let (line, col) = util::line_col(source, span.start);
         let source_line = util::get_source_line(source, line);
-        diags.push(LintDiagnostic {
-            rule: "style/public-return-type".to_string(),
+        diags.push(Finding {
             severity: Severity::Error,
             message: format!(
                 "public function `{}` is missing a return type annotation",
