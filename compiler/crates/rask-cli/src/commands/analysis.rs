@@ -22,9 +22,10 @@ fn require_rk_source(path: &str) {
     }
 }
 
-pub fn cmd_typecheck(path: &str, format: Format, verbose: bool) {
+/// Type-check and hand the result back, for what `rask check` does next.
+pub fn cmd_typecheck(path: &str, format: Format, verbose: bool) -> rask_compiler::CheckResult {
     require_rk_source(path);
-    let mut result = crate::run_check_or_exit(path, format);
+    let result = crate::run_check_or_exit(path, format);
 
     if format == Format::Human {
         // The type table is a debug view, not a check result: it lists every
@@ -91,6 +92,7 @@ pub fn cmd_typecheck(path: &str, format: Format, verbose: bool) {
 
         println!("{}", output::banner_ok("Typecheck"));
     }
+    result
 }
 
 fn category_label(cat: UnsafeCategory) -> &'static str {
