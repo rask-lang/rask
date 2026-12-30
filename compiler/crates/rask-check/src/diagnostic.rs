@@ -2738,10 +2738,10 @@ impl ToDiagnostic for crate::TypeError {
                             "an encode is `self` and nothing else. What it returns is what gets written\n\n  func encode(self) -> Wire { … }".to_string(),
                         ),
                     },
-                    P::NotPlain => match hook {
+                    P::NotPlain { wire } => match hook {
                         WireHook::Decode => (
                             "the parameter is `mutate` or `take`".to_string(),
-                            "write the parameter plain, `raw: u16`. The decoder built the value, so it is the one that releases it after `decode` answers".to_string(),
+                            format!("write the parameter plain, `func decode(raw: {}) -> …`. The decoder built the value, so it is the one that releases it after `decode` answers", wire.as_deref().unwrap_or("Wire")),
                         ),
                         WireHook::Encode => (
                             "`self` is `mutate` or `take`".to_string(),
