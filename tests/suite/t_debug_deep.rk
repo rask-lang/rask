@@ -49,3 +49,50 @@ test "a list 20000 deep prints inside a task" {
         assert got == 328897
     }
 }
+
+// A renderer that panics part way through a nested value. The queued values
+// and the text so far are freed on the way out; the leak gate checks that.
+struct Bomb { n: i64 }
+
+extend Bomb {
+    func debug(self) -> string {
+        if self.n > 0 {
+            panic("boom")
+        }
+        return "Bomb"
+    }
+}
+
+struct Inner { a: i64, b: Bomb, tail: string }
+
+struct Outer { name: string, inner: Inner }
+
+test "a panic while rendering frees the pending output" {
+    using Multitasking {
+        let h = spawn {
+            let o = Outer(name: "a name long enough to allocate", inner: Inner(a: 1, b: Bomb(n: 1), tail: "t"))
+            let s = "{o:debug}"
+            return s.len()
+        }
+        mut rendered = false
+        if h.join() is usize as n {
+            rendered = n > 0
+        }
+        assert !rendered
+    }
+}
+
+// The sink is runtime code compile-time evaluation may run.
+struct Pt { x: i64, name: string }
+
+func shown() -> string {
+    let p = Pt(x: 3, name: "n")
+    let t = (1, build(1))
+    return "{p:debug} {t:debug}"
+}
+
+const SHOWN = comptime { shown() }
+
+test "debug output can be computed at compile time" {
+    assert SHOWN == "Pt(x: 3, name: \"n\") (1, Lst.Cons(0, Lst.Nil))"
+}

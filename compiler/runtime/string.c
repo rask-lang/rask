@@ -1618,7 +1618,11 @@ typedef struct {
     int64_t links;
 } DebugSeg;
 
+// Every sink and the drain in `rask_debug_close` sit on the unwind stack while
+// they exist: a renderer can panic (a type's own `debug`, a failed check), and
+// then nothing else holds the segments or the text so far.
 struct RaskDebugSink {
+    RaskUnwindRec rec;
     DebugSeg *segs;
     int64_t   len, cap;
 };
@@ -1649,11 +1653,25 @@ static void debug_bytes_put(char **data, int64_t *len, int64_t *cap,
     *len += n;
 }
 
+static void debug_seg_free(DebugSeg *seg) {
+    if (seg->data) rask_realloc(seg->data, seg->cap, 0);
+}
+
+static void debug_segs_free(RaskDebugSink *s) {
+    for (int64_t i = 0; i < s->len; i++) debug_seg_free(&s->segs[i]);
+    if (s->segs) rask_realloc(s->segs, s->cap * (int64_t)sizeof(DebugSeg), 0);
+}
+
+static void debug_sink_unwind(RaskUnwindRec *rec) {
+    RaskDebugSink *s = (RaskDebugSink *)rec;
+    debug_segs_free(s);
+    rask_realloc(s, (int64_t)sizeof(RaskDebugSink), 0);
+}
+
 RaskDebugSink *rask_debug_open(void) {
     RaskDebugSink *s = (RaskDebugSink *)rask_alloc((int64_t)sizeof(RaskDebugSink));
-    s->segs = NULL;
-    s->len = 0;
-    s->cap = 0;
+    *s = (RaskDebugSink){ .rec = { .run = debug_sink_unwind } };
+    rask_unwind_push(&s->rec);
     return s;
 }
 
@@ -1674,12 +1692,27 @@ void rask_debug_defer(RaskDebugSink *s, void *render, const void *value,
     debug_seg_push(s, (DebugSeg){ render, copy, size, size > 0 ? size : 1, links });
 }
 
-static void debug_seg_free(DebugSeg *seg) {
-    if (seg->data) rask_realloc(seg->data, seg->cap, 0);
+// The drain's own state: the work stack (a sink that is never opened), the
+// segment being rendered and the text so far.
+typedef struct {
+    RaskUnwindRec rec;
+    RaskDebugSink work;
+    DebugSeg      cur;
+    char         *text;
+    int64_t       len, cap;
+} DebugDrain;
+
+static void debug_drain_unwind(RaskUnwindRec *rec) {
+    DebugDrain *d = (DebugDrain *)rec;
+    debug_segs_free(&d->work);
+    debug_seg_free(&d->cur);
+    if (d->text) rask_realloc(d->text, d->cap, 0);
 }
 
-// The segments go on the work stack last first, so the first pops first.
+// The segments go on the work stack last first, so the first pops first. The
+// frame is the newest sink, so its record is the top of the unwind stack.
 static void debug_take_frame(RaskDebugSink *work, RaskDebugSink *frame) {
+    rask_unwind_pop(&frame->rec);
     for (int64_t i = frame->len; i > 0; i--) debug_seg_push(work, frame->segs[i - 1]);
     if (frame->segs) rask_realloc(frame->segs, frame->cap * (int64_t)sizeof(DebugSeg), 0);
     rask_realloc(frame, (int64_t)sizeof(RaskDebugSink), 0);
@@ -1687,24 +1720,28 @@ static void debug_take_frame(RaskDebugSink *work, RaskDebugSink *frame) {
 
 void rask_debug_close(RaskStr *out, RaskDebugSink *root) {
     typedef void (*Render)(const void *, int64_t, RaskDebugSink *);
-    RaskDebugSink work = { NULL, 0, 0 };
-    char   *text = NULL;
-    int64_t len = 0, cap = 0;
-    debug_take_frame(&work, root);
-    while (work.len > 0) {
-        DebugSeg seg = work.segs[--work.len];
-        if (seg.render == NULL) {
-            debug_bytes_put(&text, &len, &cap, seg.data, seg.len);
+    DebugDrain d = { .rec = { .run = debug_drain_unwind } };
+    // Under the root's record, so the root goes first on a panic and the
+    // drain's record is left on top once the root is taken.
+    d.rec.next = root->rec.next;
+    root->rec.next = &d.rec;
+    debug_take_frame(&d.work, root);
+    while (d.work.len > 0) {
+        d.cur = d.work.segs[--d.work.len];
+        if (d.cur.render == NULL) {
+            debug_bytes_put(&d.text, &d.len, &d.cap, d.cur.data, d.cur.len);
         } else {
             RaskDebugSink *frame = rask_debug_open();
-            ((Render)seg.render)(seg.data, seg.links, frame);
-            debug_take_frame(&work, frame);
+            ((Render)d.cur.render)(d.cur.data, d.cur.links, frame);
+            debug_take_frame(&d.work, frame);
         }
-        debug_seg_free(&seg);
+        debug_seg_free(&d.cur);
+        d.cur = (DebugSeg){ 0 };
     }
-    if (work.segs) rask_realloc(work.segs, work.cap * (int64_t)sizeof(DebugSeg), 0);
-    str_make(out, text ? text : "", len);
-    if (text) rask_realloc(text, cap, 0);
+    rask_unwind_pop(&d.rec);
+    if (d.work.segs) rask_realloc(d.work.segs, d.work.cap * (int64_t)sizeof(DebugSeg), 0);
+    str_make(out, d.text ? d.text : "", d.len);
+    if (d.text) rask_realloc(d.text, d.cap, 0);
 }
 
 // ─── Char predicates ────────────────────────────────────────
