@@ -2319,7 +2319,7 @@ impl TypeChecker {
                     if let Some(return_ty) = &self.current_return_type {
                         let resolved_ret = self.ctx.apply(return_ty);
                         if self.accumulate_errors {
-                            self.inferred_errors.push(*err.clone());
+                            self.inferred_errors.push((*err.clone(), expr.span));
                         } else if let Type::Result { err: ret_err, .. } = &resolved_ret {
                             let (err, ret_err) = (err.clone(), ret_err.clone());
                             self.propagate_try_error(expr.id, &err, &ret_err, expr.span);
@@ -2370,7 +2370,7 @@ impl TypeChecker {
                                 };
                                 let _ = self.unify(&inner_ty, &result_ty, expr.span);
                                 if self.accumulate_errors {
-                                    self.inferred_errors.push(err_ty);
+                                    self.inferred_errors.push((err_ty, expr.span));
                                 } else {
                                     let ret_err = ret_err.clone();
                                     self.propagate_try_error(expr.id, &err_ty, &ret_err, expr.span);
@@ -2388,7 +2388,7 @@ impl TypeChecker {
                                 };
                                 let _ = self.unify(&inner_ty, &inner_result, expr.span);
                                 if self.accumulate_errors {
-                                    self.inferred_errors.push(err_ty.clone());
+                                    self.inferred_errors.push((err_ty.clone(), expr.span));
                                 }
                                 let ret_ok = self.ctx.fresh_var();
                                 let ret_result = Type::Result {
@@ -3758,7 +3758,7 @@ impl TypeChecker {
             return;
         }
         if self.accumulate_errors {
-            self.inferred_errors.push(err.clone());
+            self.inferred_errors.push((err.clone(), span));
             return;
         }
         let Some(return_ty) = self.current_return_type.clone() else { return };
