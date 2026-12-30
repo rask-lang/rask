@@ -2658,14 +2658,14 @@ impl Resolver {
             }
             _ => {}
         }
-        let mut roots: Vec<String> = Vec::new();
+        let mut roots: Vec<(String, bool)> = Vec::new();
         for ty in tys {
-            ty.walk_paths(&mut |path| roots.push(path[0].clone()));
+            ty.walk_paths(&mut |path| roots.push((path[0].clone(), path.len() > 1)));
         }
         // IM1 holds here too: `W: Writer` needs `import io` like `w: Writer`
         // does (#2379). Reporting also notes the use.
-        for root in roots {
-            self.report_missing_import(&root, decl.span);
+        for (root, head) in roots {
+            self.report_unimported(&root, decl.span, head);
         }
     }
 
@@ -3107,7 +3107,7 @@ impl Resolver {
                 return None;
             }
         }
-        import_for(name).or_else(|| (head && rask_stdlib::modules::is_module(name)).then(|| name.to_string()))
+        import_for(name).or_else(|| (head && rask_stdlib::modules::qualifier_needs_import(name)).then(|| name.to_string()))
     }
 
     /// Report `name` as needing an import, once. True when it did.
@@ -3242,11 +3242,14 @@ impl Resolver {
         if self.stdlib_mode {
             return;
         }
-        let mut names: Vec<String> = Vec::new();
-        ty.walk_paths(&mut |path| names.push(path[0].clone()));
-        names.retain(|n| !self.is_type_param(n));
-        for name in names {
-            self.report_missing_import(&name, span);
+        // A first segment with more after it is a module: `collections` in
+        // `collections.Vec<i64>` needs its import even though `collections`
+        // has no namespace type.
+        let mut names: Vec<(String, bool)> = Vec::new();
+        ty.walk_paths(&mut |path| names.push((path[0].clone(), path.len() > 1)));
+        names.retain(|(n, _)| !self.is_type_param(n));
+        for (name, head) in names {
+            self.report_unimported(&name, span, head);
         }
     }
 
