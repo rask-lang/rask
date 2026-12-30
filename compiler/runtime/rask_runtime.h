@@ -755,6 +755,19 @@ void        rask_panic_forced_error_at(const char *file, int32_t line, int32_t c
 void        rask_string_debug(RaskStr *out, const RaskStr *s);
 void        rask_char_debug(RaskStr *out, int32_t codepoint);
 
+// `{:debug}` of anything holding a struct or enum. The text is written into a
+// sink in order; a nested struct or enum is held back as its renderer, a copy
+// of its bytes and its link count, and `rask_debug_close` renders those in a
+// loop, one level at a time. A value as deep as a long list then renders
+// without a native frame per level (#2921). The renderer is
+// `void render(const void *value, int64_t links, RaskDebugSink *sink)`.
+typedef struct RaskDebugSink RaskDebugSink;
+RaskDebugSink *rask_debug_open(void);
+void        rask_debug_text(RaskDebugSink *sink, const RaskStr *text);
+void        rask_debug_defer(RaskDebugSink *sink, void *render, const void *value,
+                             int64_t size, int64_t links);
+void        rask_debug_close(RaskStr *out, RaskDebugSink *sink);
+
 // ─── Path ────────────────────────────────────────────────────
 // Filesystem path operations. Path is stored as a plain RaskStr.
 // Option-returning methods return NULL (None) or pointer to

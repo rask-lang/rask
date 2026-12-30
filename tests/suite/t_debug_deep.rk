@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `{x:debug}` on a value nested thousands deep (#2921).
+//
+// Each derived renderer used to call the next one natively, a C stack frame
+// per level, so a 20 000-long list overflowed the stack: the main thread's
+// 8 MiB at around 70 000, a task's 1 MiB much sooner. Nested structs and
+// enums are now queued in a runtime sink and drained in a loop, so the depth
+// costs heap, not stack.
+
+import memory.Heap
+
+enum Lst {
+    Cons(i64, Heap<Lst>),
+    Nil,
+}
+
+func build(n: i64) -> Lst {
+    mut l = Lst.Nil
+    for i in 0..n {
+        l = Lst.Cons(i, Heap(l))
+    }
+    return l
+}
+
+test "a short list prints nested" {
+    let l = build(3)
+    assert "{l:debug}" == "Lst.Cons(2, Lst.Cons(1, Lst.Cons(0, Lst.Nil)))"
+}
+
+test "a list 20000 deep prints on the main thread" {
+    let l = build(20000)
+    let s = "{l:debug}"
+    assert s.len() == 328897
+}
+
+test "a list 20000 deep prints inside a task" {
+    using Multitasking {
+        let (tx, rx) = Channel<usize>.buffered(1)
+        spawn {
+            let l = build(20000)
+            let s = "{l:debug}"
+            tx.send(s.len())!
+            return 0
+        }.detach()
+        mut got: usize = 0
+        if rx.receive() is usize as v {
+            got = v
+        }
+        assert got == 328897
+    }
+}
