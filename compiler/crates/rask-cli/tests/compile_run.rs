@@ -12734,6 +12734,10 @@ func main() {
     ensure ht.consume(|take h| drop(h))
     ht.push(Heap(Team(n: 3, depts: Vec.new())))
     println("{ht:debug}")
+    mut ol: Vec<Link<Node>?> = Vec.new()
+    ol.push(r.insert(Node(v: 7, next: none)))
+    ol.push(none)
+    println("{ol:debug}")
 }
 "#;
     let want = r#"Expr.Call("f5", [Expr.Call("f4", [Expr.Call("f3", [Expr.Call("f2", [Expr.Call("f1", [Expr.Int(99)])])])])])
@@ -12744,6 +12748,7 @@ Node(v: 1, next: Node(v: 2, next: Node(v: 1, next: …)))
 Step(e: Expr.Call("f1", [Expr.Int(99)]), next: Step(e: Expr.Call("f2", [Expr.Call("f1", [Expr.Int(99)])]), next: none))
 [5, 6]
 [Team(n: 3, depts: [])]
+[Node(v: 7, next: none), none]
 "#;
     for interp in [false, true] {
         let out = run_rask_run_source(SRC, interp);

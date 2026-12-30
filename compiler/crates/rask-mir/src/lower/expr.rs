@@ -11964,11 +11964,14 @@ impl<'a> MirLowerer<'a> {
                             let elem_decl = decl.and_then(|d| self.vec_elem_decl(d));
                             // An element that lives in its slot — a struct, an
                             // enum, a tuple — a box or link, one word that
-                            // renders as what it points at, or one that is itself
-                            // a container, which reaches MIR as a bare pointer and
-                            // renders through this same path one level down.
+                            // renders as what it points at (`Link<T>?` too, the
+                            // same word with null for none), or one that is
+                            // itself a container, which reaches MIR as a bare
+                            // pointer and renders through this same path one
+                            // level down.
                             let walkable = elem_ty.passed_by_address()
                                 || matches!(elem_ty, MirType::Heap(_) | MirType::Link(_))
+                                || matches!(&elem_ty, MirType::Option(inner) if inner.niche_none().is_some())
                                 || matches!(
                                     elem_decl.and_then(|d| self.ctx.lang_of(d)),
                                     Some(rask_types::LangItem::Vec | rask_types::LangItem::Map)
