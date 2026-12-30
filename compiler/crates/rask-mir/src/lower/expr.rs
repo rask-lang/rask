@@ -334,6 +334,27 @@ impl<'a> MirLowerer<'a> {
         self.signature(callee).map(|s| s.ret_ty.clone())
     }
 
+    /// The type of a call's result: the declared return, else what
+    /// `call_ret_ty` finds.
+    ///
+    /// A rack's node type is a type argument, and a signature written
+    /// `-> Rack<T>` can't name it, so the declared return says "a rack" without
+    /// saying of what. The checker's type for the call has `T` filled in.
+    /// Taken from the signature, `mut r = Rack.new<Node>()` made `r` a rack of
+    /// unknown nodes: `for n in r` had no element type (#2871), and a
+    /// `r.clear()` killed every link in the function, ones into other racks
+    /// included, since it couldn't say which rack's nodes went.
+    fn call_result_ty(&self, callee: &crate::Callee, node: rask_ast::NodeId) -> MirType {
+        let ty = self.sig_ret_ty(callee).unwrap_or_else(|| self.call_ret_ty(callee, node));
+        if ty != MirType::Container(crate::types::ContainerKind::Rack(None)) {
+            return ty;
+        }
+        match self.ctx.lookup_node_type(node) {
+            Some(checked @ MirType::Container(crate::types::ContainerKind::Rack(Some(_)))) => checked,
+            _ => ty,
+        }
+    }
+
     /// The return type of a call once the declared signatures have had their
     /// say — the stdlib's stub metadata, then the checker's own type for the
     /// call expression.
@@ -7984,7 +8005,7 @@ impl<'a> MirLowerer<'a> {
             let aliased = self
                 .ctx
                 .type_defs
-                .alias_target_name(name);
+                .alias_target_name_at(name, object.span);
             let name = match &aliased {
                 _ if declared || self.locals.contains_key(name) => name,
                 Some(target) => target.as_str(),
@@ -8296,9 +8317,7 @@ impl<'a> MirLowerer<'a> {
                                 }
                             };
 
-                            let ret_ty = self
-                                .sig_ret_ty(&callee)
-                                .unwrap_or_else(|| self.call_ret_ty(&callee, expr.id));
+                            let ret_ty = self.call_result_ty(&callee, expr.id);
                             // The runtime's constructor hands back the channel
                             // itself in one word; the pair is built from it below.
                             let channel_pair = matches!(callee.native(), Some("Channel_buffered" | "Channel_unbuffered"));
@@ -8715,7 +8734,7 @@ impl<'a> MirLowerer<'a> {
             // typed `h.join()` as an `i64` and the `!` after it segfaulted.
             None => {
                 let callee = callee_of(&qualified_name);
-                self.sig_ret_ty(&callee).unwrap_or_else(|| self.call_ret_ty(&callee, expr.id))
+                self.call_result_ty(&callee, expr.id)
             }
         };
 

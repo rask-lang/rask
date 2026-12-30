@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use rask_ast::decl::{ClaimsSourceDecl, Decl, DepDecl, FeatureDecl, FeatureOption, PackageDecl, ProfileDecl};
+use rask_ast::OptLevel;
 use rask_compiler::{Callable, Reach};
 use serde_json::Value;
 
@@ -54,14 +55,14 @@ fn check_packages(
 ) -> Result<rask_compiler::CheckResult, String> {
     let mut registry = rask_resolve::PackageRegistry::new();
     let library = registry
-        .add_source_package("schema", sources("libs/schema", LIBRARY, library_extra), vec![], true)
+        .add_source_package("schema", PathBuf::from("<schema>"), sources("libs/schema", LIBRARY, library_extra), vec![], true)
         .map_err(|e| e.to_string())?;
     let root = registry
-        .add_source_package("manifest", sources("manifest loader", LOADER, loader_extra), vec![library], false)
+        .add_source_package("manifest", PathBuf::from("<manifest>"), sources("manifest loader", LOADER, loader_extra), vec![library], false)
         .map_err(|e| e.to_string())?;
     let all_decls: Vec<Decl> = registry.get(root).map(|p| p.all_decls().cloned().collect()).unwrap_or_default();
     let mut ctx = rask_compiler::PackageContext { registry, root_id: root, project: root, all_decls };
-    let config = rask_compiler::CompilerConfig::new(rask_compiler::CfgConfig::from_host("debug", vec![]));
+    let config = rask_compiler::CompilerConfig::new(rask_compiler::CfgConfig::from_host(&rask_ast::Profile::debug(), vec![]));
     let out = rask_compiler::check_package(&mut ctx, &config);
     match out.result {
         Some(result) if !out.has_errors() => Ok(result),
@@ -167,6 +168,14 @@ fn boolean(v: &Value, key: &str) -> Result<bool, String> {
     field(v, key)?.as_bool().ok_or_else(|| format!("`{key}` is not a boolean"))
 }
 
+fn opt_bool(v: &Value, key: &str) -> Result<Option<bool>, String> {
+    match field(v, key)? {
+        Value::Null => Ok(None),
+        Value::Bool(b) => Ok(Some(*b)),
+        _ => Err(format!("`{key}` is neither a boolean nor null")),
+    }
+}
+
 fn array<'a>(v: &'a Value, key: &str) -> Result<&'a Vec<Value>, String> {
     field(v, key)?.as_array().ok_or_else(|| format!("`{key}` is not an array"))
 }
@@ -242,7 +251,20 @@ fn package_from_json(v: &Value) -> Result<PackageDecl, String> {
         .collect::<Result<_, String>>()?;
     let profiles = array(v, "profiles")?
         .iter()
-        .map(|p| Ok(ProfileDecl { name: string(p, "name")?, settings: pairs(p, "settings", as_string)? }))
+        .map(|p| {
+            let opt_level = match opt_string(p, "opt_level")? {
+                Some(s) => Some(OptLevel::parse(&s).ok_or_else(|| format!("`opt_level` `{s}` is not a level"))?),
+                None => None,
+            };
+            Ok(ProfileDecl {
+                name: string(p, "name")?,
+                inherits: opt_string(p, "inherits")?,
+                opt_level,
+                debug_info: opt_bool(p, "debug_info")?,
+                checks: opt_bool(p, "checks")?,
+                strip: opt_bool(p, "strip")?,
+            })
+        })
         .collect::<Result<_, String>>()?;
     Ok(PackageDecl {
         name: string(v, "name")?,

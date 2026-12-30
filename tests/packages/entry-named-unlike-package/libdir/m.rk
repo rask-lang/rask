@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+extern "C" func labs(x: i64) -> i64
+
+public func who() -> string {
+    return "bar {unsafe { labs(-1) }}"
+}

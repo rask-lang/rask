@@ -4189,8 +4189,8 @@ impl ToDiagnostic for crate::TypeError {
                 Diagnostic::error(format!("entry point `{}` {}", name, problem))
                     .with_code("E0942")
                     .with_primary(*span, "the program starts here")
-                    .with_help("an entry point is `func main()`, `func main() -> void or Error`, or `func main(args: Args)`")
-                    .with_why("the runtime calls the entry point with nothing but the command line, and does nothing with a value it returns other than an error [struct.targets]")
+                    .with_fix("take no parameters and read the command line with `os.args()`; return nothing or `void or Error`")
+                    .with_why("the runtime calls the entry point with nothing, and does nothing with a value it returns other than report an error [struct.targets/AR1]")
             }
             TupleArity { names, tuple, span } => {
                 // Element types may still be open; the count is what matters.

@@ -454,3 +454,72 @@ test "a joined field handed on after the struct reads it again" {
     assert defaulted_to_field(1, mk()) == 23
     assert defaulted_to_field(2, mk()) == 22
 }
+
+func branch_before_eat(k: i64, take h: Circle) -> usize {
+    let x: Vec<string>? = if k == 0 { h.tags } else if k == 1 { made() } else { none }
+    let n = h.tags.len()
+    let y = x ?? Vec.new()
+    if y.len() > 10 {
+        return 0
+    }
+    return eat(y) + n * 10
+}
+
+func rejoined_field_read_again(k: i64, take h: Circle) -> usize {
+    let x: Vec<string>? = if k == 0 { h.tags } else if k == 1 { made() } else { none }
+    let n = h.tags.len()
+    let r = if n > 5 { none } else { x }
+    return (r ?? Vec.new()).len() + n * 10
+}
+
+func plain_rejoined(k: i64, take h: Circle) -> usize {
+    let y = if k == 0 { h.tags } else { made() }
+    let n = h.tags.len()
+    let z = if n > 5 { made() } else { y }
+    return eat(z) + n * 10
+}
+
+test "a joined field passed through a branch or a second join" {
+    // On the path where the second join leaves the field out, the struct
+    // is freed early, so it is ours afterwards only under a flag; the
+    // hand-off still empties the field and leaves the struct to that flag.
+    let six: Vec<string> = ["a", "b", "c", "d", "e", "f"]
+    for k in 0..3 {
+        assert branch_before_eat(k, mk()) == [22, 23, 20][k]
+        assert rejoined_field_read_again(k, mk()) == [22, 23, 20][k]
+        assert plain_rejoined(k, mk()) == [22, 23, 23][k]
+        assert branch_before_eat(k, Circle(r: 1.0, tags: six.clone())) == [66, 63, 60][k]
+        assert rejoined_field_read_again(k, Circle(r: 1.0, tags: six.clone())) == 60
+        assert plain_rejoined(k, Circle(r: 1.0, tags: six.clone())) == 63
+    }
+}
+
+func or_none_rejoined(k: i64, take h: Circle) -> usize {
+    let x: Vec<string>? = if k == 0 { h.tags } else { none }
+    let n = h.tags.len()
+    let r: Vec<string>? = if n > 5 { made() } else { x }
+    return eat(r ?? Vec.new()) + n * 10
+}
+
+func eat_option(take v: Vec<string>?) -> usize {
+    return (v ?? Vec.new()).len()
+}
+
+func or_none_rejoined_handed_on(k: i64, take h: Circle) -> usize {
+    let x: Vec<string>? = if k == 0 { h.tags } else { none }
+    let n = h.tags.len()
+    let r: Vec<string>? = if n > 5 { made() } else { x }
+    return eat_option(r) + n * 10
+}
+
+test "a field-or-none option joined again with a new value" {
+    // Where `x` is none, the copy of it going into the second join holds
+    // nothing of `h`; the struct is still ours and freed whole.
+    let six: Vec<string> = ["a", "b", "c", "d", "e", "f"]
+    for k in 0..2 {
+        assert or_none_rejoined(k, mk()) == [22, 20][k]
+        assert or_none_rejoined_handed_on(k, mk()) == [22, 20][k]
+        assert or_none_rejoined(k, Circle(r: 1.0, tags: six.clone())) == 63
+        assert or_none_rejoined_handed_on(k, Circle(r: 1.0, tags: six.clone())) == 63
+    }
+}

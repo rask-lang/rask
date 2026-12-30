@@ -10,6 +10,7 @@ use crate::{
 };
 use rask_ast::expr::{Expr, ExprKind};
 use rask_ast::{NodeId, Span};
+use rask_types::Type;
 
 /// Which runtime calls a box's `with` block takes and drops access through.
 ///
@@ -519,7 +520,10 @@ impl<'a> MirLowerer<'a> {
 
     /// True when `object` is a `Shared<T, S>`, by the checker's type.
     pub(super) fn is_shared_expr(&self, object: &Expr) -> bool {
-        self.type_base_of(object).as_deref() == Some("Shared")
+        matches!(
+            self.checked_type_of(object),
+            Some(Type::Named(id) | Type::Generic { base: id, .. }) if self.ctx.handle_releases.is_shared(id)
+        )
     }
 
     /// If `object` is a no-arg guard access on a `Shared` — `shared.read()`,

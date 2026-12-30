@@ -1110,6 +1110,207 @@ fn raw_pointer_null_checks_follow_build_mode_and_attributes() {
     assert!(!panicked(&debug_unchecked, "null pointer"), "{debug_unchecked:?}");
 }
 
+/// struct.build/PR1-PR4: a profile from the root's `[profiles]` builds into
+/// `build/<name>/` with its own keys over its parent's. `release-safe` keeps
+/// the pointer checks a release drops; `tiny` inherits that and strips the
+/// binary. `cfg.debug` follows the base, `cfg.profile` the name.
+#[test]
+fn declared_profiles_build_with_their_settings() {
+    let rask = rask_binary();
+    let dir = std::env::temp_dir()
+        .join(format!("rask_profiles_{}_{}", std::process::id(), next_tmp_id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("rask.toml"),
+        "schema = \"rask-package@3\"\n\n[package]\nname = \"prof\"\nversion = \"0.1.0\"\n\
+         description = \"profiles\"\nlicense = \"MIT\"\n\n\
+         [profiles.release-safe]\ninherits = \"release\"\nchecks = true\n\n\
+         [profiles.tiny]\ninherits = \"release-safe\"\nopt-level = \"size\"\nstrip = true\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.rk"),
+        "func read(p: *i64) -> i64 {\n    return unsafe { *p }\n}\n\n\
+         func main() {\n\
+         \x20   comptime if cfg.debug {\n        println(\"debug base\")\n    } else {\n        println(\"release base\")\n    }\n\
+         \x20   comptime if cfg.profile == \"tiny\" {\n        println(\"named tiny\")\n    }\n\
+         \x20   let zero: i64 = 0\n\
+         \x20   let null: *i64 = unsafe transmute(zero)\n\
+         \x20   println(\"{read(null)}\")\n}\n",
+    )
+    .unwrap();
+
+    let build = |profile: &str| {
+        let out = Command::new(&rask)
+            .args(["build", "--profile", profile])
+            .arg(&dir)
+            .env("RASK_RUNTIME_DIR", runtime_dir())
+            .output()
+            .expect("rask build");
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        (out.status.success(), text)
+    };
+    let run = |profile: &str| {
+        let ran = Command::new(dir.join("build").join(profile).join("prof")).output().expect("run");
+        format!("{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr))
+    };
+    // Section names, from the ELF section header string table. Enough to
+    // tell whether the link kept `.symtab` and `.debug_info`.
+    #[cfg(target_os = "linux")]
+    let sections = |profile: &str| {
+        let bytes = std::fs::read(dir.join("build").join(profile).join("prof")).unwrap();
+        let has = |name: &[u8]| bytes.windows(name.len()).any(|w| w == name);
+        (has(b"\0.symtab\0"), has(b"\0.debug_info\0"))
+    };
+
+    for profile in ["release", "release-safe", "tiny"] {
+        let (ok, text) = build(profile);
+        assert!(ok, "--profile {profile} failed:\n{text}");
+    }
+    let safe = run("release-safe");
+    assert!(safe.contains("release base"), "{safe}");
+    assert!(safe.contains("null pointer read"), "checks = true keeps the check:\n{safe}");
+    assert!(!run("release").contains("null pointer read"), "release drops it");
+    let tiny = run("tiny");
+    assert!(tiny.contains("named tiny"), "{tiny}");
+    assert!(tiny.contains("null pointer read"), "inherited from release-safe:\n{tiny}");
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(sections("release-safe"), (true, false), "symbols kept, no DWARF");
+        assert_eq!(sections("tiny"), (false, false), "strip = true");
+    }
+
+    let (ok, text) = build("ghost");
+    assert!(!ok);
+    assert!(text.contains("no profile `ghost`; pick one of `debug`, `release`, `release-safe`, `tiny`"), "{text}");
+
+    // A broken profile fails every build, used or not.
+    std::fs::write(
+        dir.join("rask.toml"),
+        "schema = \"rask-package@3\"\n\n[package]\nname = \"prof\"\nversion = \"0.1.0\"\n\
+         description = \"profiles\"\nlicense = \"MIT\"\n\n\
+         [profiles.a]\ninherits = \"b\"\n\n[profiles.b]\ninherits = \"a\"\n\n\
+         [profiles.release]\ninherits = \"debug\"\n",
+    )
+    .unwrap();
+    let (ok, text) = build("debug");
+    assert!(!ok);
+    assert!(text.contains("profiles inherit from each other in a circle"), "{text}");
+    assert!(text.contains("`release` is built in and inherits from nothing"), "{text}");
+
+    // A single file has no manifest, so only the built-ins.
+    let single = Command::new(&rask)
+        .args(["run", "--profile", "tiny"])
+        .arg(dir.join("main.rk"))
+        .env("RASK_RUNTIME_DIR", runtime_dir())
+        .output()
+        .expect("rask run");
+    let text = String::from_utf8_lossy(&single.stderr);
+    assert!(!single.status.success());
+    assert!(text.contains("no profile `tiny` for a single file"), "{text}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A release build drops `test` blocks (`std.testing/T1`), including after a
+/// build script writes `.rk-gen/` and the packages are discovered again, on
+/// the script's first run and when its cached result is reused (#2905).
+#[test]
+fn release_build_with_a_build_script_drops_test_blocks() {
+    let rask = rask_binary();
+    let dir = std::env::temp_dir()
+        .join(format!("rask_gen_release_{}_{}", std::process::id(), next_tmp_id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("rask.toml"),
+        "schema = \"rask-package@3\"\n\n[package]\nname = \"gen\"\nversion = \"0.1.0\"\n\
+         description = \"generated source\"\nlicense = \"MIT\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("build.rk"),
+        "func build(ctx: BuildContext) -> void or Error {\n\
+         \x20   try ctx.write_source(\"answer.rk\", \"func answer() -> i64 \\{ return 42 \\}\\n\")\n\
+         \x20   return\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.rk"),
+        "func main() {\n    println(\"{answer()}\")\n}\n\n\
+         test \"only a debug build compiles this\" {\n    let wrong: i64 = \"text\"\n}\n",
+    )
+    .unwrap();
+
+    for pass in ["first", "cached"] {
+        let out = Command::new(&rask)
+            .args(["build", "--release"])
+            .arg(&dir)
+            .env("RASK_RUNTIME_DIR", runtime_dir())
+            .output()
+            .expect("rask build");
+        assert!(
+            out.status.success(),
+            "{pass} release build:\n{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let ran = Command::new(dir.join("build").join("release").join("gen")).output().expect("run");
+        assert_eq!(String::from_utf8_lossy(&ran.stdout), "42\n", "{pass}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `rask run --interp` builds under the same profile a native run does: a
+/// package's declared profiles, the built-ins for a single file (#2906).
+#[test]
+fn interp_run_follows_the_profile() {
+    let rask = rask_binary();
+    let dir = std::env::temp_dir()
+        .join(format!("rask_interp_profile_{}_{}", std::process::id(), next_tmp_id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("rask.toml"),
+        "schema = \"rask-package@3\"\n\n[package]\nname = \"ip\"\nversion = \"0.1.0\"\n\
+         description = \"interp profile\"\nlicense = \"MIT\"\n\n\
+         [profiles.fast]\ninherits = \"release\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.rk"),
+        "func main() {\n\
+         \x20   comptime if cfg.debug {\n        println(\"debug\")\n    } else {\n        println(\"release\")\n    }\n\
+         \x20   comptime if cfg.profile == \"fast\" {\n        println(\"named fast\")\n    }\n}\n",
+    )
+    .unwrap();
+
+    let run = |target: &std::path::Path, args: &[&str]| {
+        let out = Command::new(&rask)
+            .args(["run", "--interp"])
+            .args(args)
+            .arg(target)
+            .env("RASK_RUNTIME_DIR", runtime_dir())
+            .output()
+            .expect("rask run --interp");
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        (out.status.success(), text)
+    };
+
+    let (ok, text) = run(&dir.join("main.rk"), &["--release"]);
+    assert!(ok && text.contains("release") && !text.contains("debug"), "single file, --release:\n{text}");
+    let (ok, text) = run(&dir.join("main.rk"), &[]);
+    assert!(ok && text.contains("debug"), "single file:\n{text}");
+    let (ok, text) = run(&dir, &["--profile", "fast"]);
+    assert!(ok && text.contains("release\nnamed fast"), "package, --profile fast:\n{text}");
+    let (ok, text) = run(&dir, &["--profile", "ghost"]);
+    assert!(!ok && text.contains("no profile `ghost`"), "package, unknown profile:\n{text}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// mem.unsafe/PT7: a pointer from `as_ptr()` on a local `Vec`, `string` or
 /// array is checked against that local's storage in a debug build: in-bounds
 /// accesses (a string's terminator included) run, one past the end panics
@@ -10019,7 +10220,7 @@ fn a_macro_call_c_would_reject_is_refused_first() {
     let (text, ok) = check_in_fixtures("c_macro_refused.rk");
     assert!(!ok, "{text}");
     assert!(text.contains("`Mine` is declared in Rask, so C has no name for it"), "{text}");
-    assert!(text.contains("a call to `twice` handing its argument 1 a `c.Surf *` where it takes a `int`"), "{text}");
+    assert!(text.contains("a call to `twice` handing its argument 1 a `Surf *` where it takes a `int`"), "{text}");
 }
 
 /// A macro that reads memory is refused outside `unsafe`.
@@ -12386,4 +12587,29 @@ fn whole_vector_ops_reach_codegen_whole() {
     assert!(mir.contains("lanes<F32 x 8>(Binary(Mul)"), "{mir}");
     assert!(mir.contains("lanes<I32 x 4>(Binary(BitAnd)"), "{mir}");
     assert!(!mir.contains("Binary(Add)"), "a checked `+` became a LaneOp:\n{mir}");
+}
+
+/// mem.racks/RK16: a `for n in rack` whose body can't delete walks the
+/// rack's links without registering the snapshot with the rack. Registering
+/// writes to the rack, so two tasks reading one rack corrupted it, and a
+/// read-only loop cost seven times as much (#2871). The race doesn't show up
+/// reliably in a test; the MIR does.
+#[test]
+fn a_read_only_rack_loop_registers_nothing() {
+    let out = Command::new(rask_binary())
+        .arg("mir")
+        .arg(fixture("read_only_rack_loop_mir.rk"))
+        .env("RASK_RUNTIME_DIR", runtime_dir())
+        .output()
+        .expect("failed to run rask mir");
+    let mir = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{mir}{}", String::from_utf8_lossy(&out.stderr));
+    let body = |name: &str| {
+        let start = mir.find(&format!(" {name}(")).unwrap_or_else(|| panic!("no `{name}` in:\n{mir}"));
+        let rest = &mir[start..];
+        rest[..rest[1..].find("\nfunc ").map_or(rest.len(), |i| i + 1)].to_string()
+    };
+    assert!(!body("walk").contains("rask_link_register_vec"), "{}", body("walk"));
+    // `prune`'s loop may be inlined into `main`; it registers wherever it is.
+    assert!(mir.contains("rask_link_register_vec"), "the deleting loop registered nothing:\n{mir}");
 }
