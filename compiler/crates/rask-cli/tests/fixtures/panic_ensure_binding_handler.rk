@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// ctrl.ensure/ER2: an `ensure … else |e|` whose body ends in a binding rather
+// ctrl.ensure/ER2: an `ensure … catch e =>` whose body ends in a binding rather
 // than a bare expression still binds `e` to the failure.
 //
 // The handler's parameter takes its type from what the body's last statement
@@ -25,12 +25,12 @@ func main() {
     let s = Sink9(id: 3)
     ensure {
         let n = s.close()
-    } else |e| {
+    } catch e => {
         println("let: {e.message()}")
     }
     ensure {
         mut n = s.close()
-    } else |e| {
+    } catch e => {
         println("mut: {e.message()}")
     }
     println("body done")

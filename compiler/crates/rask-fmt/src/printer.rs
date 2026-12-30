@@ -1629,37 +1629,20 @@ impl<'a> Printer<'a> {
                 self.emit_indent();
                 self.emit("}");
             }
-            StmtKind::Ensure { body, else_handler } => {
+            StmtKind::Ensure { body, catch_handler } => {
                 self.emit("ensure ");
                 // `ensure` takes a bare expression or a block, so the braces
                 // come off a one-statement body only when that statement IS an
                 // expression. Unwrapping anything else printed `ensure let n =
                 // …`, which the parser rejects — and a formatter that emits
                 // something it can't read back is worse than a verbose one.
-                let inlinable = body.len() == 1
-                    && else_handler.is_none()
-                    && matches!(body[0].kind, StmtKind::Expr(_));
-                if inlinable {
-                    self.format_stmt_inline(&body[0]);
-                } else {
-                    self.emit("{");
-                    self.emit_newline();
-                    self.indent += 1;
-                    self.format_stmts(body);
-                    self.indent -= 1;
-                    self.emit_indent();
-                    self.emit("}");
-                    if let Some((param, handler)) = else_handler {
-                        self.emit(" else |");
-                        self.emit(param);
-                        self.emit("| {");
-                        self.emit_newline();
-                        self.indent += 1;
-                        self.format_stmts(handler);
-                        self.indent -= 1;
-                        self.emit_indent();
-                        self.emit("}");
-                    }
+                let inlinable = |stmts: &[Stmt]| stmts.len() == 1 && matches!(stmts[0].kind, StmtKind::Expr(_));
+                self.format_ensure_part(body, inlinable(body));
+                if let Some((param, handler)) = catch_handler {
+                    self.emit(" catch ");
+                    self.emit(param);
+                    self.emit(" => ");
+                    self.format_ensure_part(handler, inlinable(handler));
                 }
             }
             StmtKind::Comptime(stmts) => {
@@ -1734,6 +1717,22 @@ impl<'a> Printer<'a> {
             rask_ast::stmt::TuplePat::Wildcard => self.emit("_"),
             rask_ast::stmt::TuplePat::Nested(pats) => self.format_tuple_pat_list(pats),
         }
+    }
+
+    /// An ensure's body or `catch` handler: one expression inline, anything
+    /// else as a block.
+    fn format_ensure_part(&mut self, stmts: &[Stmt], inline: bool) {
+        if inline {
+            self.format_stmt_inline(&stmts[0]);
+            return;
+        }
+        self.emit("{");
+        self.emit_newline();
+        self.indent += 1;
+        self.format_stmts(stmts);
+        self.indent -= 1;
+        self.emit_indent();
+        self.emit("}");
     }
 
     fn format_stmt_inline(&mut self, stmt: &Stmt) {

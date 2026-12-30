@@ -5652,12 +5652,12 @@ fn panic_ensure_multi_statement_body_runs() {
 }
 
 #[test]
-fn panic_ensure_else_handler_runs() {
-    // ER2 × U1: the cleanup fails during unwind and its `else |e|` handler runs,
+fn panic_ensure_catch_handler_runs() {
+    // ER2 × U1: the cleanup fails during unwind and its `catch` handler runs,
     // naming the error. `e.message()` is the part that needed the binding to have
     // a type at all — the handler param used to reach MIR as a free variable.
     for mode in ["--interp", "--native"] {
-        let (stdout, stderr, code) = run_capture(mode, "panic_ensure_else_handler.rk");
+        let (stdout, stderr, code) = run_capture(mode, "panic_ensure_catch_handler.rk");
         assert_eq!(code, 101, "{}: panic should exit 101; stderr: {}", mode, stderr);
         assert_eq!(
             stdout, "closing\ndevice gone\n",

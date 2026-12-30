@@ -417,7 +417,7 @@ impl Interpreter {
         let mut first_panic: Option<RuntimeDiagnostic> = None;
         for scheduled in ensures.iter().rev() {
             let ensure_stmt = scheduled.stmt;
-            if let StmtKind::Ensure { body, else_handler } = &ensure_stmt.kind {
+            if let StmtKind::Ensure { body, catch_handler } = &ensure_stmt.kind {
                 if self.cancelled_ensures.contains(&ensure_stmt.id) {
                     continue;
                 }
@@ -438,7 +438,7 @@ impl Interpreter {
                         if let Value::Enum { name, variant, fields, .. } = &value {
                             if name == "Result" && variant == "Err" {
                                 let err_val = fields.first().cloned().unwrap_or(Value::Unit);
-                                self.handle_ensure_error(err_val, else_handler);
+                                self.handle_ensure_error(err_val, catch_handler);
                             }
                         }
                     }
@@ -463,7 +463,7 @@ impl Interpreter {
                     }
                     Err(diag) if matches!(&diag.error, RuntimeError::TryError(_)) => {
                         if let RuntimeError::TryError(val) = diag.error {
-                            self.handle_ensure_error(val, else_handler);
+                            self.handle_ensure_error(val, catch_handler);
                         }
                     }
                     // Anything else is the interpreter failing, not the
@@ -548,8 +548,8 @@ impl Interpreter {
         }
     }
 
-    fn handle_ensure_error(&mut self, error_value: Value, else_handler: &Option<(String, Vec<Stmt>)>) {
-        if let Some((name, handler)) = else_handler {
+    fn handle_ensure_error(&mut self, error_value: Value, catch_handler: &Option<(String, Vec<Stmt>)>) {
+        if let Some((name, handler)) = catch_handler {
             self.env.push_scope();
             self.env.define(name.clone(), error_value);
             let _ = self.exec_ensure_body(handler);

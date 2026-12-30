@@ -9951,9 +9951,9 @@ fn body_returns_a_value(body: &Expr) -> bool {
             | StmtKind::Loop { body, .. }
             | StmtKind::For { body, .. }
             | StmtKind::Comptime(body) => in_stmts(body),
-            StmtKind::Ensure { body, else_handler } => {
+            StmtKind::Ensure { body, catch_handler } => {
                 in_stmts(body)
-                    || else_handler.as_ref().map_or(false, |(_, h)| in_stmts(h))
+                    || catch_handler.as_ref().map_or(false, |(_, h)| in_stmts(h))
             }
             _ => false,
         }

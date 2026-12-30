@@ -1886,7 +1886,7 @@ impl<'a> MirLowerer<'a> {
             // Ensure (EN1–EN7): schedule cleanup to run at scope exit.
             // Body is lowered into a cleanup block; CleanupReturn terminators
             // at return/try sites chain through these blocks.
-            StmtKind::Ensure { body, else_handler } => {
+            StmtKind::Ensure { body, catch_handler } => {
                 let cleanup_block = self.builder.create_block();
                 let continue_block = self.builder.create_block();
 
@@ -1915,7 +1915,7 @@ impl<'a> MirLowerer<'a> {
                 // on a native panic (ctrl.panic/U1). Registered in the main flow at
                 // schedule time; popped by the inline cleanup on a normal exit, so
                 // only a panic reaches it via rask_ensure_run_all.
-                let hook = self.try_reify_ensure_hook(body, else_handler, flag);
+                let hook = self.try_reify_ensure_hook(body, catch_handler, flag);
                 if let Some((thunk, captures)) = &hook {
                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::EnsureHookRegister {
                         thunk: *thunk,
@@ -1957,7 +1957,7 @@ impl<'a> MirLowerer<'a> {
                     self.builder.switch_to_block(body_block);
                 }
 
-                self.lower_ensure_body(body, else_handler)?;
+                self.lower_ensure_body(body, catch_handler)?;
                 // Sentinel for the end of the cleanup sub-CFG: control never
                 // falls out of a cleanup block, it is spliced in at each exit.
                 if self.builder.current_block_unterminated() {
@@ -4923,7 +4923,7 @@ impl<'a> MirLowerer<'a> {
     pub(super) fn lower_ensure_body(
         &mut self,
         body: &[Stmt],
-        else_handler: &Option<(String, Vec<Stmt>)>,
+        catch_handler: &Option<(String, Vec<Stmt>)>,
     ) -> Result<(), LoweringError> {
         let saved_locals = self.locals.clone();
         self.builder.open_scope();
@@ -4953,8 +4953,8 @@ impl<'a> MirLowerer<'a> {
             _ => None,
         };
         if result.is_ok() {
-            if let Some((param_name, handler_body)) = else_handler {
-                result = self.lower_ensure_else_handler(tail, param_name, handler_body);
+            if let Some((param_name, handler_body)) = catch_handler {
+                result = self.lower_ensure_catch_handler(tail, param_name, handler_body);
             }
         }
         if result.is_ok() && self.builder.current_block_unterminated() {
@@ -4967,7 +4967,7 @@ impl<'a> MirLowerer<'a> {
         result
     }
 
-    /// Route an error out of an `ensure` body into its `else |e|` handler.
+    /// Route an error out of an `ensure` body into its `catch` handler.
     ///
     /// `tail` is the body's value: its last statement's, when that is an
     /// expression. Only a `T or E` there can send control to the handler. The
@@ -4982,7 +4982,7 @@ impl<'a> MirLowerer<'a> {
     ///
     /// Shared by both so the handler's shape can't drift between the exit a
     /// normal return takes and the one a panic takes.
-    pub(super) fn lower_ensure_else_handler(
+    pub(super) fn lower_ensure_catch_handler(
         &mut self,
         tail: Option<super::TypedOperand>,
         param_name: &str,

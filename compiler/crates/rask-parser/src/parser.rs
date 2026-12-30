@@ -3768,33 +3768,56 @@ impl Parser {
 
     fn parse_ensure_stmt(&mut self) -> Result<StmtKind, ParseError> {
         self.expect(&TokenKind::Ensure)?;
-        let body = if self.check(&TokenKind::LBrace) {
-            self.parse_block_body()?
+        // ER2: `ensure expr catch e => handler`. A `catch` parses as part of
+        // the expression before it (ER14), so the outermost one is taken back
+        // off the body here: on an ensure it handles the cleanup's error, and
+        // the handler's value is dropped rather than standing in for the body's.
+        // Parentheses leave no node, so `ensure (f() catch _ => 0)` lands here
+        // too; either way the error is handled and the value dropped.
+        let (body, catch_handler) = if self.check(&TokenKind::LBrace) {
+            let body = self.parse_block_body()?;
+            let handler = if self.check(&TokenKind::Catch) {
+                let catch_span = self.current().span;
+                self.advance();
+                Some(self.parse_catch_clause(catch_span)?)
+            } else {
+                None
+            };
+            (body, handler)
         } else {
             let expr = self.parse_expr()?;
-            let span = expr.span.clone();
-            vec![Stmt { id: self.next_id(), kind: StmtKind::Expr(expr), span }]
+            match expr.kind {
+                ExprKind::Catch { value, clause } => (vec![self.expr_stmt(*value)], Some(clause)),
+                kind => (vec![self.expr_stmt(Expr { kind, ..expr })], None),
+            }
         };
-
-        let else_handler = if self.check(&TokenKind::Else) {
-            self.advance();
-            self.expect(&TokenKind::Pipe)?;
-            let name = self.expect_ident()?;
-            self.expect(&TokenKind::Pipe)?;
-            let handler = if self.check(&TokenKind::LBrace) {
-                self.parse_block_body()?
-            } else {
-                let expr = self.parse_expr()?;
-                let span = expr.span.clone();
-                vec![Stmt { id: self.next_id(), kind: StmtKind::Expr(expr), span }]
+        let catch_handler = catch_handler.map(|c| {
+            let handler = match c.body.kind {
+                ExprKind::Block(stmts) => stmts,
+                kind => vec![self.expr_stmt(Expr { kind, ..*c.body })],
             };
-            Some((name, handler))
-        } else {
-            None
-        };
+            (c.binder, handler)
+        });
+        if catch_handler.is_none() && self.check(&TokenKind::Else) {
+            return Err(ParseError {
+                span: self.current().span,
+                message: "an ensure's error handler is written `catch e => …`".to_string(),
+                hint: Some("write `ensure f.close() catch e => log(e)`, or `catch _ => …` to drop the error".to_string()),
+                why: Some(
+                    "`catch` handles an error the same way everywhere, on an ensure as in an \
+                     expression [ctrl.ensure/ER2]"
+                        .to_string(),
+                ),
+            });
+        }
 
         self.expect_terminator()?;
-        Ok(StmtKind::Ensure { body, else_handler })
+        Ok(StmtKind::Ensure { body, catch_handler })
+    }
+
+    fn expr_stmt(&mut self, expr: Expr) -> Stmt {
+        let span = expr.span.clone();
+        Stmt { id: self.next_id(), kind: StmtKind::Expr(expr), span }
     }
 
     fn parse_comptime_stmt(&mut self) -> Result<StmtKind, ParseError> {

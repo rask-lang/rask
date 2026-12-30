@@ -91,6 +91,27 @@ mod tests {
         result
     }
 
+    /// ctrl.ensure/ER2: the outermost `catch` on an ensure is the ensure's
+    /// handler, not a fallback for the body's value.
+    #[test]
+    fn ensure_catch_is_the_handler() {
+        use rask_ast::{expr::ExprKind, stmt::StmtKind};
+        let body = parse_body("ensure f.close() catch e => log(e)\nensure { g() } catch _ => { h() }");
+        let StmtKind::Ensure { body: b, catch_handler: Some((name, handler)) } = &body[0].kind else {
+            panic!("expected an ensure with a handler: {:?}", body[0].kind)
+        };
+        assert_eq!(name, "e");
+        assert!(matches!(&b[0].kind, StmtKind::Expr(e) if matches!(e.kind, ExprKind::MethodCall { .. })));
+        assert_eq!(handler.len(), 1);
+        let StmtKind::Ensure { catch_handler: Some((name, _)), .. } = &body[1].kind else {
+            panic!("expected the block form with a handler")
+        };
+        assert_eq!(name, "_");
+
+        let err = parse_body_err("ensure f.close() else |e| { log(e) }");
+        assert!(err.errors[0].message.contains("catch e =>"), "{:?}", err.errors);
+    }
+
     #[test]
     fn parse_all_examples() {
         let examples_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
