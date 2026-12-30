@@ -12916,3 +12916,12 @@ fn a_name_like_a_script_const_reads_nothing() {
         );
     }
 }
+
+/// A delete that can't say which node it took (`r.delete(v[0])`) took one
+/// from `r`: links into other racks still name live nodes (#2894).
+#[test]
+fn an_unvouched_delete_spares_other_racks() {
+    let expected = "7 8 0\n";
+    assert_eq!(run_native("unvouched_delete_spares_other_racks.rk"), (expected.to_string(), 0), "native");
+    assert_eq!(run_interp("unvouched_delete_spares_other_racks.rk"), (expected.to_string(), 0), "interp");
+}

@@ -501,7 +501,7 @@ fn render_place(expr: &Expr) -> Option<String> {
 }
 
 /// `items` or `self.items`, for a message.
-fn place_text(expr: &Expr) -> Option<String> {
+pub(crate) fn place_text(expr: &Expr) -> Option<String> {
     match &expr.kind {
         ExprKind::Ident(name) => Some(name.clone()),
         ExprKind::Field { object, field, .. } => Some(format!("{}.{}", place_text(object)?, field)),
