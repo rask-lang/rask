@@ -116,11 +116,8 @@ pub(crate) fn fold(
 
     let records = rask_mono::NodeRecords::from_typed(typed);
     let type_names = typed.types.type_name_map();
-    let nominals = crate::emit::nominal_underlying(typed);
-    let ctx = MirContext::new(typed, &mono.struct_layouts, &mono.enum_layouts, &records, &type_names)
-        .with_nominal_underlying(&nominals);
+    let ctx = MirContext::new(typed, &mono.struct_layouts, &mono.enum_layouts, &records, &type_names);
     let ran_ctx = MirContext::new(typed, &ct_mono.struct_layouts, &ct_mono.enum_layouts, &records, &type_names)
-        .with_nominal_underlying(&nominals)
         .running_comptime();
 
     let mut run = Run {
@@ -503,13 +500,13 @@ pub(crate) fn allowed(symbol: &str) -> Allowed {
         "rask_cstring", "rask_f64", "rask_f32", "rask_i64", "rask_u64", "rask_i128", "rask_u128",
         "rask_bool", "rask_fmt", "rask_msg", "rask_case", "rask_scalar", "rask_grapheme", "rask_ccc",
         "rask_canonical", "rask_hash", "rask_int_hash", "rask_eq", "rask_link", "rask_elem",
-        "rask_guarded", "rask_staged", "rask_cell",
+        "rask_guarded", "rask_staged", "rask_cell", "rask_debug",
         // Memory and ownership.
         "rask_alloc", "rask_realloc", "rask_free", "rask_closure", "rask_box", "rask_owned",
         "rask_heap", "rask_clone", "rask_ptr", "rask_field", "rask_release", "rask_resource",
         "rask_safe", "rask_leak", "rask_handle_release",
         // Panics, checks and unwinding.
-        "rask_panic", "rask_assert", "rask_check", "rask_set_panic_location", "rask_unwind",
+        "rask_panic", "rask_assert", "rask_check", "rask_set_panic_location", "rask_call_site", "rask_unwind",
         "rask_ensure", "rask_access", "rask_stack", "rask_preempt", "rask_result",
         // Math.
         "math_",

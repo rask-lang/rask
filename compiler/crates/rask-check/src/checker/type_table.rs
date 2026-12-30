@@ -725,12 +725,8 @@ impl TypeTable {
     }
 
     /// Does a program declaration of `name` share it with a stdlib type?
-    ///
-    /// An interface is left out: `interface_symbol` names those, and only
-    /// where a type is written as `any I`.
     fn shadows_stdlib_type(&self, name: &str, def: &TypeDef) -> bool {
-        !matches!(def, TypeDef::Interface { .. } | TypeDef::Primitive { .. })
-            && self.stdlib_type_names.contains_key(name)
+        !matches!(def, TypeDef::Primitive { .. }) && self.stdlib_type_names.contains_key(name)
     }
 
     /// Hand each written name back to the stdlib once checking is done
@@ -1741,19 +1737,14 @@ impl TypeTable {
     /// The name an interface goes by after checking, in the backends' tables
     /// and in vtable symbols: one per declaration.
     ///
-    /// The plain name, except for an interface whose name another type held
-    /// when it was registered (`type_name`), or a program interface that
-    /// shadows one the stdlib declares. Those get their `TypeId` attached, so `any Writer` in
-    /// the program and `any Writer` in `io.copy`'s signature reach different
-    /// method lists and different vtables (#1426).
+    /// Its `type_name`: a program interface named like a stdlib one has its
+    /// `TypeId` attached, so `any Writer` in the program and `any Writer` in
+    /// `io.copy`'s signature reach different method lists and different
+    /// vtables (#1426).
     pub fn interface_symbol(&self, name: &str, decl: Option<TypeId>) -> String {
         match decl {
-            // A declaration whose name was taken when it was registered
-            // already has a symbol; `name` may be its written name or that
-            // symbol.
-            Some(id) if self.own_symbols.contains(&id) => self.type_name(id),
-            Some(id) if self.shadows_stdlib_interface(name, id) => Self::symbol_of(name, id),
-            _ => name.to_string(),
+            Some(id) => self.type_name(id),
+            None => name.to_string(),
         }
     }
 
@@ -1766,14 +1757,6 @@ impl TypeTable {
     pub fn interface_is_local(&self, symbol: &str) -> bool {
         self.interface_of_symbol(symbol)
             .is_some_and(|id| matches!(self.get(id), Some(TypeDef::Interface { local: true, .. })))
-    }
-
-    /// Is `id` a declaration of `name` other than the stdlib's interface of
-    /// that name?
-    fn shadows_stdlib_interface(&self, name: &str, id: TypeId) -> bool {
-        self.stdlib_type_names
-            .get(name)
-            .is_some_and(|std| *std != id && matches!(self.get(*std), Some(TypeDef::Interface { .. })))
     }
 
     /// Every declared interface with its id.
@@ -3095,6 +3078,16 @@ impl TypeTable {
         self.match_header(patterns, &is_param, args)
     }
 
+    /// Does `written`, a header's name for a type, mean `id`? A program type
+    /// that shares its name with a stdlib one gets a symbol (`Wrap#203`), so
+    /// its written name is compared, and has to lead back to it from the code
+    /// that declared it: `extend Wrap<Wrap<U>>` beside the stdlib's
+    /// `net.Wrap` fitted no receiver at all.
+    fn written_means(&self, written: &str, id: TypeId) -> bool {
+        self.type_name(id) == written
+            || (self.written_type_name(id) == written && self.resolve_name_as_declared_by(id, written) == Some(id))
+    }
+
     /// The header patterns against the instance's arguments, `is_param`
     /// saying which words are parameters. What `bind_header_patterns` and
     /// `patterns_fit` share.
@@ -3169,12 +3162,13 @@ impl TypeTable {
                 parts.len() == elems.len() && all(parts.iter().zip(elems).collect(), state)
             }
             TypeExpr::Named { path, args, .. } if !args.is_empty() => {
-                let (head, actual_args) = match actual {
-                    Type::Generic { base, args } => (self.type_name(*base), args),
-                    Type::UnresolvedGeneric { name, args } => (name.clone(), args),
+                let written = path.join(".");
+                let (head_fits, actual_args) = match actual {
+                    Type::Generic { base, args } => (self.written_means(&written, *base), args),
+                    Type::UnresolvedGeneric { name, args } => (name.trim() == written, args),
                     _ => return false,
                 };
-                head.trim() == path.join(".")
+                head_fits
                     && args.len() == actual_args.len()
                     && all(args.iter().zip(actual_args.iter().map(|GenericArg::Type(a)| &**a)).collect(), state)
             }

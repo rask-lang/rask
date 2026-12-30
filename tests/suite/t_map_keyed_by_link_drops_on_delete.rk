@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A link used as a Map key names its node as much as a link value does, so
+// deleting the node drops the entry (#3013). The entry used to stay, and
+// `m.keys()` handed out a link to freed memory.
+
+import memory.{Rack, Link}
+
+struct Kid {
+    y: i64
+}
+
+struct Ent {
+    x: i64
+    seen: Map<Link<Ent>, i64>
+}
+
+func main() {}
+
+test "a map keyed by a link loses the entry when the node goes" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 2))
+    mut m: Map<Link<Kid>, i64> = Map.new()
+    m.insert(a, 5)
+    m.insert(b, 6)
+    r.delete(a)
+    assert m.len() == 1
+    assert m.get(b) == 6
+}
+
+test "a set of links loses the member when the node goes" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 2))
+    mut s: Set<Link<Kid>> = Set.new()
+    s.insert(a)
+    s.insert(b)
+    r.delete(b)
+    assert s.len() == 1
+    assert s.contains(a)
+}
+
+test "an entry whose key and value are both links goes with either node" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 2))
+    let c = r.insert(Kid(y: 3))
+    mut m: Map<Link<Kid>, Link<Kid>> = Map.new()
+    m.insert(a, b)
+    m.insert(b, c)
+    m.insert(c, c)
+    r.delete(b)
+    assert m.len() == 1
+    assert m.contains(c)
+}
+
+test "removing, overwriting and growing keep the count right" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    mut m: Map<Link<Kid>, i64> = Map.new()
+    m.insert(a, 1)
+    m.remove(a)
+    m.insert(a, 2)
+    m.insert(a, 3)
+    mut keep: Vec<Link<Kid>> = Vec.new()
+    for i in 0..40 {
+        let k = r.insert(Kid(y: i))
+        m.insert(k, i)
+        keep.push(k)
+    }
+    r.delete(a)
+    assert m.len() == 40
+    r.delete(keep[0])
+    assert m.len() == 39
+}
+
+test "a clone of the map loses the entry too" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    mut m: Map<Link<Kid>, i64> = Map.new()
+    m.insert(a, 5)
+    let n = m.clone()
+    r.delete(a)
+    assert m.len() == 0
+    assert n.len() == 0
+}
+
+test "a map in a node keyed by its neighbours" {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(Ent(x: 1, seen: Map.new()))
+    let b = r.insert(Ent(x: 2, seen: Map.new()))
+    a.seen.insert(b, 7)
+    a.seen.insert(a, 8)
+    let copy = r.snapshot()
+    let a2 = try copy.corresponding(a)
+    let b2 = try copy.corresponding(b)
+    assert a2.seen.get(b2) == 7
+    assert a2.seen.get(a2) == 8
+    r.delete(b)
+    assert a.seen.len() == 1
+    assert (try copy.corresponding(a)).seen.len() == 2
+}
+
+// The copy closes the holes, so a node's slot can differ from the original's
+// and its link keys hash elsewhere.
+test "a snapshot of a rack with holes still finds its link keys" {
+    mut r: Rack<Ent> = Rack.new()
+    let g1 = r.insert(Ent(x: 1, seen: Map.new()))
+    let g2 = r.insert(Ent(x: 2, seen: Map.new()))
+    let g3 = r.insert(Ent(x: 3, seen: Map.new()))
+    let a = r.insert(Ent(x: 10, seen: Map.new()))
+    let b = r.insert(Ent(x: 20, seen: Map.new()))
+    r.delete(g1)
+    r.delete(g2)
+    r.delete(g3)
+    a.seen.insert(b, 7)
+    a.seen.insert(a, 8)
+    let copy = r.snapshot()
+    let a2 = try copy.corresponding(a)
+    let b2 = try copy.corresponding(b)
+    assert a2.seen.get(b2) == 7
+    assert a2.seen.get(a2) == 8
+    a2.seen.insert(b2, 9)
+    assert a2.seen.len() == 2
+}

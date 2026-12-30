@@ -3,7 +3,8 @@
 // `Vec` element, a struct field) names whichever part it picked. The owner
 // still frees it, so the name is a view. A join of `Vec` elements was read as
 // handing the element away (E0994), and a field joined or bound by `let` was
-// "never dropped" (#2735, #2770).
+// "never dropped" (#2735, #2770). A `loop`'s join used straight in a call or a
+// field read was still read as handing the element away (#2930).
 
 import memory.Heap
 
@@ -40,6 +41,16 @@ test "a match of Vec elements handed to a borrowing call" {
     v.push(mk(1))
     v.push(mk(2))
     assert show(match k { 1 => v[1], _ => v[0] }) == 2
+}
+
+test "a loop join handed straight to a borrowing call" {
+    mut v: Vec<Heap<Item>> = Vec.new()
+    ensure v.consume(|take h| drop(h))
+    v.push(mk(1))
+    v.push(mk(2))
+    assert show(loop { break v[0] }) == 1
+    assert loop { break v[1] }.n == 2
+    assert v.len() == 2
 }
 
 test "a let of a field names the field" {

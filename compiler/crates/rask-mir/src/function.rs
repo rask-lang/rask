@@ -487,9 +487,10 @@ pub struct Hold {
     pub form: HoldForm,
     /// The binding (`with`) or the loop header.
     pub at: rask_ast::Span,
-    /// The name bound to the element where it sits, when there is one
-    /// (`with v[0] as x`, `for mutate x in v`): the collection still owns it.
-    pub binding: Option<(LocalId, String)>,
+    /// The names bound to the element, or its parts, where they sit
+    /// (`with v[0] as x`, `for mutate x in v`, `for mutate (a, b) in v`):
+    /// the collection still owns them.
+    pub bindings: Vec<(LocalId, String)>,
     /// The statements of the body, by block and position.
     pub body: Vec<(BlockId, usize)>,
 }
@@ -718,6 +719,11 @@ pub struct MirFunction {
     /// erase the strategy, so lowering says which (conc.async/B3: a task
     /// and the code beside it may not both name one).
     pub local_boxes: std::collections::BTreeSet<LocalId>,
+    /// Locals whose checked type holds a rack. A collection's MIR type
+    /// doesn't say what it holds, so a `Vec<Rack<T>>` is a bare `vec`;
+    /// this is how the task check knows that emptying one frees racks
+    /// (#3009).
+    pub rack_locals: std::collections::BTreeSet<LocalId>,
     /// Variables declared `let`. A rack held by one is read-only: writing
     /// one of its nodes through a link needs `mut` (mem.racks).
     pub let_locals: std::collections::BTreeSet<LocalId>,

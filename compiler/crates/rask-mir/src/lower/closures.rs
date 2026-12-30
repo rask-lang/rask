@@ -1025,7 +1025,7 @@ impl<'a> MirLowerer<'a> {
             let (off, len, _) = self.field_path_offset_ty(&ty, &fields)?;
             Some((off, len))
         };
-        Some(self.builder.open_hold(local, part, Self::held_name(object), crate::HoldForm::For, object.span, None))
+        Some(self.builder.open_hold(local, part, Self::held_name(object), crate::HoldForm::For, object.span, Vec::new()))
     }
 
     pub(super) fn lower_for_sequence(
@@ -1919,6 +1919,7 @@ impl<'a> MirLowerer<'a> {
                     vtable_offset: crate::vtable_layout::method_offset(idx),
                     args: Vec::new(),
                     mutated: Vec::new(),
+                    taken: Vec::new(),
                     takes_receiver: false,
                 }));
                 writes.push(CopyWrite::Store { offset, cloned, ty: ty.clone() });

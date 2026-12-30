@@ -3,7 +3,7 @@
 //! Function builder — lowers MIR to Cranelift IR.
 
 use cranelift::prelude::*;
-use cranelift_codegen::ir::{FuncRef, Function, GlobalValue, InstBuilder, MemFlags, StackSlotData, StackSlotKind};
+use cranelift_codegen::ir::{AtomicRmwOp, FuncRef, Function, GlobalValue, InstBuilder, MemFlags, StackSlotData, StackSlotKind};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_frontend::{FunctionBuilder as ClifFunctionBuilder, FunctionBuilderContext};
 use std::collections::{HashMap, HashSet};
@@ -211,6 +211,10 @@ pub(crate) const OVERFLOW_FALLBACKS: &[&str] = &[
 pub(crate) struct ProgramFn {
     pub params: Vec<MirType>,
     pub ret: MirType,
+    /// Lowered from a stdlib function written in Rask. Its source has no
+    /// file to name, so a panic in it is reported at the user's call into
+    /// it (#2880).
+    pub stdlib_body: bool,
 }
 
 /// Every declared function, imported into the function being built: one
@@ -274,6 +278,15 @@ struct CodegenCtx<'a> {
     sources: Option<&'a rask_ast::SourceMap>,
     current_line: u32,
     current_col: u32,
+    /// The block's inlined-for call (`FunctionBuilder::inlined_site`): where
+    /// a statement with no file of its own is reported.
+    site: Option<(&'a str, u32, u32)>,
+    /// Where this frame keeps the outer call site while it calls a stdlib
+    /// body; present when it makes such a call.
+    site_save: Option<LocalSlot>,
+    /// The function is a stdlib body written in Rask: nothing in it has a
+    /// source line, so its panics report the user's call into it.
+    in_stdlib_body: bool,
     ret_ty: &'a MirType,
     /// The caller's destination for an aggregate return, when the return goes
     /// through one. Block param zero of the entry block (#1109).
@@ -284,6 +297,8 @@ struct CodegenCtx<'a> {
     is_extern_c: bool,
     /// A debug build: raw-pointer null checks are on (mem.unsafe).
     debug_checks: bool,
+    /// See `FunctionBuilder::inline_atomics`.
+    inline_atomics: bool,
     /// 128-bit vector instructions are there to use (`FunctionBuilder`).
     vector_lanes: bool,
     adapt_table: &'a HashMap<String, (ArgAdapt, RetAdapt)>,
@@ -402,7 +417,25 @@ pub(crate) fn hand_adapted(name: &str) -> bool {
     hand_adaptation(name).is_some()
 }
 
+/// An atomic operation codegen emits as the instruction (`atomic_inline`).
+struct InlineAtomic {
+    verb: AtomicVerb,
+    /// The payload's width as an integer.
+    ty: Type,
+    /// The payload is a signed integer, so its bits widen by sign.
+    signed: bool,
+}
+
+#[derive(Clone, Copy)]
+enum AtomicVerb {
+    Load,
+    Store,
+    Rmw(AtomicRmwOp),
+    Cas,
+}
+
 use rask_mono::runtime_abi::{
+    RASK_MEMORY_ORDER_ACQUIRE, RASK_MEMORY_ORDER_ACQ_REL, RASK_MEMORY_ORDER_RELEASE,
     RASK_CHAN_CANCELLED, RASK_CHAN_EMPTY, RASK_CHAN_FULL, RASK_CHAN_OK, RASK_JOIN_OK, RASK_JOIN_PANICKED, RASK_STROUT_EOF,
 };
 
@@ -447,6 +480,8 @@ pub struct FunctionBuilder<'a> {
 
     /// The program's source files, for panic locations
     sources: Option<&'a rask_ast::SourceMap>,
+    /// The calls each inlined block was copied for (`rask_mir::InlineSites`).
+    inline_sites: Option<&'a HashMap<BlockId, Vec<rask_ast::Span>>>,
 
     /// Table-driven call adaptation (populated from dispatch::stdlib_entries)
     adapt_table: HashMap<String, (ArgAdapt, RetAdapt)>,
@@ -465,6 +500,12 @@ pub struct FunctionBuilder<'a> {
     stack_limit: Option<GlobalValue>,
     /// A debug build: `ptr_check` is emitted (mem.unsafe).
     debug_checks: bool,
+    /// An integer atomic's load, store, swap, fetch or compare-exchange is
+    /// the instruction itself rather than a call into atomic.c (#1639). Off
+    /// in a sim build, where each of those calls is a point the seed may
+    /// switch tasks at, and a task spinning on an inlined flag would never
+    /// let the task that sets it run.
+    inline_atomics: bool,
     /// The target has 128-bit vector registers every build of it can use
     /// (SSE2 on x86_64, NEON on aarch64), so a `LaneOp` becomes vector
     /// instructions there (type.simd/DT1).
@@ -477,10 +518,12 @@ static NO_C_ABI_PLANS: std::sync::LazyLock<HashMap<String, rask_mir::c_call::Cal
 
 impl<'a> CodegenCtx<'a> {
     /// Point panic locations at `span`, in whichever file it is from. A span
-    /// with no file (synthesized, or stdlib) clears the location rather than
-    /// reading its offset against some other file's lines.
+    /// with no file (synthesized, or stdlib) falls back to the call the block
+    /// was inlined for, else clears the location rather than reading its
+    /// offset against some other file's lines.
     fn locate(&mut self, span: rask_ast::Span) {
-        match self.sources.and_then(|s| s.locate(span)) {
+        let own = self.sources.and_then(|s| s.locate(span));
+        match own.or(self.site) {
             Some((file, line, col)) => {
                 self.source_file = Some(file);
                 self.current_line = line;
@@ -558,12 +601,14 @@ impl<'a> FunctionBuilder<'a> {
             current_line: 0,
             current_col: 0,
             sources: None,
+            inline_sites: None,
             adapt_table: crate::dispatch::build_adapt_table(),
             c_abi_plans: &NO_C_ABI_PLANS,
             field_types: &NO_FIELD_TYPES,
             preempt_flag: None,
             stack_limit: None,
             debug_checks: false,
+            inline_atomics: true,
             vector_lanes: false,
         })
     }
@@ -576,6 +621,11 @@ impl<'a> FunctionBuilder<'a> {
     /// Check for preemption at function entry and on loop back-edges.
     pub fn set_debug_checks(&mut self, on: bool) {
         self.debug_checks = on;
+    }
+
+    /// See the `inline_atomics` field.
+    pub fn set_inline_atomics(&mut self, on: bool) {
+        self.inline_atomics = on;
     }
 
     /// See the `vector_lanes` field.
@@ -664,6 +714,36 @@ impl<'a> FunctionBuilder<'a> {
 
     pub fn set_sources(&mut self, sources: &'a rask_ast::SourceMap) {
         self.sources = Some(sources);
+    }
+
+    pub fn set_inline_sites(&mut self, sites: &'a HashMap<BlockId, Vec<rask_ast::Span>>) {
+        self.inline_sites = Some(sites);
+    }
+
+    /// `rask_call_site_enter` at the location being lowered, when it has one.
+    /// Returns the save slot's address, for the `rask_call_site_leave` after.
+    fn enter_call_site(builder: &mut ClifFunctionBuilder, ctx: &CodegenCtx) -> Option<Value> {
+        let gv = ctx.string_globals.get(ctx.source_file?)?;
+        let slot = ctx.site_save?;
+        let enter = ctx.func_refs.get("rask_call_site_enter")?;
+        let save = slot.addr(builder, 0);
+        let file_ptr = builder.ins().global_value(types::I64, *gv);
+        let line_val = builder.ins().iconst(types::I32, ctx.current_line as i64);
+        let col_val = builder.ins().iconst(types::I32, ctx.current_col as i64);
+        builder.ins().call(*enter, &[save, file_ptr, line_val, col_val]);
+        Some(save)
+    }
+
+    /// Where a statement of `block` with no source file of its own is
+    /// reported: the innermost call it was inlined for that is in the
+    /// program's own sources.
+    fn inlined_site(
+        sources: Option<&'a rask_ast::SourceMap>,
+        sites: Option<&'a HashMap<BlockId, Vec<rask_ast::Span>>>,
+        block: BlockId,
+    ) -> Option<(&'a str, u32, u32)> {
+        let sources = sources?;
+        sites?.get(&block)?.iter().find_map(|span| sources.locate(*span))
     }
 
     /// Build the Cranelift IR from MIR.
@@ -863,6 +943,21 @@ impl<'a> FunctionBuilder<'a> {
             builder.def_var(var, addr);
         }
 
+        // One slot keeps the outer call site across every call this frame
+        // makes into a stdlib body or a closure (`rask_call_site_enter`). The calls don't
+        // nest within a frame, so they share it.
+        let in_stdlib_body = self.mir_fn.span.file_id >= rask_stdlib::stubs::STDLIB_FILE_ID_BASE;
+        let enters_stdlib = !in_stdlib_body && self.mir_fn.blocks.iter()
+            .flat_map(|b| b.statements.iter())
+            .any(|s| match &s.kind {
+                MirStmtKind::Call { func, .. } => func.func_id()
+                    .and_then(|id| self.program_fns.get(&id))
+                    .is_some_and(|f| f.stdlib_body),
+                MirStmtKind::ClosureCall { .. } => true,
+                _ => false,
+            });
+        let site_save = enters_stdlib.then(|| LocalSlot::new(&mut builder, 16, 8));
+
         // Bind parameters.
         for (param_id, block_param) in incoming {
             let var = *self.var_map.get(&param_id)
@@ -902,11 +997,15 @@ impl<'a> FunctionBuilder<'a> {
             sources: self.sources,
             current_line: self.current_line,
             current_col: self.current_col,
+            site: None,
+            site_save,
+            in_stdlib_body,
             ret_ty: &self.mir_fn.ret_ty,
             dst_param,
             is_entry: self.mir_fn.is_entry,
             is_extern_c: self.mir_fn.is_extern_c,
             debug_checks: self.debug_checks,
+            inline_atomics: self.inline_atomics,
             vector_lanes: self.vector_lanes,
             adapt_table: &self.adapt_table,
             c_abi_plans: self.c_abi_plans,
@@ -958,6 +1057,7 @@ impl<'a> FunctionBuilder<'a> {
             }
 
             // Lower statements
+            ctx.site = Self::inlined_site(self.sources, self.inline_sites, mir_block.id);
             for stmt in &mir_block.statements {
                 builder.set_srcloc(self.srclocs.loc(stmt.span));
                 ctx.locate(stmt.span);
@@ -1116,6 +1216,7 @@ impl<'a> FunctionBuilder<'a> {
                 };
 
                 builder.switch_to_block(cl_block);
+                cleanup_ctx.site = Self::inlined_site(self.sources, self.inline_sites, mir_block.id);
                 for stmt in &mir_block.statements {
                     builder.set_srcloc(self.srclocs.loc(stmt.span));
                     cleanup_ctx.locate(stmt.span);
@@ -1369,7 +1470,20 @@ impl<'a> FunctionBuilder<'a> {
 
             MirStmtKind::ClosureCreate { dst, func, captures, heap, task_bound, clone } => Self::lower_closure_create(builder, dst, *func, captures, *heap, *task_bound, *clone, ctx)?,
 
-            MirStmtKind::ClosureCall { dst, closure, args, .. } => Self::lower_closure_call(builder, dst, closure, args, ctx)?,
+            MirStmtKind::ClosureCall { dst, closure, args, .. } => {
+                // The closure may be one the stdlib built, whose body has no
+                // lines of its own: its panics name this call, or the user's
+                // call that inlined stdlib code was inlined for. Without the
+                // bracket they would name whatever stdlib call this frame is
+                // a callback of.
+                let entered = if ctx.in_stdlib_body { None } else { Self::enter_call_site(builder, ctx) };
+                Self::lower_closure_call(builder, dst, closure, args, ctx)?;
+                if let Some(save) = entered {
+                    if let Some(leave) = ctx.func_refs.get("rask_call_site_leave") {
+                        builder.ins().call(*leave, &[save]);
+                    }
+                }
+            }
 
             MirStmtKind::LoadCapture { dst, env_ptr, offset, access } => {
                 let env_val = builder.use_var(*ctx.var_map.get(env_ptr)
@@ -2781,13 +2895,15 @@ impl<'a> FunctionBuilder<'a> {
             } else { false }
         } else { false };
 
-        // An aggregate-typed *parameter* is a pointer to the caller's data.
-        // Params get no stack slot of their own, so they miss the copy above and
-        // the pointer itself would land in the field — `create_task(priority:
-        // Priority)` stored the caller's stack address where the enum tag
-        // belongs, and reading it back trapped on an out-of-range tag. Copy the
-        // pointee, same as a slot-backed aggregate.
-        let is_aggregate = is_aggregate || Self::copy_from_aggregate_param(
+        // A local of a type that lives at an address holds that address even
+        // without a slot of its own: a parameter points at the caller's data,
+        // and a value a closure borrowed points into the frame that built it.
+        // Both missed the copy above and the pointer itself landed in the
+        // field. `create_task(priority: Priority)` stored a stack address where
+        // the enum tag belongs, and a closure's `(p, a)` gave a `Pt` whose
+        // bytes were the address of the caller's `p` (#2840). Copy the pointee,
+        // same as a slot-backed aggregate.
+        let is_aggregate = is_aggregate || Self::copy_from_address_local(
             builder, addr_val, *offset, value, store_size, ctx,
         );
 
@@ -2923,13 +3039,10 @@ impl<'a> FunctionBuilder<'a> {
         }
     }
 
-    /// Copy a struct/enum/tuple parameter's bytes into a field. Returns false
-    /// when `value` isn't such a parameter and the caller should store a scalar.
-    ///
-    /// Only parameters qualify: every other aggregate local is slot-backed, and
-    /// one that isn't means the MIR type doesn't match the representation —
-    /// dereferencing it would turn a wrong value into a crash.
-    fn copy_from_aggregate_param(
+    /// Copy the bytes of an aggregate whose storage is the caller's (a
+    /// parameter, or a by-ref closure capture) into a field. Returns false
+    /// when `value` isn't one and the caller should store a scalar.
+    fn copy_from_address_local(
         builder: &mut ClifFunctionBuilder,
         addr_val: Value,
         offset: u32,
@@ -2937,25 +3050,14 @@ impl<'a> FunctionBuilder<'a> {
         store_size: u32,
         ctx: &CodegenCtx,
     ) -> bool {
-        let MirOperand::Local(src_id) = value else { return false };
-        if ctx.stack_slot_map.contains_key(src_id) {
+        let Some((src_addr, real_size)) = Self::borrowed_aggregate_return(builder, Some(value), ctx) else {
             return false;
-        }
-        let Some(local) = ctx.params.iter().find(|l| l.id == *src_id) else { return false };
-        if !matches!(
-            local.ty,
-            MirType::Struct(_) | MirType::Enum(_) | MirType::Tuple(_) | MirType::Array { .. } | MirType::SimdVector { .. }
-        ) {
-            return false;
-        }
-        let (real_size, _) = (rask_layout::size_of(&local.ty, ctx.target()), rask_layout::align_of(&local.ty, ctx.target()));
+        };
         // Copy only what the value actually has.
         let size = store_size.min(real_size);
         if size == 0 {
             return false;
         }
-        let Some(src_var) = ctx.var_map.get(src_id) else { return false };
-        let src_addr = builder.use_var(*src_var);
         Self::copy_bytes(builder, src_addr, 0, addr_val, offset as i32, size);
         true
     }
@@ -5632,30 +5734,41 @@ impl<'a> FunctionBuilder<'a> {
             }
         }
 
-        // Store source location before calling panicking functions
-        if native.is_some_and(|n| ctx.panicking_fns.contains(n)) {
-            if let Some(file_str) = ctx.source_file {
-                if let (Some(set_loc_fn), Some(gv)) = (
-                    ctx.func_refs.get("set_panic_location"),
-                    ctx.string_globals.get(file_str),
-                ) {
-                    let file_ptr = builder.ins().global_value(types::I64, *gv);
-                    let line_val = builder.ins().iconst(types::I32, ctx.current_line as i64);
-                    let col_val = builder.ins().iconst(types::I32, ctx.current_col as i64);
-                    builder.ins().call(*set_loc_fn, &[file_ptr, line_val, col_val]);
-                }
-            }
+        // A runtime entry that can panic reports the line stored before it.
+        // Inside a stdlib body there is none to store, so the stored line is
+        // cleared and the panic reports the user's call into the body: what
+        // a callback left there is a line of the callback's (#2880).
+        // An inlined atomic stores it only on the path that calls.
+        let inline_atomic = native.and_then(|n| Self::atomic_inline(n, args, dst, ctx));
+        if inline_atomic.is_none() && native.is_some_and(|n| ctx.panicking_fns.contains(n)) {
+            Self::store_panic_location(builder, ctx);
         }
+
+        // A stdlib body has no lines of its own to report, so a call into it
+        // from located code makes that call the site its panics name, and
+        // puts the outer one back after.
+        let site_entered = if program_fn.is_some_and(|f| f.stdlib_body) {
+            Self::enter_call_site(builder, ctx)
+        } else {
+            None
+        };
 
         // An index the bounds pass already proved in range needs no call:
         // the element is `data + index * elem_size`, read straight off the
         // vector's header.
         let call_results: Vec<Value> = if native == Some(rask_mir::runtime_ops::VEC_GET_UNCHECKED) {
             vec![Self::vec_elem_addr(builder, arg_vals[0], arg_vals[1])]
+        } else if let Some(atomic) = &inline_atomic {
+            Self::emit_inline_atomic(builder, atomic, &arg_vals, *func_ref, ctx)
         } else {
             let call_inst = builder.ins().call(*func_ref, &arg_vals);
             builder.inst_results(call_inst).to_vec()
         };
+        if let Some(save) = site_entered {
+            if let Some(leave) = ctx.func_refs.get("rask_call_site_leave") {
+                builder.ins().call(*leave, &[save]);
+            }
+        }
 
         if let Some(dst_id) = dst {
             // Skip void-typed destinations — nothing to store
@@ -8222,6 +8335,179 @@ impl<'a> FunctionBuilder<'a> {
             }
             _ => val,
         }
+    }
+
+    /// The call's line, for a runtime entry that may panic to report.
+    /// Inside a stdlib body there is none to store, so the stored line is
+    /// cleared and the panic reports the user's call into the body: what a
+    /// callback left there is a line of the callback's (#2880).
+    fn store_panic_location(builder: &mut ClifFunctionBuilder, ctx: &CodegenCtx) {
+        let Some(set_loc_fn) = ctx.func_refs.get("set_panic_location") else { return };
+        match ctx.source_file.and_then(|f| ctx.string_globals.get(f)) {
+            Some(gv) => {
+                let file_ptr = builder.ins().global_value(types::I64, *gv);
+                let line_val = builder.ins().iconst(types::I32, ctx.current_line as i64);
+                let col_val = builder.ins().iconst(types::I32, ctx.current_col as i64);
+                builder.ins().call(*set_loc_fn, &[file_ptr, line_val, col_val]);
+            }
+            None if ctx.in_stdlib_body => {
+                let null = builder.ins().iconst(types::I64, 0);
+                let zero = builder.ins().iconst(types::I32, 0);
+                builder.ins().call(*set_loc_fn, &[null, zero, zero]);
+            }
+            None => {}
+        }
+    }
+
+    /// Whether an atomic call becomes the instruction itself, and which one
+    /// (#1639). Load, store, swap and compare-exchange move bits, so any
+    /// payload one, two, four or eight bytes wide takes them. A fetch
+    /// operation does arithmetic, which only an integer payload gets right as
+    /// an instruction: a float adds as a float, and stays a call.
+    fn atomic_inline(native: &str, args: &[MirOperand], dst: Option<&LocalId>, ctx: &CodegenCtx) -> Option<InlineAtomic> {
+        if !ctx.inline_atomics {
+            return None;
+        }
+        let verb = native.strip_prefix("rask_atomic_")?;
+        // A load's payload is what it returns; every other operation's
+        // second operand is one.
+        let payload = if verb == "load" {
+            let id = dst?;
+            ctx.locals.iter().find(|l| l.id == *id).map(|l| l.ty.clone())?
+        } else {
+            Self::operand_mir_type(args.get(1)?, ctx.locals)?
+        };
+        let integer = matches!(
+            payload,
+            MirType::I8 | MirType::I16 | MirType::I32 | MirType::I64 | MirType::U8 | MirType::U16 | MirType::U32 | MirType::U64
+        );
+        let signed = matches!(payload, MirType::I8 | MirType::I16 | MirType::I32 | MirType::I64);
+        let ty = match rask_layout::size_of(&payload, ctx.target()) {
+            1 => types::I8,
+            2 => types::I16,
+            4 => types::I32,
+            8 => types::I64,
+            _ => return None,
+        };
+        let op = |op: AtomicRmwOp| integer.then_some(AtomicVerb::Rmw(op));
+        let verb = match verb {
+            "load" => AtomicVerb::Load,
+            "store" => AtomicVerb::Store,
+            "swap" => AtomicVerb::Rmw(AtomicRmwOp::Xchg),
+            "compare_exchange" | "compare_exchange_weak" => AtomicVerb::Cas,
+            "fetch_add" => op(AtomicRmwOp::Add)?,
+            "fetch_sub" => op(AtomicRmwOp::Sub)?,
+            "fetch_and" => op(AtomicRmwOp::And)?,
+            "fetch_or" => op(AtomicRmwOp::Or)?,
+            "fetch_xor" => op(AtomicRmwOp::Xor)?,
+            "fetch_nand" => op(AtomicRmwOp::Nand)?,
+            "fetch_max" => op(if signed { AtomicRmwOp::Smax } else { AtomicRmwOp::Umax })?,
+            "fetch_min" => op(if signed { AtomicRmwOp::Smin } else { AtomicRmwOp::Umin })?,
+            _ => return None,
+        };
+        Some(InlineAtomic { verb, ty, signed })
+    }
+
+    /// An atomic operation as instructions on the cell, standing in for the
+    /// atomic.c call `args` were adapted for: the same arguments, the same
+    /// result (the payload's bits, extended to a word by its kind), and for
+    /// a compare-exchange the same word written through the last argument.
+    /// The payload sits at the cell's start, at its own width. Cranelift's
+    /// atomics are all sequentially consistent, at least as strong as any
+    /// order asked for.
+    fn emit_inline_atomic(
+        builder: &mut ClifFunctionBuilder,
+        atomic: &InlineAtomic,
+        args: &[Value],
+        call: FuncRef,
+        ctx: &CodegenCtx,
+    ) -> Vec<Value> {
+        let flags = MemFlags::trusted();
+        let ty = atomic.ty;
+        let cell = args[0];
+        let narrow = |b: &mut ClifFunctionBuilder, v: Value| if ty == types::I64 { v } else { b.ins().ireduce(ty, v) };
+        let widen = |b: &mut ClifFunctionBuilder, v: Value| match (ty == types::I64, atomic.signed) {
+            (true, _) => v,
+            (false, true) => b.ins().sextend(types::I64, v),
+            (false, false) => b.ins().uextend(types::I64, v),
+        };
+        match atomic.verb {
+            AtomicVerb::Load => {
+                let bad = Self::order_is_either(builder, args[1], RASK_MEMORY_ORDER_RELEASE, RASK_MEMORY_ORDER_ACQ_REL);
+                Self::unless_bad_order(builder, bad, call, args, ctx, true, |b| {
+                    let v = b.ins().atomic_load(ty, flags, cell);
+                    vec![widen(b, v)]
+                })
+            }
+            AtomicVerb::Store => {
+                let bad = Self::order_is_either(builder, args[2], RASK_MEMORY_ORDER_ACQUIRE, RASK_MEMORY_ORDER_ACQ_REL);
+                Self::unless_bad_order(builder, bad, call, args, ctx, false, |b| {
+                    let v = narrow(b, args[1]);
+                    b.ins().atomic_store(flags, v, cell);
+                    vec![]
+                })
+            }
+            AtomicVerb::Rmw(op) => {
+                let x = narrow(builder, args[1]);
+                let old = builder.ins().atomic_rmw(ty, flags, op, cell, x);
+                vec![widen(builder, old)]
+            }
+            AtomicVerb::Cas => {
+                let expected = narrow(builder, args[1]);
+                let desired = narrow(builder, args[2]);
+                let old = builder.ins().atomic_cas(flags, cell, expected, desired);
+                let ok = builder.ins().icmp(IntCC::Equal, old, expected);
+                let ok = builder.ins().uextend(types::I64, ok);
+                builder.ins().store(flags, ok, args[4], 0);
+                vec![widen(builder, old)]
+            }
+        }
+    }
+
+    /// Whether a `MemoryOrder` tag is either of two.
+    fn order_is_either(builder: &mut ClifFunctionBuilder, tag: Value, a: i64, b: i64) -> Value {
+        let is_a = builder.ins().icmp_imm(IntCC::Equal, tag, a);
+        let is_b = builder.ins().icmp_imm(IntCC::Equal, tag, b);
+        builder.ins().bor(is_a, is_b)
+    }
+
+    /// `fast`, unless the order is one the operation can't take. That order
+    /// came in a variable (the checker refuses one written at the call), and
+    /// the runtime call panics on it with the reason, so the rare path makes
+    /// the call.
+    fn unless_bad_order(
+        builder: &mut ClifFunctionBuilder,
+        bad: Value,
+        call: FuncRef,
+        args: &[Value],
+        ctx: &CodegenCtx,
+        returns: bool,
+        fast: impl FnOnce(&mut ClifFunctionBuilder) -> Vec<Value>,
+    ) -> Vec<Value> {
+        let slow = builder.create_block();
+        let fast_block = builder.create_block();
+        let done = builder.create_block();
+        if returns {
+            builder.append_block_param(done, types::I64);
+        }
+        builder.set_cold_block(slow);
+        builder.ins().brif(bad, slow, &[], fast_block, &[]);
+
+        builder.switch_to_block(slow);
+        builder.seal_block(slow);
+        Self::store_panic_location(builder, ctx);
+        let inst = builder.ins().call(call, args);
+        let results = builder.inst_results(inst).to_vec();
+        builder.ins().jump(done, &results);
+
+        builder.switch_to_block(fast_block);
+        builder.seal_block(fast_block);
+        let values = fast(builder);
+        builder.ins().jump(done, &values);
+
+        builder.switch_to_block(done);
+        builder.seal_block(done);
+        builder.block_params(done).to_vec()
     }
 
     /// The bits an atomic handed back, as a value of `ty`.

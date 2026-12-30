@@ -556,6 +556,27 @@ fn plan_claims(sources: &[(PathBuf, String)]) -> Result<Plan, Vec<rask_diagnosti
     Ok(plan)
 }
 
+/// The functions a source declares, by name and span, and whether each is
+/// a claim, for `rask annotate`.
+pub(crate) fn declared_functions(src: &str) -> Vec<(String, rask_ast::Span, bool)> {
+    let tokens = rask_lexer::Lexer::new(src).tokenize().tokens;
+    let decls = rask_parser::Parser::new(tokens).parse().decls;
+    let mut out = Vec::new();
+    for d in &decls {
+        match &d.kind {
+            DeclKind::Fn(f) => out.push((f.name.clone(), f.span, claim_fn(d).is_some())),
+            // A generator is a method: `T implements claims.Generate { func generate … }`.
+            DeclKind::Impl(block) => {
+                for m in &block.methods {
+                    out.push((format!("{}.{}", block.target_ty, m.name), m.span, false));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 fn claim_fn(d: &Decl) -> Option<&FnDecl> {
     match &d.kind {
         DeclKind::Fn(f) if f.attrs.iter().any(|a| a.is("claim")) => Some(f),
@@ -901,12 +922,13 @@ fn link_claims(
     let bin_str = bin_path.to_string_lossy().to_string();
     let obj_path = format!("{bin_str}.o");
 
+    let profile = rask_ast::Profile { sim: true, ..rask_ast::Profile::debug() };
     let emitted = rask_compiler::emit::emit_lowered(
         input,
         entry,
         lowered,
         None,
-        &rask_ast::Profile::debug(),
+        &profile,
         &obj_path,
     );
     if !emitted.succeeded() {
@@ -920,13 +942,12 @@ fn link_claims(
         return None;
     }
     let link_opts = super::link::LinkOptions {
-        sim: true,
         libs: link.libs.clone(),
         objects: link.objects.clone(),
         search_paths: link.search_paths.clone(),
         keeps_binary: false,
     };
-    let linked = super::link::link_executable_with(&obj_path, &bin_str, &link_opts, &rask_ast::Profile::debug(), None);
+    let linked = super::link::link_executable_with(&obj_path, &bin_str, &link_opts, &profile, None);
     let _ = std::fs::remove_file(&obj_path);
     if let Err(e) = linked {
         eprintln!("{}: link claims: {}", output::error_label(), e);
