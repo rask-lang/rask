@@ -54,6 +54,7 @@ links and then prints the wrong number.
 | `dependency-cant-import-program-sub-package/` | libpkg writes `import inner`, has no `inner` of its own, and the app has one: refused with "unknown package", since the app's sub-packages are the app's | green (#2451) |
 | `sub-package-in-two-deps/` | `liba` and `libb` each have a sub-package `inner/` and `import inner`; each gets its own (`liba.inner`, `libb.inner`), though the app has an `inner` too | green (#2450) |
 | `program-import-stays-in-program/` | the program imports `thread.Thread`; `liba` uses `Thread` without importing it and is refused with E0210 | green (#2451) |
+| `dependency-bound-boxing/` | the app's generic `func boxw<T: libpkg.Writer>` casts its `T` to `any libpkg.Writer`; the bound, checked after every body, still names the library's interface | green (#2631) |
 
 Five of the six are the same root: `check_package` flattens a dependency's public
 declarations into the root's and renames each through `prefix_decl`, which renames

@@ -101,6 +101,7 @@ fn collect_result_nodes<'a>(ty: &'a Type, out: &mut Vec<(&'a Type, &'a Type)>) {
                 }
             }
         }
+        Type::Heap(inner) => collect_result_nodes(inner, out),
         _ => {}
     }
 }
@@ -819,6 +820,7 @@ fn collect_result_errors(
                 }
             }
         }
+        Type::Heap(inner) => collect_result_errors(inner, span, checker, errs),
         _ => {}
     }
 }

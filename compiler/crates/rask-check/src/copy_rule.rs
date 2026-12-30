@@ -396,6 +396,9 @@ impl TypeTable {
             // Raw pointers are always Copy (just an address)
             Type::RawPtr(_) => Copy,
 
+            // A block has one owner, who frees it (mem.shared-rack-heap).
+            Type::Heap(_) => Move,
+
             // A `Lanes<T, N>` copies at 16 bytes or less (type.simd/T6). A
             // lane type or count that is a parameter of the generic body is
             // each instance's to size, as for a `@copies` generic.

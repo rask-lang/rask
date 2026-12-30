@@ -167,6 +167,10 @@ pub enum Type {
         name: std::string::String,
         args: Vec<GenericArg>,
     },
+    /// The compiler's `Heap<T>`: a block on the heap holding a `T`. It has
+    /// no declaration, so it has no id; it is its own variant rather than a
+    /// generic spelled `Heap`, which a program's own `enum Heap` also is.
+    Heap(Box<Type>),
     /// Function type. Each parameter's mode is part of it (type.functions/FT1):
     /// `func(take Vec<i64>)` and `func(Vec<i64>)` are different types.
     Fn {
@@ -295,12 +299,9 @@ impl Type {
     /// value in it, and `func() -> Heap<i64>` is checked as `func() -> i64`
     /// (#1256).
     pub fn heap_payload(&self) -> Option<&Type> {
-        let Type::UnresolvedGeneric { name, args } = self else { return None };
-        if name != "Heap" {
-            return None;
-        }
-        match args.first()? {
-            GenericArg::Type(inner) => Some(inner),
+        match self {
+            Type::Heap(inner) => Some(inner),
+            _ => None,
         }
     }
 
@@ -332,7 +333,7 @@ impl Type {
         }
         match self {
             Type::Result { ok, err } => ok.contains(pred) || err.contains(pred),
-            Type::RawPtr(inner) => inner.contains(pred),
+            Type::RawPtr(inner) | Type::Heap(inner) => inner.contains(pred),
             Type::Array { elem, len } => {
                 elem.contains(pred) || matches!(len, ArrayLen::Of(t) if t.contains(pred))
             }
@@ -463,6 +464,7 @@ impl Type {
             Type::UnresolvedNamed(n) => is_param(n),
             Type::Generic { args, .. } => args.iter().any(arg),
             Type::UnresolvedGeneric { args, .. } => args.iter().any(arg),
+            Type::Heap(inner) => inner.mentions_type_param(is_param),
             Type::Tuple(elems) | Type::Union(elems) => {
                 elems.iter().any(|t| t.mentions_type_param(is_param))
             }
@@ -533,6 +535,13 @@ impl Type {
             Type::UnresolvedGeneric { name, args } => {
                 TypeExpr::generic(name.clone(), args.iter().map(arg).collect())
             }
+            // Qualified, so the copy names the compiler's `Heap` even beside
+            // a program's own `enum Heap`.
+            Type::Heap(inner) => TypeExpr::Named {
+                path: vec!["memory".to_string(), "Heap".to_string()],
+                args: vec![w(inner)],
+                at: rask_ast::WrittenAt::NONE,
+            },
             Type::Fn { params, ret } => TypeExpr::Func {
                 params: params
                     .iter()
@@ -604,6 +613,7 @@ impl fmt::Display for Type {
                 }
                 write!(f, ">")
             }
+            Type::Heap(inner) => write!(f, "Heap<{inner}>"),
             Type::UnresolvedGeneric { name, args } => {
                 write!(f, "{}<", name)?;
                 for (i, arg) in args.iter().enumerate() {

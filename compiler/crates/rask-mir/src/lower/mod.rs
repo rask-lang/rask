@@ -2199,13 +2199,7 @@ impl<'a> MirContext<'a> {
             // as an id and leaves `resolve_type_str` nothing to look up. A
             // `Shared<Heap<Pt>, Local>` came out as `heap<ptr>` and the read
             // through it segfaulted.
-            Type::UnresolvedGeneric { name, args } if name == "Heap" => {
-                let payload = match args.first() {
-                    Some(rask_types::GenericArg::Type(inner)) => self.type_to_mir(inner),
-                    _ => MirType::Ptr,
-                };
-                MirType::Heap(Box::new(payload))
-            }
+            Type::Heap(inner) => MirType::Heap(Box::new(self.type_to_mir(inner))),
             // Link<T> → the node's address; Rack<T> → the rack's.
             Type::Generic { args, .. } if self.is_link_type(ty) => {
                 self.link_mir_type(args.first())
@@ -2644,6 +2638,7 @@ impl<'a> MirContext<'a> {
             Type::Result { err, .. } if **err == Type::None => Some("Option"),
             Type::Result { .. } => Some("Result"),
             Type::RawPtr(_) => Some("Ptr"),
+            Type::Heap(_) => Some("Heap"),
             _ => None,
         }
     }

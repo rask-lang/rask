@@ -1724,6 +1724,7 @@ impl TypeTable {
                 Some(base) => Type::Generic { base, args: each(args) },
                 None => Type::UnresolvedGeneric { name: name.clone(), args: each(args) },
             },
+            Type::Heap(inner) => Type::Heap(Box::new(self.as_stdlib_reads(inner))),
             Type::Union(members) => Type::Union(members.iter().map(|m| self.as_stdlib_reads(m)).collect()),
             Type::Tuple(elems) => Type::Tuple(elems.iter().map(|e| self.as_stdlib_reads(e)).collect()),
             Type::Fn { params, ret } => Type::Fn {
@@ -3268,6 +3269,7 @@ impl TypeTable {
                     rask_types::GenericArg::Type(t) => self.type_is_transitive_resource(t),
                 })
             }
+            Type::Heap(inner) => self.type_is_transitive_resource(inner),
             Type::InterfaceObject { decl: Some(id), .. } => self.interface_is_resource(*id),
             _ => false,
         }
@@ -3644,7 +3646,7 @@ impl TypeTable {
             Type::Tuple(parts) | Type::Union(parts) => {
                 return parts.iter().find_map(|t| self.uncloneable_handle_in(t, written, seen, depth));
             }
-            Type::Array { elem, .. } => return self.uncloneable_handle_in(elem, written, seen, depth),
+            Type::Array { elem, .. } | Type::Heap(elem) => return self.uncloneable_handle_in(elem, written, seen, depth),
             Type::Result { ok, err } => {
                 return self
                     .uncloneable_handle_in(ok, written, seen, depth)
@@ -3798,6 +3800,7 @@ impl TypeTable {
             Type::UnresolvedGeneric { args, .. } => {
                 type_args(args).iter().find_map(|t| self.resource_array_in(t, open))
             }
+            Type::Heap(inner) => self.resource_array_in(inner, open),
             Type::Generic { base, args } => {
                 let args = type_args(args);
                 if let Some(found) = args.iter().find_map(|t| self.resource_array_in(t, open)) {
@@ -3848,7 +3851,7 @@ impl TypeTable {
             Type::Tuple(elems) | Type::Union(elems) => {
                 elems.iter().any(|t| self.holds_linear_value(t))
             }
-            Type::Array { elem, .. } => self.holds_linear_value(elem),
+            Type::Array { elem, .. } | Type::Heap(elem) => self.holds_linear_value(elem),
             Type::Result { ok, err } => {
                 self.holds_linear_value(ok) || self.holds_linear_value(err)
             }
@@ -3965,7 +3968,7 @@ impl TypeTable {
                     self.rack_nodes_in(t, seen, out, known);
                 }
             }
-            Type::Array { elem, .. } => self.rack_nodes_in(elem, seen, out, known),
+            Type::Array { elem, .. } | Type::Heap(elem) => self.rack_nodes_in(elem, seen, out, known),
             Type::InterfaceObject { interface_name, decl, .. } => {
                 for id in self.boxable_types(*decl, interface_name) {
                     let generic = match self.types.get(id.0 as usize) {
@@ -4126,7 +4129,7 @@ impl TypeTable {
             Type::Tuple(elems) | Type::Union(elems) => {
                 elems.iter().find_map(|t| self.task_bound_inner(t, seen, mode))
             }
-            Type::Array { elem, .. } => self.task_bound_inner(elem, seen, mode),
+            Type::Array { elem, .. } | Type::Heap(elem) => self.task_bound_inner(elem, seen, mode),
             Type::Result { ok, err } => self
                 .task_bound_inner(ok, seen, mode)
                 .or_else(|| self.task_bound_inner(err, seen, mode)),
@@ -4245,7 +4248,7 @@ impl TypeTable {
                     self.walk_by_value(t, descend, seen, named, payloads);
                 }
             }
-            Type::Array { elem, .. } => self.walk_by_value(elem, descend, seen, named, payloads),
+            Type::Array { elem, .. } | Type::Heap(elem) => self.walk_by_value(elem, descend, seen, named, payloads),
             Type::Result { ok, err } => {
                 self.walk_by_value(ok, descend, seen, named, payloads);
                 self.walk_by_value(err, descend, seen, named, payloads);
@@ -4526,7 +4529,7 @@ impl TypeTable {
                 .collect(),
             Type::Tuple(elems) | Type::Union(elems) => elems.iter().collect(),
             Type::Result { ok, err } => vec![&**ok, &**err],
-            Type::Array { elem, .. } | Type::RawPtr(elem) => vec![&**elem],
+            Type::Array { elem, .. } | Type::RawPtr(elem) | Type::Heap(elem) => vec![&**elem],
             Type::Fn { params, ret } => params.iter().map(|p| &p.ty).chain(std::iter::once(&**ret)).collect(),
             _ => Vec::new(),
         };
@@ -4559,7 +4562,7 @@ impl TypeTable {
             Type::Tuple(elems) | Type::Union(elems) => {
                 elems.iter().find_map(|t| self.find_rack_of_non_struct(t))
             }
-            Type::Array { elem, .. } | Type::RawPtr(elem) => self.find_rack_of_non_struct(elem),
+            Type::Array { elem, .. } | Type::RawPtr(elem) | Type::Heap(elem) => self.find_rack_of_non_struct(elem),
             Type::Result { ok, err } => {
                 self.find_rack_of_non_struct(ok).or_else(|| self.find_rack_of_non_struct(err))
             }
@@ -4625,6 +4628,9 @@ impl TypeTable {
             Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => args.clone(),
             _ => Vec::new(),
         };
+        if let (Type::Heap(x), Type::Heap(y)) = (a, b) {
+            return self.same_type(x, y);
+        }
         match (base(a), base(b)) {
             (Some(x), Some(y)) => {
                 let (xs, ys) = (args(a), args(b));
@@ -4923,6 +4929,7 @@ impl TypeTable {
                 name: name.clone(),
             },
             Type::RawPtr(inner) => Type::RawPtr(Box::new(self.named(inner, spelling))),
+            Type::Heap(inner) => Type::Heap(Box::new(self.named(inner, spelling))),
             Type::InterfaceObject { interface_name, decl, args } => Type::InterfaceObject {
                 // A message names the interface as declared, never by the
                 // `Name#id` symbol a same-named one from another package gets.

@@ -1825,6 +1825,7 @@ fn collect_wrapper_args(ty: &Type, out: &mut Vec<Type>) {
                 }
             }
         }
+        Type::Heap(t) => visit_arg(t, out),
         Type::Tuple(elems) => elems.iter().for_each(|e| collect_wrapper_args(e, out)),
         Type::Result { ok, err } => {
             collect_wrapper_args(ok, out);

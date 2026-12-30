@@ -1849,6 +1849,7 @@ impl TypeChecker {
             Type::Fn { params, ret } => {
                 params.iter().any(|p| Self::contains_type_var(&p.ty)) || Self::contains_type_var(ret)
             }
+            Type::Heap(inner) => Self::contains_type_var(inner),
             Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => {
                 args.iter().any(|a| match a {
                     crate::GenericArg::Type(t) => Self::contains_type_var(t),
@@ -1869,6 +1870,7 @@ impl TypeChecker {
                     ty.clone()
                 }
             }
+            Type::Heap(inner) => Type::Heap(Box::new(Self::normalize_named_types(inner, id_to_name))),
             Type::UnresolvedGeneric { name, args } => Type::UnresolvedGeneric {
                 name: name.clone(),
                 args: args.iter().map(|a| match a {

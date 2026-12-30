@@ -1597,10 +1597,7 @@ impl TypeChecker {
                 // HP5's transparency lives in `unify` now instead, so a
                 // `T` still fits a `Heap<T>` slot and the other way round
                 // (#1256).
-                rask_ast::expr::UnaryOp::Heap => Type::UnresolvedGeneric {
-                    name: "Heap".to_string(),
-                    args: vec![GenericArg::Type(Box::new(operand_ty))],
-                },
+                rask_ast::expr::UnaryOp::Heap => Type::Heap(Box::new(operand_ty)),
                 _ => operand_ty,
             }
         };
@@ -8909,7 +8906,17 @@ impl TypeChecker {
         args: Vec<Type>,
         span: Span,
     ) -> PendingBoxing {
-        PendingBoxing { source, interface_name, decl, args, scope_bounds: self.current_type_param_bounds.clone(), span }
+        // The bounds are read after every body is checked, from no package's
+        // scope, so each name in them is pinned now to the declaration this
+        // code means: `T: libpkg.Writer` read later found no `libpkg.Writer`
+        // and refused to box `T` into the very interface it is bounded by.
+        let params: Vec<String> = self.current_type_param_bounds.keys().cloned().collect();
+        let scope_bounds = self
+            .current_type_param_bounds
+            .iter()
+            .map(|(p, bounds)| (p.clone(), bounds.iter().map(|b| self.types.pin_declared(b, &params)).collect()))
+            .collect();
+        PendingBoxing { source, interface_name, decl, args, scope_bounds, span }
     }
 
     pub(super) fn validate_pending_casts(&mut self) {
@@ -9983,7 +9990,7 @@ fn contains_assoc(ty: &Type) -> bool {
     match ty {
         Type::Assoc { .. } => true,
         Type::Result { ok, err } => contains_assoc(ok) || contains_assoc(err),
-        Type::Array { elem, .. } | Type::RawPtr(elem) => contains_assoc(elem),
+        Type::Array { elem, .. } | Type::RawPtr(elem) | Type::Heap(elem) => contains_assoc(elem),
         Type::Tuple(elems) | Type::Union(elems) => elems.iter().any(contains_assoc),
         Type::Fn { params, ret } => params.iter().any(|p| contains_assoc(&p.ty)) || contains_assoc(ret),
         Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => {

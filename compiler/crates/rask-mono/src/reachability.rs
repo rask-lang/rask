@@ -1238,6 +1238,7 @@ impl<'a> Monomorphizer<'a> {
             // `Two<*c_int, string>` is its own instance (#2444): a method
             // on it has to be too, or its body expects the shared layout.
             Type::RawPtr(inner) => Some(Type::RawPtr(Box::new(Self::nameable_type(inner, types)?))),
+            Type::Heap(inner) => Some(Type::Heap(Box::new(Self::nameable_type(inner, types)?))),
             Type::Union(members) => Some(Type::Union(
                 members.iter().map(|m| Self::nameable_type(m, types)).collect::<Option<_>>()?,
             )),
@@ -1518,6 +1519,7 @@ impl<'a> Monomorphizer<'a> {
                     self.queue_decode_defaults(t, seen);
                 }
             }
+            Type::Heap(inner) => self.queue_decode_defaults(inner, seen),
             // A claim builds either side of a `T or E`.
             Type::Result { ok, err } => {
                 self.queue_decode_defaults(ok, seen);
@@ -1602,7 +1604,7 @@ impl<'a> Monomorphizer<'a> {
                 }
             }
             Type::Result { ok, .. } => self.queue_custom_encodes(ok, seen),
-            Type::Array { elem, .. } => self.queue_custom_encodes(elem, seen),
+            Type::Array { elem, .. } | Type::Heap(elem) => self.queue_custom_encodes(elem, seen),
             Type::Tuple(elems) => {
                 for e in elems {
                     self.queue_custom_encodes(e, seen);
@@ -1799,6 +1801,7 @@ impl<'a> Monomorphizer<'a> {
                     self.note_debug_parts(t, seen);
                 }
             }
+            Type::Heap(inner) => self.note_debug_parts(inner, seen),
             Type::Result { ok, err } => {
                 self.note_debug_parts(ok, seen);
                 self.note_debug_parts(err, seen);

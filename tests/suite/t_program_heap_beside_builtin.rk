@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A program may declare its own `Heap` and still use `memory.Heap`.
+//
+// The built-in `Heap<T>` has no declaration, so the checker spelled it as a
+// bare name, `Heap<T>`. Anything that later looked that name up found the
+// program's `enum Heap` and took the box for the enum: a struct field
+// `memory.Heap<i64>` with `Node(next: memory.Heap(5))` was refused with
+// "expected i64, found Heap<i64>". The built-in is now a type of its own and
+// is never looked up by name (#2631).
+import memory
+
+enum Heap<T> {
+    Leaf(T)
+    Empty
+}
+
+struct Node {
+    next: memory.Heap<i64>
+}
+
+struct List {
+    head: memory.Heap<Node>
+    mine: Heap<i64>
+}
+
+test "the built-in box and the program's own Heap stay apart" {
+    let n = Node(next: memory.Heap(5))
+    assert *n.next == 5
+    let l = List(head: memory.Heap(Node(next: memory.Heap(9))), mine: Heap.Leaf(3))
+    assert *l.head.next == 9
+    match l.mine {
+        Heap.Leaf(v) => assert v == 3
+        Heap.Empty => assert false
+    }
+}

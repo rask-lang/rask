@@ -91,6 +91,8 @@ impl TypeTable {
             | Type::RawPtr(_) | Type::SimdVector { .. } | Type::Len(_) | Type::Error => false,
             Type::Fn { .. } => true,
             Type::Array { elem, .. } => self.clone_runs_program_code_in(elem, seen, depth),
+            // A new block holding a clone of the payload.
+            Type::Heap(inner) => self.clone_runs_program_code_in(inner, seen, depth),
             Type::Tuple(elems) => any(&mut elems.iter(), seen),
             Type::Result { ok, err } => any(&mut [ok.as_ref(), err.as_ref()].into_iter(), seen),
             Type::Union(members) => any(&mut members.iter(), seen),

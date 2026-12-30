@@ -163,6 +163,7 @@ impl TypeChecker {
             // `Map<K2, string>` type-checked (#812). A name that genuinely
             // doesn't resolve, like the type parameter `T`, still doesn't, so
             // the leniency stays exactly where it's needed.
+            Type::Heap(inner) => Type::Heap(Box::new(self.resolve_named(inner))),
             Type::UnresolvedGeneric { name, args } => {
                 let args = self.resolve_named_args(args);
                 match self.types.get_type_id(name) {
@@ -256,6 +257,7 @@ impl TypeChecker {
                     GenericArg::Type(t) => GenericArg::Type(Box::new(Self::substitute_type_params(t, subst))),
                 }).collect(),
             },
+            Type::Heap(inner) => Type::Heap(Box::new(Self::substitute_type_params(inner, subst))),
             Type::UnresolvedGeneric { name, args } => {
                 // Check if whole name is a type param
                 if let Some(replacement) = subst.get(name.as_str()) {
@@ -300,6 +302,7 @@ impl TypeChecker {
                 base: *base,
                 args: args.iter().map(|a| arg(a, f)).collect(),
             },
+            Type::Heap(inner) => Type::Heap(Box::new(Self::map_projections(inner, f))),
             Type::UnresolvedGeneric { name, args } => Type::UnresolvedGeneric {
                 name: name.clone(),
                 args: args.iter().map(|a| arg(a, f)).collect(),
@@ -508,6 +511,7 @@ impl TypeChecker {
                 }
                 walk_args(self, args);
             }
+            Type::Heap(inner) => self.note_type_bounds(inner, span),
             Type::UnresolvedGeneric { args, .. } => walk_args(self, args),
             Type::Result { ok, err } => {
                 self.note_type_bounds(ok, span);
@@ -612,6 +616,7 @@ impl TypeChecker {
             },
             Type::RawPtr(inner) => Type::RawPtr(Box::new(self.freshen_free_type_params(inner, seen))),
             t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| self.freshen_free_type_params(a, seen)),
+            Type::Heap(inner) => Type::Heap(Box::new(self.freshen_free_type_params(inner, seen))),
             Type::UnresolvedGeneric { name, args } => Type::UnresolvedGeneric {
                 name: name.clone(),
                 args: args.iter().map(|a| self.freshen_generic_arg(a, seen)).collect(),

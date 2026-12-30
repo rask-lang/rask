@@ -244,6 +244,12 @@ fn resolve_named_expr(
             let args = resolve_type_args(args, types)?;
             return resolve_generic(name, Some(id), args, types);
         }
+        // `memory.Heap<T>` is the compiler's `Heap`, which has no
+        // declaration to pin, so it can't go through the name: that found a
+        // program's own `enum Heap` instead.
+        if name == "Heap" && types.module_named(module) == Some("memory") {
+            return builtin_heap(resolve_type_args(args, types)?);
+        }
     }
 
     // AT3: a projection — `Self.Out`, `T.Out`. A dot that isn't one of these
@@ -388,15 +394,7 @@ fn resolve_generic(
         // A program's own `struct Heap<T>` is its own type: written as a
         // return type, it was the built-in, and `return Heap(items: …)` didn't
         // match it (#2872).
-        "Heap" if args.len() == 1 && pinned.is_none() && !types.program_declares(name) => {
-            if !matches!(args.first(), Some(GenericArg::Type(_))) {
-                return Err(TypeError::GenericError(
-                    "Heap expects a type argument, not a const".to_string(),
-                    Span::new(0, 0),
-                ));
-            }
-            Ok(Type::UnresolvedGeneric { name: "Heap".to_string(), args })
-        }
+        "Heap" if args.len() == 1 && pinned.is_none() && !types.program_declares(name) => builtin_heap(args),
         // `Shared<T, S = Readers>` (conc.sync/SH2). The strategy is a defaulted
         // type parameter, so fill it in rather than leaving the arity short:
         // while `Shared<T>` carried no strategy, unify had nothing to compare
@@ -461,6 +459,22 @@ fn lanes(args: Vec<GenericArg>, types: &TypeTable) -> Result<Type, TypeError> {
         ref other => refuse(format!(
             "`{other}` isn't a lane count: write a number, as in `Lanes<{elem}, 4>`, or a `comptime` parameter"
         )),
+    }
+}
+
+/// The compiler's `Heap<T>`, from its resolved arguments.
+fn builtin_heap(args: Vec<GenericArg>) -> Result<Type, TypeError> {
+    let found = args.len();
+    match <[GenericArg; 1]>::try_from(args) {
+        Ok([GenericArg::Type(inner)]) => Ok(Type::Heap(inner)),
+        Err(_) => Err(TypeError::TypeArgCount {
+            name: "Heap".to_string(),
+            params: vec!["T".to_string()],
+            expected: 1,
+            found,
+            site: TypeArgSite::Type,
+            span: Span::new(0, 0),
+        }),
     }
 }
 

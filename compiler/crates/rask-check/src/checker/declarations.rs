@@ -4979,7 +4979,7 @@ pub(super) fn for_each_bare_name(ty: &Type, types: &crate::TypeTable, f: &mut dy
             for_each_bare_name(err, types, f);
         }
         Type::Tuple(elems) | Type::Union(elems) => elems.iter().for_each(|t| for_each_bare_name(t, types, f)),
-        Type::RawPtr(inner) => for_each_bare_name(inner, types, f),
+        Type::RawPtr(inner) | Type::Heap(inner) => for_each_bare_name(inner, types, f),
         Type::Fn { params, ret } => {
             params.iter().for_each(|p| for_each_bare_name(&p.ty, types, f));
             for_each_bare_name(ret, types, f);
@@ -5019,6 +5019,7 @@ pub(super) fn for_each_unresolved_name(ty: &Type, f: &mut impl FnMut(&str)) {
         }
         Type::Array { elem, .. }
         | Type::RawPtr(elem)
+        | Type::Heap(elem)
         | Type::SimdVector { elem, .. } => for_each_unresolved_name(elem, f),
         Type::Fn { params, ret } => {
             for p in params {
