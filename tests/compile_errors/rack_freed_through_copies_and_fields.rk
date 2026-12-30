@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A rack inside a vector is freed when the vector is, wherever the vector
+// went: through copies given more than one value (#3005), or into a struct
+// field by a literal (#3006).
+
+import memory.Rack
+
+struct Conn {
+    fd: i64
+}
+
+struct Holder {
+    v: Vec<Rack<Conn>>
+}
+
+func cond() -> bool {
+    return true
+}
+
+func overwrite_a_copy_given_two_values() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    mut t = w
+    w = Vec.new()
+    if cond() { t = Vec.new() }
+    return a.fd                     // ERROR: rack freed [E0328]
+}
+
+func overwrite_a_copy_of_an_empty_vector_is_fine() -> usize {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    let keep = w
+    w = Vec.new()
+    mut t = w
+    if cond() { t = Vec.new() }
+    println("{a.fd}")
+    return keep.len() + t.len()
+}
+
+func pop_from_the_field_it_was_stored_in() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut s = Holder(v: v)
+    if cond() { s.v.pop() }
+    return a.fd                     // ERROR: rack freed [E0328]
+}
+
+func pop_another_element_from_the_field_is_fine() -> usize {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    v.push(Rack.new())
+    mut s = Holder(v: v)
+    if cond() { s.v.pop() }
+    println("{a.fd}")
+    return s.v.len()
+}
+
+func main() {}

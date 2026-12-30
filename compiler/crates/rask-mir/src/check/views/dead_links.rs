@@ -829,6 +829,29 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     let mut vec_calls: Vec<(Spot, (usize, usize), VecStep)> = Vec::new();
     // For a call on a vector inside an element, which element, if named.
     let mut nested_at: HashMap<(usize, usize), Option<&MirOperand>> = HashMap::new();
+    // A vector or map moved whole into a variable's bytes, the one value
+    // ever stored there (`Holder(v: v)`), lives at those bytes from then
+    // on: `v.push(r)` and a later `s.v.pop()` work on one vector (#3006).
+    let moved_into: HashMap<LocalId, Region> = {
+        let mut into_place: HashMap<(LocalId, u32), u32> = HashMap::new();
+        let mut of_value: HashMap<LocalId, u32> = HashMap::new();
+        let mut found: Vec<(LocalId, Region)> = Vec::new();
+        for s in func.blocks.iter().flat_map(|b| &b.statements) {
+            let MirStmtKind::Store { addr, offset, value, store_size, .. } = &s.kind else { continue };
+            let p = frame.place(*addr);
+            if p.dynamic || p.through() {
+                continue;
+            }
+            let at = Region { root: known.root(p.root), off: p.off.saturating_add(*offset), len: *store_size, ..p.region() };
+            *into_place.entry((at.root, at.off)).or_default() += 1;
+            let Some(v) = uses::operand_local(value) else { continue };
+            *of_value.entry(known.root(v)).or_default() += 1;
+            if matches!(func.local_ty(v), Some(MirType::Container(_))) {
+                found.push((known.root(v), at));
+            }
+        }
+        found.into_iter().filter(|(v, at)| of_value[v] == 1 && into_place[&(at.root, at.off)] == 1).collect()
+    };
     // Where the vector or map `l` is, or points at, sits. One reached
     // through an element (`ps[0].racks`) sits in the outer container.
     let spot = |l: LocalId| -> Spot {
@@ -836,6 +859,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             return Spot { at: Region { root: known.root(r.root), ..*r }, dynamic: false, nested: true };
         }
         let p = frame.place(l);
+        if let Some(&at) = moved_into.get(&known.root(p.root)).filter(|_| !p.dynamic && p.off == 0) {
+            return Spot { at, dynamic: false, nested: false };
+        }
         let len = if p.dynamic { u32::MAX } else { p.len };
         Spot { at: Region { root: known.root(p.root), len, ..p.region() }, dynamic: p.dynamic, nested: false }
     };
@@ -1554,8 +1580,16 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                     handed.push(known.root(u));
                     // A name defined once (`_9 = pass(w)`) carries what that
                     // one definition was handed, the variable itself included.
-                    if let Some([only]) = defs_of.get(&u).map(Vec::as_slice) {
-                        todo.push(*only);
+                    // One given several values (`mut w = v`, later
+                    // `w = Vec.new()`) carries what the definitions still
+                    // held here were handed.
+                    match defs_of.get(&u).map(Vec::as_slice) {
+                        Some([only]) => todo.push(*only),
+                        Some(_) => {
+                            let live = overwritten.held.get(&(bi, si)).and_then(|h| h.get(&u));
+                            todo.extend(live.into_iter().flatten().flatten().copied());
+                        }
+                        None => {}
                     }
                 } else if u == var {
                     let before = overwritten.held.get(&(bi, si)).and_then(|h| h.get(&var));
