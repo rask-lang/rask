@@ -427,6 +427,10 @@ struct DesugaredStdlib {
     /// declaration. In a file without one: its types and interfaces, which
     /// resolution and conformance checks still need (#320). A declaration
     /// desugaring added is kept too.
+    ///
+    /// Whether a function or block has a body is read after desugaring: an
+    /// empty `TcpConnection implements Connection { }` gets the copies of
+    /// `Reader`'s default methods there, and a box's vtable points at them.
     dropped: std::collections::HashSet<rask_ast::NodeId>,
 }
 
@@ -435,16 +439,17 @@ fn desugared_stdlib() -> &'static DesugaredStdlib {
     CACHE.get_or_init(|| {
         let mut decls = Vec::new();
         let mut dropped = std::collections::HashSet::new();
+        let bodied = |d: &Decl| match &d.kind {
+            DeclKind::Fn(f) => !f.body.is_empty(),
+            DeclKind::Impl(i) => i.methods.iter().any(|m| !m.body.is_empty()),
+            _ => false,
+        };
         for parsed in parsed_stdlib().iter().flatten() {
-            let bodied = |d: &Decl| match &d.kind {
-                DeclKind::Fn(f) => !f.body.is_empty(),
-                DeclKind::Impl(i) => i.methods.iter().any(|m| !m.body.is_empty()),
-                _ => false,
-            };
             let file_has_body = parsed.iter().any(bodied);
             for decl in parsed {
                 let keep = match &decl.kind {
-                    DeclKind::Fn(_) | DeclKind::Impl(_) => bodied(decl),
+                    // Decided below, once desugaring has run.
+                    DeclKind::Fn(_) | DeclKind::Impl(_) => true,
                     DeclKind::Struct(_) | DeclKind::Enum(_) | DeclKind::Interface(_) => true,
                     DeclKind::Extern(_) | DeclKind::Import(_) | DeclKind::TypeAlias(_)
                     | DeclKind::Const(_) => file_has_body,
@@ -457,6 +462,12 @@ fn desugared_stdlib() -> &'static DesugaredStdlib {
             }
         }
         let desugared = rask_desugar::desugar(&mut decls, rask_desugar::Desugaring::Stdlib);
+        dropped.extend(
+            decls
+                .iter()
+                .filter(|d| matches!(d.kind, DeclKind::Fn(_) | DeclKind::Impl(_)) && !bodied(d))
+                .map(|d| d.id),
+        );
         decide_header_params(&mut decls);
         DesugaredStdlib { decls, operator_calls: desugared.operator_calls, dropped }
     })

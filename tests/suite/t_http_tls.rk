@@ -6,8 +6,8 @@
 // through the wrapper, given the URL's host.
 
 import http
-import http.{HttpClient, Request, Response, HttpError}
 import net
+import http.{HttpClient, Request, Response, HttpError}
 import net.{TcpConnection, Connection, Wrap}
 import io.{IoError, Reader, Writer}
 import time.Duration
@@ -142,15 +142,16 @@ test "an https URL without with_tls is NoTls" {
 }
 
 test "a failed wrap is Tls, carrying the wrapper's error" {
-    using Multitasking {
-        let addr = start_server(0)
-        let client = HttpClient.new().with_tls(FakeTls(refuse: true))
-        let r = client.get("https://{addr}/")
-        if r is HttpError.Tls as e {
-            assert e.message() == "no trusted certificate for 127.0.0.1"
-        } else {
-            assert false
-        }
+    // The wrapper refuses before a byte is sent, so a listener that never
+    // accepts is enough: the kernel completes the connect.
+    let listener = net.tcp_listen("127.0.0.1:0")!
+    ensure listener.close()
+    let client = HttpClient.new().with_tls(FakeTls(refuse: true))
+    let r = client.get("https://{listener.local_addr()}/")
+    if r is HttpError.Tls as e {
+        assert e.message() == "no trusted certificate for 127.0.0.1"
+    } else {
+        assert false
     }
 }
 

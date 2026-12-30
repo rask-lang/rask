@@ -845,7 +845,7 @@ func _send_request_impl(method: Method, url: string, body: string, extra_headers
     }
     let text = format_http_request(req, host)
 
-    mut conn = open_connection(addr, host, deadline, tls) catch e => {
+    mut conn = open_connection(addr, host, deadline, target.secure, tls) catch e => {
         return e
     }
     ensure conn.close()
@@ -870,10 +870,11 @@ func _send_request_impl(method: Method, url: string, body: string, extra_headers
     return parse_http_response(raw_resp)
 }
 
-// A TCP connection to `addr`, handed to `tls` to wrap when there is one
-// (C6). The handshake gets what's left of `deadline`, so a server that
-// trickles it out runs into the request's timeout.
-func open_connection(addr: string, host: string, deadline: Deadline?, tls: (any net.Wrap)?) -> (any net.Connection) or HttpError {
+// A TCP connection to `addr`. For an https URL (`secure`) it is handed to
+// `tls` to wrap (C6); plain http on the same client keeps the bare socket.
+// The handshake gets what's left of `deadline`, so a server that trickles it
+// out runs into the request's timeout.
+func open_connection(addr: string, host: string, deadline: Deadline?, secure: bool, tls: (any net.Wrap)?) -> (any net.Connection) or HttpError {
     let raw = connect_by(addr, deadline) catch e => {
         if e is IoError.TimedOut {
             return HttpError.Timeout
@@ -882,6 +883,9 @@ func open_connection(addr: string, host: string, deadline: Deadline?, tls: (any 
     }
     // Handing `raw` to the wrapper or the box below cancels this.
     ensure raw.close()
+    if !secure {
+        return raw as any net.Connection
+    }
     if tls? as w {
         mut within: Duration? = none
         if deadline? as d {
