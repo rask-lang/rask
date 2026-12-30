@@ -1174,15 +1174,19 @@ impl TypeChecker {
     /// ownership check still refuses it and its fix says to write
     /// `take self`.
     pub(super) fn body_gives_away_self(&self, body: &[Stmt], self_ty: &Type) -> bool {
-        struct Scan<'c, 'a> {
+        struct Scan<'c> {
             checker: &'c TypeChecker,
             self_ty: &'c Type,
-            /// Locals bound to a self place, as the walk reaches them. A
-            /// later binding of the same name that isn't one takes it out.
-            views: std::collections::HashSet<&'a str>,
+            /// Locals bound to a self place, by symbol: an inner block's
+            /// `let n = self.tags` is not the `n` read after the block.
+            views: std::collections::HashSet<rask_resolve::SymbolId>,
+            /// The first walk only finds the views, so a `let` inside a
+            /// returned `if` is known when the second walk reaches the
+            /// `return`.
+            collecting: bool,
             found: bool,
         }
-        impl<'a> Scan<'_, 'a> {
+        impl Scan<'_> {
             /// `self` or a field chain off it, not Copy.
             fn moves_self_place(&self, e: &Expr) -> bool {
                 let mut at = e;
@@ -1199,7 +1203,12 @@ impl TypeChecker {
             /// A self place, or a local that views one.
             fn self_storage(&self, e: &Expr) -> bool {
                 match &e.kind {
-                    ExprKind::Ident(n) if self.views.contains(n.as_str()) => true,
+                    ExprKind::Ident(_) => self
+                        .checker
+                        .resolved
+                        .resolutions
+                        .get(&e.id)
+                        .is_some_and(|s| self.views.contains(s)),
                     _ => self.moves_self_place(e),
                 }
             }
@@ -1247,8 +1256,11 @@ impl TypeChecker {
                 })
             }
         }
-        impl<'a> rask_ast::visit::Visit<'a> for Scan<'_, 'a> {
+        impl<'a> rask_ast::visit::Visit<'a> for Scan<'_> {
             fn expr(&mut self, e: &'a Expr) -> bool {
+                if self.collecting {
+                    return true;
+                }
                 match &e.kind {
                     // A closure's `return` is the closure's.
                     ExprKind::Closure { .. } => return false,
@@ -1278,20 +1290,24 @@ impl TypeChecker {
             }
             fn stmt(&mut self, st: &'a Stmt) -> bool {
                 match &st.kind {
-                    StmtKind::Return(Some(e)) if self.yields_self_storage(e) => self.found = true,
-                    StmtKind::Let { name, init, .. } | StmtKind::Mut { name, init, .. } => {
+                    StmtKind::Let { init, .. } | StmtKind::Mut { init, .. } if self.collecting => {
                         if self.self_storage(init) {
-                            self.views.insert(name);
-                        } else {
-                            self.views.remove(name.as_str());
+                            if let Some(&sym) = self.checker.resolved.statement_symbols.get(&st.id) {
+                                self.views.insert(sym);
+                            }
                         }
+                    }
+                    StmtKind::Return(Some(e)) if !self.collecting && self.yields_self_storage(e) => {
+                        self.found = true
                     }
                     _ => {}
                 }
                 !self.found
             }
         }
-        let mut scan = Scan { checker: self, self_ty, views: Default::default(), found: false };
+        let mut scan = Scan { checker: self, self_ty, views: Default::default(), collecting: true, found: false };
+        rask_ast::visit::visit_body(body, &mut scan);
+        scan.collecting = false;
         rask_ast::visit::visit_body(body, &mut scan);
         scan.found
     }
