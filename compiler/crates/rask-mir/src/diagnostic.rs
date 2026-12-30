@@ -1665,7 +1665,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
 
             UnnamedLeaksEarly { type_name, on_try: false, .. } => {
                 Diagnostic::error(format!("this `{}` leaks when the code leaves before it's finished", type_name))
-                    .with_code("E1017")
+                    .with_code("E1021")
                     .with_primary(
                         self.span,
                         format!("a `return`, `break` or `continue` inside this leaves before anything takes the `{}`", type_name),
@@ -1678,7 +1678,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
 
             UnnamedLeaksEarly { type_name, made_at, on_try: true } => {
                 Diagnostic::error(format!("this `{}` would leak if this fails", type_name))
-                    .with_code("E1017")
+                    .with_code("E1021")
                     .with_primary(
                         self.span,
                         format!("the error leaves the function here, before anything takes the `{}`", type_name),
