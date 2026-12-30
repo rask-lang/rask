@@ -19,6 +19,12 @@ public struct Local { }
 /// `Mutex` — a plain lock. One holder at a time, reader or writer.
 public struct Mutex { }
 
+/// One value, several accessors. `Shared.new`, `Shared.mutex` and
+/// `Shared.local` make one. What frees it depends on the strategy `S`, so the
+/// declaration names no release; the compiler picks the strategy's.
+@handle
+public struct Shared<T, S> { }
+
 // `S` is written out here. These declarations are generic over the strategy —
 // the accessors work under all three — and the constructors each name the one
 // they build. A bare `Shared<T>` in a *user's* annotation means

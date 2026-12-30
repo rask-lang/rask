@@ -51,6 +51,8 @@ pub enum SymbolKind {
         params: Vec<TypeExpr>,
         /// Return type as written (None = void).
         ret_ty: Option<TypeExpr>,
+        /// The extern's declaration (`Decl::id`): a C macro's body is held by it.
+        decl: rask_ast::NodeId,
     },
     /// A struct type.
     Struct {

@@ -480,7 +480,7 @@ impl<'t> InferPass<'t> {
                 // `@ambient`: reads ambient state (the clock, randomness) but
                 // never waits, which is a protocol engine's whole shape.
                 let says = |name: &str| e.attrs.iter().any(|a| a.is(name));
-                let effects = if let Some(body) = self.c_macros.get(&e.name) {
+                let effects = if let Some(body) = self.c_macros.get(&decl.id) {
                     if !body.calls.is_empty() {
                         self.call_graph.entry(e.name.clone()).or_default().extend(body.calls.iter().cloned());
                     }
