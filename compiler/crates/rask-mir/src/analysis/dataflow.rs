@@ -6,7 +6,7 @@
 //! Uses the dominator tree's RPO for worklist ordering (forward) or
 //! reverse RPO (backward) for fast convergence.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::analysis::cfg;
 use crate::analysis::dominators::DominatorTree;
@@ -193,18 +193,28 @@ pub fn solve<A: DataflowAnalysis>(
         .map(|(i, &b)| (b, i))
         .collect();
 
-    let mut in_worklist: HashSet<BlockId> = rpo.iter().copied().collect();
-    let mut worklist: Vec<BlockId> = match analysis.direction() {
-        Direction::Forward => rpo.to_vec(),
-        Direction::Backward => {
-            let mut rev = rpo.to_vec();
-            rev.reverse();
-            rev
+    // The worklist always hands out the pending block earliest in iteration
+    // order (RPO forward, reverse RPO backward), so a block runs after the
+    // blocks that feed it and an inner loop settles before its successors are
+    // revisited. A plain stack popped the *last* RPO block first and then went
+    // depth-first; a 500-line generated `main` took 400k block visits and
+    // 17 s in the interval analysis.
+    let n = rpo.len();
+    let order_key = |b: &BlockId| -> usize {
+        let i = rpo_index[b];
+        match analysis.direction() {
+            Direction::Forward => i,
+            Direction::Backward => n - 1 - i,
         }
     };
+    let mut worklist: BTreeSet<usize> = (0..n).collect();
+    let block_at: Vec<BlockId> = match analysis.direction() {
+        Direction::Forward => rpo.to_vec(),
+        Direction::Backward => rpo.iter().rev().copied().collect(),
+    };
 
-    while let Some(block_id) = worklist.pop() {
-        in_worklist.remove(&block_id);
+    while let Some(key) = worklist.pop_first() {
+        let block_id = block_at[key];
 
         let Some(block) = block_map.get(&block_id) else {
             continue;
@@ -240,11 +250,8 @@ pub fn solve<A: DataflowAnalysis>(
                     // Add successors to worklist
                     if let Some(block_succs) = succs.get(&block_id) {
                         for &succ in block_succs {
-                            if !in_worklist.contains(&succ) {
-                                if rpo_index.contains_key(&succ) {
-                                    in_worklist.insert(succ);
-                                    worklist.push(succ);
-                                }
+                            if rpo_index.contains_key(&succ) {
+                                worklist.insert(order_key(&succ));
                             }
                         }
                     }
@@ -273,11 +280,8 @@ pub fn solve<A: DataflowAnalysis>(
                     // Add predecessors to worklist
                     let block_preds = preds.get(&block_id).cloned().unwrap_or_default();
                     for pred in block_preds {
-                        if !in_worklist.contains(&pred) {
-                            if rpo_index.contains_key(&pred) {
-                                in_worklist.insert(pred);
-                                worklist.push(pred);
-                            }
+                        if rpo_index.contains_key(&pred) {
+                            worklist.insert(order_key(&pred));
                         }
                     }
                 }
