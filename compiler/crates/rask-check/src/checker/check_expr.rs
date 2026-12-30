@@ -984,7 +984,13 @@ impl TypeChecker {
 
             ExprKind::Unsafe { .. } => return self.infer_unsafe_expr(expr),
 
-            ExprKind::Comptime { body } => self.check_block_body(body),
+            // A scope of its own, like `unsafe` above (#2932).
+            ExprKind::Comptime { body } => {
+                self.push_scope();
+                let ty = self.check_block_body(body);
+                self.pop_scope();
+                ty
+            }
 
 
             ExprKind::UsingBlock { .. } => return self.infer_using_block_expr(expr),
@@ -1321,7 +1327,13 @@ impl TypeChecker {
             // second, which nothing solved — `let v = unsafe p.as_ptr()`
             // came out "type is still open here". The shared helper walks
             // it once, same as every other block kind.
+            // The block is a scope of its own, as the resolver has it: a
+            // name bound inside ends with it. Without the push, `if unsafe
+            // p.q? as q { return q }` typed the branch's `q` as the inner
+            // binding while the resolver had it as the parameter (#2932).
+            self.push_scope();
             let result = self.check_block_body(body);
+            self.pop_scope();
             self.in_unsafe = was_unsafe;
             result
         };
@@ -4320,7 +4332,23 @@ impl TypeChecker {
                 Some(b) => self.project_through_bounds(&func_ty, &b, pairs, span),
                 None => func_ty,
             };
-            Self::substitute_type_params(&func_ty, &subst)
+            // #2876: the inferred return is still open; see
+            // `open_generic_return`. Test the return as declared: a written
+            // `-> R` becomes a Var only through the substitution, and that
+            // one is already the call's own type.
+            let open_ret = match &func_ty {
+                Type::Fn { ret, .. } => match self.ctx.apply(ret) {
+                    v @ Type::Var(_) => Some(v),
+                    _ => None,
+                },
+                _ => None,
+            };
+            match (Self::substitute_type_params(&func_ty, &subst), open_ret) {
+                (Type::Fn { params, .. }, Some(ret)) => {
+                    Type::Fn { params, ret: Box::new(self.open_generic_return(ret, &subst, span)) }
+                }
+                (func_ty, _) => func_ty,
+            }
         } else {
             func_ty
         };

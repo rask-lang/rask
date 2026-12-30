@@ -1354,6 +1354,7 @@ impl TypeChecker {
         // A method call that deferred on an unsuffixed literal receiver can be
         // resolved now that the literal has a type.
         self.retry_deferred_methods();
+        self.file_open_method_returns();
 
         // #314: verify generic type args satisfy their declared bounds. After
         // literal defaults, so `Holder { item: 5 }` is checked as the `i64` it

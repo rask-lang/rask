@@ -580,9 +580,17 @@ impl TypeChecker {
             }
         }
 
-        let ret_ty = self.project_method_type(method_sig, &method_sig.ret, &subst, span);
-        let ret_substituted = Self::substitute_type_params(&ret_ty, &subst);
-        let ret_substituted = self.freshen_free_type_params(&ret_substituted, &mut method_params);
+        // A return the checker infers sits behind a variable, and
+        // substitution matches names: applied first, as for a free function.
+        // Still open, the call waits for the body to settle it (#3027).
+        let declared_ret = self.ctx.apply(&method_sig.ret);
+        let ret_substituted = if matches!(declared_ret, Type::Var(_)) && !subst.is_empty() {
+            self.open_generic_return(declared_ret, &subst, span)
+        } else {
+            let ret_ty = self.project_method_type(method_sig, &declared_ret, &subst, span);
+            let ret_substituted = Self::substitute_type_params(&ret_ty, &subst);
+            self.freshen_free_type_params(&ret_substituted, &mut method_params)
+        };
         if self.settle_call_value(&ret_substituted, ret, call_node, span)? {
             progress = true;
         }

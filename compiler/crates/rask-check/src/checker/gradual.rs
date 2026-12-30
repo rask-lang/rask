@@ -64,6 +64,10 @@ pub(super) struct Gradual {
     homes: HashMap<SymbolId, Home>,
     /// A method checked per call, by its declaration.
     methods: HashMap<NodeId, SymbolId>,
+    /// A method checked once whose return is left out — one generic of its
+    /// own, or `comptime` — with the type it lives on and the variable its
+    /// signature returns until its body settles it.
+    open_method_returns: Vec<(rask_types::TypeId, NodeId, Type)>,
     /// A call to such a method and its instance. A method call can be
     /// checked again while its receiver settles; it waits for a copy once.
     method_calls: HashMap<NodeId, Type>,
@@ -397,6 +401,41 @@ impl TypeChecker {
             self.gradual.order.push(sym);
             self.gradual.homes.insert(sym, Home { block: decl.id, type_id, self_ty: self_ty.clone(), type_params: type_params.clone() });
             self.gradual.methods.insert(m.id, sym);
+        }
+        // A method checked once — generic of its own, or `comptime` — whose
+        // return is left out returns what its body returns, as a generic
+        // function does (GC2). Its signature returns the variable the body
+        // settles; the signature as filed said `void`, so `func id<T>(self,
+        // take v: T) { return v }` was "expected `void`, found `T`" (#3027).
+        let open: Vec<&FnDecl> = methods
+            .iter()
+            .filter(|m| {
+                !self.gradual.methods.contains_key(&m.id)
+                    && !self.gradual.typed_by_conformance.contains(&m.id)
+                    && self.return_is_inferred(m)
+            })
+            .collect();
+        for m in open {
+            if !self.inferred_fn_types.contains_key(&m.id) {
+                let sig = self.inferred_fn_signature(m);
+                self.inferred_fn_types.insert(m.id, sig);
+            }
+            let ret = self.inferred_fn_types[&m.id].1.clone();
+            if let Some(sig) = self.types.method_by_decl_mut(type_id, m.id) {
+                sig.ret = ret.clone();
+                self.gradual.open_method_returns.push((type_id, m.id, ret));
+            }
+        }
+    }
+
+    /// The returns of the methods above, as their bodies settled them, filed
+    /// for everything after the checker.
+    pub(super) fn file_open_method_returns(&mut self) {
+        for (type_id, decl, ret) in std::mem::take(&mut self.gradual.open_method_returns) {
+            let ret = self.ctx.apply(&ret);
+            if let Some(sig) = self.types.method_by_decl_mut(type_id, decl) {
+                sig.ret = ret;
+            }
         }
     }
 

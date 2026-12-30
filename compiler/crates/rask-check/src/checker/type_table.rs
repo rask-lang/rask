@@ -1019,6 +1019,17 @@ impl TypeTable {
         self.declared_types.get(&decl).copied()
     }
 
+    /// The signature filed on `id` for the method declaration `decl`.
+    pub(super) fn method_by_decl_mut(&mut self, id: TypeId, decl: NodeId) -> Option<&mut rask_types::MethodSig> {
+        match self.get_mut(id)? {
+            TypeDef::Struct { methods, .. }
+            | TypeDef::Enum { methods, .. }
+            | TypeDef::NominalAlias { methods, .. }
+            | TypeDef::Primitive { methods, .. } => methods.iter_mut().find(|m| m.decl == Some(decl)),
+            _ => None,
+        }
+    }
+
     /// Note that `decl` declares methods on `id`.
     pub fn record_method_decl(&mut self, id: TypeId, decl: NodeId) {
         let decls = self.type_method_decls.entry(id).or_default();
