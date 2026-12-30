@@ -217,3 +217,39 @@ func heap_field_twice() {
     // ERROR: `eat` took `b.h` [E0959]
     eat(b.h)
 }
+
+// An array field moved out comes back only when all of it is assigned.
+// Putting back one element left the other empty, and reading it compiled.
+struct Pair {
+    buf: [Vec<i64>; 2]
+    n: i64
+}
+
+struct Nums {
+    buf: [i64; 2]
+    n: i64
+}
+
+func eat_pair(take b: [Vec<i64>; 2]) -> usize { return b[0].len() }
+func eat_nums(take b: [i64; 2]) -> i64 { return b[0] }
+
+func one_element_back() -> usize {
+    mut s = Pair(buf: [[1].to_vec(), [2].to_vec()], n: 0)
+    eat_pair(s.buf)
+    // ERROR: one element doesn't fill the hole `s.buf` left [E0959]
+    s.buf[0] = [5].to_vec()
+    // ERROR: `s.buf[1]` is still gone [E0959]
+    return s.buf[1].len()
+}
+
+// A store at an index only known when it runs fills one element, and
+// which one isn't known.
+func unknown_element_back() -> i64 {
+    mut s = Nums(buf: [1, 2], n: 0)
+    let i = s.n
+    eat_nums(s.buf)
+    // ERROR: one element doesn't fill the hole `s.buf` left [E0959]
+    s.buf[i] = 5
+    // ERROR: nothing says element 1 came back [E0959]
+    return s.buf[1]
+}

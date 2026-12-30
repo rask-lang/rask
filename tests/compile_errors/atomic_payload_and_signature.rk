@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // Rejects: an atomic payload that isn't one word, arithmetic on a payload that
-// can't add, and an argument the declaration in sync.rk doesn't take
+// can't add, a bitwise fetch on a payload that isn't an integer or bool, and
+// an argument the declaration in sync.rk doesn't take
 //
 // The payload rules (mem.atomics/GA2, GA3) are about the type, so the checker
 // judges them before it reads a signature. The signatures come from sync.rk.
@@ -14,6 +15,12 @@ struct Big {
     b: i64
 }
 
+@copies
+struct Flags {
+    a: bool
+    b: bool
+}
+
 func main() {
     // ERROR: a Vec isn't one word (GA2) [E0384]
     let v = Atomic<Vec<i64>>.new([])
@@ -22,6 +29,12 @@ func main() {
     let flag = Atomic<bool>.new(false)
     // ERROR: a bool can't be added (GA3) [E0402]
     let x = flag.fetch_add(true)
+    let flags = Atomic<Flags>.new(Flags(a: true, b: true))
+    // ERROR: nand of a struct of bools leaves bytes that are neither (GA3) [E0402]
+    let y = flags.fetch_nand(Flags(a: true, b: true))
+    let f = Atomic<f64>.new(1.5)
+    // ERROR: xor of a float's bits isn't float arithmetic (GA3) [E0402]
+    let z = f.fetch_xor(2.0)
     let n = Atomic<i64>.new(1)
     // ERROR: store takes the payload type [E0308]
     n.store("s")

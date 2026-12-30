@@ -202,6 +202,10 @@ pub(super) struct Links<'f> {
     /// Links from `insert`, by the local the call writes, with the rack
     /// local the call inserted into.
     placed: HashMap<LocalId, Option<LocalId>>,
+    /// Links to a node already in a rack (`copy.corresponding(a)`), by the
+    /// local the call writes, with the rack local it looked in. Which node
+    /// is unknown; which rack is not.
+    found: HashMap<LocalId, LocalId>,
     /// Values moved into another value this body owns, by the moved
     /// local's root: `Slot.Full(r)` stores `r` in the enum, `rs.push(r)`
     /// keeps it in the vector. The rack goes when that value goes. A
@@ -333,7 +337,19 @@ impl<'f> Links<'f> {
                 _ => None,
             })
             .collect();
-        let mut links = Links { frame, modes, edges, placed, kept_in: HashMap::new(), kept_at: Vec::new(), capture_writes };
+        let found = frame
+            .func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .filter_map(|s| match &s.kind {
+                MirStmtKind::Call { dst: Some(d), func: f, args, .. } if f.finds_node() => {
+                    Some((*d, args.first().and_then(uses::operand_local)?))
+                }
+                _ => None,
+            })
+            .collect();
+        let mut links = Links { frame, modes, edges, placed, found, kept_in: HashMap::new(), kept_at: Vec::new(), capture_writes };
         let mut kept_at = Vec::new();
         let stmts = frame.func.blocks.iter().enumerate().flat_map(|(bi, b)| b.statements.iter().enumerate().map(move |(si, s)| ((bi, si), s)));
         for (at, stmt) in stmts {
@@ -469,9 +485,10 @@ impl<'f> Links<'f> {
         None
     }
 
-    /// The rack `l` was inserted into, as the local first holding it,
+    /// The rack `l` points into, as the local first holding it,
     /// when that local owns the rack: copies of a rack local lead back to
-    /// one root. `None` when `l` didn't come from an `insert` here, or the
+    /// one root. `None` when `l` didn't come from an `insert` or a lookup
+    /// like `corresponding` here, or the
     /// rack was reached inside a container or a field, which other racks
     /// can be the same storage as.
     pub(super) fn rack_of(&self, l: LocalId) -> Option<LocalId> {
@@ -524,8 +541,20 @@ impl<'f> Links<'f> {
         false
     }
 
+    /// The rack local `l` points into: the one its node was inserted into,
+    /// or the one a lookup like `corresponding` found it in.
     pub(super) fn inserted_into(&self, l: LocalId) -> Option<LocalId> {
-        Some(self.root((*self.placed.get(&self.origin(l)?)?)?))
+        if let Some(o) = self.origin(l) {
+            return Some(self.root((*self.placed.get(&o)?)?));
+        }
+        let mut l = l;
+        for _ in 0..16 {
+            if let Some(&rack) = self.found.get(&l) {
+                return Some(self.root(rack));
+            }
+            l = *self.frame.copied_from.get(&l)?;
+        }
+        None
     }
 
     fn home(&self, rack: LocalId) -> LocalId {

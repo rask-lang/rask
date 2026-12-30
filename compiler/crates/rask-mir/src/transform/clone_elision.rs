@@ -244,7 +244,7 @@ mod tests {
                 MirLocal { id: local(1), name: Some("dst".into()), ty: MirType::Buffer, is_param: false },
                 MirLocal { id: local(2), name: Some("tmp".into()), ty: MirType::I64, is_param: false },
                 MirLocal { id: local(3), name: Some("other".into()), ty: MirType::Buffer, is_param: false },
-            ],
+            ].into(),
             blocks,
             entry_block: BlockId(0),
             is_extern_c: false,

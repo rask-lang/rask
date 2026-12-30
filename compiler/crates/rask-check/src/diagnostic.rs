@@ -2420,7 +2420,7 @@ impl ToDiagnostic for crate::TypeError {
                          for the sequentially consistent default"
                     ))
             }
-            AtomicOpNeedsNumber { ty, method, span } => {
+            AtomicFetchOnPayload { ty, method, bitwise: false, span } => {
                 Diagnostic::error(format!(
                     "`{}` needs a payload it can add, and `{}` isn't one", method, ty
                 ))
@@ -2430,6 +2430,23 @@ impl ToDiagnostic for crate::TypeError {
                     "`fetch_add` and its siblings are one instruction that reads, adds and \
                      writes back — the hardware does the adding, so the payload has to be a \
                      number it can add [mem.atomics/GA3]",
+                )
+                .with_fix(format!(
+                    "read it, work out the new value, and put it back with \
+                     `compare_exchange` — or hold the `{}` in a `Shared<T, Mutex>` instead",
+                    ty
+                ))
+            }
+            AtomicFetchOnPayload { ty, method, bitwise: true, span } => {
+                Diagnostic::error(format!(
+                    "`{}` needs an integer or bool payload, and `{}` isn't one", method, ty
+                ))
+                .with_code("E0402")
+                .with_primary(*span, "no bitwise operation on this payload")
+                .with_why(
+                    "`fetch_and`, `fetch_or`, `fetch_xor` and `fetch_nand` combine the payload's \
+                     bits as one integer; on a struct, float or char that makes bit patterns that \
+                     aren't a value of the type, like a bool byte of 0xFE [mem.atomics/GA3]",
                 )
                 .with_fix(format!(
                     "read it, work out the new value, and put it back with \

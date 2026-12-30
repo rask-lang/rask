@@ -1717,12 +1717,13 @@ impl<'a> MirContext<'a> {
             _ => return None,
         };
         let value = self.container_value(ty)?;
-        // A link key names its node as a link value does: the delete drops the
+        // A key holding a link — the link itself, or a tuple or struct with one
+        // inside — names its node as a link value does: the delete drops the
         // entry either way.
         let key_is_link = register == "rask_link_register_map"
             && self.lang_args(ty, rask_types::LangItem::Map).and_then(|a| a.first()).is_some_and(|k| {
                 let rask_types::GenericArg::Type(k) = k;
-                self.is_link_type(k.as_option().unwrap_or(k))
+                self.type_holds_link_directly(k, 0)
             });
         // `Vec<Link<T>?>` holds edges the same as `Vec<Link<T>>`; its `none`
         // entries are skipped by the registration. So does a `Vec<Cursor>`,
