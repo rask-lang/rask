@@ -556,6 +556,15 @@ fn main() {
                 commands::codegen::cmd_test_dump_mir(file, filter.as_deref(), format, target.as_deref());
                 return;
             }
+            // A sim run repeats each test under many seeds; which run's text
+            // would be written is no question worth an answer.
+            if sim && cmd_args.contains(&"--update") {
+                eprintln!(
+                    "{}: `--update` writes `expect_text` results from a plain `rask test` run — drop `--sim`",
+                    output::error_label(),
+                );
+                process::exit(1);
+            }
             // Running needs a binary for this machine, so a target only means
             // something for the MIR dump.
             if target.is_some() {
@@ -652,17 +661,18 @@ fn main() {
                 return;
             }
             let target = if interp { commands::run::TestTarget::Interp } else { commands::run::TestTarget::Native };
+            let update = cmd_args.contains(&"--update");
             if p.is_dir() {
                 // A package directory → single project (all files share types).
                 // Anything else → folder of standalone files; run each
                 // independently so duplicate type names across files don't collide.
                 if rask_resolve::package::is_package_root(p) {
-                    commands::run::cmd_test_project(file, filter, format, target);
+                    commands::run::cmd_test_project(file, filter, format, target, update);
                 } else {
-                    commands::run::cmd_test_files(file, filter, format, target);
+                    commands::run::cmd_test_files(file, filter, format, target, update);
                 }
             } else {
-                commands::run::cmd_test_file(file, filter, format, target);
+                commands::run::cmd_test_file(file, filter, format, target, update);
             }
         }
         "benchmark" | "bench" => {

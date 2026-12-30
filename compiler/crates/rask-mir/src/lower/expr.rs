@@ -3635,6 +3635,29 @@ impl<'a> MirLowerer<'a> {
                 return Ok((MirOperand::Constant(MirConst::Int(0)), MirType::Void));
             }
 
+            // expect_text(text, "…") — compare against the written literal
+            // (std.testing/T21–T22). The call's position is its site id, so
+            // the runner can map a reported text back to the call it rewrites.
+            if builtin && func_name == "expect_text" {
+                let actual = arg_operands.first().cloned()
+                    .unwrap_or_else(|| MirOperand::Constant(MirConst::String(String::new())));
+                let written = arg_operands.len() > 1;
+                let expected = arg_operands.get(1).cloned()
+                    .unwrap_or_else(|| MirOperand::Constant(MirConst::String(String::new())));
+                let site = crate::expect_text_site(expr.span);
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                    dst: None,
+                    func: FunctionRef::reading("rask_test_expect_text"),
+                    args: vec![
+                        actual,
+                        expected,
+                        MirOperand::Constant(MirConst::Int(written as i64)),
+                        MirOperand::Constant(MirConst::Int(site)),
+                    ],
+                }));
+                return Ok((MirOperand::Constant(MirConst::Int(0)), MirType::Void));
+            }
+
             // drop(p) — consume a `Heap<T>` (mem.heap/HP3): release what
             // the block holds, then free the block.
             //

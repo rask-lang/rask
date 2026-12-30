@@ -52,6 +52,7 @@ const TEST: &[Flag] = &[
     ("--dump-mir", SWITCH),
     ("--target", VALUE),
     ("--sim", SWITCH),
+    ("--update", SWITCH),
     ("--seed", VALUE),
     ("--seeds", VALUE),
     ("--keep-going", SWITCH),

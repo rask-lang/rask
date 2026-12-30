@@ -36,6 +36,7 @@ mod visibility;
 mod reads_as;
 mod temporary;
 mod unreachable;
+mod expect_text;
 pub use reads_as::ReadsAs;
 pub use unreachable::Leaves;
 pub use derive::WrapperFns;
@@ -45,7 +46,7 @@ pub use type_defs::{CContext, Callee, CallModes, ConformanceCall, LiteralConvers
 pub use type_table::{primitive_spelling, Fit, CustomDecode, CustomEncode, TaskBound, TypeTable, WireHook};
 pub use operators::{operator_interface, OperatorTarget};
 pub use inference::{TypeConstraint, InferenceContext};
-pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSite, KeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, TwoBranch, FreeConversion};
+pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSite, KeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, TwoBranch, FreeConversion, ExpectTextMisuse};
 pub use parse_type::resolve_type_expr;
 
 pub use generics::{bind_header_patterns, header_pattern_names};
@@ -1193,6 +1194,7 @@ impl TypeChecker {
 
         self.solve_constraints();
         self.check_unreachable_code(decls);
+        self.check_expect_text_placement(decls);
 
         // ER31a: `try` sites whose source error type only became concrete here
         // (a method call's signature, say) pick widen-or-wrap now.

@@ -360,6 +360,7 @@ pub fn print_test_help() {
     println!("  {}     Run on the interpreter instead of compiling (single file only)", output::arg("--interp"));
     println!("  {}       Output as structured JSON", output::arg("--json"));
     println!("  {} {} Filter tests by name pattern", output::arg("-f"), output::arg("<pattern>"));
+    println!("  {}     Write each failing `expect_text` call's actual text into the source", output::arg("--update"));
     println!("  {}        Deterministic sim runtime: seeded task order, virtual clock", output::arg("--sim"));
     println!("  {} {}     Sim seed to run or replay", output::arg("--seed"), output::arg("<n>"));
     println!("  {} {}    Run each test under n seeds", output::arg("--seeds"), output::arg("<n>"));
