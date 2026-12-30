@@ -29,7 +29,7 @@ pub mod allow_names;
 pub mod type_params;
 pub mod package;
 
-pub use span::{Span, LineMap};
+pub use span::{LineMap, Span, WrittenAt};
 pub use source_map::{SourceFile, SourceMap};
 pub use target::Target;
 

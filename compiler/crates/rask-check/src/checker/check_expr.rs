@@ -995,7 +995,7 @@ impl TypeChecker {
 
     #[inline(never)]
     fn infer_method_call_expr(&mut self, expr: &Expr) -> Type {
-        let ExprKind::MethodCall { object, method, args, type_args } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ExprKind::MethodCall { object, method, args, type_args, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
         let ty = {
             let ty = self
                 .check_method_call(expr.id, object, method, args, type_args.as_deref(), expr.span);
@@ -1790,7 +1790,7 @@ impl TypeChecker {
 
     #[inline(never)]
     fn infer_struct_lit_expr(&mut self, expr: &Expr) -> Type {
-        let ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, declared, reflected } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, declared, reflected, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
         // `T(comptime for f in reflect.fields<T>() { (f.name): v })`: the
         // fields the loops write are known once template expansion unrolls
         // them, and the recheck after it checks the literal in full. Until
@@ -2319,7 +2319,7 @@ impl TypeChecker {
                     if let Some(return_ty) = &self.current_return_type {
                         let resolved_ret = self.ctx.apply(return_ty);
                         if self.accumulate_errors {
-                            self.inferred_errors.push(*err.clone());
+                            self.inferred_errors.push((*err.clone(), expr.span));
                         } else if let Type::Result { err: ret_err, .. } = &resolved_ret {
                             let (err, ret_err) = (err.clone(), ret_err.clone());
                             self.propagate_try_error(expr.id, &err, &ret_err, expr.span);
@@ -2370,7 +2370,7 @@ impl TypeChecker {
                                 };
                                 let _ = self.unify(&inner_ty, &result_ty, expr.span);
                                 if self.accumulate_errors {
-                                    self.inferred_errors.push(err_ty);
+                                    self.inferred_errors.push((err_ty, expr.span));
                                 } else {
                                     let ret_err = ret_err.clone();
                                     self.propagate_try_error(expr.id, &err_ty, &ret_err, expr.span);
@@ -2388,7 +2388,7 @@ impl TypeChecker {
                                 };
                                 let _ = self.unify(&inner_ty, &inner_result, expr.span);
                                 if self.accumulate_errors {
-                                    self.inferred_errors.push(err_ty.clone());
+                                    self.inferred_errors.push((err_ty.clone(), expr.span));
                                 }
                                 let ret_ok = self.ctx.fresh_var();
                                 let ret_result = Type::Result {
@@ -3244,21 +3244,11 @@ impl TypeChecker {
                     ExprKind::MethodCall { method, .. }
                         if matches!(method.as_str(), "read" | "write" | "staged")
                 );
-                let unwraps = |name: &str| {
-                    !names_a_lock && name == "Shared"
-                };
-                let inner_of = |args: &[GenericArg]| match args.first() {
-                    Some(GenericArg::Type(inner)) => Some((**inner).clone()),
-                    _ => None,
-                };
-                let unwrapped = match &source_ty {
-                    Type::Generic { base, args } if !args.is_empty() => {
-                        let base_name = self.types.type_name(*base);
-                        unwraps(&base_name).then(|| inner_of(args)).flatten()
-                    }
-                    Type::UnresolvedGeneric { name, args } if !args.is_empty() => {
-                        unwraps(name).then(|| inner_of(args)).flatten()
-                    }
+                let unwrapped = match self.types.shared_args(&source_ty) {
+                    Some(args) if !names_a_lock => match args.first() {
+                        Some(GenericArg::Type(inner)) => Some((**inner).clone()),
+                        _ => None,
+                    },
                     _ => None,
                 };
                 let is_box = unwrapped.is_some();
@@ -3596,7 +3586,7 @@ impl TypeChecker {
 
     #[inline(never)]
     fn infer_optional_field_expr(&mut self, expr: &Expr) -> Type {
-        let ExprKind::OptionalField { object, field } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ExprKind::OptionalField { object, field, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
         let ty = {
             let inferred = self.infer_expr(object);
             let obj_ty = self.ctx.apply(&inferred);
@@ -3758,7 +3748,7 @@ impl TypeChecker {
             return;
         }
         if self.accumulate_errors {
-            self.inferred_errors.push(err.clone());
+            self.inferred_errors.push((err.clone(), span));
             return;
         }
         let Some(return_ty) = self.current_return_type.clone() else { return };
@@ -4021,6 +4011,10 @@ impl TypeChecker {
                 // std.fmt/D3/D4 on `print(x)` comes from the desugar pass, which
                 // rewrites each argument to `x.to_string()` — the same shape
                 // `{x}` becomes. Nothing to check here (#772).
+                if name == "expect_text" {
+                    self.check_expect_text_call(args, span);
+                    return Type::Unit;
+                }
                 for arg in args {
                     let ty = self.infer_expr(&arg.expr);
                     if name == "drop" {
@@ -4098,8 +4092,10 @@ impl TypeChecker {
                 .resolutions
                 .get(&func.id)
                 .and_then(|&sym| self.resolved.symbols.get(sym))
-                .filter(|sym| matches!(sym.kind, SymbolKind::ExternFunction { .. }))
-                .and_then(|sym| self.c_macros.get(&sym.name))
+                .and_then(|sym| match sym.kind {
+                    SymbolKind::ExternFunction { decl, .. } => self.c_macros.get(&decl),
+                    _ => None,
+                })
                 .cloned();
             if let Some(def) = def {
                 return self.check_c_macro_call(call_id, &def, args, span);
@@ -4536,10 +4532,36 @@ impl TypeChecker {
         }
     }
 
+    /// `expect_text(text)` or `expect_text(text, "…")` (std.testing/T21,
+    /// T24): a string, then a literal the test runner can rewrite.
+    fn check_expect_text_call(&mut self, args: &[rask_ast::expr::CallArg], span: Span) {
+        if args.is_empty() || args.len() > 2 {
+            self.errors.push(TypeError::ArityMismatch { expected: 2, found: args.len(), span });
+        }
+        if let Some(text) = args.first() {
+            let ty = self.infer_expr(&text.expr);
+            if let Err(e) = self.unify(&Type::String, &ty, text.expr.span) {
+                self.errors.push(e);
+            }
+        }
+        if let Some(expected) = args.get(1) {
+            if !matches!(expected.expr.kind, ExprKind::String(_)) {
+                self.errors.push(TypeError::ExpectTextMisuse {
+                    why: super::errors::ExpectTextMisuse::NotLiteral,
+                    span: expected.expr.span,
+                });
+            }
+            self.infer_expr(&expected.expr);
+        }
+        for extra in args.iter().skip(2) {
+            self.infer_expr(&extra.expr);
+        }
+    }
+
     pub(super) fn is_builtin_function(&self, name: &str) -> bool {
         matches!(name, "println" | "print" | "panic" | "todo" | "unreachable"
             | "assert" | "debug" | "format"
-            | "skip" | "expect_fail" | "drop")
+            | "skip" | "expect_fail" | "expect_text" | "drop")
     }
 
 
@@ -5367,7 +5389,15 @@ impl TypeChecker {
             // so `let fs = Vec.new()` used to land here and answer "no method
             // `len` found for type `fs`".
             let shadowed = type_args.is_empty() && self.local_shadows_namespace(spelled);
+            // A program type of a stdlib type's name is the program's: the
+            // stub registry answers by spelling, so `Wide<4>.Full(…)` on a
+            // program `enum Wide<comptime N>` was checked as a call on the
+            // stdlib's `Wide<T>` and its payload never seen (#2650).
+            let program_type = aliased.is_none()
+                && module.is_none()
+                && self.types.get_type_id(spelled).is_some_and(|id| !self.types.declared_in_stdlib(id));
             if !shadowed
+                && !program_type
                 // `Heap` is in this list rather than in the stub registry
                 // because it has no `extend Heap` block to be in: allocation is
                 // the `Heap(expr)` operator and reading is `*ptr`, so it
@@ -5383,7 +5413,8 @@ impl TypeChecker {
                     || rask_stdlib::StubRegistry::load().get_type(base_name).is_some())
             {
                 let base_name = base_name.to_string();
-                return Some(self.static_call_on_stdlib_type(call_id, None, &base_name, type_args, object.span, method, args, span));
+                let declared = aliased.is_some().then(|| self.types.alias_target_id(spelled)).flatten();
+                return Some(self.static_call_on_stdlib_type(call_id, declared, &base_name, type_args, object.span, method, args, span));
             }
         }
 
@@ -5460,11 +5491,45 @@ impl TypeChecker {
                 // bare `Named(type_id)` dropped them, so the value never matched
                 // a declared `void or GrowError<Item>` — the error branch of a
                 // generic error type was unwritable (#666).
+                // Written ones (`Shape<4>.Full(…)`) fill the parameters
+                // instead, so the payload slot is known before the argument
+                // is checked: an array literal then fills a `Lanes<f32, N>`
+                // payload as it does with the type annotated (#2650).
                 let params = self.enum_type_params(type_id);
+                let written = object.written_type_args().to_vec();
                 let (instantiated, result_ty) = if params.is_empty() {
-                    (self.instantiate_type_vars(&field_types), Type::Named(type_id))
+                    // `Shape<i64>.Circle(…)` on an enum with no parameters:
+                    // resolving the written type reports the count (E0885).
+                    // Resolved by declaration id, so a package-qualified
+                    // receiver (`liba.Plain<i64>.A`) is checked too.
+                    let result_ty = match written.is_empty() {
+                        false => {
+                            let written_ty = TypeExpr::Declared {
+                                id: type_id.0,
+                                name: self.types.type_name(type_id),
+                                args: written.clone(),
+                            };
+                            match self.resolve_written(&written_ty, object.span) {
+                                Some(Type::Named(id)) if id == type_id => Type::Named(type_id),
+                                _ => Type::Error,
+                            }
+                        }
+                        _ => Type::Named(type_id),
+                    };
+                    (self.instantiate_type_vars(&field_types), result_ty)
                 } else {
-                    let fresh: Vec<Type> = params.iter().map(|_| self.ctx.fresh_var()).collect();
+                    let fresh: Vec<Type> = match written.is_empty() {
+                        false => {
+                            match self.static_receiver(type_id, &written, object.span) {
+                                Some(Type::Generic { args, .. }) if args.len() == params.len() => args
+                                    .into_iter()
+                                    .map(|GenericArg::Type(t)| *t)
+                                    .collect(),
+                                _ => params.iter().map(|_| Type::Error).collect(),
+                            }
+                        }
+                        _ => params.iter().map(|_| self.ctx.fresh_var()).collect(),
+                    };
                     let subst: std::collections::HashMap<&str, Type> = params
                         .iter()
                         .map(|p| p.as_str())
@@ -5549,7 +5614,7 @@ impl TypeChecker {
         let declared = declared_id
             .or_else(|| self.types.get_type_id(base_name).filter(|_| !Self::resolved_by_name(base_name)))
             .map(|id| {
-                self.static_receiver(id, base_name, type_args, object_span)
+                self.static_receiver(id, type_args, object_span)
                     .unwrap_or(Type::Named(id))
             });
         let obj_ty = if let Some(receiver) = declared {
@@ -5795,7 +5860,7 @@ impl TypeChecker {
                 if self.lookup_local(name).is_none() =>
             {
                 let id = *id;
-                self.static_receiver(id, name, object.written_type_args(), object.span)
+                self.static_receiver(id, object.written_type_args(), object.span)
                     .unwrap_or(obj_ty)
             }
             _ => obj_ty,
@@ -6010,7 +6075,7 @@ impl TypeChecker {
     /// element type with no method call. Anything else goes through the method
     /// as before, with the range handed over rather than inferred twice.
     pub(super) fn infer_loop_iterable(&mut self, iter: &Expr) -> (Type, bool) {
-        let ExprKind::MethodCall { object, method, args, type_args: None } = &iter.kind else {
+        let ExprKind::MethodCall { object, method, args, type_args: None, .. } = &iter.kind else {
             return (self.infer_expr(iter), false);
         };
         if method != "step" || args.len() != 1 || !matches!(object.kind, ExprKind::Range { .. }) {
@@ -6803,6 +6868,7 @@ impl TypeChecker {
     fn path_type_id(&self, e: &Expr) -> Option<rask_types::TypeId> {
         match &e.kind {
             ExprKind::Ident(n) => self.types.get_type_id(n),
+            ExprKind::GenericName { name, .. } if self.lookup_local(name).is_none() => self.types.get_type_id(name),
             ExprKind::Type(TypeExpr::Declared { id, .. }) => Some(rask_types::TypeId(*id)),
             ExprKind::Field { object, field, .. } => {
                 if let Some(id) = self.module_member_type(object, field) {
@@ -7613,7 +7679,7 @@ impl TypeChecker {
                 }
             }
             PatternKind::Struct { fields, .. } => {
-                for (_, f) in fields {
+                for (_, _, f) in fields {
                     self.reject_pattern_hiding_constant(f);
                 }
             }
@@ -7712,7 +7778,7 @@ impl TypeChecker {
                     PatternKind::Struct { fields: given, .. } => Some(
                         fields
                             .iter()
-                            .map(|(f, _)| given.iter().find(|(g, _)| g == f).map_or(&WILDCARD, |(_, p)| p))
+                            .map(|(f, _)| given.iter().find(|(g, _, _)| g == f).map_or(&WILDCARD, |(_, _, p)| p))
                             .collect(),
                     ),
                     _ => None,
@@ -7839,7 +7905,7 @@ impl TypeChecker {
                         match declared {
                             Some(declared) if declared.len() == n => declared
                                 .iter()
-                                .map(|f| given.iter().find(|(g, _)| g == f).map_or(&WILDCARD, |(_, p)| p))
+                                .map(|f| given.iter().find(|(g, _, _)| g == f).map_or(&WILDCARD, |(_, _, p)| p))
                                 .collect(),
                             _ => vec![&WILDCARD; n],
                         }
@@ -8133,7 +8199,6 @@ impl TypeChecker {
     fn static_receiver(
         &mut self,
         id: rask_types::TypeId,
-        name: &str,
         written: &[TypeExpr],
         span: Span,
     ) -> Option<Type> {
@@ -8149,7 +8214,10 @@ impl TypeChecker {
             return Some(Type::Generic { base: id, args });
         }
         Some(
-            self.resolve_written(&TypeExpr::generic(name, written.to_vec()), span)
+            self.resolve_written(
+                &TypeExpr::Declared { id: id.0, name: self.types.type_name(id), args: written.to_vec() },
+                span,
+            )
                 .unwrap_or(Type::Error),
         )
     }
@@ -8157,7 +8225,7 @@ impl TypeChecker {
     /// The stdlib types whose static methods `resolve_method` matches by their
     /// bare name (`Type::UnresolvedNamed("Vec")`).
     fn resolved_by_name(name: &str) -> bool {
-        matches!(name, "Vec" | "Map" | "Rack" | "Random" | "Thread" | "ThreadPool" | "Shared" | "Channel" | "Atomic" | "Heap")
+        matches!(name, "Vec" | "Map" | "Rack" | "Random" | "Thread" | "ThreadPool" | "Channel" | "Atomic" | "Heap")
     }
 
     /// A stdlib static method's parameter types, one per parameter, `None`
@@ -9239,10 +9307,7 @@ impl TypeChecker {
                     },
                     // A rack iterates its links.
                     Some("Rack") => match arg(0) {
-                        Some(node) => ContainerElem::Known(Type::UnresolvedGeneric {
-                            name: "Link".to_string(),
-                            args: vec![GenericArg::Type(Box::new(node))],
-                        }),
+                        Some(node) => ContainerElem::Known(self.stdlib_ty("Link", vec![node])),
                         None => ContainerElem::Deferred,
                     },
                     // A channel end isn't a sequence. There's no cursor to
@@ -9351,14 +9416,16 @@ impl TypeChecker {
         if self.types.is_channel_end(ty) {
             return true;
         }
+        if self.is_shared_box(ty) {
+            return true;
+        }
         let name = match ty {
             Type::Named(id) | Type::Generic { base: id, .. } => self.types.type_name(*id),
             Type::UnresolvedNamed(n) => n.clone(),
             Type::UnresolvedGeneric { name, .. } => name.clone(),
             _ => return false,
         };
-        name.starts_with("Atomic")
-            || matches!(name.as_str(), "Shared" | "Channel")
+        name.starts_with("Atomic") || name == "Channel"
     }
 
     pub(super) fn validate_pending_mutations(&mut self) {

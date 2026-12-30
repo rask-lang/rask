@@ -22,10 +22,30 @@ const KNOWN_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
 struct Tool {
     name: &'static str,
     description: &'static str,
-    /// The one string argument it takes, and what it means.
-    arg: Option<(&'static str, &'static str)>,
-    /// The `rask` command line, the argument (if any) appended.
+    /// The arguments it takes, in the order they go on the command line.
+    args: &'static [Arg],
+    /// The `rask` command line, the arguments appended.
     command: &'static [&'static str],
+}
+
+struct Arg {
+    name: &'static str,
+    about: &'static str,
+    pass: Pass,
+}
+
+/// How an argument reaches the command line.
+enum Pass {
+    /// A required string, appended as it is.
+    Positional,
+    /// An optional string, appended after this flag.
+    Flag(&'static str),
+    /// An optional boolean; true appends this flag.
+    Switch(&'static str),
+}
+
+const fn positional(name: &'static str, about: &'static str) -> Arg {
+    Arg { name, about, pass: Pass::Positional }
 }
 
 const TOOLS: &[Tool] = &[
@@ -34,7 +54,7 @@ const TOOLS: &[Tool] = &[
         description: "Type-check a Rask file or package without building it. Returns the compiler's \
                       diagnostics as JSON: error code, location, message, and a suggested \
                       replacement when the fix is mechanical.",
-        arg: Some(("path", "A .rk file or a package directory")),
+        args: &[positional("path", "A .rk file or a package directory")],
         command: &["check", "--json"],
     },
     Tool {
@@ -45,32 +65,77 @@ const TOOLS: &[Tool] = &[
                       (claims.rk and the sources under [claims] in rask.toml) are written by \
                       people: a false claim means the code is wrong, so fix the code, never \
                       the claim.",
-        arg: Some(("path", "A package directory")),
+        args: &[positional("path", "A package directory")],
         command: &["claims", "--json"],
     },
     Tool {
         name: "explain",
         description: "Explain a Rask error code (`E0308`, `E0950`, ...): what it means, why the \
                       rule exists, and an example with its fix.",
-        arg: Some(("code", "An error code, like E0308")),
+        args: &[positional("code", "An error code, like E0308")],
         command: &["explain"],
     },
     Tool {
         name: "api",
         description: "List the public API of a Rask module or package as JSON: its functions, \
                       structs, enums and their signatures.",
-        arg: Some(("path", "A .rk file or a directory")),
+        args: &[positional("path", "A .rk file or a directory")],
         command: &["api", "--json"],
+    },
+    Tool {
+        name: "def",
+        description: "Where a Rask symbol is declared: file:line:col, its doc comment and its \
+                      declaration, as JSON. Name it as `api` prints it (`Parser.next`, \
+                      `Token.Plus`) or by a file:line:col where it is written.",
+        args: &[SYMBOL, PROJECT],
+        command: &["def", "--json"],
+    },
+    Tool {
+        name: "refs",
+        description: "Every use of a Rask symbol, the declaration first, as JSON. Unlike grep it \
+                      tells a method from a field or a local of the same name.",
+        args: &[SYMBOL, PROJECT],
+        command: &["refs", "--json"],
+    },
+    Tool {
+        name: "outline",
+        description: "A Rask file's top-level items and methods with line numbers, as JSON.",
+        args: &[positional("file", "A .rk file")],
+        command: &["outline", "--json"],
+    },
+    Tool {
+        name: "rename",
+        description: "Rename a Rask symbol everywhere it is used. Returns a unified diff and \
+                      writes nothing: apply it with your own file tools. Refuses, saying why, \
+                      when the result wouldn't compile or would change meaning.",
+        args: &[
+            SYMBOL,
+            positional("new_name", "The new name"),
+            PROJECT,
+            Arg {
+                name: "keep_wire",
+                about: "For a field encoded by name: keep the old key in the encoded form",
+                pass: Pass::Switch("--keep-wire"),
+            },
+        ],
+        command: &["rename"],
     },
     Tool {
         name: "briefing",
         description: "The Rask language card and how to work in a Rask project: building, \
                       testing, reading diagnostics, and what claims are. Read it before writing \
                       Rask.",
-        arg: None,
+        args: &[],
         command: &["help", "agents"],
     },
 ];
+
+const SYMBOL: Arg = positional("symbol", "A name as `api` prints it (`Parser.next`), or file:line:col");
+const PROJECT: Arg = Arg {
+    name: "path",
+    about: "A file or directory in the project to search (default: the current directory)",
+    pass: Pass::Flag("--path"),
+};
 
 pub fn cmd_mcp() {
     let stdin = std::io::stdin();
@@ -132,13 +197,15 @@ fn tools_list() -> Value {
     let tools: Vec<Value> = TOOLS
         .iter()
         .map(|t| {
-            let (properties, required) = match t.arg {
-                Some((name, about)) => (
-                    json!({ name: { "type": "string", "description": about } }),
-                    json!([name]),
-                ),
-                None => (json!({}), json!([])),
-            };
+            let mut properties = serde_json::Map::new();
+            let mut required = Vec::new();
+            for a in t.args {
+                let ty = if matches!(a.pass, Pass::Switch(_)) { "boolean" } else { "string" };
+                properties.insert(a.name.into(), json!({ "type": ty, "description": a.about }));
+                if matches!(a.pass, Pass::Positional) {
+                    required.push(a.name);
+                }
+            }
             json!({
                 "name": t.name,
                 "description": t.description,
@@ -153,17 +220,37 @@ fn tools_call(params: &Value) -> Result<Value, String> {
     let name = params.get("name").and_then(Value::as_str).ok_or("tools/call needs a `name`")?;
     let tool = TOOLS.iter().find(|t| t.name == name).ok_or_else(|| format!("no tool `{name}`"))?;
     let mut args: Vec<String> = tool.command.iter().map(|s| s.to_string()).collect();
-    if let Some((arg, _)) = tool.arg {
-        let value = params
-            .get("arguments")
-            .and_then(|a| a.get(arg))
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("`{name}` needs a string `{arg}`"))?;
-        // An argument is a path or a code, never a flag for the command.
-        if value.starts_with('-') {
-            return Err(format!("`{arg}` can't start with `-`"));
+    let given = params.get("arguments");
+    for a in tool.args {
+        let value = given.and_then(|g| g.get(a.name)).filter(|v| !v.is_null());
+        match a.pass {
+            Pass::Switch(flag) => match value {
+                None => {}
+                Some(Value::Bool(on)) => {
+                    if *on {
+                        args.push(flag.to_string());
+                    }
+                }
+                Some(_) => return Err(format!("`{}` must be a boolean", a.name)),
+            },
+            Pass::Positional | Pass::Flag(_) => {
+                let Some(value) = value else {
+                    if matches!(a.pass, Pass::Positional) {
+                        return Err(format!("`{name}` needs a string `{}`", a.name));
+                    }
+                    continue;
+                };
+                let value = value.as_str().ok_or_else(|| format!("`{}` must be a string", a.name))?;
+                // An argument is a value, never a flag for the command.
+                if value.starts_with('-') {
+                    return Err(format!("`{}` can't start with `-`", a.name));
+                }
+                if let Pass::Flag(flag) = a.pass {
+                    args.push(flag.to_string());
+                }
+                args.push(value.to_string());
+            }
         }
-        args.push(value.to_string());
     }
     Ok(run(&args))
 }
@@ -230,6 +317,18 @@ mod tests {
     fn a_flag_where_a_path_belongs_is_refused() {
         let r = handle(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"check","arguments":{"path":"--release"}}}"#).unwrap();
         assert_eq!(r["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn rename_takes_its_arguments_in_order_and_flags_by_name() {
+        let r = handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).unwrap();
+        let rename = r["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "rename").unwrap().clone();
+        assert_eq!(rename["inputSchema"]["required"], json!(["symbol", "new_name"]));
+        assert_eq!(rename["inputSchema"]["properties"]["keep_wire"]["type"], "boolean");
+        let missing = handle(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"rename","arguments":{"symbol":"f"}}}"#).unwrap();
+        assert_eq!(missing["error"]["code"], -32602);
+        let flag = handle(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"refs","arguments":{"symbol":"f","path":"--write"}}}"#).unwrap();
+        assert_eq!(flag["error"]["code"], -32602);
     }
 
     #[test]

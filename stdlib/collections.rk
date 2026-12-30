@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 
 /// A dynamic, growable array.
+@lang(vec)
 @handle(release: "rask_vec_free")
 public struct Vec<T> { }
 
@@ -727,6 +728,7 @@ func reorder_parallel<T>(mutate items: Vec<T>, mutate labels: Vec<i64>, target: 
 }
 
 /// A hash map from keys to values.
+@lang(map)
 @handle(release: "rask_map_free")
 public struct Map<K: Hashable, V> { }
 

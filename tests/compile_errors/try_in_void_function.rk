@@ -18,6 +18,11 @@
 // A `test` block is the one place where `try` with no caller is allowed, and
 // there the error ends the test. That half is in
 // `tests/suite/t_month_try_in_test.rk`.
+//
+// `helper` is public on purpose. A private function with no return type gets
+// one inferred from its body, so there `try` makes it return `void or MyError`
+// (`tests/suite/t_inferred_return_try.rk`). A public signature has to be
+// written out, so it still has nowhere to send the error.
 
 enum MyError {
     Bad
@@ -34,7 +39,7 @@ func might_fail() -> i32 or MyError {
 }
 
 // ERROR: nowhere for the error to go — `helper` returns nothing. [E0316]
-func helper() {
+public func helper() {
     let x = try might_fail()
     println("unreachable: {x}")
 }
