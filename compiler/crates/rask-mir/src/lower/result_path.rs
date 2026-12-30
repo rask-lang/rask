@@ -324,11 +324,12 @@ impl<'a> MirLowerer<'a> {
         let (value, value_ty) = self.result_path_value(val, val_ty, path);
         let Some(variant) = &leaf.variant else {
             let Some(name) = binding else { return };
-            // The read out of `val` is where the name takes the value, as a
-            // named read would: a `@handle` resource read into a bare `ptr`
-            // temp otherwise hands nothing on.
+            // A `@handle` resource reads into a bare `ptr` temp, which the
+            // check would take for holding nothing. The binding below is
+            // where the value is taken; a guard that fails after it leaves
+            // the value with `val` (#2711).
             if let MirOperand::Local(t) = &value {
-                self.builder.note_taking_temp(*t);
+                self.builder.note_handle_temp(*t);
             }
             self.bind_local(name, MirRValue::Use(value), value_ty);
             return;

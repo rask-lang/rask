@@ -1306,8 +1306,9 @@ impl Frame<'_> {
     fn can_hold_linear(&self, l: LocalId) -> bool {
         // A `@handle` resource lowers to a bare `ptr`, so its MIR type
         // alone says nothing: the variable being linear, or lowering
-        // marking the temp as taking a value, does.
-        if self.func.linear_locals.contains_key(&l) || self.func.taking_temps.contains(&l) {
+        // marking the temp as holding one or taking a value, does.
+        let marked = self.func.handle_temps.contains(&l) || self.func.taking_temps.contains(&l);
+        if self.func.linear_locals.contains_key(&l) || marked {
             return true;
         }
         self.func.locals.iter().find(|x| x.id == l).is_some_and(|x| {
