@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A guarded `File as f if c` arm whose guard fails leaves the file with the
+// match, and the `_` arm after it drops it unclosed. Binding the handle must
+// not count as taking it before the guard has run.
+import fs
+import fs.File
+import io.IoError
+
+func main() {
+    let c = false
+    // ERROR: the file is dropped unclosed when the guard fails [E0840]
+    match fs.open("/etc/hostname") {
+        IoError.NotFound(m) => println("nf {m}")
+        File as f if c => { let _ = f.close() }
+        _ => println("other")
+    }
+}

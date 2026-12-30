@@ -34,8 +34,9 @@ pub enum WireHookProblem {
     /// Zero or several parameters. `decode` takes the wire value alone,
     /// `encode` takes nothing but `self`.
     ParamCount(usize),
-    /// The wire parameter or the receiver is `mutate` or `take`.
-    NotPlain,
+    /// The wire parameter or the receiver is `mutate` or `take`. `wire` is
+    /// the parameter's type, for `decode`.
+    NotPlain { wire: Option<String> },
     /// `decode` doesn't return `Self or E`, or `encode` returns a `T or E` or
     /// nothing.
     Returns { found: String },
@@ -3148,4 +3149,8 @@ pub enum NotIterableShape {
     /// A `Heap<C>`: the loop walks the payload, named with `*`. `source`
     /// is the loop's source as written (`hp`, `b.h`), when it's a path.
     Heap { source: Option<String> },
+    /// A generic function's type parameter: whatever it stands for, the
+    /// body can only walk a collection it was handed as one. `source` as
+    /// for `Heap`.
+    TypeParam { source: Option<String> },
 }

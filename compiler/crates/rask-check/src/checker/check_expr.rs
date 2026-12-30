@@ -9604,6 +9604,11 @@ impl TypeChecker {
             // Still open, a generic parameter, or already errored — the body
             // pins these, and an error here would land on working code.
             Type::Var(_) | Type::Error | Type::Never => ContainerElem::Deferred,
+            // A type parameter has nothing to walk whatever it stands for: no
+            // bound can make it iterable (there is no iterator interface), and
+            // nothing checks the loop again per instance. Left open, `walk(Bag)`
+            // crashed lowering and `walk(Heap(v))` ran zero times (#3002).
+            Type::UnresolvedNamed(name) if self.types.is_type_param_in_scope(name) => ContainerElem::NotIterable,
             // A name with no arguments carries no element type; the body pins it.
             Type::UnresolvedNamed(_) => ContainerElem::Deferred,
             // A `Heap<C>` is walked through its payload, written `*hp`. The

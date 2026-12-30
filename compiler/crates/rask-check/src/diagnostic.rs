@@ -2496,6 +2496,17 @@ impl ToDiagnostic for crate::TypeError {
                     }
                     _ => None,
                 };
+                // A type parameter is one value of an unknown type; a body
+                // that walks it wants the collection's type.
+                let param_fix = match shape {
+                    crate::checker::NotIterableShape::TypeParam { source } => {
+                        let name = source.as_deref().unwrap_or("items");
+                        Some(format!(
+                            "take the collection, not one value: `{name}: Vec<{ty}>`, or `{name}: Sequence<{ty}>` for any walkable source"
+                        ))
+                    }
+                    _ => None,
+                };
                 diag = match ty.as_str() {
                     // A string is a sequence, just not of itself.
                     "string" => diag.with_fix("ask for the elements: `for c in s.chars()`"),
@@ -2503,6 +2514,7 @@ impl ToDiagnostic for crate::TypeError {
                     _ if is_number => diag.with_fix("count with a range: `for i in 0..n`"),
                     // A box isn't walked through; its payload is.
                     _ if heap_fix.is_some() => diag.with_fix(heap_fix.unwrap_or_default()),
+                    _ if param_fix.is_some() => diag.with_fix(param_fix.unwrap_or_default()),
                     // A channel end has no elements to walk: you ask it for
                     // the next value, and it tells you when the channel closed.
                     _ if *shape == crate::checker::NotIterableShape::ChannelEnd => diag.with_fix(
@@ -2738,10 +2750,10 @@ impl ToDiagnostic for crate::TypeError {
                             "an encode is `self` and nothing else. What it returns is what gets written\n\n  func encode(self) -> Wire { … }".to_string(),
                         ),
                     },
-                    P::NotPlain => match hook {
+                    P::NotPlain { wire } => match hook {
                         WireHook::Decode => (
                             "the parameter is `mutate` or `take`".to_string(),
-                            "write the parameter plain, `raw: u16`. The decoder built the value, so it is the one that releases it after `decode` answers".to_string(),
+                            format!("write the parameter plain, `func decode(raw: {}) -> …`. The decoder built the value, so it is the one that releases it after `decode` answers", wire.as_deref().unwrap_or("Wire")),
                         ),
                         WireHook::Encode => (
                             "`self` is `mutate` or `take`".to_string(),

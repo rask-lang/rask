@@ -659,6 +659,12 @@ pub struct MirFunction {
     /// is read, ahead of the store that builds the literal, or the field
     /// `take self.link` reads before it leaves `none` behind.
     pub taking_temps: std::collections::BTreeSet<LocalId>,
+    /// Temporaries holding a `@handle` resource read out of a value (the
+    /// `File` of `File or IoError`, bound by `File as f`). A handle lowers
+    /// to a bare `ptr`, so the type alone says it holds nothing; this says
+    /// it may. Unlike `taking_temps`, assigning one takes nothing yet: the
+    /// binding it goes on to does, after any guard.
+    pub handle_temps: std::collections::BTreeSet<LocalId>,
     /// An `if`'s, `match`'s or `if`-pattern's result local. Each branch that
     /// reaches the end hands its value into it, even when only one does:
     /// `let t = if c { mk(1) } else { return }` moves `mk(1)` into it.

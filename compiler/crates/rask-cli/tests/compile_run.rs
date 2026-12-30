@@ -2169,6 +2169,7 @@ fn error_decode_malformed() {
         "`decode` is written with `self`",
         "`decode` takes 2 parameters, it needs one",
         "the parameter is `mutate` or `take`",
+        "write the parameter plain, `func decode(raw: i64)",
         "`decode` returns `NoReject`, it needs to return `NoReject or SomeError`",
         "`Opaque` can't be decoded, so nothing can read it from the input",
         "`Boxed<T>` is generic",
