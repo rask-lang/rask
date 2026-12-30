@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::deleting::Links;
 use super::graph::Edges;
-use super::rack_flow::RackFlow;
+use super::rack_flow::{Back, RackFlow};
 use super::tasks::{fn_values, footprint_closures};
 use super::{Frame, Program, Region};
 use crate::analysis::dominators::DominatorTree;
@@ -1928,11 +1928,42 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             for def in defs {
                 let MirStmtKind::Call { func: f, args, .. } = &func.blocks[def.0].statements[def.1].kind else { continue };
                 let Some(id) = f.func_id().filter(|_| f.shape.is_none()) else { continue };
+                // What the call put there was moved out again before `at`
+                // (`keep.push(p.racks)` then `p.racks = Vec.new()`). A field
+                // read lowers the same whether it moves or borrows
+                // (`p.racks.len()`), so only a read a call keeps counts.
+                let taken = |v: LocalId| {
+                    field_taken(v).is_some()
+                        || func.blocks.iter().flat_map(|b| &b.statements).any(|s| match &s.kind {
+                            MirStmtKind::Call { func: f, args, .. } => {
+                                args.iter().enumerate().any(|(i, a)| uses::operand_local(a) == Some(v) && keeps_arg(modes, f, i))
+                            }
+                            _ => false,
+                        })
+                };
+                let emptied = func.locals.iter().any(|l| {
+                    read_out(l.id).is_some_and(|(h, l2, h2, s)| {
+                        h == holder && l2 <= lo && hi <= h2 && surely_before(def, s) && surely_before(s, at) && taken(l.id)
+                    })
+                });
+                if emptied {
+                    continue;
+                }
                 for (i, a) in args.iter().enumerate() {
                     let Some(u) = uses::operand_local(a) else { continue };
-                    let there = program.rack_flow.returned_at(id, i).map_or(true, |r| r.iter().any(|&(o, n)| overlaps(o, n)));
-                    if program.rack_flow.returns(id, i) && there {
-                        maybe.push(u);
+                    match program.rack_flow.comes_back(id, i) {
+                        Back::Nowhere => {}
+                        Back::At(r) => {
+                            if r.iter().any(|&(o, n)| overlaps(o, n)) {
+                                maybe.push(u);
+                            }
+                        }
+                        // Handed back as it came: the bytes are where they
+                        // were in the argument.
+                        Back::Itself if func.local_ty(u).is_some_and(|t| matches!(t, MirType::Struct(_))) => {
+                            todo.push((known.root(u), lo, hi, def, false));
+                        }
+                        Back::Itself | Back::Anywhere => maybe.push(u),
                     }
                 }
             }

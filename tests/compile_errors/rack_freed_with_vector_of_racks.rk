@@ -24,6 +24,14 @@ func make(take w: Vec<Rack<Conn>>) -> Pool {
     return Pool(n: 0, racks: w, spare: Vec.new())
 }
 
+func make_via(take w: Vec<Rack<Conn>>) -> Pool {
+    return make(w)
+}
+
+func make_outer(take w: Vec<Rack<Conn>>) -> Outer {
+    return Outer(n: 0, p: Pool(n: 0, racks: w, spare: Vec.new()))
+}
+
 func popped_from_outer() -> i64 {
     mut r: Rack<Conn> = Rack.new()
     let a = r.insert(Conn(fd: 7))
@@ -138,6 +146,55 @@ func other_field_dropped() -> i64 {
     let p = make(w)
     let Pool(n, racks, spare) = p
     discard spare
+    return a.fd
+}
+
+// Reading the field without taking it leaves the racks there.
+func borrowed_then_written_over() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    mut p = make(w)
+    let n = p.racks.len()
+    p.racks = Vec.new()
+    println("{n}")
+    return a.fd                     // ERROR: rack that was freed [E0328]
+}
+
+// A constructor that hands off to another puts the racks where it does.
+func delegated_other_field() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    mut p = make_via(w)
+    p.spare = Vec.new()
+    return a.fd
+}
+
+// The racks sit at `p.racks` inside `o`, not at `o.p.spare`.
+func nested_other_field() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    mut o = make_outer(w)
+    o.p.spare = Vec.new()
+    return a.fd
+}
+
+// Moved out and kept before the field is written over.
+func kept_then_written_over() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    mut p = make(w)
+    mut keep: Vec<Vec<Rack<Conn>>> = Vec.new()
+    keep.push(p.racks)
+    p.racks = Vec.new()
+    println("{keep.len()}")
     return a.fd
 }
 
