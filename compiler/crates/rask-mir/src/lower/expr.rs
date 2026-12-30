@@ -4324,6 +4324,7 @@ impl<'a> MirLowerer<'a> {
             kind: crate::ViewKind::Pointee,
             bound_out_of: None,
             by_instance: self.ctx.moves_by_instance(expr.id),
+            owed: None,
         };
         self.builder.note_view(dst, view);
         self.expr_views.insert(expr.id, dst);
@@ -4364,6 +4365,7 @@ impl<'a> MirLowerer<'a> {
             kind: crate::ViewKind::Pointee,
             bound_out_of: None,
             by_instance: self.ctx.moves_by_instance(expr.id),
+            owed: None,
         };
         self.builder.note_view(*dst, view);
         self.expr_views.insert(expr.id, *dst);
