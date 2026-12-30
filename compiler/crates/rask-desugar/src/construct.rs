@@ -16,9 +16,8 @@
 //! leaves the pattern for the checker (`struct_shorthand_patterns`).
 
 use rask_ast::decl::{Decl, DeclKind};
-use rask_ast::package::{PackageId, Packages};
 
-use crate::scope::{Key, Scope};
+use crate::scope::{Key, Owner, Scope};
 use rask_ast::expr::{ArgMode, CallArg, Expr, ExprKind, FieldInit, Pattern, PatternKind};
 use rask_ast::rewrite::{self, Rewrite};
 use rask_ast::ty::TypeExpr;
@@ -70,18 +69,17 @@ impl<'a> Shapes<'a> {
             || name.starts_with(|c: char| c.is_ascii_uppercase())
     }
 
-    fn collect(decls: &[Decl], stdlib: &[Decl], packages: &'a Packages) -> Shapes<'a> {
+    fn collect(decls: &[Decl], stdlib: &[Decl], scope: &Scope<'a>) -> Shapes<'a> {
         let mut shapes = Shapes {
-            scope: Scope::new(decls, packages),
+            scope: scope.clone(),
             structs: HashMap::new(),
             enums: HashMap::new(),
             named_variants: HashMap::new(),
             positional_variants: HashSet::new(),
             imported: HashSet::new(),
         };
-        let all = stdlib.iter().map(|d| (d, true)).chain(decls.iter().map(|d| (d, false)));
-        for (decl, from_stdlib) in all {
-            let key = |name: &str| shapes.scope.key(decl, from_stdlib, name);
+        for decl in stdlib.iter().chain(decls) {
+            let key = |name: &str| shapes.scope.key(decl, name);
             match &decl.kind {
                 DeclKind::Struct(s) => {
                     let fields = s.fields.iter().map(Field::of).collect();
@@ -133,24 +131,31 @@ impl<'a> Shapes<'a> {
         shapes
     }
 
-    fn type_at(&self, at: Option<PackageId>, path: &[String], ty: usize, has: impl Fn(&Key) -> bool) -> Option<Key> {
-        self.scope.type_at(at, path, ty, has)
+    /// The type `path[ty]` names from code `from` writes. A body copied out
+    /// of the stdlib into a program type (an interface default) still means
+    /// the stdlib's names: `Solo(v: 1)` in `hex.rk` builds hex's `Solo`,
+    /// whatever the program declares (#3152).
+    fn type_at(&self, from: Owner, path: &[String], ty: usize, has: impl Fn(&Key) -> bool) -> Option<Key> {
+        match from {
+            Owner::Program(at) => self.scope.type_at(at, path, ty, has),
+            Owner::Stdlib => Some((Owner::Stdlib, path[ty].clone())).filter(|k| has(k)),
+        }
     }
 
-    fn struct_at(&self, at: Option<PackageId>, path: &[String]) -> Option<&Vec<Field>> {
-        let key = self.type_at(at, path, path.len() - 1, |k| self.structs.contains_key(k))?;
+    fn struct_at(&self, from: Owner, path: &[String]) -> Option<&Vec<Field>> {
+        let key = self.type_at(from, path, path.len() - 1, |k| self.structs.contains_key(k))?;
         self.structs.get(&key)
     }
 
     /// The fields `path(…)` fills by name in an expression, or `None` when
     /// it's a call (a function, a static method, a positional variant).
-    fn built_fields(&self, at: Option<PackageId>, path: &[String], labelled: bool, method: bool) -> Option<Vec<Field>> {
+    fn built_fields(&self, from: Owner, path: &[String], labelled: bool, method: bool) -> Option<Vec<Field>> {
         let last = path.last()?;
-        if let Some(variant) = self.variant_of(at, path) {
+        if let Some(variant) = self.variant_of(from, path) {
             return variant;
         }
         // `Response.json(…)`: a type's own function, not something built.
-        if method && path.len() >= 2 && self.names_a_type(at, &path[..path.len() - 1]) {
+        if method && path.len() >= 2 && self.names_a_type(from, &path[..path.len() - 1]) {
             return None;
         }
         // `w.os()` is a method on the value `w`, not the `os` namespace built:
@@ -159,7 +164,7 @@ impl<'a> Shapes<'a> {
         if method && !self.imported.contains(path[0].as_str()) {
             return None;
         }
-        if let Some(fields) = self.struct_at(at, path) {
+        if let Some(fields) = self.struct_at(from, path) {
             return Some(fields.clone());
         }
         if self.named_variants.contains_key(last.as_str()) || self.positional_variants.contains(last.as_str()) {
@@ -170,44 +175,44 @@ impl<'a> Shapes<'a> {
 
     /// The fields the pattern `path(…)`, written without labels, matches by
     /// name, or `None` when it matches by position.
-    fn matched_fields(&self, at: Option<PackageId>, path: &[String]) -> Option<Vec<Field>> {
+    fn matched_fields(&self, from: Owner, path: &[String]) -> Option<Vec<Field>> {
         let last = path.last()?;
-        if let Some(variant) = self.variant_of(at, path) {
+        if let Some(variant) = self.variant_of(from, path) {
             return variant;
         }
         if self.named_variants.contains_key(last.as_str()) || self.positional_variants.contains(last.as_str()) {
             return self.bare_named_variant(last, false);
         }
-        self.struct_at(at, path).cloned()
+        self.struct_at(from, path).cloned()
     }
 
     /// A bare name both a struct with fields and some variant go by.
-    fn struct_or_variant(&self, at: Option<PackageId>, name: &str) -> bool {
-        self.struct_and_variant(at, name, name)
+    fn struct_or_variant(&self, from: Owner, name: &str) -> bool {
+        self.struct_and_variant(from, name, name)
     }
 
     /// `ty` is a struct with fields and `variant` is a bare variant name. They
     /// are spelled alike unless a package's rename gave the struct a new name
     /// (`Constructor::as_type`).
-    fn struct_and_variant(&self, at: Option<PackageId>, variant: &str, ty: &str) -> bool {
+    fn struct_and_variant(&self, from: Owner, variant: &str, ty: &str) -> bool {
         !variant.contains('.')
-            && self.struct_at(at, &[ty.to_string()]).is_some_and(|f| !f.is_empty())
+            && self.struct_at(from, &[ty.to_string()]).is_some_and(|f| !f.is_empty())
             && (self.named_variants.contains_key(variant) || self.positional_variants.contains(variant))
     }
 
     /// `Enum.Variant`: that variant's fields, if `path` names one.
-    fn variant_of(&self, at: Option<PackageId>, path: &[String]) -> Option<Option<Vec<Field>>> {
+    fn variant_of(&self, from: Owner, path: &[String]) -> Option<Option<Vec<Field>>> {
         let [.., variant] = path else { return None };
         let ty = path.len().checked_sub(2)?;
-        let key = self.type_at(at, path, ty, |k| self.enums.contains_key(k))?;
+        let key = self.type_at(from, path, ty, |k| self.enums.contains_key(k))?;
         self.enums.get(&key)?.get(variant.as_str()).cloned()
     }
 
     /// A struct with fields or an enum. A struct with none is a namespace
     /// (`struct http { }`), and `http.Response(…)` builds what it holds.
-    fn names_a_type(&self, at: Option<PackageId>, path: &[String]) -> bool {
-        self.struct_at(at, path).is_some_and(|f| !f.is_empty())
-            || self.type_at(at, path, path.len() - 1, |k| self.enums.contains_key(k)).is_some()
+    fn names_a_type(&self, from: Owner, path: &[String]) -> bool {
+        self.struct_at(from, path).is_some_and(|f| !f.is_empty())
+            || self.type_at(from, path, path.len() - 1, |k| self.enums.contains_key(k)).is_some()
     }
 
     /// A bare variant name. Two enums can each have one, one named and one
@@ -270,24 +275,54 @@ fn bare_pattern_fix(fields: &[Field], index: usize, name: &str, names_type: bool
     }
 }
 
-/// Turn constructions written as calls into struct literals, everywhere.
-pub fn resolve_constructions(decls: &mut [Decl], stdlib: &[Decl], packages: &Packages) -> Vec<DesugarError> {
-    let shapes = Shapes::collect(decls, stdlib, packages);
-    let mut errors = Vec::new();
-    for decl in decls.iter_mut() {
-        let type_params = decl_type_params(decl);
-        let package = packages.at(decl.span);
-        let mut pass = Construct {
-            shapes: &shapes,
-            errors: &mut errors,
-            at: decl.span,
-            package,
-            placed: HashSet::new(),
-            type_params,
-        };
-        rewrite::rewrite_decl(decl, &mut pass);
+/// What the construct pass reads off the declarations, gathered once: the
+/// copies of interface defaults made after the first pass need it again.
+pub(crate) struct Constructions<'a> {
+    shapes: Shapes<'a>,
+}
+
+impl<'a> Constructions<'a> {
+    pub fn collect(decls: &[Decl], stdlib: &[Decl], scope: &Scope<'a>) -> Constructions<'a> {
+        Constructions { shapes: Shapes::collect(decls, stdlib, scope) }
     }
-    errors
+
+    /// Turn constructions written as calls into struct literals, everywhere.
+    pub fn resolve(&self, decls: &mut [Decl]) -> Vec<DesugarError> {
+        let mut errors = Vec::new();
+        for decl in decls.iter_mut() {
+            let type_params = decl_type_params(decl);
+            let from = Owner::Program(self.shapes.scope.packages.at(decl.span));
+            let mut pass = self.pass(&mut errors, decl.span, from, type_params);
+            rewrite::rewrite_decl(decl, &mut pass);
+        }
+        errors
+    }
+
+    /// The same for the methods at `positions` of the `extend` block `decl`,
+    /// copied there from a stdlib interface after the first pass ran. The
+    /// stdlib's declarations come unrewritten, so a copy still has its
+    /// constructions as calls, and they mean the stdlib's types (#3152).
+    /// A copy from one of the program's interfaces was rewritten in the
+    /// interface already.
+    pub fn resolve_stdlib_copies(&self, decl: &mut Decl, positions: &HashSet<usize>) -> Vec<DesugarError> {
+        let mut errors = Vec::new();
+        let type_params = decl_type_params(decl);
+        let DeclKind::Impl(block) = &mut decl.kind else { return errors };
+        for &position in positions {
+            let Some(method) = block.methods.get_mut(position) else { continue };
+            let from = self.shapes.scope.owner_of(method.span, None);
+            if from != Owner::Stdlib {
+                continue;
+            }
+            let mut pass = self.pass(&mut errors, method.span, from, type_params.clone());
+            rewrite::rewrite_fn(method, &mut pass);
+        }
+        errors
+    }
+
+    fn pass<'p>(&'p self, errors: &'p mut Vec<DesugarError>, at: Span, from: Owner, type_params: Vec<String>) -> Construct<'p> {
+        Construct { shapes: &self.shapes, errors, at, from, placed: HashSet::new(), type_params }
+    }
 }
 
 struct Construct<'a> {
@@ -295,8 +330,9 @@ struct Construct<'a> {
     errors: &'a mut Vec<DesugarError>,
     /// The latest expression's span: patterns carry none of their own.
     at: Span,
-    /// The package the declaration is in.
-    package: Option<PackageId>,
+    /// Whose names the code means: the package the declaration is in, or
+    /// the stdlib for a body copied out of it.
+    from: Owner,
     /// Patterns already handled with a better location — a match arm's, an
     /// `is` test's, a destructuring `let`'s — by address, so the walk that
     /// reaches them afterwards leaves them be.
@@ -427,7 +463,7 @@ impl Rewrite for Construct<'_> {
         let unrolls = |args: &[CallArg]| args.iter().any(|a| a.mode == ArgMode::ComptimeFor);
         let built = match &e.kind {
             ExprKind::Call { func, args } => callee_path(func).and_then(|(path, type_args, name_span)| {
-                let fields = match self.shapes.built_fields(self.package, &path, labelled(args), false) {
+                let fields = match self.shapes.built_fields(self.from, &path, labelled(args), false) {
                     Some(fields) => fields,
                     None if unrolls(args)
                         && matches!(path.as_slice(), [n] if self.type_params.contains(n)) =>
@@ -443,7 +479,7 @@ impl Rewrite for Construct<'_> {
             ExprKind::MethodCall { object, method, method_span, type_args: method_args, args } => {
                 callee_path(object).and_then(|(mut path, object_args, _)| {
                     path.push(method.clone());
-                    let fields = self.shapes.built_fields(self.package, &path, labelled(args), true)?;
+                    let fields = self.shapes.built_fields(self.from, &path, labelled(args), true)?;
                     let type_args = match method_args {
                         Some(written) if object_args.is_empty() => written.clone(),
                         Some(_) => return None,
@@ -526,14 +562,14 @@ impl Construct<'_> {
     fn convert(&mut self, p: &mut Pattern, at: Span) {
         let PatternKind::Constructor { name, fields, as_type, name_span } = &mut p.kind else { return };
         let ambiguous = match as_type {
-            Some(ty) => self.shapes.struct_and_variant(self.package, name, ty),
-            None => self.shapes.struct_or_variant(self.package, name),
+            Some(ty) => self.shapes.struct_and_variant(self.from, name, ty),
+            None => self.shapes.struct_or_variant(self.from, name),
         };
         if ambiguous {
             return;
         }
         let path: Vec<String> = name.split('.').map(str::to_string).collect();
-        let Some(declared) = self.shapes.matched_fields(self.package, &path) else { return };
+        let Some(declared) = self.shapes.matched_fields(self.from, &path) else { return };
         let mut named = Vec::new();
         for (i, field) in fields.iter().enumerate() {
             if let Some((f, f_span, b, b_span)) = field.as_field_rename() {

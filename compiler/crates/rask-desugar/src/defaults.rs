@@ -13,29 +13,29 @@ use std::collections::{HashMap, HashSet};
 use rask_ast::decl::{Decl, DeclKind, FnDecl};
 use rask_ast::expr::{Expr, ExprKind, FieldInit};
 use rask_ast::stmt::{Stmt, StmtKind};
-use rask_ast::package::{PackageId, Packages};
+use rask_ast::package::PackageId;
 use rask_ast::NodeId;
 
-use crate::scope::{Key, Scope};
+use crate::scope::{Key, Owner, Scope};
 
 /// Fill omitted struct-literal fields from their defaults. `stdlib` holds the
 /// stdlib's declarations, whose defaults count where the program declares no
 /// type of that name.
-pub(crate) fn desugar_struct_defaults(decls: &mut [Decl], id_base: u32, stdlib: &[Decl], packages: &Packages) {
-    let scope = Scope::new(decls, packages);
+pub(crate) fn desugar_struct_defaults(decls: &mut [Decl], id_base: u32, stdlib: &[Decl], scope: &Scope) {
+    let scope = scope.clone();
     let mut lookup = StructDefaults::default();
-    lookup.add(&scope, stdlib, true);
-    lookup.add(&scope, decls, false);
+    lookup.add(&scope, stdlib);
+    lookup.add(&scope, decls);
     let mut ctx = DefaultDesugarer {
         scope,
         lookup,
-        package: None,
+        from: Owner::Program(None),
         // Own band, clear of the stdlib's parsed ids and of operator
         // desugaring's. See DESUGAR_ID_BASE for why the bands must not overlap.
         next_id: id_base,
     };
     for decl in decls {
-        ctx.package = packages.at(decl.span);
+        ctx.from = Owner::Program(ctx.scope.packages.at(decl.span));
         ctx.desugar_decl(decl);
     }
 }
@@ -89,11 +89,11 @@ struct StructDefaults {
 }
 
 impl StructDefaults {
-    fn add(&mut self, scope: &Scope, decls: &[Decl], stdlib: bool) {
+    fn add(&mut self, scope: &Scope, decls: &[Decl]) {
         for decl in decls {
             match &decl.kind {
                 DeclKind::Struct(s) => {
-                    let key = scope.key(decl, stdlib, &s.name);
+                    let key = scope.key(decl, &s.name);
                     self.declared_types.insert(key.clone());
                     let defaults: Vec<(String, Expr)> = s.fields.iter()
                         .filter_map(|f| f.default.as_ref().map(|d| (f.name.clone(), d.clone())))
@@ -103,7 +103,7 @@ impl StructDefaults {
                     }
                 }
                 DeclKind::Enum(e) => {
-                    self.declared_types.insert(scope.key(decl, stdlib, &e.name));
+                    self.declared_types.insert(scope.key(decl, &e.name));
                 }
                 _ => {}
             }
@@ -163,8 +163,9 @@ fn clone_expr_kind(
 struct DefaultDesugarer<'a> {
     scope: Scope<'a>,
     lookup: StructDefaults,
-    /// The package of the declaration being walked.
-    package: Option<PackageId>,
+    /// Whose names the code being walked means: the package of its
+    /// declaration, or the stdlib for a body copied out of it.
+    from: Owner,
     next_id: u32,
 }
 
@@ -197,9 +198,22 @@ impl DefaultDesugarer<'_> {
         }
     }
 
+    /// A method copied out of a stdlib interface (TD2) builds the stdlib's
+    /// types, whichever program type it was copied into.
     fn desugar_fn_body(&mut self, f: &mut FnDecl) {
+        let outer = self.from;
+        self.from = self.scope.owner_of(f.span, self.package());
         for stmt in &mut f.body {
             self.desugar_stmt(stmt);
+        }
+        self.from = outer;
+    }
+
+    /// The program package the code being walked is in, if any.
+    fn package(&self) -> Option<PackageId> {
+        match self.from {
+            Owner::Program(package) => package,
+            Owner::Stdlib => None,
         }
     }
 
@@ -403,7 +417,7 @@ impl DefaultDesugarer<'_> {
         let declared = |k: &Key| self.lookup.declared_types.contains(k);
         let Some(defaults) = self
             .scope
-            .type_at(self.package, &path, path.len() - 1, declared)
+            .type_from(self.from, &path, path.len() - 1, declared)
             .and_then(|key| self.lookup.struct_defaults.get(&key))
         else {
             return;
@@ -447,10 +461,10 @@ impl DefaultDesugarer<'_> {
             );
             // Read where the default was written: libpkg's `inner: Inner =
             // Inner()` is libpkg's `Inner`, whoever builds the struct.
-            let outer = self.package;
-            self.package = self.scope.packages.at(value.span).or(outer);
+            let outer = self.from;
+            self.from = self.scope.owner_of(value.span, self.package());
             self.desugar_expr(&mut value);
-            self.package = outer;
+            self.from = outer;
             fields[i].value = value;
         }
     }
@@ -550,7 +564,9 @@ mod tests {
         };
 
         let mut decls = vec![struct_decl, main];
-        desugar_struct_defaults(&mut decls, crate::DEFAULT_ARGS_ID_BASE, &[], &Default::default());
+        let packages = rask_ast::package::Packages::default();
+        let scope = crate::scope::Scope::new(&decls, &[], &packages, false);
+        desugar_struct_defaults(&mut decls, crate::DEFAULT_ARGS_ID_BASE, &[], &scope);
 
         let DeclKind::Fn(f) = &decls[1].kind else { panic!("expected fn") };
         let StmtKind::Expr(e) = &f.body[0].kind else { panic!("expected expr stmt") };
@@ -613,7 +629,9 @@ mod tests {
         };
 
         let mut decls = vec![struct_decl, main];
-        desugar_struct_defaults(&mut decls, crate::DEFAULT_ARGS_ID_BASE, &[], &Default::default());
+        let packages = rask_ast::package::Packages::default();
+        let scope = crate::scope::Scope::new(&decls, &[], &packages, false);
+        desugar_struct_defaults(&mut decls, crate::DEFAULT_ARGS_ID_BASE, &[], &scope);
 
         let DeclKind::Fn(f) = &decls[1].kind else { panic!("expected fn") };
         let StmtKind::Expr(e) = &f.body[0].kind else { panic!("expected expr stmt") };

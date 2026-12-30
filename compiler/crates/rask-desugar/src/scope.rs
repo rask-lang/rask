@@ -10,6 +10,7 @@ use std::collections::HashSet;
 
 use rask_ast::decl::{Decl, DeclKind};
 use rask_ast::package::{PackageId, Packages};
+use rask_ast::Span;
 
 /// Who declares a type: the stdlib, or a package of the program (`None`
 /// outside a package build, where the program is one package).
@@ -22,6 +23,7 @@ pub(crate) enum Owner {
 /// A type: who declares it, and its name there.
 pub(crate) type Key = (Owner, String);
 
+#[derive(Clone)]
 pub(crate) struct Scope<'a> {
     pub packages: &'a Packages,
     /// Every name the program declares at module level. Any of them owns
@@ -30,11 +32,24 @@ pub(crate) struct Scope<'a> {
     /// and `type Duration = f64` built as the stdlib's `Duration` struct
     /// (#2469).
     declared: HashSet<Key>,
+    /// The files the stdlib's declarations come from: `stdlib`'s, or every
+    /// file when the declarations at hand are the stdlib's own. A body copied
+    /// out of one into the program (an interface default, a field default)
+    /// keeps its spans, and still means the stdlib's names (#3152).
+    stdlib_files: HashSet<u16>,
 }
 
 impl<'a> Scope<'a> {
-    pub fn new(decls: &[Decl], packages: &'a Packages) -> Scope<'a> {
-        let mut declared = HashSet::new();
+    /// The scope of `decls`, a program's or, with `decls_are_stdlib`, the
+    /// stdlib's own. The stdlib's declarations are filed as the stdlib's
+    /// either way, so `hex.Pq` written in base64.rk finds hex's `Pq` while
+    /// the stdlib is desugared (#3153).
+    pub fn new(decls: &[Decl], stdlib: &[Decl], packages: &'a Packages, decls_are_stdlib: bool) -> Scope<'a> {
+        let mut stdlib_files: HashSet<u16> = stdlib.iter().map(|d| d.span.file_id).collect();
+        if decls_are_stdlib {
+            stdlib_files.extend(decls.iter().map(|d| d.span.file_id));
+        }
+        let mut scope = Scope { packages, declared: HashSet::new(), stdlib_files };
         for decl in decls {
             let name = match &decl.kind {
                 DeclKind::Extern(e) => &e.name,
@@ -43,15 +58,37 @@ impl<'a> Scope<'a> {
                     None => continue,
                 },
             };
-            declared.insert((Owner::Program(packages.at(decl.span)), name.to_string()));
+            let key = scope.key(decl, name);
+            scope.declared.insert(key);
         }
-        Scope { packages, declared }
+        scope
     }
 
-    /// The key a declaration of the program (`stdlib` false) or the stdlib
-    /// files `name` under.
-    pub fn key(&self, decl: &Decl, stdlib: bool, name: &str) -> Key {
-        let owner = if stdlib { Owner::Stdlib } else { Owner::Program(self.packages.at(decl.span)) };
+    /// Whose names the code at `span` means: the stdlib's when the code was
+    /// copied out of it, else those of the package its file is in, or of
+    /// `package` for a span in no package's file.
+    pub fn owner_of(&self, span: Span, package: Option<PackageId>) -> Owner {
+        if self.stdlib_files.contains(&span.file_id) {
+            Owner::Stdlib
+        } else {
+            Owner::Program(self.packages.at(span).or(package))
+        }
+    }
+
+    /// [`Scope::type_at`] for code `from` writes. Code copied out of the
+    /// stdlib looks a name up in the stdlib alone: `Solo(v: 1)` in `hex.rk`
+    /// builds hex's `Solo`, whatever the program declares.
+    pub fn type_from(&self, from: Owner, path: &[String], ty: usize, has: impl Fn(&Key) -> bool) -> Option<Key> {
+        match from {
+            Owner::Program(at) => self.type_at(at, path, ty, has),
+            Owner::Stdlib => Some((Owner::Stdlib, path[ty].clone())).filter(|k| has(k)),
+        }
+    }
+
+    /// The key a declaration files `name` under: the stdlib's for one in a
+    /// stdlib file, else its package's.
+    pub fn key(&self, decl: &Decl, name: &str) -> Key {
+        let owner = self.owner_of(decl.span, None);
         (owner, name.rsplit('.').next().unwrap_or(name).to_string())
     }
 
