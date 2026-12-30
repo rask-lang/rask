@@ -41,10 +41,9 @@ use rask_ast::{
 /// elements, and past that they only grow the function.
 const REPEAT_UNROLLED_UP_TO: u32 = 16;
 
-/// What `emit_is_test` found out: whether the value matched, and for a
-/// flat `T? or E` leaf, the inner `T?` the payload binds out of, with `T`.
+/// What a passed `emit_is_test` leaves for binding: for a flat `T? or E`
+/// leaf, the inner `T?` the payload binds out of, with `T`.
 pub(super) struct PatternTest {
-    pub(super) matches: crate::LocalId,
     pub(super) flat_payload: Option<(crate::LocalId, MirType)>,
 }
 
@@ -2682,8 +2681,10 @@ impl<'a> MirLowerer<'a> {
             }
             let (val, val_ty) = self.lower_scrutinee(inner)?;
             let niche = self.option_niche(inner, &val_ty);
-            let test = self.emit_is_test(inner, &val, &val_ty, niche, pattern)?;
-            Ok((MirOperand::Local(test.matches), MirType::Bool))
+            let matches = self.collect_branch_test(|this, fail| {
+                this.emit_is_test(inner, &val, &val_ty, niche, pattern, fail).map(|_| ())
+            })?;
+            Ok((MirOperand::Local(matches), MirType::Bool))
         }
 
     fn lower_is_present(&mut self, inner: &Expr) -> Result<TypedOperand, LoweringError> {
@@ -6041,18 +6042,12 @@ impl<'a> MirLowerer<'a> {
             // `T or ErrEnum` routes to the err side (tag 1) instead of
             // falling through to 0 like the bare `pattern_tag` does — and a
             // variant of that error enum tests both layers.
-            let test = self.emit_is_test(expr, &val, &val_ty, niche, pattern)?;
-            let matches = test.matches;
-
             let then_block = self.builder.create_block();
             let else_block = self.builder.create_block();
             let merge_block = self.builder.create_block();
 
-            self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
-                cond: MirOperand::Local(matches),
-                then_block,
-                else_block,
-            }));
+            let test = self.emit_is_test(expr, &val, &val_ty, niche, pattern, else_block)?;
+            self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: then_block }));
 
             // Then block: bind payload, evaluate body
             self.builder.switch_to_block(then_block);
@@ -11665,9 +11660,10 @@ impl<'a> MirLowerer<'a> {
         val_ty: &MirType,
         niche: Option<i64>,
         pattern: &rask_ast::expr::Pattern,
+        fail: crate::BlockId,
     ) -> Result<PatternTest, LoweringError> {
         let checked = self.ctx.lookup_raw_type(scrutinee.id);
-        self.emit_is_test_typed(checked.as_deref(), val, val_ty, niche, pattern)
+        self.emit_is_test_typed(checked.as_deref(), val, val_ty, niche, pattern, fail)
     }
 
     /// `emit_is_test` for a value that isn't an expression, a struct's field,
@@ -11680,37 +11676,35 @@ impl<'a> MirLowerer<'a> {
         val_ty: &MirType,
         niche: Option<i64>,
         pattern: &rask_ast::expr::Pattern,
+        fail: crate::BlockId,
     ) -> Result<PatternTest, LoweringError> {
+        let unbound = PatternTest { flat_payload: None };
         // `n is 3`, `n is 1..5`, `n is MAX` on a plain value: no tag, just the
         // value compared. This used to fall through to the tag test, which
         // read a tag out of an integer and crashed.
         if !matches!(val_ty, MirType::Option(_) | MirType::Result { .. }) {
             if let Some(matches) = self.emit_value_matches(val, pattern)? {
-                return Ok(PatternTest { matches, flat_payload: None });
+                self.pass_or(matches, fail);
+                return Ok(unbound);
             }
         }
         // A tuple has no tag: its parts are the test. This fell through to
         // the tag test, which read a tag out of the tuple, so `t is (3, 10)`
         // was never true.
-        // A variant nested inside a variant can't be one flat expression: the
-        // inner tag means nothing until the outer one has passed, so it's
-        // tested with branches and the answer collected in a bool (#1645).
+        // A variant nested inside a variant: the inner tag means nothing
+        // until the outer one has passed (#1645).
         if matches!(pattern.kind, rask_ast::expr::PatternKind::Tuple(_))
             || (matches!(val_ty, MirType::Enum(_)) && self.has_nested_variant(pattern))
         {
-            let matches = self.collect_branch_test(|this, fail| {
-                this.emit_subpattern_test(val, val_ty, checked, pattern, fail)
-            })?;
-            return Ok(PatternTest { matches, flat_payload: None });
+            self.emit_subpattern_test(val, val_ty, checked, pattern, fail)?;
+            return Ok(unbound);
         }
         // A union member or a variant inside a `T or E`: the side tag, then
         // the member index, then the variant tag, each read only once the
         // one above it held.
         if let Some(path) = self.deep_result_path(pattern, val_ty) {
-            let matches = self.collect_branch_test(|this, fail| {
-                this.emit_result_path_test(val, val_ty, checked, &path, pattern, fail)
-            })?;
-            return Ok(PatternTest { matches, flat_payload: None });
+            self.emit_result_path_test(val, val_ty, checked, &path, pattern, fail)?;
+            return Ok(unbound);
         }
         let tag = self.emit_option_tag(val, niche);
         if let (MirType::Result { ok, .. }, Some(want)) = (val_ty, self.flat_leaf_named(pattern, val_ty)?) {
@@ -11720,20 +11714,20 @@ impl<'a> MirLowerer<'a> {
             };
             let (inner, leaf) = self.emit_flat_leaf(val, ok);
             let matches = self.emit_eq_const(leaf, want as i64);
-            return Ok(PatternTest { matches, flat_payload: Some((inner, payload_ty)) });
+            self.pass_or(matches, fail);
+            return Ok(PatternTest { flat_payload: Some((inner, payload_ty)) });
         }
         let expected = self.pattern_tag_in_type_context(pattern, val_ty)?;
-        let mut matches = self.emit_eq_const(tag, expected);
+        let matches = self.emit_eq_const(tag, expected);
+        self.pass_or(matches, fail);
         // A literal or range inside the variant's pattern has to match too:
-        // `s is Sq(0)` isn't true of every `Sq` (#1532). Reading a field of a
-        // variant the value doesn't hold reads payload bytes nobody uses, and
-        // the tag test already says no.
+        // `s is Sq(0)` isn't true of every `Sq` (#1532).
         for (field, wanted) in self.tested_variant_fields(val, val_ty, checked, pattern) {
             if let Some(ok) = self.emit_value_matches(&field, &wanted)? {
-                matches = self.emit_and(matches, ok);
+                self.pass_or(ok, fail);
             }
         }
-        Ok(PatternTest { matches, flat_payload: None })
+        Ok(unbound)
     }
 
     /// Run a test that branches to `fail` when it doesn't hold, and collect
@@ -15139,15 +15133,7 @@ impl<'a> MirLowerer<'a> {
         }
         let niche = self.option_niche(scrutinee, &val_ty);
         let is_niche = niche.is_some();
-        let test = self.emit_is_test(scrutinee, &val, &val_ty, niche, pattern)?;
-        let bind_block = self.builder.create_block();
-        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
-            cond: MirOperand::Local(test.matches),
-            then_block: bind_block,
-            else_block: on_false,
-        }));
-
-        self.builder.switch_to_block(bind_block);
+        let test = self.emit_is_test(scrutinee, &val, &val_ty, niche, pattern, on_false)?;
         let payload_ty = self.tested_bind_type(scrutinee, pattern, &val_ty, is_niche)?;
         self.bind_tested_pattern(&test, pattern, scrutinee, val, payload_ty, is_niche, &val_ty);
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: on_true }));
