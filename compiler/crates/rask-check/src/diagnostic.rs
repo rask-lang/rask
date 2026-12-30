@@ -901,7 +901,7 @@ impl ToDiagnostic for crate::TypeError {
                      surfacing later as a missing function during codegen"
                 )
             }
-            NotDisplayable { ty, debug_only, is_wrapper, interpolated, fallible_text, span } => {
+            NotDisplayable { ty, debug_only, is_wrapper, interpolated, fallible_text, type_param, span } => {
                 let site = if *interpolated { "this placeholder" } else { "this call" };
                 let mut diag = Diagnostic::error(format!(
                     "`{}` does not implement `Displayable`",
@@ -935,6 +935,13 @@ impl ToDiagnostic for crate::TypeError {
                             "supply the missing case — `{value ?? \"none\"}` — or narrow \
                              first with `if value? as v { … }`",
                         );
+                } else if *type_param {
+                    diag = diag
+                        .with_note(format!(
+                            "a generic body is checked with `{ty}`'s bounds, and none of them \
+                             renders it, so some `{ty}` this is called with may not [std.fmt/D4]"
+                        ))
+                        .with_fix(format!("bound it: `<{ty}: Displayable>`, or show it with `{{value:debug}}`"));
                 } else if let Some(m) = fallible_text {
                     diag = diag
                         .with_note(format!(
@@ -2550,6 +2557,42 @@ impl ToDiagnostic for crate::TypeError {
                 .with_why("`Error` is the interface every error type implements, and `any Error` is the erased form holding one. Neither has variants of its own — the variants belong to the concrete error enum")
             }
 
+            ExpectTextMisuse { why, span } => {
+                use crate::checker::ExpectTextMisuse as M;
+                let (label, fix, why_text) = match why {
+                    M::NotLiteral => (
+                        "not a plain literal",
+                        "write the text as a literal with no `{…}` holes (`r#\"…\"#` holds braces and quotes), or leave the argument out and run `rask test --update` to have it written",
+                        "`rask test --update` writes the actual text into this argument, so it has to be a literal the runner can replace (std.testing/T24)",
+                    ),
+                    M::AsValue => (
+                        "named here without a call",
+                        "call it where the check happens: `expect_text(text, \"…\")`",
+                        "each call is a place in the source the test runner rewrites, so it can't be passed around (std.testing/T24)",
+                    ),
+                    M::OutsideTest => (
+                        "not in a test block's body",
+                        "move the call into the `test` block, and have the helper return the text it would check",
+                        "the runner writes one literal per call and reports calls by test, so a call belongs to one runtime test (std.testing/T25)",
+                    ),
+                    M::InLoop => (
+                        "inside a loop",
+                        "collect the texts in the loop and check them once after it, joined with `\"\\n\"`",
+                        "one call's literal holds one text, and a loop would run the call with several (std.testing/T25)",
+                    ),
+                    M::InClosure => (
+                        "inside a closure or task",
+                        "return the text from the closure and check it in the test body",
+                        "one call's literal holds one text, and a closure or task can run any number of times (std.testing/T25)",
+                    ),
+                };
+                Diagnostic::error(why.message())
+                    .with_code("E1026")
+                    .with_primary(*span, label)
+                    .with_fix(fix)
+                    .with_why(why_text)
+            }
+
             InterfaceCalled { name, span } => {
                 let fix = if name == "Error" {
                     "declare the error you mean and return that: `enum TooBig { Over(i32) }`, then `return TooBig.Over(n)`".to_string()
@@ -2879,7 +2922,16 @@ impl ToDiagnostic for crate::TypeError {
                 .with_why("two conformances of one interface can each have a `{method}`, and a call picks one by its arguments (type.generics/GT7). These take the same arguments, so `x.{method}(…)` has nothing to pick by. This is about the name, not about who owns the type or the interface: there is no orphan rule [type.generics/MN3]".replace("{method}", method))
             }
 
-            DuplicateMethod { ty, method, first, span } => {
+            DuplicateMethod { method, first, meets_at: Some(at), span, .. } => {
+                Diagnostic::error(format!("`{}` is defined twice for `{}`", method, at))
+                    .with_code("E0898")
+                    .with_primary(*span, format!("this block's `{}` fits `{}`", method, at))
+                    .with_secondary(*first, "and so does this one")
+                    .with_fix(format!("keep one `{method}` for `{at}`: delete one, or give one block a header `{at}` doesn't fit", method = method, at = at))
+                    .with_why("blocks with different headers can each define a method only while no instance fits both; one that fits both has two bodies under one name, and a call took whichever block it found first [type.generics/MN2]")
+            }
+
+            DuplicateMethod { ty, method, first, meets_at: None, span } => {
                 Diagnostic::error(format!("`{}` already defines `{}`", ty, method))
                     .with_code("E0898")
                     .with_primary(*span, "defined again here")

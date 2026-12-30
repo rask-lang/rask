@@ -2074,9 +2074,15 @@ impl TypeChecker {
                 } else {
                     enum_path.rsplit('.').next().unwrap_or(enum_path)
                 };
+                // `json.JsonError.Refused { … }` is the module's enum even
+                // where the program declares a `JsonError` (#2758).
+                let module_enum = name.split_once('.').and_then(|(module, rest)| {
+                    let (enum_member, _) = rest.rsplit_once('.')?;
+                    self.types.module_type_id(module, enum_member)
+                });
                 // The value's type is the enum, not the variant, so methods
                 // declared via `extend Enum` resolve.
-                if let Some(type_id) = self.types.get_type_id(enum_name) {
+                if let Some(type_id) = module_enum.or_else(|| self.types.get_type_id(enum_name)) {
                     let variant_types = match self.types.get(type_id) {
                         Some(TypeDef::Enum { variants, .. }) => variants.iter()
                             .find(|(v, _)| v == variant_name)
@@ -4015,6 +4021,10 @@ impl TypeChecker {
                 // std.fmt/D3/D4 on `print(x)` comes from the desugar pass, which
                 // rewrites each argument to `x.to_string()` — the same shape
                 // `{x}` becomes. Nothing to check here (#772).
+                if name == "expect_text" {
+                    self.check_expect_text_call(args, span);
+                    return Type::Unit;
+                }
                 for arg in args {
                     let ty = self.infer_expr(&arg.expr);
                     if name == "drop" {
@@ -4530,10 +4540,36 @@ impl TypeChecker {
         }
     }
 
+    /// `expect_text(text)` or `expect_text(text, "…")` (std.testing/T21,
+    /// T24): a string, then a literal the test runner can rewrite.
+    fn check_expect_text_call(&mut self, args: &[rask_ast::expr::CallArg], span: Span) {
+        if args.is_empty() || args.len() > 2 {
+            self.errors.push(TypeError::ArityMismatch { expected: 2, found: args.len(), span });
+        }
+        if let Some(text) = args.first() {
+            let ty = self.infer_expr(&text.expr);
+            if let Err(e) = self.unify(&Type::String, &ty, text.expr.span) {
+                self.errors.push(e);
+            }
+        }
+        if let Some(expected) = args.get(1) {
+            if !matches!(expected.expr.kind, ExprKind::String(_)) {
+                self.errors.push(TypeError::ExpectTextMisuse {
+                    why: super::errors::ExpectTextMisuse::NotLiteral,
+                    span: expected.expr.span,
+                });
+            }
+            self.infer_expr(&expected.expr);
+        }
+        for extra in args.iter().skip(2) {
+            self.infer_expr(&extra.expr);
+        }
+    }
+
     pub(super) fn is_builtin_function(&self, name: &str) -> bool {
         matches!(name, "println" | "print" | "panic" | "todo" | "unreachable"
             | "assert" | "debug" | "format"
-            | "skip" | "expect_fail" | "drop")
+            | "skip" | "expect_fail" | "expect_text" | "drop")
     }
 
 
@@ -7535,8 +7571,14 @@ impl TypeChecker {
             }
             _ if self.note_value_arm(reach, &arm.pattern, span) => {}
             PatternKind::Ident(n) => {
-                let tag = n.rsplit('.').next().unwrap_or(n).to_string();
-                if !reach.tags.insert(tag) {
+                // On an `A or B` scrutinee the checker has said which enum the
+                // arm names, and `A.X` and `B.X` are different values (#2757).
+                let variant = n.rsplit('.').next().unwrap_or(n).to_string();
+                let enum_id = match self.pattern_targets.get(&arm.pattern.id) {
+                    Some(rask_types::PatternTarget::Variant { enum_id, .. }) => Some(*enum_id),
+                    _ => None,
+                };
+                if !reach.tags.insert((enum_id, variant)) {
                     self.errors.push(TypeError::UnreachableArm { earlier: n.clone(), span });
                 }
             }
@@ -10310,8 +10352,9 @@ impl TypeChecker {
 struct ArmReach {
     /// The catch-all that closed the match, as written.
     closed_by: Option<String>,
-    /// Variants tested by a bare, unguarded arm.
-    tags: std::collections::HashSet<String>,
+    /// Variants tested by a bare, unguarded arm, with their enum when the
+    /// scrutinee is a `T or E` and the arm could name either side's.
+    tags: std::collections::HashSet<(Option<rask_types::TypeId>, String)>,
     /// Literals and constants tested by an unguarded arm: the value when it's
     /// known, and the pattern as written.
     values: Vec<(Option<rask_ast::expr::Literal>, String)>,
