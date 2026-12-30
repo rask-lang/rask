@@ -1983,7 +1983,7 @@ impl ToDiagnostic for crate::TypeError {
 
             StagedNotCloneable { name, payload, span } => {
                 Diagnostic::error(format!("`staged()` needs a payload it can copy, and `{}` can't be cloned", payload))
-                    .with_code("E1031")
+                    .with_code("E1033")
                     .with_primary(*span, format!("this would work on a copy of `{}`'s payload", name))
                     .with_help(format!("use `with {}.write() as …`, which edits the payload where it sits", name))
                     .with_fix(format!("with {}.write() as …", name))

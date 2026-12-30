@@ -31,13 +31,13 @@ struct Plain {
 
 func main() {
     let w = Shared.mutex(World(nodes: Rack.new(), tick: 0))
-    // ERROR: a `Rack` can't be cloned [E1031]
+    // ERROR: a `Rack` can't be cloned [E1033]
     with w.staged() as x {
         x.tick += 1
     }
     let c = Shared.mutex(Conn(id: 1))
     ensure c.take().close()
-    // ERROR: nor can a resource [E1031]
+    // ERROR: nor can a resource [E1033]
     with c.staged() as k {
         k.id = 2
     }
