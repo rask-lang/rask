@@ -1637,7 +1637,14 @@ impl<'a> Printer<'a> {
                 // …`, which the parser rejects — and a formatter that emits
                 // something it can't read back is worse than a verbose one.
                 let inlinable = |stmts: &[Stmt]| stmts.len() == 1 && matches!(stmts[0].kind, StmtKind::Expr(_));
-                self.format_ensure_part(body, inlinable(body));
+                // A body that is itself a `catch` expression keeps its braces:
+                // inline, the parser reads that `catch` as the ensure's
+                // handler, and parentheses leave no node to print.
+                let body_is_catch = matches!(
+                    body.as_slice(),
+                    [Stmt { kind: StmtKind::Expr(e), .. }] if matches!(e.kind, ExprKind::Catch { .. })
+                );
+                self.format_ensure_part(body, inlinable(body) && !body_is_catch);
                 if let Some((param, handler)) = catch_handler {
                     self.emit(" catch ");
                     self.emit(param);

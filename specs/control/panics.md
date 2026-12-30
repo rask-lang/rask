@@ -166,7 +166,7 @@ Resolves the panic open question in `determinism`.
 |------|------|----------|
 | Panic in ensure body during normal block exit | E1–E2 | Task dies with that panic; remaining ensures run |
 | Panic in ensure body during unwind | E3 | Contained, reported as secondary; original panic wins |
-| Panic in `else \|e\|` handler | E1 | Same as ensure-body panic |
+| Panic in `catch e =>` handler | E1 | Same as ensure-body panic |
 | Panic while holding nested `with` bindings (`with v[i] as a, v[j] as b`) | U3 | Both accesses released |
 | Task parked on I/O while holding a lock | LK4 | Not a death — lock stays held, waiters wait until the task resumes and exits |
 | Task cancelled while parked holding a lock | LK4 | Task wakes; the pending I/O returns `Cancelled` as an error value; the block exits through normal control flow and releases the lock — no unwind, writes kept |

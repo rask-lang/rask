@@ -3799,8 +3799,22 @@ impl Parser {
             (c.binder, handler)
         });
         if catch_handler.is_none() && self.check(&TokenKind::Else) {
+            let span = self.current().span;
+            // Step over the old handler, braces included: recovery stops at the
+            // first `}`, and the handler's own would end the function there.
+            let mut depth = 0usize;
+            while !self.at_end() {
+                match self.current_kind() {
+                    TokenKind::Newline if depth == 0 => break,
+                    TokenKind::RBrace if depth == 0 => break,
+                    TokenKind::LBrace => depth += 1,
+                    TokenKind::RBrace => depth -= 1,
+                    _ => {}
+                }
+                self.advance();
+            }
             return Err(ParseError {
-                span: self.current().span,
+                span,
                 message: "an ensure's error handler is written `catch e => …`".to_string(),
                 hint: Some("write `ensure f.close() catch e => log(e)`, or `catch _ => …` to drop the error".to_string()),
                 why: Some(

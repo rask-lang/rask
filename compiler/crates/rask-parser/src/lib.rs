@@ -110,6 +110,7 @@ mod tests {
 
         let err = parse_body_err("ensure f.close() else |e| { log(e) }");
         assert!(err.errors[0].message.contains("catch e =>"), "{:?}", err.errors);
+        assert_eq!(err.errors.len(), 1, "the old handler's braces end the function: {:?}", err.errors);
     }
 
     #[test]
