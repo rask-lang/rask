@@ -167,12 +167,11 @@ impl TypeChecker {
     /// still in the shape the source wrote (`UnresolvedGeneric`), so both spell
     /// the same container.
     pub(super) fn first_type_arg(&self, ty: &Type, container: &str) -> Option<Type> {
-        let (name, args) = match ty {
-            Type::Generic { base, args } => (self.types.type_name(*base), args.as_slice()),
-            Type::UnresolvedGeneric { name, args } => (name.clone(), args.as_slice()),
+        let args = match ty {
+            Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => args.as_slice(),
             _ => return None,
         };
-        if name != container {
+        if self.types.builtin_generic_name(ty).as_deref() != Some(container) {
             return None;
         }
         match args.first() {
@@ -1068,7 +1067,7 @@ impl TypeChecker {
             }
         }
 
-        if super::receiver_name(&ty, &self.types).is_some_and(|n| super::TypeTable::is_obligation_container(&n)) {
+        if self.types.is_obligation_container(&ty) {
             self.pending_element_uses.push((span, ty.clone(), method.clone()));
         }
 
@@ -1371,13 +1370,10 @@ impl TypeChecker {
             if !is_debug && !self.is_displayable(&ty) {
                 let debug_only = match &ty {
                     Type::Tuple(_) | Type::Array { .. } | Type::SimdVector { .. } | Type::Bytes => true,
-                    Type::Generic { base, .. } => {
-                        matches!(self.types.type_name(*base).as_str(), "Vec" | "Map" | "Set" | "Rack")
-                    }
-                    Type::UnresolvedGeneric { name, .. } => {
-                        matches!(name.as_str(), "Vec" | "Map" | "Set" | "Rack")
-                    }
-                    _ => false,
+                    _ => matches!(
+                        self.types.builtin_generic_name(&ty).as_deref(),
+                        Some("Vec" | "Map" | "Set" | "Rack")
+                    ),
                 };
                 return Err(TypeError::NotDisplayable {
                     ty: self.render_type(&ty),

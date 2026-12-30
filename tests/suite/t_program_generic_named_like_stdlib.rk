@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A program's own generic struct named like a stdlib or compiler-provided
+// type is the program's type. `Rack.new<Pair>()` used to call the stdlib's
+// rack constructor, so `T` was never filled in and the program's fields were
+// read at the wrong offsets; a `Heap<T>` return type meant the built-in box,
+// and a `Heap<T>` field was boxed on store and the box never freed (#2872).
+// `Thread.spawn()` on a program's `Thread` was told it takes a block (#2936).
+
+struct Pair { a: i64, b: i64, c: i64 }
+
+struct Rack<T> { items: Vec<T> }
+extend Rack<T> {
+    func new() -> Rack<T> { return Rack(items: Vec.new()) }
+    func add(mutate self, take x: T) { self.items.push(x) }
+}
+
+struct Random<T> { items: Vec<T>, seed: i64 }
+extend Random<T> {
+    func seeded(n: i64) -> Random<T> { return Random(items: Vec.new(), seed: n) }
+}
+
+struct Heap<T> { items: Vec<T>, tag: i64 }
+extend Heap<T> {
+    func make(n: i64) -> Heap<T> { return Heap(items: Vec.new(), tag: n) }
+    func count(self) -> usize { return self.items.len() }
+}
+
+struct Thread<T> { items: Vec<T> }
+extend Thread<T> {
+    func spawn() -> Thread<T> { return Thread(items: Vec.new()) }
+}
+
+struct Holder { n: i64, h: Heap<Pair>, m: i64 }
+
+enum Tree {
+    Node(Heap<string>, i64)
+    Leaf
+}
+
+test "a program's Rack<T> lays out a wide T" {
+    mut r = Rack.new<Pair>()
+    r.add(Pair(a: 1, b: 2, c: 3))
+    r.add(Pair(a: 4, b: 5, c: 6))
+    assert r.items[1].a == 4
+    assert r.items[1].c == 6
+    assert r.items[0].b == 2
+}
+
+test "a program's Rack<string> holds strings" {
+    mut r: Rack<string> = Rack.new()
+    r.add("one")
+    r.add("two")
+    assert r.items[0] == "one"
+    assert r.items[1] == "two"
+}
+
+test "a program's Random<T> is called like any program type" {
+    let r = Random<Pair>.seeded(7)
+    assert r.seed == 7
+    assert r.items.len() == 0
+}
+
+test "a program's Heap<T> as a return type" {
+    let h: Heap<string> = Heap.make(5)
+    assert h.tag == 5
+    assert h.count() == 0
+}
+
+test "a program's Heap<T> in a struct field" {
+    mut hp = Heap<Pair>(items: Vec.new(), tag: 7)
+    hp.items.push(Pair(a: 1, b: 2, c: 3))
+    let hold = Holder(n: 1, h: hp, m: 2)
+    assert hold.h.tag == 7
+    assert hold.h.items[0].c == 3
+    assert hold.m == 2
+}
+
+test "a program's Heap<T> in an enum payload" {
+    mut hp = Heap<string>(items: Vec.new(), tag: 9)
+    hp.items.push("x")
+    let t = Tree.Node(hp, 5)
+    match t {
+        Tree.Node(h, k) => {
+            assert h.tag == 9
+            assert h.items[0] == "x"
+            assert k == 5
+        }
+        Tree.Leaf => assert false
+    }
+}
+
+test "a program's Thread<T> may have a static spawn" {
+    let t = Thread<i64>.spawn()
+    assert t.items.len() == 0
+}

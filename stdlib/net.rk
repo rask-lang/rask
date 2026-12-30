@@ -10,7 +10,7 @@ extend net {
         if !net.resolves(addr) {
             return IoError.Other("could not resolve {addr}")
         }
-        if net.listen_handle(addr) is TcpListener as l {
+        if net.listen_handle(addr)? as l {
             return l
         }
         return IoError.last_os_error()
@@ -30,10 +30,10 @@ extend net {
             return IoError.Other("could not resolve {addr}")
         }
         if within? as limit {
-            if net.connect_within_handle(addr, net.limit_nanos(limit)) is TcpConnection as c {
+            if net.connect_within_handle(addr, net.limit_nanos(limit))? as c {
                 return c
             }
-        } else if net.connect_handle(addr) is TcpConnection as c {
+        } else if net.connect_handle(addr)? as c {
             return c
         }
         return IoError.last_os_error()
@@ -134,7 +134,7 @@ public struct TcpListener { }
 extend TcpListener {
     /// Accept an incoming TCP connection.
     public func accept(self) -> TcpConnection or IoError {
-        if self.accept_handle() is TcpConnection as c {
+        if self.accept_handle()? as c {
             return c
         }
         return IoError.last_os_error()
@@ -157,7 +157,7 @@ extend TcpListener {
 
     /// A second handle on the same socket, closed on its own (N9).
     public func dup(self) -> TcpListener or IoError {
-        if self.dup_handle() is TcpListener as d {
+        if self.dup_handle()? as d {
             return d
         }
         return IoError.last_os_error()
@@ -295,7 +295,7 @@ extend TcpConnection {
 
     /// A second handle on the same socket, closed on its own (N9).
     public func dup(self) -> TcpConnection or IoError {
-        if self.dup_handle() is TcpConnection as d {
+        if self.dup_handle()? as d {
             return d
         }
         return IoError.last_os_error()
@@ -345,7 +345,7 @@ extend net {
         if !net.resolves(addr) {
             return IoError.Other("could not resolve {addr}")
         }
-        if net.udp_bind_handle(addr) is UdpSocket as s {
+        if net.udp_bind_handle(addr)? as s {
             return s
         }
         return IoError.last_os_error()

@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A nominal type's methods are its own, like a struct's. The receiver check
+// looked them up as if they were stdlib methods of the wrapped type, found
+// nothing and took every one as borrowing `self`. So a method that replaces
+// `self` could be called on a read-only parameter or a `let`, and it freed
+// the caller's vector out from under it.
+
+type Stack = Vec<string>
+
+extend Stack {
+    func reset(self) {
+        self = Stack(Vec.from(["fresh"]))
+    }
+
+    func clear_all(mutate self) {
+        self = Stack(Vec.new())
+    }
+}
+
+func look(s: Stack) {
+    // ERROR: `s` is a read-only parameter, and `reset` replaces `self` [E0321]
+    s.reset()
+}
+
+func main() {
+    let s = Stack(Vec.from(["a"]))
+    look(s)
+    // ERROR: `s` is a `let`, and `clear_all` is `mutate self` [E0302]
+    s.clear_all()
+    println("{s.value.len()}")
+}

@@ -369,7 +369,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 )
             }
 
-            FieldViewStored { into, path, root, field_ty, bound, kept } => {
+            FieldViewStored { into, path, root, field_ty, bound, kept, owed } => {
                 use crate::check::error::{KeptWhole, Sink};
                 // The value as written at the store: the field read, or the
                 // name that holds the view.
@@ -419,8 +419,19 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 // Why `root` can't give the field up, as a note, and what to
                 // do about it when that beats a clone.
                 let field = path.rsplit('.').next().unwrap_or(path);
+                // A payload that has to be consumed can't be cloned, and
+                // moved out it leaves a box that can't be dropped: it belongs
+                // somewhere that hands it back, whoever holds the box.
+                let kept = match (kept, owed) {
+                    (Some(KeptWhole::Heap), Some(ty)) => Some(KeptWhole::HeapResource { ty: ty.clone() }),
+                    (kept, _) => kept.clone(),
+                };
                 let kept_note = kept.as_ref().and_then(|k| kept_whole_note(k, root, path));
-                let kept_fix = matches!(kept, Some(KeptWhole::Mutate)).then(|| {
+                let kept_fix = owed.as_ref().map(|ty| {
+                    let opt = if ty.contains(' ') { format!("({ty})?") } else { format!("{ty}?") };
+                    format!("keep the `{ty}` in a `{opt}`, a `Vec` or a `Rack` instead of a `Heap`")
+                });
+                let kept_fix = kept_fix.or_else(|| matches!(kept, Some(KeptWhole::Mutate)).then(|| {
                     // A destructure's names are views a refill would
                     // free, so the swap always binds with its own `let`.
                     // A payload (`State.Running(job)`) has no field to
@@ -431,7 +442,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     } else {
                         format!("swap a replacement in: `let {name} = {path}`, then `{path} = …`, and hand on `{name}`")
                     }
-                });
+                }));
                 // `*hb.clone()` clones the box, not what it holds.
                 let copy = if path.starts_with('*') { format!("({path}).clone()") } else { format!("{path}.clone()") };
                 // A `Heap` payload leaves its box by a move, and a resource
@@ -1775,6 +1786,33 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 )
             }
 
+            UnnamedLeaksEarly { type_name, on_try: false, .. } => {
+                Diagnostic::error(format!("this `{}` leaks when the code leaves before it's finished", type_name))
+                    .with_code("E1031")
+                    .with_primary(
+                        self.span,
+                        format!("a `return`, `break` or `continue` inside this leaves before anything takes the `{}`", type_name),
+                    )
+                    .with_fix("work that value out first with `let`, before the resource is made, then build the value or make the call")
+                    .with_why(
+                        "a resource has to be consumed on every way out of the scope, and leaving from the middle of building it is one of them",
+                    )
+            }
+
+            UnnamedLeaksEarly { type_name, made_at, on_try: true } => {
+                Diagnostic::error(format!("this `{}` would leak if this fails", type_name))
+                    .with_code("E1031")
+                    .with_primary(
+                        self.span,
+                        format!("the error leaves the function here, before anything takes the `{}`", type_name),
+                    )
+                    .with_secondary(*made_at, format!("the `{}` is made here", type_name))
+                    .with_fix("run the `try` first: bind its result with `let` before the resource is made, then build the value or make the call")
+                    .with_why(
+                        "a resource has to be consumed on every way out of the scope, and `try` is one of them",
+                    )
+            }
+
             ResourceCommitDeferred { name, acquired_at, consume } => {
                 Diagnostic::error(format!("`{}` has no cleanup committed yet", name))
                     .with_code("E0882")
@@ -2759,6 +2797,9 @@ fn kept_whole_note(kept: &crate::check::error::KeptWhole, root: &str, path: &str
              `take self` methods take it apart"
         ),
         KeptWhole::Heap => format!("`{root}` is a `Heap`: its payload moves out only by `mut x = *{root}`"),
+        KeptWhole::HeapResource { ty } => format!(
+            "`{root}` is a `Heap` of `{ty}`, which has to be consumed, and nothing takes a value back out of a `Heap`"
+        ),
         KeptWhole::Other => return None,
     })
 }

@@ -128,6 +128,19 @@ impl ToDiagnostic for crate::ResolveError {
                     .with_why("the else branch runs when the test failed, so the name it would have bound has no value there")
             }
 
+            BoundInsideUnsafe { name, unsafe_span, test } => {
+                let fixed = match test {
+                    crate::error::UnsafeTest::Present => format!("`(unsafe …)? as {name}`"),
+                    crate::error::UnsafeTest::Pattern => "`(unsafe …) is …`".to_string(),
+                };
+                Diagnostic::error(format!("`{name}` is bound inside the `unsafe`, so it ends there"))
+                    .with_code("E1032")
+                    .with_primary(self.span, format!("`{name}` isn't visible here"))
+                    .with_secondary(*unsafe_span, format!("this `unsafe` covers the whole test, the binding of `{name}` included"))
+                    .with_fix(format!("put the `unsafe` and the value it reads in parentheses, so the binding is outside it: {fixed}"))
+                    .with_why("`unsafe e` means `unsafe { e }`, so it takes everything after it, the binding too, and a name bound inside a block ends with the block")
+            }
+
             DuplicateTest { kind, name, previous } => {
                 Diagnostic::error(format!("two {kind}s named \"{name}\""))
                     .with_code("E0217")

@@ -204,6 +204,7 @@ fn build(id: crate::FuncId, owned: &[(String, Release, MirType)]) -> MirFunction
         cleanup_copies: Default::default(),
         linear_locals: Default::default(),
         empty_values: Default::default(),
+        part_variants: Default::default(),
         views: Default::default(),
         with_values: Default::default(),
         holds: Default::default(),

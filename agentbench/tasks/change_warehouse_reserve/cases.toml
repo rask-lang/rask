@@ -1,0 +1,2529 @@
+[[visible]]
+input = """
+item bolt 2 dry
+item milk 3 cold
+bin A01 A dry 100
+bin A02 A dry 60
+bin C01 C cold 90
+receive bolt 30 A01
+receive bolt 20 A02
+receive milk 10 C01
+receive milk 5 A01
+order o1 bolt:40 milk:4
+stock bolt
+order o2 bolt:20
+orders
+move bolt 15 A01 A02
+receive bolt 10 A02
+cancel o1
+orders
+ship o2
+ship o1
+count A02 bolt 0
+history bolt
+low 50
+zones
+"""
+output = """
+error: milk is cold, bin A01 is dry
+reserved o1
+bolt total=50 reserved=40 bins=A01:30,A02:20
+o1 reserved bolt:40,milk:4
+o2 waiting bolt:20 (short 10 bolt)
+error: bin A01 holds only 0 bolt
+reserved o2
+o1 cancelled bolt:40,milk:4
+o2 reserved bolt:20
+shipped o2
+  pick A02 bolt 20
+error: order o1 is cancelled
+adjusted A02 bolt 10 -> 0
+history bolt
+  received 30 into A01
+  received 20 into A02
+  received 10 into A02
+  picked 20 from A02 for o2
+  counted 0 in A02 (was 10)
+low bolt 30
+low milk 10
+zone A bins=2 load=60/160 fill=37%
+zone C bins=1 load=30/90 fill=33%"""
+
+[[visible]]
+input = """
+item gear 1 dry
+item tape 1 dry
+item seal 7 dry
+item pipe 2 dry
+item cheese 1 cold
+item nut 3 dry
+bin A08 A cold 300
+bin C14 C dry 500
+bin A03 A dry 100
+bin B11 B dry 500
+bin A17 A cold 500
+bin C23 C dry 300
+bin C25 C dry 500
+bin A28 A cold 200
+count A17 gear 17
+stock tape
+order o1 tape:5
+history seal
+order o1 gear:2 gear:10
+count C14 nut 12
+receive seal 10 C23
+order o3 cheese:10
+receive cheese 3 A08
+cancel o3
+receive gear 23 A17
+receive pipe 15 A28
+stock tape
+receive tape 20 C23
+order o4 pipe:5
+low 4
+low 16
+move gear 2 A17 B11
+bins B
+receive cheese 14 A03
+count A01 nut -1
+order o5 tape:3
+count A17 seal 6
+receive seal 13 C25
+order o6 cheese:1
+receive nut 21 B11
+order o7 gear:11 nut:10
+orders
+order o8 nut:4 cheese:2
+move tape 5 A08 A08
+count C23 tape 9
+order o9 gear:4 cheese:5
+receive gear 4 A03
+order o10 pipe:10
+move gear 14 A17 C25
+bins D
+receive cheese 8 C25
+receive gear 25 B11
+item x 0 dry
+receive cheese 1 A08
+receive nut 8 C25
+orders
+count A01 nut -1
+receive seal 2 C25
+order o11 seal:9 gear:8 nut:3
+order o12 cheese:2
+receive pipe 14 C23
+ship o7
+bin Q1 Q warm 10
+receive gear 19 A17
+ship o10
+order o13 gear:4 pipe:7
+orders
+orders
+move seal 6 A17 A03
+stock tape
+order o14 cheese:1 pipe:4 pipe:10
+receive gear 11 A17
+receive pipe 24 A03
+move seal 2 A17 A03
+"""
+output = """
+error: gear is dry, bin A17 is cold
+tape total=0 reserved=0 bins=-
+history seal empty
+error: order o1 already exists
+adjusted C14 nut 0 -> 12
+error: gear is dry, bin A17 is cold
+error: pipe is dry, bin A28 is cold
+tape total=0 reserved=0 bins=-
+reserved o1
+low cheese 3
+low gear 0
+low pipe 0
+low cheese 3
+low gear 0
+low nut 12
+low pipe 0
+low seal 10
+low tape 15
+error: bin A17 holds only 0 gear
+B11 zone=B dry load=0/500 skus=0
+error: cheese is cold, bin A03 is dry
+error: bad arguments to count
+reserved o5
+error: seal is dry, bin A17 is cold
+reserved o6
+o1 reserved tape:5
+o3 cancelled cheese:10
+o4 waiting pipe:5 (short 5 pipe)
+o5 reserved tape:3
+o6 reserved cheese:1
+o7 waiting gear:11,nut:10 (short 11 gear)
+reserved o8
+error: move needs two different bins
+adjusted C23 tape 20 -> 9
+error: bin A17 holds only 0 gear
+no bins
+error: cheese is cold, bin C25 is dry
+reserved o7
+error: bad arguments to item
+o1 reserved tape:5
+o3 cancelled cheese:10
+o4 waiting pipe:5 (short 5 pipe)
+o5 reserved tape:3
+o6 reserved cheese:1
+o7 reserved gear:11,nut:10
+o8 reserved nut:4,cheese:2
+o9 waiting gear:4,cheese:5 (short 4 cheese)
+o10 waiting pipe:10 (short 10 pipe)
+error: bad arguments to count
+reserved o11
+reserved o4
+shipped o7
+  pick A03 gear 4
+  pick B11 gear 7
+  pick B11 nut 10
+error: bad arguments to bin
+error: gear is dry, bin A17 is cold
+error: order o10 is waiting
+reserved o13
+o1 reserved tape:5
+o3 cancelled cheese:10
+o4 reserved pipe:5
+o5 reserved tape:3
+o6 reserved cheese:1
+o7 shipped gear:11,nut:10
+o8 reserved nut:4,cheese:2
+o9 waiting gear:4,cheese:5 (short 4 cheese)
+o10 waiting pipe:10 (short 8 pipe)
+o11 reserved seal:9,gear:8,nut:3
+o12 waiting cheese:2 (short 1 cheese)
+o13 reserved gear:4,pipe:7
+o1 reserved tape:5
+o3 cancelled cheese:10
+o4 reserved pipe:5
+o5 reserved tape:3
+o6 reserved cheese:1
+o7 shipped gear:11,nut:10
+o8 reserved nut:4,cheese:2
+o9 waiting gear:4,cheese:5 (short 4 cheese)
+o10 waiting pipe:10 (short 8 pipe)
+o11 reserved seal:9,gear:8,nut:3
+o12 waiting cheese:2 (short 1 cheese)
+o13 reserved gear:4,pipe:7
+error: bin A17 holds only 0 seal
+tape total=9 reserved=8 bins=C23:9
+error: gear is dry, bin A17 is cold
+reserved o10
+reserved o14
+error: bin A17 holds only 0 seal"""
+
+[[hidden]]
+input = """
+"""
+output = """
+"""
+
+[[hidden]]
+input = """
+item bolt 4 dry
+item fish 4 cold
+item pipe 2 dry
+item rope 2 dry
+item tape 8 dry
+item milk 4 cold
+bin B25 B dry 100
+bin B14 B dry 100
+bin B29 B dry 500
+bin A26 A dry 300
+bin A02 A dry 100
+bin B07 B dry 300
+bin A25 A dry 500
+bin B16 B dry 100
+stock fish
+order o1 rope:6
+orders
+order o2 pipe:1 fish:2 fish:4
+ship o1
+receive fish 3 B25
+order o3 milk:10
+receive milk 5 B14
+low x
+order o4 milk:6 tape:2 rope:6
+cancel o3
+zones
+receive rope 12 Z99
+receive rope 3 B25
+ship o4
+order o5 fish:7
+receive rope 13 B16
+ship o2
+stock bolt
+cancel o2
+ship o4
+order o6 rope:8 tape:9 fish:9
+ship
+order o7 milk:4
+receive fish 3 A26
+ship o4
+receive pipe 4 A26
+receive bolt 22 A25
+order o8 bolt:5
+order o9 tape:12 tape:8 rope:1
+ship o8
+move milk 10 B16 B16
+move milk 5 B14 A26
+receive pipe 2 B29
+receive pipe 3 B25
+receive pipe 25 A02
+receive bolt
+receive pipe 3 B25
+receive ghost 22 A25
+ship o3
+receive fish 15 B14
+history tape
+orders
+receive bolt 16 A26
+receive milk 12 B16
+history bolt
+count B16 milk 10
+zones
+receive tape 5 A26
+receive bolt 23 B16
+orders
+move tape 3 B07 B25
+receive fish 10 B25
+receive fish 20 B29
+receive milk 2 B07
+ship o6
+orders
+low 28
+receive rope 23 B14
+receive pipe 8 B07
+ship o2
+receive fish 21 B07
+receive milk 20 B29
+order o10 pipe:3 rope:10
+stock bolt
+order o11 bolt:9
+receive tape 14 B25
+bins D
+orders
+ship o7
+orders
+ship o5
+receive tape 25 B29
+count A25 bolt 3
+ship o10
+cancel o10
+low 29
+receive milk 4 B14
+ship o5
+orders
+order o12 fish:7 fish:10 tape:5
+receive fish 7 B16
+order o13 fish:11 tape:8
+receive bolt
+receive ghost 13 B07
+orders
+order o14 fish:6 bolt:1
+zones
+ship o13
+receive rope 10 B14
+order o15 fish:3 tape:3
+history milk
+receive bolt 14 B07
+count A26 fish 7
+history tape
+ship o10
+stock fish
+receive tape 11 A25
+cancel o5
+move milk 9 A25 B29
+low 7
+receive bolt 21 A26
+audit
+move fish 11 B29 B25
+receive tape 9 B07
+order o16 pipe:12 rope:4
+order o17 bolt:2
+receive pipe 14 B07
+move bolt 3 A25 B07
+order o18 bolt:5
+order
+receive milk 18 B07
+move pipe 1 B25 B16
+ship o10
+ship o3
+cancel o9
+cancel o16
+order o19 rope:1 fish:10 milk:11
+receive rope 8 A02
+receive fish 7 B14
+"""
+output = """
+fish total=0 reserved=0 bins=-
+o1 waiting rope:6 (short 6 rope)
+error: order o1 is waiting
+error: fish is cold, bin B25 is dry
+error: milk is cold, bin B14 is dry
+error: bad arguments to low
+zone A bins=3 load=0/900 fill=0%
+zone B bins=5 load=0/1100 fill=0%
+error: no bin Z99
+error: order o4 is waiting
+reserved o1
+error: order o2 is waiting
+bolt total=0 reserved=0 bins=-
+error: order o4 is waiting
+error: bad arguments to ship
+error: fish is cold, bin A26 is dry
+error: order o4 is waiting
+reserved o8
+shipped o8
+  pick A25 bolt 5
+error: move needs two different bins
+error: bin B14 holds only 0 milk
+error: bad arguments to receive
+error: no item ghost
+error: order o3 is cancelled
+error: fish is cold, bin B14 is dry
+history tape empty
+o1 reserved rope:6
+o2 cancelled pipe:1,fish:6
+o3 cancelled milk:10
+o4 waiting milk:6,tape:2,rope:6 (short 6 milk)
+o5 waiting fish:7 (short 7 fish)
+o6 waiting rope:8,tape:9,fish:9 (short 9 tape)
+o7 waiting milk:4 (short 4 milk)
+o8 shipped bolt:5
+o9 waiting tape:20,rope:1 (short 20 tape)
+error: milk is cold, bin B16 is dry
+history bolt
+  received 22 into A25
+  picked 5 from A25 for o8
+  received 16 into A26
+error: milk is cold, bin B16 is dry
+zone A bins=3 load=190/900 fill=21%
+zone B bins=5 load=48/1100 fill=4%
+error: bin B16 has room for 18 more bolt
+o1 reserved rope:6
+o2 cancelled pipe:1,fish:6
+o3 cancelled milk:10
+o4 waiting milk:6,tape:2,rope:6 (short 6 milk)
+o5 waiting fish:7 (short 7 fish)
+o6 waiting rope:8,tape:9,fish:9 (short 4 tape)
+o7 waiting milk:4 (short 4 milk)
+o8 shipped bolt:5
+o9 waiting tape:20,rope:1 (short 15 tape)
+error: bin B07 holds only 0 tape
+error: fish is cold, bin B25 is dry
+error: fish is cold, bin B29 is dry
+error: milk is cold, bin B07 is dry
+error: order o6 is waiting
+o1 reserved rope:6
+o2 cancelled pipe:1,fish:6
+o3 cancelled milk:10
+o4 waiting milk:6,tape:2,rope:6 (short 6 milk)
+o5 waiting fish:7 (short 7 fish)
+o6 waiting rope:8,tape:9,fish:9 (short 4 tape)
+o7 waiting milk:4 (short 4 milk)
+o8 shipped bolt:5
+o9 waiting tape:20,rope:1 (short 15 tape)
+low fish 0
+low milk 0
+low rope 10
+low tape 5
+error: order o2 is cancelled
+error: fish is cold, bin B07 is dry
+error: milk is cold, bin B29 is dry
+reserved o10
+bolt total=33 reserved=0 bins=A25:17,A26:16
+reserved o11
+error: bin B25 has room for 10 more tape
+no bins
+o1 reserved rope:6
+o2 cancelled pipe:1,fish:6
+o3 cancelled milk:10
+o4 waiting milk:6,tape:2,rope:6 (short 6 milk)
+o5 waiting fish:7 (short 7 fish)
+o6 waiting rope:8,tape:9,fish:9 (short 4 tape)
+o7 waiting milk:4 (short 4 milk)
+o8 shipped bolt:5
+o9 waiting tape:20,rope:1 (short 15 tape)
+o10 reserved pipe:3,rope:10
+o11 reserved bolt:9
+error: order o7 is waiting
+o1 reserved rope:6
+o2 cancelled pipe:1,fish:6
+o3 cancelled milk:10
+o4 waiting milk:6,tape:2,rope:6 (short 6 milk)
+o5 waiting fish:7 (short 7 fish)
+o6 waiting rope:8,tape:9,fish:9 (short 4 tape)
+o7 waiting milk:4 (short 4 milk)
+o8 shipped bolt:5
+o9 waiting tape:20,rope:1 (short 15 tape)
+o10 reserved pipe:3,rope:10
+o11 reserved bolt:9
+error: order o5 is waiting
+reserved o9
+error: bin A25 has 9 bolt reserved
+shipped o10
+  pick A02 pipe 3
+  pick B14 rope 10
+error: order o10 is shipped
+low bolt 24
+low fish 0
+low milk 0
+low rope 22
+low tape 10
+error: milk is cold, bin B14 is dry
+error: order o5 is waiting
+o1 reserved rope:6
+o2 cancelled pipe:1,fish:6
+o3 cancelled milk:10
+o4 waiting milk:6,tape:2,rope:6 (short 6 milk)
+o5 waiting fish:7 (short 7 fish)
+o6 waiting rope:8,tape:9,fish:9 (short 9 fish)
+o7 waiting milk:4 (short 4 milk)
+o8 shipped bolt:5
+o9 reserved tape:20,rope:1
+o10 shipped pipe:3,rope:10
+o11 reserved bolt:9
+error: fish is cold, bin B16 is dry
+error: bad arguments to receive
+error: no item ghost
+o1 reserved rope:6
+o2 cancelled pipe:1,fish:6
+o3 cancelled milk:10
+o4 waiting milk:6,tape:2,rope:6 (short 6 milk)
+o5 waiting fish:7 (short 7 fish)
+o6 waiting rope:8,tape:9,fish:9 (short 9 fish)
+o7 waiting milk:4 (short 4 milk)
+o8 shipped bolt:5
+o9 reserved tape:20,rope:1
+o10 shipped pipe:3,rope:10
+o11 reserved bolt:9
+o12 waiting fish:17,tape:5 (short 17 fish)
+o13 waiting fish:11,tape:8 (short 11 fish)
+zone A bins=3 load=224/900 fill=24%
+zone B bins=5 load=290/1100 fill=26%
+error: order o13 is waiting
+history milk empty
+error: fish is cold, bin A26 is dry
+history tape
+  received 5 into A26
+  received 25 into B29
+error: order o10 is shipped
+fish total=0 reserved=0 bins=-
+error: bin A25 holds only 0 milk
+low fish 0
+low milk 0
+error: unknown command audit
+error: bin B29 holds only 0 fish
+reserved o16
+reserved o17
+reserved o18
+error: bad arguments to order
+error: milk is cold, bin B07 is dry
+error: order o10 is shipped
+error: order o3 is cancelled
+error: fish is cold, bin B14 is dry"""
+
+[[hidden]]
+input = """
+item valve 5 dry
+item fish 2 cold
+item rope 6 dry
+item pipe 2 dry
+item milk 4 cold
+item gear 1 dry
+item bolt 8 dry
+item cheese 2 cold
+bin C02 C dry 300
+bin A19 A dry 200
+bin A05 A dry 500
+bin A03 A dry 100
+bin C18 C cold 300
+bin B25 B dry 500
+bin C24 C dry 500
+bin A20 A dry 300
+bin A08 A dry 200
+bin A15 A cold 100
+item x 0 dry
+move cheese 15 A20 A19
+receive pipe 13 A03
+receive bolt 23 A15
+receive pipe 7 A05
+audit
+stock pipe
+order o1 valve:12 gear:6
+move cheese 6 C24 B25
+order o2 bolt:7 pipe:9 pipe:12
+receive fish 3 C24
+order o3 valve:6 rope:7 milk:1
+ship o2
+receive milk 19 C24
+ship o3
+order o4 bolt:9 milk:1 cheese:8
+receive gear 9 A08
+bins C
+cancel o4
+order o5 valve:10 cheese:4
+order o6 cheese:5
+low 5
+move valve 8 C02 A05
+receive rope 13 A20
+count A19 rope 16
+receive gear 22 C18
+receive bolt 25 A08
+move pipe 9 A20 A15
+stock bolt
+ship o3
+receive bolt 9 A15
+ship o2
+stock pipe
+receive valve 25 A19
+move nut 0 A01 B02
+count C18 milk 2
+order o7 fish:9 pipe:9
+receive pipe 13 C24
+orders
+order o8 valve:3
+history pipe
+zones
+receive milk 13 A05
+orders
+count A15 rope 12
+move fish 13 A03 A20
+receive rope 8 A20
+move milk 9 C02 A19
+receive cheese 11 C24
+receive rope 19 A15
+move rope 15 A08 B25
+receive gear 5 A05
+ship
+bins D
+order o9 pipe:10 milk:10
+receive bolt 24 C24
+zones
+ship o9
+low 12
+ship o6
+orders
+receive cheese 9 A19
+receive milk 17 A15
+cancel o8
+receive cheese 16 C02
+receive fish 8 B25
+receive pipe 21 B25
+move fish 14 C24 B25
+low 18
+count A08 cheese 7
+move pipe 6 A19 C02
+cancel o9
+count A03 valve 17
+order o10 bolt:1 rope:6 fish:1
+bins B
+receive fish 1 A03
+move rope 5 A03 A19
+zones
+count Z99 gear 13
+count A20 valve 20
+count A01 nut -1
+order o11 cheese:8
+receive gear 16 A08
+order o12 cheese:11 gear:7
+bins
+move pipe 6 C02 A15
+order o13 milk:12 gear:12 cheese:8
+stock fish
+move gear 7 C18 A08
+bins A
+order o14 cheese:3 valve:4 fish:7
+order o3 gear:7 valve:11 milk:11
+count A01 nut -1
+ship o10
+ship o1
+receive gear 7 C24
+count A19 valve 15
+receive pipe 10 A15
+order o16 cheese:10 valve:1 cheese:2
+order o17 pipe:8
+order
+count B25 valve 16
+count A15 milk 10
+order o18 bolt:2 rope:3
+receive pipe 24 A08
+order o19 milk:2
+order o20 cheese:2 valve:7
+receive milk 19 C24
+order o21 bolt:2
+order o22 pipe:7
+move rope 7 C24 C18
+bins
+orders
+order
+cancel o10
+history bolt
+receive valve 23 A08
+history milk
+receive rope 13 C02
+receive milk 10 A05
+order o23 pipe:6
+orders
+receive pipe 4 C24
+move cheese 6 B25 C18
+order o24 cheese:6 fish:8 cheese:7
+ship o6
+stock pipe
+count A05 gear 3
+receive cheese 1 A15
+ship o7
+ship o17
+move nut 0 A01 B02
+cancel o21
+receive rope 22 A20
+ship o21
+low 27
+receive gear 10 A03
+cancel o16
+bins D
+count C18 bolt 12
+receive pipe 3 A15
+audit
+orders
+count A05 cheese 10
+receive cheese 17 A08
+order o25 valve:9 cheese:8
+cancel o13
+receive fish 8 C24
+move milk 1 B25 A19
+cancel o4
+cancel o20
+bins A
+ship o18
+receive bolt 25 A19
+receive rope 11 A08
+move milk 5 A08 A08
+receive milk 5 C18
+receive fish 20 A15
+receive cheese 5 A08
+receive rope 7 A19
+item x 0 dry
+count C18 rope 20
+orders
+stock cheese
+bins A
+order o26 rope:3 cheese:2 rope:5
+stock valve
+zones
+receive valve 21 C02
+order o27 rope:8 valve:9
+low x
+ship o10
+order o28 gear:5 valve:11 fish:11
+order o29 pipe:12
+ship o22
+count A05 fish 6
+receive valve 16 A05
+stock pipe
+bins B
+count C18 rope 6
+receive valve 16 B25
+order o30 fish:9
+ship o19
+count A19 fish 4
+stock valve
+order o31 pipe:1 bolt:10
+receive cheese 21 C24
+bins D
+move pipe 2 A20 A20
+order o32 fish:2
+count C24 gear 4
+stock gear
+zones
+history pipe
+zones
+count A19 rope 20
+receive rope 21 A19
+zones
+stock valve
+receive cheese 22 C18
+"""
+output = """
+error: bad arguments to item
+error: bin A20 holds only 0 cheese
+error: bolt is dry, bin A15 is cold
+error: unknown command audit
+pipe total=20 reserved=0 bins=A03:13,A05:7
+error: bin C24 holds only 0 cheese
+error: fish is cold, bin C24 is dry
+error: order o2 is waiting
+error: milk is cold, bin C24 is dry
+error: order o3 is waiting
+C02 zone=C dry load=0/300 skus=0
+C18 zone=C cold load=0/300 skus=0
+C24 zone=C dry load=0/500 skus=0
+low bolt 0
+low cheese 0
+low fish 0
+low milk 0
+low rope 0
+low valve 0
+error: bin C02 holds only 0 valve
+adjusted A19 rope 0 -> 16
+error: gear is dry, bin C18 is cold
+error: bin A08 has room for 23 more bolt
+error: bin A20 holds only 0 pipe
+bolt total=0 reserved=0 bins=-
+error: order o3 is waiting
+error: bolt is dry, bin A15 is cold
+error: order o2 is waiting
+pipe total=20 reserved=0 bins=A03:13,A05:7
+error: bin A19 has room for 20 more valve
+error: bad arguments to move
+adjusted C18 milk 0 -> 2
+o1 waiting valve:12,gear:6 (short 12 valve)
+o2 waiting bolt:7,pipe:21 (short 7 bolt)
+o3 waiting valve:6,rope:7,milk:1 (short 6 valve)
+o4 cancelled bolt:9,milk:1,cheese:8
+o5 waiting valve:10,cheese:4 (short 10 valve)
+o6 waiting cheese:5 (short 5 cheese)
+o7 waiting fish:9,pipe:9 (short 9 fish)
+history pipe
+  received 13 into A03
+  received 7 into A05
+  received 13 into C24
+zone A bins=6 load=223/1400 fill=15%
+zone B bins=1 load=0/500 fill=0%
+zone C bins=3 load=34/1100 fill=3%
+error: milk is cold, bin A05 is dry
+o1 waiting valve:12,gear:6 (short 12 valve)
+o2 waiting bolt:7,pipe:21 (short 7 bolt)
+o3 waiting valve:6,rope:7,milk:1 (short 6 valve)
+o4 cancelled bolt:9,milk:1,cheese:8
+o5 waiting valve:10,cheese:4 (short 10 valve)
+o6 waiting cheese:5 (short 5 cheese)
+o7 waiting fish:9,pipe:9 (short 9 fish)
+o8 waiting valve:3 (short 3 valve)
+error: rope is dry, bin A15 is cold
+error: bin A03 holds only 0 fish
+error: bin C02 holds only 0 milk
+error: cheese is cold, bin C24 is dry
+error: rope is dry, bin A15 is cold
+error: bin A08 holds only 0 rope
+error: bad arguments to ship
+no bins
+reserved o2
+zone A bins=6 load=276/1400 fill=19%
+zone B bins=1 load=0/500 fill=0%
+zone C bins=3 load=226/1100 fill=20%
+error: order o9 is waiting
+low cheese 0
+low fish 0
+low milk 2
+low valve 0
+error: order o6 is waiting
+o1 waiting valve:12,gear:6 (short 12 valve)
+o2 reserved bolt:7,pipe:21
+o3 waiting valve:6,rope:7,milk:1 (short 6 valve)
+o4 cancelled bolt:9,milk:1,cheese:8
+o5 waiting valve:10,cheese:4 (short 10 valve)
+o6 waiting cheese:5 (short 5 cheese)
+o7 waiting fish:9,pipe:9 (short 9 fish)
+o8 waiting valve:3 (short 3 valve)
+o9 waiting pipe:10,milk:10 (short 8 milk)
+error: cheese is cold, bin A19 is dry
+reserved o9
+error: cheese is cold, bin C02 is dry
+error: fish is cold, bin B25 is dry
+error: bin C24 holds only 0 fish
+low bolt 17
+low cheese 0
+low fish 0
+low gear 14
+low milk 9
+low valve 0
+error: cheese is cold, bin A08 is dry
+error: bin A19 holds only 0 pipe
+error: bin A03 can't hold 17 valve
+B25 zone=B dry load=42/500 skus=1
+error: fish is cold, bin A03 is dry
+error: bin A03 holds only 0 rope
+zone A bins=6 load=344/1400 fill=24%
+zone B bins=1 load=42/500 fill=8%
+zone C bins=3 load=226/1100 fill=20%
+error: no bin Z99
+adjusted A20 valve 0 -> 20
+reserved o1
+reserved o3
+error: bad arguments to count
+A03 zone=A dry load=26/100 skus=1
+A05 zone=A dry load=19/500 skus=2
+A08 zone=A dry load=25/200 skus=1
+A15 zone=A cold load=68/100 skus=1
+A19 zone=A dry load=96/200 skus=1
+A20 zone=A dry load=226/300 skus=2
+B25 zone=B dry load=42/500 skus=1
+C02 zone=C dry load=0/300 skus=0
+C18 zone=C cold load=8/300 skus=1
+C24 zone=C dry load=218/500 skus=2
+error: bin C02 holds only 0 pipe
+fish total=0 reserved=0 bins=-
+error: bin C18 holds only 0 gear
+A03 zone=A dry load=26/100 skus=1
+A05 zone=A dry load=19/500 skus=2
+A08 zone=A dry load=25/200 skus=1
+A15 zone=A cold load=68/100 skus=1
+A19 zone=A dry load=96/200 skus=1
+A20 zone=A dry load=226/300 skus=2
+error: order o3 already exists
+error: bad arguments to count
+error: order o10 is waiting
+shipped o1
+  pick A20 valve 12
+  pick A05 gear 5
+  pick A08 gear 1
+adjusted A19 valve 0 -> 15
+error: pipe is dry, bin A15 is cold
+reserved o17
+error: bad arguments to order
+adjusted B25 valve 0 -> 16
+adjusted A15 milk 17 -> 10
+reserved o18
+reserved o19
+error: milk is cold, bin C24 is dry
+reserved o21
+reserved o22
+error: bin C24 holds only 0 rope
+A03 zone=A dry load=26/100 skus=1
+A05 zone=A dry load=14/500 skus=1
+A08 zone=A dry load=72/200 skus=2
+A15 zone=A cold load=40/100 skus=1
+A19 zone=A dry load=171/200 skus=2
+A20 zone=A dry load=166/300 skus=2
+B25 zone=B dry load=122/500 skus=2
+C02 zone=C dry load=0/300 skus=0
+C18 zone=C cold load=8/300 skus=1
+C24 zone=C dry load=225/500 skus=3
+o1 shipped valve:12,gear:6
+o2 reserved bolt:7,pipe:21
+o3 reserved valve:6,rope:7,milk:1
+o4 cancelled bolt:9,milk:1,cheese:8
+o5 waiting valve:10,cheese:4 (short 4 cheese)
+o6 waiting cheese:5 (short 5 cheese)
+o7 waiting fish:9,pipe:9 (short 9 fish)
+o8 cancelled valve:3
+o9 cancelled pipe:10,milk:10
+o10 waiting bolt:1,rope:6,fish:1 (short 1 fish)
+o11 waiting cheese:8 (short 8 cheese)
+o12 waiting cheese:11,gear:7 (short 11 cheese)
+o13 waiting milk:12,gear:12,cheese:8 (short 3 milk)
+o14 waiting cheese:3,valve:4,fish:7 (short 3 cheese)
+o16 waiting cheese:12,valve:1 (short 12 cheese)
+o17 reserved pipe:8
+o18 reserved bolt:2,rope:3
+o19 reserved milk:2
+o20 waiting cheese:2,valve:7 (short 2 cheese)
+o21 reserved bolt:2
+o22 reserved pipe:7
+error: bad arguments to order
+history bolt
+  received 24 into C24
+history milk
+  counted 2 in C18 (was 0)
+  received 17 into A15
+  counted 10 in A15 (was 17)
+error: milk is cold, bin A05 is dry
+reserved o23
+o1 shipped valve:12,gear:6
+o2 reserved bolt:7,pipe:21
+o3 reserved valve:6,rope:7,milk:1
+o4 cancelled bolt:9,milk:1,cheese:8
+o5 waiting valve:10,cheese:4 (short 4 cheese)
+o6 waiting cheese:5 (short 5 cheese)
+o7 waiting fish:9,pipe:9 (short 9 fish)
+o8 cancelled valve:3
+o9 cancelled pipe:10,milk:10
+o10 cancelled bolt:1,rope:6,fish:1
+o11 waiting cheese:8 (short 8 cheese)
+o12 waiting cheese:11,gear:7 (short 11 cheese)
+o13 waiting milk:12,gear:12,cheese:8 (short 3 milk)
+o14 waiting cheese:3,valve:4,fish:7 (short 3 cheese)
+o16 waiting cheese:12,valve:1 (short 12 cheese)
+o17 reserved pipe:8
+o18 reserved bolt:2,rope:3
+o19 reserved milk:2
+o20 waiting cheese:2,valve:7 (short 2 cheese)
+o21 reserved bolt:2
+o22 reserved pipe:7
+o23 reserved pipe:6
+error: bin B25 holds only 0 cheese
+error: order o6 is waiting
+pipe total=82 reserved=42 bins=A03:13,A05:7,A08:24,B25:21,C24:17
+adjusted A05 gear 0 -> 3
+error: order o7 is waiting
+shipped o17
+  pick B25 pipe 8
+error: bad arguments to move
+error: order o21 is cancelled
+low bolt 15
+low cheese 1
+low fish 0
+low milk 9
+no bins
+error: bolt is dry, bin C18 is cold
+error: pipe is dry, bin A15 is cold
+error: unknown command audit
+o1 shipped valve:12,gear:6
+o2 reserved bolt:7,pipe:21
+o3 reserved valve:6,rope:7,milk:1
+o4 cancelled bolt:9,milk:1,cheese:8
+o5 waiting valve:10,cheese:4 (short 3 cheese)
+o6 waiting cheese:5 (short 4 cheese)
+o7 waiting fish:9,pipe:9 (short 9 fish)
+o8 cancelled valve:3
+o9 cancelled pipe:10,milk:10
+o10 cancelled bolt:1,rope:6,fish:1
+o11 waiting cheese:8 (short 7 cheese)
+o12 waiting cheese:11,gear:7 (short 10 cheese)
+o13 waiting milk:12,gear:12,cheese:8 (short 3 milk)
+o14 waiting cheese:3,valve:4,fish:7 (short 2 cheese)
+o16 cancelled cheese:12,valve:1
+o17 shipped pipe:8
+o18 reserved bolt:2,rope:3
+o19 reserved milk:2
+o20 waiting cheese:2,valve:7 (short 1 cheese)
+o21 cancelled bolt:2
+o22 reserved pipe:7
+o23 reserved pipe:6
+o24 waiting cheese:13,fish:8 (short 12 cheese)
+error: cheese is cold, bin A05 is dry
+error: cheese is cold, bin A08 is dry
+error: fish is cold, bin C24 is dry
+error: bin B25 holds only 0 milk
+error: order o4 is cancelled
+A03 zone=A dry load=36/100 skus=2
+A05 zone=A dry load=17/500 skus=2
+A08 zone=A dry load=187/200 skus=3
+A15 zone=A cold load=42/100 skus=2
+A19 zone=A dry load=171/200 skus=2
+A20 zone=A dry load=298/300 skus=2
+shipped o18
+  pick C24 bolt 2
+  pick A19 rope 3
+error: bin A19 has room for 5 more bolt
+error: bin A08 has room for 2 more rope
+error: move needs two different bins
+reserved o7
+error: cheese is cold, bin A08 is dry
+error: bad arguments to item
+error: rope is dry, bin C18 is cold
+o1 shipped valve:12,gear:6
+o2 reserved bolt:7,pipe:21
+o3 reserved valve:6,rope:7,milk:1
+o4 cancelled bolt:9,milk:1,cheese:8
+o5 waiting valve:10,cheese:4 (short 3 cheese)
+o6 waiting cheese:5 (short 4 cheese)
+o7 reserved fish:9,pipe:9
+o8 cancelled valve:3
+o9 cancelled pipe:10,milk:10
+o10 cancelled bolt:1,rope:6,fish:1
+o11 waiting cheese:8 (short 7 cheese)
+o12 waiting cheese:11,gear:7 (short 10 cheese)
+o13 cancelled milk:12,gear:12,cheese:8
+o14 waiting cheese:3,valve:4,fish:7 (short 2 cheese)
+o16 cancelled cheese:12,valve:1
+o17 shipped pipe:8
+o18 shipped bolt:2,rope:3
+o19 reserved milk:2
+o20 cancelled cheese:2,valve:7
+o21 cancelled bolt:2
+o22 reserved pipe:7
+o23 reserved pipe:6
+o24 waiting cheese:13,fish:8 (short 12 cheese)
+o25 waiting valve:9,cheese:8 (short 7 cheese)
+cheese total=1 reserved=0 bins=A15:1
+A03 zone=A dry load=36/100 skus=2
+A05 zone=A dry load=17/500 skus=2
+A08 zone=A dry load=187/200 skus=3
+A15 zone=A cold load=82/100 skus=3
+A19 zone=A dry load=195/200 skus=2
+A20 zone=A dry load=298/300 skus=2
+valve total=62 reserved=6 bins=A08:23,A19:15,A20:8,B25:16
+zone A bins=6 load=815/1400 fill=58%
+zone B bins=1 load=106/500 fill=21%
+zone C bins=3 load=323/1100 fill=29%
+reserved o27
+error: bad arguments to low
+error: order o10 is cancelled
+reserved o28
+reserved o29
+shipped o22
+  pick A08 pipe 7
+error: fish is cold, bin A05 is dry
+pipe total=67 reserved=48 bins=A03:13,A05:7,A08:17,B25:13,C24:17
+B25 zone=B dry load=106/500 skus=2
+error: rope is dry, bin C18 is cold
+shipped o19
+  pick A15 milk 2
+error: fish is cold, bin A19 is dry
+valve total=115 reserved=26 bins=A05:16,A08:23,A19:15,A20:8,B25:32,C02:21
+reserved o31
+error: cheese is cold, bin C24 is dry
+no bins
+error: move needs two different bins
+adjusted C24 gear 7 -> 4
+gear total=41 reserved=5 bins=A03:10,A05:3,A08:24,C24:4
+zone A bins=6 load=873/1400 fill=62%
+zone B bins=1 load=186/500 fill=37%
+zone C bins=3 load=425/1100 fill=38%
+history pipe
+  received 13 into A03
+  received 7 into A05
+  received 13 into C24
+  received 21 into B25
+  received 24 into A08
+  received 4 into C24
+  picked 8 from B25 for o17
+  picked 7 from A08 for o22
+zone A bins=6 load=873/1400 fill=62%
+zone B bins=1 load=186/500 fill=37%
+zone C bins=3 load=425/1100 fill=38%
+count ok A19 rope
+error: bin A19 has room for 0 more rope
+zone A bins=6 load=873/1400 fill=62%
+zone B bins=1 load=186/500 fill=37%
+zone C bins=3 load=425/1100 fill=38%
+valve total=115 reserved=26 bins=A05:16,A08:23,A19:15,A20:8,B25:32,C02:21
+reserved o5
+reserved o6
+reserved o11
+reserved o26"""
+
+[[hidden]]
+input = """
+item rope 9 dry
+item milk 6 cold
+item cheese 9 cold
+item ice 6 cold
+item seal 8 dry
+item gear 3 dry
+item nut 7 dry
+item fish 7 cold
+item tape 2 dry
+item valve 3 dry
+bin A30 A dry 200
+bin A14 A dry 300
+bin C24 C cold 300
+bin C04 C dry 500
+bin B19 B dry 200
+bin B20 B cold 500
+bin A03 A cold 500
+bin B06 B dry 500
+bin B27 B dry 100
+bin B02 B dry 100
+bin B30 B cold 200
+bin A29 A dry 500
+stock fish
+move ice 12 B27 B27
+receive valve 4 B27
+low 17
+history gear
+stock rope
+stock tape
+count C04 tape 9
+receive milk 21 B06
+bins A
+count B20 gear 19
+order o1 cheese:2
+stock seal
+receive milk 3 B06
+order o2 rope:9 fish:4 gear:2
+stock rope
+order o3 seal:6 nut:5 cheese:9
+receive fish 16 A14
+receive tape 15 A03
+order o4 rope:12 fish:5
+ship o2
+receive bolt
+receive cheese 5 B19
+count A01 nut -1
+low 7
+order o5 nut:4 fish:2 ice:10
+receive fish 11 A03
+history nut
+history rope
+stock nut
+receive tape 23 B20
+ship o3
+ship o5
+stock rope
+low 30
+order o6 gear:2
+move ice 1 B27 C04
+receive cheese 1 B20
+orders
+receive seal 12 A03
+orders
+ship o4
+count A03 milk 17
+move cheese 6 A29 C24
+order o7 nut:12 fish:9
+move nut 0 A01 B02
+low x
+order o8 cheese:4 milk:5 milk:9
+ship o4
+move nut 0 A01 B02
+move nut 12 A29 A29
+cancel o3
+cancel o6
+low 23
+cancel o1
+order o9 tape:8
+receive fish 3 C24
+order o5 nut:8 gear:6 gear:2
+bins
+cancel o5
+stock seal
+count A14 rope 9
+ship o5
+move tape 13 B20 B27
+receive milk 1 B27
+count C24 rope 17
+stock seal
+stock tape
+move cheese 7 B20 B02
+move seal 12 A29 B20
+order o11 milk:10 tape:10
+order o12 ice:7 rope:7
+move gear 12 A29 B20
+receive ice 23 B27
+ship o7
+order o13 ice:3
+ship o1
+ship o6
+count B06 fish 13
+receive valve 23 B19
+bins B
+move tape 10 A29 A03
+history gear
+move cheese 11 B06 C04
+bins C
+receive tape 18 B20
+bins A
+bins C
+stock cheese
+bins
+move valve 4 A14 B02
+bins D
+receive nut 22 B30
+ship o4
+count A29 ice 9
+ship o6
+receive ice 10 B19
+count B20 tape 19
+order o14 nut:7 rope:9 seal:6
+ship o3
+cancel o8
+ship o14
+receive fish 18 A14
+stock tape
+order o15 ice:5 cheese:3
+order o16 valve:12 nut:2
+receive fish 25 B30
+count A03 rope 9
+order o17 valve:2
+item x 0 dry
+low 22
+move fish 12 B27 B19
+ship o17
+receive cheese 16 B27
+ship o7
+orders
+count C24 nut 18
+ship o9
+receive ice 25 C04
+receive cheese 24 C24
+cancel o17
+move seal 2 A30 B30
+ship o4
+order o18 rope:8 nut:11 tape:3
+orders
+receive nut 18 A29
+receive milk 1 B02
+orders
+order o19 milk:9
+cancel o15
+cancel o18
+orders
+receive nut 16 A14
+ship o14
+orders
+receive milk 25 A29
+receive seal 19 B02
+receive milk 16 B06
+receive cheese 20 A30
+audit
+orders
+ship o18
+move tape 14 B02 A03
+order o20 gear:9
+receive valve 3 C24
+ship o17
+ship o2
+history nut
+stock milk
+cancel o1
+receive ice 5 C04
+receive ice 10 C24
+move cheese 13 B20 A30
+receive ice 5 C24
+ship o15
+stock fish
+receive rope 8 A29
+receive cheese 9 C24
+ship o20
+order o21 ice:6 cheese:8 fish:10
+count B20 tape 0
+orders
+cancel o5
+move fish 11 B06 C04
+count A03 ice 12
+order o22 cheese:5
+receive cheese 20 A14
+zones
+receive tape 9 B20
+bins
+ship o6
+order o23 cheese:9
+stock seal
+receive ice 24 B27
+order o24 gear:1
+order
+ship o3
+receive cheese 9 C04
+receive seal 6 A30
+move seal 11 A29 B02
+bins C
+order o25 valve:7 gear:6
+stock gear
+ship o20
+count A14 fish 11
+history cheese
+ship o1
+count B30 rope 2
+receive gear 18 A14
+ship o14
+move rope 6 A30 B02
+low 15
+ship o5
+order o26 ice:6
+move tape 13 A14 A03
+bins
+low 22
+bins B
+receive ice 3 C04
+audit
+receive milk 21 B20
+zones
+receive seal 11 B19
+ship o11
+history ice
+ship o19
+count B20 nut 12
+count B06 milk 2
+count A30 valve 2
+move cheese 5 B19 B06
+ship o16
+count B30 valve 17
+receive seal 19 B19
+receive tape 2 A30
+stock seal
+low 13
+order o27 rope:6 nut:9 tape:12
+receive nut 5 C04
+move milk 11 C24 A30
+low x
+receive gear 12 A30
+receive rope 12 A14
+receive tape 14 B30
+cancel o27
+move rope 14 B06 A14
+receive seal 11 C24
+orders
+receive nut 22 A03
+ship
+receive nut 11 B06
+ship o12
+ship o5
+order o28 rope:12 fish:11
+order o29 seal:1 ice:4 milk:5
+orders
+bin Q1 Q warm 10
+bins C
+order o30 tape:3 nut:10
+receive tape 15 C04
+count B20 cheese 11
+receive milk 21 B30
+receive bolt
+order o31 rope:10
+history ice
+receive cheese 1 A30
+bins
+low 11
+count B02 nut 7
+count B20 valve 11
+cancel o6
+receive seal 12 B20
+move ice 14 A29 A03
+ship o14
+move gear 4 B06 B30
+stock seal
+receive rope 15 B27
+receive fish 6 C24
+order o32 rope:1
+receive ice 15 B02
+orders
+receive ghost 5 B30
+zones
+order o33 cheese:10
+cancel o29
+order o34 milk:3 ice:4
+receive valve 24 C04
+count C24 ice 11
+move cheese 11 B19 A14
+receive seal 8 B06
+order o35 milk:10
+cancel o13
+receive tape 9 B30
+receive gear 11 B02
+order o36 fish:1
+receive rope 6 B19
+order o37 fish:8 nut:7 milk:7
+order o38 valve:12 fish:1
+order o39 seal:9 valve:7
+low 12
+receive fish 15 B20
+move gear 4 B30 C04
+ship o31
+audit
+stock ice
+order o40 rope:3 valve:4 tape:6
+ship
+history gear
+order o41 rope:9 nut:9
+move nut 7 B20 B27
+receive gear 18 B20
+order o42 tape:3
+ship o31
+item x 0 dry
+move nut 13 C04 B30
+move ice 13 B20 A29
+history ice
+orders
+receive valve 13 A29
+receive ice 18 A29
+count A14 cheese 20
+"""
+output = """
+fish total=0 reserved=0 bins=-
+error: move needs two different bins
+low cheese 0
+low fish 0
+low gear 0
+low ice 0
+low milk 0
+low nut 0
+low rope 0
+low seal 0
+low tape 0
+low valve 4
+history gear empty
+rope total=0 reserved=0 bins=-
+tape total=0 reserved=0 bins=-
+adjusted C04 tape 0 -> 9
+error: milk is cold, bin B06 is dry
+A03 zone=A cold load=0/500 skus=0
+A14 zone=A dry load=0/300 skus=0
+A29 zone=A dry load=0/500 skus=0
+A30 zone=A dry load=0/200 skus=0
+error: gear is dry, bin B20 is cold
+seal total=0 reserved=0 bins=-
+error: milk is cold, bin B06 is dry
+rope total=0 reserved=0 bins=-
+error: fish is cold, bin A14 is dry
+error: tape is dry, bin A03 is cold
+error: order o2 is waiting
+error: bad arguments to receive
+error: cheese is cold, bin B19 is dry
+error: bad arguments to count
+low cheese 0
+low fish 0
+low gear 0
+low ice 0
+low milk 0
+low nut 0
+low rope 0
+low seal 0
+low valve 4
+history nut empty
+history rope empty
+nut total=0 reserved=0 bins=-
+error: tape is dry, bin B20 is cold
+error: order o3 is waiting
+error: order o5 is waiting
+rope total=0 reserved=0 bins=-
+low cheese 0
+low fish 11
+low gear 0
+low ice 0
+low milk 0
+low nut 0
+low rope 0
+low seal 0
+low tape 9
+low valve 4
+error: bin B27 holds only 0 ice
+o1 waiting cheese:2 (short 1 cheese)
+o2 waiting rope:9,fish:4,gear:2 (short 9 rope)
+o3 waiting seal:6,nut:5,cheese:9 (short 6 seal)
+o4 waiting rope:12,fish:5 (short 12 rope)
+o5 waiting nut:4,fish:2,ice:10 (short 4 nut)
+o6 waiting gear:2 (short 2 gear)
+error: seal is dry, bin A03 is cold
+o1 waiting cheese:2 (short 1 cheese)
+o2 waiting rope:9,fish:4,gear:2 (short 9 rope)
+o3 waiting seal:6,nut:5,cheese:9 (short 6 seal)
+o4 waiting rope:12,fish:5 (short 12 rope)
+o5 waiting nut:4,fish:2,ice:10 (short 4 nut)
+o6 waiting gear:2 (short 2 gear)
+error: order o4 is waiting
+adjusted A03 milk 0 -> 17
+error: bin A29 holds only 0 cheese
+error: bad arguments to move
+error: bad arguments to low
+error: order o4 is waiting
+error: bad arguments to move
+error: move needs two different bins
+low cheese 1
+low fish 11
+low gear 0
+low ice 0
+low milk 17
+low nut 0
+low rope 0
+low seal 0
+low tape 9
+low valve 4
+reserved o9
+error: order o5 already exists
+A03 zone=A cold load=179/500 skus=2
+A14 zone=A dry load=0/300 skus=0
+A29 zone=A dry load=0/500 skus=0
+A30 zone=A dry load=0/200 skus=0
+B02 zone=B dry load=0/100 skus=0
+B06 zone=B dry load=0/500 skus=0
+B19 zone=B dry load=0/200 skus=0
+B20 zone=B cold load=9/500 skus=1
+B27 zone=B dry load=12/100 skus=1
+B30 zone=B cold load=0/200 skus=0
+C04 zone=C dry load=18/500 skus=1
+C24 zone=C cold load=21/300 skus=1
+seal total=0 reserved=0 bins=-
+adjusted A14 rope 0 -> 9
+error: order o5 is cancelled
+error: bin B20 holds only 0 tape
+error: milk is cold, bin B27 is dry
+error: rope is dry, bin C24 is cold
+seal total=0 reserved=0 bins=-
+tape total=9 reserved=8 bins=C04:9
+error: bin B20 holds only 1 cheese
+error: bin A29 holds only 0 seal
+error: bin A29 holds only 0 gear
+error: ice is cold, bin B27 is dry
+error: order o7 is waiting
+error: order o1 is cancelled
+error: order o6 is cancelled
+error: fish is cold, bin B06 is dry
+B02 zone=B dry load=0/100 skus=0
+B06 zone=B dry load=0/500 skus=0
+B19 zone=B dry load=69/200 skus=1
+B20 zone=B cold load=9/500 skus=1
+B27 zone=B dry load=12/100 skus=1
+B30 zone=B cold load=0/200 skus=0
+error: bin A29 holds only 0 tape
+history gear empty
+error: bin B06 holds only 0 cheese
+C04 zone=C dry load=18/500 skus=1
+C24 zone=C cold load=21/300 skus=1
+error: tape is dry, bin B20 is cold
+A03 zone=A cold load=179/500 skus=2
+A14 zone=A dry load=81/300 skus=1
+A29 zone=A dry load=0/500 skus=0
+A30 zone=A dry load=0/200 skus=0
+C04 zone=C dry load=18/500 skus=1
+C24 zone=C cold load=21/300 skus=1
+cheese total=1 reserved=0 bins=B20:1
+A03 zone=A cold load=179/500 skus=2
+A14 zone=A dry load=81/300 skus=1
+A29 zone=A dry load=0/500 skus=0
+A30 zone=A dry load=0/200 skus=0
+B02 zone=B dry load=0/100 skus=0
+B06 zone=B dry load=0/500 skus=0
+B19 zone=B dry load=69/200 skus=1
+B20 zone=B cold load=9/500 skus=1
+B27 zone=B dry load=12/100 skus=1
+B30 zone=B cold load=0/200 skus=0
+C04 zone=C dry load=18/500 skus=1
+C24 zone=C cold load=21/300 skus=1
+error: bin A14 holds only 0 valve
+no bins
+error: nut is dry, bin B30 is cold
+error: order o4 is waiting
+error: ice is cold, bin A29 is dry
+error: order o6 is cancelled
+error: ice is cold, bin B19 is dry
+error: tape is dry, bin B20 is cold
+error: order o3 is cancelled
+error: order o14 is waiting
+error: fish is cold, bin A14 is dry
+tape total=9 reserved=8 bins=C04:9
+error: rope is dry, bin A03 is cold
+reserved o17
+error: bad arguments to item
+low cheese 1
+low gear 0
+low ice 0
+low milk 17
+low nut 0
+low rope 9
+low seal 0
+low tape 1
+error: bin B27 holds only 0 fish
+shipped o17
+  pick B19 valve 2
+error: cheese is cold, bin B27 is dry
+error: order o7 is waiting
+o1 cancelled cheese:2
+o2 waiting rope:9,fish:4,gear:2 (short 2 gear)
+o3 cancelled seal:6,nut:5,cheese:9
+o4 waiting rope:12,fish:5 (short 3 rope)
+o5 cancelled nut:4,fish:2,ice:10
+o6 cancelled gear:2
+o7 waiting nut:12,fish:9 (short 12 nut)
+o8 cancelled cheese:4,milk:14
+o9 reserved tape:8
+o11 waiting milk:10,tape:10 (short 9 tape)
+o12 waiting ice:7,rope:7 (short 7 ice)
+o13 waiting ice:3 (short 3 ice)
+o14 waiting nut:7,rope:9,seal:6 (short 7 nut)
+o15 waiting ice:5,cheese:3 (short 5 ice)
+o16 waiting valve:12,nut:2 (short 2 nut)
+o17 shipped valve:2
+error: nut is dry, bin C24 is cold
+shipped o9
+  pick C04 tape 8
+error: ice is cold, bin C04 is dry
+error: order o17 is shipped
+error: bin A30 holds only 0 seal
+error: order o4 is waiting
+o1 cancelled cheese:2
+o2 waiting rope:9,fish:4,gear:2 (short 2 gear)
+o3 cancelled seal:6,nut:5,cheese:9
+o4 waiting rope:12,fish:5 (short 3 rope)
+o5 cancelled nut:4,fish:2,ice:10
+o6 cancelled gear:2
+o7 waiting nut:12,fish:9 (short 12 nut)
+o8 cancelled cheese:4,milk:14
+o9 shipped tape:8
+o11 waiting milk:10,tape:10 (short 9 tape)
+o12 waiting ice:7,rope:7 (short 7 ice)
+o13 waiting ice:3 (short 3 ice)
+o14 waiting nut:7,rope:9,seal:6 (short 7 nut)
+o15 waiting ice:5,cheese:3 (short 5 ice)
+o16 waiting valve:12,nut:2 (short 2 nut)
+o17 shipped valve:2
+o18 waiting rope:8,nut:11,tape:3 (short 11 nut)
+reserved o7
+reserved o16
+error: milk is cold, bin B02 is dry
+o1 cancelled cheese:2
+o2 waiting rope:9,fish:4,gear:2 (short 2 gear)
+o3 cancelled seal:6,nut:5,cheese:9
+o4 waiting rope:12,fish:5 (short 3 rope)
+o5 cancelled nut:4,fish:2,ice:10
+o6 cancelled gear:2
+o7 reserved nut:12,fish:9
+o8 cancelled cheese:4,milk:14
+o9 shipped tape:8
+o11 waiting milk:10,tape:10 (short 9 tape)
+o12 waiting ice:7,rope:7 (short 7 ice)
+o13 waiting ice:3 (short 3 ice)
+o14 waiting nut:7,rope:9,seal:6 (short 3 nut)
+o15 waiting ice:5,cheese:3 (short 5 ice)
+o16 reserved valve:12,nut:2
+o17 shipped valve:2
+o18 waiting rope:8,nut:11,tape:3 (short 7 nut)
+reserved o19
+o1 cancelled cheese:2
+o2 waiting rope:9,fish:4,gear:2 (short 2 gear)
+o3 cancelled seal:6,nut:5,cheese:9
+o4 waiting rope:12,fish:5 (short 3 rope)
+o5 cancelled nut:4,fish:2,ice:10
+o6 cancelled gear:2
+o7 reserved nut:12,fish:9
+o8 cancelled cheese:4,milk:14
+o9 shipped tape:8
+o11 waiting milk:10,tape:10 (short 2 milk)
+o12 waiting ice:7,rope:7 (short 7 ice)
+o13 waiting ice:3 (short 3 ice)
+o14 waiting nut:7,rope:9,seal:6 (short 3 nut)
+o15 cancelled ice:5,cheese:3
+o16 reserved valve:12,nut:2
+o17 shipped valve:2
+o18 cancelled rope:8,nut:11,tape:3
+o19 reserved milk:9
+error: order o14 is waiting
+o1 cancelled cheese:2
+o2 waiting rope:9,fish:4,gear:2 (short 2 gear)
+o3 cancelled seal:6,nut:5,cheese:9
+o4 waiting rope:12,fish:5 (short 3 rope)
+o5 cancelled nut:4,fish:2,ice:10
+o6 cancelled gear:2
+o7 reserved nut:12,fish:9
+o8 cancelled cheese:4,milk:14
+o9 shipped tape:8
+o11 waiting milk:10,tape:10 (short 2 milk)
+o12 waiting ice:7,rope:7 (short 7 ice)
+o13 waiting ice:3 (short 3 ice)
+o14 waiting nut:7,rope:9,seal:6 (short 6 seal)
+o15 cancelled ice:5,cheese:3
+o16 reserved valve:12,nut:2
+o17 shipped valve:2
+o18 cancelled rope:8,nut:11,tape:3
+o19 reserved milk:9
+error: milk is cold, bin A29 is dry
+error: bin B02 has room for 12 more seal
+error: milk is cold, bin B06 is dry
+error: cheese is cold, bin A30 is dry
+error: unknown command audit
+o1 cancelled cheese:2
+o2 waiting rope:9,fish:4,gear:2 (short 2 gear)
+o3 cancelled seal:6,nut:5,cheese:9
+o4 waiting rope:12,fish:5 (short 3 rope)
+o5 cancelled nut:4,fish:2,ice:10
+o6 cancelled gear:2
+o7 reserved nut:12,fish:9
+o8 cancelled cheese:4,milk:14
+o9 shipped tape:8
+o11 waiting milk:10,tape:10 (short 2 milk)
+o12 waiting ice:7,rope:7 (short 7 ice)
+o13 waiting ice:3 (short 3 ice)
+o14 waiting nut:7,rope:9,seal:6 (short 6 seal)
+o15 cancelled ice:5,cheese:3
+o16 reserved valve:12,nut:2
+o17 shipped valve:2
+o18 cancelled rope:8,nut:11,tape:3
+o19 reserved milk:9
+error: order o18 is cancelled
+error: bin B02 holds only 0 tape
+error: valve is dry, bin C24 is cold
+error: order o17 is shipped
+error: order o2 is waiting
+history nut
+  received 18 into A29
+  received 16 into A14
+milk total=17 reserved=9 bins=A03:17
+error: order o1 is cancelled
+error: ice is cold, bin C04 is dry
+reserved o12
+reserved o13
+error: bin B20 holds only 1 cheese
+error: bin C24 has room for 0 more ice
+error: order o15 is cancelled
+fish total=39 reserved=9 bins=A03:11,B30:25,C24:3
+error: bin C24 has room for 0 more cheese
+error: order o20 is waiting
+count ok B20 tape
+o1 cancelled cheese:2
+o2 waiting rope:9,fish:4,gear:2 (short 2 gear)
+o3 cancelled seal:6,nut:5,cheese:9
+o4 waiting rope:12,fish:5 (short 2 rope)
+o5 cancelled nut:4,fish:2,ice:10
+o6 cancelled gear:2
+o7 reserved nut:12,fish:9
+o8 cancelled cheese:4,milk:14
+o9 shipped tape:8
+o11 waiting milk:10,tape:10 (short 2 milk)
+o12 reserved ice:7,rope:7
+o13 reserved ice:3
+o14 waiting nut:7,rope:9,seal:6 (short 6 seal)
+o15 cancelled ice:5,cheese:3
+o16 reserved valve:12,nut:2
+o17 shipped valve:2
+o18 cancelled rope:8,nut:11,tape:3
+o19 reserved milk:9
+o20 waiting gear:9 (short 9 gear)
+o21 waiting ice:6,cheese:8,fish:10 (short 6 ice)
+error: order o5 is cancelled
+error: bin B06 holds only 0 fish
+adjusted A03 ice 0 -> 12
+reserved o21
+reserved o22
+error: cheese is cold, bin A14 is dry
+zone A bins=4 load=642/1500 fill=42%
+zone B bins=6 load=259/1600 fill=16%
+zone C bins=2 load=299/800 fill=37%
+error: tape is dry, bin B20 is cold
+A03 zone=A cold load=251/500 skus=3
+A14 zone=A dry load=193/300 skus=2
+A29 zone=A dry load=198/500 skus=2
+A30 zone=A dry load=0/200 skus=0
+B02 zone=B dry load=0/100 skus=0
+B06 zone=B dry load=0/500 skus=0
+B19 zone=B dry load=63/200 skus=1
+B20 zone=B cold load=9/500 skus=1
+B27 zone=B dry load=12/100 skus=1
+B30 zone=B cold load=175/200 skus=1
+C04 zone=C dry load=2/500 skus=1
+C24 zone=C cold load=297/300 skus=3
+error: order o6 is cancelled
+reserved o23
+seal total=0 reserved=0 bins=-
+error: ice is cold, bin B27 is dry
+error: bad arguments to order
+error: order o3 is cancelled
+error: cheese is cold, bin C04 is dry
+reserved o14
+error: bin A29 holds only 0 seal
+C04 zone=C dry load=2/500 skus=1
+C24 zone=C cold load=297/300 skus=3
+gear total=0 reserved=0 bins=-
+error: order o20 is waiting
+error: fish is cold, bin A14 is dry
+history cheese
+  received 1 into B20
+  received 24 into C24
+error: order o1 is cancelled
+error: rope is dry, bin B30 is cold
+reserved o20
+reserved o24
+reserved o25
+shipped o14
+  pick A14 nut 7
+  pick A14 rope 2
+  pick A29 rope 7
+  pick A30 seal 6
+error: bin A30 holds only 0 rope
+low cheese 3
+low gear 2
+low ice 6
+low milk 8
+low nut 13
+low rope 1
+low seal 0
+low tape 1
+low valve 6
+error: order o5 is cancelled
+reserved o26
+error: bin A14 holds only 0 tape
+A03 zone=A cold load=251/500 skus=3
+A14 zone=A dry load=180/300 skus=3
+A29 zone=A dry load=135/500 skus=2
+A30 zone=A dry load=0/200 skus=0
+B02 zone=B dry load=0/100 skus=0
+B06 zone=B dry load=0/500 skus=0
+B19 zone=B dry load=63/200 skus=1
+B20 zone=B cold load=9/500 skus=1
+B27 zone=B dry load=12/100 skus=1
+B30 zone=B cold load=175/200 skus=1
+C04 zone=C dry load=2/500 skus=1
+C24 zone=C cold load=297/300 skus=3
+low cheese 3
+low fish 20
+low gear 2
+low ice 0
+low milk 8
+low nut 13
+low rope 1
+low seal 0
+low tape 1
+low valve 6
+B02 zone=B dry load=0/100 skus=0
+B06 zone=B dry load=0/500 skus=0
+B19 zone=B dry load=63/200 skus=1
+B20 zone=B cold load=9/500 skus=1
+B27 zone=B dry load=12/100 skus=1
+B30 zone=B cold load=175/200 skus=1
+error: ice is cold, bin C04 is dry
+error: unknown command audit
+zone A bins=4 load=566/1500 fill=37%
+zone B bins=6 load=385/1600 fill=24%
+zone C bins=2 load=299/800 fill=37%
+error: order o11 is waiting
+history ice
+  received 10 into C24
+  counted 12 in A03 (was 0)
+shipped o19
+  pick A03 milk 9
+error: nut is dry, bin B20 is cold
+error: milk is cold, bin B06 is dry
+adjusted A30 valve 0 -> 2
+error: bin B19 holds only 0 cheese
+shipped o16
+  pick B19 valve 12
+  pick A29 nut 2
+error: valve is dry, bin B30 is cold
+error: bin B19 has room for 10 more seal
+seal total=11 reserved=0 bins=B19:11
+low cheese 3
+low gear 2
+low ice 0
+low rope 1
+low seal 11
+low tape 3
+low valve 8
+error: bin C24 holds only 0 milk
+error: bad arguments to low
+reserved o2
+error: tape is dry, bin B30 is cold
+error: bin B06 holds only 0 rope
+error: seal is dry, bin C24 is cold
+o1 cancelled cheese:2
+o2 reserved rope:9,fish:4,gear:2
+o3 cancelled seal:6,nut:5,cheese:9
+o4 waiting rope:12,fish:5 (short 8 rope)
+o5 cancelled nut:4,fish:2,ice:10
+o6 cancelled gear:2
+o7 reserved nut:12,fish:9
+o8 cancelled cheese:4,milk:14
+o9 shipped tape:8
+o11 waiting milk:10,tape:10 (short 7 tape)
+o12 reserved ice:7,rope:7
+o13 reserved ice:3
+o14 shipped nut:7,rope:9,seal:6
+o15 cancelled ice:5,cheese:3
+o16 shipped valve:12,nut:2
+o17 shipped valve:2
+o18 cancelled rope:8,nut:11,tape:3
+o19 shipped milk:9
+o20 reserved gear:9
+o21 reserved ice:6,cheese:8,fish:10
+o22 reserved cheese:5
+o23 reserved cheese:9
+o24 reserved gear:1
+o25 reserved valve:7,gear:6
+o26 reserved ice:6
+o27 cancelled rope:6,nut:9,tape:12
+error: nut is dry, bin A03 is cold
+error: bad arguments to ship
+shipped o12
+  pick C24 ice 7
+  pick A14 rope 7
+error: order o5 is cancelled
+o1 cancelled cheese:2
+o2 reserved rope:9,fish:4,gear:2
+o3 cancelled seal:6,nut:5,cheese:9
+o4 waiting rope:12,fish:5 (short 8 rope)
+o5 cancelled nut:4,fish:2,ice:10
+o6 cancelled gear:2
+o7 reserved nut:12,fish:9
+o8 cancelled cheese:4,milk:14
+o9 shipped tape:8
+o11 waiting milk:10,tape:10 (short 7 tape)
+o12 shipped ice:7,rope:7
+o13 reserved ice:3
+o14 shipped nut:7,rope:9,seal:6
+o15 cancelled ice:5,cheese:3
+o16 shipped valve:12,nut:2
+o17 shipped valve:2
+o18 cancelled rope:8,nut:11,tape:3
+o19 shipped milk:9
+o20 reserved gear:9
+o21 reserved ice:6,cheese:8,fish:10
+o22 reserved cheese:5
+o23 reserved cheese:9
+o24 reserved gear:1
+o25 reserved valve:7,gear:6
+o26 reserved ice:6
+o27 cancelled rope:6,nut:9,tape:12
+o28 waiting rope:12,fish:11 (short 8 rope)
+o29 waiting seal:1,ice:4,milk:5 (short 4 ice)
+error: bad arguments to bin
+C04 zone=C dry load=37/500 skus=2
+C24 zone=C cold load=255/300 skus=3
+reserved o30
+reserved o11
+adjusted B20 cheese 1 -> 11
+error: bin B30 has room for 4 more milk
+error: bad arguments to receive
+history ice
+  received 10 into C24
+  counted 12 in A03 (was 0)
+  picked 7 from C24 for o12
+error: cheese is cold, bin A30 is dry
+A03 zone=A cold load=197/500 skus=3
+A14 zone=A dry load=225/300 skus=3
+A29 zone=A dry load=121/500 skus=2
+A30 zone=A dry load=46/200 skus=3
+B02 zone=B dry load=0/100 skus=0
+B06 zone=B dry load=77/500 skus=1
+B19 zone=B dry load=115/200 skus=2
+B20 zone=B cold load=225/500 skus=2
+B27 zone=B dry load=12/100 skus=1
+B30 zone=B cold load=175/200 skus=1
+C04 zone=C dry load=67/500 skus=2
+C24 zone=C cold load=255/300 skus=3
+low ice 0
+low rope 4
+low tape 5
+low valve 8
+adjusted B02 nut 0 -> 7
+error: valve is dry, bin B20 is cold
+error: order o6 is cancelled
+error: seal is dry, bin B20 is cold
+error: bin A29 holds only 0 ice
+error: order o14 is shipped
+error: bin B06 holds only 0 gear
+seal total=11 reserved=0 bins=B19:11
+error: bin B27 has room for 9 more rope
+reserved o32
+error: ice is cold, bin B02 is dry
+o1 cancelled cheese:2
+o2 reserved rope:9,fish:4,gear:2
+o3 cancelled seal:6,nut:5,cheese:9
+o4 waiting rope:12,fish:5 (short 9 rope)
+o5 cancelled nut:4,fish:2,ice:10
+o6 cancelled gear:2
+o7 reserved nut:12,fish:9
+o8 cancelled cheese:4,milk:14
+o9 shipped tape:8
+o11 reserved milk:10,tape:10
+o12 shipped ice:7,rope:7
+o13 reserved ice:3
+o14 shipped nut:7,rope:9,seal:6
+o15 cancelled ice:5,cheese:3
+o16 shipped valve:12,nut:2
+o17 shipped valve:2
+o18 cancelled rope:8,nut:11,tape:3
+o19 shipped milk:9
+o20 reserved gear:9
+o21 reserved ice:6,cheese:8,fish:10
+o22 reserved cheese:5
+o23 reserved cheese:9
+o24 reserved gear:1
+o25 reserved valve:7,gear:6
+o26 reserved ice:6
+o27 cancelled rope:6,nut:9,tape:12
+o28 waiting rope:12,fish:11 (short 9 rope)
+o29 waiting seal:1,ice:4,milk:5 (short 4 ice)
+o30 reserved tape:3,nut:10
+o31 waiting rope:10 (short 7 rope)
+o32 reserved rope:1
+error: no item ghost
+zone A bins=4 load=589/1500 fill=39%
+zone B bins=6 load=653/1600 fill=40%
+zone C bins=2 load=364/800 fill=45%
+reserved o33
+error: bin C24 can't hold 11 ice
+error: bin B19 holds only 0 cheese
+reserved o35
+error: tape is dry, bin B30 is cold
+reserved o36
+reserved o37
+reserved o38
+reserved o39
+low cheese 3
+low ice 3
+low milk 2
+low rope 9
+low seal 10
+low tape 5
+error: bin B30 holds only 0 gear
+error: order o31 is waiting
+error: unknown command audit
+ice total=15 reserved=12 bins=A03:12,C24:3
+error: bad arguments to ship
+history gear
+  received 18 into A14
+  received 12 into A30
+  received 11 into B02
+reserved o41
+error: bin B20 holds only 0 nut
+error: gear is dry, bin B20 is cold
+reserved o42
+error: order o31 is waiting
+error: bad arguments to item
+error: bin C04 holds only 5 nut
+error: bin B20 holds only 0 ice
+history ice
+  received 10 into C24
+  counted 12 in A03 (was 0)
+  picked 7 from C24 for o12
+o1 cancelled cheese:2
+o2 reserved rope:9,fish:4,gear:2
+o3 cancelled seal:6,nut:5,cheese:9
+o4 waiting rope:12,fish:5 (short 12 rope)
+o5 cancelled nut:4,fish:2,ice:10
+o6 cancelled gear:2
+o7 reserved nut:12,fish:9
+o8 cancelled cheese:4,milk:14
+o9 shipped tape:8
+o11 reserved milk:10,tape:10
+o12 shipped ice:7,rope:7
+o13 cancelled ice:3
+o14 shipped nut:7,rope:9,seal:6
+o15 cancelled ice:5,cheese:3
+o16 shipped valve:12,nut:2
+o17 shipped valve:2
+o18 cancelled rope:8,nut:11,tape:3
+o19 shipped milk:9
+o20 reserved gear:9
+o21 reserved ice:6,cheese:8,fish:10
+o22 reserved cheese:5
+o23 reserved cheese:9
+o24 reserved gear:1
+o25 reserved valve:7,gear:6
+o26 reserved ice:6
+o27 cancelled rope:6,nut:9,tape:12
+o28 waiting rope:12,fish:11 (short 12 rope)
+o29 cancelled seal:1,ice:4,milk:5
+o30 reserved tape:3,nut:10
+o31 waiting rope:10 (short 10 rope)
+o32 reserved rope:1
+o33 reserved cheese:10
+o34 waiting milk:3,ice:4 (short 1 milk)
+o35 reserved milk:10
+o36 reserved fish:1
+o37 reserved fish:8,nut:7,milk:7
+o38 reserved valve:12,fish:1
+o39 reserved seal:9,valve:7
+o40 waiting rope:3,valve:4,tape:6 (short 3 rope)
+o41 reserved rope:9,nut:9
+o42 reserved tape:3
+error: ice is cold, bin A29 is dry
+error: cheese is cold, bin A14 is dry"""
+
+[[hidden]]
+input = """
+item fish 2 cold
+item valve 5 dry
+item tape 2 dry
+item pipe 4 dry
+bin A23 A dry 500
+bin C28 C dry 300
+bin A24 A cold 300
+bin B18 B dry 300
+bin B09 B dry 200
+order o1 pipe:12
+receive fish 8 B18
+order o2 tape:11
+count B18 fish 13
+cancel o2
+bins B
+receive fish 22 A23
+receive pipe 25 A24
+receive pipe 14 B18
+zones
+receive pipe 1 B09
+receive fish 21 A24
+receive pipe 8 B18
+receive fish 15 C28
+count A23 valve 16
+ship o2
+cancel o1
+order o3 valve:11
+receive pipe 6 A24
+order o4 pipe:10 pipe:9
+receive tape 10 A24
+stock valve
+receive tape 20 B09
+bins C
+move fish 3 A23 B09
+ship o4
+receive valve 24 A23
+ship o2
+ship o1
+order o5 pipe:1 fish:12 fish:1
+cancel o1
+zones
+receive tape 10 C28
+count B09 tape 9
+receive pipe 12 A23
+receive pipe 7 C28
+receive fish 18 B18
+count Z99 fish 16
+count A24 pipe 1
+order o6 pipe:2 tape:3 fish:12
+ship o6
+move valve 8 C28 B09
+stock valve
+move fish 3 B09 A24
+move valve 5 B09 C28
+receive fish 5 A23
+history valve
+move tape 2 B09 A23
+order o7 pipe:8
+receive pipe 21 A23
+receive tape 5 B18
+orders
+order o8 pipe:2 tape:1
+order o9 pipe:3
+stock tape
+receive tape 10 B09
+order o10 pipe:12 valve:2 valve:9
+order o11 valve:7 valve:8 valve:11
+orders
+ship o9
+move nut 0 A01 B02
+ship o3
+move nut 0 A01 B02
+receive pipe 22 B09
+order o12 pipe:4 fish:3 valve:10
+ship o4
+order o13 pipe:10
+stock fish
+stock pipe
+bins
+receive tape 8 C28
+cancel o13
+orders
+ship o11
+move tape 7 A23 B09
+order
+order o14 pipe:4 pipe:9 fish:9
+receive pipe 6 B18
+stock pipe
+receive pipe 15 A23
+history fish
+receive pipe 6 B09
+count B09 valve 12
+history valve
+orders
+order
+receive tape 21 C28
+receive valve 6 A24
+order o7 valve:1 pipe:2
+order o16 tape:2
+move tape 11 A23 A23
+stock tape
+order o17 tape:5 pipe:4 pipe:9
+low 7
+receive tape 5 C28
+receive fish 5 C28
+orders
+move pipe 12 B09 A24
+receive fish 18 B18
+count A24 fish 17
+stock fish
+receive tape 22 A23
+move valve 4 B18 B09
+ship o8
+receive tape 13 A23
+receive pipe 15 B09
+receive pipe 12 B18
+ship o17
+bins
+bins C
+history valve
+receive tape 19 B18
+ship o4
+receive fish 14 A23
+order o18 pipe:10
+count A23 tape 4
+cancel o13
+order o19 valve:9 fish:10 valve:8
+move fish 1 B09 A24
+receive valve 17 B09
+ship o12
+move fish 1 A24 B09
+receive tape 21 C28
+bins D
+stock valve
+move tape 8 B09 A24
+history pipe
+receive fish 20 A24
+ship o7
+receive pipe 11 B09
+receive pipe 2 B18
+receive valve 10 A23
+history pipe
+orders
+cancel o2
+receive pipe 12 B18
+receive valve 20 A23
+receive pipe 5 A23
+low 20
+bin Q1 Q warm 10
+order o20 tape:12 fish:3
+receive valve 16 B09
+ship o11
+zones
+receive pipe 17 A24
+receive pipe 21 B18
+receive tape 3 A23
+low 29
+receive pipe 6 A24
+receive valve 2 A24
+"""
+output = """
+error: fish is cold, bin B18 is dry
+error: fish is cold, bin B18 is dry
+B09 zone=B dry load=0/200 skus=0
+B18 zone=B dry load=0/300 skus=0
+error: fish is cold, bin A23 is dry
+error: pipe is dry, bin A24 is cold
+reserved o1
+zone A bins=2 load=0/800 fill=0%
+zone B bins=2 load=56/500 fill=11%
+zone C bins=1 load=0/300 fill=0%
+error: fish is cold, bin C28 is dry
+adjusted A23 valve 0 -> 16
+error: order o2 is cancelled
+reserved o3
+error: pipe is dry, bin A24 is cold
+reserved o4
+error: tape is dry, bin A24 is cold
+valve total=16 reserved=11 bins=A23:16
+C28 zone=C dry load=0/300 skus=0
+error: bin A23 holds only 0 fish
+shipped o4
+  pick B09 pipe 1
+  pick B18 pipe 18
+error: order o2 is cancelled
+error: order o1 is cancelled
+reserved o5
+error: order o1 is cancelled
+zone A bins=2 load=242/800 fill=30%
+zone B bins=2 load=56/500 fill=11%
+zone C bins=1 load=0/300 fill=0%
+adjusted B09 tape 20 -> 9
+error: fish is cold, bin B18 is dry
+error: no bin Z99
+error: pipe is dry, bin A24 is cold
+error: order o6 is waiting
+error: bin C28 holds only 0 valve
+valve total=40 reserved=11 bins=A23:40
+error: bin B09 holds only 0 fish
+error: bin B09 holds only 0 valve
+error: fish is cold, bin A23 is dry
+history valve
+  counted 16 in A23 (was 0)
+  received 24 into A23
+reserved o7
+o1 cancelled pipe:12
+o2 cancelled tape:11
+o3 reserved valve:11
+o4 shipped pipe:19
+o5 reserved pipe:1,fish:13
+o6 waiting pipe:2,tape:3,fish:12 (short 4 fish)
+o7 reserved pipe:8
+reserved o8
+reserved o9
+tape total=24 reserved=1 bins=A23:2,B09:7,B18:5,C28:10
+reserved o10
+o1 cancelled pipe:12
+o2 cancelled tape:11
+o3 reserved valve:11
+o4 shipped pipe:19
+o5 reserved pipe:1,fish:13
+o6 waiting pipe:2,tape:3,fish:12 (short 4 fish)
+o7 reserved pipe:8
+o8 reserved pipe:2,tape:1
+o9 reserved pipe:3
+o10 reserved pipe:12,valve:11
+o11 waiting valve:26 (short 8 valve)
+shipped o9
+  pick A23 pipe 3
+error: bad arguments to move
+shipped o3
+  pick A23 valve 11
+error: bad arguments to move
+reserved o12
+error: order o4 is shipped
+reserved o13
+fish total=21 reserved=16 bins=A24:21
+pipe total=63 reserved=37 bins=A23:30,B09:22,B18:4,C28:7
+A23 zone=A dry load=269/500 skus=3
+A24 zone=A cold load=42/300 skus=1
+B09 zone=B dry load=122/200 skus=2
+B18 zone=B dry load=26/300 skus=2
+C28 zone=C dry load=48/300 skus=2
+o1 cancelled pipe:12
+o2 cancelled tape:11
+o3 shipped valve:11
+o4 shipped pipe:19
+o5 reserved pipe:1,fish:13
+o6 waiting pipe:2,tape:3,fish:12 (short 7 fish)
+o7 reserved pipe:8
+o8 reserved pipe:2,tape:1
+o9 shipped pipe:3
+o10 reserved pipe:12,valve:11
+o11 waiting valve:26 (short 18 valve)
+o12 reserved pipe:4,fish:3,valve:10
+o13 cancelled pipe:10
+error: order o11 is waiting
+error: bin A23 holds only 1 tape
+error: bad arguments to order
+pipe total=69 reserved=27 bins=A23:30,B09:22,B18:10,C28:7
+history fish
+  received 21 into A24
+error: bin B09 can't hold 12 valve
+history valve
+  counted 16 in A23 (was 0)
+  received 24 into A23
+  picked 11 from A23 for o3
+o1 cancelled pipe:12
+o2 cancelled tape:11
+o3 shipped valve:11
+o4 shipped pipe:19
+o5 reserved pipe:1,fish:13
+o6 waiting pipe:2,tape:3,fish:12 (short 7 fish)
+o7 reserved pipe:8
+o8 reserved pipe:2,tape:1
+o9 shipped pipe:3
+o10 reserved pipe:12,valve:11
+o11 waiting valve:26 (short 18 valve)
+o12 reserved pipe:4,fish:3,valve:10
+o13 cancelled pipe:10
+o14 waiting pipe:13,fish:9 (short 4 fish)
+error: bad arguments to order
+error: valve is dry, bin A24 is cold
+error: order o7 already exists
+reserved o16
+error: move needs two different bins
+tape total=63 reserved=3 bins=A23:2,B09:17,B18:5,C28:39
+reserved o17
+low fish 5
+error: fish is cold, bin C28 is dry
+o1 cancelled pipe:12
+o2 cancelled tape:11
+o3 shipped valve:11
+o4 shipped pipe:19
+o5 reserved pipe:1,fish:13
+o6 waiting pipe:2,tape:3,fish:12 (short 7 fish)
+o7 reserved pipe:8
+o8 reserved pipe:2,tape:1
+o9 shipped pipe:3
+o10 reserved pipe:12,valve:11
+o11 waiting valve:26 (short 18 valve)
+o12 reserved pipe:4,fish:3,valve:10
+o13 cancelled pipe:10
+o14 waiting pipe:13,fish:9 (short 4 fish)
+o16 reserved tape:2
+o17 reserved tape:5,pipe:13
+error: pipe is dry, bin A24 is cold
+error: fish is cold, bin B18 is dry
+adjusted A24 fish 21 -> 17
+fish total=17 reserved=16 bins=A24:17
+error: bin B18 holds only 0 valve
+shipped o8
+  pick A23 pipe 2
+  pick A23 tape 1
+error: bin B09 has room for 13 more pipe
+shipped o17
+  pick B09 tape 5
+  pick A23 pipe 13
+A23 zone=A dry load=337/500 skus=3
+A24 zone=A cold load=34/300 skus=1
+B09 zone=B dry load=136/200 skus=2
+B18 zone=B dry load=98/300 skus=2
+C28 zone=C dry load=116/300 skus=2
+C28 zone=C dry load=116/300 skus=2
+history valve
+  counted 16 in A23 (was 0)
+  received 24 into A23
+  picked 11 from A23 for o3
+error: order o4 is shipped
+error: fish is cold, bin A23 is dry
+reserved o18
+adjusted A23 tape 36 -> 4
+error: order o13 is cancelled
+error: bin B09 holds only 0 fish
+error: bin B09 has room for 12 more valve
+shipped o12
+  pick A23 pipe 4
+  pick A24 fish 3
+  pick A23 valve 10
+error: fish is cold, bin B09 is dry
+no bins
+valve total=19 reserved=11 bins=A23:19
+error: tape is dry, bin A24 is cold
+history pipe
+  received 14 into B18
+  received 1 into B09
+  received 8 into B18
+  picked 1 from B09 for o4
+  picked 18 from B18 for o4
+  received 12 into A23
+  received 7 into C28
+  received 21 into A23
+  picked 3 from A23 for o9
+  received 22 into B09
+  received 6 into B18
+  received 15 into A23
+  received 6 into B09
+  picked 2 from A23 for o8
+  received 12 into B18
+  picked 13 from A23 for o17
+  picked 4 from A23 for o12
+reserved o6
+reserved o14
+shipped o7
+  pick A23 pipe 8
+history pipe
+  received 14 into B18
+  received 1 into B09
+  received 8 into B18
+  picked 1 from B09 for o4
+  picked 18 from B18 for o4
+  received 12 into A23
+  received 7 into C28
+  received 21 into A23
+  picked 3 from A23 for o9
+  received 22 into B09
+  received 6 into B18
+  received 15 into A23
+  received 6 into B09
+  picked 2 from A23 for o8
+  received 12 into B18
+  picked 13 from A23 for o17
+  picked 4 from A23 for o12
+  picked 8 from A23 for o7
+  received 11 into B09
+  received 2 into B18
+o1 cancelled pipe:12
+o2 cancelled tape:11
+o3 shipped valve:11
+o4 shipped pipe:19
+o5 reserved pipe:1,fish:13
+o6 reserved pipe:2,tape:3,fish:12
+o7 shipped pipe:8
+o8 shipped pipe:2,tape:1
+o9 shipped pipe:3
+o10 reserved pipe:12,valve:11
+o11 waiting valve:26 (short 8 valve)
+o12 shipped pipe:4,fish:3,valve:10
+o13 cancelled pipe:10
+o14 reserved pipe:13,fish:9
+o16 reserved tape:2
+o17 shipped tape:5,pipe:13
+o18 reserved pipe:10
+o19 waiting valve:17,fish:10 (short 10 fish)
+error: order o2 is cancelled
+reserved o11
+low fish 0
+low valve 12
+error: bad arguments to bin
+error: bin B09 has room for 4 more valve
+shipped o11
+  pick A23 valve 26
+zone A bins=2 load=283/800 fill=35%
+zone B bins=2 load=372/500 fill=74%
+zone C bins=1 load=158/300 fill=52%
+error: pipe is dry, bin A24 is cold
+low fish 0
+low valve 12
+error: pipe is dry, bin A24 is cold
+error: valve is dry, bin A24 is cold"""
