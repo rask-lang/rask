@@ -246,6 +246,13 @@ pub enum LinkReader {
     Holder { name: String },
 }
 
+/// Two deletes into one rack, where the first revoked the second's link:
+/// the link the first delete named.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DeleteBoth {
+    pub first: String,
+}
+
 /// What ended a local link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LinkLoss {
@@ -468,7 +475,17 @@ pub enum Finding {
     /// A link read at `used` after a delete at `deleted_at` freed, or may
     /// have freed, its node (`maybe` when only some paths delete it).
     /// `reader`: what read the node at `used` without naming `name`.
-    LinkDeleted { name: String, used: Span, deleted_at: Span, maybe: bool, how: LinkLoss, reader: Option<LinkReader> },
+    LinkDeleted {
+        name: String,
+        used: Span,
+        deleted_at: Span,
+        maybe: bool,
+        how: LinkLoss,
+        reader: Option<LinkReader>,
+        /// The use deletes the link too, after a delete of another link into
+        /// the same rack: one `delete_all` names both.
+        both: Option<DeleteBoth>,
+    },
     /// A node written through `link` with no write granted: the rack it
     /// lives in is only readable here (`rack`), or the link arrived as a
     /// view with no writable rack beside it.

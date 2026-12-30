@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Deleting two links the body can't tell apart, one after the other (E0328).
+//
+// `a` and `b` may name the same node. Deleting `a` revokes `b`, so the
+// second delete would free that node twice. `delete_all` deletes both, and
+// a node named twice once (mem.racks/RK25).
+import memory.Rack
+import memory.Link
+
+struct Ent {
+    hp: i64
+}
+
+func one_by_one(deleting r: Rack<Ent>, a: Link<Ent>, b: Link<Ent>) {
+    r.delete(a)
+    // ERROR: `b` may name the node `a` named [E0328]
+    r.delete(b)
+}
+
+func one_dead_maybe(deleting r: Rack<Ent>, a: Link<Ent>, b: Link<Ent>) {
+    r.delete(a)
+    // ERROR: reading `b` after the delete is refused too [E0328]
+    if b.hp <= 0 {
+        r.delete(b)
+    }
+}
+
+// The fix: one call names both.
+func the_fix(deleting r: Rack<Ent>, a: Link<Ent>, b: Link<Ent>) {
+    if b.hp <= 0 {
+        r.delete_all([a, b])
+    } else {
+        r.delete(a)
+    }
+}
+
+func main() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(Ent(hp: 1))
+    the_fix(deleting r, a, a)
+}

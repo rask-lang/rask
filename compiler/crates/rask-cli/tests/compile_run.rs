@@ -2725,6 +2725,18 @@ fn error_rack_delete_undeclared() {
 }
 
 #[test]
+fn rack_second_delete_suggests_delete_all() {
+    let (failed, out) = compile_error_output("rack_second_delete.rk");
+    assert!(failed, "a second delete of a revoked link must be refused: {out}");
+    assert!(
+        out.contains("`a` may name the same node as `b`") && out.contains("`delete_all([a, b])`"),
+        "the error names the first delete's link and offers `delete_all`: {out}"
+    );
+    // Only the second delete gets the suggestion; a plain read doesn't.
+    assert_eq!(out.matches("delete_all([a, b])").count(), 1, "{out}");
+}
+
+#[test]
 fn rack_link_cascade_delete_is_rejected() {
     let rask = rask_binary();
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -5726,6 +5738,7 @@ const PANIC_MESSAGES: &[(&str, &str)] = &[
     ("view_index_past_end.rk", "index out of bounds: index is 5 but length is 2"),
     ("view_cut_past_end.rk", "range out of bounds: 1..7 of length 3"),
     ("view_cut_through_past_end.rk", "index out of bounds: index is 3 but length is 3"),
+    ("rack_delete_all_foreign_link.rk", "delete_all: a link doesn't name a node in this rack"),
     ("map_key_missing.rk", "key not found in map"),
     ("map_key_missing_mutate.rk", "key not found in map"),
     ("force_absent.rk", "! on a value that was absent"),

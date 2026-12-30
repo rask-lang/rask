@@ -34,6 +34,28 @@ extend Rack<T> {
     @drops_elements
     public func delete(mutate self, take link: Link<T>) -> void {}
 
+    /// Delete every node `links` names, as `delete` would one at a time.
+    /// Two held links may name the same node, and a second `delete` can't
+    /// be checked to be safe, so this is how both go (mem.racks/RK25). A
+    /// node named twice is deleted once. Every link is checked before any
+    /// node is freed: one that doesn't name a node in this rack panics with
+    /// nothing deleted.
+    @shrinks
+    @drops_elements
+    public func delete_all(deleting self, take links: Vec<Link<T>>) -> void {
+        for l in links {
+            if !self.contains(l) {
+                panic("delete_all: a link doesn't name a node in this rack [mem.racks/RK25]")
+            }
+        }
+        // The rack keeps `links` up to date (RK15): each delete removes
+        // every entry naming that node, a duplicate included.
+        mut left = links
+        while left.pop()? as l {
+            self.delete(l)
+        }
+    }
+
     /// Remove a node and hand it back. Every edge pointing at it becomes
     /// `none` first, as with `delete`, and the link is revoked the same way.
     /// This is how a node that must be consumed leaves the rack

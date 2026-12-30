@@ -33,8 +33,9 @@ pub enum MoveReason {
     /// A `Link<T>` killed by a delete that named no node: `clear`, or a call
     /// to something declared `deleting`. Its node may well be alive, but which
     /// nodes went can't be known from here, so every local link into the rack
-    /// is dead (mem.parameters/PM9).
-    LinkRevoked,
+    /// is dead (mem.parameters/PM9). Set when the use is itself a second
+    /// delete, which `delete_all` replaces (mem.racks/RK25).
+    LinkRevoked(Option<crate::check::DeleteBoth>),
     /// A `Link<T>` into a rack that moved to another task. The node lives
     /// on over there, but this side can't reach it any more.
     LinkRackLeft,
@@ -58,7 +59,7 @@ pub enum MoveReason {
 impl MoveReason {
     /// The value is a `Link<T>` that died without moving: E0328, not E0300.
     pub fn ends_link(&self) -> bool {
-        matches!(self, Self::LinkDeleted | Self::LinkRevoked | Self::LinkRackLeft | Self::LinkRackFreed | Self::LinkRackOutOfScope | Self::LinkElementFreed)
+        matches!(self, Self::LinkDeleted | Self::LinkRevoked(_) | Self::LinkRackLeft | Self::LinkRackFreed | Self::LinkRackOutOfScope | Self::LinkElementFreed)
     }
 }
 

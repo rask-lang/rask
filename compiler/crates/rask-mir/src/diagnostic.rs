@@ -84,7 +84,7 @@ fn link_deleted_diagnostic(
             .with_fix("read what you need before the rack goes, or keep the rack alive until the last read")
             .with_why("a rack owns its nodes, so freeing it frees them all, and a link into it would point at freed memory [mem.racks/RK9]");
     }
-    let revoked = matches!(reason, MoveReason::LinkRevoked);
+    let revoked = matches!(reason, MoveReason::LinkRevoked(_));
     let headline = if maybe || revoked {
         format!("`{}` may name a deleted node — possible use after free", name)
     } else {
@@ -98,6 +98,12 @@ fn link_deleted_diagnostic(
         format!("`{}` points at freed memory from here on", name)
     };
     let d = Diagnostic::error(headline).with_code("E0328").with_primary(use_span, primary);
+    if let MoveReason::LinkRevoked(Some(both)) = reason {
+        return d
+            .with_secondary(deleted_at, format!("`{}` may name the same node as `{}`, so `{}` dies here", both.first, name, name))
+            .with_fix(format!("delete both with one call on that rack, `delete_all([{}, {}])`; a node named twice is deleted once", both.first, name))
+            .with_why("two links the body can't tell apart may name one node, and a second `delete` of it would free it twice [mem.racks/RK25]");
+    }
     if revoked {
         return d
             .with_secondary(deleted_at, format!("this can delete the node `{}` names, so `{}` dies here", name, name))
@@ -1133,7 +1139,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         ),
                         format!("use `{}` before the line that consumes it, or not at all", name),
                     ),
-                    MoveReason::LinkDeleted | MoveReason::LinkRevoked | MoveReason::LinkRackLeft | MoveReason::LinkRackFreed | MoveReason::LinkRackOutOfScope | MoveReason::LinkElementFreed => (
+                    MoveReason::LinkDeleted | MoveReason::LinkRevoked(_) | MoveReason::LinkRackLeft | MoveReason::LinkRackFreed | MoveReason::LinkRackOutOfScope | MoveReason::LinkElementFreed => (
                         // Unreachable — the guarded arms above handle them.
                         format!("`{}` names a deleted node", name),
                         "read the node before deleting it".to_string(),

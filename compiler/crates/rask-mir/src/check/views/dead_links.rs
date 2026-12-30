@@ -28,7 +28,7 @@ use super::rack_flow::RackFlow;
 use super::tasks::footprint_closures;
 use super::{Frame, Program};
 use crate::analysis::{cfg, uses};
-use crate::check::{keeps_arg, Finding, LinkLoss, LinkReader, Modes};
+use crate::check::{keeps_arg, DeleteBoth, Finding, LinkLoss, LinkReader, Modes};
 use crate::{BlockId, ContainerKind, LocalId, MirConst, MirOperand, MirRValue, MirStmt, MirStmtKind, MirType, NodesGone};
 use rask_ast::ty::ParamMode;
 use rask_ast::Span;
@@ -1155,6 +1155,33 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         }
     }
 
+    // Where the rack a delete at `span` sits (variable, offset), and the
+    // link it names, as the local that link copies.
+    let racks = Racks { params: &program.rack_params, flow: &program.rack_flow };
+    let named_delete_at = |span: Span| -> Option<((LocalId, u32), LocalId)> {
+        func.blocks.iter().flat_map(|b| &b.statements).filter(|s| s.span == span).find_map(|s| {
+            let Some(Deletes::Named(victim)) = deletes(s, &program.deleting, &racks, modes, &is_link, &rack, &holds_rack) else {
+                return None;
+            };
+            let MirStmtKind::Call { args, .. } = &s.kind else { return None };
+            let at = frame.place(args.first().and_then(uses::operand_local)?);
+            (!at.dynamic).then(|| ((known.root(at.root), at.off), known.root(victim)))
+        })
+    };
+    // A second delete into the rack the first deleted from: the link it
+    // names was revoked as a possible second name for the first's node.
+    let both = |l: LocalId, used: Span, d: Death| -> Option<DeleteBoth> {
+        if d.how != LinkLoss::Revoked || d.through.is_some() {
+            return None;
+        }
+        let (rack_a, first) = named_delete_at(d.at)?;
+        let (rack_b, second) = named_delete_at(used)?;
+        if rack_a != rack_b || first == second || second != known.root(l) {
+            return None;
+        }
+        Some(DeleteBoth { first: frame.name_of(first)? })
+    };
+
     let mut found = Vec::new();
     let mut reported: Vec<(LocalId, Span)> = Vec::new();
     for (bi, e) in entry.iter().enumerate() {
@@ -1192,7 +1219,8 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 }
                 Some(Through::Held(link)) => (link_name(link), Some(LinkReader::Holder { name })),
             };
-            found.push(Finding::LinkDeleted { name, used, deleted_at: d.at, maybe: d.maybe, how: d.how, reader });
+            let both = if reader.is_none() { both(l, used, d) } else { None };
+            found.push(Finding::LinkDeleted { name, used, deleted_at: d.at, maybe: d.maybe, how: d.how, reader, both });
         });
     }
     found

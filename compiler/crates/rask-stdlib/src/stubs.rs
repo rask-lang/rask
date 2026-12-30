@@ -1602,7 +1602,7 @@ mod tests {
     fn rack_full_api() {
         let reg = StubRegistry::load();
         let expected = [
-            "new", "insert", "delete", "take", "consume", "len", "is_empty", "contains", "nodes",
+            "new", "insert", "delete", "delete_all", "take", "consume", "len", "is_empty", "contains", "nodes",
             "clear", "snapshot", "corresponding",
         ];
         for method in &expected {
