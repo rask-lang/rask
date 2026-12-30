@@ -763,7 +763,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         }
         let p = frame.place(l);
         let len = if p.dynamic { u32::MAX } else { p.len };
-        Spot { at: Region { root: known.root(p.root), off: p.off, len }, dynamic: p.dynamic, nested: false }
+        Spot { at: Region { root: known.root(p.root), len, ..p.region() }, dynamic: p.dynamic, nested: false }
     };
     // The index an element access named, for a pointer into an element:
     // `outer[1]` is `rask_vec_get(outer, 1)`.
@@ -1233,7 +1233,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         }
         links.iter().filter_map(|&l| held.get(&known.inserted_into(l)?).map(|&how| (l, how))).collect::<Vec<_>>()
     };
-    let whole = |l: LocalId| Region { root: known.root(l), off: 0, len: u32::MAX };
+    let whole = |l: LocalId| Region::new(known.root(l), 0, u32::MAX);
 
     // Overwriting a slot (`p.conns = Rack.new()`) frees the rack it held:
     // one stored there by a write that may come before, with whatever was
@@ -1260,7 +1260,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         }
         for l in func.locals.iter().map(|l| l.id) {
             let p = frame.place(l);
-            if l != addr && p.root != l && known.root(p.root) == holder && !p.dynamic && is_rack(l) && overlaps(p.off, p.len) {
+            if l != addr && p.root != l && known.root(p.root) == holder && !p.dynamic && !p.through() && is_rack(l) && overlaps(p.off, p.len) {
                 held.insert(known.root(l));
             }
         }
@@ -1279,7 +1279,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             .collect();
         // And what was moved into a container there (`p.racks.push(r)`
         // then `p.racks = Vec.new()`).
-        gone.extend(held_in(Region { root: holder, off: lo, len: hi - lo }, &|p| comes_before(p, at), &|p| !comes_before(at, p)));
+        gone.extend(held_in(Region::new(holder, lo, hi - lo), &|p| comes_before(p, at), &|p| !comes_before(at, p)));
         gone
     };
 
