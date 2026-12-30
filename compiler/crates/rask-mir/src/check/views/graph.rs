@@ -15,7 +15,7 @@ use crate::FuncId;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::tasks::{beside, footprint_closures};
-use super::{Frame, Program};
+use super::{Frame, Modes, Program};
 use crate::analysis::uses;
 use crate::check::Finding;
 use rask_ast::Span;
@@ -290,6 +290,42 @@ fn writes(frame: &Frame, stmt: &MirStmt, edges: &Edges, summary: &GraphWrites) -
     }
 }
 
+/// A rack's life ending at `stmt` in this frame: freed, given away, or
+/// replaced. Every node a link on the other side reads goes with it. Any
+/// rack counts, as for an insert: a node can link into a rack of another
+/// node type, so the type alone doesn't clear one. Only
+/// the frame's own statements: a callee freeing a rack it made frees no
+/// rack the task can see.
+fn ends_rack(frame: &Frame, stmt: &MirStmt, edges: &Edges, modes: &Modes) -> Option<&'static str> {
+    let func = frame.func;
+    let holds = |l: LocalId| func.local_ty(l).is_some_and(|t| edges.holds_rack(t));
+    // A variable's rack: `let t = Rack.new()` hands a fresh one to `t`.
+    if frame.gives_whole(stmt, modes).into_iter().any(|l| func.moving_locals.contains_key(&l) && holds(l)) {
+        return Some(match stmt.kind {
+            MirStmtKind::Drop { .. } => "this frees the rack",
+            _ => "this gives the rack away",
+        });
+    }
+    match &stmt.kind {
+        // `r = Rack.new()` frees the rack `r` held. A variable assigned
+        // once is being made, not replaced.
+        MirStmtKind::Assign { dst, .. } if holds(*dst) && func.moving_locals.contains_key(dst) => {
+            let assigned = func
+                .blocks
+                .iter()
+                .flat_map(|b| &b.statements)
+                .filter(|s| matches!(&s.kind, MirStmtKind::Assign { dst: d, .. } if d == dst))
+                .count();
+            (assigned > 1).then_some("this replaces the rack and frees the old one")
+        }
+        // `h.r = Rack.new()` releases the rack the field held first.
+        MirStmtKind::ReleaseSlot { ty, .. } if edges.holds_rack(ty) => {
+            Some("this replaces the rack and frees the old one")
+        }
+        _ => None,
+    }
+}
+
 /// A closure as one side: does it reach a rack, and how does it write one,
 /// at which statement of its block when one says? Every closure that may
 /// run inside it counts.
@@ -340,7 +376,7 @@ pub(super) fn deferred_holds_link(frame: &Frame) -> Vec<Finding> {
         .collect()
 }
 
-pub(super) fn check(frame: &Frame, program: &Program) -> Vec<Finding> {
+pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
     let func = frame.func;
     let edges = &program.edges;
     let reaches = |l: &LocalId| func.local_ty(*l).is_some_and(|t| edges.reaches(t));
@@ -363,22 +399,24 @@ pub(super) fn check(frame: &Frame, program: &Program) -> Vec<Finding> {
                     let (touches, what) = task_side(t.closure);
                     other_touches |= touches;
                     if other_writes.is_none() {
-                        other_writes = what.map(|(w, at)| (w, at.unwrap_or(t.at)));
+                        other_writes = what.map(|(w, at)| (w, at.unwrap_or(t.at), false));
                     }
                     continue;
                 }
             }
             if other_writes.is_none() {
-                other_writes = writes(frame, stmt, edges, &program.graph_writes).map(|w| (w, stmt.span));
+                other_writes = ends_rack(frame, stmt, edges, modes)
+                    .map(|w| (w, stmt.span, true))
+                    .or_else(|| writes(frame, stmt, edges, &program.graph_writes).map(|w| (w, stmt.span, false)));
             }
         }
         if !other_touches {
             continue;
         }
         if let Some((what, at)) = task_writes {
-            found.push(Finding::SharedGraphWrite { what: what.to_string(), at: at.unwrap_or(task.at) });
-        } else if let Some((what, at)) = other_writes {
-            found.push(Finding::SharedGraphWrite { what: what.to_string(), at });
+            found.push(Finding::SharedGraphWrite { what: what.to_string(), freed: false, at: at.unwrap_or(task.at) });
+        } else if let Some((what, at, freed)) = other_writes {
+            found.push(Finding::SharedGraphWrite { what: what.to_string(), freed, at });
         }
     }
     found
