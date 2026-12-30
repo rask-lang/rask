@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a node's field moved out through a link (E0909).
+//
+// `l.field` is the node's field, read in place (mem.racks/RK2). The rack
+// still holds the node and frees the field with it, so handing the field
+// to a `take` parameter would free it twice (#2877).
+
+import memory.{Rack, Link}
+
+struct Ent {
+    name: string
+    peers: Vec<Link<Ent>>
+}
+
+func eat(take v: Vec<Link<Ent>>) {
+    println("eat {v.len()}")
+}
+
+func through_a_local_link() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(Ent(name: "a", peers: Vec.new()))
+    eat(a.peers)                 // ERROR: E0909
+    println("{r.len()}")
+}
+
+func through_a_view(a: Link<Ent>) {
+    let v = a.peers
+    eat(v)                       // ERROR: E0909
+}
+
+func copies_are_fine(a: Link<Ent>) {
+    eat(a.peers.clone())
+    println("{a.name} {a.peers.len()}")
+}
+
+func main() {
+    through_a_local_link()
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(Ent(name: "a", peers: Vec.new()))
+    through_a_view(a)
+    copies_are_fine(a)
+}

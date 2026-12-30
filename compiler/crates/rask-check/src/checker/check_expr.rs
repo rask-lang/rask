@@ -596,7 +596,7 @@ impl TypeChecker {
         // where the fat pointer goes, and the first call through it read a
         // vtable out of the struct.
         for (node, slot, value, package) in std::mem::take(&mut self.pending_interface_coercions) {
-            self.note_interface_coercion_node(node, false, &slot, &value, package);
+            self.note_interface_coercion_node(node, false, &slot, &value, package, true);
         }
         let pending = std::mem::take(&mut self.pending_interface_elem_coercions);
         for (node, is_any_cast, recv_ty, arg_ty, package) in pending {
@@ -604,7 +604,7 @@ impl TypeChecker {
             for elem in Self::interface_object_type_args(&self.ctx.apply(&recv_ty)) {
                 let Type::InterfaceObject { ref interface_name, decl, ref args } = elem else { continue };
                 if crate::interfaces::implements_interface_object(&self.types, &applied, interface_name, decl, &args) {
-                    self.note_interface_coercion_node(node, is_any_cast, &elem, &arg_ty, package.clone());
+                    self.note_interface_coercion_node(node, is_any_cast, &elem, &arg_ty, package.clone(), true);
                 }
             }
         }
@@ -612,7 +612,7 @@ impl TypeChecker {
 
     pub(super) fn note_interface_coercion(&mut self, expr: &Expr, expected: &Type, found: &Type) {
         let package = self.boxing_package(expr.span);
-        self.note_interface_coercion_node(expr.id, Self::is_any_cast(expr), expected, found, package)
+        self.note_interface_coercion_node(expr.id, Self::is_any_cast(expr), expected, found, package, false)
     }
 
     /// The package whose code boxes a value at `span`, when the build has a
@@ -628,6 +628,7 @@ impl TypeChecker {
         expected: &Type,
         found: &Type,
         package: Option<String>,
+        settled: bool,
     ) {
         // `let b: (any Shape)? = Sq { … }` boxes the value, then wraps the box.
         // Only the box is a coercion; the wrap is the ordinary one any `T?`
@@ -638,7 +639,7 @@ impl TypeChecker {
         let expected = self.ctx.apply(expected);
         if let Some(inner) = expected.as_option() {
             if self.ctx.apply(found).as_option().is_none() {
-                self.note_interface_coercion_node(node, is_any_cast, inner, found, package);
+                self.note_interface_coercion_node(node, is_any_cast, inner, found, package, settled);
             }
             return;
         }
@@ -666,14 +667,23 @@ impl TypeChecker {
         //
         // A value that doesn't implement the interface is either the other branch or
         // a type error reported elsewhere; boxing it is wrong either way (#764).
-        // Anything still unresolved keeps the old behaviour — `implements_interface`
-        // can't answer for a variable, and refusing on "don't know" would drop
-        // boxes the checker had accepted.
+        // A value whose type isn't known yet is asked again once solving has
+        // settled it: in the stdlib `return HttpError.Tls(e)` is still a
+        // variable at the `return`, and a function returning
+        // `(any Connection) or HttpError` boxed the error as a connection
+        // ("vtable method HttpError.set_timeout"). Still unknown after
+        // solving, it keeps the box: `implements_interface` can't answer for
+        // a variable, and refusing on "don't know" would drop boxes the
+        // checker had accepted.
         let resolved = self.ctx.apply(found);
         let undecided = matches!(
             resolved,
             Type::Var(_) | Type::UnresolvedNamed(_) | Type::UnresolvedGeneric { .. }
         );
+        if undecided && !settled {
+            self.pending_interface_coercions.push((node, expected.clone(), found.clone(), package));
+            return;
+        }
         if !undecided
             && !crate::interfaces::implements_interface_object(&self.types, &resolved, interface_name, *decl, &args)
         {
@@ -708,7 +718,10 @@ impl TypeChecker {
             };
             let Some(target) = decl.or_else(|| interface_id(interface_name)) else { return false };
             return bounds.iter().any(|b| {
-                let Some(id) = b.name().and_then(|n| interface_id(&n)) else { return false };
+                // `interface_decl`, not the bound's name: `io.Reader` joins to
+                // a name no type is filed under, and a bound written through
+                // its module never boxed.
+                let Some(id) = self.types.interface_decl(b) else { return false };
                 let same_args = b.args().len() == args.len()
                     && b.args().iter().zip(args).all(|(w, a)| {
                         super::parse_type::resolve_type_expr(w, &self.types).is_ok_and(|t| &t == a)
@@ -5887,7 +5900,23 @@ impl TypeChecker {
                 if self.lookup_local(name).is_none() =>
             {
                 let id = *id;
-                self.static_receiver(id, object.written_type_args(), object.span)
+                // Arguments written after a method that has none of its own
+                // spell the type's: `Bag.new<i64>()` is `Bag<i64>.new()`, as
+                // `Vec.new<i64>()` is. Left to the method, they bound nothing
+                // and the receiver's `T` stayed open (#2935).
+                let spelled_after = type_args.filter(|_| {
+                    object.written_type_args().is_empty()
+                        && !self.declared_type_params(id).is_empty()
+                        && self.method_takes_no_type_params(id, method)
+                });
+                let written = match spelled_after {
+                    Some(after) => {
+                        self.written_method_type_args.remove(&call_id);
+                        after
+                    }
+                    None => object.written_type_args(),
+                };
+                self.static_receiver(id, written, object.span)
                     .unwrap_or(obj_ty)
             }
             _ => obj_ty,
@@ -9305,6 +9334,11 @@ impl TypeChecker {
             Type::Var(_) | Type::Error | Type::Never => ContainerElem::Deferred,
             // A name with no arguments carries no element type; the body pins it.
             Type::UnresolvedNamed(_) => ContainerElem::Deferred,
+            // A `Heap<C>` is walked through its payload, written `*hp`. The
+            // loop took it for a user generic and ran zero times over a
+            // `Heap<Vec<i64>>`, or crashed lowering over a `Heap<Rack<N>>`
+            // (#2892). Method calls don't see through a box either.
+            _ if ty.heap_payload().is_some() => ContainerElem::NotIterable,
             Type::Generic { .. } | Type::UnresolvedGeneric { .. } => {
                 // Each of these yields its first argument, and each arrives in
                 // either spelling: written (`UnresolvedGeneric`) or resolved to
@@ -9344,8 +9378,14 @@ impl TypeChecker {
                     // died in lowering with a type error about the element
                     // (#1067).
                     _ if self.channel_element_type(ty).is_some() => ContainerElem::NotIterable,
-                    // A user generic may implement the iterator protocol, and
-                    // its element type isn't readable from here.
+                    // A program's own generic type has nothing to walk: there
+                    // is no iterator interface to implement (type.sequence),
+                    // only methods that return a `Sequence<T>`. Left to the
+                    // body, `for x in bag` passed the checker and crashed
+                    // lowering (#2893).
+                    _ if matches!(ty, Type::Generic { base, .. } if !self.types.declared_in_stdlib(*base)) => {
+                        ContainerElem::NotIterable
+                    }
                     _ => ContainerElem::Deferred,
                 }
             }
@@ -9689,8 +9729,7 @@ pub(super) enum ContainerElem {
     /// The element type, read off the container.
     Known(Type),
     /// A container whose element type isn't readable here but which the body
-    /// legitimately pins — a bare `Range`, a type variable, a user generic that
-    /// may implement the iterator protocol.
+    /// legitimately pins — a bare `Range` or a type variable.
     Deferred,
     /// Resolved to something no `for` loop can walk.
     NotIterable,
@@ -10447,3 +10486,4 @@ pub(super) fn module_members(module: &str) -> Vec<String> {
     available.dedup();
     available
 }
+

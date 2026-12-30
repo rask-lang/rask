@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `with` alias joined with an element of the same Vec: the alias is lent,
+// so giving it away is the error, not the join (#2930).
+import memory.Heap
+
+struct Item { tag: string, n: i64 }
+
+func mk(n: i64) -> Heap<Item> { return Heap(Item(tag: "tag-long-enough-to-allocate-{n}", n: n)) }
+
+func with_alias_or_element(k: i64) {
+    mut v: Vec<Heap<Item>> = Vec.new()
+    ensure v.consume(|take h| drop(h))
+    v.push(mk(1))
+    v.push(mk(2))
+    with v[0] as a {
+        let x = if k == 1 { a } else { v[1] }
+        println(x.n)
+    }
+}
+
+func main() {
+    with_alias_or_element(1)
+}

@@ -111,7 +111,7 @@ These features resolve in the frontend or lower to existing MIR constructs. They
 | Rule | Description |
 |------|-------------|
 | **IN1: Cross-function pass** | Inlining decisions run during the cross-function phase (PC2) — needs call graph and function sizes |
-| **IN2: Size-based heuristic** | Inline leaf functions under a MIR statement count threshold. Exact threshold TBD — start conservative (e.g., ≤20 statements) |
+| **IN2: Size-based heuristic** | Inline a function under a MIR statement count threshold (20), counted with its own inlined calls in place: that is what each call site receives |
 | **IN3: Call-count aware** | Functions called once (private helpers) are always inlined regardless of size — no code size cost |
 | **IN4: Span preservation** | Inlined code retains original source spans plus inline metadata. Required for debug info (DI5) — debugger shows "inlined from file:line" |
 | **IN5: Interplay with other passes** | Inlining expands the scope of per-function analyses. After inlining, escape analysis, RC elision, and interval analysis see more context — wider optimization window |

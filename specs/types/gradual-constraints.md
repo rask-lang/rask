@@ -316,7 +316,7 @@ extend Player {
 Inference rules:
 - Read-only access to any `self` field → borrow (unchanged from default)
 - Write to any `self` field → `mutate self`
-- Move of `self` or a non-Copy field (returned, or put in a struct, tuple or array), or a call to a `take self` method on `self` → `take self`. A `@resource` receiver isn't inferred: consuming one is written
+- Move of `self` or a non-Copy field (returned, directly, through a local bound to it or as a branch of a returned `if` or `match`; or put in a struct, tuple, array or enum variant), or a call to a `take self` method on `self` or on such a field → `take self`. A `@resource` receiver is inferred the same way
 - Conflict (read in one branch, write in another) → `mutate self` (conservative)
 
 ## Edge Cases

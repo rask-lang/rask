@@ -40,9 +40,16 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                         .collect::<Vec<_>>(),
                 )
                 .collect();
-            // `discard v` frees `v` in place: as much a write as giving it away.
+            // `discard v` frees `v` in place, and `let a = v` (or `let a =
+            // if c { v } else { w }`) hands it to a name the task doesn't
+            // know: either ends it for the task as much as a write.
             if let MirStmtKind::Drop { local } = &stmt.kind {
                 writes.push(frame.written(*local, 0, u32::MAX));
+            }
+            for v in frame.gives_whole(stmt, modes).into_iter().chain(frame.takes_out(stmt, modes)) {
+                if func.moving_locals.contains_key(&v) {
+                    writes.push(frame.written(v, 0, u32::MAX));
+                }
             }
             let mut reads = frame.reads(stmt, &program.reads, &program.bodies);
             if let MirStmtKind::Call { dst, func: callee, args } = &stmt.kind {
@@ -597,11 +604,8 @@ fn loaner(func: &MirFunction, l: LocalId) -> Option<Loaner> {
             _ => None,
         };
     }
-    func.holds.iter().find_map(|h| match &h.binding {
-        Some((b, _)) if *b == l => Some(match h.form {
-            crate::HoldForm::With => Loaner::With(h.collection.clone()),
-            _ => Loaner::Loop(h.collection.clone()),
-        }),
-        _ => None,
+    func.holds.iter().find(|h| h.bindings.iter().any(|(b, _)| *b == l)).map(|h| match h.form {
+        crate::HoldForm::With => Loaner::With(h.collection.clone()),
+        _ => Loaner::Loop(h.collection.clone()),
     })
 }

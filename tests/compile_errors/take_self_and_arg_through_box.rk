@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: using an argument after a `take self` method on a box took it too
+//
+// Spec: type.interfaces, mem.ownership
+//
+// Consuming the box didn't count its `take` arguments as moved, so `v` stayed
+// readable after the method had freed it.
+
+interface Pot {
+    func absorb(take self, take v: Vec<i64>) -> i64
+}
+
+struct Jar {
+    base: i64
+}
+
+Jar implements Pot {
+    public func absorb(take self, take v: Vec<i64>) -> i64 {
+        mut keep = v
+        keep.push(self.base)
+        return keep.len().to<i64>()!
+    }
+}
+
+func main() {
+    let p = Jar(base: 5) as any Pot
+    let v: Vec<i64> = [1, 2, 3]
+    let n = p.absorb(v)
+    // ERROR: use of moved value: `v` [E0800]
+    println("n {n} v {v.len()}")
+}

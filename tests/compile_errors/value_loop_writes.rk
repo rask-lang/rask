@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A plain `for` reads each item where it sits, so the collection it walks
+// is read-only until the loop ends (ctrl.loops/LP8). A write to it could
+// free the item the loop is reading. Before #2941 only growing it was
+// refused, and these segfaulted or read freed memory.
+
+struct Row {
+    n: i64,
+    tags: Vec<i64>,
+}
+
+func reset(mutate xs: Vec<Vec<i64>>) {
+    xs[0] = Vec.from([5, 6, 7])
+}
+
+func through_a_helper() {
+    mut vs = Vec.from([Vec.from([1]), Vec.from([2])])
+    for x in vs {
+        // ERROR: `reset` writes into `vs` while the loop reads `x` [E0814]
+        reset(mutate vs)
+        println("{x.len()}")
+    }
+}
+
+func array_slot() {
+    mut arr = [Vec.from([1]), Vec.from([2])]
+    for x in arr {
+        // ERROR: the store frees the old element, which `x` may be [E0814]
+        arr[0] = Vec.from([5])
+        println("{x[0]}")
+    }
+}
+
+func array_param(mutate xs: [Vec<i64>; 2]) {
+    for x in xs {
+        // ERROR: the same through a `mutate` array parameter [E0814]
+        xs[0] = Vec.from([5])
+        println("{x.len()}")
+    }
+}
+
+func vec_slot() {
+    mut vs = Vec.from([Vec.from([1]), Vec.from([2])])
+    for x in vs {
+        // ERROR: replacing an element of the walked vector [E0814]
+        vs[0] = Vec.from([3])
+        println("{x[0]}")
+    }
+}
+
+func inside_an_element() {
+    mut vs = Vec.from([Vec.from([1]), Vec.from([2])])
+    for x in vs {
+        // ERROR: growing an element changes what `x` may read [E0814]
+        vs[0].push(9)
+        println("{x.len()}")
+    }
+}
+
+func field_of_an_element() {
+    mut rows = Vec.from([Row(n: 1, tags: Vec.from([1]))])
+    for r in rows {
+        // ERROR: a field store through an element is a write too [E0814]
+        rows[0].n = 5
+        println("{r.n}")
+    }
+}
+
+func copy_elements() {
+    mut ns = Vec.from([1, 2, 3])
+    for x in ns {
+        // ERROR: even plain numbers: the loop is read-only [E0814]
+        ns[0] = x
+    }
+}
+
+func element_of_an_element() {
+    mut vs = Vec.from([Vec.from([Vec.from([1, 2])]), Vec.from([Vec.from([2])])])
+    for p in vs {
+        // ERROR: a store into an element's element frees part of `p` [E0814]
+        vs[0][0] = Vec.from([5, 6, 7])
+        println("{p[0].len()}")
+    }
+}
+
+func walking_an_element() {
+    mut g = Vec.from([Vec.from([Vec.from([1, 2])]), Vec.from([Vec.from([2])])])
+    for x in g[0] {
+        for i in 0..1 {
+            // ERROR: the loop walks `g[0]`, so `g` is read-only [E0814]
+            g[0][0] = Vec.from([5, 6, 7])
+        }
+        println("{x.len()}")
+    }
+}
+
+func plain_array_store() {
+    mut arr = [1, 2, 3]
+    for x in arr {
+        // ERROR: a fixed array is held too, numbers or not [E0814]
+        arr[2] = 9
+        println("{x}")
+    }
+}
+
+// These must still compile: writing through a `for mutate` binding, an
+// index loop, and writing some other collection.
+func allowed() {
+    mut vs = Vec.from([Vec.from([1]), Vec.from([2])])
+    for mutate x in vs {
+        x.push(1)
+    }
+    for i in 0..vs.len() {
+        vs[i] = Vec.from([4])
+    }
+    mut other = Vec.from([0])
+    for x in vs {
+        other[0] = x.len().to<i64>()!
+    }
+    println("{other[0]}")
+}
+
+func main() {
+    through_a_helper()
+    array_slot()
+    mut a = [Vec.from([1]), Vec.from([2])]
+    array_param(mutate a)
+    vec_slot()
+    inside_an_element()
+    field_of_an_element()
+    copy_elements()
+    element_of_an_element()
+    walking_an_element()
+    plain_array_store()
+    allowed()
+}

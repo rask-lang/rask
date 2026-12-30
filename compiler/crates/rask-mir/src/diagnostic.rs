@@ -71,6 +71,19 @@ fn link_deleted_diagnostic(
             .with_fix("read what you need before the element is replaced, or keep the rack out of the container until the last read")
             .with_why("a rack owns its nodes, so freeing it frees them all. Where a rack moved into a vector sits is followed through pushes, pops, and inserts, removes and writes at constant indexes; past any other call, or at an index known only at run time, it may be the element freed [mem.racks/RK9]");
     }
+    if matches!(reason, MoveReason::LinkOwnerDeleted) {
+        let primary = if maybe {
+            format!("`{}` is dead on at least one path reaching here", name)
+        } else {
+            format!("`{}` names a freed node", name)
+        };
+        return Diagnostic::error(format!("`{}` points into a rack that lived in a deleted node — use after free", name))
+            .with_code("E0328")
+            .with_primary(use_span, primary)
+            .with_secondary(deleted_at, format!("this deletes the node holding the rack `{}` points into, and the rack goes with it", name))
+            .with_fix("read what you need before the delete, or take the node out with `take` to keep its racks")
+            .with_why("a node owns the racks in its fields, so deleting it frees them and every node in them, and a link into one would point at freed memory [mem.racks/RK9]");
+    }
     if matches!(reason, MoveReason::LinkRackFreed) {
         let primary = if maybe {
             format!("`{}` is dead on at least one path reaching here", name)
@@ -1179,10 +1192,14 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 } else {
                     ""
                 };
+                // `name` can be a field path (`self.inner`, `p.items`); what
+                // the signature marks `take` is the parameter it starts at.
+                let param = name.split('.').next().unwrap_or(name);
+                let take_it = if param == "self" { "take self".to_string() } else { format!("take {}: …", param) };
                 Diagnostic::error(format!("cannot give away `{}` — it's borrowed, not owned", name))
                     .with_code("E0835")
                     .with_primary(self.span, label)
-                    .with_secondary(*declared_at, format!("`{}` is declared as a {}", name, how))
+                    .with_secondary(*declared_at, format!("`{}` is declared as a {}", param, how))
                     .with_fix(if *of_closure {
                         // An unmarked parameter already takes when the slot
                         // the closure fills takes it (mem.closures/CP1), so a
@@ -1190,18 +1207,20 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         // wouldn't fit it. Only a closure bound to a name
                         // picks its own modes.
                         format!(
-                            "hand over a copy: `{n}.clone()` — the slot this closure fills lends `{n}`. A closure bound with `let` can take it instead: `|take {n}: …|`",
-                            n = name
+                            "hand over a copy: `{n}.clone()` — the slot this closure fills lends `{p}`. A closure bound with `let` can take it instead: `|take {p}: …|`",
+                            n = name,
+                            p = param
                         )
                     } else if *cloneable && *only_a_copy {
                         format!("hand over a copy: `{n}.clone()` — taking `{n}` wouldn't help here", n = name)
                     } else if *cloneable {
                         format!(
-                            "hand over a copy: `{n}.clone()`, or, if this function should own it, `take {n}: …` in the signature so the caller can see it goes",
-                            n = name
+                            "hand over a copy: `{n}.clone()`, or, if this function should own it, `{t}` in the signature so the caller can see it goes",
+                            n = name,
+                            t = take_it
                         )
                     } else {
-                        format!("take it: `take {}: …` in the signature — then the caller can see it goes", name)
+                        format!("take it: `{}` in the signature — then the caller can see it goes", take_it)
                     })
                     .with_why(format!(
                         "the caller keeps a parameter it didn't mark `take` and goes on using it, so consuming it here would leave them holding something that's gone. For a `@resource` that's a second close of a real handle.{} [mem.parameters/PM1, mem.linear/L1]",
@@ -1222,7 +1241,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         ),
                         format!("use `{}` before the line that consumes it, or not at all", name),
                     ),
-                    MoveReason::LinkDeleted | MoveReason::LinkRevoked | MoveReason::LinkRackLeft | MoveReason::LinkRackFreed | MoveReason::LinkRackOutOfScope | MoveReason::LinkElementFreed => (
+                    MoveReason::LinkDeleted | MoveReason::LinkRevoked | MoveReason::LinkRackLeft | MoveReason::LinkRackFreed | MoveReason::LinkRackOutOfScope | MoveReason::LinkElementFreed | MoveReason::LinkOwnerDeleted => (
                         // Unreachable — the guarded arms above handle them.
                         format!("`{}` names a deleted node", name),
                         "read the node before deleting it".to_string(),
@@ -1405,7 +1424,18 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                          included), is a data race [conc.async/B4]",
                     )
             }
-            SharedGraphWrite { what } => {
+            SharedGraphWrite { what, freed: true } => {
+                Diagnostic::error("a rack ends while a task beside it reads its nodes".to_string())
+                    .with_code("E0962")
+                    .with_primary(self.span, what.clone())
+                    .with_fix("keep the rack where it is until the task's join")
+                    .with_why(
+                        "the task holds links into this rack and reads through them until \
+                         its join. Freeing the rack frees every node those links point at \
+                         [mem.racks/RK16]",
+                    )
+            }
+            SharedGraphWrite { what, freed: false } => {
                 Diagnostic::error("a task that shares a rack with the code beside it changes it".to_string())
                     .with_code("E0962")
                     .with_primary(self.span, what.clone())
@@ -2540,7 +2570,14 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
             ),
 
             ForMutateStructuralMutation { collection, operation, via, loop_span, loop_form } => {
+                // A plain `for` refuses any write to what it walks; the
+                // others refuse only a resize, reorder or replacement.
+                let writes = operation == "write into";
                 let (headline, primary) = match via {
+                    Some(callee) if writes => (
+                        format!("`{}` writes into `{}`, which a `{}` is iterating", callee, collection, loop_form),
+                        format!("`{}` writes into `{}` through this argument", callee, collection),
+                    ),
                     Some(callee) => (
                         format!("`{}` can resize or reorder `{}`, which a `{}` is iterating", callee, collection, loop_form),
                         format!("`{}` can grow, shrink or reorder `{}` through this argument", callee, collection),
@@ -2550,12 +2587,23 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         format!("{} not allowed while `{}` is iterated", operation, collection),
                     ),
                 };
+                let (help, why) = if writes {
+                    (
+                        "walk it by index (`for i in 0..xs.len()`), or collect the changes and apply them after the loop",
+                        "a `for` loop reads each item where it sits, so the collection is read-only while it runs: a write to it can free or change the item being read [ctrl.loops/LP8]",
+                    )
+                } else {
+                    (
+                        "collect changes and apply them after the loop",
+                        "structural mutations (insert, remove, push, clear, and reordering with sort, swap or reverse) invalidate the iterator — elements may shift, be reallocated or change places",
+                    )
+                };
                 Diagnostic::error(headline)
                 .with_code("E0814")
                 .with_primary(self.span, primary)
                 .with_secondary(*loop_span, format!("`{}` is being iterated here", collection))
-                .with_help("collect changes and apply them after the loop")
-                .with_why("structural mutations (insert, remove, push, clear, and reordering with sort, swap or reverse) invalidate the iterator — elements may shift, be reallocated or change places")
+                .with_help(help)
+                .with_why(why)
             }
 
             ForMutateTakeItem { item, collection, loop_span } => {
@@ -2666,6 +2714,10 @@ fn kept_whole_note(kept: &crate::check::error::KeptWhole, root: &str, path: &str
         KeptWhole::Heap => format!("`{root}` is a `Heap`: its payload moves out only by `mut x = *{root}`"),
         KeptWhole::HeapResource { ty } => format!(
             "`{root}` is a `Heap` of `{ty}`, which has to be consumed, and nothing takes a value back out of a `Heap`"
+        ),
+        KeptWhole::Node => format!(
+            "`{root}` is a link: `{path}` is the node's own field, and the rack \
+             still holds the node and frees the field with it"
         ),
         KeptWhole::Other => return None,
     })

@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A delete through a link read out of a vector may take any node of the rack
+// it goes through. A link into that rack dies with it, and so does one into a
+// rack moved into it, or into a rack a node of it owns. Links into other
+// racks live on (#2894).
+import memory.{Rack}
+
+struct Node {
+    n: i64
+}
+
+struct Leaf {
+    n: i64
+}
+
+struct Branch {
+    kids: Rack<Leaf>
+}
+
+func same_rack() {
+    mut r: Rack<Node> = Rack.new()
+    let a = r.insert(Node(n: 1))
+    r.insert(Node(n: 2))
+    let v = r.nodes()
+    r.delete(v[0])
+    // ERROR: may name a deleted node [E0328]
+    println("{a.n}")
+}
+
+func rack_moved_in() {
+    mut r: Rack<Node> = Rack.new()
+    mut q: Rack<Node> = Rack.new()
+    let ql = q.insert(Node(n: 8))
+    r.insert(Node(n: 2))
+    r = q
+    let v = r.nodes()
+    r.delete(v[0])
+    // ERROR: may name a deleted node [E0328]
+    println("{ql.n}")
+}
+
+// The deleted branch owns the rack `leaf` points into, so the leaf goes too.
+func rack_owned_by_a_node() {
+    mut r: Rack<Branch> = Rack.new()
+    let b = r.insert(Branch(kids: Rack.new()))
+    let leaf = b.kids.insert(Leaf(n: 7))
+    let v = r.nodes()
+    r.delete(v[0])
+    // ERROR: may name a deleted node [E0328]
+    println("{leaf.n}")
+}
+
+func main() {
+    same_rack()
+    rack_moved_in()
+    rack_owned_by_a_node()
+}
