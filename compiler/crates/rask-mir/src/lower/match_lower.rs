@@ -1967,8 +1967,13 @@ impl<'a> MirLowerer<'a> {
         self.pattern_binding_types(pattern, scrutinee_ty, ty, &mut bound);
         let mut fields = Vec::new();
         self.bound_field_paths(pattern, ty, &held.path, &mut fields);
+        // A part owing a consume is followed by the linear pass, except
+        // out of a box's lent payload (`let s = *hs`), which the box still
+        // owns: as in a field read of one, it's a view.
+        let lent_payload = held.kind == crate::ViewKind::Payload;
         for (name, t) in bound {
-            if self.ctx.is_copy(&t) || self.ctx.type_defs.is_linear_value(&t) || self.ctx.is_link_type(&t) {
+            let owed = self.ctx.type_defs.is_linear_value(&t) && !(lent_payload && self.ctx.type_defs.release_loses(&t));
+            if self.ctx.is_copy(&t) || owed || self.ctx.is_link_type(&t) {
                 continue;
             }
             let Some(&(local, _)) = self.locals.get(&name) else { continue };

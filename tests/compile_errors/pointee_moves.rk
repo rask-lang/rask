@@ -3,7 +3,8 @@
 // Rejects: `*p` of a type that moves pushed, returned, bound to `mut`, or
 // stored in a struct field; and a part of `*p` moved out: a field, an
 // element, a tuple field, a destructured or matched part, an unwrap or a
-// `try`, whether written `(unsafe *p).f` or `unsafe { (*p).f }` (#2845)
+// `try`, whether written `(unsafe *p).f`, `unsafe { (*p).f }` or
+// `unsafe { p.f }` (#2845)
 //
 // The value stays where `p` points and is still freed there. Taking it as an
 // owned value would give it a second owner, and both would free it (#2805).
@@ -60,6 +61,15 @@ func in_block(pn: *Named, pv: *Vec<Vec<i64>>, pt: *(Vec<i64>, i64)) {
     mut ints: Vec<Vec<i64>> = Vec.new()
     ints.push(unsafe { (*pv)[0] })     // [E1022]
     ints.push(unsafe { (*pt).0 })      // [E1022]
+}
+
+// `pn.tags` is `(*pn).tags` written short: the same part of `*pn`.
+struct Outer { inner: Named }
+
+func auto_deref(pn: *Named, po: *Outer) -> Vec<string> {
+    mut tags: Vec<Vec<string>> = Vec.new()
+    tags.push(unsafe { po.inner.tags })   // [E1022]
+    return unsafe { pn.tags }          // [E1022]
 }
 
 func block_returned(pn: *Named) -> Vec<string> {

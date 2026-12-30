@@ -2237,15 +2237,19 @@ impl<'a> MirLowerer<'a> {
         if self.ctx.field_reuses.contains(&expr.id) {
             return self.lower_field_move_out(expr, true);
         }
+        // Through a pointer the pointee view is the whole story: a field
+        // view rooted at `pn` in `pn.tags` would replace it with a view of
+        // the pointer variable, which owns nothing.
         let read = if self.through_pointer(expr) {
             let read = self.read_pointer_place(expr)?;
             self.note_pointer_place_view(expr, &read.0);
             read
         } else {
             let ExprKind::Field { object, field, .. } = &expr.kind else { unreachable!("a field read") };
-            self.lower_field(expr, object, field)?
+            let read = self.lower_field(expr, object, field)?;
+            self.note_field_view(expr, &read.0);
+            read
         };
-        self.note_field_view(expr, &read.0);
         self.note_moving_part(expr, &read.0);
         Ok(read)
     }
@@ -4319,7 +4323,15 @@ impl<'a> MirLowerer<'a> {
         let ty_text = self.ctx.type_defs.display_type_names(&ty).to_string();
         // A field of an element (`s.boxes[0].names`) is part of what the
         // container lends: an element view of its own.
-        let element = self.viewing_local(base).and_then(|v| self.builder.view(v)).filter(|v| matches!(v.kind, crate::ViewKind::Element { .. } | crate::ViewKind::Pointee)).cloned();
+        // So is a field owing a consume read through a box's lent payload
+        // (`h.c` after `let h = *hh`): the linear pass below follows parts
+        // of what the frame owns, and the box still owns this one.
+        let owes = self.ctx.type_defs.release_loses(&ty);
+        let element = self
+            .viewing_local(base)
+            .and_then(|v| self.builder.view(v))
+            .filter(|v| matches!(v.kind, crate::ViewKind::Element { .. } | crate::ViewKind::Pointee) || (owes && v.kind == crate::ViewKind::Payload))
+            .cloned();
         if let Some(mut view) = element {
             {
                 // Through a name bound to the element (`r.body` with `r`

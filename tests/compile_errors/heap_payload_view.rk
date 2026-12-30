@@ -119,6 +119,29 @@ func resource_closed_through_view() {
     println("{c.close()}")              // ERROR: `hc` still holds the resource [E0909]
 }
 
+// So is a resource inside the payload, reached by field or by pattern:
+// the box still owns it, and closing it here closed it twice.
+struct Holder { k: i64, c: Conn }
+
+enum Slot { Empty, Full(Conn) }
+
+func resource_field_closed_through_view() {
+    let hh = Heap(Holder(k: 1, c: Conn(id: 4)))
+    ensure drop(hh)
+    let h = *hh
+    println("{h.c.close()}")            // ERROR: `hh` still holds `h.c` [E0909]
+}
+
+func resource_variant_closed_through_view() {
+    let hs = Heap(Slot.Full(Conn(id: 3)))
+    ensure drop(hs)
+    let s = *hs
+    match s {
+        Slot.Empty => {}
+        Slot.Full(x) => println("{x.close()}"), // ERROR: `hs` still holds `x` [E0909]
+    }
+}
+
 // A field away from the payload's first byte is just as gone (#2784).
 func field_read_after_move_out() {
     mut hb = make()
@@ -130,6 +153,8 @@ func field_read_after_move_out() {
 
 func main() {
     resource_closed_through_view()
+    resource_field_closed_through_view()
+    resource_variant_closed_through_view()
     inner_box_dropped_twice()
     moved_beside_its_box()
     dropped_under_view()
