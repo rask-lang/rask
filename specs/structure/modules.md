@@ -46,7 +46,7 @@ Package-visible default for items and fields, `private` keyword for extend-only 
 |------|-------------|
 | **PO1: Directory = package** | All `.rk` files in directory form one package |
 | **PO2: Name from path** | Package name derived from directory name |
-| **PO3: Nested packages** | `pkg/sub/` is package `pkg.sub` (separate compilation unit) |
+| **PO3: Nested packages** | `pkg/sub/` is package `pkg.sub` (separate compilation unit). A subdirectory with its own `rask.toml` is a package of its own, reached as a dependency, not `pkg.sub` |
 
 ## Imports
 

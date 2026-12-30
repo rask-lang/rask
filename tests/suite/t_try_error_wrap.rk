@@ -122,7 +122,7 @@ func passthrough(key: string) -> string or StoreError {
 // A generic body's nodes are copied per instantiation, so the wrap has to be
 // carried onto the copies — otherwise native lowers the raw StoreError into an
 // ApiError slot and the caller's match reads a tag that isn't there.
-func tagged<T>(tag: T, key: string) -> string or ApiError {
+func tagged<T: Displayable>(tag: T, key: string) -> string or ApiError {
     let v = try lookup(key)
     return "{tag}:{v}"
 }

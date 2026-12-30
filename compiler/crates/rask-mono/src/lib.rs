@@ -961,7 +961,7 @@ pub fn monomorphize(
             Roots::Analysis if !has_main => mono.add_all_plain_fn_roots(),
             Roots::Every => {
                 mono.add_all_plain_fn_roots();
-                mono.add_generic_stand_ins();
+                mono.add_stand_ins();
             }
             _ => {}
         }
