@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure that deletes a node, held by a name that may hold one of two
+// closures (an `if` chose it, or a `mut` was reassigned), kills the link
+// wherever it runs: called directly or by a closure that captured it.
+import memory.Link
+import memory.Rack
+
+struct Node {
+    name: string
+    next: Link<Node>?
+}
+
+func coin(n: i64) -> bool {
+    return n > 0
+}
+
+func deleted_by_a_chosen_closure() {
+    mut rack: Rack<Node> = Rack.new()
+    let a = rack.insert(Node(name: "a", next: none))
+    let f: func() = if coin(1) { || { rack.delete(a) } } else { || { println("noop") } }
+    f()
+    println("{a.name}")         // ERROR: E0328 — `f` may have deleted it
+}
+
+func deleted_by_a_chosen_closure_run_by_another() {
+    mut rack: Rack<Node> = Rack.new()
+    let a = rack.insert(Node(name: "a", next: none))
+    let f: func() = if coin(1) { || { rack.delete(a) } } else { || { println("noop") } }
+    let g = || { f() }
+    g()
+    println("{a.name}")         // ERROR: E0328 — `g` ran `f`, which may have deleted it
+}
+
+func deleted_by_a_reassigned_closure() {
+    mut rack: Rack<Node> = Rack.new()
+    let a = rack.insert(Node(name: "a", next: none))
+    mut f: func() = || { println("noop") }
+    f = || { rack.delete(a) }
+    let g = || { f() }
+    g()
+    println("{a.name}")         // ERROR: E0328 — `f` now deletes it
+}
+
+func main() {
+    deleted_by_a_chosen_closure()
+    deleted_by_a_chosen_closure_run_by_another()
+    deleted_by_a_reassigned_closure()
+}

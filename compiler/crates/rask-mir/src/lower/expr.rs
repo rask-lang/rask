@@ -2036,8 +2036,13 @@ impl<'a> MirLowerer<'a> {
         self.mark_consumed_by(expr);
         self.note_element_view(expr, &op);
         if let MirOperand::Local(l) = &op {
-            if self.ctx.lookup_raw_type(expr.id).is_some_and(|t| self.ctx.type_defs.holds_rack(&t)) {
-                self.builder.note_rack_local(*l);
+            if let Some(t) = self.ctx.lookup_raw_type(expr.id) {
+                if self.ctx.type_defs.holds_rack(&t) {
+                    self.builder.note_rack_local(*l);
+                }
+                if self.ctx.type_defs.side_bound(&t).is_some() {
+                    self.builder.note_graph_local(*l);
+                }
             }
         }
         // `panic(…)`, `std.exit(…)`: control never comes back. Code after it
@@ -10454,15 +10459,15 @@ impl<'a> MirLowerer<'a> {
         if matches!(self.ctx.call_targets.get(&call).as_deref(), Some(rask_check::Callee::Free(_))) {
             return Ok(None);
         }
-        if let Some(target) = self.ctx.operator_targets.get(&call) {
-            // OR12: `@builtin` is the conformance saying the arithmetic is the
-            // compiler's — `instant - instant` is a machine subtraction on two
-            // nanosecond counts. Everything else is a call, and the checker
-            // already decided which.
-            if !target.builtin {
-                return Ok(None);
-            }
-        }
+        // OR12: `@builtin` is the conformance saying the arithmetic is the
+        // compiler's — `instant - instant` is a machine subtraction on two
+        // nanosecond counts. Everything else is a call, and the checker
+        // already decided which.
+        let builtin = match self.ctx.operator_targets.get(&call) {
+            Some(target) if !target.builtin => return Ok(None),
+            Some(_) => true,
+            None => false,
+        };
         // `a + b` desugars to `a.add(b)`, so a method call here may be either.
         // Whether it is the machine instruction is a question about the
         // receiver's type: if that type declares a method of this name with a
@@ -10495,7 +10500,12 @@ impl<'a> MirLowerer<'a> {
                 return self.lower_scalar_lane_operator(bin, obj_op, &arg.expr).map(Some);
             }
         }
-        let skip_binop = {
+        // A builtin operator is the instruction whatever the receiver declares.
+        // The checker records its `@builtin` stub as the declaration the call
+        // resolved to, so asking whether the type declares the method answers
+        // yes, and `d1 + d2` on two `Duration`s became a call to
+        // `Duration_add$Duration`, a function nothing emits (#3074).
+        let skip_binop = !builtin && {
             use rask_types::Type;
             match self.ctx.lookup_raw_type(object.id).as_deref() {
                 Some(
