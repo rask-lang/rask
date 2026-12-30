@@ -656,17 +656,6 @@ impl<'a> Monomorphizer<'a> {
                 }
             }
         }
-        // `new` filed every method under its type's name as written. A body
-        // the checker bound under another symbol (a program `Wide` that
-        // shares the stdlib's name is `Wide#198`) leaves that entry behind,
-        // and it pairs the body with the other type's parameters: a stand-in
-        // of `Wide_message` bound the stdlib's `T`, not the program's
-        // `comptime N`, and lowering panicked (#2828).
-        let bound = &self.bound_symbols;
-        self.method_table.retain(|name, d| match &d.kind {
-            DeclKind::Fn(f) => bound.get(&f.id).is_none_or(|sym| sym == name),
-            _ => true,
-        });
     }
 
     /// Record implicit interface-coercion sites (TR5) from the type checker.
