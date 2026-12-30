@@ -233,6 +233,8 @@ pub(crate) fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOut
         );
     }
 
+    rask_resolve::place_script_consts(&mut parse_result.decls);
+
     let current_file_spans: Vec<Span> = parse_result.decls.iter().map(|d| d.span).collect();
     let current_file_decl_count = parse_result.decls.len();
 
@@ -267,6 +269,7 @@ pub(crate) fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOut
             packages: &Default::default(),
         },
         );
+        rask_resolve::place_script_consts(&mut sibling_decls);
         parse_result.decls.extend(sibling_decls);
     }
     let stdlib_bodies: &[rask_ast::decl::Decl] = if is_stdlib { &[] } else { rask_stdlib::StubRegistry::compilable_decls() };

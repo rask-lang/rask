@@ -1284,6 +1284,7 @@ fn check_package_scoped(
         );
     }
     mark_stage(&mut diags, Stage::Desugar);
+    rask_resolve::place_script_consts(&mut pkg_ctx.all_decls);
 
     // Templates (ctrl.comptime/CT50): a generic function with comptime control
     // is checked as written once, then written out as a plain function per
