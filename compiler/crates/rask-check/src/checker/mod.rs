@@ -626,6 +626,13 @@ pub struct TypeChecker {
     /// `try`). Also in `inferred_errors`; kept here so the finished union can
     /// be checked against each, as a written signature would be.
     pub(super) whole_error_returns: Vec<(Type, rask_ast::Span)>,
+    /// GC7: the returns of a function whose whole return type is open, held
+    /// back until its body is checked: (value type, value node, span). Only
+    /// then is it known whether any returns an error, which makes the shape
+    /// `T or E` instead of `T`. Coerced one at a time, the first `return n *
+    /// 2` settled it to `i64` and a later `return Bad(n: n)` didn't fit
+    /// (#2912). `None` while not holding.
+    pub(super) held_returns: Option<Vec<(Type, Option<NodeId>, rask_ast::Span)>>,
     /// ER20: Whether we're collecting errors instead of unifying them.
     pub(super) accumulate_errors: bool,
     /// Types for binding names and parameters, keyed by (span.start, span.end).
@@ -1045,6 +1052,7 @@ impl TypeChecker {
             coalesce_index_operands: std::collections::HashSet::new(),
             inferred_errors: Vec::new(),
             whole_error_returns: Vec::new(),
+            held_returns: None,
             span_types: HashMap::new(),
             mutate_self_fns: std::collections::HashSet::new(),
             take_self_fns: std::collections::HashSet::new(),

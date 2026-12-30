@@ -471,8 +471,9 @@ pub enum Finding {
     /// `instance_ty`: the body names a `T` that may be Copy, and this copy
     /// of it makes `T` that type, which moves.
     TaskCarriesLoan { name: String, at: Span, lender: Loaner, instance_ty: Option<String> },
-    /// A task and the code beside it share a rack, and one side writes it.
-    SharedGraphWrite { what: String, at: Span },
+    /// A task and the code beside it share a rack, and one side writes it,
+    /// or (`freed`) frees it.
+    SharedGraphWrite { what: String, freed: bool, at: Span },
     /// A closure a `Staged` buffer keeps captured a link (E0963).
     StagedFnHoldsLink { at: Span },
     HeldGivenAway { item: String, collection: String, form: crate::HoldForm, held_at: Span, at: Span },

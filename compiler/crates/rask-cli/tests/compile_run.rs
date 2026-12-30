@@ -3406,6 +3406,25 @@ fn run_tasks_on_separate_counters() {
     assert_eq!(out.trim(), "3 3");
 }
 
+// `return apply(f)` in a void function, `f` writing a capture: lowering
+// returned the call's void local and Cranelift refused the function (#2924).
+#[test]
+fn run_return_of_void_call_with_writing_closure() {
+    let (out, code) = compile_and_run("return_void_call_writing_closure.rk");
+    assert_eq!(code, 0);
+    assert_eq!(out.trim(), "3\n2");
+}
+
+// A closure that borrows a small `@copies` struct holds its address. Putting
+// it in a tuple, array, vector or enum payload stored that address as the
+// struct's bytes (#2840).
+#[test]
+fn run_borrowed_copies_struct_into_aggregate() {
+    let (out, code) = compile_and_run("closure_borrowed_copies_into_aggregate.rk");
+    assert_eq!(code, 0);
+    assert_eq!(out.trim(), "240 241 242\n5");
+}
+
 // conc.sync/SH7. `Shared.local` is the opt-out — no lock at all — and this rule
 // is what makes it safe to reach for: taking one to a second task doesn't
 // compile. The default and both explicit locks pass, so the test also pins down
@@ -12925,6 +12944,19 @@ fn a_read_only_rack_loop_registers_nothing() {
     assert!(!body("walk").contains("rask_link_register_vec"), "{}", body("walk"));
     // `prune`'s loop may be inlined into `main`; it registers wherever it is.
     assert!(mir.contains("rask_link_register_vec"), "the deleting loop registered nothing:\n{mir}");
+}
+
+/// A `with` alias joined with an element of its Vec. Giving the alias away is
+/// the error; the join of a held part with a fresh box (E1030) is not, and
+/// main reported both, the second naming a "new Heap" that isn't there
+/// (#2930). A compile_errors marker can only ask for E0919, not that E1030
+/// stays away.
+#[test]
+fn with_alias_join_reports_only_the_give_away() {
+    let (checked, output) = check_fixture("with_alias_join.rk");
+    assert!(!checked, "giving away a `with` alias is refused:\n{output}");
+    assert!(output.contains("E0919"), "the give-away of `a` is the error:\n{output}");
+    assert!(!output.contains("E1030"), "neither arm is a new box:\n{output}");
 }
 
 /// A script's const read from a function is a module const; one read only
