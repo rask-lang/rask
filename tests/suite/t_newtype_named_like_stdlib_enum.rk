@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A newtype named like a stdlib enum is the program's own type, and it
+// formats and encodes as the value it wraps (#2959).
+//
+//     type Method = string implements Equal, Debug, Displayable
+//     println("{Method("get"):debug}")
+//
+// The stdlib has `enum Method` (http) and `enum Signal` (os). Native printed
+// `"get"`; the playground's interpreter printed `get`, failed json.encode
+// with "cannot convert nominal to JSON", and json.decode with "`Method`
+// isn't a type json.decode knows how to build". It had no case for a
+// newtype in any of the three, whatever the name, nor in the step that
+// swaps in a type's own `encode`.
+
+import json
+
+type Method = string implements Equal, Debug, Displayable
+type Signal = i64 implements Equal, Debug
+
+struct Request {
+    method: Method
+}
+
+// Its own `encode` decides its wire form.
+type Signal2 = i64 implements Debug, Equal
+
+Signal2 implements Encode {
+    func encode(self) -> string {
+        return "sig-{self.value}"
+    }
+}
+
+struct Cfg {
+    s: Signal2
+    ss: Vec<Signal2>
+}
+
+test "a newtype named like a stdlib enum formats as its value" {
+    let m = Method("get")
+    assert "{m}" == "get"
+    assert m == Method("get")
+    let s = Signal(4)
+    assert s.value == 4
+    assert s == Signal(4)
+}
+
+test "a newtype named like a stdlib enum debug-prints" {
+    assert "{Method("get"):debug}" == "\"get\""
+    assert "{Signal(4):debug}" == "4"
+    assert "{Request(method: Method("get")):debug}" == "Request(method: \"get\")"
+}
+
+test "a newtype named like a stdlib enum encodes as JSON" {
+    assert json.encode(Request(method: Method("get"))) == "\{\"method\":\"get\"\}"
+}
+
+test "a newtype's own encode writes it" {
+    assert json.encode(Signal2(80)) == "\"sig-80\""
+    let c = Cfg(s: Signal2(1), ss: [Signal2(2)])
+    assert json.encode(c) == "\{\"s\":\"sig-1\",\"ss\":[\"sig-2\"]\}"
+}
+
+test "a newtype named like a stdlib enum decodes from JSON" {
+    let r = json.decode<Request>("\{\"method\":\"put\"\}")!
+    assert r.method == Method("put")
+}
+
+func main() {
+    let m = Method("get")
+    println("{m} {m:debug} {m == Method("get")}")
+    let s = Signal(4)
+    println("{s.value} {s:debug}")
+}

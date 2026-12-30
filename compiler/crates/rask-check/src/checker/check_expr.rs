@@ -3287,6 +3287,16 @@ impl TypeChecker {
                             span: binding.source.span,
                         });
                     }
+                    // ST1: the working copy is a clone taken at entry. A
+                    // payload that can't be cloned (a rack, a file, a
+                    // resource) would be shared by the copy, and the commit
+                    // frees the original under it.
+                    self.pending_staged.push(super::PendingStaged {
+                        name: Self::source_text_for(recv).unwrap_or_else(|| "shared".to_string()),
+                        payload: elem_ty.clone(),
+                        bounds: self.current_type_param_bounds.clone(),
+                        span: binding.source.span,
+                    });
                 }
                 // W9 (tool.warnings, W0907): two or more fields of the
                 // locked value written without staging. Checked here rather
@@ -4416,10 +4426,8 @@ impl TypeChecker {
                 for arg in args { self.infer_expr(&arg.expr); }
                 match self.types.get(type_id) {
                     Some(TypeDef::Struct { name, fields, .. }) => {
-                        // As written: a program `Color` shadowing the
-                        // stdlib's carries a `Color#N` symbol in the table.
                         let (name, fields) = (
-                            self.types.written_name(name).to_string(),
+                            name.clone(),
                             fields.iter().map(|(f, _)| f.clone()).collect(),
                         );
                         self.errors.push(TypeError::TypeCalledAsFunction {
@@ -4431,7 +4439,7 @@ impl TypeChecker {
                         Type::Error
                     }
                     Some(TypeDef::Enum { name, .. }) => {
-                        let name = self.types.written_name(name).to_string();
+                        let name = name.clone();
                         self.errors.push(TypeError::TypeCalledAsFunction {
                             name,
                             kind: "an enum".to_string(),
@@ -5777,7 +5785,7 @@ impl TypeChecker {
                 if let Some(kind) = self.lookup_binding_kind(var_name) {
                     self.pending_self_mutations.push(super::PendingSelfMutation {
                         root: var_name.to_string(),
-                        ty: recv_ty,
+                        ty: recv_ty.clone(),
                         kind,
                         method: method.to_string(),
                         span: object.span,
@@ -5822,7 +5830,18 @@ impl TypeChecker {
             }
 
 
-            self.push_borrow(var_name.to_string(), mode, object.span);
+            let call = super::borrow::LendingCall {
+                id: call_id,
+                span,
+                receiver_ty: recv_ty.clone(),
+                method: method.to_string(),
+                args: args
+                    .iter()
+                    .filter(|a| !matches!(a.expr.kind, ExprKind::Closure { .. }))
+                    .map(|a| (a.expr.id, a.expr.span))
+                    .collect(),
+            };
+            self.push_borrow(var_name.to_string(), mode, object.span, call);
         }
 
         let obj_ty_raw = match self.inferred_receiver.take() {

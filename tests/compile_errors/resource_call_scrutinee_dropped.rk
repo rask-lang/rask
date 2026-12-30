@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a resource enum a call hands straight to `is`, let-else or
+// `while is` and a path drops
+// Rejects: `if make_holder(1) is Holder.Empty`, `let Holder.Empty = … else`,
+// `if make_three(2) is Three.One(x)` and `while make_three(2) is Three.Two(x)`
+//
+// A call result tested without a name still owes a consume (#2709). Each of
+// these lets a variant that holds a `Conn` fall through unclosed.
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+}
+
+enum Holder {
+    One(Conn)
+    Empty
+}
+
+enum Three {
+    One(Conn)
+    Two(Conn)
+    Empty
+}
+
+func make_holder(n: i64) -> Holder {
+    if n > 0 {
+        return Holder.One(Conn(id: n))
+    }
+    return Holder.Empty
+}
+
+func make_three(n: i64) -> Three {
+    if n > 0 {
+        return Three.One(Conn(id: n))
+    }
+    return Three.Empty
+}
+
+func a() {
+    // ERROR: `Holder.One` falls through with its `Conn` [E0840]
+    if make_holder(1) is Holder.Empty {
+        println("empty")
+    }
+}
+
+func b() {
+    // ERROR: the else path drops the `Conn` [E0840]
+    let Holder.Empty = make_holder(1) else { return }
+}
+
+func c() {
+    // ERROR: `Three.Two` falls through with its `Conn` [E0840]
+    if make_three(2) is Three.One(x) {
+        x.close()
+    }
+}
+
+func d() {
+    // ERROR: the loop exits holding `Three.One`'s `Conn` [E0840]
+    while make_three(2) is Three.Two(x) {
+        x.close()
+    }
+}
+
+func main() {
+    a()
+    b()
+    c()
+    d()
+}

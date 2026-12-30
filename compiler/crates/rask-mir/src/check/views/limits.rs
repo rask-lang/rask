@@ -125,7 +125,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
     // footprint doesn't say.
     let used_of = |c: LocalId, var: LocalId| -> Vec<Bytes> {
         let (w, r) = footprint(c);
-        let mine: Vec<Bytes> = w.iter().chain(&r).filter(|x| x.root == var).map(|x| match x.block {
+        let mine: Vec<Bytes> = w.iter().chain(&r).filter(|x| x.root == var).map(|x| match x.block.first() {
             // Bytes in a box's block are reached through its pointer.
             Some(slot) => (slot, 1),
             None => (x.off, x.len),

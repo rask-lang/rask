@@ -1555,14 +1555,22 @@ impl ToDiagnostic for crate::TypeError {
                 .with_fix("check the generic parameter count and types")
                 .with_why("generic arguments must match the declaration's type parameter constraints"),
 
-            AliasingViolation { var, borrow_span, access_span } => {
-                Diagnostic::error(format!("cannot mutate `{}` while borrowed", var))
+            AliasingViolation { var, borrow_span, access_span, access_changes: true, method } => {
+                Diagnostic::error(format!("cannot change `{}` while `{}` holds it", var, method))
                     .with_code("E0320")
-                    .with_primary(*access_span, format!("cannot mutate `{}` here", var))
-                    .with_secondary(*borrow_span, format!("`{}` is borrowed here", var))
-                    .with_help("restructure the code to avoid mutating while borrowed, or clone the value")
-                    .with_fix("restructure the code to avoid mutating while borrowed, or clone the value")
-                    .with_why("while a value is borrowed, it cannot be mutated — this prevents data races and iterator invalidation")
+                    .with_primary(*access_span, format!("the closure changes `{}` here", var))
+                    .with_secondary(*borrow_span, format!("`{}` is lent to `{}` here", var, method))
+                    .with_help("finish the change before the call, or work on a copy inside the closure")
+                    .with_why("the closure runs while the call still holds the value, so the change could pull it out from under the call")
+            }
+
+            AliasingViolation { var, borrow_span, access_span, access_changes: false, method } => {
+                Diagnostic::error(format!("cannot read `{}` while `{}` changes it", var, method))
+                    .with_code("E0320")
+                    .with_primary(*access_span, format!("the closure reads `{}` here", var))
+                    .with_secondary(*borrow_span, format!("`{}` is lent to `{}` for changing here", var, method))
+                    .with_help(format!("read what the closure needs into a `let` before calling `{}`", method))
+                    .with_why("the closure runs while the call is changing the value, so it could see it half-changed")
             }
 
             MutateReadOnlyParam { name, span } => {
@@ -1979,6 +1987,15 @@ impl ToDiagnostic for crate::TypeError {
                     .with_help("use `.write()` here; reach for `staged()` under `Readers` or `Mutex`, where another task could read a torn update")
                     .with_fix(format!("with {}.write() as …", name))
                     .with_why("staged access exists to make a multi-field update atomic against a panic that other tasks would observe. Under `Local` there is no other task to observe it, so the clone buys nothing and costs a copy [conc.sync/ST3a]")
+            }
+
+            StagedNotCloneable { name, payload, span } => {
+                Diagnostic::error(format!("`staged()` needs a payload it can copy, and `{}` can't be cloned", payload))
+                    .with_code("E1033")
+                    .with_primary(*span, format!("this would work on a copy of `{}`'s payload", name))
+                    .with_help(format!("use `with {}.write() as …`, which edits the payload where it sits", name))
+                    .with_fix(format!("with {}.write() as …", name))
+                    .with_why("staged access edits a clone taken when the block starts and moves it in when the block exits, so a panic leaves the original untouched. A value holding a rack, a file or a resource has no clone: the copy would share it, and the commit would free it under the copy [conc.sync/ST1]")
             }
 
             BareSharedWith { name, binding, span } => {
