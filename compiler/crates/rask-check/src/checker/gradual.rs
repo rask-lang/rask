@@ -1528,10 +1528,23 @@ impl TypeChecker {
     /// A renaming copy's open types (`Copy::open`): before its body is
     /// checked, what the caller has settled goes in, in the copy's names;
     /// after, what the body settled comes out, in the caller's.
+    ///
+    /// Each side is unified with its own type parameters in scope, as when
+    /// its body is checked: the copy's `T1` inward, the caller's `T`
+    /// outward. Out of scope a parameter is just a name that may still
+    /// resolve, so a `1.5` the copy pushed became a `T1`, and a caller
+    /// whose `T` was a `string` read it as one.
     fn link_open_types(&mut self, i: usize, inward: bool) {
         let c = &self.gradual.copies[i];
         let (open, generics, span) = (c.open.clone(), c.generics.clone(), c.call);
-        for (outer, inner) in open {
+        let side = |g: &CopyParam| if inward { g.name.clone() } else { g.caller.clone() };
+        let types = || generics.iter().filter(|g| !g.length);
+        let mark = self.types.push_type_params(types().map(side).collect::<Vec<_>>());
+        let mut bounds = self.current_type_param_bounds.clone();
+        bounds.extend(types().map(|g| (side(g), g.bounds.clone())));
+        let outer_bounds = std::mem::replace(&mut self.current_type_param_bounds, bounds);
+        let mut broken = Vec::new();
+        for (k, (outer, inner)) in open.into_iter().enumerate() {
             let result = if inward {
                 let settled = self.ctx.apply(&outer);
                 if matches!(settled, Type::Var(_)) {
@@ -1547,8 +1560,16 @@ impl TypeChecker {
             };
             if let Err(e) = result {
                 self.errors.push(e);
+                broken.push(k);
             }
         }
+        // A pair that didn't fit is reported once; relinking it each round
+        // would report it again.
+        for k in broken.into_iter().rev() {
+            self.gradual.copies[i].open.remove(k);
+        }
+        self.current_type_param_bounds = outer_bounds;
+        self.types.pop_type_params(mark);
     }
 
     /// Each checked renaming copy's open types, linked again: a type the
