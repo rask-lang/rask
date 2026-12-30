@@ -334,8 +334,11 @@ pub struct TypeChecker {
     /// `current_type_param_bounds` from this before layering the method's own
     /// bounds on top (#838).
     pub(super) current_impl_type_param_bounds: HashMap<String, Vec<TypeExpr>>,
-    /// The current function's `comptime` parameters (`N` in `<comptime N: usize>`).
-    pub(super) current_comptime_params: Vec<String>,
+    /// The lengths in scope in the function body being checked: its own
+    /// `comptime` parameters (`N` in `<comptime N: usize>`) and its type's.
+    /// `None` outside a body, where a bare parameter name could be either a
+    /// type or a length.
+    pub(super) current_comptime_params: Option<Vec<String>>,
     /// Derived bodies written and not yet checked (`derive.rs`), with the
     /// type whose methods they are.
     pub(super) pending_derived: Vec<(Decl, Option<rask_types::TypeId>)>,
@@ -983,7 +986,7 @@ impl TypeChecker {
             current_self_type: None,
             current_type_param_bounds: HashMap::new(),
             current_impl_type_param_bounds: HashMap::new(),
-            current_comptime_params: Vec::new(),
+            current_comptime_params: None,
             pending_derived: Vec::new(),
             in_derived_body: false,
             derive_span: rask_ast::Span::new(0, 0),
