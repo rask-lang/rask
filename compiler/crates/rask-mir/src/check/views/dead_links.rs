@@ -871,10 +871,15 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // another vector.
     let roots_at = |l: LocalId, at: (usize, usize)| -> Vec<(LocalId, (usize, usize))> {
         let mut out = vec![(known.root(l), at)];
+        // A variable in `l`'s own root is `l` under another name: its read
+        // at `at` already covers it. Listed again with the earlier point, the
+        // same push showed up twice, and the checks that want exactly one
+        // push of a rack into a vector (`outer[0].pop()` after
+        // `outer.push(inner)`) gave up and refused.
         for (from, d) in held_from(l, at) {
             if let Origin::Var(u) = from {
                 let r = (known.root(u), d);
-                if !out.contains(&r) {
+                if r.0 != out[0].0 && !out.contains(&r) {
                     out.push(r);
                 }
             }
