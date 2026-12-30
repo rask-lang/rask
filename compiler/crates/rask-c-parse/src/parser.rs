@@ -2,7 +2,7 @@
 
 //! C header parser — turns tokens into C declarations.
 
-use crate::lexer::{CToken, CTokenKind};
+use crate::lexer::{CToken, CTokenKind, LayoutAttr};
 use crate::*;
 
 #[derive(Debug, Clone)]
@@ -36,6 +36,96 @@ fn pointer_depth(ty: &CType) -> usize {
         CType::Pointer(inner) => 1 + pointer_depth(inner),
         _ => 0,
     }
+}
+
+/// The alignment C gives a field of this type on every target Rask builds
+/// for, when it's a scalar or an array of one. A record's depends on its
+/// fields, which a field's attribute can't see from here. `long` has none:
+/// it's 4 bytes on Windows and 8 elsewhere, and bindc's output is the same
+/// for both.
+fn natural_align(ty: &CType) -> Option<u64> {
+    Some(match ty {
+        CType::Char | CType::SignedChar | CType::UnsignedChar | CType::Bool => 1,
+        CType::Short | CType::UnsignedShort => 2,
+        CType::Int | CType::UnsignedInt | CType::Float | CType::EnumTag(_) => 4,
+        CType::LongLong | CType::UnsignedLongLong | CType::Double => 8,
+        CType::SizeT | CType::SSizeT | CType::IntPtr { .. } | CType::Pointer(_) | CType::FuncPtr { .. } => 8,
+        CType::FixedInt { bits, .. } => (*bits as u64 / 8).max(1),
+        CType::Const(inner) | CType::Array(inner, _) => return natural_align(inner),
+        _ => return None,
+    })
+}
+
+/// The layout attributes one field declaration carried, and the types it
+/// declared.
+struct FieldAttr {
+    attr: LayoutAttr,
+    types: Vec<CType>,
+}
+
+/// What a record's own attributes and its fields' ask of its layout, and
+/// whether Rask can say it (TM9). Rask has `@align(N)` and `@packed` on a
+/// struct, not both, not on a union, and nothing on a field.
+fn record_layout(attr: LayoutAttr, fields: &[FieldAttr], has_bits: bool, is_struct: bool) -> CLayout {
+    let mut layout = CLayout { align: attr.align, packed: attr.packed, unsupported: None };
+    let why = if attr.unknown_align {
+        Some("its alignment isn't a plain number of bytes".to_string())
+    } else if attr.packed && has_bits {
+        // A packed record's bitfields share bytes with their neighbours
+        // across type boundaries; Rask lays bitfields out in whole units.
+        Some("it's packed and has bitfields, which Rask can't lay out the way C does".to_string())
+    } else if attr.packed && attr.align.is_some() {
+        Some("it's packed and aligned at once, which Rask's `@packed` and `@align` can't both say".to_string())
+    } else if !is_struct && !attr.is_none() {
+        Some("a union with its own alignment, which Rask can't give one".to_string())
+    } else {
+        fields.iter().find_map(|f| {
+            if f.attr.unknown_align {
+                return Some("a field's alignment isn't a plain number of bytes".to_string());
+            }
+            if let Some(n) = f.attr.align {
+                // Asking for no more than the type already has changes
+                // nothing, unless the record is packed.
+                let covered = !attr.packed && f.types.iter().all(|t| natural_align(t).is_some_and(|a| a >= n));
+                if !covered {
+                    return Some(format!("a field aligned to {} bytes, which Rask can't ask of a field", n));
+                }
+            }
+            if f.attr.packed && !attr.packed {
+                return Some("a packed field in a record that isn't, which Rask can't ask of a field".to_string());
+            }
+            None
+        })
+    };
+    if why.is_some() {
+        layout.unsupported = why;
+    }
+    layout
+}
+
+fn has_bits(fields: &[CField]) -> bool {
+    fields.iter().any(|f| f.bit_width.is_some())
+}
+
+/// Why Rask can't write a typedef whose declaration carried `attr`, when
+/// it can't. A Rask alias is its target exactly, so an alignment the target
+/// already has is fine and any other isn't (TM9). Dropping it would put
+/// every field after one held by value at the wrong offset.
+fn alias_layout(attr: LayoutAttr, target: &CType) -> Option<String> {
+    if attr.is_none() {
+        return None;
+    }
+    if attr.unknown_align {
+        return Some("its alignment isn't a plain number of bytes".to_string());
+    }
+    if attr.packed {
+        return Some("it's packed, which Rask can't make an alias".to_string());
+    }
+    let n = attr.align?;
+    if natural_align(target) == Some(n) {
+        return None;
+    }
+    Some(format!("it's aligned to {} bytes, which Rask can't give an alias", n))
 }
 
 fn retarget_anon(ty: &mut CType, placeholder: &str, adopted: &str, is_struct: bool) {
@@ -181,7 +271,7 @@ impl CParser {
     }
 
     fn peek_token(&self) -> &CToken {
-        static EOF_TOKEN: CToken = CToken { kind: CTokenKind::Eof, line: 0, space_before: false, file: 0 };
+        static EOF_TOKEN: CToken = CToken { kind: CTokenKind::Eof, line: 0, space_before: false, file: 0, layout: crate::lexer::LayoutAttr::NONE };
         if self.pos < self.tokens.len() {
             &self.tokens[self.pos]
         } else {
@@ -389,9 +479,18 @@ impl CParser {
         crate::consteval::eval_int(&toks, &self.consts).and_then(|v| i64::try_from(v).ok())
     }
 
-    fn skip_whitespace_tokens(&mut self) {
-        // In our token stream, whitespace is already consumed by the lexer.
-        // Only skip newlines in define context (defines are newline-sensitive).
+    /// The layout attributes written just before the token at `at`, taken,
+    /// so the record around a nested one doesn't read them again.
+    fn take_layout(&mut self, at: usize) -> LayoutAttr {
+        self.tokens.get_mut(at).map(|t| std::mem::take(&mut t.layout)).unwrap_or_default()
+    }
+
+    fn take_layout_between(&mut self, from: usize, to: usize) -> LayoutAttr {
+        let mut attr = LayoutAttr::NONE;
+        for i in from..to {
+            attr.merge(self.take_layout(i));
+        }
+        attr
     }
 
     // ---- Declarations ----
@@ -471,6 +570,7 @@ impl CParser {
         }
 
         // Parse base type
+        let decl_start = self.pos;
         let base_ty = self.parse_type_specifier()?;
         self.kept = self.nested.len();
 
@@ -497,15 +597,22 @@ impl CParser {
         // Typedef?
         if is_typedef {
             // Handle comma-separated typedefs: typedef int foo, *bar;
+            // `typedef long T __attribute__((aligned(16)));`: what's written
+            // up to the comma or semicolon after a name is that name's.
+            let attr = self.take_layout_between(decl_start, self.pos + 1);
             let mut decls = vec![CDecl::Typedef(CTypedef {
                 name: name.clone(),
+                unsupported: alias_layout(attr, &ptr_ty),
                 target: ptr_ty.clone(),
             })];
 
             while self.match_token(&CTokenKind::Comma) {
+                let start = self.pos;
                 let (next_ty, next_name) = self.parse_declarator(base_ty.clone())?;
+                let attr = self.take_layout_between(start, self.pos + 1);
                 decls.push(CDecl::Typedef(CTypedef {
                     name: next_name,
+                    unsupported: alias_layout(attr, &next_ty),
                     target: next_ty,
                 }));
             }
@@ -821,6 +928,9 @@ impl CParser {
         is_struct: bool,
         is_typedef: bool,
     ) -> Result<Option<Vec<CDecl>>, ParseError> {
+        // `struct __attribute__((packed)) tag {`: attributes go before the
+        // tag, before the body, or after it.
+        let mut attr = self.take_layout(self.pos);
         let tag = if let CTokenKind::Ident(_) = self.peek() {
             Some(self.expect_ident()?)
         } else {
@@ -836,6 +946,7 @@ impl CParser {
                     fields: Vec::new(),
                     is_forward: true,
                     naming: CNaming::Tag,
+                    layout: CLayout::default(),
                 };
                 return Ok(Some(vec![if is_struct {
                     CDecl::Struct(decl)
@@ -847,18 +958,22 @@ impl CParser {
         }
 
         // Parse body
+        attr.merge(self.take_layout(self.pos));
         self.expect(&CTokenKind::LBrace)?;
         self.outer.push(tag.clone());
         let fields = self.parse_struct_fields();
         self.outer.pop();
-        let fields = fields?;
+        let (fields, field_attrs) = fields?;
         self.expect(&CTokenKind::RBrace)?;
+        attr.merge(self.take_layout(self.pos));
 
+        let layout = record_layout(attr, &field_attrs, has_bits(&fields), is_struct);
         let decl = CStructDecl {
             tag: tag.clone(),
             fields,
             is_forward: false,
             naming: CNaming::Tag,
+            layout,
         };
 
         let mut decls = Vec::new();
@@ -875,6 +990,7 @@ impl CParser {
         // `typedef struct { ... } name;` or `typedef struct tag { ... } name;`
         if is_typedef {
             let anon_placeholder = format!("__anon_{}", self.pos);
+            let mut named_after = false;
             // Parse typedef name(s)
             let mut first = true;
             loop {
@@ -907,7 +1023,19 @@ impl CParser {
                 }
 
                 let name = self.expect_ident()?;
-                decls.push(CDecl::Typedef(CTypedef { name, target: td_ty }));
+                // `typedef struct { … } T __attribute__((aligned(16)));`
+                // asks it of T, not of the struct: GCC aligns T without
+                // rounding its size up, so an array of T isn't an array
+                // of aligned elements. Rask's `@align` rounds the size, so
+                // T can't be written either as the struct or as an alias.
+                let after = self.take_layout(self.pos);
+                let unsupported = if tag.is_none() && td_ty == CType::Named(anon_placeholder.clone()) {
+                    named_after |= !after.is_none();
+                    None
+                } else {
+                    alias_layout(after, &td_ty)
+                };
+                decls.push(CDecl::Typedef(CTypedef { name, target: td_ty, unsupported }));
             }
 
             // If no tag, the first typedef that names the struct itself gives
@@ -932,11 +1060,18 @@ impl CParser {
                     (None, None) => None,
                 };
                 if let Some((adopted, naming)) = named {
+                    let mut layout = record_layout(attr, &field_attrs, has_bits(&decl.fields), is_struct);
+                    if named_after && layout.unsupported.is_none() {
+                        layout.unsupported = Some(
+                            "its typedef name carries a layout attribute, which aligns the name without rounding its size the way Rask's `@align` does".to_string(),
+                        );
+                    }
                     let named_decl = CStructDecl {
                         tag: Some(adopted.clone()),
                         fields: decl.fields,
                         is_forward: false,
                         naming,
+                        layout,
                     };
                     // The struct has a name now, so every typedef that pointed
                     // at the placeholder points at it instead. The one that
@@ -977,6 +1112,7 @@ impl CParser {
     /// a declaration of its own, emitted ahead of the one that contains it; an
     /// anonymous one is named after its container.
     fn struct_specifier(&mut self, is_struct: bool) -> Result<CType, ParseError> {
+        let mut attr = self.take_layout(self.pos);
         let tag = if let CTokenKind::Ident(_) = self.peek() {
             Some(self.expect_ident()?)
         } else {
@@ -996,13 +1132,16 @@ impl CParser {
             format!("{}_anon{}", outer, self.anon - 1)
         });
         let line = self.line();
+        attr.merge(self.take_layout(self.pos));
         self.advance();
         self.outer.push(Some(tag.clone()));
         let fields = self.parse_struct_fields();
         self.outer.pop();
-        let fields = fields?;
+        let (fields, field_attrs) = fields?;
         self.expect(&CTokenKind::RBrace)?;
-        let decl = CStructDecl { tag: Some(tag.clone()), fields, is_forward: false, naming };
+        attr.merge(self.take_layout(self.pos));
+        let layout = record_layout(attr, &field_attrs, has_bits(&fields), is_struct);
+        let decl = CStructDecl { tag: Some(tag.clone()), fields, is_forward: false, naming, layout };
         self.nested.push(CItem {
             decl: if is_struct { CDecl::Struct(decl) } else { CDecl::Union(decl) },
             file: self.file.clone(),
@@ -1016,6 +1155,7 @@ impl CParser {
     /// declaration of its own. One without a tag has no type name in C, so
     /// only its constants come out, and what it declares is an `int`.
     fn enum_specifier(&mut self) -> Result<CType, ParseError> {
+        let start = self.pos;
         let tag = if let CTokenKind::Ident(_) = self.peek() {
             Some(self.expect_ident()?)
         } else {
@@ -1028,22 +1168,25 @@ impl CParser {
             };
         }
         let line = self.line();
-        let variants = self.enum_body()?;
+        let (variants, packed) = self.enum_body_packed(start)?;
         self.nested.push(CItem {
-            decl: CDecl::Enum(CEnumDecl { tag: tag.clone(), variants, is_forward: false }),
+            decl: CDecl::Enum(CEnumDecl { tag: tag.clone(), variants, is_forward: false, packed }),
             file: self.file.clone(),
             line,
         });
         Ok(tag.map_or(CType::Int, CType::EnumTag))
     }
 
-    fn parse_struct_fields(&mut self) -> Result<Vec<CField>, ParseError> {
+    fn parse_struct_fields(&mut self) -> Result<(Vec<CField>, Vec<FieldAttr>), ParseError> {
         let mut fields = Vec::new();
+        let mut attrs = Vec::new();
         loop {
             self.skip_newlines();
             if self.peek() == CTokenKind::RBrace || self.at_eof() {
                 break;
             }
+            let start = self.pos;
+            let first = fields.len();
 
             let ty = match self.parse_type_specifier() {
                 Ok(ty) => ty,
@@ -1088,12 +1231,30 @@ impl CParser {
             }
 
             self.expect(&CTokenKind::Semi)?;
+            // Wherever in the declaration it was written, what's left once
+            // a nested record took its own is the field's.
+            let attr = self.take_layout_between(start, self.pos);
+            if !attr.is_none() {
+                let types = fields[first..].iter().map(|f: &CField| f.ty.clone()).collect();
+                attrs.push(FieldAttr { attr, types });
+            }
         }
-        Ok(fields)
+        Ok((fields, attrs))
     }
 
     /// `{ A, B = 3, … }`, with the enumerators' values recorded for
     /// constant expressions later in the header.
+    /// The body of an enum whose specifier began at `start`, and whether
+    /// it's packed: `enum __attribute__((packed)) E { … }` or the attribute
+    /// right after the `}`. Only `packed` changes an enum's layout; an
+    /// alignment on one isn't something headers do.
+    fn enum_body_packed(&mut self, start: usize) -> Result<(Vec<CEnumVariant>, bool), ParseError> {
+        let before = self.take_layout_between(start, self.pos + 1);
+        let variants = self.enum_body()?;
+        let after = self.take_layout(self.pos);
+        Ok((variants, before.packed || after.packed))
+    }
+
     fn enum_body(&mut self) -> Result<Vec<CEnumVariant>, ParseError> {
         self.expect(&CTokenKind::LBrace)?;
         let mut variants = Vec::new();
@@ -1133,6 +1294,7 @@ impl CParser {
         &mut self,
         is_typedef: bool,
     ) -> Result<Option<Vec<CDecl>>, ParseError> {
+        let start = self.pos;
         let tag = if let CTokenKind::Ident(_) = self.peek() {
             Some(self.expect_ident()?)
         } else {
@@ -1146,13 +1308,14 @@ impl CParser {
                 tag,
                 variants: Vec::new(),
                 is_forward: true,
+                packed: false,
             })]));
         }
 
-        let variants = self.enum_body()?;
+        let (variants, packed) = self.enum_body_packed(start)?;
 
         let mut decls = Vec::new();
-        let decl = CEnumDecl { tag: tag.clone(), variants, is_forward: false };
+        let decl = CEnumDecl { tag: tag.clone(), variants, is_forward: false, packed };
 
         if tag.is_some() {
             decls.push(CDecl::Enum(decl.clone()));
@@ -1166,10 +1329,9 @@ impl CParser {
                     break;
                 }
                 let name = self.expect_ident()?;
-                decls.push(CDecl::Typedef(CTypedef {
-                    name: name.clone(),
-                    target: CType::EnumTag(tag.clone().unwrap_or(name)),
-                }));
+                let target = CType::EnumTag(tag.clone().unwrap_or(name.clone()));
+                let attr = self.take_layout(self.pos);
+                decls.push(CDecl::Typedef(CTypedef { name, unsupported: alias_layout(attr, &target), target }));
                 if !self.match_token(&CTokenKind::Comma) {
                     self.expect(&CTokenKind::Semi)?;
                     break;
@@ -1185,6 +1347,7 @@ impl CParser {
                         tag: Some(td.name.clone()),
                         variants: decl.variants,
                         is_forward: false,
+                        packed,
                     };
                     decls.insert(0, CDecl::Enum(named));
                 }

@@ -1503,7 +1503,7 @@ impl ToDiagnostic for crate::TypeError {
                     .with_primary(*span, "not inside a function or test")
                     .with_help("handle it where it happens: `?? fallback` for an optional, `catch e => …` for a result")
                     .with_fix("const LIMIT: i64 = parse_limit() ?? 100")
-                    .with_why("`try` leaves through the enclosing function's error branch, or ends the enclosing test; a constant's initializer has neither")
+                    .with_why("`try` leaves through the enclosing function's error branch, or ends the enclosing test; a constant's initializer has neither. Under `comptime`, `!` turns an error into a compile error (ctrl.comptime/CT47)")
             }
 
             MissingReturn { function_name: Some(function_name), expected_type, span } => Diagnostic::error(format!(

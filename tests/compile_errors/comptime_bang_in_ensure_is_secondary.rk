@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `!` in an `ensure` that runs while an earlier panic unwinds is a
+// secondary panic: the earlier one, here a division by zero, is what the
+// build reports (#309, ctrl.panic/E3).
+comptime func nothing() -> i64? {
+    return none
+}
+
+comptime func cleanup() -> i64 {
+    return nothing()!
+}
+
+comptime func divide(d: i64) -> i64 {
+    ensure cleanup()
+    return 10 / d
+}
+
+// ERROR: division by zero while compiling [R0001]
+const X = comptime divide(0)
+
+func main() {
+    println(X)
+}

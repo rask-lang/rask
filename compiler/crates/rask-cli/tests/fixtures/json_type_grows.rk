@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Each `Gx<T>` holds `Gx<Vec<T>>`: json has a bigger type to encode at every
+// level, so there is no finite set of encoders to build.
+import json
+
+type Gx<T> = Vec<Gx<Vec<T>>>
+
+func main() {
+    let g: Gx<i64> = Gx(Vec.new())
+    println(json.encode(g))
+}

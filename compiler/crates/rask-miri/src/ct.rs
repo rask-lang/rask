@@ -32,8 +32,9 @@ pub struct Limits<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stop {
     /// A Rask panic: its message, and the interpreted frames it unwound
-    /// through, innermost first.
-    Panic { message: String, trace: Vec<Frame> },
+    /// through, innermost first. `forced` is set when it was `!` on a value
+    /// that wasn't there, read from the runtime call, not from the text.
+    Panic { message: String, trace: Vec<Frame>, forced: Option<Forced> },
     /// Past the branch quota, which was this.
     Quota(usize),
     /// Past the depth limit, which was this.
@@ -43,6 +44,15 @@ pub enum Stop {
     /// Something the interpreter can't do, or a fault the native code would
     /// have died of.
     Fault(String),
+}
+
+/// What `!` found instead of a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Forced {
+    /// An error, with its `message()` when the error type has one.
+    Error(Option<String>),
+    /// `none`.
+    Absent,
 }
 
 /// One interpreted frame a panic left.
@@ -63,6 +73,8 @@ pub(crate) struct State {
     allow: *const (dyn Fn(&str) -> Allowed + 'static),
     /// (function index, `SourceLoc` bits) of each frame a panic unwound.
     trace: RefCell<Vec<(usize, u32)>>,
+    /// What `!` found, when the panic under way is one.
+    forced: RefCell<Option<Forced>>,
 }
 
 thread_local! {
@@ -121,6 +133,16 @@ pub(crate) fn take_trace() -> Vec<(usize, u32)> {
     with(|s| std::mem::take(&mut *s.trace.borrow_mut())).unwrap_or_default()
 }
 
+/// Note that the panic about to start is `!` finding `what`.
+pub(crate) fn note_forced(what: Forced) {
+    with(|s| *s.forced.borrow_mut() = Some(what));
+}
+
+/// What `!` found, if the panic that stopped the run was one.
+pub(crate) fn take_forced() -> Option<Forced> {
+    with(|s| s.forced.borrow_mut().take()).flatten()
+}
+
 /// What comptime code may do with C function `name`; `Call` outside comptime.
 pub(crate) fn allowed(name: &str) -> Allowed {
     // SAFETY: the policy outlives the run that set the state.
@@ -140,7 +162,7 @@ pub(crate) fn run<R>(limits: &Limits<'_>, f: impl FnOnce() -> R) -> R {
     // SAFETY: the lifetime is erased only for as long as `state` is
     // installed, which ends before `limits` can go.
     let allow: *const (dyn Fn(&str) -> Allowed + 'static) = unsafe { std::mem::transmute(limits.allow) };
-    let state = State { quota: limits.quota, used: Cell::new(0), depth: Cell::new(0), max_depth: limits.max_depth, allow, trace: RefCell::new(Vec::new()) };
+    let state = State { quota: limits.quota, used: Cell::new(0), depth: Cell::new(0), max_depth: limits.max_depth, allow, trace: RefCell::new(Vec::new()), forced: RefCell::new(None) };
     // A run stopped by its quota leaves the records and held accesses of the
     // frames it abandoned; they point into memory that's gone, so they are
     // dropped, not run.
