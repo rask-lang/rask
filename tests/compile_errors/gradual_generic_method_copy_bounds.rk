@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// type.gradual GC18/GC23: a generic method with an untyped parameter is
+// copied per call (#3014), and its body still has only what `T`'s bounds
+// give it. A copy at `Pt` must not make `a.x` fine on an unbounded `T`.
+
+struct Pt { x: i64 }
+struct Bag { n: i64 }
+
+extend Bag {
+    func peek<T>(self, a: T, k) -> i64 {
+        // ERROR: `T` has no field `x`, whatever the call passes [E0312]
+        return a.x + k
+    }
+
+    func show<T: Integer>(self, a: T, pre) -> string {
+        return "{pre}{a}"
+    }
+
+    func put<T>(self, take a: T, mutate xs) {
+        xs.push(a)
+    }
+}
+
+func main() {
+    let b = Bag(n: 1)
+    println("{b.peek(Pt(x: 1), 2)}")
+    // ERROR: `string` does not implement `Integer` [E0333]
+    println(b.show("s", 5))
+    mut w: Vec<string> = Vec.new()
+    // ERROR: `put` doesn't check with `xs: Vec<string>` [E0308]
+    b.put(3, mutate w)
+}

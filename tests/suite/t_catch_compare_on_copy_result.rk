@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// Comparing a `catch` on a per-call function's result: the `catch` only
+// learns its type in the checker's last pass over shape constraints, and the
+// `==` waiting on it was then reported as "no method `eq` found for type
+// `string`". It is now solved once that pass settles it.
+
+struct Bad {
+    n: i64
+}
+
+extend Bad {
+    func message(self) -> string {
+        return "bad"
+    }
+}
+
+func verify(take u, n: i64) {
+    if n < 0 {
+        return Bad(n: n)
+    }
+    return u
+}
+
+struct Holder {
+    items: Vec<string>
+}
+
+extend Holder {
+    func check<U>(self, take u: U, n: i64) {
+        if n < 0 {
+            return Bad(n: n)
+        }
+        return u
+    }
+}
+
+test "a catch on a per-call function compared" {
+    assert (verify("s", -2) catch e => "bad {e.n}") == "bad -2"
+    assert (verify("s", 2) catch e => "bad") == "s"
+    assert (verify(7, 1) catch e => -1) + 1 == 8
+}
+
+test "a catch on a per-call method compared" {
+    let h = Holder(items: Vec.new())
+    assert (h.check("s", -2) catch e => "bad {e.n}") == "bad -2"
+    assert (h.check(7, 1) catch e => -1) + 1 == 8
+}

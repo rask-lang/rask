@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// type.gradual GC18: a method with its own type parameter and an untyped
+// parameter is copied per call, like a generic function. Each copy is
+// checked with the method's `T` meaning the call's type. Before #3014 such
+// a method was checked once: called, its `xs.push(a)` reached lowering with
+// `xs` unresolved and the compiler crashed; uncalled, `let n = x` was
+// refused for want of a type.
+
+struct Bag { n: i64 }
+
+extend Bag {
+    func put<T>(self, take a: T, mutate xs) {
+        xs.push(a)
+    }
+
+    // A bound still holds in the copy.
+    func show<T: Integer>(self, a: T, pre) -> string {
+        return "{pre}{a}"
+    }
+
+    // A caller's `T` beside the method's own `T`.
+    func second<T, U>(self, take a: T, take b: U, k) -> U {
+        let _q = k
+        return b
+    }
+
+    // A `comptime` value stays a parameter of every copy.
+    func rep<comptime N: i64>(self, x) -> i64 {
+        return N + x
+    }
+
+    // Never called: checked as written.
+    func idle<T>(self, a: T, x) {
+        let _n = x
+    }
+}
+
+// The block's `T` comes with the receiver, the method's `U` with the call.
+struct Box<T> { v: T }
+
+extend Box<T> {
+    func pair<U>(self, u: U, f) -> (T, U) {
+        return (f(self.v), u)
+    }
+}
+
+// Called from a generic caller, the copy is generic over the caller's `V`.
+func relay<V>(b: Bag, take v: V, mutate ys: Vec<V>) {
+    b.put(v, mutate ys)
+}
+
+func relay_same<T>(b: Bag, take v: T) -> T {
+    return b.second(7, v, 1)
+}
+
+// A generic caller of generic methods: the same `T` on both sides with a
+// left-out return, a length-generic caller, a written `comptime` value
+// from a caller generic over a type (#3136 review, for methods).
+struct Kit {
+    k: i64
+
+    func wrap<T>(self, take a: T, n) {
+        mut out: Vec<T> = Vec.new()
+        out.push(a)
+        let _q = n
+        return out
+    }
+
+    func lp<comptime N: usize>(self, a: [i64; N], x) -> usize {
+        return N + x
+    }
+
+    func tag<comptime N: i64>(self, take x) -> i64 {
+        let _x = x
+        return N
+    }
+}
+
+func kit_wrap<T>(take t: T) {
+    let kit = Kit(k: 1)
+    return kit.wrap(t, 0)
+}
+
+func kit_len<comptime N: usize>(a: [i64; N]) -> usize {
+    let kit = Kit(k: 1)
+    return kit.lp(a, 100)
+}
+
+func kit_tag<M>(take n: M) -> i64 {
+    let kit = Kit(k: 1)
+    return kit.tag<3>(n)
+}
+
+test "the untyped parameter meets the call's T" {
+    let b = Bag(n: 1)
+    mut v: Vec<i64> = Vec.new()
+    b.put(7, mutate v)
+    mut w: Vec<string> = Vec.new()
+    b.put("x", mutate w)
+    assert v[0] == 7
+    assert w[0] == "x"
+}
+
+test "a written type argument pins T" {
+    let b = Bag(n: 1)
+    mut v: Vec<i64> = Vec.new()
+    b.put<i64>(8, mutate v)
+    assert v[0] == 8
+}
+
+test "a bounded T and an untyped parameter" {
+    let b = Bag(n: 1)
+    assert b.show(3, "n=") == "n=3"
+    assert b.show(4, 5) == "54"
+}
+
+test "a generic type's method with its own T" {
+    let bx = Box(v: 2)
+    let p = bx.pair("u", |x: i64| x * 10)
+    assert p.0 == 20
+    assert p.1 == "u"
+}
+
+test "a generic caller" {
+    let b = Bag(n: 1)
+    mut ys: Vec<f64> = Vec.new()
+    relay(b, 1.5, mutate ys)
+    assert ys[0] == 1.5
+}
+
+test "a caller's T beside the method's T" {
+    let b = Bag(n: 1)
+    assert relay_same(b, "str") == "str"
+    assert relay_same(b, 2.5) == 2.5
+}
+
+test "a comptime value in a method copy" {
+    let b = Bag(n: 1)
+    assert b.rep<3>(4) == 7
+    assert b.rep<5>(4) == 9
+}
+
+test "generic callers of generic method copies" {
+    let s = kit_wrap("abc")
+    assert s[0] == "abc"
+    let f = kit_wrap(2.5)
+    assert f[0] == 2.5
+    let a3: [i64; 3] = [1, 2, 3]
+    let a5: [i64; 5] = [1, 2, 3, 4, 5]
+    assert kit_len(a3) == 103
+    assert kit_len(a5) == 105
+    assert kit_tag("s") == 3
+    assert kit_tag(1.5) == 3
+}
