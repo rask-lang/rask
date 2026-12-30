@@ -4891,7 +4891,7 @@ impl TypeChecker {
                     is_take: false,
                     is_mutate: mode == rask_types::SelfParam::Mutate,
                     is_deleting: false,
-                    is_link: false,
+                    is_link: call.receiver.name().is_some_and(|n| self.link_node(&call.roots, n).is_some()),
                 })];
                 with_recv.extend(params);
                 self.check_overlapping_argument_borrows(&call.callee, &args, &with_recv, &call.roots);
@@ -5118,18 +5118,21 @@ impl TypeChecker {
         roots: &std::collections::HashMap<String, Type>,
     ) {
         // (path, writes, span) for every argument that names a place.
-        let mut places: Vec<(Vec<String>, bool, Span)> = Vec::new();
+        // (path, writes, opaque, span); `opaque` when the parameter's declared
+        // type isn't a link, so a link handed to it can't be read through.
+        let mut places: Vec<(Vec<String>, bool, bool, Span)> = Vec::new();
         for (i, arg) in args.iter().enumerate() {
             let Some(path) = Self::access_path(&arg.expr) else { continue };
+            let param = params.get(i).and_then(Option::as_ref);
             let writes = matches!(
                 arg.mode,
                 rask_ast::expr::ArgMode::Mutate | rask_ast::expr::ArgMode::Deleting
-            ) || params.get(i).and_then(Option::as_ref).is_some_and(|p| p.is_mutate || p.is_deleting);
-            places.push((path, writes, arg.expr.span));
+            ) || param.is_some_and(|p| p.is_mutate || p.is_deleting);
+            places.push((path, writes, param.is_some_and(|p| !p.is_link), arg.expr.span));
         }
 
-        for (i, (path, writes, span)) in places.iter().enumerate() {
-            for (other, other_writes, _) in places.iter().skip(i + 1) {
+        for (i, (path, writes, opaque, span)) in places.iter().enumerate() {
+            for (other, other_writes, other_opaque, _) in places.iter().skip(i + 1) {
                 if !writes && !other_writes {
                     continue; // two reads never conflict
                 }
@@ -5155,9 +5158,14 @@ impl TypeChecker {
                     }
                 } else if !paths_overlap(path, other) {
                     continue;
-                } else if path.len() != other.len() && self.link_node(roots, &path[0]).is_some() && path.len().min(other.len()) == 1 {
-                    // `a.kids.push(a)` hands over the link `a` while writing
-                    // a field of its node, which lives in the rack, not in `a`.
+                } else if self.link_node(roots, &path[0]).is_some()
+                    && ((path.len() == 1 && other.len() > 1 && *opaque) || (other.len() == 1 && path.len() > 1 && *other_opaque))
+                {
+                    // `a.kids.push(a)` stores the link `a` while writing a
+                    // field of its node: `push` takes a `T` and can't read
+                    // through it. A parameter declared `Link<Node>` can, and
+                    // `refill(mutate a.names, a)` would read the vector it
+                    // writes.
                     continue;
                 }
                 let (write_path, read_path) = if *writes {

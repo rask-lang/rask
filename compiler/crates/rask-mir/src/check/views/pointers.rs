@@ -176,6 +176,13 @@ fn reach(s: &Pointees) -> impl Iterator<Item = LocalId> + '_ {
     s.iter().map(|p| p.var())
 }
 
+/// The variables a set of pointees reaches that no task may hold. What a
+/// parameter was lent stays the caller's to hand on, except the array a
+/// `[T]` parameter views: its caller lent it only for the call.
+fn held_from_tasks<'a>(s: &'a Pointees, arrays: &'a HashSet<LocalId>) -> impl Iterator<Item = LocalId> + 'a {
+    s.iter().filter(|p| !matches!(p, Pointee::Arg(a) if !arrays.contains(a))).map(|p| p.var())
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct State {
     /// What each local's pointers point at.
@@ -1162,11 +1169,9 @@ pub(super) fn check(frame: &Frame, known: &Known, program: &super::Program) -> V
                 found.push(Finding::PointerEscapes { pointee: name(p.var()), into: PointerSink::Place(name(param)), view, at });
             }
         }
-        // What a parameter was lent stays the caller's to hand on, except
-        // the array a `[T]` parameter views, which no task may hold.
         Event::Sent { to, value, at } => {
             let view = value.is_some_and(|v| arrays.contains(&v));
-            if let Some(p) = if view { reach(&to).next() } else { vars(&to).next() } {
+            if let Some(p) = held_from_tasks(&to, arrays).next() {
                 found.push(Finding::PointerEscapes { pointee: name(p), into: PointerSink::Sent, view, at });
             }
         }
@@ -1239,7 +1244,7 @@ pub(super) fn check(frame: &Frame, known: &Known, program: &super::Program) -> V
         for c in captures {
             let to = walk.of(&state, c.local_id);
             let view = arrays.contains(&c.local_id);
-            let Some(p) = (if view { reach(&to).next() } else { vars(&to).next() }) else { continue };
+            let Some(p) = held_from_tasks(&to, arrays).next() else { continue };
             let at = capture_uses.get(&body).and_then(|u| u.get(&c.offset)).copied().unwrap_or(task.at);
             found.push(Finding::PointerEscapes {
                 pointee: name(p),
