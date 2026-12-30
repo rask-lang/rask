@@ -556,10 +556,13 @@ pub fn print_api_help() {
     println!("{}: {} {} {}", "Usage".yellow(),
         output::command("rask"),
         output::command("api"),
-        output::arg("[file.rk | dir] [--all]"));
+        output::arg("[file.rk | dir] [--all | --write]"));
     println!();
     println!("{}", output::section_header("Options:"));
     println!("  {}     Show all items including private ones", output::arg("--all"));
+    println!("  {}   Write the package's public API to rask.api at its root, one", output::arg("--write"));
+    println!("            line per item, subpackages included. Commit it: `rask check`");
+    println!("            fails when it's stale, and `rask publish` requires it.");
     println!("  {}   Output as structured JSON", output::arg("--json"));
     println!();
     println!("{}", output::section_header("Examples:"));
@@ -686,6 +689,8 @@ pub fn print_typecheck_help() {
     println!();
     println!("Type-check a file or a package without building it.");
     println!("With no path, checks the package in the current directory.");
+    println!("A package with a rask.api file fails when its public API no longer matches");
+    println!("it; `rask api --write` accepts the change.");
     println!();
     println!("{}: {} {} {}", "Usage".yellow(),
         output::command("rask"),
@@ -878,6 +883,7 @@ pub fn print_publish_help() {
     println!("{}", output::section_header("Requirements:"));
     println!("  rask.toml must have `description` and `license` under [package].");
     println!("  Packages with path dependencies cannot be published.");
+    println!("  rask.api must exist and match the public API (`rask api --write`).");
     println!("  Auth token via RASK_REGISTRY_TOKEN or ~/.rask/credentials.");
 }
 

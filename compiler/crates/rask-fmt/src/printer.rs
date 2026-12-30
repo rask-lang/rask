@@ -1834,6 +1834,10 @@ impl<'a> Printer<'a> {
         self.emit(")");
     }
 
+    pub(crate) fn expr(&mut self, expr: &Expr) {
+        self.format_expr(expr);
+    }
+
     fn format_expr(&mut self, expr: &Expr) {
         let outer = self.block_end;
         if expr.span.end > 0 {

@@ -27,6 +27,9 @@ use crate::{CaptureAccess, ContainerKind, LocalId, MirOperand, MirRValue, MirStm
 
 pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
     let func = frame.func;
+    if program.declared_drops.contains(&func.id) {
+        return Vec::new();
+    }
     let deleting = program.deleting.get(&func.id);
     // A `mutate` rack parameter is passed by pointer: its type is what the
     // program wrote, not the `Ptr` its local holds.
@@ -34,9 +37,11 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         func.declared_params.iter().find(|d| d.local == l).and_then(|d| d.pointee.as_ref()).or_else(|| func.local_ty(l))
     };
     // The parameter whose rack `l` is or is part of, when that parameter
-    // doesn't say `deleting`.
+    // doesn't say `deleting`. An element pointer (`outer[0]`, `m[1]`)
+    // belongs to the container it was taken from: dropping racks through
+    // it drops the caller's racks (#2667).
     let undeclared = |l: LocalId| -> Option<String> {
-        let root = frame.place(l).root;
+        let root = frame.containers.get(&l).map_or_else(|| frame.place(l).root, |r| r.root);
         let i = func.params.iter().position(|p| p.id == root)?;
         if deleting.is_some_and(|d| d.get(i) == Some(&true)) || func.param_modes.get(i) == Some(&ParamMode::Take) {
             return None;
@@ -153,7 +158,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         }
         if f.nodes_gone.is_some() || f.effects().empties {
             if let Some(param) = arg(0).filter(|&r| f.nodes_gone.is_some() || is_rack(r)).and_then(undeclared) {
-                report(param, UnnamedDelete::Clear);
+                report(param, UnnamedDelete::Dropped(modes.written(f)));
             }
             continue;
         }

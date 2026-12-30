@@ -13,7 +13,7 @@ use crate::types::*;
 use crate::util;
 
 /// idiom/unwrap-production: Flag .unwrap() calls outside test/benchmark blocks.
-pub fn check_unwrap_production(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
+pub fn check_unwrap_production(decls: &[Decl], source: &str) -> Vec<Finding> {
     let mut diags = Vec::new();
     for decl in decls {
         // `.unwrap()` in a test is the test asserting it can't fail.
@@ -29,7 +29,7 @@ pub fn check_unwrap_production(decls: &[Decl], source: &str) -> Vec<LintDiagnost
     diags
 }
 
-fn unwrap_diag(expr: &Expr, source: &str) -> Option<LintDiagnostic> {
+fn unwrap_diag(expr: &Expr, source: &str) -> Option<Finding> {
     let ExprKind::MethodCall { method, .. } = &expr.kind else {
         return None;
     };
@@ -38,8 +38,7 @@ fn unwrap_diag(expr: &Expr, source: &str) -> Option<LintDiagnostic> {
     }
     let (line, col) = util::line_col(source, expr.span.start);
     let source_line = util::get_source_line(source, line);
-    Some(LintDiagnostic {
-        rule: "idiom/unwrap-production".to_string(),
+    Some(Finding {
         severity: Severity::Warning,
         message: "`.unwrap()` in production code — use `try` or `match` instead".to_string(),
         location: LintLocation { line, column: col, source_line },
@@ -49,7 +48,7 @@ fn unwrap_diag(expr: &Expr, source: &str) -> Option<LintDiagnostic> {
 
 
 /// idiom/missing-ensure: Flag @resource struct types created without ensure.
-pub fn check_missing_ensure(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
+pub fn check_missing_ensure(decls: &[Decl], source: &str) -> Vec<Finding> {
     let mut resource_types: Vec<String> = Vec::new();
     for decl in decls {
         if let DeclKind::Struct(s) = &decl.kind {
@@ -88,7 +87,7 @@ fn check_stmt_for_resource(
     resource_types: &[String],
     has_ensure: bool,
     source: &str,
-    diags: &mut Vec<LintDiagnostic>,
+    diags: &mut Vec<Finding>,
 ) {
     match &stmt.kind {
         StmtKind::Mut { init, .. } | StmtKind::Let { init, .. } => {
@@ -106,14 +105,13 @@ fn check_expr_for_resource(
     resource_types: &[String],
     has_ensure: bool,
     source: &str,
-    diags: &mut Vec<LintDiagnostic>,
+    diags: &mut Vec<Finding>,
 ) {
     if let ExprKind::StructLit { name, .. } = &expr.kind {
         if resource_types.contains(name) && !has_ensure {
             let (line, col) = util::line_col(source, expr.span.start);
             let source_line = util::get_source_line(source, line);
-            diags.push(LintDiagnostic {
-                rule: "idiom/missing-ensure".to_string(),
+            diags.push(Finding {
                 severity: Severity::Warning,
                 message: format!(
                     "`{}` is a `@resource` type — add `ensure` for cleanup",
@@ -146,7 +144,7 @@ fn decl_fns(decl: &Decl) -> Vec<&rask_ast::decl::FnDecl> {
 /// idiom/large-unsafe-block: Flag unsafe blocks with too many statements.
 /// Big unsafe blocks defeat the purpose — keep them minimal so each unsafe
 /// operation is visible and auditable (mem.unsafe/U4).
-pub fn check_large_unsafe_blocks(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
+pub fn check_large_unsafe_blocks(decls: &[Decl], source: &str) -> Vec<Finding> {
     const MAX_STMTS: usize = 10;
     let mut diags = Vec::new();
 
@@ -176,7 +174,7 @@ pub fn check_large_unsafe_blocks(decls: &[Decl], source: &str) -> Vec<LintDiagno
     diags
 }
 
-fn walk_for_large_unsafe(stmts: &[Stmt], source: &str, max: usize, diags: &mut Vec<LintDiagnostic>) {
+fn walk_for_large_unsafe(stmts: &[Stmt], source: &str, max: usize, diags: &mut Vec<Finding>) {
     for stmt in stmts {
         match &stmt.kind {
             StmtKind::Expr(e) => check_expr_for_large_unsafe(e, source, max, diags),
@@ -197,14 +195,13 @@ fn walk_for_large_unsafe(stmts: &[Stmt], source: &str, max: usize, diags: &mut V
     }
 }
 
-fn check_expr_for_large_unsafe(expr: &Expr, source: &str, max: usize, diags: &mut Vec<LintDiagnostic>) {
+fn check_expr_for_large_unsafe(expr: &Expr, source: &str, max: usize, diags: &mut Vec<Finding>) {
     match &expr.kind {
         ExprKind::Unsafe { body } => {
             if body.len() > max {
                 let (line, col) = util::line_col(source, expr.span.start);
                 let source_line = util::get_source_line(source, line);
-                diags.push(LintDiagnostic {
-                    rule: "idiom/large-unsafe-block".to_string(),
+                diags.push(Finding {
                     severity: Severity::Warning,
                     message: format!(
                         "unsafe block has {} statements — keep unsafe blocks minimal (mem.unsafe/U4)",
@@ -252,7 +249,7 @@ fn check_expr_for_large_unsafe(expr: &Expr, source: &str, max: usize, diags: &mu
 /// Shape-matching is for code you're still sketching: nothing states the
 /// contract, so a type can start or stop matching silently. A warning, not a
 /// gate — DT1 already keeps duck interfaces out of the public API.
-pub fn check_duck_interface(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
+pub fn check_duck_interface(decls: &[Decl], source: &str) -> Vec<Finding> {
     let mut diags = Vec::new();
 
     for decl in decls {
@@ -262,8 +259,7 @@ pub fn check_duck_interface(decls: &[Decl], source: &str) -> Vec<LintDiagnostic>
         }
         let (line, col) = util::line_col(source, decl.span.start);
         let source_line = util::get_source_line(source, line);
-        diags.push(LintDiagnostic {
-            rule: "idiom/duck-interface".to_string(),
+        diags.push(Finding {
             severity: Severity::Warning,
             message: format!(
                 "`{}` is a duck interface — matched by shape, with no conformance declared anywhere",
@@ -287,7 +283,7 @@ pub fn check_duck_interface(decls: &[Decl], source: &str) -> Vec<LintDiagnostic>
 /// I5: `x == none` / `x != none`. Equality on a zero-field type is ordinary,
 /// so this type-checks — but it asks a *shape* question with the *value* verb.
 /// `is` tests a branch everywhere else in the language (`type.optionals/OPT15`).
-pub fn check_equality_absent_check(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
+pub fn check_equality_absent_check(decls: &[Decl], source: &str) -> Vec<Finding> {
     let mut diags = Vec::new();
     rask_ast::visit::walk_decls(decls, &mut |expr| {
         if let Some(d) = none_eq_diag(expr, source) {
@@ -297,7 +293,7 @@ pub fn check_equality_absent_check(decls: &[Decl], source: &str) -> Vec<LintDiag
     diags
 }
 
-fn none_eq_diag(expr: &Expr, source: &str) -> Option<LintDiagnostic> {
+fn none_eq_diag(expr: &Expr, source: &str) -> Option<Finding> {
     let ExprKind::Binary { op, left, right } = &expr.kind else {
         return None;
     };
@@ -320,8 +316,7 @@ fn none_eq_diag(expr: &Expr, source: &str) -> Option<LintDiagnostic> {
     } else {
         ("`!= none` is the presence test spelled the long way", "write `x?`")
     };
-    Some(LintDiagnostic {
-        rule: "idiom/equality-absent-check".to_string(),
+    Some(Finding {
         severity: Severity::Warning,
         message: message.to_string(),
         location: LintLocation { line, column: col, source_line },
@@ -342,7 +337,7 @@ fn none_eq_diag(expr: &Expr, source: &str) -> Option<LintDiagnostic> {
 /// access, and only when the left operand isn't obviously non-negative. A `%`
 /// whose result is a value rather than an index is usually exactly what was
 /// wanted, and flagging those would drown the case that isn't.
-pub fn check_mod_for_index(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
+pub fn check_mod_for_index(decls: &[Decl], source: &str) -> Vec<Finding> {
     let mut diags = Vec::new();
     rask_ast::visit::walk_decls(decls, &mut |expr| {
         if let Some(d) = mod_index_diag(expr, source) {
@@ -352,7 +347,7 @@ pub fn check_mod_for_index(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> 
     diags
 }
 
-fn mod_index_diag(expr: &Expr, source: &str) -> Option<LintDiagnostic> {
+fn mod_index_diag(expr: &Expr, source: &str) -> Option<Finding> {
     let ExprKind::Index { object, index } = &expr.kind else {
         return None;
     };
@@ -370,8 +365,7 @@ fn mod_index_diag(expr: &Expr, source: &str) -> Option<LintDiagnostic> {
     // them is wrong code.
     let lhs = expr_text_grouped(left).unwrap_or_else(|| "i".to_string());
     let rhs = expr_text(right).unwrap_or_else(|| "n".to_string());
-    Some(LintDiagnostic {
-        rule: "idiom/mod-for-index".to_string(),
+    Some(Finding {
         severity: Severity::Warning,
         message: format!(
             "`{lhs} % {rhs}` is negative when `{lhs}` is — `%` takes the dividend's sign, \
@@ -440,7 +434,7 @@ fn binop_text(op: &BinOp) -> Option<&'static str> {
 /// Syntactic, and sound that way: `PatternKind::TypePat` with the name `none`
 /// parses only from the `none` keyword, so an arm spelled that way means the
 /// scrutinee has a `none` branch.
-pub fn check_match_on_optional(decls: &[Decl], source: &str) -> Vec<LintDiagnostic> {
+pub fn check_match_on_optional(decls: &[Decl], source: &str) -> Vec<Finding> {
     let mut diags = Vec::new();
     rask_ast::visit::walk_decls(decls, &mut |expr| {
         if let Some(d) = optional_match_diag(expr, source) {
@@ -457,7 +451,7 @@ fn is_none_pattern(p: &rask_ast::expr::Pattern) -> bool {
     )
 }
 
-fn optional_match_diag(expr: &Expr, source: &str) -> Option<LintDiagnostic> {
+fn optional_match_diag(expr: &Expr, source: &str) -> Option<Finding> {
     let ExprKind::Match { arms, .. } = &expr.kind else {
         return None;
     };
@@ -470,8 +464,7 @@ fn optional_match_diag(expr: &Expr, source: &str) -> Option<LintDiagnostic> {
     }
     let (line, col) = util::line_col(source, expr.span.start);
     let source_line = util::get_source_line(source, line);
-    Some(LintDiagnostic {
-        rule: "idiom/match-on-optional".to_string(),
+    Some(Finding {
         severity: Severity::Warning,
         message: "two-arm `match` with a `none` arm — the `?` operators say this in one line"
             .to_string(),
