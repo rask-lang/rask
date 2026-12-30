@@ -251,7 +251,7 @@ fn side(frame: &Frame, program: &Program, opaque: &HashSet<LocalId>, a: LocalId)
 /// exists only here, so it is checked here, against every other argument.
 pub(super) fn check(frame: &Frame, program: &Program) -> Vec<Finding> {
     let func = frame.func;
-    let opaque = opaque_fn_values(func);
+    let opaque = opaque_fn_values(func, &program.fresh_closures);
     let mut found = Vec::new();
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
         let at = at_stmt(frame, &program.at_once, stmt);

@@ -51,6 +51,22 @@ func both(f: func(), g: func()) {
     h.join()!
 }
 
+// Builds a new closure on every call, but it calls `f`, which both sides
+// may share.
+func twice(f: func()) -> func() {
+    return || {
+        f()
+        f()
+    }
+}
+
+func through_a_made_closure(f: func()) {
+    // ERROR: `twice(f)` carries `f`, so both sides may run the same closure [E0961]
+    let t = ThreadPool.spawn(requires_pool: false) { twice(f)() }
+    twice(f)()
+    t.join()!
+}
+
 func through_a_field(h: Holder) {
     // ERROR: reached through a field, the same closure twice [E0961]
     let t = ThreadPool.spawn(requires_pool: false) { (h.f)() }
@@ -148,6 +164,10 @@ func main() {
     let h12 = ThreadPool.spawn(requires_pool: false) { p.x = v.len().to<i64>()! }
     p.y = v.len().to<i64>()!
     h12.join()!
+    // `chars()` builds each side its own closure from a string (#2813).
+    let h30 = ThreadPool.spawn(requires_pool: false) { "bb".chars().count() }
+    println("{"cc".chars().count()}")
+    println("{h30.join()!}")
     let h13 = ThreadPool.spawn(requires_pool: false) { n1.hp + n2.hp }
     println("{v.len()}")
     println("{h13.join()!}")

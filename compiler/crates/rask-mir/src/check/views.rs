@@ -156,6 +156,9 @@ pub struct Program {
     /// The functions that use a function value nothing here can read,
     /// made in their own body, and where (conc.async/B3).
     pub opaque_fn_use: HashMap<FuncId, Span>,
+    /// The functions whose every answer is a closure they just built
+    /// (`tasks::fresh_and_opaque`).
+    pub fresh_closures: HashSet<FuncId>,
     /// The closure bodies that write a capture they hold by value and never
     /// read it back, by the capture's name.
     pub lost_writes: HashMap<FuncId, Vec<(String, Span)>>,
@@ -220,6 +223,7 @@ impl Program {
             .filter_map(|f| Some((f.func.id, dead_links::closure_kills(f, &deleting, &racks, modes, &edges, &capture_writes)?)))
             .collect();
         let call_flows = dead_links::call_flows_of(&frames);
+        let (fresh_closures, opaque_fn_use) = tasks::fresh_and_opaque(fns);
         Program {
             call_flows,
             view_captures: node_writes::view_captures_of(fns),
@@ -243,14 +247,8 @@ impl Program {
                 .filter(|(_, w)| !w.is_empty())
                 .collect(),
             capture_uses: fns.iter().map(|f| (f.id, tasks::capture_uses(f))).filter(|(_, u)| !u.is_empty()).collect(),
-            opaque_fn_use: fns
-                .iter()
-                .filter_map(|f| {
-                    let opaque = tasks::opaque_fn_values(f);
-                    let at = f.blocks.iter().flat_map(|b| &b.statements).find(|s| uses::stmt_uses(s).iter().any(|u| opaque.contains(u)))?.span;
-                    Some((f.id, at))
-                })
-                .collect(),
+            opaque_fn_use,
+            fresh_closures,
             receivers: fns
                 .iter()
                 .filter(|f| f.params.first().is_some_and(|p| p.name.as_deref() == Some("self")))
