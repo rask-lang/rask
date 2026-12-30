@@ -18,6 +18,17 @@ extend Bag {
         return "{pre}{a}"
     }
 
+    // A caller's `T` beside the method's own `T`.
+    func second<T, U>(self, take a: T, take b: U, k) -> U {
+        let _q = k
+        return b
+    }
+
+    // A `comptime` value stays a parameter of every copy.
+    func rep<comptime N: i64>(self, x) -> i64 {
+        return N + x
+    }
+
     // Never called: checked as written.
     func idle<T>(self, a: T, x) {
         let _n = x
@@ -36,6 +47,10 @@ extend Box<T> {
 // Called from a generic caller, the copy is generic over the caller's `V`.
 func relay<V>(b: Bag, take v: V, mutate ys: Vec<V>) {
     b.put(v, mutate ys)
+}
+
+func relay_same<T>(b: Bag, take v: T) -> T {
+    return b.second(7, v, 1)
 }
 
 test "the untyped parameter meets the call's T" {
@@ -73,4 +88,16 @@ test "a generic caller" {
     mut ys: Vec<f64> = Vec.new()
     relay(b, 1.5, mutate ys)
     assert ys[0] == 1.5
+}
+
+test "a caller's T beside the method's T" {
+    let b = Bag(n: 1)
+    assert relay_same(b, "str") == "str"
+    assert relay_same(b, 2.5) == 2.5
+}
+
+test "a comptime value in a method copy" {
+    let b = Bag(n: 1)
+    assert b.rep<3>(4) == 7
+    assert b.rep<5>(4) == 9
 }
