@@ -366,7 +366,7 @@ impl TypeChecker {
             let mut changed = false;
             for decl in decls {
                 if let DeclKind::Impl(i) = &decl.kind {
-                    changed |= self.infer_mutate_self_from_places(i, decl.id);
+                    changed |= self.infer_self_mode_from_places(i, decl.id);
                 }
             }
             if !changed {
@@ -736,6 +736,12 @@ impl TypeChecker {
             // A `try` on an optional then has nowhere to send its `none`,
             // as `void?` is no type.
             Type::Result { ok: Box::new(Type::Unit), err: Box::new(self.ctx.fresh_var()) }
+        } else if has_inferred_return && Self::body_propagates(&f.body) {
+            // GC7 with a returned value too: `T or E`, both sides open. Left
+            // as one variable, the first `return n * 2` made it `i64`, the
+            // collected errors had nowhere to go, and a failing `try` handed
+            // the caller garbage (#2886).
+            Type::Result { ok: Box::new(self.ctx.fresh_var()), err: Box::new(self.ctx.fresh_var()) }
         } else if has_inferred_return {
             self.ctx.fresh_var()
         } else if let Some(t) = &f.ret_ty {
@@ -3101,8 +3107,14 @@ impl TypeChecker {
     /// every method registered, so it runs after both, and turns a private
     /// plain `self` into `mutate self` where the body writes through a place.
     /// Callers then refuse a `let` receiver. check_fn asks the same question
-    /// (`body_mutates_self_place`) for the body. Says whether it upgraded any.
-    fn infer_mutate_self_from_places(&mut self, i: &rask_ast::decl::ImplDecl, decl_id: rask_ast::NodeId) -> bool {
+    /// (`body_mutates_self_place`) for the body.
+    ///
+    /// A body that gives `self` away (`body_gives_away_self`: `return
+    /// self.items`, or a call to a `take self` method on it) makes it
+    /// `take self` instead, whatever else it does: the call then moves the
+    /// receiver (#2737). That is recorded in `take_self_fns` for check_fn
+    /// and lowering. Says whether it upgraded any.
+    fn infer_self_mode_from_places(&mut self, i: &rask_ast::decl::ImplDecl, decl_id: rask_ast::NodeId) -> bool {
         let Some(type_id) = self.impl_target_id(&i.target_ty) else { return false };
         let self_ty = Type::Named(type_id);
         // A field of a parameter type answers through the parameter's bounds,
@@ -3112,25 +3124,34 @@ impl TypeChecker {
             block_bounds.entry(tp.name.clone()).or_default().extend(tp.bound_types());
         }
         let saved_bounds = std::mem::take(&mut self.current_type_param_bounds);
-        let mut upgrade: Vec<String> = Vec::new();
+        let mut upgrade: Vec<(String, SelfParam)> = Vec::new();
         for m in &i.methods {
             let plain = m.params.iter().any(|p| p.name == "self" && !p.is_mutate && !p.is_take);
-            if m.is_pub || !plain || Self::body_assigns_self(&m.body) {
+            if m.is_pub || !plain {
                 continue;
             }
             self.current_type_param_bounds = block_bounds.clone();
             for tp in m.type_params.iter().filter(|tp| !tp.bounds.is_empty()) {
                 self.current_type_param_bounds.entry(tp.name.clone()).or_default().extend(tp.bound_types());
             }
-            if self.body_mutates_self_place(&m.body, &self_ty) {
-                let filed = self
-                    .filed_methods
-                    .decls
-                    .get(&(decl_id, m.name.clone()))
-                    .cloned()
-                    .unwrap_or_else(|| m.name.clone());
-                upgrade.push(filed);
-            }
+            // A method that fills in an interface's takes the receiver the
+            // way the interface says, so only `mutate` is inferred there.
+            let mode = if i.interface.is_none() && self.body_gives_away_self(&m.body, &self_ty) {
+                // check_fn and lowering read the decision from here.
+                self.take_self_fns.insert(m.id);
+                SelfParam::Take
+            } else if !Self::body_assigns_self(&m.body) && self.body_mutates_self_place(&m.body, &self_ty) {
+                SelfParam::Mutate
+            } else {
+                continue;
+            };
+            let filed = self
+                .filed_methods
+                .decls
+                .get(&(decl_id, m.name.clone()))
+                .cloned()
+                .unwrap_or_else(|| m.name.clone());
+            upgrade.push((filed, mode));
         }
         self.current_type_param_bounds = saved_bounds;
         let mut changed = false;
@@ -3141,8 +3162,15 @@ impl TypeChecker {
             self.types.get_mut(type_id)
         {
             for sig in methods.iter_mut() {
-                if upgrade.contains(&sig.name) && matches!(sig.self_param, SelfParam::Value) {
-                    sig.self_param = SelfParam::Mutate;
+                let Some((_, mode)) = upgrade.iter().find(|(n, _)| *n == sig.name) else { continue };
+                // Only ever up: plain to `mutate` to `take`.
+                let rank = |m: &SelfParam| match m {
+                    SelfParam::None | SelfParam::Value => 0,
+                    SelfParam::Mutate => 1,
+                    SelfParam::Take => 2,
+                };
+                if rank(mode) > rank(&sig.self_param) {
+                    sig.self_param = mode.clone();
                     changed = true;
                 }
             }
@@ -3216,7 +3244,7 @@ impl TypeChecker {
             Some(_) => {
                 // GC9: a private method that assigns through `self`. Writes
                 // through calls wait for every signature: see
-                // `infer_mutate_self_from_places`.
+                // `infer_self_mode_from_places`.
                 if !m.is_pub && Self::body_assigns_self(&m.body) {
                     SelfParam::Mutate
                 } else {

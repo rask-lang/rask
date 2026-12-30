@@ -29,10 +29,12 @@ func bad_store(p: Roster) {
 }
 
 // --- moving a non-Copy field out of borrowed self ---
+// Public, so `self` stays as written: a private method would be inferred
+// `take self` instead (GC9).
 struct Named { name: string, value: Vec<i32> }
 
 extend Named {
-    func bad_take_field(self) -> Vec<i32> {
+    public func bad_take_field(self) -> Vec<i32> {
         // ERROR: cannot move `self.value` out of borrowed self [E0872]
         return self.value
     }
