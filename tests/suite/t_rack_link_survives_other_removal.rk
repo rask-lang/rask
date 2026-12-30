@@ -121,3 +121,31 @@ test "popping the new vector of a variable whose old one was copied away" {
     assert a.fd == 9
     assert t.len() == 1
 }
+
+test "popping a rack pushed after a copy through a reused variable" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 10))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    mut t = w
+    w = Vec.new()
+    t.push(Rack.new())
+    t.pop()
+    assert a.fd == 10
+    assert t.len() == 1
+}
+
+test "removing another index through a reused variable's copy" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 11))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    v.push(Rack.new())
+    mut w = v
+    mut t = w
+    w = Vec.new()
+    let _ = t.remove(1)
+    assert a.fd == 11
+    assert t.len() == 1
+}

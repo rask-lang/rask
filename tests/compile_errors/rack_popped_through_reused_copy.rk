@@ -74,9 +74,78 @@ func handed_round_a_loop() {
     println("{a.fd}")
 }
 
+func discarded_through_the_copy() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 5))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    mut t = w
+    w = Vec.new()
+    if cond() {
+        discard t
+    }
+    // ERROR: discarding `t` frees `v`'s vector and `r` with it [E0328]
+    println("{a.fd}")
+}
+
+func popped_in_a_closure() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 6))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    mut t = w
+    w = Vec.new()
+    if cond() {
+        let f = || {
+            let _ = t.pop()
+        }
+        f()
+    }
+    // ERROR: the closure pops `v`'s vector [E0328]
+    println("{a.fd}")
+}
+
+func popped_from_an_inner_vector() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut inner: Vec<Rack<Conn>> = Vec.new()
+    inner.push(r)
+    mut outer: Vec<Vec<Rack<Conn>>> = Vec.new()
+    outer.push(inner)
+    mut w = outer
+    mut t = w
+    w = Vec.new()
+    if cond() {
+        t[0].pop()
+    }
+    // ERROR: `t[0]` is the vector `r` was pushed into [E0328]
+    println("{a.fd}")
+}
+
+func written_over_at_an_index() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 8))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    mut t = w
+    w = Vec.new()
+    if cond() {
+        t[0] = Rack.new()
+    }
+    // ERROR: writing `t[0]` frees `r` [E0328]
+    println("{a.fd}")
+}
+
 func main() {
     copy_given_another_vector()
     copied_on_one_path()
     chosen_by_if()
     handed_round_a_loop()
+    discarded_through_the_copy()
+    popped_in_a_closure()
+    popped_from_an_inner_vector()
+    written_over_at_an_index()
 }

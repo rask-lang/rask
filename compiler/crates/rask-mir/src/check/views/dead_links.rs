@@ -555,7 +555,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         if handed_on.contains(&l) {
             return false;
         }
-        let root = known.root(l);
+        let root = known.own_root(l);
         (is_rack(l) || holds_rack(l) || racks_in(l)) && owned(root) && known.stays_home(root)
     };
     let overwritten = overwrites(frame, &known, modes, &program.edges, &|l| is_rack(l) || holds_rack(l) || racks_in(l));
@@ -665,9 +665,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         let p = frame.place(recv);
         let (mut l, mut point) = (if p.dynamic { recv } else { p.root }, at);
         for _ in 0..16 {
-            let Some(&s) = frame.copied_from.get(&l) else { break };
+            let Some(&s) = frame.copied_through.get(&l).or_else(|| frame.copied_from.get(&l)) else { break };
             let Some(&[d]) = defs_of.get(&l).map(Vec::as_slice) else { return Some((l, point, true)) };
-            (l, point) = (s, d);
+            (l, point) = (s, frame.copy_read.get(&l).copied().unwrap_or(d));
         }
         Some((l, point, false))
     };
@@ -935,6 +935,20 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     let rack_free = |l: LocalId| func.local_ty(l).is_some_and(|t| program.edges.rack_free(t));
     // `moved`, when given, is a move of the whole vector that is followed
     // (`outer.push(inner)`), so it doesn't count.
+    // Is every read of `w` a copy into a name `rooted` holds, or its end?
+    let only_passed_on = |w: LocalId, rooted: &dyn Fn(LocalId) -> bool| -> bool {
+        func.blocks.iter().all(|b| {
+                !uses::terminator_uses(&b.terminator).contains(&w)
+                    && b.statements.iter().all(|st| {
+                        !uses::stmt_uses(st).contains(&w)
+                            || match &st.kind {
+                                MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(u)) } => *u == w && frame.copied_through.contains_key(dst) && rooted(*dst),
+                                MirStmtKind::Drop { .. } | MirStmtKind::ScopeEnd { .. } => true,
+                                _ => false,
+                            }
+                    })
+            })
+    };
     let escaped_but = |on: Spot, moved: Option<(usize, usize)>| -> bool {
         let rooted = |l: LocalId| spot(l).at.overlaps(on.at);
         let is_vec = vec_calls.iter().any(|&(c, _, _)| c.same(on));
@@ -955,6 +969,11 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                         {
                             false
                         }
+                        // A variable given several values that only passes
+                        // this one on, into names followed back to it
+                        // (`mut w = v`, `mut t = w`, `w = Vec.new()`):
+                        // nothing reaches the vector through it (#2948).
+                        MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(_)) } if only_passed_on(*dst, &rooted) => false,
                         // Reading another field of the struct (`p.n`, `p.spare`):
                         // the value read is placed at that field, or can't hold
                         // a rack at all. A field read that may be this vector

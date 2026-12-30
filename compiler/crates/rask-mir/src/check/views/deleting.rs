@@ -799,10 +799,23 @@ impl<'f> Links<'f> {
             && self.stays_home(rack)
     }
 
+    /// The local `l` is a copy of through once-assigned copies only, not
+    /// through a variable given several values: whether that variable's
+    /// value stays this body's is judged at the variable (#2948).
+    pub(super) fn own_root(&self, mut l: LocalId) -> LocalId {
+        for _ in 0..16 {
+            match self.frame.copied_from.get(&l) {
+                Some(&from) => l = from,
+                None => break,
+            }
+        }
+        l
+    }
+
     /// The local `l` is a copy of, followed back as far as it goes.
     pub(super) fn root(&self, mut l: LocalId) -> LocalId {
         for _ in 0..16 {
-            match self.frame.copied_from.get(&l) {
+            match self.frame.copied_through.get(&l).or_else(|| self.frame.copied_from.get(&l)) {
                 Some(&from) => l = from,
                 None => break,
             }
