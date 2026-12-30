@@ -6,6 +6,15 @@ import memory.Rack
 
 struct Conn { fd: i64 }
 
+enum Tick { Go(n: i64), Done }
+
+func tick(i: i64) -> Tick {
+    if i < 5 {
+        return Tick.Go(n: i)
+    }
+    return Tick.Done
+}
+
 func cond() -> bool {
     return true
 }
@@ -61,8 +70,40 @@ func freed_on_continue() {
     println("{a.fd} {v.len()}")
 }
 
+func freed_on_break_from_while_let() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 4))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut i = 0
+    while tick(i) is Tick.Go(n) {
+        i = n + 1
+        let z = v
+        println("{z.len()}")
+        break
+    }
+    // ERROR: a `while … is` body is a scope too, freeing `r` at the `break` [E0328]
+    println("{a.fd}")
+}
+
+func freed_on_break_from_loop_expression() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 5))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    let n = loop {
+        let z = v
+        println("{z.len()}")
+        break 5
+    }
+    // ERROR: so is the body of a `loop` that gives a value [E0328]
+    println("{a.fd} {n}")
+}
+
 func main() {
     freed_on_break()
+    freed_on_break_from_while_let()
+    freed_on_break_from_loop_expression()
     freed_on_labelled_break_from_inner_loop()
     freed_on_continue()
 }

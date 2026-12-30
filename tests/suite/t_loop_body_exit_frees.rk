@@ -1,6 +1,32 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // `break` and `continue` end the loop body's variables on their way out, the
 // way the closing brace does (#3056). What they own is freed once, there.
+// A channel sender cloned in the body shows it: it closes when the body is
+// left, so the receiver after the loop sees the channel end instead of
+// waiting forever. A loop-scoped `ensure` runs before the variables it reads
+// end.
+
+import memory.Rack
+import async.{Channel, Receiver}
+
+struct Conn { fd: i64 }
+
+enum Tick { Go(n: i64), Done }
+
+func tick(i: i64) -> Tick {
+    if i < 5 {
+        return Tick.Go(n: i)
+    }
+    return Tick.Done
+}
+
+func drain(rx: Receiver<i64>) -> i64 {
+    mut total = 0
+    while rx.receive() is i64 as v {
+        total += v
+    }
+    return total
+}
 
 struct Res { n: i64 }
 
@@ -61,4 +87,66 @@ test "labelled break frees the bodies of both loops" {
         }
     }
     assert found == 2
+}
+
+test "a sender cloned in a statement loop closes at break" {
+    let (tx, rx) = Channel<i64>.buffered(8)
+    loop {
+        let mine = tx.clone()
+        let _ = mine.send(7)
+        break
+    }
+    discard tx
+    assert drain(rx) == 7
+}
+
+test "a sender cloned in a loop expression closes at break and continue" {
+    let (tx, rx) = Channel<i64>.buffered(8)
+    mut i = 0
+    let n = loop {
+        i = i + 1
+        let mine = tx.clone()
+        let _ = mine.send(i)
+        if i == 1 {
+            continue
+        }
+        if i == 3 {
+            break i
+        }
+    }
+    discard tx
+    assert drain(rx) == 6
+    assert n == 3
+}
+
+test "a sender cloned in a while-is body closes at break" {
+    let (tx, rx) = Channel<i64>.buffered(8)
+    mut i = 0
+    while tick(i) is Tick.Go(n) {
+        i = n + 1
+        let mine = tx.clone()
+        let _ = mine.send(i)
+        if i == 2 {
+            break
+        }
+    }
+    discard tx
+    assert drain(rx) == 3
+}
+
+test "a loop-scoped ensure reads a rack declared in the body" {
+    mut seen: Vec<i64> = Vec.new()
+    for i in 0..2 {
+        mut r: Rack<Conn> = Rack.new()
+        let a = r.insert(Conn(fd: i + 1))
+        ensure seen.push(a.fd)
+    }
+    loop {
+        mut r: Rack<Conn> = Rack.new()
+        let a = r.insert(Conn(fd: 10))
+        ensure seen.push(a.fd)
+        break
+    }
+    assert seen.len() == 3
+    assert seen[0] + seen[1] + seen[2] == 13
 }
