@@ -98,10 +98,11 @@ pub struct InferredSignature {
     pub copies: Vec<Copy>,
     /// A parameter has no written type.
     pub untyped: bool,
-    /// `self` is written without a mode and the body writes through it, so
-    /// the method takes `mutate self` (type.gradual/GC9). Nothing at the
-    /// call says so (mem.parameters/PM4 marks arguments, not receivers).
-    pub mutate_self: bool,
+    /// `self` is written without a mode and the checker gave it one
+    /// (type.gradual/GC9): `"mutate"` when the body writes through it,
+    /// `"take"` when it gives it away. Nothing at the call says so
+    /// (mem.parameters/PM4 marks arguments, not receivers).
+    pub self_mode: Option<&'static str>,
     /// The error type is written `or _` (type.errors/ER39).
     pub infers_errors: bool,
 }
@@ -191,8 +192,8 @@ pub fn inferred_signatures(decls: &[Decl], typed: &TypedProgram) -> Vec<Inferred
         if f.is_pub || !has_source(f) || conforming.contains(&f.id) {
             continue;
         }
-        let mutate_self = infers_mutate_self(f, typed);
-        if !leaves_types_out(f) && !mutate_self {
+        let self_mode = inferred_self_mode(f, typed);
+        if !leaves_types_out(f) && self_mode.is_none() {
             continue;
         }
         let untyped = f.params.iter().any(|p| p.name != "self" && p.ty.is_none());
@@ -202,10 +203,10 @@ pub fn inferred_signatures(decls: &[Decl], typed: &TypedProgram) -> Vec<Inferred
             span: f.span,
             copies: Vec::new(),
             untyped,
-            mutate_self: false,
+            self_mode: None,
             infers_errors: infers_errors(f),
         });
-        entry.mutate_self |= mutate_self;
+        entry.self_mode = entry.self_mode.or(self_mode);
         if !is_copy.contains(&f.id) || first_copy.contains(&f.id) {
             entry.name = f.name.clone();
             entry.key = key;
@@ -224,22 +225,31 @@ pub fn inferred_signatures(decls: &[Decl], typed: &TypedProgram) -> Vec<Inferred
     by_original
         .into_values()
         .filter(|s| {
-            s.untyped || s.mutate_self || s.infers_errors || s.copies.iter().any(|c| !matches!(c.sig.ret, Type::Unit))
+            s.untyped || s.self_mode.is_some() || s.infers_errors || s.copies.iter().any(|c| !matches!(c.sig.ret, Type::Unit))
         })
         .collect()
 }
 
-/// `self` written bare, and the checker found the body writes through it.
-fn infers_mutate_self(m: &FnDecl, typed: &TypedProgram) -> bool {
-    let bare = m.params.iter().any(|p| p.name == "self" && !p.is_mutate && !p.is_take);
-    bare && typed.mutate_self_fns.contains(&m.id)
+/// `self` written bare, and the checker found the body writes through it
+/// (`mutate`) or gives it away (`take`).
+fn inferred_self_mode(m: &FnDecl, typed: &TypedProgram) -> Option<&'static str> {
+    if !m.params.iter().any(|p| p.name == "self" && !p.is_mutate && !p.is_take) {
+        return None;
+    }
+    if typed.take_self_fns.contains(&m.id) {
+        Some("take")
+    } else if typed.mutate_self_fns.contains(&m.id) {
+        Some("mutate")
+    } else {
+        None
+    }
 }
 
 /// `name: (string) -> usize, (Vec<i32>) -> usize` (IS3), the copies in
 /// text order so the label doesn't move when calls are reordered.
 /// `name: no callers` when nothing calls it.
 pub fn render_signature(sig: &InferredSignature, typed: &TypedProgram) -> String {
-    let mut copies: Vec<String> = sig.copies.iter().map(|c| render_copy(&c.sig, sig.mutate_self, typed)).collect();
+    let mut copies: Vec<String> = sig.copies.iter().map(|c| render_copy(&c.sig, sig.self_mode, typed)).collect();
     copies.sort();
     copies.dedup();
     if copies.is_empty() {
@@ -250,10 +260,10 @@ pub fn render_signature(sig: &InferredSignature, typed: &TypedProgram) -> String
 
 /// One copy: `(Vec<i32>) -> usize`, or `(mutate self, i32)` for a method
 /// whose receiver mode was inferred.
-pub fn render_copy(sig: &FnSignature, mutate_self: bool, typed: &TypedProgram) -> String {
+pub fn render_copy(sig: &FnSignature, self_mode: Option<&str>, typed: &TypedProgram) -> String {
     let mut params: Vec<String> = Vec::new();
-    if mutate_self {
-        params.push("mutate self".to_string());
+    if let Some(mode) = self_mode {
+        params.push(format!("{mode} self"));
     }
     params.extend(sig.params.iter().filter(|(n, _)| n != "self").map(|(_, t)| show(t, typed)));
     let ret = if matches!(sig.ret, Type::Unit) { String::new() } else { format!(" -> {}", show(&sig.ret, typed)) };

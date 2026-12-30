@@ -53,6 +53,29 @@ func gives_payload() {
     f()
 }
 
+enum Slot {
+    Held(Bag)
+    Free
+}
+
+// A match in the closure binds the variant's payload, still part of the
+// capture (#2396).
+func gives_variant_payload() {
+    let s = Slot.Held(Bag(items: [2]))
+    let c = || {
+        match s {
+            // ERROR: `g` is part of `s`, which the closure only points at [E0891]
+            Held(g) => { let _ = eat(g) }
+            Free => {}
+        }
+    }
+    c()
+    match s {
+        Held(g) => { let _ = eat(g) }
+        Free => {}
+    }
+}
+
 func consumes_resource() {
     let c = Conn(id: 1)
     store(|| {

@@ -249,6 +249,10 @@ pub struct Interpreter {
     pub(crate) pending_moves: Vec<crate::env::Slot>,
     /// Closures that captured a link or a `Local` box (#1356).
     pub(crate) task_bound_closures: std::collections::HashSet<rask_ast::NodeId>,
+    /// Methods whose bare `self` the checker inferred as `mutate` (GC9). They
+    /// bind `self` to the caller's place like a written `mutate self`, so
+    /// `self = Pt(...)` reaches the caller (#2969).
+    pub(crate) mutate_self_fns: Arc<std::collections::HashSet<rask_ast::NodeId>>,
     /// Closures in a generic body, with each capture whose type mentions a
     /// type parameter. Task-bound if one of those types, with the running
     /// call's type arguments filled in, holds a link or is a `Local` box.
@@ -656,6 +660,7 @@ impl Interpreter {
             moved_captures: Default::default(),
             pending_moves: Vec::new(),
             task_bound_closures: std::collections::HashSet::new(),
+            mutate_self_fns: Arc::default(),
             generic_closure_captures: Arc::new(HashMap::new()),
             types: Arc::new(rask_check::TypeTable::default()),
             call_type_args: Arc::new(HashMap::new()),
@@ -776,6 +781,7 @@ impl Interpreter {
         self.moving_reads = Arc::new(typed.moving_reads.clone());
         self.moved_captures = Arc::new(typed.moved_captures.clone());
         self.task_bound_closures = typed.task_bound_closures.clone();
+        self.mutate_self_fns = Arc::new(typed.mutate_self_fns.clone());
         self.generic_closure_captures = Arc::new(typed.generic_closure_captures.clone());
         self.types = Arc::new(typed.types.clone());
         self.call_type_args = Arc::new(typed.call_type_args.clone());
@@ -1157,6 +1163,7 @@ impl Interpreter {
         child.moving_reads = Arc::clone(&self.moving_reads);
         child.moved_captures = Arc::clone(&self.moved_captures);
         child.task_bound_closures = self.task_bound_closures.clone();
+        child.mutate_self_fns = Arc::clone(&self.mutate_self_fns);
         child.generic_closure_captures = self.generic_closure_captures.clone();
         child.types = self.types.clone();
         child.const_facts = self.const_facts.clone();

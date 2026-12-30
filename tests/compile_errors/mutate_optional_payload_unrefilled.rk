@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a `mutate` optional whose payload moves out without a refill
+// Rejects: handing `o!` on without a refill, reading `o!` after it moved, and returning
+// before the refill
+//
+// `let a = o!` followed by `o = …` moves the payload out and puts a new one
+// back (#2566). Anything that reaches `o` in between, or leaves without the
+// refill, finds the caller's optional empty.
+
+struct Bag {
+    items: Vec<i64>
+}
+
+func eat(take b: Bag) {
+    println(b.items.len())
+}
+
+func mk(n: i64) -> Bag {
+    return Bag(items: [n])
+}
+
+func twice(mutate o: Bag?) {
+    // ERROR: cannot give away `o!` — it's part of `o`, which is lent with `mutate` [E0899]
+    eat(o!)
+    // ERROR: cannot give away `o!` — it's part of `o`, which is lent with `mutate` [E0899]
+    eat(o!)
+    o = mk(9)
+}
+
+func read_between(mutate o: Bag?) -> Bag {
+    let a = o!
+    // ERROR: part of `o` was moved out, so there's nothing to read [E0959]
+    println(o!.items.len())
+    o = mk(9)
+    return a
+}
+
+func early_return(mutate o: Bag?, c: bool) -> Bag {
+    // ERROR: cannot give away `o!` — it's part of `o`, which is lent with `mutate` [E0899]
+    let a = o!
+    if c {
+        return a
+    }
+    o = mk(9)
+    return a
+}
+
+func main() {
+    mut o: Bag? = mk(1)
+    twice(mutate o)
+    println(read_between(mutate o).items[0])
+    println(early_return(mutate o, true).items[0])
+}

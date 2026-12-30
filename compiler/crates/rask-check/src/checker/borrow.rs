@@ -31,6 +31,40 @@ pub(crate) struct ActiveBorrow {
     pub(crate) var_name: String,
     pub(crate) mode: BorrowMode,
     pub(crate) span: Span,
+    /// The method call holding the loan, re-judged once types are solved
+    /// (`validate_pending_aliasing`).
+    pub(crate) call: LendingCall,
+}
+
+/// A method call lending its receiver: what's needed to judge the loan
+/// once the receiver and the answer have types.
+#[derive(Debug, Clone)]
+pub(crate) struct LendingCall {
+    pub(crate) id: rask_ast::NodeId,
+    pub(crate) span: Span,
+    pub(crate) receiver_ty: Type,
+    pub(crate) method: String,
+    /// Each argument that isn't a closure literal: its node and span.
+    pub(crate) args: Vec<(rask_ast::NodeId, Span)>,
+}
+
+/// What a closure does with a name a call has lent.
+#[derive(Debug, Clone)]
+pub(crate) enum ClosureAccess {
+    Read,
+    /// Calls `method` on it, with the receiver's type as the closure saw it.
+    Method(Type, String),
+}
+
+/// A closure access that collided with a loan while the body was walked,
+/// when method results and literals were still open. Judged in
+/// `validate_pending_aliasing`.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingAliasing {
+    pub(crate) var: String,
+    pub(crate) access: ClosureAccess,
+    pub(crate) access_span: Span,
+    pub(crate) borrow: ActiveBorrow,
 }
 
 impl TypeChecker {
@@ -252,8 +286,8 @@ impl TypeChecker {
     // ------------------------------------------------------------------------
 
     /// Push a borrow onto the stack.
-    pub(super) fn push_borrow(&mut self, var_name: String, mode: BorrowMode, span: Span) {
-        self.borrow_stack.push(ActiveBorrow { var_name, mode, span });
+    pub(super) fn push_borrow(&mut self, var_name: String, mode: BorrowMode, span: Span, call: LendingCall) {
+        self.borrow_stack.push(ActiveBorrow { var_name, mode, span, call });
     }
 
     /// Pop all borrows from the current expression (called at statement end).
@@ -263,25 +297,100 @@ impl TypeChecker {
 
     /// Check if accessing a variable would conflict with active borrows.
     /// Returns the conflicting borrow if found.
-    pub(super) fn check_borrow_conflict(&self, var_name: &str, access_mode: BorrowMode) -> Option<&ActiveBorrow> {
-        for borrow in self.borrow_stack.iter().rev() {
-            if borrow.var_name == var_name {
-                // Check conflict rules from ESAD spec
-                match (borrow.mode, access_mode) {
-                    (BorrowMode::Shared, BorrowMode::Shared) => {
-                        // Shared + Shared = OK
-                        continue;
-                    }
-                    (BorrowMode::Shared, BorrowMode::Exclusive) |
-                    (BorrowMode::Exclusive, BorrowMode::Shared) |
-                    (BorrowMode::Exclusive, BorrowMode::Exclusive) => {
-                        // Any combination with Exclusive = ERROR
-                        return Some(borrow);
-                    }
-                }
-            }
+    /// The loans on `var_name` an access in `access_mode` collides with,
+    /// innermost first (AL3-AL5).
+    fn conflicting_borrows(&self, var_name: &str, access_mode: BorrowMode) -> Vec<ActiveBorrow> {
+        self.borrow_stack
+            .iter()
+            .rev()
+            .filter(|b| b.var_name == var_name)
+            .filter(|b| b.mode == BorrowMode::Exclusive || access_mode == BorrowMode::Exclusive)
+            .cloned()
+            .collect()
+    }
+
+    fn note_closure_access(&mut self, var: &str, access: ClosureAccess, mode: BorrowMode, access_span: Span) {
+        for borrow in self.conflicting_borrows(var, mode) {
+            self.pending_aliasing.push(PendingAliasing {
+                var: var.to_string(),
+                access: access.clone(),
+                access_span,
+                borrow,
+            });
         }
-        None
+    }
+
+    /// Judge the closure accesses that collided with a loan, now that
+    /// receivers and answers have types. A loan whose modes were guessed
+    /// from a method name on an open receiver gets its real modes:
+    /// `i + 1` on a literal is `add`, which mutates on `Set` but only
+    /// reads an `i64` (#2761).
+    ///
+    /// The receiver's loan covers the call itself (AL1), and two parts of
+    /// the statement run outside it:
+    /// - What follows the call, when the call answers a scalar: it holds
+    ///   nothing of the receiver once it returns. One answering anything
+    ///   else may hand back a view of it (`v.iter()`), so its loan lasts the
+    ///   statement.
+    /// - An argument answering a scalar: every argument runs before the
+    ///   call, so a closure inside one has finished by then.
+    ///   `v.push(v.map(|x| v.len()).count())` reads `v` before `push`
+    ///   starts (#2746). An argument answering anything else may carry its
+    ///   closure into the call (`v.extend(v.map(|x| v[0]))`), so those
+    ///   still collide.
+    pub(super) fn validate_pending_aliasing(&mut self) {
+        let mut reported: Vec<Span> = Vec::new();
+        for p in std::mem::take(&mut self.pending_aliasing) {
+            if reported.contains(&p.access_span) {
+                continue;
+            }
+            let call = &p.borrow.call;
+            let borrow_mode = self.mode_of(&call.receiver_ty, &call.method);
+            let access_mode = match &p.access {
+                ClosureAccess::Read => BorrowMode::Shared,
+                ClosureAccess::Method(ty, method) => self.mode_of(ty, method),
+            };
+            if borrow_mode == BorrowMode::Shared && access_mode == BorrowMode::Shared {
+                continue;
+            }
+            let inside = |s: Span| s.start <= p.access_span.start && p.access_span.end <= s.end;
+            if !inside(call.span) && self.node_types.get(&call.id).is_some_and(|t| self.answers_scalar(t)) {
+                continue;
+            }
+            if call
+                .args
+                .iter()
+                .any(|(id, s)| inside(*s) && self.node_types.get(id).is_some_and(|t| self.answers_scalar(t)))
+            {
+                continue;
+            }
+            reported.push(p.access_span);
+            self.errors.push(TypeError::AliasingViolation {
+                var: p.var,
+                borrow_span: p.borrow.span,
+                access_span: p.access_span,
+                access_changes: access_mode == BorrowMode::Exclusive,
+                method: call.method.clone(),
+            });
+        }
+    }
+
+    fn mode_of(&self, ty: &Type, method: &str) -> BorrowMode {
+        let exclusive = match self.receiver_self_param(&self.ctx.apply(ty), method) {
+            Some(m) => matches!(m, SelfParam::Mutate | SelfParam::Take),
+            None => Self::unresolved_receiver_mutates(method),
+        };
+        if exclusive { BorrowMode::Exclusive } else { BorrowMode::Shared }
+    }
+
+    /// A value that can hold neither a closure nor a view of anything.
+    fn answers_scalar(&self, ty: &Type) -> bool {
+        matches!(
+            self.resolve_named(&self.ctx.apply(ty)),
+            Type::Bool | Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128 | Type::Isize
+                | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::U128 | Type::Usize
+                | Type::F32 | Type::F64 | Type::Char | Type::Unit
+        )
     }
 
     /// Arguments are lent to a call as they're written, a method's receiver
@@ -364,13 +473,7 @@ impl TypeChecker {
         match &expr.kind {
             ExprKind::Ident(name) => {
                 if skip.contains(name.as_str()) { return; }
-                if let Some(borrow) = self.check_borrow_conflict(name, BorrowMode::Shared) {
-                    self.errors.push(TypeError::AliasingViolation {
-                        var: name.clone(),
-                        borrow_span: borrow.span,
-                        access_span: expr.span,
-                    });
-                }
+                self.note_closure_access(name, ClosureAccess::Read, BorrowMode::Shared, expr.span);
             }
             ExprKind::MethodCall { object, method, args, .. } => {
                 if let Some(name) = object.name() {
@@ -378,13 +481,9 @@ impl TypeChecker {
                         // `x + 1` is `x.add(1)`, a read; only a method that
                         // changes or consumes `x` collides with a read loan.
                         let access = self.method_borrow_mode(name, method);
-                        if let Some(borrow) = self.check_borrow_conflict(name, access) {
-                            self.errors.push(TypeError::AliasingViolation {
-                                var: name.to_string(),
-                                borrow_span: borrow.span,
-                                access_span: object.span,
-                            });
-                        }
+                        let ty = self.lookup_local(name).unwrap_or(Type::Error);
+                        let what = ClosureAccess::Method(ty, method.clone());
+                        self.note_closure_access(name, what, access, object.span);
                     }
                 }
                 for arg in args {
@@ -447,6 +546,12 @@ impl TypeChecker {
     /// that calls one of these on `self` needs `self` writable.
     pub(super) fn method_writes_self_ty(&self, ty: &Type, method_name: &str) -> bool {
         matches!(self.receiver_self_param(ty, method_name), Some(SelfParam::Mutate | SelfParam::Take))
+    }
+
+    /// Does a call consume the receiver? For GC9: a private method that
+    /// calls one of these on `self` gives `self` away.
+    pub(super) fn method_takes_self_ty(&self, ty: &Type, method_name: &str) -> bool {
+        matches!(self.receiver_self_param(ty, method_name), Some(SelfParam::Take))
     }
 
     /// `method_mutates_self_ty` asked with the type parameter bounds of the
@@ -534,9 +639,14 @@ impl TypeChecker {
 
         if let Some(id) = type_id {
             // User-defined types: check the internal method table.
+            // A nominal type's methods are its own, like a struct's. Left to
+            // the stdlib lookup below, they all read as borrowing `self`, so a
+            // `mutate self` method on `type Stack = Vec<string>` could be
+            // called on a `let`.
             let methods = match self.types.get(id) {
-                Some(TypeDef::Struct { methods, .. }) |
-                Some(TypeDef::Enum { methods, .. }) => Some(methods),
+                Some(TypeDef::Struct { methods, .. })
+                | Some(TypeDef::Enum { methods, .. })
+                | Some(TypeDef::NominalAlias { methods, .. }) => Some(methods),
                 _ => None,
             };
             if let Some(methods) = methods {
