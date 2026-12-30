@@ -35,8 +35,22 @@ func box_in_field() {
     bump()
 }
 
+// The box's bytes are offsets in `Inner`, not in `Wide`: the message names
+// `w`, not whichever field of `Wide` sits at that offset.
+struct Wide { x: i64, y: i64, z: i64, q: i64, b: Heap<Inner> }
+
+func box_after_other_fields() {
+    mut w = Wide(x: 0, y: 0, z: 0, q: 0, b: Heap(Inner(cells: [0, 0, 0], name: Vec.from([7]))))
+    let bump = || { w.b.cells[0] += 1 }
+    bump()
+    // ERROR: `w` is already captured for writing by `bump` [E0878]
+    println("{w.b.cells[0]}")
+    bump()
+}
+
 func main() {
     known_index()
     run_time_index(1)
     box_in_field()
+    box_after_other_fields()
 }
