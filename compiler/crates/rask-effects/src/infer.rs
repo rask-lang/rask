@@ -32,6 +32,9 @@ pub struct Inferred {
     pub runtime_only: HashSet<FuncName>,
     pub param_needs: ParamNeeds,
     pub calls: crate::CallGraph,
+    /// Calls whose callee, or a function handed to it by name, can block
+    /// (`crate::EffectReport::pausing_calls`).
+    pub pausing_calls: HashSet<rask_ast::NodeId>,
 }
 
 /// Effects, plus the functions that can only ever run with a runtime installed.
@@ -50,7 +53,13 @@ pub fn infer_with_reach(
     let mut pass = InferPass::new(targets, c_macros);
     pass.run(program, stdlib);
     let runtime_only = pass.runtime_only();
-    Inferred { effects: pass.effects, runtime_only, param_needs: pass.param_needs, calls: pass.call_graph }
+    let pausing_calls = pass
+        .call_sites
+        .iter()
+        .filter(|(_, callee)| pass.effects.get(callee).is_some_and(|e| e.can_block()))
+        .map(|(call, _)| *call)
+        .collect();
+    Inferred { effects: pass.effects, runtime_only, param_needs: pass.param_needs, calls: pass.call_graph, pausing_calls }
 }
 
 /// Type parameters a body names as declared.
@@ -99,6 +108,10 @@ struct Cx<'a> {
     imports: &'a sources::ImportedNames,
     /// Joins of tasks that borrow their frame (`crate::borrowing_joins`).
     borrowing_joins: &'a HashSet<rask_ast::NodeId>,
+    /// Each call and the function it reaches, where that is known: the
+    /// checker's method target, or a free call's name. A call through a
+    /// value, or a method call the checker didn't resolve, names none.
+    sites: &'a std::cell::RefCell<Vec<(rask_ast::NodeId, FuncName)>>,
 }
 
 struct InferPass<'t> {
@@ -113,6 +126,8 @@ struct InferPass<'t> {
     effects: EffectMap,
     /// Call graph: caller → callees.
     call_graph: HashMap<FuncName, HashSet<FuncName>>,
+    /// Every call whose callee is known, by call node.
+    call_sites: Vec<(rask_ast::NodeId, FuncName)>,
     /// CC2: the runtimes each function's own task blocks need and it doesn't
     /// install.
     direct_needs_runtime: HashMap<FuncName, Runtimes>,
@@ -149,6 +164,7 @@ impl<'t> InferPass<'t> {
             imports: sources::ImportedNames::default(),
             effects: HashMap::new(),
             call_graph: HashMap::new(),
+            call_sites: Vec::new(),
             direct_needs_runtime: HashMap::new(),
             unguarded_callees: HashMap::new(),
             unguarded_pool_callees: HashMap::new(),
@@ -281,8 +297,10 @@ impl<'t> InferPass<'t> {
             .filter(|w| matches!(w.spawn.kind, ExprKind::Spawn { target: SpawnTarget::Pool, .. }))
             .flat_map(|w| std::iter::once(w.join_call.id).chain(w.cancels.iter().map(|c| c.id)))
             .collect();
-        let cx = Cx { targets: self.targets, imports: &self.imports, borrowing_joins: &borrowing_joins };
+        let sites = std::cell::RefCell::new(std::mem::take(&mut self.call_sites));
+        let cx = Cx { targets: self.targets, imports: &self.imports, borrowing_joins: &borrowing_joins, sites: &sites };
         classify_body(body, &mut direct, &mut callees, &cx);
+        self.call_sites = sites.into_inner();
 
         self.effects.insert(qname.to_string(), direct);
 
@@ -590,6 +608,17 @@ fn classify_stmt(stmt: &Stmt, effects: &mut Effects, callees: &mut HashSet<Strin
     }
 }
 
+/// `apply(audit, k)`: a function handed to a call by name runs during that
+/// call as far as anyone reading it can tell, so the call can pause if the
+/// function can.
+fn record_handed_functions(call: rask_ast::NodeId, args: &[rask_ast::expr::CallArg], t: &Cx) {
+    for arg in args {
+        if let Some(name) = crate::function_ref(&arg.expr, t.targets, t.imports) {
+            t.sites.borrow_mut().push((call, name));
+        }
+    }
+}
+
 fn classify_expr(expr: &Expr, effects: &mut Effects, callees: &mut HashSet<String>, t: &Cx) {
     if let Some(name) = crate::function_ref(expr, t.targets, t.imports) {
         callees.insert(name);
@@ -597,8 +626,10 @@ fn classify_expr(expr: &Expr, effects: &mut Effects, callees: &mut HashSet<Strin
     match &expr.kind {
         ExprKind::Call { func, args } => {
             if let Some(name) = crate::free_callee(expr.id, func, t.targets, t.imports) {
+                t.sites.borrow_mut().push((expr.id, name.clone()));
                 callees.insert(name);
             }
+            record_handed_functions(expr.id, args, t);
             classify_expr(func, effects, callees, t);
             for arg in args {
                 classify_expr(&arg.expr, effects, callees, t);
@@ -609,6 +640,10 @@ fn classify_expr(expr: &Expr, effects: &mut Effects, callees: &mut HashSet<Strin
             let effect = t.targets.methods.get(&expr.id).map(|target| target.effect).unwrap_or_default();
             effects.union(sources::size_effects(effect));
             if !t.borrowing_joins.contains(&expr.id) {
+                if let Some(name) = crate::resolved_method(expr.id, t.targets) {
+                    t.sites.borrow_mut().push((expr.id, name));
+                }
+                record_handed_functions(expr.id, args, t);
                 for name in crate::method_callees(expr.id, object, method, t.targets, t.imports) {
                     callees.insert(name);
                 }

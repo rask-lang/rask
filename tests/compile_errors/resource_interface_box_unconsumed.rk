@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// type.interfaces/TR20: the box of a `@resource interface` is linear. It has
+// to be consumed by one of the interface's `take self` methods, once, like
+// any resource, even when what it holds is plain data. Boxing a resource
+// into an interface that isn't `@resource` stays E1020.
+
+@resource
+interface Closer {
+    func close(take self)
+    func id(self) -> i64
+}
+
+interface Named {
+    func name(self) -> i64
+}
+
+@resource
+struct Conn {
+    n: i64
+}
+
+Conn implements Closer {
+    func close(take self) { }
+    func id(self) -> i64 {
+        return self.n
+    }
+}
+
+Conn implements Named {
+    func name(self) -> i64 {
+        return self.n
+    }
+}
+
+struct Plain {
+    n: i64
+}
+
+Plain implements Closer {
+    func close(take self) { }
+    func id(self) -> i64 {
+        return self.n
+    }
+}
+
+func dropped() {
+    let c = Conn(n: 1) as any Closer
+    ensure c.close()
+    let p = Plain(n: 2) as any Closer
+    // ERROR: a plain value's resource box must still be closed [E0805]
+    println("{p.id()}")
+}
+
+func closed_twice() {
+    let c = Conn(n: 1) as any Closer
+    c.close()
+    // ERROR: already consumed [E0800]
+    c.close()
+}
+
+func not_a_resource_interface() {
+    // ERROR: a resource boxed into a plain interface [E1020]
+    let n = Conn(n: 3) as any Named
+    println("{n.name()}")
+}
+
+func main() {
+    dropped()
+    closed_twice()
+    not_a_resource_interface()
+}

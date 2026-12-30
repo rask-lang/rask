@@ -107,6 +107,7 @@ const NAMED_PART: &[Site] = &[Site::Field, Site::Variant];
 const MESSAGE: &[Site] = &[Site::Enum, Site::Variant];
 const INTERFACE: &[Site] = &[Site::Interface];
 const LOCAL: &[Site] = &[Site::Struct, Site::Enum, Site::Interface];
+const RESOURCE: &[Site] = &[Site::Struct, Site::Interface];
 const FUNC: &[Site] = &[Site::Func];
 const FUNCS: &[Site] = &[Site::Func, Site::Method];
 const EFFECT: &[Site] = &[Site::Func, Site::Method, Site::Extern];
@@ -152,7 +153,7 @@ pub const COMPILER_ATTRS: &[(&str, ArgForm, Writer, &[Site])] = &[
     ("no_decode", ArgForm::Exprs, Writer::Anyone, TYPE),
     ("binary", ArgForm::Exprs, Writer::Anyone, STRUCT),
     // Types and memory
-    ("resource", ArgForm::Exprs, Writer::Anyone, STRUCT),
+    ("resource", ArgForm::Exprs, Writer::Anyone, RESOURCE), // mem.resource-types, type.interfaces/TR20
     ("copies", ArgForm::Exprs, Writer::Anyone, TYPE), // mem.value/CP1
     ("local", ArgForm::Exprs, Writer::Anyone, LOCAL), // mem.resources/RL1, type.interfaces/TR17
     ("layout", ArgForm::Exprs, Writer::Anyone, STRUCT),
