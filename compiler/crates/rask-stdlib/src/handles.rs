@@ -12,7 +12,6 @@ use rask_types::RuntimeHandle;
 /// The compiler-provided types (mem.shared-rack-heap, BX1–BX4). They have no
 /// declaration, so no `TypeId`: the checker can only spell them.
 const COMPILER_PROVIDED: &[(&str, RuntimeHandle<'static>)] = &[
-    ("Shared", RuntimeHandle { release: None, niche: false }),
     ("Heap", RuntimeHandle { release: None, niche: false }),
     // Only ever named to make a pair of ends; the ends are the values.
     ("Channel", RuntimeHandle { release: None, niche: false }),
@@ -80,7 +79,6 @@ mod tests {
 
     #[test]
     fn compiler_provided_types_are_handles() {
-        assert!(spelled_handle("Shared").is_some());
         assert!(spelled_handle("Heap").is_some());
         assert!(spelled_handle("Channel").is_some());
     }
@@ -89,6 +87,7 @@ mod tests {
     #[test]
     fn a_declared_handle_is_not_answered_by_name() {
         assert!(spelled_handle("Vec").is_none());
+        assert!(spelled_handle("Shared").is_none());
         assert!(spelled_handle("Link").is_none());
         assert!(spelled_handle("Set").is_none());
         assert!(spelled_handle("Sender").is_none());

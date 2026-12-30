@@ -280,4 +280,26 @@ func eats_part(h: Held) -> u64 {
     return eat(h.r!)
 }
 
+// The message names the whole written place, `h.u.v`, not the first field
+// on the path (#2658).
+struct Twig { v: Vec<i64>, a: Heap<Twig>? }
+struct Perch { t: Twig, u: Twig }
+
+func nested_place_written() {
+    mut h = Perch(t: Twig(v: Vec.new(), a: Heap(Twig(v: Vec.new(), a: none))), u: Twig(v: Vec.new(), a: none))
+    if h.t.a? as n {
+        // ERROR: `h.u.v` and `n.v` would be the same `Vec<i64>` [E0909]
+        h.u.v = n.v
+    }
+}
+
+// Writing a box's payload names the payload, `*hv`: naming the box suggested
+// `hv = src.v.clone()`, which overwrites the box.
+func payload_written(src: Twig) {
+    mut hv: Heap<Vec<i64>> = Heap(Vec.new())
+    ensure drop(hv)
+    // ERROR: `*hv` and `src.v` would be the same `Vec<i64>` [E0909]
+    *hv = src.v
+}
+
 func main() {}

@@ -128,6 +128,19 @@ impl ToDiagnostic for crate::ResolveError {
                     .with_why("the else branch runs when the test failed, so the name it would have bound has no value there")
             }
 
+            BoundInsideUnsafe { name, unsafe_span, test } => {
+                let fixed = match test {
+                    crate::error::UnsafeTest::Present => format!("`(unsafe …)? as {name}`"),
+                    crate::error::UnsafeTest::Pattern => "`(unsafe …) is …`".to_string(),
+                };
+                Diagnostic::error(format!("`{name}` is bound inside the `unsafe`, so it ends there"))
+                    .with_code("E1032")
+                    .with_primary(self.span, format!("`{name}` isn't visible here"))
+                    .with_secondary(*unsafe_span, format!("this `unsafe` covers the whole test, the binding of `{name}` included"))
+                    .with_fix(format!("put the `unsafe` and the value it reads in parentheses, so the binding is outside it: {fixed}"))
+                    .with_why("`unsafe e` means `unsafe { e }`, so it takes everything after it, the binding too, and a name bound inside a block ends with the block")
+            }
+
             DuplicateTest { kind, name, previous } => {
                 Diagnostic::error(format!("two {kind}s named \"{name}\""))
                     .with_code("E0217")
@@ -247,6 +260,14 @@ impl ToDiagnostic for crate::ResolveError {
                     .with_primary(self.span, "package not found")
                     .with_fix(fix)
                     .with_why("imported packages must exist in the project or be declared as dependencies")
+            }
+
+            UndeclaredDependency { importer, name } => {
+                Diagnostic::error(format!("`{importer}` imports `{name}`, which its rask.toml doesn't declare"))
+                    .with_code("E0233")
+                    .with_primary(self.span, format!("`{name}` is not a dependency of `{importer}`"))
+                    .with_fix(format!("add `{name}` under `[dependencies]` in `{importer}`'s rask.toml"))
+                    .with_why(format!("a package imports only what its own manifest declares, so whether `{importer}` builds doesn't depend on what the program using it depends on [struct.build/D3b]"))
             }
 
             ScopedDependencyUse { name, scope } => {
@@ -460,6 +481,18 @@ impl ToDiagnostic for crate::ResolveError {
                     None => d.with_help(format!(
                         "check the spelling against `{}`'s public declarations",
                         package
+                    )),
+                }
+            }
+            NotInCHeader { alias, member, skipped } => {
+                let d = Diagnostic::error(format!("`{}.{}` isn't in the imported header", alias, member))
+                    .with_code("E0231")
+                    .with_primary(self.span, "not translated");
+                match skipped {
+                    Some(why) => d.with_note(format!("`{}` was skipped: {}", member, why)),
+                    None => d.with_note(format!(
+                        "no declaration named `{}`; `rask bindc` shows what the header translates to",
+                        member
                     )),
                 }
             }

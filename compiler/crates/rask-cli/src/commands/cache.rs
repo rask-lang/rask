@@ -53,7 +53,7 @@ pub fn compiler_fingerprint() -> u64 {
 /// different code.
 pub fn compute_cache_key(
     source_hash_inputs: &[u8],
-    profile: &str,
+    profile: &rask_ast::Profile,
     target: &str,
     features: &[String],
     compiler: u64,
@@ -339,6 +339,7 @@ fn parse_link_state(content: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rask_ast::Profile;
 
     // The whole point of the compiler component: the same source compiled by a
     // different binary must not hit the same cache entry. Without it a rebuilt
@@ -347,27 +348,40 @@ mod tests {
     #[test]
     fn cache_key_separates_compilers() {
         let src = b"same source";
-        let a = compute_cache_key(src, "debug", "native", &[], 0x1111);
-        let b = compute_cache_key(src, "debug", "native", &[], 0x2222);
+        let a = compute_cache_key(src, &Profile::debug(), "native", &[], 0x1111);
+        let b = compute_cache_key(src, &Profile::debug(), "native", &[], 0x2222);
         assert_ne!(a, b);
     }
 
     #[test]
     fn cache_key_is_stable_for_the_same_inputs() {
         let src = b"same source";
-        let a = compute_cache_key(src, "debug", "native", &[], 0x1111);
-        let b = compute_cache_key(src, "debug", "native", &[], 0x1111);
+        let a = compute_cache_key(src, &Profile::debug(), "native", &[], 0x1111);
+        let b = compute_cache_key(src, &Profile::debug(), "native", &[], 0x1111);
         assert_eq!(a, b);
     }
 
     #[test]
     fn cache_key_still_separates_source_profile_and_target() {
         let fp = 0x1111;
-        let base = compute_cache_key(b"a", "debug", "native", &[], fp);
-        assert_ne!(base, compute_cache_key(b"b", "debug", "native", &[], fp));
-        assert_ne!(base, compute_cache_key(b"a", "release", "native", &[], fp));
-        assert_ne!(base, compute_cache_key(b"a", "debug", "wasm32", &[], fp));
-        assert_ne!(base, compute_cache_key(b"a", "debug", "native", &["logging".to_string()], fp));
+        let base = compute_cache_key(b"a", &Profile::debug(), "native", &[], fp);
+        assert_ne!(base, compute_cache_key(b"b", &Profile::debug(), "native", &[], fp));
+        assert_ne!(base, compute_cache_key(b"a", &Profile::release(), "native", &[], fp));
+        assert_ne!(base, compute_cache_key(b"a", &Profile::debug(), "wasm32", &[], fp));
+        assert_ne!(base, compute_cache_key(b"a", &Profile::debug(), "native", &["logging".to_string()], fp));
+    }
+
+    // A profile is its settings, not its name: editing `[profiles.release]`
+    // in rask.toml has to miss the objects built before the edit.
+    #[test]
+    fn cache_key_follows_the_profile_settings() {
+        let fp = 0x1111;
+        let mut checked = Profile::release();
+        checked.checks = true;
+        assert_ne!(
+            compute_cache_key(b"a", &Profile::release(), "native", &[], fp),
+            compute_cache_key(b"a", &checked, "native", &[], fp),
+        );
     }
 
     // Two calls in one process describe one binary, so the fingerprint has to be

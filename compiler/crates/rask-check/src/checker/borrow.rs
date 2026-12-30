@@ -449,6 +449,12 @@ impl TypeChecker {
         matches!(self.receiver_self_param(ty, method_name), Some(SelfParam::Mutate | SelfParam::Take))
     }
 
+    /// Does a call consume the receiver? For GC9: a private method that
+    /// calls one of these on `self` gives `self` away.
+    pub(super) fn method_takes_self_ty(&self, ty: &Type, method_name: &str) -> bool {
+        matches!(self.receiver_self_param(ty, method_name), Some(SelfParam::Take))
+    }
+
     /// `method_mutates_self_ty` asked with the type parameter bounds of the
     /// place the call was written, for a check that runs after that
     /// function's bounds went out of scope.
@@ -599,13 +605,9 @@ impl TypeChecker {
         !matches!(method_name, "read" | "write") && rask_stdlib::any_builtin_method_mutates(method_name)
     }
 
-    /// Is this the `Shared<T, S>` box, however the checker spells it?
+    /// Is this the `Shared<T, S>` box?
     pub(super) fn is_shared_box(&self, ty: &Type) -> bool {
-        match ty {
-            Type::Generic { base, .. } => self.types.type_name(*base) == "Shared",
-            Type::UnresolvedGeneric { name, .. } | Type::UnresolvedNamed(name) => name == "Shared",
-            _ => false,
-        }
+        matches!(ty, Type::Named(id) | Type::Generic { base: id, .. } if self.types.is_shared_id(*id))
     }
 
     /// The borrow a method call holds on its receiver: exclusive when the

@@ -10,8 +10,8 @@ not branch on secrets, and nothing in the language can promise a function
 stays constant-time, nor reach the CPU's AES instructions. Linking a provider
 into every toolchain is the other road, and it ships someone else's CVEs with
 the compiler. So this is the API a `tls` package should offer, built on rustls
-through `compile_rust()` (`struct.build`). The stdlib's `HttpClient` refuses
-`https://` until it can take a TLS transport from such a package.
+through `compile_rust()` (`struct.build`). The stdlib's `HttpClient` fetches `https://`
+once given such a package's `Config` (`with_tls`, std.http/C6).
 
 Encrypted connections. Two ways in: dial one, or upgrade a TCP connection you
 already have.
@@ -40,11 +40,11 @@ let response = try conn.read_text()
 let raw = try net.tcp_connect("proxy.internal:8080")
 try negotiate_tunnel(raw)                       // CONNECT, STARTTLS, whatever
 
-let conn = try tls.wrap(raw, host: "example.com")
+let conn = try tls.wrap(raw, host: "example.com", config: tls.Config.new(), within: none)
 ensure conn.close()
 ```
 
-`wrap` takes the TCP connection (a `take`, so the raw one is gone) and the hostname to
+`wrap` takes the TCP connection (a `take`, so the raw one is gone), the config, and the hostname to
 verify against — which is the origin server's name, not the proxy's. Every protocol
 that upgrades mid-stream needs this, and so does every test that wants a socket
 pair without a listener.
@@ -91,9 +91,19 @@ enum Verification {
 
 ## Connection
 
-`TlsConnection` has the same surface as `net.TcpConnection` — `read`, `write`,
-`read_text`, `write_text`, `close` — so code written against one works against the
-other. Plus:
+`TlsConnection` implements `net.Connection` (std.net/N12), and with it all of
+`Reader` and `Writer`, as `TcpConnection` does, so code written against
+`any Connection` takes either. `Config` implements `net.Wrap` (std.net/N13) as
+`tls.wrap` with itself as the config, the result boxed. That is how
+`HttpClient.with_tls` gets its TLS:
+
+<!-- test: skip -->
+```rask
+let client = HttpClient.new().with_tls(tls.Config.new())
+let resp = try client.get("https://example.com/")
+```
+
+Beyond the `Connection` surface:
 
 <!-- test: parse -->
 ```rask
@@ -110,8 +120,17 @@ TlsConnection implements Writer {
     func write_text(mutate self, data: string) -> void or IoError
 }
 
-extend TlsConnection {
+TlsConnection implements net.Connection {
+    func set_timeout(mutate self, limit: Duration?) -> void or IoError
     func close(take self) -> void or IoError
+}
+
+Config implements net.Wrap {
+    func wrap(self, take raw: TcpConnection, host: string, within: Duration?) -> any net.Connection or any Error
+    func clone(self) -> any net.Wrap
+}
+
+extend TlsConnection {
     func peer_certificate(self) -> Certificate?
     func protocol(self) -> string?       // the ALPN protocol agreed, if any
     func tls_version(self) -> string     // "TLSv1.3"
@@ -135,7 +154,7 @@ struct Certificate { }
 ```rask
 extend tls {
     func connect(addr: string) -> TlsConnection or TlsError
-    func wrap(take conn: TcpConnection, host: string) -> TlsConnection or TlsError
+    func wrap(take conn: TcpConnection, host: string, config: Config, within: Duration?) -> TlsConnection or TlsError
     func listen(addr: string, config: Config) -> TlsListener or TlsError
 }
 
@@ -160,7 +179,7 @@ enum TlsError {
     NoCertificate
     BadKeyPair(string)
     Protocol(string)
-    Io(net.NetError)
+    Io(IoError)
 }
 ```
 

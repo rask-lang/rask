@@ -888,6 +888,13 @@ pub enum TypeError {
         ty: String,
         span: Span,
     },
+    /// `p.read()` of a pointee that moves: the copy and the value still at
+    /// `p` would both own what it holds (mem.unsafe).
+    #[error("`read()` through a pointer can't copy a `{ty}`")]
+    PointeeReadMoves {
+        ty: String,
+        span: Span,
+    },
     /// `[x; n]` of a value that isn't plain data (mem.value/VS11).
     #[error("`[x; n]` repeats a `{ty}`, which isn't plain data")]
     RepeatNotCopy {
@@ -1355,6 +1362,14 @@ pub enum TypeError {
     /// type.generics/DT1: `duck interface` is scratchpad-only — it can't be public.
     #[error("`duck interface {name}` cannot be public")]
     PublicDuckInterface {
+        name: String,
+        span: Span,
+    },
+
+    /// type.interfaces/TR20: a `@resource` interface with no `take self`
+    /// method, so nothing could ever consume its box.
+    #[error("`@resource interface {name}` has no `take self` method")]
+    ResourceInterfaceWithoutTake {
         name: String,
         span: Span,
     },
@@ -2523,7 +2538,7 @@ pub enum IndexErrorKind {
 }
 
 /// Where an interface requirement came from — drives the advice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InterfaceBoundContext {
     /// A value boxed as `any Interface`, by `as` or by filling a slot of that
     /// type. The box needs a vtable, so the concrete type has to have the
@@ -2556,6 +2571,9 @@ pub enum InterfaceBoundContext {
     /// `where_ok` is false for a struct's or enum's parameter, whose bound
     /// is only written inline.
     ParamLacksBound { where_ok: bool },
+    /// `type Fh = Handle implements Cloneable` over a `Handle` that isn't:
+    /// the clause runs the wrapped type's methods, so it has to have them.
+    NewtypeInherits { newtype: String },
 }
 
 /// Why an `as` cast is rejected — drives the diagnostic and suggested fix.
@@ -2869,6 +2887,7 @@ impl TypeError {
             | ZipOfLentItems { .. }
             | RepeatNotCopy { .. }
             | OwningStoreThroughPointer { .. }
+            | PointeeReadMoves { .. }
             | CCallbackCaptures { .. }
             | ClosureCrossesToC { .. }
             | WithNeedsElementOrBox { .. }
@@ -2909,6 +2928,7 @@ impl TypeError {
             | EncodeSkipsDecode { .. }
             | StringAddForbidden { .. }
             | PublicDuckInterface { .. }
+            | ResourceInterfaceWithoutTake { .. }
             | PublicInferredError { .. }
             | NonExhaustiveMatch { .. }
             | LetPatternCanFail { .. }

@@ -167,12 +167,11 @@ impl TypeChecker {
     /// still in the shape the source wrote (`UnresolvedGeneric`), so both spell
     /// the same container.
     pub(super) fn first_type_arg(&self, ty: &Type, container: &str) -> Option<Type> {
-        let (name, args) = match ty {
-            Type::Generic { base, args } => (self.types.type_name(*base), args.as_slice()),
-            Type::UnresolvedGeneric { name, args } => (name.clone(), args.as_slice()),
+        let args = match ty {
+            Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => args.as_slice(),
             _ => return None,
         };
-        if name != container {
+        if self.types.builtin_generic_name(ty).as_deref() != Some(container) {
             return None;
         }
         match args.first() {
@@ -1068,7 +1067,7 @@ impl TypeChecker {
             }
         }
 
-        if super::receiver_name(&ty, &self.types).is_some_and(|n| super::TypeTable::is_obligation_container(&n)) {
+        if self.types.is_obligation_container(&ty) {
             self.pending_element_uses.push((span, ty.clone(), method.clone()));
         }
 
@@ -1371,13 +1370,10 @@ impl TypeChecker {
             if !is_debug && !self.is_displayable(&ty) {
                 let debug_only = match &ty {
                     Type::Tuple(_) | Type::Array { .. } | Type::SimdVector { .. } | Type::Bytes => true,
-                    Type::Generic { base, .. } => {
-                        matches!(self.types.type_name(*base).as_str(), "Vec" | "Map" | "Set" | "Rack")
-                    }
-                    Type::UnresolvedGeneric { name, .. } => {
-                        matches!(name.as_str(), "Vec" | "Map" | "Set" | "Rack")
-                    }
-                    _ => false,
+                    _ => matches!(
+                        self.types.builtin_generic_name(&ty).as_deref(),
+                        Some("Vec" | "Map" | "Set" | "Rack")
+                    ),
                 };
                 return Err(TypeError::NotDisplayable {
                     ty: self.render_type(&ty),
@@ -1485,6 +1481,20 @@ impl TypeChecker {
                     call_node,
                 });
                 Ok(false)
+            }
+            // `Shared<T, S>`, and bare `Shared` for `Shared.new(…)`: its
+            // declaration, with the checks a signature can't state.
+            Type::Named(id) | Type::Generic { base: id, .. } if self.types.is_shared_id(*id) => {
+                let type_args = match &ty {
+                    Type::Generic { args, .. } => args.clone(),
+                    _ => Vec::new(),
+                };
+                let mut arg = |i: usize| match type_args.get(i) {
+                    Some(GenericArg::Type(t)) => (**t).clone(),
+                    _ => self.ctx.fresh_var(),
+                };
+                let (inner, strategy) = (arg(0), arg(1));
+                self.resolve_shared_method(inner, strategy, &method, &args, &ret, call_node, span)
             }
             Type::Var(id) => {
                 // A primitive arithmetic operator takes both operands at the
@@ -1619,6 +1629,28 @@ impl TypeChecker {
                                 arg_ty, method, args, ret, span, call_node,
                             );
                         }
+                        // `0 - s` with `s: T`: the literal is a `T`, so the
+                        // line is a `T` minus a `T` and `T`'s bounds say
+                        // whether it has `sub` and takes a literal. Left open,
+                        // the `0` defaulted to `i64` after the body was
+                        // walked, the retried `i64 - T` was never judged, and
+                        // an unbounded `T` subtracted (#2681). `s - 0` was
+                        // already refused, as `T` has no `sub`.
+                        if matches!(&arg_ty, Type::UnresolvedNamed(n) if self.types.is_type_param_in_scope(n)) {
+                            if self.unify(&ty, &arg_ty, span).is_err() {
+                                let kind = self.ctx.literal_vars[id];
+                                let left = self.ctx.literal_default(*id, kind);
+                                self.poison(&ty);
+                                self.poison(&ret);
+                                return Err(TypeError::IncomparableOperands {
+                                    left,
+                                    right: arg_ty,
+                                    op: Self::operator_spelling(&method).to_string(),
+                                    span,
+                                });
+                            }
+                            return self.resolve_method(arg_ty, method, args, ret, span, call_node);
+                        }
                         // Both sides are still bare literals (`let r = 100`
                         // then `1000 / r`). Tie them together and give the
                         // result its type from the operator, so literal
@@ -1657,11 +1689,9 @@ impl TypeChecker {
             }
             Type::Named(type_id) => {
                 let (methods, type_params) = match self.types.get(*type_id) {
-                    Some(TypeDef::Struct { methods, type_params, .. }) => {
-                        (methods.clone(), type_params.clone())
-                    }
-                    Some(TypeDef::Enum { methods, type_params, .. }) => {
-                        (methods.clone(), type_params.clone())
+                    Some(TypeDef::Struct { methods, type_params, .. })
+                    | Some(TypeDef::Enum { methods, type_params, .. }) => {
+                        (self.methods_answering(*type_id, methods, &method), type_params.clone())
                     }
                     Some(TypeDef::NominalAlias { methods, with_interfaces, underlying, .. }) => {
                         // T11/T12: a nominal newtype inherits the interfaces its
@@ -1683,7 +1713,7 @@ impl TypeChecker {
                             });
                         match inherited {
                             Some(sig) => (vec![sig], Vec::new()),
-                            None => (methods.clone(), Vec::new()),
+                            None => (self.methods_answering(*type_id, methods, &method), Vec::new()),
                         }
                     }
                     _ => {
@@ -1930,9 +1960,9 @@ impl TypeChecker {
             Type::UnresolvedNamed(name) if name == "Random" => {
                 self.resolve_rng_method(&method, &args, &ret, call_node, span)
             }
-            // Shared<T>, Channel<T>. The channel ends are declared, so they
-            // resolve as any declared generic does.
-            Type::UnresolvedGeneric { name, args: type_args } if matches!(name.as_str(), "Shared" | "Channel") => {
+            // `Channel<T>`. The channel ends are declared, so they resolve as
+            // any declared generic does.
+            Type::UnresolvedGeneric { name, args: type_args } if name == "Channel" => {
                 self.resolve_concurrency_generic_method(name, &type_args, &method, &args, &ret, call_node, span)
             }
             // `Channel.buffered(n)` / `.unbuffered()` with no explicit `<T>`.
@@ -1948,8 +1978,8 @@ impl TypeChecker {
             Type::UnresolvedNamed(name) if name == "Channel" => {
                 self.resolve_concurrency_generic_method("Channel", &[], &method, &args, &ret, call_node, span)
             }
-            // Builtin runtime types: Instant, Duration, TcpListener, TcpConnection, Shared (bare)
-            Type::UnresolvedNamed(name) if matches!(name.as_str(), "Instant" | "Duration" | "TcpListener" | "TcpConnection" | "Response" | "Request" | "Shared" | "Mutex" | "Readers" | "Local")
+            // Builtin runtime types: Instant, Duration, TcpListener, TcpConnection
+            Type::UnresolvedNamed(name) if matches!(name.as_str(), "Instant" | "Duration" | "TcpListener" | "TcpConnection" | "Response" | "Request" | "Mutex" | "Readers" | "Local")
                 || rask_stdlib::StubRegistry::load().get_type(name).is_some()
             => {
                 self.resolve_runtime_method(name, &method, &args, &ret, call_node, span)
@@ -1959,7 +1989,7 @@ impl TypeChecker {
                     Some(TypeDef::Struct { methods, type_params, .. })
                     | Some(TypeDef::Enum { methods, type_params, .. })
                     | Some(TypeDef::NominalAlias { methods, type_params, .. }) => {
-                        (methods.clone(), type_params.clone())
+                        (self.methods_answering(*base, methods, &method), type_params.clone())
                     }
                     _ => {
                         return Err(TypeError::NoSuchMethod {
@@ -2502,7 +2532,7 @@ impl TypeChecker {
                 .cloned()
             {
                 let applied_base = self.types.interface_name(&applied);
-                let written_rhs = applied.args().first().and_then(TypeExpr::name);
+                let written_rhs = applied.args().first().and_then(|a| self.types.written_arg_name(a));
                 let rhs = rask_stdlib::operators::filed_rhs(&param, &applied_base, written_rhs.as_deref());
                 if let Some(filed) =
                     rask_stdlib::operators::filed_operator_method(&param, &applied_base, written_rhs.as_deref(), &method)
@@ -3004,10 +3034,6 @@ impl TypeChecker {
         call_node: Option<NodeId>,
         span: Span,
     ) -> Result<bool, TypeError> {
-        if type_name == "Shared" {
-            let (inner, strategy) = (self.ctx.fresh_var(), self.ctx.fresh_var());
-            return self.resolve_shared_method(inner, strategy, method, args, ret, call_node, span);
-        }
         let declared = match self.stdlib_ty(type_name, Vec::new()) {
             Type::Named(id) => match self.types.get(id) {
                 Some(TypeDef::Struct { methods, type_params, .. } | TypeDef::Enum { methods, type_params, .. }) => {
@@ -3075,10 +3101,6 @@ impl TypeChecker {
             _ => self.ctx.fresh_var(),
         };
         let inner_type = arg(0);
-        if type_name == "Shared" {
-            let strategy = arg(1);
-            return self.resolve_shared_method(inner_type, strategy, method, args, ret, call_node, span);
-        }
 
         // What to hand back on a constructed `Sender<T>`/`Receiver<T>`.
         // Written-out arguments pass through; when there are none this is the
@@ -3148,10 +3170,15 @@ impl TypeChecker {
             _ => {}
         }
         let self_ty = self.stdlib_ty("Shared", vec![inner_type.clone(), strategy.clone()]);
-        let Some(sig) = self.types.shared_methods.iter().find(|m| m.name == method).cloned() else {
+        let declared = match self.types.stdlib_type("Shared").and_then(|id| self.types.get(id)) {
+            Some(TypeDef::Struct { methods, type_params, .. }) => {
+                methods.iter().find(|m| m.name == method).map(|m| (m.clone(), type_params.clone()))
+            }
+            _ => None,
+        };
+        let Some((sig, params)) = declared else {
             return Err(TypeError::NoSuchMethod { ty: self_ty, method: method.to_string(), span });
         };
-        let params = self.types.shared_params.clone();
         let subst: std::collections::HashMap<&str, Type> =
             params.iter().map(String::as_str).zip([inner_type, strategy]).collect();
         self.apply_method_sig(&self_ty, method, &sig, subst, args.to_vec(), ret, call_node, span)
@@ -3217,10 +3244,7 @@ impl TypeChecker {
     /// own `Atomic` instead (#2502). Without the stdlib loaded, the spelling.
     pub(super) fn stdlib_ty(&self, name: &str, args: Vec<Type>) -> Type {
         let args: Vec<GenericArg> = args.into_iter().map(|t| GenericArg::Type(Box::new(t))).collect();
-        match self.types.stdlib_type(name).or_else(|| match self.types.lookup(name) {
-            Some(Type::Named(id) | Type::Generic { base: id, .. }) => Some(id),
-            _ => None,
-        }) {
+        match self.types.stdlib_type(name) {
             Some(id) if args.is_empty() => Type::Named(id),
             Some(base) => Type::Generic { base, args },
             None if args.is_empty() => Type::UnresolvedNamed(name.to_string()),
@@ -3333,10 +3357,10 @@ impl TypeChecker {
                 };
                 Some(self.resolve_atomic_method(payload, method, args, ret, call_node, span))
             }
-            "Shared" | "Channel" if !type_args.is_empty() => {
+            "Channel" if !type_args.is_empty() => {
                 Some(self.resolve_concurrency_generic_method(type_name, type_args, method, args, ret, call_node, span))
             }
-            name if matches!(name, "Instant" | "Duration" | "TcpListener" | "TcpConnection" | "Response" | "Request" | "Shared")
+            name if matches!(name, "Instant" | "Duration" | "TcpListener" | "TcpConnection" | "Response" | "Request")
                 || rask_stdlib::StubRegistry::load().get_type(name).is_some() => {
                 Some(self.resolve_runtime_method(name, method, args, ret, None, span))
             }
@@ -3808,8 +3832,9 @@ impl TypeChecker {
         // has already been followed. `Generic` is one too, with arguments:
         // whatever they turn out to be, `Vec<f32>` is no number, and `k + v`
         // printed a different garbage number on each backend.
-        // `UnresolvedNamed` may still turn into something that fits, so it,
-        // and every inference variable, is left to the rest of inference.
+        // Any other `UnresolvedNamed` may still turn into something that
+        // fits, so it, and every inference variable, is left to the rest of
+        // inference.
         //
         // A `T or E` and a `T?` are resolved too, and they were the ones that
         // survived the first pass: `total + rx.receive()` type-checked and
@@ -3822,7 +3847,12 @@ impl TypeChecker {
         // value have their shape whatever their parts turn out to be: `k *
         // arr` with `arr: [f32; 2]` reached the numeric method and printed
         // garbage (#2495).
-        let arg_is_resolved = matches!(
+        // A type parameter in scope is settled too: it stands for one type
+        // the body knows nothing about, so it never turns into a number.
+        // `z - s` with `z: i64` and `s: T` went through, and so did `z == s`
+        // (#2681).
+        let param = matches!(&arg, Type::UnresolvedNamed(n) if self.types.is_type_param_in_scope(n));
+        let arg_is_resolved = param || matches!(
             arg,
             Type::Bool | Type::Char | Type::String | Type::Bytes
             | Type::F32 | Type::F64
@@ -4328,6 +4358,23 @@ pub(super) enum ConformancePick {
 }
 
 impl TypeChecker {
+    /// The methods of `id` a call to `method` can land on: those of that
+    /// name, and those filed under it by a conformance (`eq` for two
+    /// `Equal` blocks, filed as two names). Copied so the caller can go on
+    /// to change the checker; copying every method of the type per call was
+    /// a tenth of `rask check` on a three-line file (#2828).
+    fn methods_answering(&self, id: crate::TypeId, methods: &[MethodSig], method: &str) -> Vec<MethodSig> {
+        let key = (id, method.to_string());
+        let by_conformance = self.types.conformance_methods.get(&key).into_iter().flatten().filter_map(|e| e.filed.as_deref());
+        let by_filing = self.types.filed_methods.get(&key).into_iter().flatten().map(String::as_str);
+        let filed: Vec<&str> = by_conformance.chain(by_filing).collect();
+        methods
+            .iter()
+            .filter(|m| m.name == method || filed.contains(&m.name.as_str()))
+            .cloned()
+            .collect()
+    }
+
     /// type.generics/GT7: a type conforming to one generic interface more
     /// than once has one filed method per conformance (`render$0`,
     /// `render$1`), and the call's argument types pick one, the way an

@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `Shape<4>.Full([…])` fills the payload slot the written arguments give it,
+// as the annotated `let s: Shape<4> = Shape.Full([…])` does: an array literal
+// becomes the `Lanes<f32, 4>` (#2650). A program type named like a stdlib one
+// (`Wide`) is the program's.
+
+import math
+
+enum Shape<comptime N: usize> {
+    Empty
+    Full(math.Lanes<f32, N>)
+}
+
+enum Wide<comptime N: usize> {
+    Empty
+    Full(math.Lanes<f32, N>)
+}
+
+enum Boxed<T> {
+    Empty
+    One(T)
+}
+
+func second(s: Shape<4>) -> f32 {
+    match s {
+        Shape.Full(v) => return v[1]
+        Shape.Empty => return 0.0
+    }
+}
+
+test "written type args give the payload slot" {
+    let s = Shape<4>.Full([1.0, 2.0, 3.0, 4.0])
+    assert second(s) == 2.0
+}
+
+test "a program type named like a stdlib type is the program's" {
+    let w = Wide<4>.Full([1.0, 2.0, 3.0, 4.0])
+    match w {
+        Wide.Full(v) => assert v[2] == 3.0
+        Wide.Empty => assert false
+    }
+}
+
+test "a written type parameter types the payload" {
+    let b = Boxed<i64>.One(5)
+    match b {
+        Boxed.One(n) => assert n + 4000000000 == 4000000005
+        Boxed.Empty => assert false
+    }
+}

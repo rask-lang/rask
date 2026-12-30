@@ -95,12 +95,14 @@ pub fn wants_address(func: &MirFunction) -> AddrTaken {
                 _ if establishes_address(stmt).is_some() => {
                     found.borrowed.extend(establishes_address(stmt));
                 }
-                // Any scalar whose address is taken needs a stable one. `Ref` on
+                // Any local whose address is taken needs a stable one. `Ref` on
                 // a scalar used to spill a copy and hand back the copy's
                 // address, which is a lie the moment anything writes through it
-                // — that is #899 as well as #1038.
+                // — that is #899 as well as #1038. An aggregate has a slot
+                // already, but `x = v` written as a value made a new SSA version
+                // in a new slot, and `&x` kept pointing at the old one (#2625).
                 MirStmtKind::Assign { rvalue: MirRValue::Ref(id), .. } => {
-                    if is_scalar(func, *id) {
+                    if func.local_ty(*id).is_some_and(|ty| *ty != MirType::Void) {
                         found.owned.insert(*id);
                     }
                 }

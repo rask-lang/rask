@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A link stays usable when the rack it points into stays where it is and
+// a different rack is taken out and freed. E0328 used to refuse these:
+// dropping any removed rack killed links into every rack in the vector
+// (#2714), and a pop on a vector inside another vector was taken to maybe
+// pop the linked rack (#2715), and a replace and pop on another element
+// under an `if` lost track of which element held it (#2868).
+
+import memory.Rack
+
+struct Conn { fd: i64 }
+struct Pool { n: i64, racks: Vec<Rack<Conn>>, spare: Vec<Rack<Conn>> }
+
+test "removing the other rack keeps the link" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    v.push(Rack.new())
+    if v.len() > 1 {
+        let back = v.remove(1)
+        discard back
+    }
+    assert a.fd == 1
+}
+
+test "popping the rack pushed after it in a nested vector" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 2))
+    mut inner: Vec<Rack<Conn>> = Vec.new()
+    inner.push(r)
+    mut outer: Vec<Vec<Rack<Conn>>> = Vec.new()
+    outer.push(inner)
+    outer[0].push(Rack.new())
+    outer[0].pop()
+    assert a.fd == 2
+}
+
+test "removing past it in a nested vector" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    mut inner: Vec<Rack<Conn>> = Vec.new()
+    inner.push(r)
+    mut outer: Vec<Vec<Rack<Conn>>> = Vec.new()
+    outer.push(Vec.new())
+    outer.push(inner)
+    outer[1].push(Rack.new())
+    let gone = outer[1].remove(1)
+    discard gone
+    assert a.fd == 3
+}
+
+
+test "overwriting a variable that held a different removed rack" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 4))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    v.push(Rack.new())
+    let empty = v.remove(1)
+    let mine = v.remove(0)
+    mut keep = empty
+    keep = mine
+    assert a.fd == 4
+    discard keep
+}
+
+test "replacing and popping another element's vector under an if" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 5))
+    mut p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    mut ps: Vec<Pool> = Vec.new()
+    ps.push(p)
+    ps.push(Pool(n: 0, racks: Vec.new(), spare: Vec.new()))
+    if ps.len() > 1 {
+        ps[1] = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+        ps[1].racks.pop()
+    }
+    assert a.fd == 5
+}
+
+test "popping a new vector given to the variable a copy was taken from" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 6))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    v = Vec.new()
+    v.push(Rack.new())
+    v.pop()
+    assert a.fd == 6
+    assert w.len() == 1
+}
+
+test "replacing another element's vector field" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut ps: Vec<Pool> = Vec.new()
+    ps.push(Pool(n: 0, racks: Vec.new(), spare: Vec.new()))
+    ps.push(Pool(n: 0, racks: Vec.new(), spare: Vec.new()))
+    ps[1].racks.push(r)
+    ps[0].racks = Vec.new()
+    assert a.fd == 7
+}

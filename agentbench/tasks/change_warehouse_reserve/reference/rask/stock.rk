@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Commands that change what sits in the bins. Each returns the error line to
+// print, or none when it worked.
+
+extend Warehouse {
+    func add_item(mutate self, sku: string, weight: i64, kind: string) -> string? {
+        if self.items.contains(sku) { return "error: item {sku} already exists" }
+        self.items[sku] = Item(weight: weight, kind: kind)
+        return none
+    }
+
+    func add_bin(mutate self, id: string, zone: string, kind: string, cap: i64) -> string? {
+        if self.bins.contains(id) { return "error: bin {id} already exists" }
+        self.bins[id] = Bin.new(id, zone, kind, cap)
+        return none
+    }
+
+    // The error for putting `qty` more units of `sku` into `bin`, if any.
+    func check_fits(self, sku: string, qty: i64, bin: string) -> string? {
+        let item = self.items[sku]
+        let kind = self.bins[bin].kind
+        if item.kind != kind { return "error: {sku} is {item.kind}, bin {bin} is {kind}" }
+        let room = self.bins[bin].cap - self.load(bin)
+        if item.weight * qty > room {
+            return "error: bin {bin} has room for {room / item.weight} more {sku}"
+        }
+        return none
+    }
+
+    func receive(mutate self, sku: string, qty: i64, bin: string, mutate out: Vec<string>) -> string? {
+        if !self.items.contains(sku) { return "error: no item {sku}" }
+        if !self.bins.contains(bin) { return "error: no bin {bin}" }
+        if self.check_fits(sku, qty, bin)? as err { return err }
+        self.bins[bin].add_units(sku, qty)
+        self.record(sku, "received {qty} into {bin}")
+        self.retry_waiting(mutate out)
+        return none
+    }
+
+    // Moves units no order has claimed; reserved units stay where their
+    // order expects to pick them.
+    func move_units(mutate self, sku: string, qty: i64, from: string, to: string) -> string? {
+        if !self.items.contains(sku) { return "error: no item {sku}" }
+        if !self.bins.contains(from) { return "error: no bin {from}" }
+        if !self.bins.contains(to) { return "error: no bin {to}" }
+        if from == to { return "error: move needs two different bins" }
+        let free = self.bins[from].available(sku)
+        if free < qty { return "error: bin {from} holds only {free} {sku}" }
+        if self.check_fits(sku, qty, to)? as err { return err }
+        self.bins[from].add_units(sku, 0 - qty)
+        self.bins[to].add_units(sku, qty)
+        self.record(sku, "moved {qty} from {from} to {to}")
+        return none
+    }
+
+    // Sets a bin's units of `sku` to what a stock count found.
+    func count(mutate self, bin: string, sku: string, qty: i64, mutate out: Vec<string>) -> string? {
+        if !self.bins.contains(bin) { return "error: no bin {bin}" }
+        if !self.items.contains(sku) { return "error: no item {sku}" }
+        let item = self.items[sku]
+        let kind = self.bins[bin].kind
+        let old = self.bins[bin].held(sku)
+        if qty > 0 && item.kind != kind {
+            return "error: {sku} is {item.kind}, bin {bin} is {kind}"
+        }
+        if self.load(bin) + (qty - old) * item.weight > self.bins[bin].cap {
+            return "error: bin {bin} can't hold {qty} {sku}"
+        }
+        let promised = self.bins[bin].promised(sku)
+        if qty < promised { return "error: bin {bin} has {promised} {sku} reserved" }
+        if qty == old {
+            out.push("count ok {bin} {sku}")
+            return none
+        }
+        self.bins[bin].add_units(sku, qty - old)
+        out.push("adjusted {bin} {sku} {old} -> {qty}")
+        self.record(sku, "counted {qty} in {bin} (was {old})")
+        self.retry_waiting(mutate out)
+        return none
+    }
+}

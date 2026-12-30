@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use rask_diagnostics::formatter::DiagnosticFormatter;
 use rask_diagnostics::ToDiagnostic;
+use rask_ast::Profile;
 use rask_resolve::PackageError;
 
 use crate::output;
@@ -160,6 +161,66 @@ fn reachable_names(registry: &rask_resolve::PackageRegistry, roots: &[rask_resol
     seen
 }
 
+/// `name` resolved against the `[profiles]` of the manifest at `root`
+/// (`struct.build/PR1`-`PR4`). Every declared profile is checked, used or
+/// not, so a broken one fails the build that would reach for it next.
+pub fn resolve_profile(root: &Path, name: &str) -> Profile {
+    let decls = match rask_resolve::package::root_profiles(root) {
+        Ok(decls) => decls,
+        Err(e) => report_package_error(&e),
+    };
+    let mut errors = Profile::check_all(&decls);
+    let resolved = Profile::resolve(name, &decls);
+    if let Err(e) = &resolved {
+        if !errors.contains(e) {
+            errors.push(e.clone());
+        }
+    }
+    if errors.is_empty() {
+        return resolved.unwrap();
+    }
+    for e in &errors {
+        eprintln!("{}: {}: {}", output::error_label(), output::file_path("rask.toml"), e);
+    }
+    eprintln!("\n{}", output::banner_fail("Manifest", errors.len()));
+    process::exit(1);
+}
+
+fn bool_text(b: bool) -> &'static str {
+    if b { "true" } else { "false" }
+}
+
+/// Discover the packages a build under this profile sees. A dev dependency is
+/// present exactly where `test` blocks are: `std.testing/T1` strips them in a
+/// release-based profile, the build that doesn't link one — which is the whole
+/// reason to write `[dev-dependencies]`. Every other build compiles the test
+/// blocks and needs their imports to resolve.
+fn discover_packages(root: &Path, release: bool) -> (rask_resolve::PackageRegistry, Vec<rask_resolve::PackageId>) {
+    let mut registry = rask_resolve::PackageRegistry::new();
+    if !release {
+        registry.include_scope("dev");
+    }
+    match registry.discover_workspace(root) {
+        Ok(ids) => (registry, ids),
+        Err(e) => report_package_error(&e),
+    }
+}
+
+/// The rest of discovery, for a registry discovered again after the build
+/// script writes `.rk-gen/`: the locked registry packages, and the test-block
+/// strip of a release profile (#2905).
+fn finish_discovery(registry: &mut rask_resolve::PackageRegistry, release: bool, lock: Option<&rask_resolve::LockFile>, when: &str) {
+    if let Some(lock) = lock {
+        if let Err(e) = register_locked(registry, lock) {
+            eprintln!("{}: {}: {}", output::error_label(), when, e);
+            process::exit(1);
+        }
+    }
+    if release {
+        registry.strip_test_blocks();
+    }
+}
+
 fn report_package_error(e: &PackageError) -> ! {
     let count = format_package_error(e);
     let phase = match e {
@@ -201,6 +262,8 @@ pub struct PreparedBuild {
     pub resolved_feature_names: Vec<String>,
     pub dep_errors: usize,
     pub opts: BuildOptions,
+    /// `opts.profile` resolved against the root manifest's `[profiles]`.
+    pub profile: Profile,
     pub start: Instant,
 }
 
@@ -208,7 +271,6 @@ pub struct PreparedBuild {
 /// manifest, run build script, check dependencies. Exits on fatal errors.
 pub fn prepare_build(path: &str, opts: BuildOptions) -> PreparedBuild {
     use rask_ast::decl::DeclKind;
-    use rask_resolve::PackageRegistry;
 
     let start = Instant::now();
     let root = Path::new(path).canonicalize().unwrap_or_else(|_| PathBuf::from(path));
@@ -232,8 +294,10 @@ pub fn prepare_build(path: &str, opts: BuildOptions) -> PreparedBuild {
         }
     }
 
+    let profile = resolve_profile(&root, &opts.profile);
+
     // Create output directory (OD1, OD2, OD3)
-    let out_dir = output_dir(&root, &opts.profile, opts.target.as_deref());
+    let out_dir = output_dir(&root, &profile.name, opts.target.as_deref());
     if let Err(e) = fs::create_dir_all(&out_dir) {
         eprintln!("{}: failed to create output directory {}: {}", output::error_label(), out_dir.display(), e);
         process::exit(1);
@@ -243,23 +307,8 @@ pub fn prepare_build(path: &str, opts: BuildOptions) -> PreparedBuild {
     ensure_gitignore(&root);
 
     // === LC1 Step 1-3: Parse build.rk, discover packages + deps ===
-    // A dev dependency is present exactly where `test` blocks are.
-    // `std.testing/T1` strips them in release, so release is the build that
-    // doesn't link one — which is the whole reason to write `[dev-dependencies]`.
-    // Every other build compiles the test blocks and needs their imports to
-    // resolve.
-    let mut registry = PackageRegistry::new();
-    let release = opts.profile == "release";
-    if !release {
-        registry.include_scope("dev");
-    }
-    let root_ids = match registry.discover_workspace(&root) {
-        Ok(ids) => ids,
-        Err(e) => report_package_error(&e),
-    };
-    if release {
-        registry.strip_test_blocks();
-    }
+    let release = profile.release;
+    let (mut registry, root_ids) = discover_packages(&root, release);
     let is_workspace = root_ids.len() > 1;
     let mut root_id = root_ids[0];
 
@@ -422,6 +471,11 @@ pub fn prepare_build(path: &str, opts: BuildOptions) -> PreparedBuild {
             }
         }
     }
+    // After the capabilities are recorded, so a release build writes the same
+    // lock a debug build does.
+    if release {
+        registry.strip_test_blocks();
+    }
 
     // Binary name from build.rk package name or directory name (OD4)
     let bin_name = registry.get(root_id)
@@ -484,8 +538,8 @@ pub fn prepare_build(path: &str, opts: BuildOptions) -> PreparedBuild {
             let mut names = resolved_feature_names.clone();
             names.sort();
             format!(
-                "profile={} target={} features={}",
-                opts.profile,
+                "profile={:?} target={} features={}",
+                profile,
                 opts.target.as_deref().unwrap_or(&host_triple),
                 names.join(","),
             )
@@ -506,17 +560,10 @@ pub fn prepare_build(path: &str, opts: BuildOptions) -> PreparedBuild {
 
                     // Re-discover to pick up any .rk-gen/ files from previous run
                     if gen_dir.exists() {
-                        let mut fresh_registry = PackageRegistry::new();
-                        match fresh_registry.discover(&root) {
-                            Ok(new_id) => {
-                                registry = fresh_registry;
-                                root_id = new_id;
-                            }
-                            Err(e) => {
-                                eprintln!("{}: re-discovery after cached build script: {}", output::error_label(), e);
-                                process::exit(1);
-                            }
-                        }
+                        let (fresh, ids) = discover_packages(&root, release);
+                        registry = fresh;
+                        root_id = ids[0];
+                        finish_discovery(&mut registry, release, lockfile.as_ref(), "re-discovery after cached build script");
                     }
                 }
             }
@@ -549,7 +596,7 @@ pub fn prepare_build(path: &str, opts: BuildOptions) -> PreparedBuild {
                     process::exit(1);
                 }
             };
-            let config = crate::compiler_config(rask_compiler::CfgConfig::from_host("debug", vec![]));
+            let config = crate::compiler_config(rask_compiler::CfgConfig::from_host(&rask_ast::Profile::debug(), vec![]));
             let checked = rask_compiler::check_build_script(&build_rk, &source, &config);
             crate::display_pipeline_output(&checked, &checked.source_files, crate::Format::Human);
             let errors = checked
@@ -584,7 +631,12 @@ pub fn prepare_build(path: &str, opts: BuildOptions) -> PreparedBuild {
                     &bin_name,
                     &pkg_version,
                     &path_text(&root),
-                    &opts.profile,
+                    &profile.name,
+                    bool_text(profile.release),
+                    profile.opt.as_str(),
+                    bool_text(profile.debug_info),
+                    bool_text(profile.checks),
+                    bool_text(profile.strip),
                     &features,
                     &target_arch,
                     &target_os,
@@ -629,17 +681,10 @@ pub fn prepare_build(path: &str, opts: BuildOptions) -> PreparedBuild {
             }
 
             // Re-discover to pick up any .rk-gen/ files
-            let mut fresh_registry = PackageRegistry::new();
-            match fresh_registry.discover(&root) {
-                Ok(new_id) => {
-                    registry = fresh_registry;
-                    root_id = new_id;
-                }
-                Err(e) => {
-                    eprintln!("{}: re-discovery after build script: {}", output::error_label(), e);
-                    process::exit(1);
-                }
-            }
+            let (fresh, ids) = discover_packages(&root, release);
+            registry = fresh;
+            root_id = ids[0];
+            finish_discovery(&mut registry, release, lockfile.as_ref(), "re-discovery after build script");
         }
     }
 
@@ -661,6 +706,7 @@ pub fn prepare_build(path: &str, opts: BuildOptions) -> PreparedBuild {
         resolved_feature_names,
         dep_errors,
         opts,
+        profile,
         start,
     }
 }
@@ -668,7 +714,7 @@ pub fn prepare_build(path: &str, opts: BuildOptions) -> PreparedBuild {
 pub fn cmd_build(path: &str, opts: BuildOptions) {
     let PreparedBuild {
         registry, root_id, root, link_opts, bin_name, out_dir,
-        resolved_feature_names, dep_errors, opts, start,
+        resolved_feature_names, dep_errors, opts, profile, start,
     } = prepare_build(path, opts);
 
     let mut total_errors = dep_errors;
@@ -726,7 +772,7 @@ pub fn cmd_build(path: &str, opts: BuildOptions) {
         };
 
         let cfg = match super::link::build_cfg(
-            opts.target.as_deref(), &opts.profile, resolved_feature_names.clone(),
+            opts.target.as_deref(), &profile, resolved_feature_names.clone(),
         ) {
             Ok(cfg) => cfg,
             Err(e) => {
@@ -754,7 +800,7 @@ pub fn cmd_build(path: &str, opts: BuildOptions) {
         let compiler_fp = super::cache::compiler_fingerprint();
         let cache_key =
             super::cache::compute_cache_key(
-                &source_hash, &opts.profile, target_str, &resolved_feature_names, compiler_fp,
+                &source_hash, &profile, target_str, &resolved_feature_names, compiler_fp,
             );
         let cache_dir = root.join("build").join(".cache");
 
@@ -776,10 +822,9 @@ pub fn cmd_build(path: &str, opts: BuildOptions) {
                 if let Err(e) = super::cache::restore(&cached_obj, &obj_path) {
                     eprintln!("warning: cache copy failed: {}", e);
                 } else {
-                    let release = opts.profile == "release";
-                    match super::link::link_executable_with(&obj_str, &bin_str, &link_opts, release, opts.target.as_deref()) {
+                    match super::link::link_executable_with(&obj_str, &bin_str, &link_opts, &profile, opts.target.as_deref()) {
                         Ok(_) => {
-                            finish_build(path, 0, start, &bin_path, &opts.profile);
+                            finish_build(path, 0, start, &bin_path, &profile.name);
                             return;
                         }
                         Err(e) => {
@@ -819,21 +864,15 @@ pub fn cmd_build(path: &str, opts: BuildOptions) {
             // (overflow, divide-by-zero) already failed it (result is None).
             let target = opts.target.as_deref();
 
-            let build_mode = if opts.profile == "release" {
-                rask_compiler::emit::BuildMode::Release
-            } else {
-                rask_compiler::emit::BuildMode::Debug
-            };
             let input = rask_compiler::emit::BackEnd::of(&result);
             match super::compile::emit_object(
-                &input, &rask_compiler::emit::Entry::Main, target, build_mode, &obj_str,
+                &input, &rask_compiler::emit::Entry::Main, target, &profile, &obj_str,
             ) {
                 Ok(()) => {
                     if !opts.no_cache {
                         let _ = super::cache::store(&cache_dir, &cache_key, &obj_path);
                     }
-                    let release = opts.profile == "release";
-                    if let Err(e) = super::link::link_executable_with(&obj_str, &bin_str, &link_opts, release, opts.target.as_deref()) {
+                    if let Err(e) = super::link::link_executable_with(&obj_str, &bin_str, &link_opts, &profile, opts.target.as_deref()) {
                         eprintln!("link error: {}", e);
                         total_errors += 1;
                     }
@@ -853,7 +892,7 @@ pub fn cmd_build(path: &str, opts: BuildOptions) {
     }
 
     // === LC1 Step 8-9: Link + report ===
-    finish_build(path, total_errors, start, &out_dir.join(&bin_name), &opts.profile);
+    finish_build(path, total_errors, start, &out_dir.join(&bin_name), &profile.name);
 }
 
 /// Run the package's claims once it built (type.claims/R1), then report.

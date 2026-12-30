@@ -638,6 +638,24 @@ impl ToDiagnostic for crate::TypeError {
                         "an array is a row of values, not a number, so `{l} {op} {r}` has no meaning of its \
                          own. Native computed on the array's address instead of saying so [type.operators]"
                     ))
+                } else if let crate::Type::UnresolvedNamed(param) = right {
+                    // Only a type parameter in scope reaches here unresolved
+                    // (`reject_incomparable_operand`). Nobody can `extend T`,
+                    // so the answer is a bound, or a value of a known type. A
+                    // decimal takes `Float`: a `Numeric` may be an `i64`.
+                    let (bound, example) = if matches!(left, crate::Type::F32 | crate::Type::F64) {
+                        ("Float", "0.5")
+                    } else {
+                        ("Numeric", "0")
+                    };
+                    diag.with_fix(format!(
+                        "make both sides `{r}`: with `<{param}: {bound}>` a literal can be a `{r}` \
+                         (`{example} {op} value`), or apply `{op}` to a value whose type you know"
+                    ))
+                    .with_why(format!(
+                        "`{r}` is whatever type the caller picks, and most types have no `{op}` with \
+                         `{l}`. The body can only use what `{r}`'s bounds promise [type.generics]"
+                    ))
                 } else if is_primitive(&l) && !is_primitive(&r) {
                     // A struct or enum on the right of a primitive operator.
                     // "convert one side" is no help — there is nothing to
@@ -1192,11 +1210,23 @@ impl ToDiagnostic for crate::TypeError {
             }
 
             TryAbsenceIntoResult { return_ty, span } => {
-                Diagnostic::error("`try` here would propagate `none`, and this function has no absent branch")
+                let diag = Diagnostic::error("`try` here would propagate `none`, and this function has no absent branch")
                     .with_code("E0399")
-                    .with_primary(*span, "`none` has nowhere to go")
-                    .with_note(format!("this function returns `{}`", return_ty))
-                    .with_fix("name the error instead: `x ?? return <error>`")
+                    .with_primary(*span, "`none` has nowhere to go");
+                // An inferred error union left with nothing in it shows as
+                // `<error>`: the note would only confuse.
+                let diag = match return_ty {
+                    crate::Type::Result { err, .. } if **err == crate::Type::Error => diag,
+                    _ => diag.with_note(format!("this function returns `{}`", return_ty)),
+                };
+                // A `void or E` function can also just stop.
+                let fix = match return_ty {
+                    crate::Type::Result { ok, .. } if **ok == crate::Type::Unit => {
+                        "stop here instead: `x ?? return`, or name the error: `x ?? return <error>`"
+                    }
+                    _ => "name the error instead: `x ?? return <error>`",
+                };
+                diag.with_fix(fix)
                     .with_why("bare `try` sends the operand's other branch out unchanged, so it has to fit the return — an absence doesn't fit an error branch [type.errors/ER47]")
             }
 
@@ -1300,10 +1330,14 @@ impl ToDiagnostic for crate::TypeError {
                         "this points at `{}`, the slot reads `{}`",
                         from_elem, to_elem
                     ))
-                    .with_fix(format!(
-                        "build the buffer at the element type the slot wants — a `Vec<{}>` here",
-                        to_elem
-                    ))
+                    // A pointer to a scalar usually comes from a buffer's
+                    // `as_ptr()`; a pointer to anything else from `&x`.
+                    .with_fix(match to {
+                        crate::Type::RawPtr(inner) if matches!(**inner, crate::Type::Generic { .. } | crate::Type::UnresolvedGeneric { .. } | crate::Type::UnresolvedNamed(_)
+                            | crate::Type::Named(_) | crate::Type::Tuple(_) | crate::Type::Array { .. }
+                            | crate::Type::String) => format!("point at a `{}`: `&x` where `x: {}`", to_elem, to_elem),
+                        _ => format!("build the buffer at the element type the slot wants — a `Vec<{}>` here", to_elem),
+                    })
                     .with_why("a pointer's element type is part of it: nothing converts the bytes, so the other side would read a different number of them at a different stride [mem.unsafe, struct.c-interop/TM2]")
             }
 
@@ -2173,6 +2207,14 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("`=` through a pointer writes the bytes and drops nothing, so the value it writes over would never be freed or consumed. A plain store is only for a type that holds nothing: numbers, pointers, and structs, enums, tuples and arrays made only of those [mem.unsafe/PT9]")
             }
 
+            PointeeReadMoves { ty, span } => {
+                Diagnostic::error(format!("`read()` through a pointer can't copy a `{ty}`"))
+                    .with_code("E1028")
+                    .with_primary(*span, format!("`{ty}` moves, and the one at the pointer would still own the same memory"))
+                    .with_fix("take it out and leave another in its place:\n    let old = p.replace(v)\nor copy what it holds:\n    let copy = (unsafe *p).clone()\nor use it where it lies: `unsafe p.len()`, `unsafe p.name`")
+                    .with_why("`read()` copies the bytes and leaves the value where it is. For a type that moves, those bytes name a block only one owner may free, so the copy and the original would free it twice. Only a type that copies can be read out this way [mem.unsafe]")
+            }
+
             RepeatNotCopy { ty, cause, span } => {
                 use crate::MoveCause;
                 let because = match cause {
@@ -2830,6 +2872,12 @@ impl ToDiagnostic for crate::TypeError {
                             format!("add the bound where `{1}` is declared:\n    <{1}: {0}>", interface_name, ty)
                         })
                         .with_why("a type parameter is one unknown type, and the body is checked once for every type it may stand for: it has only the conformances its bounds give it [type.generics/G1]"),
+                    Ctx::NewtypeInherits { newtype } => d
+                        .with_fix(format!(
+                            "write `{0}`'s methods for `{1}` in an `extend {1}` block, or drop `{0}` from its `implements` clause",
+                            interface_name, newtype
+                        ))
+                        .with_why("an interface a newtype lists runs the wrapped value's methods unless the newtype writes its own, so the wrapped type has to have them [type.aliases/T11]"),
                     Ctx::GenericBound => d
                         .with_fix(format!(
                             "pass a type that implements `{0}`, or declare the conformance:\n    {1} implements {0} {{ … }}",
@@ -3107,6 +3155,14 @@ impl ToDiagnostic for crate::TypeError {
                     .with_primary(*span, "shape-matching can't cross a package boundary")
                     .with_fix(format!("drop `duck` to harden it — `public interface {}`, then declare conformance with `Type implements {} {{}}` on each matching type. Or drop `public` to keep it a package-internal sketch", name, name))
                     .with_why("a duck interface matches by shape, so an external type could start or stop satisfying it without either author changing a line they'd notice — a break semver can't describe. Duck interfaces stay package-internal (DT1)")
+            }
+
+            ResourceInterfaceWithoutTake { name, span } => {
+                Diagnostic::error(format!("`@resource interface {name}` has no `take self` method a box can call"))
+                    .with_code("E1025")
+                    .with_primary(*span, format!("an `any {name}` has to be consumed, and nothing here consumes it"))
+                    .with_fix(format!("declare the method that ends a value's life, e.g. `func close(take self) -> void or IoError`, or drop `@resource` if `any {name}` needn't be consumed"))
+                    .with_why("the box of a `@resource` interface is linear: it's consumed by calling one of the interface's `take self` methods through it. With none, every box would be an error the moment it was made. A method that mentions `Self` or has type parameters of its own can't be called through a box, so it doesn't count [type.interfaces/TR20]")
             }
 
             // The fix used to name `string.concat(a, b)`, which has never
@@ -4145,8 +4201,8 @@ impl ToDiagnostic for crate::TypeError {
                 Diagnostic::error(format!("entry point `{}` {}", name, problem))
                     .with_code("E0942")
                     .with_primary(*span, "the program starts here")
-                    .with_help("an entry point is `func main()`, `func main() -> void or Error`, or `func main(args: Args)`")
-                    .with_why("the runtime calls the entry point with nothing but the command line, and does nothing with a value it returns other than an error [struct.targets]")
+                    .with_fix("take no parameters and read the command line with `os.args()`; return nothing or `void or Error`")
+                    .with_why("the runtime calls the entry point with nothing, and does nothing with a value it returns other than report an error [struct.targets/AR1]")
             }
             TupleArity { names, tuple, span } => {
                 // Element types may still be open; the count is what matters.
@@ -4736,19 +4792,6 @@ impl ToDiagnostic for crate::TypeError {
                          back and consume it"
                             .to_string(),
                     ),
-                    L::Drops if container == "Heap" => (
-                        format!("dropping this `Heap` would lose the `{}` in it", elem),
-                        format!(
-                            "`{}` must be consumed, and there are no destructors: freeing the box \
-                             can't consume what it holds [mem.resource-types/RC5]",
-                            elem
-                        ),
-                        format!(
-                            "nothing takes a value back out of a `Heap`, so keep the `{}` where it \
-                             can be taken from: a `{}?` field, a `Vec` or a `Rack`",
-                            elem, elem
-                        ),
-                    ),
                     L::Drops => {
                         let what = if method == "=" {
                             "assigning over an element".to_string()
@@ -4766,14 +4809,6 @@ impl ToDiagnostic for crate::TypeError {
                                 "take the old one out first and consume it: `let old = v.remove(i)`, \
                                  then `v.insert(i, new)`"
                                     .to_string()
-                            } else if container == "Heap" {
-                                // Nothing moves a value back out of a box yet
-                                // (mem.heap, Drop Behavior).
-                                format!(
-                                    "a box can't hand its `{}` back, so keep it where it can come \
-                                     out: a `{}?`, a `Vec` or a `Rack`",
-                                    elem, elem
-                                )
                             } else if rack {
                                 "take the node out and consume it: `rack.take(n)` hands it back, \
                                  and `rack.consume(|take x| …)` hands back all of them"

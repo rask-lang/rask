@@ -221,12 +221,6 @@ pub struct TypeTable {
     /// those into every conformer, so by the time a type declares the
     /// interface it has them; a type that doesn't declare it never needs them.
     pub(super) interface_defaults: HashMap<TypeId, std::collections::HashSet<String>>,
-    /// The methods stdlib/sync.rk's `extend Shared<T, S>` declares. `Shared`
-    /// is compiler-provided and has no entry of its own to hang them on, so
-    /// they wait here for `resolve_shared_method`, read like any declaration.
-    pub(super) shared_methods: Vec<MethodSig>,
-    /// The block header's names for `Shared`'s value and strategy.
-    pub(super) shared_params: Vec<String>,
     /// A method name that two `extend` blocks with different headers both
     /// declare on one type → the names the later blocks' methods are filed
     /// under (`extend Sequence<string>` and `extend Sequence<StringSlice>`
@@ -268,10 +262,6 @@ pub struct TypeTable {
     /// registered (`ParseError#57` — `#` is in no identifier), and this is how
     /// a message or a printed value still says what the program wrote.
     pub(super) written_names: HashMap<String, String>,
-    /// A dependency's types go by a merged name once the packages are one
-    /// program (`Entry_ledger`); this is the name each was declared with, so
-    /// a printed value reads the same whichever package prints it.
-    declared_names: HashMap<String, String>,
     /// Whether registrations and lookups are on behalf of stdlib code.
     /// Mirrors the resolver's flag of the same name.
     pub(crate) stdlib_mode: bool,
@@ -478,7 +468,6 @@ impl TypeTable {
             stdlib_decls: HashSet::new(),
             written_at: Default::default(),
             written_names: HashMap::new(),
-            declared_names: HashMap::new(),
             stdlib_mode: false,
             package: None,
             package_types: HashMap::new(),
@@ -523,8 +512,6 @@ impl TypeTable {
             lanes_id: None,
             filed_methods: HashMap::new(),
             interface_defaults: HashMap::new(),
-            shared_methods: Vec::new(),
-            shared_params: Vec::new(),
             conformance_methods: HashMap::new(),
             builtin_methods: std::collections::HashSet::new(),
             conformers_by_pair: HashMap::new(),
@@ -826,14 +813,7 @@ impl TypeTable {
     pub fn written_name<'a>(&'a self, name: &'a str) -> &'a str {
         self.written_names
             .get(name)
-            .or_else(|| self.declared_names.get(name))
             .map_or(name, String::as_str)
-    }
-
-    /// Record the name each merged declaration was written with, from the
-    /// package merge's `(merged, declared)` pairs.
-    pub fn record_declared_names(&mut self, pairs: impl IntoIterator<Item = (String, String)>) {
-        self.declared_names.extend(pairs);
     }
 
     fn def_name_mut(def: &mut TypeDef) -> &mut String {
@@ -859,7 +839,7 @@ impl TypeTable {
 
     /// Was this type declared by the stdlib? A program type of the same name
     /// shadows it in `type_names`, never in `stdlib_type_names`.
-    fn declared_in_stdlib(&self, id: TypeId) -> bool {
+    pub(crate) fn declared_in_stdlib(&self, id: TypeId) -> bool {
         self.get(id)
             .is_some_and(|def| self.stdlib_type_names.get(def.name()) == Some(&id))
     }
@@ -893,6 +873,28 @@ impl TypeTable {
             let name = self.get(id)?.name().to_string();
             Some(TypeExpr::Declared { id: id.0, name, args: args.to_vec() })
         })
+    }
+
+    /// A declaration as a conformance key's argument: a package's type by
+    /// id, as `pin_declared` writes it, anything else by name.
+    pub(super) fn key_arg(&self, id: TypeId) -> TypeExpr {
+        match self.get(id) {
+            Some(def) if self.type_package.contains_key(&id) => {
+                TypeExpr::Declared { id: id.0, name: def.name().to_string(), args: Vec::new() }
+            }
+            _ => TypeExpr::named(self.type_name(id)),
+        }
+    }
+
+    /// A conformance argument's name as its header wrote it, which is what a
+    /// conformance's methods are filed under: `mul$Meters`, and `add$Duration`
+    /// for a program `Duration` the table calls `Duration#57`.
+    pub(super) fn written_arg_name(&self, arg: &TypeExpr) -> Option<String> {
+        let name = match arg {
+            TypeExpr::Declared { name, .. } => name.clone(),
+            t => t.name()?,
+        };
+        Some(self.written_name(&name).to_string())
     }
 
     /// `pkg.Name`: the type package `pkg` declares under that name.
@@ -1125,14 +1127,39 @@ impl TypeTable {
         }
     }
 
-    pub(super) fn aliases(&self) -> &HashMap<String, Alias> {
+    /// The alias `name` names where `self.package` reads.
+    pub(super) fn alias(&self, name: &str) -> Option<&Alias> {
+        self.alias_in(self.package, name)
+    }
+
+    /// The alias `name` names in `package`. Declarations no package wrote
+    /// (a translated C header's) sit in the global table and are seen from
+    /// every package, as the resolver's global scope does for their names.
+    fn alias_in(&self, package: Option<PackageId>, name: &str) -> Option<&Alias> {
         if self.stdlib_mode {
-            return &self.stdlib_aliases;
+            return self.stdlib_aliases.get(name);
         }
-        match self.package {
+        match package {
+            Some(pkg) => match self.package_aliases.get(&pkg) {
+                Some(own) => own.get(name),
+                None => self.stdlib_aliases.get(name),
+            }
+            .or_else(|| self.type_aliases.get(name)),
+            None => self.type_aliases.get(name),
+        }
+    }
+
+    /// Every alias name `self.package` can read, for suggestions.
+    pub(super) fn alias_names(&self) -> Vec<&String> {
+        if self.stdlib_mode {
+            return self.stdlib_aliases.keys().collect();
+        }
+        let own = match self.package {
             Some(pkg) => self.package_aliases.get(&pkg).unwrap_or(&self.stdlib_aliases),
             None => &self.type_aliases,
-        }
+        };
+        let global = self.package.map(|_| &self.type_aliases);
+        own.keys().chain(global.into_iter().flat_map(|g| g.keys())).collect()
     }
 
     /// Settle each package's aliases once every type is in: an alias's
@@ -1181,7 +1208,7 @@ impl TypeTable {
     /// `type alias GH<T> = Holder<T>`: its target with the arguments in.
     /// `None` when `name` isn't a generic alias or the count is wrong.
     pub fn alias_at(&self, name: &str, args: &[TypeExpr]) -> Option<TypeExpr> {
-        let alias = self.aliases().get(name)?;
+        let alias = self.alias(name)?;
         if alias.params.is_empty() || alias.params.len() != args.len() {
             return None;
         }
@@ -1197,12 +1224,15 @@ impl TypeTable {
     /// matched against the stub registry by its spelling, and an alias isn't in
     /// there under its own name.
     pub fn alias_target(&self, name: &str) -> Option<&TypeExpr> {
-        let aliases = self.aliases();
-        let mut target = &aliases.get(name)?.target;
+        self.alias_target_in(self.package, name)
+    }
+
+    fn alias_target_in(&self, package: Option<PackageId>, name: &str) -> Option<&TypeExpr> {
+        let mut target = &self.alias_in(package, name)?.target;
         let mut seen = vec![name];
         // A cycle was rejected at registration; `seen` only keeps a bad table
         // from looping.
-        while let Some(next) = target.bare_name().and_then(|n| aliases.get(n)).map(|a| &a.target) {
+        while let Some(next) = target.bare_name().and_then(|n| self.alias_in(package, n)).map(|a| &a.target) {
             let n = target.bare_name().unwrap_or_default();
             if seen.contains(&n) {
                 return None;
@@ -1216,18 +1246,53 @@ impl TypeTable {
     /// `ty` with every transparent alias in it replaced by what it stands for,
     /// at any depth: `Names?` with `Names = Vec<string>` is `Vec<string>?`.
     pub fn expand_aliases(&self, ty: &TypeExpr) -> TypeExpr {
-        if self.aliases().is_empty() {
-            return ty.clone();
-        }
         // `alias_target` follows bare-name chains; a target that holds another
         // alias deeper in (`Vec<Names>`) is expanded by the recursion. Cycles
         // were refused at registration, so the recursion ends.
-        ty.substitute(&|name| self.alias_target(name).map(|t| self.expand_aliases(t)))
+        self.expand_aliases_in(self.package, ty)
+    }
+
+    /// `expand_aliases` for a type written at `at`, in that file's package.
+    /// For readers past the checker, where no package is current.
+    pub fn expand_aliases_at(&self, ty: &TypeExpr, at: Span) -> TypeExpr {
+        let package = self.file_packages.get(&at.file_id).copied().or(self.package);
+        self.expand_aliases_in(package, ty)
+    }
+
+    fn expand_aliases_in(&self, package: Option<PackageId>, ty: &TypeExpr) -> TypeExpr {
+        ty.substitute(&|name| self.alias_target_in(package, name).map(|t| self.expand_aliases_in(package, t)))
     }
 
     /// The name an alias stands for, when its target is a plain named type.
+    /// The declaration an alias without arguments names, when it is pinned to
+    /// one (`import time.Duration as Span`).
+    pub fn alias_target_id(&self, name: &str) -> Option<TypeId> {
+        match self.alias_target(name)? {
+            TypeExpr::Declared { id, args, .. } if args.is_empty() => Some(TypeId(*id)),
+            _ => None,
+        }
+    }
+
     pub fn alias_target_name(&self, name: &str) -> Option<String> {
-        self.alias_target(name).filter(|t| t.args().is_empty()).and_then(TypeExpr::name)
+        self.alias_target(name).and_then(Self::plain_type_name)
+    }
+
+    /// A target with no arguments, by its name. A package build pins an
+    /// alias's target to its declaration (`settle_package_aliases`), which
+    /// keeps the name it was written with.
+    fn plain_type_name(target: &TypeExpr) -> Option<String> {
+        match target {
+            TypeExpr::Declared { name, args, .. } if args.is_empty() => Some(name.clone()),
+            t if t.args().is_empty() => t.name(),
+            _ => None,
+        }
+    }
+
+    /// `alias_target_name` for a name written at `at`, in that file's
+    /// package. For readers past the checker, where no package is current.
+    pub fn alias_target_name_at(&self, name: &str, at: Span) -> Option<String> {
+        let package = self.file_packages.get(&at.file_id).copied().or(self.package);
+        self.alias_target_in(package, name).and_then(Self::plain_type_name)
     }
 
     /// The alias chain by which registering `name -> target` would reach
@@ -1261,7 +1326,7 @@ impl TypeTable {
             if !seen.insert(next.clone()) {
                 continue;
             }
-            let Some(alias) = self.aliases().get(&next) else { continue };
+            let Some(alias) = self.alias(&next) else { continue };
             path.push(next);
             if self.alias_reaches(name, &alias.target, path, seen) {
                 return true;
@@ -1543,6 +1608,9 @@ impl TypeTable {
             return bare(iface);
         }
         let written = interface.args();
+        // A package's types are keyed by declaration, so a header's
+        // `Mul<Meters>` and a bound pinned to the same `Meters` agree.
+        let in_scope = self.type_params_in_scope();
         let mut args = Vec::new();
         for (i, p) in type_params.iter().enumerate() {
             let arg = match written.get(i).or(p.default.as_ref()) {
@@ -1552,7 +1620,8 @@ impl TypeTable {
                 // conformance still exists for everything else.
                 None => return bare(iface),
             };
-            args.push(if arg.is_name("Self") { TypeExpr::named(self_name) } else { arg.clone() });
+            let arg = if arg.is_name("Self") { TypeExpr::named(self_name) } else { arg.clone() };
+            args.push(self.pin_declared(&arg, &in_scope));
         }
         ConformanceKey { iface, applied: TypeExpr::generic(base, args) }
     }
@@ -1755,6 +1824,27 @@ impl TypeTable {
     /// `reflect.is_vec` compares a type's declaration against.
     pub fn stdlib_type(&self, name: &str) -> Option<TypeId> {
         self.stdlib_type_names.get(name).copied()
+    }
+
+    /// Whether `name` is a type the program declares itself, in place of the
+    /// stdlib's or a compiler-provided one of that name.
+    pub fn program_declares(&self, name: &str) -> bool {
+        self.type_names.get(name).is_some_and(|id| self.stdlib_type(name) != Some(*id))
+    }
+
+    /// The name of the stdlib or compiler-provided generic `ty` instantiates:
+    /// `Some("Rack")` for a `Rack<Node>`, `None` for an instance of a
+    /// program's own `struct Rack<T>`. Asking `type_name(base) == "Rack"`
+    /// took the program's type for the stdlib's (#2872).
+    pub fn builtin_generic_name(&self, ty: &Type) -> Option<String> {
+        match ty {
+            Type::Generic { base, .. } => {
+                let name = self.type_name(*base);
+                (self.stdlib_type(&name) == Some(*base) || !self.program_declares(&name)).then_some(name)
+            }
+            Type::UnresolvedGeneric { name, .. } => (!self.program_declares(name)).then(|| name.clone()),
+            _ => None,
+        }
     }
 
     pub fn stdlib_interface_ident(&self, name: &str) -> InterfaceIdent {
@@ -2139,7 +2229,32 @@ impl TypeTable {
         if candidates.len() < 2 && !Self::settled_args(args) {
             return candidates.first().copied();
         }
-        candidates.into_iter().find(|m| self.header_fit(m, id, args) == Fit::Yes)
+        // The block's `where` clause is part of what it fits: a Pair<Big>
+        // took `extend Pair<U> where U: Copy` and copied a field that moves
+        // (#2702).
+        candidates
+            .into_iter()
+            .find(|m| self.header_fit(m, id, args) == Fit::Yes && self.meets_block_where(m, id, args))
+    }
+
+    /// Whether an instance with these arguments meets `m`'s `where` clause.
+    /// The clause is in the block's names for the parameters (`extend
+    /// Boxy<U> where U: Equal`), or the declaration's for a derived method,
+    /// which has no block. Not yet known while an argument is still abstract.
+    pub fn meets_block_where(&self, m: &MethodSig, base: TypeId, args: &[GenericArg]) -> bool {
+        if m.owner_bounds.is_empty() {
+            return true;
+        }
+        let names = self.header_names(&m.owner_patterns, &m.header_params, base, args);
+        m.owner_bounds.iter().all(|(param, bounds)| {
+            let Some(t) = names.get(param) else {
+                return true;
+            };
+            crate::interfaces::is_abstract_arg(t)
+                || bounds.iter().all(|b| {
+                    crate::interfaces::InterfaceChecker::new(self).check_satisfies(t, b, Span::new(0, 0)).is_ok()
+                })
+        })
     }
 
     /// Type arguments with nothing left open: no type variable, no name
@@ -2768,7 +2883,7 @@ impl TypeTable {
     pub fn contains(&self, name: &str) -> bool {
         self.builtins.contains_key(name)
             || self.resolve_name(name).is_some()
-            || self.aliases().contains_key(name)
+            || self.alias(name).is_some()
     }
 
     /// Get TypeId for a name (user-defined types only).
@@ -2841,7 +2956,8 @@ impl TypeTable {
         }
     }
 
-    /// `ty` is a `@resource` struct itself, not something holding one. Its own
+    /// `ty` is a `@resource` struct itself (or the box of a `@resource`
+    /// interface), not something holding one. Its own
     /// `take self` methods are what consume it, so their bodies owe nothing.
     /// By id rather than by `Named`: a stdlib call's `File` can arrive as
     /// `UnresolvedNamed("File")`.
@@ -2849,6 +2965,7 @@ impl TypeTable {
         let id = match ty {
             Type::Named(id) | Type::Generic { base: id, .. } => Some(*id),
             Type::UnresolvedNamed(name) => self.get_type_id(name.trim()),
+            Type::InterfaceObject { decl: Some(id), .. } => return self.interface_is_resource(*id),
             _ => None,
         };
         id.is_some_and(|id| self.is_resource_type_by_id(id))
@@ -2885,6 +3002,16 @@ impl TypeTable {
                 return Vec::new();
             }
             return vec![format!("drop({})", name)];
+        }
+        // TR20: a box of a `@resource` interface is consumed by the
+        // interface's own `take self` methods.
+        if let Type::InterfaceObject { decl: Some(id), .. } = ty {
+            let Some(TypeDef::Interface { methods, .. }) = self.get(*id) else { return Vec::new() };
+            return methods
+                .iter()
+                .filter(|m| m.self_param == SelfParam::Take)
+                .map(|m| format!("{}.{}({})", name, m.name, if m.params.is_empty() { "" } else { "…" }))
+                .collect();
         }
         let (id, args) = match ty {
             Type::Named(id) => (Some(*id), Vec::new()),
@@ -3105,11 +3232,7 @@ impl TypeTable {
         if self.is_directly_resource(ty) || ty.heap_payload().is_some() {
             return true;
         }
-        match ty {
-            Type::Generic { base, .. } => Self::is_obligation_container(&self.type_name(*base)),
-            Type::UnresolvedGeneric { name, .. } => Self::is_obligation_container(name),
-            _ => false,
-        }
+        self.is_obligation_container(ty)
     }
 
     /// ER42/L1: TypeId is transitively linear (carries a `@resource` directly
@@ -3126,7 +3249,7 @@ impl TypeTable {
     /// ER42/L1: A `Type` value is transitively linear. Walks through tuples,
     /// arrays, slices, Result, and Generic args so containers of linear values
     /// inherit the obligation. Interface objects and unresolved/error types are
-    /// conservatively non-linear.
+    /// non-linear, except `any I` of a `@resource` interface (TR20).
     pub fn type_is_transitive_resource(&self, ty: &Type) -> bool {
         match ty {
             Type::Named(id) => self.is_transitive_resource_by_id(*id),
@@ -3171,8 +3294,28 @@ impl TypeTable {
                     rask_types::GenericArg::Type(t) => self.type_is_transitive_resource(t),
                 })
             }
+            Type::InterfaceObject { decl: Some(id), .. } => self.interface_is_resource(*id),
             _ => false,
         }
+    }
+
+    /// Is `any I` of this interface linear: declared `@resource`
+    /// (type.interfaces/TR20)?
+    /// TR20: declared `@resource`, or extends an interface that is.
+    pub fn interface_is_resource(&self, id: TypeId) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        let mut work = vec![id];
+        while let Some(at) = work.pop() {
+            if !seen.insert(at) {
+                continue;
+            }
+            let Some(TypeDef::Interface { resource, super_interfaces, .. }) = self.get(at) else { continue };
+            if *resource {
+                return true;
+            }
+            work.extend(super_interfaces.iter().filter_map(|p| self.parent_interface(at, p)));
+        }
+        false
     }
 
     /// Is a value of this type *itself* a linear obligation — something the
@@ -3213,9 +3356,7 @@ impl TypeTable {
         match ty {
             Type::Named(id) => self.is_transitive_resource_by_id(*id),
             Type::Generic { base, args } => {
-                let full = self.type_name(*base);
-                let name = full.as_str();
-                if Self::is_obligation_container(name) {
+                if self.is_obligation_container(ty) {
                     return self.container_holds_linear(args);
                 }
                 !self.is_nonlinear_wrapper(ty)
@@ -3223,14 +3364,13 @@ impl TypeTable {
                         || self.instance_slot_owes(*base, args))
             }
             Type::UnresolvedGeneric { name, args } => {
-                let base = name;
-                if Self::is_obligation_container(base) {
+                if self.is_obligation_container(ty) {
                     return self.container_holds_linear(args);
                 }
                 !self.is_nonlinear_wrapper(ty)
                     && self
                         .type_names
-                        .get(base)
+                        .get(name)
                         .is_some_and(|&id| self.is_transitive_resource_by_id(id))
             }
             Type::UnresolvedNamed(name) => {
@@ -3247,6 +3387,9 @@ impl TypeTable {
             Type::Result { ok, err } => self.is_linear_value(ok) || self.is_linear_value(err),
             Type::Tuple(elems) => elems.iter().any(|t| self.slot_owes(t)),
             Type::Array { elem, .. } => self.slot_owes(elem),
+            // TR20: the box of a `@resource` interface is consumed like the
+            // resource it may hold.
+            Type::InterfaceObject { decl: Some(id), .. } => self.interface_is_resource(*id),
             _ => false,
         }
     }
@@ -3716,16 +3859,13 @@ impl TypeTable {
             return true;
         }
         match ty {
-            Type::Generic { base, args } => {
-                let full = self.type_name(*base);
-                let name = full.as_str();
+            Type::Generic { args, .. } => {
                 !self.is_nonlinear_wrapper(ty)
                     && args
                         .iter()
                         .any(|a| matches!(a, GenericArg::Type(t) if self.holds_linear_value(t)))
             }
-            Type::UnresolvedGeneric { name, args } => {
-                let base = name;
+            Type::UnresolvedGeneric { args, .. } => {
                 !self.is_nonlinear_wrapper(ty)
                     && args
                         .iter()
@@ -3837,11 +3977,11 @@ impl TypeTable {
                 }
             }
             Type::Generic { base, args } => {
-                generic(self.type_name(*base).as_str(), args, seen, out, known);
+                generic(self.builtin_generic_name(ty).as_deref().unwrap_or(""), args, seen, out, known);
                 self.def_rack_nodes(*base, seen, out, known);
             }
             Type::UnresolvedGeneric { name, args } => {
-                generic(name, args, seen, out, known);
+                generic(self.builtin_generic_name(ty).as_deref().unwrap_or(""), args, seen, out, known);
                 if let Some(&id) = self.type_names.get(name) {
                     self.def_rack_nodes(id, seen, out, known);
                 }
@@ -3896,11 +4036,7 @@ impl TypeTable {
 
     /// Is this a `Rack` itself, rather than something holding one?
     pub fn is_rack(&self, ty: &Type) -> bool {
-        match ty {
-            Type::Generic { base, .. } => self.type_name(*base) == "Rack",
-            Type::UnresolvedGeneric { name, .. } => name == "Rack",
-            _ => false,
-        }
+        self.builtin_generic_name(ty).as_deref() == Some("Rack")
     }
 
     /// Whether a value of this type is or holds a `Local` box or a `@local`
@@ -3927,11 +4063,16 @@ impl TypeTable {
             .any(|(_, ty)| concrete(ty).is_some_and(|ty| self.task_bound(&ty).is_some()))
     }
 
+    /// Is `id` the stdlib's `Shared` (stdlib/sync.rk)? Asked by declaration,
+    /// so a program's own `struct Shared` is never the box (#2640).
+    pub fn is_shared_id(&self, id: TypeId) -> bool {
+        self.stdlib_type("Shared") == Some(id)
+    }
+
     /// The type arguments of a `Shared<T, S>`, or `None` for any other type.
     pub fn shared_args<'t>(&self, ty: &'t Type) -> Option<&'t [GenericArg]> {
         match ty {
-            Type::Generic { base, args } if self.type_name(*base) == "Shared" => Some(args),
-            Type::UnresolvedGeneric { name, args } if name == "Shared" => Some(args),
+            Type::Generic { base, args } if self.is_shared_id(*base) => Some(args),
             _ => None,
         }
     }
@@ -4221,8 +4362,8 @@ impl TypeTable {
     /// emptied by `pop`, `remove` and a rack's `take`, which hand the element
     /// back, and only the `none` answer from `pop` proves it empty (the
     /// ownership pass reads that).
-    pub fn is_obligation_container(name: &str) -> bool {
-        matches!(name, "Vec" | "Map" | "Rack")
+    pub fn is_obligation_container(&self, ty: &Type) -> bool {
+        matches!(self.builtin_generic_name(ty).as_deref(), Some("Vec" | "Map" | "Rack"))
     }
 
     fn container_holds_linear(&self, args: &[GenericArg]) -> bool {
