@@ -146,7 +146,7 @@ fn const_a_thunk_owns(func: &MirFunction) -> Option<(String, Release, MirType)> 
     if ctor.is_native("rask_alloc") || ctor.is_native("rask_alloc_aligned") {
         let contents = written
             .get(&value)
-            .and_then(|v| func.locals.iter().find(|l| l.id == *v))
+            .and_then(|v| func.locals.get(*v))
             .map(|l| l.ty.clone())
             .unwrap_or(MirType::Ptr);
         return Some((slot, Release::Block(contents), MirType::Ptr));
@@ -238,6 +238,7 @@ fn build(id: crate::FuncId, owned: &[(String, Release, MirType)]) -> MirFunction
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -248,7 +249,7 @@ fn build(id: crate::FuncId, owned: &[(String, Release, MirType)]) -> MirFunction
         lends_from: None,
         params: Vec::new(),
         ret_ty: MirType::Void,
-        locals,
+        locals: locals.into(),
         blocks: vec![MirBlock {
             id: BlockId(0),
             statements,
