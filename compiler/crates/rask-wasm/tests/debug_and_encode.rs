@@ -9,6 +9,7 @@ const FILES: &[&str] = &[
     "t_debug_newtype",
     "t_part_uses_its_own_debug",
     "t_debug_wrappers",
+    "t_debug_own_in_payload",
     "t_json_encode_newtype",
 ];
 

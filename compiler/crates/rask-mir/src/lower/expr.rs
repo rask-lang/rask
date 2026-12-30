@@ -12657,13 +12657,7 @@ impl<'a> MirLowerer<'a> {
                 let decl = decl.expect("only a checked type is a newtype");
                 let key: super::DebugKey = (ty.clone(), Some(self.ctx.type_defs.resolve_type_names(decl)));
                 if self.debug_newtypes_open.contains(&key) {
-                    let render = self.debug_newtype_function(&key, &wraps)?;
-                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
-                        dst: None,
-                        func: self.ctx.call_func(render),
-                        args: vec![op.clone(), links.clone(), sink.clone()],
-                    }));
-                    return Ok(());
+                    return self.debug_defer_newtype(sink, op, &key, &wraps, links);
                 }
                 self.debug_newtypes_open.push(key);
                 let done = self.debug_emit(sink, op, ty, Some(&wraps), links);
@@ -12854,10 +12848,60 @@ impl<'a> MirLowerer<'a> {
         Ok(id)
     }
 
-    /// `func(value: borrow T, links: i64, sink)` for a newtype that holds
-    /// itself, writing it as what it wraps (`debug_newtypes_open`). Each
-    /// level is a native call, as a newtype has no layout of its own for the
-    /// sink to hold back.
+    /// A newtype that holds itself (`type Tree = Vec<Tree>`), held back in
+    /// the sink for its renderer like a struct is (`debug_defer`), so it
+    /// renders as deep as the value goes without a native frame per level.
+    /// The sink hands a renderer the address of its copy, so a value that
+    /// isn't passed by address is put in a slot and the slot's address given.
+    fn debug_defer_newtype(
+        &mut self,
+        sink: &MirOperand,
+        op: &MirOperand,
+        key: &super::DebugKey,
+        wraps: &rask_types::Type,
+        links: &MirOperand,
+    ) -> Result<(), LoweringError> {
+        let ty = &key.0;
+        let id = self.debug_newtype_function(key, wraps)?;
+        let addr = if ty.passed_by_address() {
+            op.clone()
+        } else {
+            let slot = self.builder.alloc_temp(ty.clone());
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: slot,
+                rvalue: MirRValue::Use(op.clone()),
+            }));
+            let addr = self.builder.alloc_temp(MirType::Ptr);
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: addr,
+                rvalue: MirRValue::Ref(slot),
+            }));
+            MirOperand::Local(addr)
+        };
+        let render = self.builder.alloc_temp(MirType::I64);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: render,
+            rvalue: MirRValue::FuncAddr(crate::Callee::Func(id)),
+        }));
+        let size = rask_layout::size_of(ty, self.ctx.target()) as i64;
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: None,
+            func: FunctionRef::borrowing("rask_debug_defer"),
+            args: vec![
+                sink.clone(),
+                MirOperand::Local(render),
+                addr,
+                MirOperand::Constant(MirConst::Int(size)),
+                links.clone(),
+            ],
+        }));
+        Ok(())
+    }
+
+    /// `func(value, links: i64, sink)` for a newtype that holds itself,
+    /// writing it as what it wraps (`debug_newtypes_open`). `value` is the
+    /// address of the sink's copy: the value itself when it is passed by
+    /// address, else read out of it.
     fn debug_newtype_function(
         &mut self,
         key: &super::DebugKey,
@@ -12872,14 +12916,26 @@ impl<'a> MirLowerer<'a> {
         let id = self.ctx.fresh_func();
         self.debug_newtype_renderers.push((key.clone(), id));
         let mut wb = crate::builder::BlockBuilder::new(id, name, MirType::Void);
-        let param = wb.add_param("__value".to_string(), ty.clone(), rask_ast::ty::ParamMode::Borrow);
+        let by_address = ty.passed_by_address();
+        let param_ty = if by_address { ty.clone() } else { MirType::Ptr };
+        let param = wb.add_param("__value".to_string(), param_ty, rask_ast::ty::ParamMode::Borrow);
         let links = wb.add_param("__links".to_string(), MirType::I64, rask_ast::ty::ParamMode::Borrow);
         let sink = wb.add_param("__sink".to_string(), MirType::I64, rask_ast::ty::ParamMode::Borrow);
         let saved = std::mem::replace(&mut self.builder, wb);
+        let value = if by_address {
+            param
+        } else {
+            let value = self.builder.alloc_temp(ty.clone());
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: value,
+                rvalue: MirRValue::Deref(MirOperand::Local(param)),
+            }));
+            value
+        };
         let open = std::mem::replace(&mut self.debug_newtypes_open, vec![key.clone()]);
         let done = self.debug_emit(
             &MirOperand::Local(sink),
-            &MirOperand::Local(param),
+            &MirOperand::Local(value),
             ty,
             Some(wraps),
             &MirOperand::Local(links),

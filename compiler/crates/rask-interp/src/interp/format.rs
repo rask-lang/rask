@@ -333,7 +333,8 @@ impl Interpreter {
             // debug form.
             Value::Link { node, .. } => {
                 let node = node.lock().unwrap().clone();
-                self.debug_format(&Value::Struct(std::sync::Arc::new(std::sync::Mutex::new(node))), None)?
+                let node_ty = type_arg(ty, 0);
+                self.debug_format(&Value::Struct(std::sync::Arc::new(std::sync::Mutex::new(node))), node_ty.as_ref())?
             }
             // `T?` and `T or E` render as what they hold (fmt/G6): the payload's
             // own form, or `none` for an absent optional. The wrapper's own
@@ -358,6 +359,7 @@ impl Interpreter {
                     .and_then(|e| e.variants.iter().find(|v| v.name == *variant))
                     .map(|v| v.fields.iter().map(|f| f.name.clone()).collect())
                     .unwrap_or_default();
+                let payload_types = ty.and_then(|t| self.variant_payload_types(t, variant)).unwrap_or_default();
                 let name = self.written_type_name(name);
                 if fields.is_empty() {
                     format!("{}.{}", name, variant)
@@ -365,11 +367,12 @@ impl Interpreter {
                     let field_strs = fields
                         .iter()
                         .enumerate()
-                        .map(|(i, v)| match declared.get(i) {
-                            Some(f) if !rask_ast::decl::is_positional_field_name(f) => {
-                                Ok(format!("{}: {}", f, self.debug_format(v, None)?))
-                            }
-                            _ => self.debug_format(v, None),
+                        .map(|(i, v)| {
+                            let text = self.debug_format(v, payload_types.get(i))?;
+                            Ok(match declared.get(i) {
+                                Some(f) if !rask_ast::decl::is_positional_field_name(f) => format!("{}: {}", f, text),
+                                _ => text,
+                            })
                         })
                         .collect::<Result<Vec<_>, RuntimeError>>()?;
                     format!("{}.{}({})", name, variant, field_strs.join(", "))

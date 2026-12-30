@@ -115,6 +115,21 @@ impl Interpreter {
         Some(fields.iter().map(|(n, t)| (n.clone(), rask_check::TypeTable::substitute_generic_field(t, &subst))).collect())
     }
 
+    /// The payload types of one variant of an enum type, at its arguments.
+    pub(super) fn variant_payload_types(&self, ty: &Type, variant: &str) -> Option<Vec<Type>> {
+        let (id, args) = match ty {
+            Type::Named(id) => (*id, &[][..]),
+            Type::Generic { base, args } => (*base, args.as_slice()),
+            _ => return None,
+        };
+        let rask_types::TypeDef::Enum { type_params, variants, .. } = self.types.get(id)? else {
+            return None;
+        };
+        let (_, payload) = variants.iter().find(|(n, _)| n == variant)?;
+        let subst = rask_check::TypeTable::generic_field_subst(type_params, args);
+        Some(payload.iter().map(|t| rask_check::TypeTable::substitute_generic_field(t, &subst)).collect())
+    }
+
     pub(super) fn destructure_tuple_pats(&mut self, pats: &[TuplePat], value: Value) -> Result<(), RuntimeError> {
         let elements = Self::value_to_elements(value, pats.len())?;
         for (pat, val) in pats.iter().zip(elements) {
