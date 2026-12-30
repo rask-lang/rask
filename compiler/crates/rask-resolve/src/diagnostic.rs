@@ -128,6 +128,29 @@ impl ToDiagnostic for crate::ResolveError {
                     .with_why("the else branch runs when the test failed, so the name it would have bound has no value there")
             }
 
+            ConstReadsScriptVariable { name, konst, reader } => {
+                use rask_ast::decl::ConstReader;
+                let (who, fix) = match reader {
+                    ConstReader::Declaration(Some(d)) => (
+                        format!("`{d}` reads `{konst}`"),
+                        format!("pass `{name}` to `{d}` as an argument, or compute `{konst}` without it"),
+                    ),
+                    ConstReader::Declaration(None) => (
+                        format!("a declaration reads `{konst}`"),
+                        format!("compute `{konst}` without `{name}`"),
+                    ),
+                    ConstReader::Const(c) => (
+                        format!("const `{c}` reads `{konst}`, and a declaration reads `{c}`"),
+                        format!("compute `{konst}` without `{name}`"),
+                    ),
+                };
+                Diagnostic::error(format!("const `{konst}` reads `{name}`, which the script sets"))
+                    .with_code("E0234")
+                    .with_primary(self.span, format!("{who}, so `{konst}` has its value before the script runs"))
+                    .with_fix(fix)
+                    .with_why("in a file without main(), a const only the script reads runs in source order with the statements around it; one a declaration reads has its value before any statement runs")
+            }
+
             BoundInsideUnsafe { name, unsafe_span, test } => {
                 let fixed = match test {
                     crate::error::UnsafeTest::Present => format!("`(unsafe …)? as {name}`"),

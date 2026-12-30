@@ -235,6 +235,12 @@ pub enum ResolveErrorKind {
     #[error("`{name}` is only bound where the test held")]
     ReadInElse { name: String },
 
+    /// In a file without main(), a const a declaration reads stays at module
+    /// level and has its value before any statement runs, so it can't read
+    /// a variable a statement binds (struct.modules/PS4).
+    #[error("const `{konst}` reads `{name}`, which the script sets")]
+    ConstReadsScriptVariable { name: String, konst: String, reader: rask_ast::decl::ConstReader },
+
     /// A branch reads a name its condition bound inside an expression-form
     /// `unsafe`: `if unsafe p.q? as q { use(q) }`. `unsafe e` means
     /// `unsafe { e }`, so the `unsafe` takes the whole test and the name ends

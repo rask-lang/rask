@@ -231,7 +231,7 @@ fn program(decls: &[Decl], typed: &TypedProgram, jobs: &[Job]) -> Vec<Decl> {
             init,
             is_pub: false,
             attrs: Vec::new(),
-            doc: None, name_span: rask_ast::Span::new(0, 0)
+            doc: None, name_span: rask_ast::Span::new(0, 0), script: None,
         }),
     };
     let entry = || vec![crate::runners::entry_marker()];

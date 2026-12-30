@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 //! The parser implementation using Pratt parsing for expressions.
 
-use std::collections::{HashMap, HashSet};
-
 use rask_ast::decl::{AnnotationDecl, AssocTypeBinding, AssocTypeDecl, BenchmarkDecl, Bound, CImportDecl, ConstDecl, Decl, DeclKind, EnumDecl, ExternDecl, Field, FieldVisibility, FnDecl, ImplDecl, ImportDecl, Param, StructDecl, TestDecl, InterfaceDecl, TypeAliasDecl, TypeParam, UnionDecl, Variant, Discriminant};
 use rask_ast::expr::{binding, ArgMode, BinOp, CallArg, ClosureParam, Expr, ExprKind, MatchArm, Pattern, PatternKind, SelectArm, SelectArmKind, SpawnTarget, StringSegment, UnaryOp, WithBinding};
-use rask_ast::stmt::{ForBinding, Stmt, StmtKind, TuplePat};
+use rask_ast::stmt::{ForBinding, Stmt, StmtKind};
 use rask_ast::token::{IntSuffix, StrPositions, Token, TokenKind};
 use rask_ast::{NodeId, Span};
 use rask_ast::ty::TypeExpr;
@@ -100,105 +98,6 @@ impl Parser {
         self.span(t.span.start, t.span.end)
     }
 
-    /// The script-mode consts some non-const declaration names, by name,
-    /// plus the consts their initializers name in turn. Read from the tokens,
-    /// so a const named as an array length (`[i64; N]`) counts.
-    /// Script mode: the consts a declaration reads, each with who reads it.
-    /// They stay module consts; the rest move into the synthetic main.
-    fn consts_read_by_declarations(&self, decls: &[Decl]) -> HashMap<String, String> {
-        let consts: Vec<(&str, Span)> = decls
-            .iter()
-            .filter_map(|d| match &d.kind {
-                DeclKind::Const(c) => Some((c.name.as_str(), d.span)),
-                _ => None,
-            })
-            .collect();
-        let mut read: HashMap<&str, String> = HashMap::new();
-        for d in decls.iter().filter(|d| !matches!(d.kind, DeclKind::Const(_))) {
-            let reader = d.name().map_or_else(|| "a declaration".to_string(), |n| format!("`{n}`"));
-            for name in self.names_in(d.span) {
-                read.entry(name).or_insert_with(|| reader.clone());
-            }
-        }
-        let mut kept: HashMap<String, String> = HashMap::new();
-        loop {
-            let newly: Vec<(&str, Span)> = consts
-                .iter()
-                .copied()
-                .filter(|(n, _)| read.contains_key(n) && !kept.contains_key(*n))
-                .collect();
-            if newly.is_empty() {
-                return kept;
-            }
-            for (name, span) in newly {
-                kept.insert(name.to_string(), read[name].clone());
-                for inner in self.names_in(span) {
-                    read.entry(inner).or_insert_with(|| format!("`{name}`"));
-                }
-            }
-        }
-    }
-
-    /// Identifier texts in the tokens within `span`.
-    fn names_in(&self, span: Span) -> HashSet<&str> {
-        self.tokens
-            .iter()
-            .filter(|t| t.span.start >= span.start && t.span.end <= span.end)
-            .filter_map(|t| match &t.kind {
-                TokenKind::Ident(n) => Some(n.as_str()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// A const kept at module level has its value before the script runs,
-    /// so it can't read a variable the script binds.
-    fn check_kept_consts(&mut self, decls: &[Decl], stmts: &[Stmt], kept: &HashMap<String, String>) {
-        fn bound(pats: &[TuplePat], out: &mut Vec<String>) {
-            for p in pats {
-                match p {
-                    TuplePat::Name(n) => out.push(n.clone()),
-                    TuplePat::Nested(inner) => bound(inner, out),
-                    TuplePat::Wildcard => {}
-                }
-            }
-        }
-        let mut script_vars = Vec::new();
-        for s in stmts {
-            match &s.kind {
-                StmtKind::Let { name, .. } | StmtKind::Mut { name, .. } => script_vars.push(name.clone()),
-                StmtKind::LetTuple { patterns, .. } | StmtKind::MutTuple { patterns, .. } => {
-                    bound(patterns, &mut script_vars)
-                }
-                _ => {}
-            }
-        }
-        let mut errors = Vec::new();
-        for d in decls {
-            let DeclKind::Const(c) = &d.kind else { continue };
-            let Some(reader) = kept.get(&c.name) else { continue };
-            let names = self.names_in(d.span);
-            if let Some(var) = script_vars.iter().find(|v| names.contains(v.as_str())) {
-                errors.push(ParseError {
-                    span: d.span,
-                    message: format!(
-                        "const `{}` reads `{var}`, a variable the script sets, but {reader} reads `{}`",
-                        c.name, c.name
-                    ),
-                    hint: Some(format!(
-                        "pass `{var}` to {reader} as an argument, or compute `{}` without it",
-                        c.name
-                    )),
-                    why: Some(
-                        "In a file without main(), a const only the script reads runs in source \
-                         order. One a function or type reads needs its value before anything runs."
-                            .to_string(),
-                    ),
-                });
-            }
-        }
-        self.errors.extend(errors);
-    }
 
     /// Record error, return if should continue.
     fn record_error(&mut self, error: ParseError) -> bool {
@@ -744,44 +643,20 @@ impl Parser {
             self.skip_newlines();
         }
 
-        // Script mode: when there's no explicit main(), top-level const
-        // declarations become statements so everything executes in source
-        // order. Without this, consts are evaluated at registration time
-        // (before any statements run), which is surprising when consts
-        // read from sync primitives modified by earlier statements.
+        // Script mode (PS4): with no main(), top-level statements run in a
+        // synthetic entry point. A const runs there too, in source order,
+        // unless a declaration reads it; which ones that is takes name
+        // resolution, so the parser marks them and
+        // `rask_resolve::place_script_consts` places them.
         let has_main = decls.iter().any(|d| matches!(&d.kind,
             DeclKind::Fn(f) if f.name == "main" || rask_ast::attr::has(&f.attrs, "entry")));
 
         if !has_main && !top_level_stmts.is_empty() {
-            // A const a declaration reads stays a module const: moved into
-            // the synthetic main, it was a local there, and
-            // `func lim() -> i64 { return LIMIT }` said `LIMIT` was undefined
-            // (#2820). So does a const such a const reads.
-            let kept = self.consts_read_by_declarations(&decls);
-            self.check_kept_consts(&decls, &top_level_stmts, &kept);
-            let mut const_stmts: Vec<Stmt> = Vec::new();
-            decls.retain(|d| {
-                if let DeclKind::Const(c) = &d.kind {
-                    if kept.contains_key(&c.name) {
-                        return true;
-                    }
-                    const_stmts.push(Stmt {
-                        id: d.id,
-                        kind: StmtKind::Let {
-                            name: c.name.clone(),
-                            name_span: d.span,
-                            ty: c.ty.clone(),
-                            init: c.init.clone(),
-                        },
-                        span: d.span,
-                    });
-                    false
-                } else {
-                    true
+            for d in &mut decls {
+                if let DeclKind::Const(c) = &mut d.kind {
+                    c.script = Some(rask_ast::decl::ScriptConst::Unplaced);
                 }
-            });
-            top_level_stmts.extend(const_stmts);
-            top_level_stmts.sort_by_key(|s| s.span.start);
+            }
         }
 
         // Wrap top-level statements in a synthetic main function
@@ -2944,7 +2819,7 @@ impl Parser {
         self.expect(&TokenKind::Eq)?;
         let init = self.parse_expr()?;
         self.expect_terminator()?;
-        Ok(DeclKind::Const(ConstDecl { name, ty, init, is_pub, attrs, doc, name_span: decl_name_span }))
+        Ok(DeclKind::Const(ConstDecl { name, ty, init, is_pub, attrs, doc, name_span: decl_name_span, script: None }))
     }
 
     /// Parse type declaration:

@@ -12666,3 +12666,15 @@ fn a_script_const_is_visible_to_functions() {
         assert_eq!((out.as_str(), code), ("3 6 5\n", 0), "{mode}: {err}");
     }
 }
+
+#[test]
+fn a_name_like_a_script_const_reads_nothing() {
+    for mode in ["--interp", "--native"] {
+        let (out, err, code) = run_capture(mode, "script_const_names_that_read_nothing.rk");
+        assert_eq!(
+            (out.as_str(), code),
+            ("first\ninit\n1 6 5 9 3 2 0 5\nlimit 3\n", 0),
+            "{mode}: {err}"
+        );
+    }
+}
