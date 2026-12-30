@@ -1553,6 +1553,11 @@ impl Frame<'_> {
                     _ => None,
                 })
                 .collect();
+            // Its flag says consumed: the cleanup stands down, even when the
+            // variable was written again since (ctrl.ensure/C7).
+            if self.ensure_flag_set(index[&body], &now) {
+                continue;
+            }
             if !partly.is_empty() {
                 let ensure_at = self.ensure_push_at(body);
                 for (v, consumed_at) in partly {
@@ -1631,6 +1636,26 @@ impl Frame<'_> {
                     if d == c && func.is_native(crate::RESOURCE_IS_CONSUMED))
             })
             .then_some((*then_block, *else_block))
+    }
+
+    /// Whether block `bi` asks `rask_resource_is_consumed(flag)` of a flag
+    /// set along every path here. The runtime then skips the body, so a
+    /// value written into the variable after the consume is owed like any
+    /// fresh one: `ensure c.close(); eat(c); c = Conn(2)` leaks `Conn(2)`
+    /// unless something consumes it (ctrl.ensure/C7, #2802).
+    fn ensure_flag_set(&self, bi: usize, state: &State) -> bool {
+        let block = &self.func.blocks[bi];
+        let MirTerminatorKind::Branch { cond: MirOperand::Local(c), .. } = &block.terminator.kind else {
+            return false;
+        };
+        block.statements.iter().any(|s| match &s.kind {
+            MirStmtKind::Call { dst: Some(d), func, args } if d == c && func.is_native(crate::RESOURCE_IS_CONSUMED) => {
+                args.first()
+                    .and_then(uses::operand_local)
+                    .is_some_and(|f| matches!(state.get(&f), Some(Gone::Settled)))
+            }
+            _ => false,
+        })
     }
 
     /// Where the `ensure` whose body starts at `body` was written.
@@ -1717,9 +1742,15 @@ impl Frame<'_> {
     fn never_taken(&self, index: &HashMap<BlockId, usize>, bi: usize, to: BlockId, state: &State) -> bool {
         let block = &self.func.blocks[bi];
         match &block.terminator.kind {
-            MirTerminatorKind::CleanupReturn { .. } => self.consumes_gone(index, &self.reach(index, to), state),
+            MirTerminatorKind::CleanupReturn { .. } => {
+                index.get(&to).is_some_and(|&ti| self.ensure_flag_set(ti, state))
+                    || self.consumes_gone(index, &self.reach(index, to), state)
+            }
             MirTerminatorKind::Branch { .. } => {
                 let Some((then_block, else_block)) = self.asks_consumed(bi) else { return false };
+                if self.ensure_flag_set(bi, state) {
+                    return to == else_block;
+                }
                 let here = Some(block.id);
                 let skip = self.reach_short_of(index, then_block, here);
                 let body: std::collections::HashSet<BlockId> =
@@ -3451,6 +3482,16 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
             MirStmtKind::Store { value, .. } | MirStmtKind::ArrayStore { value, .. } => frame.settle_part(value, state),
             MirStmtKind::InterfaceCall { interface_object, takes_receiver: true, .. } => {
                 frame.settle_part(&MirOperand::Local(*interface_object), state)
+            }
+            // An `ensure`'s flag: set once what it cleans up was consumed,
+            // and fresh again when the `ensure` runs another time. A set
+            // flag stands the cleanup down whatever the variable holds by
+            // then (`ensure_flag_set`).
+            MirStmtKind::ResourceConsume { resource_id } => {
+                state.insert(*resource_id, Gone::Settled);
+            }
+            MirStmtKind::ResourceRegister { dst, .. } => {
+                state.remove(dst);
             }
             _ => {}
         }

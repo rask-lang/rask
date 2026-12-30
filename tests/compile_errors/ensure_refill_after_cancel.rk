@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A value written into a variable after its `ensure` was cancelled is owed
+// like any fresh one (ctrl.ensure/C7). The cancel sets the ensure's flag, so
+// at run time the cleanup stands down and the new value leaked, while the
+// checker counted the cleanup as paying for it (#2802).
+
+@resource
+struct Conn {
+    id: i64,
+}
+
+extend Conn {
+    func close(take self) {
+        println("close {self.id}")
+    }
+}
+
+func eat(take c: Conn) {
+    c.close()
+}
+
+func mk(n: i64) -> Conn? {
+    return Conn(id: n)
+}
+
+func give(take o: Conn?) {
+    if o? as h {
+        h.close()
+    }
+}
+
+func early(n: i64) -> i64 {
+    mut c = Conn(id: n)
+    ensure c.close()
+    eat(c)
+    c = Conn(id: n + 50)
+    return 0   // ERROR: still owed [E0805]
+}
+
+func at_end(n: i64) {
+    mut c = Conn(id: n)
+    ensure c.close()
+    c.close()
+    c = Conn(id: n + 1)   // ERROR: still owed [E0805]
+}
+
+func optional(n: i64) -> i64 {
+    mut o = mk(n)
+    ensure if o? as h { h.close() }
+    give(o)
+    o = mk(n + 1)
+    return 0   // ERROR: still owed [E0805]
+}
+
+func main() {
+    println("{early(1)}")
+    at_end(2)
+    println("{optional(3)}")
+}

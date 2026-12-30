@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A value written into a variable after its `ensure` was cancelled is owed
+// on its own (ctrl.ensure/C7): a second `ensure`, or consuming it, pays for
+// it, and the cancelled cleanup doesn't run again. The rejected forms are in
+// `tests/compile_errors/ensure_refill_after_cancel.rk` (#2802).
+import sync.Atomic
+
+const CLOSED: Atomic<i64> = Atomic<i64>.new(0)
+
+@resource
+struct Conn {
+    id: i64,
+}
+
+extend Conn {
+    func close(take self) {
+        CLOSED.fetch_add(self.id)
+    }
+}
+
+func eat(take c: Conn) {
+    c.close()
+}
+
+func mk(n: i64) -> Conn? {
+    return Conn(id: n)
+}
+
+func give(take o: Conn?) {
+    if o? as h {
+        h.close()
+    }
+}
+
+func refill_with_own_ensure(n: i64) -> i64 {
+    mut c = Conn(id: n)
+    ensure c.close()
+    eat(c)
+    c = Conn(id: n * 10)
+    ensure c.close()
+    return 0
+}
+
+func refill_consumed(n: i64) -> i64 {
+    mut c = Conn(id: n)
+    ensure c.close()
+    eat(c)
+    c = Conn(id: n * 10)
+    eat(c)
+    return 0
+}
+
+func refill_at_end(n: i64) {
+    mut c = Conn(id: n)
+    ensure c.close()
+    c.close()
+    c = Conn(id: n * 10)
+    c.close()
+}
+
+func optional_refilled(n: i64) -> i64 {
+    mut o = mk(n)
+    ensure if o? as h { h.close() }
+    give(o)
+    o = mk(n * 10)
+    give(o)
+    return 0
+}
+
+func each_pass_its_own(n: i64) {
+    for i in 0..3 {
+        let c = Conn(id: n + i)
+        ensure c.close()
+        if i == 1 {
+            eat(c)
+            continue
+        }
+    }
+}
+
+test "a refill with its own ensure is closed once, the first value once" {
+    CLOSED.store(0)
+    assert refill_with_own_ensure(1) == 0
+    assert CLOSED.load() == 11
+}
+
+test "a consumed refill leaves the cancelled cleanup standing down" {
+    CLOSED.store(0)
+    assert refill_consumed(2) == 0
+    assert CLOSED.load() == 22
+    refill_at_end(3)
+    assert CLOSED.load() == 55
+}
+
+test "an optional emptied and refilled is closed by its consumer" {
+    CLOSED.store(0)
+    assert optional_refilled(4) == 0
+    assert CLOSED.load() == 44
+}
+
+test "an ensure in a loop is armed again each pass" {
+    CLOSED.store(0)
+    each_pass_its_own(10)
+    assert CLOSED.load() == 33
+}
