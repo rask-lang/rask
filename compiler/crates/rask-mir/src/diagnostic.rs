@@ -2648,7 +2648,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     "this call writes `{}` through one argument while another reads it",
                     written
                 ))
-                .with_code("E0870")
+                .with_code("E1036")
                 .with_primary(self.span, format!("{} holds a `[T]` into `{}`, which a `mutate` argument writes", holder, written))
                 .with_fix(
                     "pass the `[T]` as its own argument, where it's checked against the `mutate` one when the call \
@@ -2664,7 +2664,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 "this call may run a closure that changes `{}` while another argument views it",
                 written
             ))
-            .with_code("E0870")
+            .with_code("E1036")
             .with_primary(self.span, format!("a closure passed here writes `{}`", written))
             .with_fix(format!("change `{}` before or after the call, not in a closure handed to it", written))
             .with_why(

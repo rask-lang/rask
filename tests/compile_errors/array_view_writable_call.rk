@@ -22,7 +22,7 @@ func with_holder(mutate xs: [i64], h: Holder) {
 
 func holder_beside_cut() {
     mut v = Vec.from([1, 2, 3, 4])
-    // ERROR: `h.r` reads `v[0]`, which `xs` writes [E0870]
+    // ERROR: `h.r` reads `v[0]`, which `xs` writes [E1036]
     with_holder(mutate v[..], Holder(r: v[0..1]))
 }
 
@@ -33,7 +33,7 @@ func with_closure(mutate xs: [i64], grow: func()) {
 
 func closure_beside_cut() {
     mut v = Vec.from([1, 2, 3, 4])
-    // ERROR: the closure may grow `v` while `xs` points into it [E0870]
+    // ERROR: the closure may grow `v` while `xs` points into it [E1036]
     with_closure(mutate v[..], || {
         for i in 0..10 {
             v.push(i)
@@ -95,7 +95,7 @@ func replace_first(mutate xs: Vec<Vec<i64>>, h: Rows) {
 
 func holder_beside_whole() {
     mut v = Vec.from([Vec.from([1, 2, 3]), Vec.from([4])])
-    // ERROR: `h.r` reads `v[0]`, which the callee may replace [E0870]
+    // ERROR: `h.r` reads `v[0]`, which the callee may replace [E1036]
     replace_first(mutate v, Rows(r: v[0..1]))
 }
 

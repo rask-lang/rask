@@ -45,7 +45,7 @@ func with_closure(ys: [i64], g: func()) -> i64 {
 
 func closure_writes_fixed_array() {
     mut a = [1, 2, 3]
-    // ERROR: the closure writes `a` while `ys` reads it [E0870]
+    // ERROR: the closure writes `a` while `ys` reads it [E1036]
     println("{with_closure(a[..], || { a[0] = 50 })}")
 }
 
