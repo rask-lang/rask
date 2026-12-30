@@ -1860,9 +1860,12 @@ impl Resolver {
             self.stdlib_types.entry(base.clone()).or_insert(sym_id);
         }
 
-        // Store type params for extend block resolution
-        if !struct_decl.type_params.is_empty() {
-            self.type_param_map.insert(sym_id, struct_decl.type_params.clone());
+        // Store type params for extend block resolution, implied ones
+        // included: `extend Box2` on `struct Box2 { items: Vec<T> }` is
+        // written for `T` as much as `extend Box2<T>` is.
+        let params = with_implied(&struct_decl.type_params, rask_ast::type_params::struct_type_param_names(struct_decl));
+        if !params.is_empty() {
+            self.type_param_map.insert(sym_id, params);
         }
 
         let mut field_syms = Vec::new();
@@ -1941,9 +1944,12 @@ impl Resolver {
             self.stdlib_types.entry(base.clone()).or_insert(sym_id);
         }
 
-        // Store type params for extend block resolution
-        if !enum_decl.type_params.is_empty() {
-            self.type_param_map.insert(sym_id, enum_decl.type_params.clone());
+        // Store type params for extend block resolution, implied ones
+        // included: `extend Box2` on `struct Box2 { items: Vec<T> }` is
+        // written for `T` as much as `extend Box2<T>` is.
+        let params = with_implied(&enum_decl.type_params, rask_ast::type_params::enum_type_param_names(enum_decl));
+        if !params.is_empty() {
+            self.type_param_map.insert(sym_id, params);
         }
 
         let mut variant_syms = Vec::new();
@@ -5216,4 +5222,16 @@ pub fn import_for(name: &str) -> Option<String> {
     // A module imports as itself; a type imports out of the module that
     // exports it.
     Some(owning_module(name).unwrap_or_else(|| name.to_string()))
+}
+
+/// A declaration's written type parameters, then the ones its member types
+/// imply by naming a single letter (PC1), as plain parameters.
+fn with_implied(written: &[TypeParam], names: Vec<String>) -> Vec<TypeParam> {
+    let mut out = written.to_vec();
+    for name in names {
+        if !out.iter().any(|p| p.name == name) {
+            out.push(TypeParam { name, is_comptime: false, comptime_type: None, bounds: Vec::new(), default: None });
+        }
+    }
+    out
 }

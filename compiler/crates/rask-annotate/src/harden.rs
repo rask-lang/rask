@@ -351,6 +351,18 @@ fn ways(split: bool, cx: &Context, substitute: &HashSet<usize>, optional: &mut u
         _ => {}
     }
 
+    // A written return type stays as written, `-> T` in a generic block
+    // included, though the copy's says `-> i64`. An `or _` shows the error
+    // the edit above fills in for its `_`, which ends the written type.
+    let shown_ret = match (&f.ret_ty, &ret) {
+        (Some(written), Type::Result { err, .. }) if sig.infers_errors => match written.source().strip_suffix('_') {
+            Some(head) => format!(" -> {head}{}", show(err, typed)),
+            None => ret_text.clone(),
+        },
+        (Some(written), _) if !sig.infers_errors => format!(" -> {}", written.source()),
+        _ => ret_text.clone(),
+    };
+
     // One way per combination of bounds, grouped by what they claim in all.
     let mut ways: Vec<(usize, Written)> = Vec::new();
     for combo in combinations(&choices) {
@@ -367,7 +379,7 @@ fn ways(split: bool, cx: &Context, substitute: &HashSet<usize>, optional: &mut u
             edits.insert(0, Edit { file_id, start: header.name.end, old: String::new(), new: text.clone() });
             text
         };
-        let header = format!("func {}{generics}({}){ret_text}", sig.name, shown_params.join(", "));
+        let header = format!("func {}{generics}({}){shown_ret}", sig.name, shown_params.join(", "));
         let imports = imports_needed(&named, file_id, decls);
         let claims = combo.iter().map(|(_, size)| size).sum();
         ways.push((claims, Written { edits, imports, header }));

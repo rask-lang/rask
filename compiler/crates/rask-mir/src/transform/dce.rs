@@ -174,7 +174,7 @@ mod tests {
             windows: Default::default(),
             lends_from: None,
             params: vec![],
-            locals: vec![make_local(0)],
+            locals: vec![make_local(0)].into(),
             blocks: vec![
                 MirBlock {
                     id: block(0),
@@ -264,7 +264,7 @@ mod tests {
             windows: Default::default(),
             lends_from: None,
             params: vec![],
-            locals: vec![make_local(0), make_local(1)],
+            locals: vec![make_local(0), make_local(1)].into(),
             blocks: vec![
                 MirBlock {
                     id: block(0),
@@ -357,7 +357,7 @@ mod tests {
             windows: Default::default(),
             lends_from: None,
             params: vec![],
-            locals: vec![make_local(0), make_local(1)],
+            locals: vec![make_local(0), make_local(1)].into(),
             blocks: vec![
                 MirBlock {
                     id: block(0),
