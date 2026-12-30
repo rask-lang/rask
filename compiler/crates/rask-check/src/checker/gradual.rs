@@ -1053,6 +1053,13 @@ impl TypeChecker {
             for t in own_params.iter().chain(std::iter::once(&own_ret)) {
                 self.collect_type_vars(t, &mut fresh);
             }
+            // A literal's variable stays a literal's, so `2.5` still
+            // defaults to a float on the copy's side.
+            for (v, inner) in fresh.iter_mut() {
+                if let Some(&kind) = self.ctx.literal_vars.get(v) {
+                    *inner = self.ctx.fresh_literal_var(kind);
+                }
+            }
             own_params = own_params.iter().map(|t| self.apply_type_var_substitution(t, &fresh)).collect();
             own_ret = self.apply_type_var_substitution(&own_ret, &fresh);
             open = fresh.into_iter().map(|(v, inner)| (Type::Var(v), inner)).collect();
@@ -1136,6 +1143,9 @@ impl TypeChecker {
                 self.gradual.copy_errors.extend(found.into_iter().map(|e| (i, e)));
                 continue;
             }
+            if self.relink_open_types() {
+                continue;
+            }
             if self.settle_gradual_receivers() {
                 continue;
             }
@@ -1146,7 +1156,10 @@ impl TypeChecker {
                 .iter()
                 .copied()
                 .find(|s| !called.contains(s) && !self.gradual.kept.contains(s));
-            let Some(sym) = uncalled else { break };
+            let Some(sym) = uncalled else {
+                self.join_open_types();
+                break;
+            };
             self.gradual.kept.insert(sym);
             self.check_uncalled(sym);
         }
@@ -1534,6 +1547,53 @@ impl TypeChecker {
             };
             if let Err(e) = result {
                 self.errors.push(e);
+            }
+        }
+    }
+
+    /// Each checked renaming copy's open types, linked again: a type the
+    /// caller settles after the copy's body was checked (by another copy, or
+    /// a receiver) has to reach the copy too, and the other way round. True
+    /// when that settled anything.
+    fn relink_open_types(&mut self) -> bool {
+        let snapshot = |this: &Self| -> Vec<Type> {
+            this.gradual
+                .copies
+                .iter()
+                .flat_map(|c| c.open.iter().flat_map(|(o, i)| [o.clone(), i.clone()]))
+                .map(|t| this.ctx.apply(&t))
+                .collect()
+        };
+        let before = snapshot(self);
+        for i in 0..self.gradual.copies.len() {
+            if !self.gradual.copies[i].checked || self.gradual.copies[i].open.is_empty() {
+                continue;
+            }
+            let at = self.errors.len();
+            self.link_open_types(i, true);
+            self.link_open_types(i, false);
+            let found: Vec<TypeError> = self.errors.drain(at..).collect();
+            self.gradual.copy_errors.extend(found.into_iter().map(|e| (i, e)));
+        }
+        self.propagate_constraints();
+        snapshot(self) != before
+    }
+
+    /// Once no copy is left to check, nothing can settle a renaming copy's
+    /// open type to a name only one side has, so a pair still open on both
+    /// sides becomes one variable and defaults as one: an unsuffixed literal
+    /// gets the same type in the caller and the copy.
+    fn join_open_types(&mut self) {
+        for i in 0..self.gradual.copies.len() {
+            let c = &self.gradual.copies[i];
+            let (open, span) = (c.open.clone(), c.call);
+            for (outer, inner) in open {
+                let (o, n) = (self.ctx.apply(&outer), self.ctx.apply(&inner));
+                if matches!((&o, &n), (Type::Var(_), Type::Var(_))) {
+                    if let Err(e) = self.unify(&o, &n, span) {
+                        self.gradual.copy_errors.push((i, e));
+                    }
+                }
             }
         }
     }
