@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // Compile Error: a closure that captured a `[T]` parameter carries the
 // caller's elements, which the caller lent only for the call
-// (type.arrays/AR4). A closure over a plain parameter is fine: that value
-// is the caller's to hand on.
+// (type.arrays/AR4). A closure over a taken `Vec` is fine: the function
+// owns it and can hand it on.
 
 import thread.Thread
 
@@ -21,7 +21,7 @@ func sent(s: [i64]) {
     println(rx.receive()!())
 }
 
-func plain(s: Vec<i64>) {
+func plain(take s: Vec<i64>) {
     let f = || s[0]
     Thread.spawn {
         println(f())

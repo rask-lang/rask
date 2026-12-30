@@ -6096,6 +6096,7 @@ impl<'a> MirLowerer<'a> {
                 deleting: param.is_deleting,
                 holds_rack: checked_param.as_ref().is_some_and(|t| ctx.type_defs.holds_rack(t)),
                 holds_view: checked_param.as_ref().is_some_and(|t| ctx.type_defs.holds_view(t)),
+                sequence: checked_param.as_ref().is_some_and(|t| ctx.type_defs.is_lang(t, rask_types::LangItem::Sequence) || ctx.type_defs.is_lang(t, rask_types::LangItem::SequenceMut)),
                 pointee: scalar_mutate.then(|| param_ty.clone()),
                 lent_by: None,
                 moves_here,

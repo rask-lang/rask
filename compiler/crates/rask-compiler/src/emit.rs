@@ -1298,7 +1298,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 }
                 Finding::PointedAtGiven { given, freed, holder, at } => (K::PointedAtGiven { given, freed, holder }, at),
                 Finding::PointedAtChanged { changed, holder, in_body, at } => (K::PointedAtChanged { changed, holder, in_body }, at),
-                Finding::OutlivesLimit { value, limit, limiter, into, caller, task, link, carried, at } => {
+                Finding::OutlivesLimit { value, limit, limiter, into, caller, away, link, carried, at } => {
                     let kind = if link {
                         K::LinkOutlivesRack {
                             link: value.unwrap_or_else(|| limit.clone()),
@@ -1313,12 +1313,11 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         K::ScopeLimitedClosureEscapes {
                             name: into.clone().or(value).unwrap_or_else(|| "<closure>".to_string()),
                             points_at: Some(limit),
-                            via: match (&into, caller) {
-                                _ if task => rask_mir::check::error::ClosureEscape::Task,
+                            via: away.unwrap_or(match (&into, caller) {
                                 (None, _) => rask_mir::check::error::ClosureEscape::Return,
                                 (Some(_), true) => rask_mir::check::error::ClosureEscape::Caller,
                                 (Some(_), false) => rask_mir::check::error::ClosureEscape::Block,
-                            },
+                            }),
                             limiter,
                         }
                     };

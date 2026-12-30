@@ -1166,7 +1166,7 @@ pub enum MovedWhen {
 }
 
 /// How a closure limited to a variable gets past it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClosureEscape {
     /// A `return`, past every variable of the frame.
     Return,
@@ -1178,6 +1178,9 @@ pub enum ClosureEscape {
     /// Carried by a task whose handle leaves its block, or sent on a channel:
     /// another task may run it after this frame is gone (CV3, conc.async/S5).
     Task,
+    /// Passed to a parameter declared `take`: the callee keeps it and may
+    /// send it anywhere, past this frame.
+    Taken,
 }
 
 /// What the variable limiting a closure is to this frame.

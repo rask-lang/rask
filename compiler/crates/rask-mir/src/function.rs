@@ -1034,6 +1034,11 @@ pub struct DeclaredParam {
     /// Its declared type is or holds a `[T]`, however deep: what the caller
     /// handed in points into the caller's variables (type.arrays/AR4).
     pub holds_view: bool,
+    /// Its declared type is a `Sequence`: taken, it's the chain the function
+    /// drives, limited to what it walks (type.sequence/SEQ12), not a closure
+    /// it may keep anywhere. MIR types the two alike, so the checker's answer
+    /// rides here.
+    pub sequence: bool,
     /// What a `mutate` parameter passed by pointer points at: its local is
     /// a `Ptr`, and this is the type the program wrote (`mutate s: Rack<T>`).
     pub pointee: Option<MirType>,

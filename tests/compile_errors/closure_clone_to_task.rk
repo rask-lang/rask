@@ -5,7 +5,8 @@
 // `g` stays in its frame, so it points at `w` instead of carrying it, and a
 // clone points there too. A task that leaves its block, or a channel, takes
 // the clone past the frame: the other task called it after `w` was freed and
-// read garbage (#3015). Moving `g` itself is fine: then it carries `w`.
+// read garbage (#3015). A `take` parameter may do the same with it (#3072).
+// Moving `g` itself is fine: then it carries `w`.
 
 import async.Channel
 import thread.Thread
@@ -54,6 +55,35 @@ func returned_holder() -> Holder {
     println("{g()}")
     // ERROR: E0862 — the clone points at `w` too
     return h.clone()
+}
+
+// A clone handed to a parameter that takes it: the callee may keep it
+// anywhere, here in a detached task (#3072).
+func handed() {
+    let w: Vec<i64> = Vec.from([7, 8, 9])
+    let g = || w[0]
+    // ERROR: E0862 — `taken` keeps the clone, which points at `w`
+    taken(g.clone())
+    println("{g()}")
+}
+
+// A clone of a lent closure handed on the same way.
+func lent_handed(f: func() -> i64) {
+    // ERROR: E0862 — `taken` keeps the clone past the call `f` is lent for
+    taken(f.clone())
+}
+
+// OK: a callee that hands what it takes back keeps it in its result, which
+// is checked where it goes.
+func wrap(take f: func() -> i64) -> Holder {
+    return Holder(cb: f)
+}
+
+func wrapped() {
+    let w: Vec<i64> = Vec.from([7, 8, 9])
+    let g = || w[0]
+    let h = wrap(g.clone())
+    println("{(h.cb)()} {g()}")
 }
 
 // OK: the closure itself moves in and carries `w`.
@@ -106,4 +136,14 @@ func main() {
     println("{(returned_holder().cb)()}")
     copied(6)
     from_vec()
+    handed()
+    lent_handed(|| 7)
+    wrapped()
+    handed_itself()
+}
+
+// OK: the closure itself goes to the callee and carries `w`.
+func handed_itself() {
+    let w: Vec<i64> = Vec.from([7, 8, 9])
+    taken(|| w[0])
 }

@@ -2388,6 +2388,23 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_why("a closure that stays in its frame points at what it captured instead of carrying it, and a clone of it points there too. A task that leaves its block, or a channel, takes it past that frame (CV2, CV3, conc.async/S5)")
             }
 
+            ScopeLimitedClosureEscapes { name, points_at: Some(local), via: ClosureEscape::Taken, limiter } => {
+                let shown = if name == "<closure>" { "this argument".to_string() } else { format!("`{name}`") };
+                let whose = match limiter {
+                    Limiter::Own => format!("`{local}` dies with this frame"),
+                    Limiter::Lent | Limiter::LentClosure => format!("`{local}` is the caller's, lent only for this call"),
+                };
+                let fix = match limiter {
+                    Limiter::Own => format!("pass the closure itself instead of a clone, so it carries `{local}`; or declare the parameter borrowed so the callee can't keep it"),
+                    Limiter::Lent | Limiter::LentClosure => format!("take `{local}` (`take {local}: ...`) and pass it on; or declare the parameter borrowed so the callee can't keep it"),
+                };
+                Diagnostic::error(format!("{shown} goes to a parameter that takes it but points at `{local}`"))
+                    .with_code("E0862")
+                    .with_primary(self.span, format!("the callee keeps what it takes and may hold it after `{local}` is gone; {whose}"))
+                    .with_fix(fix)
+                    .with_why("a closure that stays in its frame points at what it captured instead of carrying it, and a clone of it points there too. A `take` parameter may keep it anywhere, another task included (CV2, CV3)")
+            }
+
             ScopeLimitedClosureEscapes { name, points_at: Some(local), via: ClosureEscape::Block, .. } => {
                 let shown = if name == "<closure>" { "this closure".to_string() } else { format!("the closure in `{name}`") };
                 Diagnostic::error(format!("{shown} outlives `{local}`, which it points at"))

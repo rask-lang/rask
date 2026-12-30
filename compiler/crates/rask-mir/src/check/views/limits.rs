@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use rask_ast::ty::ParamMode;
 
 use super::Frame;
-use crate::check::error::Limiter;
+use crate::check::error::{ClosureEscape, Limiter};
 use crate::check::{keeps_arg, Finding, Modes};
 use crate::{LocalId, MirOperand, MirRValue, MirStmtKind, MirTerminatorKind, MirType};
 
@@ -592,19 +592,37 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
             // this frame or its caller holds is gone, so it can't point at
             // any of it (mem.closures/CV3, conc.async/S5). `g` moved in
             // carries what it captured; `g.clone()` points where `g` does.
-            let crossing: Vec<LocalId> = match &stmt.kind {
+            // A declared function that takes an argument may do the same with
+            // it, and nothing at the call says it won't. One that can hand it
+            // back keeps it in its result, which inherits its limits; one that
+            // stores it in a `mutate` argument keeps it where the store check
+            // below looks. A taken `Sequence` is the chain the callee drives,
+            // limited to what it walks (type.sequence/SEQ12).
+            let crossing: Vec<(LocalId, ClosureEscape)> = match &stmt.kind {
                 MirStmtKind::ClosureCreate { dst, captures, .. } if carrying.contains(dst) => {
-                    captures.iter().map(|c| c.local_id).collect()
+                    captures.iter().map(|c| (c.local_id, ClosureEscape::Task)).collect()
                 }
                 MirStmtKind::Call { func: callee, args, .. } if callee.effects().crosses_task => args
                     .iter()
                     .enumerate()
                     .filter(|(j, _)| keeps_arg(modes, callee, *j))
                     .filter_map(|(_, a)| crate::analysis::uses::operand_local(a))
+                    .map(|a| (a, ClosureEscape::Task))
                     .collect(),
+                MirStmtKind::Call { dst, func: callee, args } if callee.shape.is_none() && !dst.is_some_and(|d| may_hold(ty_of(d))) => {
+                    let stored: Vec<LocalId> = call_stores(callee, args).into_iter().map(|(_, v)| v).collect();
+                    args.iter()
+                        .enumerate()
+                        .filter(|(j, _)| modes.of(callee).is_some_and(|m| m.get(*j) == Some(&ParamMode::Take)))
+                        .filter(|(j, _)| !modes.sequence(callee, *j))
+                        .filter_map(|(_, a)| crate::analysis::uses::operand_local(a))
+                        .filter(|a| !stored.contains(a))
+                        .map(|a| (a, ClosureEscape::Taken))
+                        .collect()
+                }
                 _ => Vec::new(),
             };
-            for value in crossing {
+            for (value, away) in crossing {
                 let named_as = root(value);
                 for (limit, link, _, _) in of(&state.limits, value) {
                     // A lent value the task names is E0982's; a Copy value
@@ -618,7 +636,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                         limiter: limiter(limit),
                         into: None,
                         caller: false,
-                        task: true,
+                        away: Some(away),
                         link: false,
                         carried: false,
                         at: stmt.span,
@@ -659,7 +677,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                             limiter: limiter(limit),
                             into: frame.name_of(target),
                             caller: lent && !link,
-                            task: false,
+                            away: None,
                             link,
                             carried: link && ty_of(value).and_then(can_hold) != Some(true),
                             at: stmt.span,
@@ -688,7 +706,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 limiter: limiter(limit),
                 into: None,
                 caller: false,
-                task: false,
+                away: None,
                 link,
                 carried: link && ty_of(*v).and_then(can_hold) != Some(true),
                 at: b.terminator.span,
