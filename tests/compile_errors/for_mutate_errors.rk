@@ -98,6 +98,17 @@ func test_grow_walked_map() {
     }
 }
 
+// A destructured `for mutate` name sits in the element itself (#2942), so
+// moving its owned part out would leave the element holding freed memory.
+
+func test_move_out_of_tuple_name() {
+    mut v = Vec.from([(1, Vec.from([1, 2, 3])), (2, Vec.from([4]))])
+    mut keep: Vec<Vec<i64>> = Vec.new()
+    for mutate (a, b) in v {
+        keep.push(b)    // ERROR: give away a part of the element [E0815]
+    }
+}
+
 func main() {
     test_structural_mutation()
     test_take_item()
@@ -106,4 +117,5 @@ func main() {
     test_grow_around_array()
     test_give_away_walked()
     test_grow_walked_map()
+    test_move_out_of_tuple_name()
 }

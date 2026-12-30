@@ -398,10 +398,13 @@ impl TypeChecker {
         // both names as the header wrote them (`conformance_method_name`):
         // `Duration`, not the `Duration#57` a program type sharing a stdlib
         // type's name is minted.
+        // Whether the method is filed with a right-hand side depends on
+        // which operator it is, not on what `applied`'s name resolves to
+        // here: a program's own `interface Sub` would answer to that name.
+        let Some(interface_base) = operator_interface(method) else { return PairOutcome::NotAnOperator };
         let self_name = self.types.written_type_name(self_id);
-        let applied_base = self.types.interface_name(applied);
         let written_rhs = applied.args().first().and_then(|a| self.types.written_arg_name(a));
-        let rhs = rask_stdlib::operators::filed_rhs(&self_name, &applied_base, written_rhs.as_deref());
+        let rhs = rask_stdlib::operators::filed_rhs(&self_name, interface_base, written_rhs.as_deref());
         let filed = rhs
             .as_ref()
             .map(|r| format!("{}${}", method, r))

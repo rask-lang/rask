@@ -4875,8 +4875,8 @@ impl TypeChecker {
             let recv_copy = call
                 .receiver
                 .name()
-                .and_then(|n| self.lookup_local(n))
-                .map(|t| self.resolve_named(&self.ctx.apply(&t)))
+                .and_then(|n| call.roots.get(n))
+                .map(|t| self.resolve_named(&self.ctx.apply(t)))
                 .is_some_and(|t| matches!(t, Type::Var(_)) || self.types.is_copy_in_scope(&t));
             if let (Some(mode @ (rask_types::SelfParam::Value | rask_types::SelfParam::Mutate)), false) = (recv_mode, recv_copy) {
                 let mut args = vec![CallArg {
@@ -4894,9 +4894,9 @@ impl TypeChecker {
                     is_link: false,
                 })];
                 with_recv.extend(params);
-                self.check_overlapping_argument_borrows(&call.callee, &args, &with_recv);
+                self.check_overlapping_argument_borrows(&call.callee, &args, &with_recv, &call.roots);
             } else {
-                self.check_overlapping_argument_borrows(&call.callee, &call.args, &params);
+                self.check_overlapping_argument_borrows(&call.callee, &call.args, &params, &call.roots);
             }
         }
     }
@@ -5015,7 +5015,8 @@ impl TypeChecker {
             }
         }
         self.check_arg_modes(callee_name, args, params);
-        self.check_overlapping_argument_borrows(callee_name, args, params);
+        let roots = self.root_types(args.iter().map(|a| &a.expr));
+        self.check_overlapping_argument_borrows(callee_name, args, params, &roots);
     }
 
     /// Each argument's marker against its parameter's mode. Whether a `mutate` argument names a
@@ -5114,6 +5115,7 @@ impl TypeChecker {
         callee: &str,
         args: &[CallArg],
         params: &[Option<CallParam>],
+        roots: &std::collections::HashMap<String, Type>,
     ) {
         // (path, writes, span) for every argument that names a place.
         let mut places: Vec<(Vec<String>, bool, Span)> = Vec::new();
@@ -5143,7 +5145,7 @@ impl TypeChecker {
                     // after `let b = a`, `a.v` and `b.v` are one field.
                     let loose = |p: &Vec<String>| {
                         let mut p = p.clone();
-                        if let Some(node) = self.link_node(&p[0]) {
+                        if let Some(node) = self.link_node(roots, &p[0]) {
                             p[0] = format!("@{node}");
                         }
                         p
@@ -5152,6 +5154,10 @@ impl TypeChecker {
                         continue;
                     }
                 } else if !paths_overlap(path, other) {
+                    continue;
+                } else if path.len() != other.len() && self.link_node(roots, &path[0]).is_some() && path.len().min(other.len()) == 1 {
+                    // `a.kids.push(a)` hands over the link `a` while writing
+                    // a field of its node, which lives in the rack, not in `a`.
                     continue;
                 }
                 let (write_path, read_path) = if *writes {
@@ -5171,10 +5177,17 @@ impl TypeChecker {
     }
 
     /// The node type a local of type `Link<T>` points at, for comparing.
-    fn link_node(&self, name: &str) -> Option<String> {
-        let ty = self.lookup_local(name)?;
-        let ty = self.resolve_named(&self.ctx.apply(&ty));
+    fn link_node(&self, roots: &std::collections::HashMap<String, Type>, name: &str) -> Option<String> {
+        let ty = self.resolve_named(&self.ctx.apply(roots.get(name)?));
         Some(self.link_node_type(&ty)?.to_string())
+    }
+
+    /// The type of each local these expressions are rooted in.
+    fn root_types<'e>(&self, exprs: impl Iterator<Item = &'e Expr>) -> std::collections::HashMap<String, Type> {
+        exprs
+            .filter_map(|e| Self::root_ident_name(e))
+            .filter_map(|n| Some((n.clone(), self.lookup_local(&n)?)))
+            .collect()
     }
 
     /// The place an expression names, as a root plus field chain: `p.pos.x` is
@@ -5927,6 +5940,7 @@ impl TypeChecker {
             receiver: object.clone(),
             args: args.to_vec(),
             targets: args.iter().map(|a| self.mutate_target_of(&a.expr)).collect(),
+            roots: self.root_types(std::iter::once(object).chain(args.iter().map(|a| &a.expr))),
         });
         self.note_arg_labels(call_id, written, args, span);
         // A module (`os.args()`, `cli.Parser.new(…)`) or a package
@@ -6082,7 +6096,23 @@ impl TypeChecker {
                 if self.lookup_local(name).is_none() =>
             {
                 let id = *id;
-                self.static_receiver(id, object.written_type_args(), object.span)
+                // Arguments written after a method that has none of its own
+                // spell the type's: `Bag.new<i64>()` is `Bag<i64>.new()`, as
+                // `Vec.new<i64>()` is. Left to the method, they bound nothing
+                // and the receiver's `T` stayed open (#2935).
+                let spelled_after = type_args.filter(|_| {
+                    object.written_type_args().is_empty()
+                        && !self.declared_type_params(id).is_empty()
+                        && self.method_takes_no_type_params(id, method)
+                });
+                let written = match spelled_after {
+                    Some(after) => {
+                        self.written_method_type_args.remove(&call_id);
+                        after
+                    }
+                    None => object.written_type_args(),
+                };
+                self.static_receiver(id, written, object.span)
                     .unwrap_or(obj_ty)
             }
             _ => obj_ty,
@@ -9522,6 +9552,11 @@ impl TypeChecker {
             Type::Var(_) | Type::Error | Type::Never => ContainerElem::Deferred,
             // A name with no arguments carries no element type; the body pins it.
             Type::UnresolvedNamed(_) => ContainerElem::Deferred,
+            // A `Heap<C>` is walked through its payload, written `*hp`. The
+            // loop took it for a user generic and ran zero times over a
+            // `Heap<Vec<i64>>`, or crashed lowering over a `Heap<Rack<N>>`
+            // (#2892). Method calls don't see through a box either.
+            _ if ty.heap_payload().is_some() => ContainerElem::NotIterable,
             Type::Generic { .. } | Type::UnresolvedGeneric { .. } => {
                 // Each of these yields its first argument, and each arrives in
                 // either spelling: written (`UnresolvedGeneric`) or resolved to
@@ -9561,8 +9596,14 @@ impl TypeChecker {
                     // died in lowering with a type error about the element
                     // (#1067).
                     _ if self.channel_element_type(ty).is_some() => ContainerElem::NotIterable,
-                    // A user generic may implement the iterator protocol, and
-                    // its element type isn't readable from here.
+                    // A program's own generic type has nothing to walk: there
+                    // is no iterator interface to implement (type.sequence),
+                    // only methods that return a `Sequence<T>`. Left to the
+                    // body, `for x in bag` passed the checker and crashed
+                    // lowering (#2893).
+                    _ if matches!(ty, Type::Generic { base, .. } if !self.types.declared_in_stdlib(*base)) => {
+                        ContainerElem::NotIterable
+                    }
                     _ => ContainerElem::Deferred,
                 }
             }
@@ -9944,8 +9985,7 @@ pub(super) enum ContainerElem {
     /// The element type, read off the container.
     Known(Type),
     /// A container whose element type isn't readable here but which the body
-    /// legitimately pins — a bare `Range`, a type variable, a user generic that
-    /// may implement the iterator protocol.
+    /// legitimately pins — a bare `Range` or a type variable.
     Deferred,
     /// Resolved to something no `for` loop can walk.
     NotIterable,
@@ -10299,6 +10339,10 @@ pub(super) struct PendingMethodArgs {
     /// What a write through each argument would land in, `None` for an
     /// argument that names no binding.
     pub(super) targets: Vec<Option<super::PendingMutation>>,
+    /// The types of the locals the receiver and arguments are rooted in,
+    /// read where the call was written: the check runs after their scope
+    /// has closed.
+    pub(super) roots: std::collections::HashMap<String, Type>,
 }
 
 impl TypeChecker {

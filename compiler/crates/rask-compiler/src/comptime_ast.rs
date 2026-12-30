@@ -112,11 +112,7 @@ pub(crate) fn fold_on_ast(
 
     let records = rask_mono::NodeRecords::from_typed(typed);
     let type_names: HashMap<rask_types::TypeId, String> = typed.types.type_name_map();
-    // Nominal types are what they wrap (`type Cents = i64` is an i64), the
-    // same view lowering takes, so a folded one is written as its value.
-    let nominals = crate::emit::nominal_underlying(typed);
-    let ctx = rask_mir::lower::MirContext::new(typed, &mono.struct_layouts, &mono.enum_layouts, &records, &type_names)
-        .with_nominal_underlying(&nominals);
+    let ctx = rask_mir::lower::MirContext::new(typed, &mono.struct_layouts, &mono.enum_layouts, &records, &type_names);
 
     let mut fold = Fold { interp, typed, mono, ctx: &ctx, folded: Folded::default(), diags: Vec::new() };
     let comptime_fns = comptime_fn_decls(decls);

@@ -956,8 +956,8 @@ pub enum TypeError {
     #[error("`{found}` can't be iterated")]
     NotIterable {
         found: Type,
-        /// A channel end: asked for its next value, not walked.
-        channel_end: bool,
+        /// What the source is, for the fix: its shape decides what to write.
+        shape: NotIterableShape,
         span: Span,
     },
     #[error("{operation} requires `unsafe` block")]
@@ -3123,4 +3123,16 @@ pub enum ArrayViewWriteKind {
     With,
     /// `func f(take s: [T])`.
     TakeParam,
+}
+
+/// What a `for` loop was handed instead of something it can walk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotIterableShape {
+    /// A plain value, a number or a program's own type.
+    Value,
+    /// A channel end: asked for its next value, not walked.
+    ChannelEnd,
+    /// A `Heap<C>`: the loop walks the payload, named with `*`. `source`
+    /// is the loop's source as written (`hp`, `b.h`), when it's a path.
+    Heap { source: Option<String> },
 }

@@ -757,6 +757,19 @@ void        rask_panic_forced_error_at(const char *file, int32_t line, int32_t c
 void        rask_string_debug(RaskStr *out, const RaskStr *s);
 void        rask_char_debug(RaskStr *out, int32_t codepoint);
 
+// `{:debug}` of anything holding a struct or enum. The text is written into a
+// sink in order; a nested struct or enum is held back as its renderer, a copy
+// of its bytes and its link count, and `rask_debug_close` renders those in a
+// loop, one level at a time. A value as deep as a long list then renders
+// without a native frame per level (#2921). The renderer is
+// `void render(const void *value, int64_t links, RaskDebugSink *sink)`.
+typedef struct RaskDebugSink RaskDebugSink;
+RaskDebugSink *rask_debug_open(void);
+void        rask_debug_text(RaskDebugSink *sink, const RaskStr *text);
+void        rask_debug_defer(RaskDebugSink *sink, void *render, const void *value,
+                             int64_t size, int64_t links);
+void        rask_debug_close(RaskStr *out, RaskDebugSink *sink);
+
 // ─── Path ────────────────────────────────────────────────────
 // Filesystem path operations. Path is stored as a plain RaskStr.
 // Option-returning methods return NULL (None) or pointer to
@@ -1130,6 +1143,16 @@ int32_t     rask_libc_unlink(const char *path);
 int32_t     rask_libc_mkdir(const char *path, uint32_t mode);
 int32_t     rask_libc_access(const char *path, int32_t mode);
 void       *rask_libc_fopen(const char *path, const char *mode);
+int32_t     rask_libc_fclose(void *f);
+int32_t     rask_libc_ferror(void *f);
+size_t      rask_libc_fread(void *ptr, size_t size, size_t count, void *f);
+size_t      rask_libc_fwrite(const void *ptr, size_t size, size_t count, void *f);
+int32_t     rask_libc_fseek(void *f, int64_t offset, int32_t whence);
+int64_t     rask_libc_ftell(void *f);
+size_t      rask_libc_strlen(const char *s);
+char       *rask_libc_getcwd(char *buf, size_t size);
+char       *rask_libc_getenv(const char *name);
+char       *rask_libc_realpath(const char *path, char *resolved);
 void       *rask_libc_opendir(const char *path);
 const char *rask_libc_readdir(void *dir);
 int32_t     rask_libc_closedir(void *dir);
@@ -1479,6 +1502,10 @@ void rask_test_expect_fail(void);
 // left the literal out. `site` names the call for the runner.
 void rask_test_expect_text(const RaskStr *actual, const RaskStr *expected,
                            int64_t written, int64_t site);
+// The test a `check` on this thread counts against: the running one, or 0
+// outside a test. A spawned task carries the run of whoever spawned it, so a
+// thread a test left running can't fail the next one.
+int64_t rask_test_run_here(void);
 void rask_bench_run(void (*fn)(void), const char *name);
 void rask_test_json_escaped(const char *s);
 
@@ -1649,6 +1676,9 @@ int64_t   rask_task_id(RaskTask *t);
 // What `cancelled()` reads on this thread. A green worker sets it around each
 // fiber it runs.
 void      rask_task_set_current(RaskTask *t);
+// The test run the running task was spawned in (`rask_test_run_here`), or -1
+// on a thread that isn't running a task.
+int64_t   rask_task_test_run(void);
 // Run a body on the calling thread, catching its panic, then finish the task.
 void      rask_task_run_body(RaskTask *t, RaskTaskFn func, void *env);
 

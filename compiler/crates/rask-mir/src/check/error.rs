@@ -47,6 +47,7 @@ pub enum MoveReason {
     /// A `Link<T>` into a rack moved into a container, which then freed an
     /// element taken out at an index or key that may be the rack's.
     LinkElementFreed,
+    LinkOwnerDeleted,
     /// A `Link<T>` moved into another name the ordinary way. Nothing was deleted —
     /// links are affine among locals so that two names for one node can't drift
     /// apart, and this is that rule firing, not a use after free.
@@ -59,7 +60,7 @@ pub enum MoveReason {
 impl MoveReason {
     /// The value is a `Link<T>` that died without moving: E0328, not E0300.
     pub fn ends_link(&self) -> bool {
-        matches!(self, Self::LinkDeleted | Self::LinkRevoked(_) | Self::LinkRackLeft | Self::LinkRackFreed | Self::LinkRackOutOfScope | Self::LinkElementFreed)
+        matches!(self, Self::LinkDeleted | Self::LinkRevoked(_) | Self::LinkRackLeft | Self::LinkRackFreed | Self::LinkRackOutOfScope | Self::LinkElementFreed | Self::LinkOwnerDeleted)
     }
 }
 
@@ -1064,6 +1065,8 @@ pub enum KeptWhole {
     /// What a `Heap` holds, a value that has to be consumed: `ty` names it.
     /// Nothing takes it back out of the box (mem.heap), so it can't be used up.
     HeapResource { ty: String },
+    /// A node a link reaches: the rack owns it for its whole life.
+    Node,
     /// Anything else this frame doesn't own outright.
     Other,
 }

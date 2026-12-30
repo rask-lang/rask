@@ -729,12 +729,8 @@ impl TypeTable {
     }
 
     /// Does a program declaration of `name` share it with a stdlib type?
-    ///
-    /// An interface is left out: `interface_symbol` names those, and only
-    /// where a type is written as `any I`.
     fn shadows_stdlib_type(&self, name: &str, def: &TypeDef) -> bool {
-        !matches!(def, TypeDef::Interface { .. } | TypeDef::Primitive { .. })
-            && self.stdlib_type_names.contains_key(name)
+        !matches!(def, TypeDef::Primitive { .. }) && self.stdlib_type_names.contains_key(name)
     }
 
     /// Hand each written name back to the stdlib once checking is done
@@ -1745,19 +1741,14 @@ impl TypeTable {
     /// The name an interface goes by after checking, in the backends' tables
     /// and in vtable symbols: one per declaration.
     ///
-    /// The plain name, except for an interface whose name another type held
-    /// when it was registered (`type_name`), or a program interface that
-    /// shadows one the stdlib declares. Those get their `TypeId` attached, so `any Writer` in
-    /// the program and `any Writer` in `io.copy`'s signature reach different
-    /// method lists and different vtables (#1426).
+    /// Its `type_name`: a program interface named like a stdlib one has its
+    /// `TypeId` attached, so `any Writer` in the program and `any Writer` in
+    /// `io.copy`'s signature reach different method lists and different
+    /// vtables (#1426).
     pub fn interface_symbol(&self, name: &str, decl: Option<TypeId>) -> String {
         match decl {
-            // A declaration whose name was taken when it was registered
-            // already has a symbol; `name` may be its written name or that
-            // symbol.
-            Some(id) if self.own_symbols.contains(&id) => self.type_name(id),
-            Some(id) if self.shadows_stdlib_interface(name, id) => Self::symbol_of(name, id),
-            _ => name.to_string(),
+            Some(id) => self.type_name(id),
+            None => name.to_string(),
         }
     }
 
@@ -1770,14 +1761,6 @@ impl TypeTable {
     pub fn interface_is_local(&self, symbol: &str) -> bool {
         self.interface_of_symbol(symbol)
             .is_some_and(|id| matches!(self.get(id), Some(TypeDef::Interface { local: true, .. })))
-    }
-
-    /// Is `id` a declaration of `name` other than the stdlib's interface of
-    /// that name?
-    fn shadows_stdlib_interface(&self, name: &str, id: TypeId) -> bool {
-        self.stdlib_type_names
-            .get(name)
-            .is_some_and(|std| *std != id && matches!(self.get(*std), Some(TypeDef::Interface { .. })))
     }
 
     /// Every declared interface with its id.
