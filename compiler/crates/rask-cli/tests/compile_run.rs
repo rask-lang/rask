@@ -957,6 +957,29 @@ fn a_bad_escape_is_the_only_error() {
     assert!(out.contains("error[E0003]"), "{out}");
 }
 
+/// A refused hand-on of a borrowed part is one error: the value went on,
+/// wrongly, so the leak checks don't also ask for the drop (#2542).
+#[test]
+fn a_refused_hand_on_is_not_also_a_leak() {
+    let (failed, out) = compile_error_output("refused_hand_on_not_leaked.rk");
+    assert!(failed, "{out}");
+    assert_eq!(out.matches("error[").count(), 2, "{out}");
+    assert!(out.contains("error[E0899]") && out.contains("error[E0835]"), "{out}");
+}
+
+/// The capture clash names the holder the code goes on to use, the same one
+/// every run: it was picked in hash order, so `run` and `s2` alternated
+/// (#2606). Hash order changes per process, so check several runs.
+#[test]
+fn a_capture_clash_names_the_holder_used_later() {
+    for _ in 0..6 {
+        let (failed, out) = compile_error_output("sequence_holds_mutate_receiver.rk");
+        assert!(failed, "{out}");
+        assert!(out.contains("captured for writing by `run`"), "{out}");
+        assert!(!out.contains("captured for writing by `s2`"), "{out}");
+    }
+}
+
 /// A generic written out per instance reports a mistake every instance
 /// makes once, naming the instances (#2812).
 #[test]
@@ -8769,13 +8792,14 @@ fn error_closure_consumes_borrowed_capture() {
 }
 
 // The carrying side of the same rule: a returned closure and one a `take`
-// keeps (#1318). Each consumption is one E0891 or E0907, and the legal shapes
+// keeps (#1318), and one that gives away a variant's payload (#2396). Each
+// consumption is one E0891 or E0907, and the legal shapes
 // beside them stay clean.
 #[test]
 fn error_carrying_closure_consumes_capture() {
     let (failed, out) = compile_error_output("closure_consumes_capture.rk");
     assert!(failed, "{}", out);
-    assert_eq!(out.matches("error[E0891]").count(), 3, "{}", out);
+    assert_eq!(out.matches("error[E0891]").count(), 4, "{}", out);
     assert_eq!(out.matches("error[E0907]").count(), 1, "{}", out);
     assert!(out.contains("`b.clone()`"), "a non-linear capture can offer a copy: {}", out);
 }

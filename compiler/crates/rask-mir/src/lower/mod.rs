@@ -2771,6 +2771,7 @@ pub(super) struct FreeVar {
     pub read: Option<rask_ast::NodeId>,
 }
 
+#[derive(Clone)]
 pub(crate) struct SavedName {
     name: String,
     local: Option<(LocalId, MirType)>,
@@ -2857,13 +2858,19 @@ pub struct MirLowerer<'a> {
     /// place (`BindPlace`). A whole-value write to one replaces what the
     /// storage holds, so the old value is released there.
     pub(crate) addressed_locals: std::collections::HashSet<LocalId>,
-    /// The variable the innermost `match` being lowered reads, when its
-    /// scrutinee is one: the scrutinee's node, the name, and its local. An
-    /// arm binding the whole value takes it from there (`lower_arm_body`).
     /// A guarded whole-name arm's view of the scrutinee, by arm pattern:
     /// what its guard reads before the arm binds the name (`bind_whole`).
     pub(crate) guard_views: HashMap<rask_ast::NodeId, (LocalId, MirType)>,
+    /// The variable the innermost `match` being lowered reads, when its
+    /// scrutinee is one: the scrutinee's node, the name, and its local. An
+    /// arm binding the whole value takes it from there (`lower_arm_body`).
     pub(crate) matched_var: Option<(rask_ast::NodeId, String, LocalId, MirType)>,
+    /// What the innermost `match`'s arm names meant before the match, put
+    /// back after each arm body (`lower_arm_body`). The name table is flat,
+    /// so an arm's binding otherwise outlived its arm: `Pick.B(p) => p`
+    /// left a parameter `p` naming the payload for the rest of the
+    /// function, and the next arm saw the previous arm's names (#2732).
+    pub(crate) arm_names: Option<Vec<SavedName>>,
     /// The `BindPlace` part of `addressed_locals`: storage a collection or a
     /// box owns. A closure written over one is given back there; a capture's
     /// old closure is the creating frame's to drop. For an element of a vector
@@ -5661,6 +5668,7 @@ impl<'a> MirLowerer<'a> {
             addressed_locals: std::collections::HashSet::new(),
             guard_views: HashMap::new(),
             matched_var: None,
+            arm_names: None,
             placed_locals: HashMap::new(),
             open_with_elements: Vec::new(),
             assign_loan: None,
@@ -7098,6 +7106,9 @@ impl<'a> MirLowerer<'a> {
                         },
                     }));
                     let field_checked = self.ctx.variant_payload_type(checked, name, j);
+                    if field_types.len() == 1 {
+                        self.note_sole_part(value, inner, field_checked.as_ref());
+                    }
                     self.emit_subpattern_test(
                         &MirOperand::Local(inner), &field_ty, field_checked.as_ref(), field_pat, fail,
                     )?;
@@ -7717,7 +7728,26 @@ impl<'a> MirLowerer<'a> {
                 self.walk_free_vars(name, bound, seen, free);
                 self.walk_free_vars(value, bound, seen, free);
             }
-            StmtKind::Discard { .. } => {}
+            // `discard v` spends the variable: the closure body must hold it
+            // to release it. Not captured, the body dropped nothing and the
+            // enclosing frame went on using `v` as if it were still there.
+            StmtKind::Discard { name, .. } => {
+                if bound.contains(name.as_str()) || seen.contains(name.as_str()) {
+                    return;
+                }
+                let Some((local_id, ty)) = self.locals.get(name) else { return };
+                if self.builder.is_const(*local_id) {
+                    return;
+                }
+                seen.insert(name.clone());
+                free.push(FreeVar {
+                    name: name.clone(),
+                    outer: *local_id,
+                    ty: ty.clone(),
+                    moves: self.ctx.move_cause(stmt.id),
+                    read: Some(stmt.id),
+                });
+            }
         }
     }
 }

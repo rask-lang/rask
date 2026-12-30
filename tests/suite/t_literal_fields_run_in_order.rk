@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A struct or variant literal evaluates its fields left to right and stores
+// each one as it goes. An early version of #2710's fix held plain fields
+// back until the first resource field, so `Pair(a: x, b: bump(mutate x))`
+// read `x` after `bump` changed it and printed `101 101`.
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+}
+
+struct Pair {
+    a: i64
+    b: i64
+}
+
+struct Named {
+    s: string
+    n: i64
+}
+
+struct Pack {
+    a: i64
+    c: Conn
+}
+
+struct Bag {
+    items: Vec<i64>
+}
+
+struct Two {
+    v: Vec<i64>
+    n: i64
+}
+
+enum Shape {
+    Both(a: i64, b: i64)
+    None
+}
+
+func bump(mutate x: i64) -> i64 {
+    x = x + 100
+    return x
+}
+
+func open_bumped(mutate x: i64) -> Conn {
+    x = x + 100
+    return Conn(id: x)
+}
+
+func finish(take p: Pack) -> i64 {
+    return p.a * 1000 + p.c.close()
+}
+
+func reset(mutate s: string) -> i64 {
+    s = "replaced"
+    return 7
+}
+
+func refill(mutate b: Bag) -> i64 {
+    b.items = Vec.from([9, 9, 9, 9, 9])
+    return 5
+}
+
+test "a plain field reads its value before a later field changes it" {
+    mut x = 1
+    let p = Pair(a: x, b: bump(mutate x))
+    assert p.a == 1
+    assert p.b == 101
+    mut s = "first {1 + 1}"
+    let named = Named(s: s, n: reset(mutate s))
+    assert named.s == "first 2"
+    assert s == "replaced"
+}
+
+test "the same in a variant and in a resource literal" {
+    mut y = 1
+    match Shape.Both(a: y, b: bump(mutate y)) {
+        Shape.Both(a, b) => assert a == 1 && b == 101
+        Shape.None => assert false
+    }
+    mut w = 1
+    assert finish(Pack(a: w, c: open_bumped(mutate w))) == 1101
+}
+
+test "a field moved out before a later field refills it" {
+    mut w = Bag(items: Vec.from([1, 2, 3]))
+    let t = Two(v: w.items, n: refill(mutate w))
+    assert t.v.len() == 3
+    assert t.v[0] == 1
+    assert t.n == 5
+    assert w.items.len() == 5
+}
