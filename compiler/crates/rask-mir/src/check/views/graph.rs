@@ -96,7 +96,7 @@ impl Edges {
     pub(super) fn holds_rack_at(&self, ty: &MirType, off: u32, len: u32) -> Option<bool> {
         match ty {
             MirType::Struct(id) => {
-                Some(self.fields.struct_racks(id.id).iter().any(|&(o, l)| o < off + len && off < o + l))
+                Some(self.fields.struct_racks(id.id).iter().any(|&(o, l)| o < off.saturating_add(len) && off < o.saturating_add(l)))
             }
             t if self.holds_rack(t) => Some(true),
             t if self.rack_free(t) => Some(false),

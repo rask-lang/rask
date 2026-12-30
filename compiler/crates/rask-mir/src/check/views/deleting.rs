@@ -24,7 +24,7 @@ use rask_ast::Span;
 use super::{Frame, Program};
 use crate::analysis::uses;
 use crate::check::{keeps_arg, EntryHolder, Finding, Modes, UnnamedDelete};
-use crate::{CaptureAccess, ContainerKind, LocalId, MirOperand, MirRValue, MirStmtKind, MirType};
+use crate::{CaptureAccess, ContainerKind, LocalId, MirConst, MirOperand, MirRValue, MirStmtKind, MirType};
 
 pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
     let func = frame.func;
@@ -53,6 +53,22 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     let identified = |l: LocalId| links.origin(l).is_some();
     let is_rack = |l: LocalId| matches!(ty(l), Some(MirType::Container(ContainerKind::Rack(_))));
     let holds_rack = |l: LocalId| ty(l).is_some_and(|t| program.edges.holds_rack(t));
+    // Does a field take hold racks? Its MIR type can't say for a bare `Vec`
+    // or `Map`; the checker's type of the field it came out of can.
+    let take_holds_rack = |d: LocalId, args: &[MirOperand]| {
+        holds_rack(d)
+            || !func.local_ty(d).is_some_and(|t| program.edges.rack_free(t))
+                && match args {
+                    [MirOperand::Local(a), MirOperand::Constant(MirConst::Int(n))] => {
+                        let r = super::taken_from(frame, *a, *n);
+                        match ty(r.root).and_then(|t| program.edges.holds_rack_at(t, r.off, r.len)) {
+                            Some(holds) => holds,
+                            None => func.declared_params.iter().any(|p| p.local == r.root && p.holds_rack),
+                        }
+                    }
+                    _ => false,
+                }
+    };
     // A rack moved out of a parameter's field (`let old = h.r`) is still
     // the caller's rack: the caller's links point into it. Freeing it or
     // sending it away deletes their nodes.
@@ -61,7 +77,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         .iter()
         .flat_map(|b| &b.statements)
         .filter_map(|s| match &s.kind {
-            MirStmtKind::Call { dst: Some(d), func: f, args } if f.is_native(crate::runtime_ops::FIELD_TAKE) && holds_rack(*d) => {
+            MirStmtKind::Call { dst: Some(d), func: f, args } if f.is_native(crate::runtime_ops::FIELD_TAKE) && take_holds_rack(*d, args) => {
                 Some((*d, undeclared(uses::operand_local(args.first()?)?)?))
             }
             _ => None,
@@ -148,7 +164,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             let dropped_by_hand = || {
                 func.blocks.iter().flat_map(|b| &b.statements).any(|s| matches!(s.kind, MirStmtKind::Drop { local } if links.root(local) == links.root(d)))
             };
-            if (holds_rack(d) || from_racks()) && links.stays_home(links.root(d)) && !(field_take && dropped_by_hand()) {
+            let holds = if field_take { taken.contains_key(&d) } else { holds_rack(d) || from_racks() };
+            let dies = if field_take { links.dies_here(links.root(d)) } else { links.stays_home(links.root(d)) };
+            if holds && dies && !(field_take && dropped_by_hand()) {
                 match frame.name_of(d).or_else(|| named_copy(d)) {
                     Some(name) => report(param, UnnamedDelete::LeftToDie(name)),
                     None => report(param.clone(), UnnamedDelete::Replaced(param)),
@@ -743,7 +761,19 @@ impl<'f> Links<'f> {
         self.stays(rack, true)
     }
 
+    /// Like `stays_home`, but moving it into a variable or local value this
+    /// body keeps home counts as staying, even one written over later
+    /// (`mut old = p.r` then `old = Vec.new()`). Whether it dies in the body, not whether
+    /// it is still alive: the write over `old` frees it.
+    pub(super) fn dies_here(&self, rack: LocalId) -> bool {
+        self.stays_within(rack, false, Some(0))
+    }
+
     fn stays(&self, rack: LocalId, whole: bool) -> bool {
+        self.stays_within(rack, whole, None)
+    }
+
+    fn stays_within(&self, rack: LocalId, whole: bool, follow: Option<u32>) -> bool {
         let func = self.frame.func;
         // The address a `mutate` argument is passed by (`&world`) counts as
         // the rack: its uses are checked like the rack's own.
@@ -761,14 +791,31 @@ impl<'f> Links<'f> {
             MirStmtKind::Drop { .. } | MirStmtKind::ScopeEnd { .. } => true,
             MirStmtKind::ZeroAggregate { .. } => true,
             // Written into: a value stored into a holder stays in it.
+            // Stored into a local value (`Holder(v: old)`): `dies_here`
+            // follows it there.
             MirStmtKind::Store { addr, value, .. } => {
                 ours(*addr) && uses::operand_local(value).is_none_or(|v| !ours(v))
+                    || follow.is_some_and(|depth| {
+                        let holder = self.frame.place(*addr).root;
+                        depth < 4
+                            && !ours(holder)
+                            && !func.params.iter().any(|p| p.id == holder)
+                            && self.stays_within(holder, whole, Some(depth + 1))
+                    })
             }
             MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(_) } => lent.contains(dst),
             // Which variant it is (`x?` on a popped `Rack<T>?`) moves nothing.
             MirStmtKind::Assign { rvalue: MirRValue::EnumTag { .. }, .. } => true,
+            // Into a parameter it goes back to the caller.
             MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(u)) } => {
-                whole || self.frame.copied_from.get(dst) == Some(u)
+                whole
+                    || self.frame.copied_from.get(dst) == Some(u)
+                    || follow.is_some_and(|depth| {
+                        depth < 4
+                            && !ours(*dst)
+                            && !func.params.iter().any(|p| p.id == *dst)
+                            && self.stays_within(*dst, whole, Some(depth + 1))
+                    })
             }
             // A part read out of a value that holds racks (`h.r.len()`)
             // leaves it home when the part does.

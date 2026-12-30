@@ -7,12 +7,36 @@ import memory.Rack
 
 struct Conn { fd: i64 }
 struct Pool { racks: Vec<Rack<Conn>>, spare: Vec<Rack<Conn>> }
+struct Holder { v: Vec<Rack<Conn>> }
 
 func swap_out(mutate p: Pool) {
     // ERROR: `old` holds the caller's racks and is freed at the end [E0329]
     mut old = p.racks
     p.racks = Vec.new()
     println("{old.len()}")
+}
+
+func take_spare(mutate p: Pool) {
+    // ERROR: the second field is the caller's racks too [E0329]
+    let old = p.spare
+    p.spare = Vec.new()
+    println("{old.len()}")
+}
+
+func write_over(mutate p: Pool) {
+    // ERROR: writing over `old` frees what it took [E0329]
+    mut old = p.racks
+    p.racks = Vec.new()
+    old = Vec.new()
+    println("{old.len()}")
+}
+
+func into_holder(mutate p: Pool) {
+    // ERROR: `h` dies at the end and takes the racks with it [E0329]
+    let old = p.racks
+    p.racks = Vec.new()
+    let h = Holder(v: old)
+    println("{h.v.len()}")
 }
 
 func put_back(mutate p: Pool) {
@@ -45,6 +69,9 @@ func main() {
     mut p = Pool(racks: Vec.new(), spare: Vec.new())
     p.racks.push(r)
     swap_out(mutate p)
+    take_spare(mutate p)
+    write_over(mutate p)
+    into_holder(mutate p)
     put_back(mutate p)
     to_spare(mutate p)
     let v = hand_out(mutate p)
