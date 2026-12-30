@@ -1601,7 +1601,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
             // element, and saying so again for the `clone` inside it adds
             // nothing.
             let mut copy_reported = false;
-            blame_instance(j, &mut path, &findings, &functions, &made_inside, &calls, &mut |chain, blamed, inst| {
+            blame_instance(j, &mut path, false, &findings, &functions, &made_inside, &calls, &mut |chain, blamed, inst| {
                 use rask_mir::check::Finding;
                 use rask_mir::check::error::OwnershipErrorKind as K;
                 let kind = match blamed {
@@ -1742,6 +1742,7 @@ fn moved_by_instance(finding: &rask_mir::check::Finding) -> bool {
 fn blame_instance<'f, I: Iterator<Item = (usize, Span)>>(
     j: usize,
     path: &mut Vec<usize>,
+    losses_named: bool,
     findings: &'f [Vec<rask_mir::check::Finding>],
     functions: &'f [rask_mir::MirFunction],
     made_inside: &HashMap<usize, Vec<usize>>,
@@ -1763,8 +1764,10 @@ fn blame_instance<'f, I: Iterator<Item = (usize, Span)>>(
             report(chain(path), Blamed::Finding(f), inst);
         }
     }
-    for loss in &inst.element_losses {
-        report(chain(path), Blamed::Element(loss), inst);
+    if !losses_named {
+        for loss in &inst.element_losses {
+            report(chain(path), Blamed::Element(loss), inst);
+        }
     }
     for take in &inst.plain_takes {
         report(chain(path), Blamed::Take(take), inst);
@@ -1775,12 +1778,15 @@ fn blame_instance<'f, I: Iterator<Item = (usize, Span)>>(
     for c in &inst.handle_copies {
         report(chain(path), Blamed::Copy(c), inst);
     }
-    for (k, _) in calls(j) {
+    // A call this body already loses elements at is that one mistake: the
+    // losses inside the callee (`delete_all`'s own `delete`) say it again.
+    for (k, at) in calls(j) {
         if path.contains(&k) {
             continue;
         }
+        let named = losses_named || inst.element_losses.iter().any(|l| l.at == at);
         path.push(k);
-        blame_instance(k, path, findings, functions, made_inside, calls, report);
+        blame_instance(k, path, named, findings, functions, made_inside, calls, report);
         path.pop();
     }
 }

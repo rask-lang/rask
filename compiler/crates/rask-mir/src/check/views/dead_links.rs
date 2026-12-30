@@ -1155,31 +1155,46 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         }
     }
 
-    // Where the rack a delete at `span` sits (variable, offset), and the
-    // link it names, as the local that link copies.
+    // A `delete` at `span` (a `take` hands the node back, so it isn't one):
+    // where its rack sits (variable, offset), and the link it names.
     let racks = Racks { params: &program.rack_params, flow: &program.rack_flow };
     let named_delete_at = |span: Span| -> Option<((LocalId, u32), LocalId)> {
         func.blocks.iter().flat_map(|b| &b.statements).filter(|s| s.span == span).find_map(|s| {
             let Some(Deletes::Named(victim)) = deletes(s, &program.deleting, &racks, modes, &is_link, &rack, &holds_rack) else {
                 return None;
             };
-            let MirStmtKind::Call { args, .. } = &s.kind else { return None };
+            let MirStmtKind::Call { func: f, args, .. } = &s.kind else { return None };
+            if f.moves_out() {
+                return None;
+            }
             let at = frame.place(args.first().and_then(uses::operand_local)?);
-            (!at.dynamic).then(|| ((known.root(at.root), at.off), known.root(victim)))
+            (!at.dynamic).then(|| ((known.root(at.root), at.off), victim))
         })
     };
-    // A second delete into the rack the first deleted from: the link it
-    // names was revoked as a possible second name for the first's node.
+    // The variable the source wrote for `l`: the nearest named local it copies.
+    let written_name = |mut l: LocalId| -> Option<String> {
+        for _ in 0..16 {
+            if let Some(n) = frame.name_of(l) {
+                return Some(n);
+            }
+            l = *frame.copied_from.get(&l)?;
+        }
+        None
+    };
+    // A second delete into the rack the first surely deleted from: the link
+    // it names was revoked as a possible second name for the first's node.
+    // After a delete on only some paths, `delete_all` would delete both on
+    // every path, so it isn't the fix.
     let both = |l: LocalId, used: Span, d: Death| -> Option<DeleteBoth> {
-        if d.how != LinkLoss::Revoked || d.through.is_some() {
+        if d.how != LinkLoss::Revoked || d.through.is_some() || d.maybe {
             return None;
         }
         let (rack_a, first) = named_delete_at(d.at)?;
         let (rack_b, second) = named_delete_at(used)?;
-        if rack_a != rack_b || first == second || second != known.root(l) {
+        if rack_a != rack_b || known.root(first) == known.root(second) || known.root(second) != known.root(l) {
             return None;
         }
-        Some(DeleteBoth { first: frame.name_of(first)? })
+        Some(DeleteBoth { first: written_name(first)? })
     };
 
     let mut found = Vec::new();

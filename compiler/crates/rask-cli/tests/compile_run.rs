@@ -2732,8 +2732,19 @@ fn rack_second_delete_suggests_delete_all() {
         out.contains("`a` may name the same node as `b`") && out.contains("`delete_all([a, b])`"),
         "the error names the first delete's link and offers `delete_all`: {out}"
     );
-    // Only the second delete gets the suggestion; a plain read doesn't.
+    // Only a second `delete` after a sure first `delete` gets it: not a
+    // plain read, a `take`, or a first delete on one path.
     assert_eq!(out.matches("delete_all([a, b])").count(), 1, "{out}");
+    assert!(out.contains("`delete_all([a2, b])`"), "names the variable the delete was given: {out}");
+    assert_eq!(out.matches("delete both with one call").count(), 2, "{out}");
+}
+
+#[test]
+fn generic_delete_all_of_resources_is_one_error() {
+    let (failed, out) = compile_error_output("generic_delete_all_resource.rk");
+    assert!(failed, "{out}");
+    assert_eq!(out.matches("E0849").count(), 1, "the stdlib's inner `delete` is the same mistake: {out}");
+    assert!(!out.contains("stdlib/memory.rk"), "{out}");
 }
 
 #[test]
@@ -5775,6 +5786,11 @@ fn panic_message(mode: &str, fixture: &str) -> String {
             if let Some(pos) = rest.find(": ") {
                 return rest[pos + 2..].to_string();
             }
+        }
+        // No location: the panic came from a stdlib body, which has no file
+        // to name (#2880).
+        if let Some(rest) = line.strip_prefix("panic: ") {
+            return rest.to_string();
         }
         if let Some(rest) = line.strip_prefix("error[R") {
             if let Some(pos) = rest.find("]: ") {

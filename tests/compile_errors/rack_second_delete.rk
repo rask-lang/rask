@@ -25,6 +25,33 @@ func one_dead_maybe(deleting r: Rack<Ent>, a: Link<Ent>, b: Link<Ent>) {
     }
 }
 
+// The error names the variable the delete was given, not what it copies.
+func copied_first(deleting r: Rack<Ent>, a: Link<Ent>, b: Link<Ent>) {
+    let a2 = a
+    r.delete(a2)
+    // ERROR: `b` may name the node `a2` named [E0328]
+    r.delete(b)
+}
+
+// A `take` hands the node back, so `delete_all` isn't offered: it would
+// throw away a node the body goes on to use.
+func take_then_delete(deleting r: Rack<Ent>, a: Link<Ent>, b: Link<Ent>) {
+    let n = r.take(a)
+    // ERROR: `b` may name the node `take` moved out [E0328]
+    r.delete(b)
+    println(n.hp)
+}
+
+// The first delete runs on one path only, so `delete_all` (which would
+// delete `a` on every path) isn't offered either.
+func delete_on_one_path(deleting r: Rack<Ent>, a: Link<Ent>, b: Link<Ent>, c: bool) {
+    if c {
+        r.delete(a)
+    }
+    // ERROR: `b` is dead on the path that deleted `a` [E0328]
+    r.delete(b)
+}
+
 // The fix: one call names both.
 func the_fix(deleting r: Rack<Ent>, a: Link<Ent>, b: Link<Ent>) {
     if b.hp <= 0 {
