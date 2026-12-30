@@ -173,7 +173,7 @@ The span→label layer is the `rask-annotate` crate. `rask annotate` (`rask-cli/
 | Inferred private signatures and receiver modes | Implemented, including drift when a copy is added, removed or retyped |
 | `moves x` at `take` calls and `take self` receivers | Implemented |
 | Carrying closure captures | Implemented |
-| `⟨pauses⟩`, review tier with a lock held and full tier elsewhere | Implemented for calls to a known function; a call through a closure value isn't seen |
+| `⟨pauses⟩`, review tier with a lock held and full tier elsewhere | Implemented for calls to a known function and for a function handed to a call by name; a call through a closure value isn't seen |
 | `[takes]` on consuming matches | Implemented |
 | The full-tier rows other than `[pure]` and `⟨pauses⟩` | Not implemented |
 

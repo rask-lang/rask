@@ -32,7 +32,8 @@ pub struct Inferred {
     pub runtime_only: HashSet<FuncName>,
     pub param_needs: ParamNeeds,
     pub calls: crate::CallGraph,
-    /// Calls whose callee can block (`crate::EffectReport::pausing_calls`).
+    /// Calls whose callee, or a function handed to it by name, can block
+    /// (`crate::EffectReport::pausing_calls`).
     pub pausing_calls: HashSet<rask_ast::NodeId>,
 }
 
@@ -600,6 +601,17 @@ fn classify_stmt(stmt: &Stmt, effects: &mut Effects, callees: &mut HashSet<Strin
     }
 }
 
+/// `apply(audit, k)`: a function handed to a call by name runs during that
+/// call as far as anyone reading it can tell, so the call can pause if the
+/// function can.
+fn record_handed_functions(call: rask_ast::NodeId, args: &[rask_ast::expr::CallArg], t: &Cx) {
+    for arg in args {
+        if let Some(name) = crate::function_ref(&arg.expr, t.targets, t.imports) {
+            t.sites.borrow_mut().push((call, name));
+        }
+    }
+}
+
 fn classify_expr(expr: &Expr, effects: &mut Effects, callees: &mut HashSet<String>, t: &Cx) {
     if let Some(name) = crate::function_ref(expr, t.targets, t.imports) {
         callees.insert(name);
@@ -610,6 +622,7 @@ fn classify_expr(expr: &Expr, effects: &mut Effects, callees: &mut HashSet<Strin
                 t.sites.borrow_mut().push((expr.id, name.clone()));
                 callees.insert(name);
             }
+            record_handed_functions(expr.id, args, t);
             classify_expr(func, effects, callees, t);
             for arg in args {
                 classify_expr(&arg.expr, effects, callees, t);
@@ -623,6 +636,7 @@ fn classify_expr(expr: &Expr, effects: &mut Effects, callees: &mut HashSet<Strin
                 if let Some(name) = crate::resolved_method(expr.id, t.targets) {
                     t.sites.borrow_mut().push((expr.id, name));
                 }
+                record_handed_functions(expr.id, args, t);
                 for name in crate::method_callees(expr.id, object, method, t.targets, t.imports) {
                     callees.insert(name);
                 }

@@ -152,9 +152,11 @@ pub fn annotate(decls: &[Decl], typed: &TypedProgram, effects: &EffectMap, pausi
         }
     }
     out.sort_by(|a, b| {
-        (a.span.file_id, a.span.start, a.kind, &a.text).cmp(&(b.span.file_id, b.span.start, b.kind, &b.text))
+        (a.span.file_id, a.span.start, a.kind, &a.text, a.tier).cmp(&(b.span.file_id, b.span.start, b.kind, &b.text, b.tier))
     });
-    // Copies of one untyped function share their body's spans.
+    // Copies of one untyped function share their body's spans. Where they
+    // disagree on the tier (one copy holds a lock, another doesn't), the
+    // review one sorts first and is the one kept.
     out.dedup_by(|a, b| a.span == b.span && a.kind == b.kind && a.text == b.text);
     out
 }

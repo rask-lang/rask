@@ -168,9 +168,10 @@ pub struct EffectReport {
     pub effects: EffectMap,
     pub warnings: Vec<EffectWarning>,
     pub calls: CallGraph,
-    /// The calls that can park the thread: the function each reaches can
-    /// block (`Effects::can_block`). Only calls whose callee is known count,
-    /// so a call through a closure value is never in it.
+    /// The calls that can park the thread: the function each reaches, or a
+    /// function handed to it by name, can block (`Effects::can_block`). Only
+    /// functions known by name count, so a call through a closure value is
+    /// never in it.
     pub pausing_calls: std::collections::HashSet<rask_ast::NodeId>,
 }
 

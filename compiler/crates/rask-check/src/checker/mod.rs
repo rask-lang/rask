@@ -2132,12 +2132,13 @@ pub fn typecheck(
     let mut bodies = bodies;
     typed.rewrite_checked_nodes(&mut bodies);
     let all: [&[Decl]; 2] = [&decls[..], &bodies[..]];
-    let crate::moving_reads::Moves { reads: moving_reads, consumed, payloads, taking_matches } =
-        crate::moving_reads::find(&typed, &all);
-    typed.moving_reads = moving_reads;
-    typed.taking_matches = taking_matches;
-    let ensures = crate::ensure_cancels::find(&typed, &consumed, &all);
-    let closures = crate::closures::find(&typed, &typed.moving_reads, &consumed, &payloads, &ensures.subject_symbols, &all);
+    let moves = crate::moving_reads::find(&typed, &all);
+    typed.moving_reads = moves.reads.clone();
+    let (consumed, payloads) = (&moves.consumed, &moves.payloads);
+    let ensures = crate::ensure_cancels::find(&typed, consumed, &all);
+    let closures = crate::closures::find(&typed, &typed.moving_reads, consumed, payloads, &ensures.subject_symbols, &all);
+    typed.taking_matches =
+        crate::moving_reads::taking_matches(&typed, &moves, closures.moved_symbols.values().flatten().copied());
     typed.ensure_cancels = ensures.cancels;
     typed.ensure_subjects = ensures.subjects;
     typed.escaping_closures = closures.escaping;
