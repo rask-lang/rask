@@ -57,6 +57,13 @@ pub mod own_names;
 pub mod parse_runtime;
 
 pub use builder::BlockBuilder;
+
+/// What an `expect_text` call passes the runtime as its site, so the test
+/// runner can map a reported text back to the call it rewrites: the call's
+/// file id and start offset.
+pub fn expect_text_site(call: rask_ast::Span) -> i64 {
+    ((call.file_id as i64) << 32) | call.start as i64
+}
 pub use closures::optimize_all_closures;
 pub use const_free::{add_const_free, CONST_FREE_FN};
 
@@ -66,12 +73,12 @@ pub const RESOURCE_IS_CONSUMED: &str = "rask_resource_is_consumed";
 pub use transform::clone_elision::elide_clones;
 pub use transform::string_append::optimize_string_concat;
 pub use transform::pass::{MirPass, PassManager, PipelineResult};
-pub use function::{BlockId, SeqBody, BorrowedCapture, BorrowingTask, CarryingTask, ChainBinding, FieldDebt, OwedPayload, ElementLoss, LossHolder, FreedBy, HandleCopy, CopiedKind, InstanceOf, LentReplacement, PlainTake, DeclaredParam, DropPosition, DroppedPart, FieldMove, HandDrop, InlinedParam, Hold, HoldForm, LentEntry, LinearWrite, Through, LoopItem, MirBlock, Part, View, ViewKind, WithValue, MirFunction, MirLocal, Position, Scope, StmtWindow, TaskBoundBox, TaskBoundVar, Owed, WindowKind};
+pub use function::{BlockId, SeqBody, BorrowedCapture, BorrowingTask, CarryingTask, ChainBinding, FieldDebt, OwedPayload, ElementLoss, LossHolder, FreedBy, HandleCopy, CopiedKind, InstanceOf, LentReplacement, PlainTake, DeclaredParam, DropPosition, DroppedPart, FieldMove, HandDrop, InlinedParam, Hold, HoldForm, LentEntry, LinearWrite, Through, LoopItem, MirBlock, Part, View, ViewKind, WithValue, MirFunction, MirLocal, Position, Scope, StmtWindow, BoxRefused, RefusedBox, TaskBoundVar, Owed, WindowKind};
 
 pub use transform::inline::InlineRegion;
 pub use operand::{BinOp, Callee, FieldAccess, FuncId, FunctionRef, LocalId, MirConst, MirOperand, MirRValue, NodesGone, UnaryOp};
 pub use rask_ast::expr::ConvertKind;
-pub use stmt::{lay_out_captures, BoxRelease, CaptureAccess, ClosureCapture, FieldSlot, MirStmt, MirStmtKind, MirTerminator, MirTerminatorKind, Span, UnwindRelease};
+pub use stmt::{lay_out_captures, BoxRelease, CaptureAccess, ClosureCapture, FieldSlot, LaneOp, LaneRight, MirStmt, MirStmtKind, MirTerminator, MirTerminatorKind, Span, UnwindRelease};
 pub use lower::{ComptimeGlobalMeta, Folded, FoldedForm, FoldedNode, FoldedStmt, folded_symbol};
 pub use program::MirProgram;
 pub use types::{link_slots, required_links, required_links_by, holds_rack, rack_holding_structs, CopyLayouts, spawn_payload_is_boxed, ContainerKind, FieldTypes, LinkSlot, MirType, StructLayoutId, EnumLayoutId};

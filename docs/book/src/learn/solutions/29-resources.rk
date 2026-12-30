@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// 29. Things that must be finished
+//
+// `ensure` runs cleanup however a function ends, but only if you remember to
+// write it. Leave the `ensure` out of step 28's `refund` and it still
+// compiles, with the drawer left open. For some values, forgetting is never
+// right: an open file, a bar tab, a transaction that has to be committed or
+// rolled back.
+//
+// Marking a struct `@resource` makes forgetting a compile error. Every value
+// of that type has to be finished exactly once, by handing it to something
+// that takes it: usually its own method with `take self`, like `pay` below.
+// Letting one go out of scope without that is an error, and so is finishing
+// it twice.
+//
+// There's one more rule. A panic can end a function on any line, and
+// there's no destructor to clean up what it leaves behind, so the line right
+// after you get a resource has to say how it will be finished. That's
+// usually an `ensure`. Finishing it yourself later still works: an `ensure`
+// whose value was already taken does nothing.
+
+@resource
+struct Tab {
+    name: string
+    total: i32
+}
+
+extend Tab {
+    func open(name: string) -> Tab {
+        return Tab(name: name, total: 0)
+    }
+
+    func add(mutate self, price: i32) {
+        self.total += price
+    }
+
+    func pay(take self) -> i32 {
+        return self.total
+    }
+}
+
+func two_rounds(name: string, price: i32) -> i32 {
+    mut tab = Tab.open(name)
+    ensure tab.pay()
+    tab.add(price)
+    tab.add(price)
+    return tab.pay()
+}
+
+// This file doesn't compile. Run `rask test 29-resources.rk` and read the
+// errors: `round` opens a tab for each person and never pays it. Fix it so
+// each tab is paid, and the round's total is what the tabs came to.
+
+func round(names: Vec<string>, price: i32) -> i32 {
+    mut sum = 0
+    for name in names {
+        mut tab = Tab.open(name)
+        ensure tab.pay()
+        tab.add(price)
+        sum += tab.pay()
+    }
+    return sum
+}
+
+test "two rounds" {
+    assert two_rounds("Ada", 4) == 8
+}
+
+test "round" {
+    assert round(Vec.from(["Ada", "Alan", "Grace"]), 5) == 15
+    assert round(Vec.new(), 5) == 0
+}

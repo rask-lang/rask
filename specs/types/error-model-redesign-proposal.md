@@ -315,7 +315,7 @@ Don't reintroduce without strong reason.
 1. **`ok`/`err` as production keywords.** Disjointness makes them unnecessary. Rust baggage.
 2. **`throw e` / `fail e`.** Exception baggage (`throw`, `raise`, `bail`, `fail` all carry implications of stack unwinding or fatal failure).
 3. **Asymmetric auto-wrap (success only).** Replaced by symmetric type-based wrap once disjointness was added.
-4. **Allowing `T or T`.** Disjointness is the move that eliminates `err`. Newtype workaround is idiomatic and self-documenting.
+4. **Allowing `T or T`.** Disjointness is the move that eliminates `err`. The accepted cost: `T or T` needs a newtype on one side, which also documents which side is the error.
 5. **Flow typing for mut bindings.** The `let`/`mut` split makes flow typing unnecessary. Mut narrowing requires explicit `as` bind.
 6. **Type-theoretic union (with disjointness in the union sense).** Terminology error early in the design. `T or E` is a sum type with a runtime tag, not a type-theoretic union. The disjointness rule is for *branch disambiguation at construction*, not for union soundness.
 7. **`is some` / `is ok` keywords.** `some` and `ok` would be destructure-only keywords with no construction counterpart. Inconsistent.
@@ -497,7 +497,7 @@ After reading the affected specs, here are the concrete changes each needs:
 | Go | `return v, err` | `if err != nil` | Uniformly noisy |
 | **Rask (new)** | bare value, type-disambiguated | `?` / `??` / `!` / `try` / match | Rust's payload expressiveness, Zig's language-level treatment, plus type-disambiguated auto-wrap and an operator family neither offers |
 
-**Framing:** Rust's payload expressiveness, Zig's language-level treatment, with type-disambiguated auto-wrap and an operator family neither offers. The cost is a disjointness rule on T and E; newtype is the workaround.
+**Framing:** Rust's payload expressiveness, Zig's language-level treatment, with type-disambiguated auto-wrap and an operator family neither offers. The cost is a disjointness rule on T and E; a newtype where both sides would share a type, which is an accepted cost, not advice.
 
 ## Recommended order of work
 

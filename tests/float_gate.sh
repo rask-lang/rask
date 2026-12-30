@@ -3,8 +3,10 @@
 #
 # Float results are the same bits everywhere (determinism/D12).
 #
-# tests/fixtures/float_workload.rk runs an n-body step and a few thousand
-# transcendental calls and prints one hash of the results' bit patterns. The
+# tests/fixtures/float_workload.rk runs an n-body step, a few thousand
+# transcendental calls and a run of SIMD arithmetic (sums at two widths,
+# R3's reduction tree, `min`/`max` with NaNs; type.simd/DT1-DT3) and prints
+# one hash of the results' bit patterns. The
 # hash is pinned below. It has to come out the same natively, on the
 # interpreter, and on aarch64 under qemu: the transcendentals are CORE-MATH's
 # correctly rounded ones (runtime/core-math), the runtime is built without
@@ -23,7 +25,7 @@
 
 set -uo pipefail
 
-PINNED=11655392250532655593
+PINNED=3204535776594906534
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RASK="$ROOT/compiler/target/release/rask"

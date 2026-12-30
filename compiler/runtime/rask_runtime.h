@@ -1462,6 +1462,10 @@ int  rask_test_run(void (*fn)(void), const char *name);
 void rask_test_skip(const char *reason);
 void rask_test_skip_flag(void);
 void rask_test_expect_fail(void);
+// `expect_text(actual, "…")` (std.testing/T21): `written` is 0 when the call
+// left the literal out. `site` names the call for the runner.
+void rask_test_expect_text(const RaskStr *actual, const RaskStr *expected,
+                           int64_t written, int64_t site);
 void rask_bench_run(void (*fn)(void), const char *name);
 void rask_test_json_escaped(const char *s);
 
@@ -1751,6 +1755,7 @@ int64_t rask_channel_try_recv(RaskRecver *rx, void *data_out);
 
 // Clone a sender (increment refcount). Multiple producers supported.
 RaskSender *rask_sender_clone(RaskSender *tx);
+RaskRecver *rask_recver_clone(RaskRecver *rx);
 
 // Drop sender/receiver. Closes the channel half when refcount hits zero.
 void rask_sender_drop(RaskSender *tx);
@@ -1766,6 +1771,7 @@ int64_t rask_channel_get_rx(int64_t chan);
 void    rask_sender_drop_i64(int64_t tx);
 void    rask_recver_drop_i64(int64_t rx);
 int64_t rask_sender_clone_i64(int64_t tx);
+int64_t rask_recver_clone_i64(int64_t rx);
 int64_t rask_channel_try_recv_into(int64_t rx, int64_t out_ptr);
 int64_t rask_channel_recv_into(int64_t rx, int64_t out_ptr);
 int64_t rask_sender_close_i64(int64_t tx);

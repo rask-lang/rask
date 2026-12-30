@@ -218,6 +218,7 @@ func compute() -> i32 {
 "hi {name}"         // Interpolation (std.fmt)
 "\{ \}"             // Literal braces are escaped
 r"C:\{dir}"         // Raw: no escapes, no holes, text as written
+r#"a "b" {c}"#      // Raw that holds quotes and may span lines; more #s if the text has "#
 """
 Multi-line
 string literal, {name}
@@ -1327,15 +1328,17 @@ match n {
 
 <!-- test: run | 6 -->
 ```rask
-mut v = Vec.new()
-v.push(1)
-v.push(2)
-v.push(3)
-mut sum = 0
-for i in 0..v.len() {
-    sum += v[i]
+func main() {
+    mut v = Vec.new()
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    mut sum = 0
+    for i in 0..v.len() {
+        sum += v[i]
+    }
+    println("{sum}")
 }
-println("{sum}")
 ```
 
 ---

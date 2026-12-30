@@ -238,6 +238,7 @@ fn writes_into_part_copies(func: &MirFunction, types: &HashMap<LocalId, MirType>
         let addr = match &stmt.kind {
             MirStmtKind::Store { addr, .. }
             | MirStmtKind::ArrayStore { base: addr, .. }
+            | MirStmtKind::LaneOp { dst: addr, .. }
             | MirStmtKind::ReleaseSlot { addr, .. } => addr,
             _ => continue,
         };

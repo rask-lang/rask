@@ -86,6 +86,34 @@ impl Conversions {
     }
 }
 
+/// Why an `expect_text` call can't be what the test runner rewrites.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpectTextMisuse {
+    /// The expected text isn't a plain string literal (T24).
+    NotLiteral,
+    /// Named without being called (T24).
+    AsValue,
+    /// Outside a runtime `test` block: a function, a benchmark, a
+    /// `comptime test` (T25).
+    OutsideTest,
+    /// In a loop, where it would run more than once (T25).
+    InLoop,
+    /// In a closure or a task, which may run any number of times (T25).
+    InClosure,
+}
+
+impl ExpectTextMisuse {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::NotLiteral => "`expect_text`'s expected text has to be a string literal",
+            Self::AsValue => "`expect_text` can only be called, not used as a value",
+            Self::OutsideTest => "`expect_text` only works directly in a `test` block",
+            Self::InLoop => "`expect_text` can't run in a loop",
+            Self::InClosure => "`expect_text` can't run in a closure or a task",
+        }
+    }
+}
+
 /// A type error.
 #[derive(Debug, thiserror::Error)]
 pub enum TypeError {
@@ -268,6 +296,9 @@ pub enum TypeError {
         /// A method on the type that answers its text fallibly
         /// (`cstring.decode`), which is the fix when there is one.
         fallible_text: Option<String>,
+        /// A type parameter whose bounds don't render it: the fix is a
+        /// bound, not a conformance.
+        type_param: bool,
         span: Span,
     },
     /// A generic instance renders a value that no block renders at its
@@ -984,6 +1015,14 @@ pub enum TypeError {
         member: String,
         span: Span,
     },
+    /// `expect_text` written where the test runner couldn't rewrite it, or
+    /// where one call would have to hold several texts (std.testing/T24,
+    /// T25).
+    #[error("{}", why.message())]
+    ExpectTextMisuse {
+        why: ExpectTextMisuse,
+        span: Span,
+    },
     /// `Named("x")` with `Named` an interface. An interface has no fields
     /// and no constructor, so there's nothing to build. The checker let it
     /// through and MIR lowering gave up (`Error("too big")`), or the binding
@@ -1142,6 +1181,9 @@ pub enum TypeError {
         ty: String,
         method: String,
         first: Span,
+        /// For two `extend` blocks with different headers: the instance
+        /// both fit (`Opt<string>` for `Opt<T>` and `Opt<string>`).
+        meets_at: Option<String>,
         span: Span,
     },
 
@@ -1233,6 +1275,15 @@ pub enum TypeError {
     InherentMethodOnPrimitive {
         ty: String,
         method: String,
+        span: Span,
+    },
+
+    /// A program's `extend` or `implements` block on `Lanes<T, N>` or one of
+    /// its names (`f32x4`). Its methods are the stdlib's; nothing else files
+    /// under it.
+    #[error("a program can't add to `{ty}`")]
+    BlockOnLanes {
+        ty: String,
         span: Span,
     },
 
@@ -1629,6 +1680,28 @@ pub enum TypeError {
         part: Option<String>,
         /// The value inside, when the receiver is a `Shared` that holds one.
         payload: Option<String>,
+        span: Span,
+    },
+
+    /// type.aliases/T10: `clone` on a value holding a newtype that has no
+    /// `clone`, inside a struct, enum, tuple or collection.
+    #[error("`{ty}` can't be cloned — it holds a `{part}`, which has no `clone`")]
+    CloneNewtypePart {
+        ty: String,
+        part: String,
+        /// `ty` is a struct or enum, which can write a `clone` of its own.
+        can_write_clone: bool,
+        span: Span,
+    },
+
+    /// type.interfaces/TR11: an interface's `clone` returning its own box at
+    /// other arguments (`any Sub<i64>` in `interface Sub<U>`). A box's clone
+    /// hands back a box of the same type, so it names the box it is in.
+    #[error("`clone` in `{interface}` returns `{found}`, not its own box `{own}`")]
+    InterfaceCloneOtherBox {
+        interface: String,
+        found: String,
+        own: String,
         span: Span,
     },
 
@@ -2809,6 +2882,7 @@ impl TypeError {
             | InterfaceObjectGenericMethod { .. }
             | ErrorInterfaceMember { .. }
             | InterfaceCalled { .. }
+            | ExpectTextMisuse { .. }
             | MatchNeedsWildcard { .. }
             | BreakValueFromStatementLoop { .. }
             | ComptimeFieldNameNotString { .. }
@@ -2826,6 +2900,7 @@ impl TypeError {
             | MissingAssocType { .. }
             | UnknownAssocType { .. }
             | InherentMethodOnPrimitive { .. }
+            | BlockOnLanes { .. }
             | NoOperatorConformance { .. }
             | AmbiguousLiteralOperand { .. }
             | NotSerializable { .. }
@@ -2867,6 +2942,8 @@ impl TypeError {
             | BareSyncAccess { .. }
             | NotAPlace { .. }
             | CloneLinear { .. }
+            | CloneNewtypePart { .. }
+            | InterfaceCloneOtherBox { .. }
             | CloneHandle { .. }
             | CloneMissing { .. }
             | TakeFromSharedBox { .. }

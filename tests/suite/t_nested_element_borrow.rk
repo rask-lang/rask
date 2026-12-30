@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// An element of an array inside an array is read where it lives, as a flat
+// array's is: `let a = c[1][0]` borrows the box, and `c` still frees it.
+// The check used to see no holder for a nested index (#2477).
+
+import memory.Heap
+
+struct Item { tag: string, n: i64 }
+
+struct Grid { rows: [[Heap<Item>; 2]; 2] }
+
+func mk(n: i64) -> Heap<Item> { return Heap(Item(tag: "tag-long-enough-to-allocate-{n}", n: n)) }
+
+func peek(h: Heap<Item>) -> i64 { return (*h).n }
+
+test "a nested element is borrowed, read and replaced" {
+    mut c: [[Heap<Item>; 2]; 2] = [[mk(1), mk(2)], [mk(3), mk(4)]]
+    let a = c[1][0]
+    assert (*a).n == 3
+    assert peek(c[0][1]) == 2
+    c[1][0] = mk(30)
+    assert (*c[1][0]).n == 30
+}
+
+test "a nested element behind a field" {
+    let g = Grid(rows: [[mk(6), mk(7)], [mk(8), mk(9)]])
+    assert (*g.rows[1][0]).n == 8
+    assert peek(g.rows[0][1]) == 7
+}

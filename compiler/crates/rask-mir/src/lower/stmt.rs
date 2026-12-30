@@ -973,6 +973,12 @@ impl<'a> MirLowerer<'a> {
                         }));
                     }
                     if seq_ret.is_some() {
+                        // Leaving the body for the enclosing function's
+                        // return: the body's own `ensure`s run first, as on
+                        // any other way out of a loop turn (EN7). The stack
+                        // holds only this body's; the enclosing frame's run
+                        // when that frame returns (#2756).
+                        self.emit_scope_cleanup(0);
                         self.raise_seq_exit();
                     }
                     self.inline_return_taken =
@@ -1027,6 +1033,13 @@ impl<'a> MirLowerer<'a> {
                     .map(std::borrow::Cow::into_owned)
                     .map(|t| self.ctx.type_to_mir(&t));
                 let (val_op, val_ty) = match &place_ty {
+                    // CV1a: a narrower integer widens into the place. A field
+                    // store converted it on its own; `v[i] = a` and
+                    // `m[k] = a` handed the runtime the narrow bytes, so an
+                    // `i32` -7 read back from an `i64` slot as 4294967289.
+                    Some(pt) if pt.is_int_like() && val_ty.is_int_like() && *pt != val_ty => {
+                        (self.widen_operand(val_op, pt), pt.clone())
+                    }
                     Some(pt) => self.wrap_for_option_place(val_op, val_ty, pt),
                     None => (val_op, val_ty),
                 };
@@ -1351,6 +1364,18 @@ impl<'a> MirLowerer<'a> {
                         }
                     }
                     // Field assignment: obj.field = value → Store at field offset
+                    ExprKind::Field { object, .. }
+                        if self.ctx.stand_in
+                            && self.ctx.lookup_raw_type(object.id).is_some_and(|t| {
+                                matches!(*t, rask_types::Type::Error) || t.has_unsolved_var()
+                            }) =>
+                    {
+                        // A store into a value of unknown type
+                        // (`lower_unknown`): the value is read, not handed on.
+                        self.read_for_unknown(val_op, val_ty)?;
+                        let (obj_op, obj_ty) = self.lower_expr(object)?;
+                        self.read_for_unknown(obj_op, obj_ty)?;
+                    }
                     ExprKind::Field { object, field, .. } => {
                         // `box.write().field = v`. The receiver is a lock chain,
                         // so lowering it as an ordinary expression takes the
@@ -1945,10 +1970,10 @@ impl<'a> MirLowerer<'a> {
                     return Ok(());
                 }
                 match self.ctx.folded.statements.get(&stmt.id) {
-                    Some(super::FoldedStmt::Branch(first)) => {
+                    Some(super::FoldedStmt::Branch(arm)) => {
                         let taken = rask_ast::comptime_if::parts(stmt)
                             .and_then(|(_, then_branch, else_branch)| {
-                                rask_ast::comptime_if::branch(*first, then_branch, else_branch)
+                                rask_ast::comptime_if::arm(then_branch, else_branch, *arm)
                             })
                             .ok_or_else(|| {
                                 LoweringError::InvalidConstruct(
@@ -1961,7 +1986,7 @@ impl<'a> MirLowerer<'a> {
                         Ok(())
                     }
                     // Running while compiling: a `comptime if` is an `if`.
-                    _ if self.ctx.comptime_inline => self.lower_expr(if_expr).map(|_| ()),
+                    _ if self.runs_while_compiling() => self.lower_expr(if_expr).map(|_| ()),
                     _ => Err(LoweringError::InvalidConstruct(
                         "a `comptime if` reached lowering unsettled: its condition depends on \
                          something only an unrolled `comptime for` knows, and that isn't known here"
@@ -1973,7 +1998,7 @@ impl<'a> MirLowerer<'a> {
             // A `comptime { … }` block runs while compiling; the fold ran it.
             StmtKind::Comptime(stmts) => match self.ctx.folded.statements.get(&stmt.id) {
                 Some(super::FoldedStmt::Ran) => Ok(()),
-                None if self.ctx.comptime_inline => self.lower_block(stmts).map(|_| ()),
+                None if self.runs_while_compiling() => self.lower_block(stmts).map(|_| ()),
                 _ => Err(LoweringError::InvalidConstruct(
                     "a `comptime` block reached lowering without having run".to_string(),
                 )),
@@ -2695,6 +2720,7 @@ impl<'a> MirLowerer<'a> {
             bound: None,
             mutable: false,
             kind: crate::ViewKind::Field,
+            bound_out_of: None,
             by_instance: false,
         })
     }
@@ -2806,6 +2832,7 @@ impl<'a> MirLowerer<'a> {
                 bound: Some((name.to_string(), holder.span)),
                 mutable: false,
                 kind: crate::ViewKind::Box { takeable },
+                bound_out_of: None,
                 by_instance: false,
             },
         );
@@ -2839,6 +2866,7 @@ impl<'a> MirLowerer<'a> {
                         bound: Some((name.to_string(), at)),
                         mutable: true,
                         kind: crate::ViewKind::Field,
+                        bound_out_of: None,
                         by_instance: false,
                     };
                     self.builder.bind_field_move(t, view);
@@ -2894,10 +2922,16 @@ impl<'a> MirLowerer<'a> {
         // of a `[Heap<T>; N]`) is a view: the container's release pays for
         // it, so the name owes nothing (mem.borrowing/E4). So is one that
         // wraps it (`let o: Heap<T>? = boxes[0]`).
-        let element_view = self
-            .viewing_local(init)
-            .and_then(|v| self.builder.view(v))
-            .is_some_and(|v| matches!(v.kind, crate::ViewKind::Element { .. }));
+        //
+        // An `if`/`match` whose every arm is such an element is one too
+        // (#2480): `let x = if k == 1 { c[0] } else { c[1] }` names whichever
+        // element the arms picked, and `c` still pays for both.
+        let joined_elements = matches!(init_op, MirOperand::Local(l) if self.builder.joins_element_views(l));
+        let element_view = joined_elements
+            || self
+                .viewing_local(init)
+                .and_then(|v| self.builder.view(v))
+                .is_some_and(|v| matches!(v.kind, crate::ViewKind::Element { .. }));
         let linear = !element_view && binding_checked.as_ref().is_some_and(|t| self.ctx.type_defs.is_linear_value(t));
         let local_box = binding_checked.as_ref().is_some_and(|t| self.ctx.type_defs.holds_local_box(t));
         let debts = binding_checked.as_ref().filter(|_| linear).map(|t| self.field_debts(t, 0)).unwrap_or_default();
@@ -2909,7 +2943,11 @@ impl<'a> MirLowerer<'a> {
         // Only a temporary is taken over. `let m = n` with `n` a variable
         // hands `n`'s box to `m`, and the ownership check has to see that
         // move; renaming `n`'s local to `m` hid it.
-        if matches!(var_ty, MirType::Heap(_)) {
+        //
+        // Nor a join of elements: renamed, each arm's element would be stored
+        // into a name, which the view check reads as a second owner. Left
+        // unnamed, the view check joins the arms' views into it.
+        if matches!(var_ty, MirType::Heap(_)) && !joined_elements {
             if let MirOperand::Local(src) = init_op {
                 if matches!(self.builder.local_type(src), Some(MirType::Heap(_))) && self.builder.is_temp(src) {
                     self.builder.name_local(src, name.to_string());
@@ -3757,6 +3795,11 @@ impl<'a> MirLowerer<'a> {
             self.extract_iterator_elem_type(iter_expr)
                 // A comptime-built global records what it holds beside its bytes.
                 .or_else(|| self.collection_elem_of_expr(iter_expr))
+                // Walking a value of unknown type, in a stand-in for a
+                // function no call reached: its elements are as unknown, a
+                // placeholder word (`lower_unknown`).
+                .or_else(|| (self.ctx.stand_in && self.ctx.lookup_raw_type(iter_expr.id)
+                    .is_some_and(|t| matches!(*t, rask_types::Type::Error))).then_some(MirType::Ptr))
                 .unwrap_or_else(|| crate::fallback::unknown_type("lower/stmt:for_loop_elem"))
         };
         let (pair_tys, _binding_ty, binding_local, elem_slot) =

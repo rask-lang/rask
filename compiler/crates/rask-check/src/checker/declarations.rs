@@ -57,20 +57,21 @@ impl TypeChecker {
             }
         }
         // `import time as tm`, so `tm.Duration` in a signature finds the
-        // module the way `time.Duration` does.
+        // module the way `time.Duration` does, and every import, so a
+        // qualified pattern can tell an imported module from one that isn't.
         let modules: Vec<(String, String)> = self
             .resolved
             .symbols
             .iter()
             .filter_map(|sym| match &sym.kind {
-                rask_resolve::SymbolKind::BuiltinModule { module } if sym.name != module.name() => {
+                rask_resolve::SymbolKind::BuiltinModule { module } => {
                     Some((sym.name.clone(), module.name().to_string()))
                 }
                 _ => None,
             })
             .collect();
         for (alias, module) in modules {
-            self.types.register_module_alias(alias, module);
+            self.types.register_module_import(alias, module);
         }
     }
 
@@ -336,6 +337,7 @@ impl TypeChecker {
             });
         }
         self.types.declarations_settled = true;
+        self.type_conformance_methods(decls);
         for decl in decls {
             if let DeclKind::Impl(i) = &decl.kind {
                 self.in_code_at(decl.span, |this| {
@@ -680,6 +682,9 @@ impl TypeChecker {
                 _ => continue,
             };
             for f in fns {
+                if self.gradual.typed_by_conformance.contains(&f.id) {
+                    continue;
+                }
                 let has_inferred_params = f.params.iter().any(|p| p.name != "self" && p.ty.is_none());
                 let inferred_error_ok = match &f.ret_ty {
                     Some(TypeExpr::Result { ok, err }) if err.is_name("_") => Some(ok.as_ref()),
@@ -1700,6 +1705,17 @@ impl TypeChecker {
         }
     }
 
+    /// A program's `extend` or `implements` block on `Lanes<T, N>` or a name
+    /// like `f32x4`. The stdlib's methods file under a stand-in only its own
+    /// blocks reach, and `f32x4` names no table entry at all, so a program's
+    /// block registered nowhere and its methods didn't exist.
+    fn is_program_block_on_lanes(&self, i: &ImplDecl) -> bool {
+        let base = i.target_ty.name().unwrap_or_default();
+        !self.types.stdlib_mode
+            && (base == super::type_table::LANES || rask_ast::primitives::simd_alias(&base).is_some())
+            && self.types.get_type_id(&base).is_none()
+    }
+
     pub(super) fn register_impl_methods(&mut self, i: &ImplDecl, decl_id: rask_ast::NodeId, span: rask_ast::Span) {
         let base_name = &i.target_ty.name().unwrap_or_default();
         let interface_name = i.interface.clone();
@@ -1721,6 +1737,10 @@ impl TypeChecker {
                     span: m.span,
                 });
             }
+            return;
+        }
+        if self.is_program_block_on_lanes(i) {
+            self.errors.push(TypeError::BlockOnLanes { ty: base_name.to_string(), span });
             return;
         }
         if self.types.stdlib_mode && i.interface.is_none() && base_name == "Shared" {
@@ -1973,24 +1993,59 @@ impl TypeChecker {
         // The later block's method is filed under a name of its own, so each
         // body has one symbol on every backend; a call picks the block whose
         // header its receiver fits (`resolve_method`).
+        //
+        // Only headers that can't fit one instance may do that. `Opt<T>` and
+        // `Opt<string>` both fit an `Opt<string>`, so the two `greet`s are two
+        // definitions of one method there: E0898, as for two blocks with one
+        // header (MN2). A call used to take whichever block it found first and
+        // the other body never ran (#2590).
         let mut new_methods = new_methods;
         if interface.is_none() && !header_args.is_empty() {
-            let existing: Vec<(String, Vec<TypeExpr>)> = match self.types.get(type_id) {
+            let existing: Vec<MethodSig> = match self.types.get(type_id) {
                 Some(TypeDef::Struct { methods, .. })
                 | Some(TypeDef::Enum { methods, .. })
-                | Some(TypeDef::NominalAlias { methods, .. }) => {
-                    methods.iter().map(|m| (m.name.clone(), m.owner_patterns.clone())).collect()
-                }
+                | Some(TypeDef::NominalAlias { methods, .. }) => methods.clone(),
                 _ => Vec::new(),
             };
+            let here = self.package_of(span).map(str::to_string);
             for sig in &mut new_methods {
-                let clashes = existing
+                let mut clashes = false;
+                // Every earlier block with the method, the one that kept the
+                // plain name and those filed under names of their own: with
+                // `Pair<i64, i64>` and `Pair<string, U>` in, the second is
+                // `m__string_U`, and `Pair<T, string>` meets it.
+                let filed = self.types.filed_methods.get(&(type_id, sig.name.clone())).cloned().unwrap_or_default();
+                for other in existing
                     .iter()
-                    .any(|(name, patterns)| *name == sig.name && *patterns != sig.owner_patterns);
-                if !clashes {
-                    continue;
+                    .filter(|m| (m.name == sig.name || filed.contains(&m.name)) && m.owner_patterns != sig.owner_patterns)
+                {
+                    clashes = true;
+                    if self.types.stdlib_mode {
+                        continue;
+                    }
+                    // The program's own blocks, in one package: a stdlib
+                    // method or another package's block isn't recorded here,
+                    // and its clash is XC2's.
+                    let Some((first, pkg)) = self.declared_methods.get(&(type_id, other.name.clone())).cloned() else {
+                        continue;
+                    };
+                    if pkg != here {
+                        continue;
+                    }
+                    if let Some(at) = self.headers_meet(base_name, other, sig) {
+                        self.errors.push(TypeError::DuplicateMethod {
+                            ty: i.target_ty.to_string(),
+                            method: sig.name.clone(),
+                            first,
+                            meets_at: Some(at),
+                            span: i.methods.iter().find(|m| m.name == sig.name).map_or(span, |m| m.span),
+                        });
+                        break;
+                    }
                 }
-                self.file_method(type_id, decl_id, sig);
+                if clashes {
+                    self.file_method(type_id, decl_id, sig);
+                }
             }
         }
         // G1: an empty operator conformance answers with the type's own
@@ -2130,6 +2185,7 @@ impl TypeChecker {
                             ty: i.target_ty.to_string(),
                             method: m.name.clone(),
                             first,
+                            meets_at: None,
                             span: m.span,
                         });
                     }
@@ -2563,6 +2619,34 @@ impl TypeChecker {
                     }
                 });
             }
+            self.check_box_clone_names_own_box(t);
+        }
+    }
+
+    /// TR11: a `clone` that returns this interface's box returns it at the
+    /// interface's own parameters. `any Sub<i64>` in `interface Sub<U>` let a
+    /// `Sub<string>` box's copy come back as a `Sub<i64>`, and reading it
+    /// crashed (#2687).
+    fn check_box_clone_names_own_box(&mut self, t: &InterfaceDecl) {
+        let Some(id) = self.types.get_type_id(t.name.as_str()) else { return };
+        let Some(TypeDef::Interface { methods, type_params, .. }) = self.types.get(id).cloned() else { return };
+        for m in &methods {
+            let Type::InterfaceObject { decl: Some(d), interface_name, .. } = &m.ret else { continue };
+            if m.name != "clone" || *d != id || self.types.is_box_clone(m, id) {
+                continue;
+            }
+            let Some(written) = t.methods.iter().find(|w| w.name == "clone") else { continue };
+            let own = Type::InterfaceObject {
+                interface_name: interface_name.clone(),
+                decl: Some(id),
+                args: type_params.iter().map(|p| Type::UnresolvedNamed(p.name.clone())).collect(),
+            };
+            self.errors.push(TypeError::InterfaceCloneOtherBox {
+                interface: self.types.display_type(&own).trim_start_matches("any ").to_string(),
+                found: self.types.display_type(&m.ret),
+                own: self.types.display_type(&own),
+                span: written.span,
+            });
         }
     }
 
@@ -2915,7 +2999,7 @@ impl TypeChecker {
         }
         match ty {
             Type::Bool | Type::Char | Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128
-            | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::U128 | Type::F32 | Type::F64
+            | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::U128 | Type::Usize | Type::Isize | Type::F32 | Type::F64
             | Type::RawPtr(_) | Type::Unit => true,
             // Reported where it's resolved; one error is enough.
             Type::UnresolvedNamed(_) | Type::UnresolvedGeneric { .. } | Type::Error | Type::Var(_) => true,
@@ -2984,7 +3068,7 @@ impl TypeChecker {
         let self_ty = Type::Named(type_id);
         // A field of a parameter type answers through the parameter's bounds,
         // the header's and the block's `where` (#2159).
-        let mut block_bounds = self.declared_bounds_for_header(i);
+        let mut block_bounds = declared_header_bounds(i, &self.types);
         for tp in &i.where_bounds {
             block_bounds.entry(tp.name.clone()).or_default().extend(tp.bound_types());
         }
@@ -3114,15 +3198,24 @@ impl TypeChecker {
             None => SelfParam::None,
         };
 
+        // GC24: what a conformance leaves out is the interface's.
+        let from_interface = self
+            .gradual
+            .typed_by_conformance
+            .contains(&m.id)
+            .then(|| self.inferred_fn_types.get(&m.id))
+            .flatten();
         let params: Vec<_> = m
             .params
             .iter()
             .filter(|p| p.name != "self")
-            .map(|p| {
+            .enumerate()
+            .map(|(k, p)| {
+                let unwritten = from_interface.map_or(Type::Error, |(params, _)| params[k].1.clone());
                 let ty = p
                     .ty
                     .as_ref()
-                    .map_or(Ok(Type::Error), |t| resolve_type_expr(t, &self.types))
+                    .map_or(Ok(unwritten), |t| resolve_type_expr(t, &self.types))
                     .unwrap_or(Type::Error);
                 let mode = if p.is_take {
                     ParamMode::Take
@@ -3153,7 +3246,7 @@ impl TypeChecker {
             .ret_ty
             .as_ref()
             .map(|t| resolve_type_expr(t, &self.types).unwrap_or(Type::Error))
-            .unwrap_or(Type::Unit);
+            .unwrap_or_else(|| from_interface.map_or(Type::Unit, |(_, ret)| ret.clone()));
 
         let broadcast = m
             .attrs
@@ -3404,6 +3497,68 @@ impl TypeChecker {
     /// from its block's header: `join` in `extend Sequence<string>` becomes
     /// `join__string`. A call reaches it through `TypeTable::filed_methods`,
     /// which `resolve_method` and the lookups by plain name all read.
+    /// The instance two `extend` headers both fit, written out, or `None`
+    /// when no instance fits both. Each block's own parameters stand for any
+    /// type, and a `where` clause narrows them: `extend Opt<T> where T: Show`
+    /// and `extend Opt<string>` meet only if `string` is a `Show`.
+    fn headers_meet(&self, base: &str, a: &MethodSig, b: &MethodSig) -> Option<String> {
+        if a.owner_patterns.len() != b.owner_patterns.len() {
+            return None;
+        }
+        // The two blocks name their parameters independently, and both may
+        // say `T`; the first block's are renamed apart.
+        let rename = |p: &str| format!("{p}'0");
+        let renamed: std::collections::HashMap<String, Type> =
+            a.header_params.iter().map(|p| (p.clone(), Type::UnresolvedNamed(rename(p)))).collect();
+        let resolve = |t: &TypeExpr| {
+            super::parse_type::resolve_type_expr(t, &self.types).unwrap_or_else(|_| Type::UnresolvedNamed(t.to_string()))
+        };
+        let params: Vec<String> =
+            a.header_params.iter().map(|p| rename(p)).chain(b.header_params.iter().cloned()).collect();
+        let mut bound = std::collections::HashMap::new();
+        let mut instance = Vec::new();
+        for (x, y) in a.owner_patterns.iter().zip(&b.owner_patterns) {
+            let x = crate::interfaces::substitute_type(&resolve(x), &renamed);
+            let y = resolve(y);
+            if !self.could_coincide(&x, &y, &params, &mut bound) {
+                return None;
+            }
+            instance.push(y);
+        }
+        // A parameter bound to a type that is fully known has to meet the
+        // block's `where` clause there.
+        let settled = |p: &str| -> Option<Type> {
+            let mut t = bound.get(p)?.clone();
+            for _ in 0..params.len() {
+                t = crate::interfaces::substitute_type(&t, &bound);
+            }
+            (!params.iter().any(|q| super::resolve::mentions_param(&t, q))).then_some(t)
+        };
+        let clauses = a
+            .owner_bounds
+            .iter()
+            .map(|(p, bs)| (rename(p), bs))
+            .chain(b.owner_bounds.iter().map(|(p, bs)| (p.clone(), bs)));
+        for (p, bs) in clauses {
+            if let Some(t) = settled(&p) {
+                if !bs.iter().all(|iface| self.meets_bound(&t, iface, &[])) {
+                    return None;
+                }
+            }
+        }
+        let shown: Vec<String> = instance
+            .iter()
+            .map(|t| {
+                let mut t = t.clone();
+                for _ in 0..params.len() {
+                    t = crate::interfaces::substitute_type(&t, &bound);
+                }
+                self.types.display_type(&t)
+            })
+            .collect();
+        Some(format!("{base}<{}>", shown.join(", ")))
+    }
+
     fn file_method(&mut self, type_id: rask_types::TypeId, block: rask_ast::NodeId, sig: &mut MethodSig) {
         let suffix: String = sig
             .owner_patterns
@@ -3549,7 +3704,8 @@ impl TypeChecker {
 
             // A derived `eq` reads each field's `eq`, so a field typed by a
             // parameter makes it conditional, like a written `extend Bx<T>
-            // where T: Equal`.
+            // where T: Equal`. `clone` the same: an unconditional one let a
+            // generic body clone a `Wr<T>` and so clone a `@resource` `T`.
             let held = |iface: &str, mut s: MethodSig| {
                 s.owner_bounds = Self::derive_bounds(&shape, iface);
                 s
@@ -3562,7 +3718,7 @@ impl TypeChecker {
                 new_methods.push(held("Hashable", sig("hash", SelfParam::Value, vec![], Type::U64)));
             }
             if clone_ok && !declared("clone") {
-                new_methods.push(sig("clone", SelfParam::Value, vec![], self_ty.clone()));
+                new_methods.push(held("Cloneable", sig("clone", SelfParam::Value, vec![], self_ty.clone())));
             }
             if cmp_ok && !declared("compare") {
                 let ordering_ty = self.ordering_type();
@@ -3586,7 +3742,7 @@ impl TypeChecker {
             // accepts eligible types without an explicit `T implements`.
             // A conformance whose methods carry a `where` carries it too, so a
             // `T: Equal` bound refuses `Bx<Sock>` as `==` on it does.
-            for (ok, iface) in [(eq_ok, "Equal"), (hash_ok, "Hashable"), (cmp_ok, "Comparable")] {
+            for (ok, iface) in [(eq_ok, "Equal"), (hash_ok, "Hashable"), (cmp_ok, "Comparable"), (clone_ok, "Cloneable")] {
                 if !ok {
                     continue;
                 }
@@ -3596,7 +3752,6 @@ impl TypeChecker {
                     self.types.record_conformance_condition(id, &TypeExpr::named(iface), condition);
                 }
             }
-            if clone_ok { self.types.record_derived_conformance(id, "Cloneable"); }
             self.types.record_derived_conformance(id, "Debug");
         }
         self.derive_assumed.clear();
@@ -3675,6 +3830,15 @@ impl TypeChecker {
             return method == "clone"
                 && self.type_has_method_in(payload, method, params)
                 && self.types.heap_payload_clones(payload);
+        }
+        // A `Shared` clones as one more handle on the same box, whatever it
+        // holds and whatever its strategy (conc.sync). It has no declaration
+        // to ask: the compiler provides it. Answered `false`, a struct
+        // holding one derived no `clone`, and its `.clone()` copied the
+        // handle in place without a reference; neither copy was released,
+        // and the box leaked (#2490).
+        if self.is_shared_box(ty) {
+            return method == "clone";
         }
         match ty {
             // Primitives: what their conformances require (CO4 makes floats
@@ -3911,7 +4075,7 @@ impl TypeChecker {
     /// counts whether `Pt` is declared before the struct or after, and a
     /// `Tree` holding `Map<string, Tree>` counts too. The conformance table
     /// only has what is already recorded.
-    fn meets_bound(&self, ty: &Type, iface: &TypeExpr, params: &[String]) -> bool {
+    pub(super) fn meets_bound(&self, ty: &Type, iface: &TypeExpr, params: &[String]) -> bool {
         let needs: &[&str] = match iface.bare_name() {
             Some("Equal") => &["eq"],
             Some("Hashable") => &["eq", "hash"],
@@ -4319,7 +4483,14 @@ impl TypeChecker {
                 let check_adapter = self.check_custom_wire(i);
                 let assoc_ok = self.check_conformance_assoc_types(i, decl.span);
 
-                if arity_ok && assoc_ok && i.interface.is_some() && i.target_ty.args().is_empty() {
+                // A block on `Lanes` is refused at registration; checking its
+                // methods against the interface would only repeat that.
+                if arity_ok
+                    && assoc_ok
+                    && i.interface.is_some()
+                    && i.target_ty.args().is_empty()
+                    && !self.is_program_block_on_lanes(i)
+                {
                     if let Some(target_ty) = self.current_self_type.clone() {
                         let mut interface_errors = Vec::new();
                         {
@@ -4411,7 +4582,7 @@ impl TypeChecker {
                 // method in the block, so a call like `t.wrapping_add(u)`
                 // inside one of these methods needs to see them the same way
                 // a method's own `where` clause would (#838).
-                self.current_impl_type_param_bounds = self.declared_bounds_for_header(i);
+                self.current_impl_type_param_bounds = declared_header_bounds(i, &self.types);
                 for tp in &i.where_bounds {
                     self.current_impl_type_param_bounds
                         .entry(tp.name.clone())
@@ -4763,42 +4934,78 @@ impl TypeChecker {
             .map(|(p, b)| (p.clone(), b.clone()))
             .collect()
     }
+}
 
-    /// The bounds the type's own declaration puts on the parameters an `extend`
-    /// header names. A `Holder<T>` can't exist unless `T: Named`, so every
-    /// method in `extend Holder<U>` may assume `U: Named` (#1364). Matched by
-    /// position, so the header may rename the parameter.
-    pub(super) fn declared_bounds_for_header(
-        &self,
-        i: &ImplDecl,
-    ) -> std::collections::HashMap<String, Vec<TypeExpr>> {
-        let mut out: std::collections::HashMap<String, Vec<TypeExpr>> = std::collections::HashMap::new();
-        let Some(type_id) = i.target_ty.name().and_then(|n| self.types.get_type_id(&n)) else {
-            return out;
-        };
-        let declared = self.types.param_bounds(type_id);
-        let header = i.target_ty.args();
-        let params = header_type_params(i, &self.types);
-        if declared.len() != header.len() {
-            return out;
-        }
-        let rename = |name: &str| {
-            declared
-                .iter()
-                .position(|(p, _)| p == name)
-                .map(|i| header[i].clone())
-        };
-        for ((_, bounds), arg) in declared.iter().zip(header) {
-            let Some(name) = arg.bare_name() else { continue };
-            if bounds.is_empty() || !params.iter().any(|p| p == name) {
-                continue;
-            }
-            out.entry(name.to_string())
-                .or_default()
-                .extend(bounds.iter().map(|b| b.substitute(&rename)));
-        }
-        out
+/// The bounds the type's own declaration puts on the parameters an `extend`
+/// header names. A `Holder<T>` can't exist unless `T: Named`, so every
+/// method in `extend Holder<U>` may assume `U: Named` (#1364). Matched by
+/// position, so the header may rename the parameter.
+pub(crate) fn declared_header_bounds(
+i: &ImplDecl,
+types: &crate::TypeTable,
+) -> std::collections::HashMap<String, Vec<TypeExpr>> {
+    let mut out: std::collections::HashMap<String, Vec<TypeExpr>> = std::collections::HashMap::new();
+    let Some(type_id) = i.target_ty.name().and_then(|n| types.get_type_id(&n)) else {
+        return out;
+    };
+    let declared = types.param_bounds(type_id);
+    let params = header_type_params(i, types);
+    // `extend Labelled { }` names no arguments and means the declaration's
+    // own (`header_type_params`), so its methods get the declared bounds
+    // under the declared names.
+    let written = i.target_ty.args();
+    let header: Vec<TypeExpr> = if written.is_empty() {
+        declared.iter().map(|(p, _)| TypeExpr::named(p.clone())).collect()
+    } else {
+        written.to_vec()
+    };
+    let header = header.as_slice();
+    if declared.len() != header.len() {
+        return out;
     }
+    let rename = |name: &str| {
+        declared
+            .iter()
+            .position(|(p, _)| p == name)
+            .map(|i| header[i].clone())
+    };
+    for ((_, bounds), arg) in declared.iter().zip(header) {
+        let Some(name) = arg.bare_name() else { continue };
+        if bounds.is_empty() || !params.iter().any(|p| p == name) {
+            continue;
+        }
+        out.entry(name.to_string())
+            .or_default()
+            .extend(bounds.iter().map(|b| b.substitute(&rename)));
+    }
+    out
+}
+
+/// Every bound a block's methods may assume on its parameters: the ones the
+/// type's declaration puts on the parameters the header names, then the
+/// block's `where` clause. `extend Vec3<T>` over `struct Vec3<T: Copy>` has
+/// `T: Copy` in every method, so `r.x = x` copies `x` (#2649).
+pub fn block_type_param_bounds(i: &ImplDecl, types: &crate::TypeTable) -> Vec<rask_ast::decl::TypeParam> {
+    let declared = declared_header_bounds(i, types);
+    // A bound read off the type's declaration points at that declaration.
+    // Every type that declares bounds was registered with its span.
+    let Some(at) = i.target_ty.name().and_then(|n| types.get_type_id(&n)).and_then(|id| types.declared_at(id)) else {
+        return i.where_bounds.clone();
+    };
+    let mut names: Vec<&String> = declared.keys().collect();
+    names.sort();
+    let mut out: Vec<rask_ast::decl::TypeParam> = names
+        .into_iter()
+        .map(|n| rask_ast::decl::TypeParam {
+            name: n.clone(),
+            is_comptime: false,
+            comptime_type: None,
+            bounds: declared[n].iter().map(|b| rask_ast::decl::Bound { ty: b.clone(), span: at }).collect(),
+            default: None,
+        })
+        .collect();
+    out.extend(i.where_bounds.iter().cloned());
+    out
 }
 
 /// The type parameters an `extend` or conformance block brings into scope for

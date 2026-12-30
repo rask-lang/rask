@@ -30,28 +30,33 @@ If you're stuck, `solutions/` has an answer for every step.
 5. if and else
 6. while
 7. for
-8. Vec
-9. Walking a Vec
-10. Structs
-11. Methods
-12. Enums and match
-13. Enums that carry data
-14. Optionals
-15. Map
-16. Errors are values
-17. try and catch
-18. Changing what you're given
-19. Giving a value away
-20. Copying on purpose
-21. Changing an item in a Vec
-22. Closures
-23. Chains
-24. Working with text
-25. Generic functions
-26. Interfaces
-27. Cleanup that always runs
-28. Racks and links
-29. Tasks and channels
-30. Shared state
-31. Work done while compiling
-32. Splitting a program into files
+8. loop, break and continue
+9. Vec
+10. Walking a Vec
+11. Structs
+12. Methods
+13. Enums and match
+14. Enums that carry data
+15. Optionals
+16. Map
+17. Errors are values
+18. try and catch
+19. Changing what you're given
+20. Giving a value away
+21. Copying on purpose
+22. Changing an item in a Vec
+23. Closures
+24. Chains
+25. Working with text
+26. Generic functions
+27. Interfaces
+28. Cleanup that always runs
+29. Things that must be finished
+30. Racks and links
+31. Values that hold themselves
+32. Tasks and channels
+33. Waiting on more than one channel
+34. Shared state
+35. Work done while compiling
+36. Splitting a program into files
+37. Calling C

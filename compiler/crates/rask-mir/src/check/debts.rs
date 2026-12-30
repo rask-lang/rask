@@ -235,6 +235,7 @@ pub(super) fn unpaid(
                 maybe: !every,
                 heap: false,
                 on_try: None,
+                borrows: false,
                 consume: Vec::new(),
                 opaque: None,
             });
@@ -308,7 +309,7 @@ fn paid(frame: &Frame, stmt: &MirStmt) -> Vec<Place> {
                 }
             }
         }
-        MirStmtKind::Store { value, .. } => out.extend(part(value)),
+        MirStmtKind::Store { value, .. } | MirStmtKind::ArrayStore { value, .. } => out.extend(part(value)),
         _ => {}
     }
     // `let (a, b) = t` takes each part out through its address.
