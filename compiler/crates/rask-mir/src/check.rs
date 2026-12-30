@@ -1301,6 +1301,12 @@ impl Frame<'_> {
     /// number or a string can't, so reading one out of a resource hands
     /// nothing on.
     fn can_hold_linear(&self, l: LocalId) -> bool {
+        // A `@handle` resource lowers to a bare `ptr`, so its MIR type
+        // alone says nothing: the variable being linear, or lowering
+        // marking the temp as taking a value, does.
+        if self.func.linear_locals.contains_key(&l) || self.func.taking_temps.contains(&l) {
+            return true;
+        }
         self.func.locals.iter().find(|x| x.id == l).is_some_and(|x| {
             !matches!(
                 x.ty,
@@ -1762,9 +1768,13 @@ impl Frame<'_> {
                 let only = reads.next()?;
                 reads.next().is_none().then_some(only).and_then(read)
             })?;
+            // A part with no variants of its own (`s.c` of a struct owed
+            // field by field) has none to read here: `proves_part_empty`
+            // looks the field up instead.
+            const NONE: &Vec<(u64, bool)> = &Vec::new();
             match self.linear(l) {
                 Some(v) => Some((v, &self.func.linear_locals.get(&v)?.variants)),
-                None => Some((*self.part_of.get(&l)?, self.func.part_variants.get(&l)?)),
+                None => Some((*self.part_of.get(&l)?, self.func.part_variants.get(&l).unwrap_or(NONE))),
             }
         };
         // The tags the edge allows, as (tested variable, allowed?).

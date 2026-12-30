@@ -2165,9 +2165,17 @@ fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<Lo
     }
     for rvalue in defs {
         match rvalue {
-            MirRValue::Field { .. } => {
-                if let (Some(part), Some(p)) = (part, frame.place_of_rvalue(rvalue, false)) {
-                    out.push((part, region_of(p), p.through()));
+            MirRValue::Field { base: MirOperand::Local(b), field_index, byte_offset, access } => {
+                let Some(part) = part else { continue };
+                // `(o ?? p ?? fresh()).tags`: the payload is read out of a
+                // temporary that joins `o` and `p` whole, so the field is
+                // that field of each of them, not of the temporary.
+                let sources = join_sources(frame, *b, &mut HashSet::new()).unwrap_or_else(|| vec![*b]);
+                for src in sources {
+                    let field = MirRValue::Field { base: MirOperand::Local(src), field_index: *field_index, byte_offset: *byte_offset, access: access.clone() };
+                    if let Some(p) = frame.place_of_rvalue(&field, false) {
+                        out.push((part, region_of(p), p.through()));
+                    }
                 }
             }
             MirRValue::Use(MirOperand::Local(s)) => {
@@ -2188,6 +2196,37 @@ fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<Lo
             _ => {}
         }
     }
+}
+
+/// The values a temporary joins whole, when every path assigns it one
+/// (`_18 = o` or `_18 = p` for `o ?? p`), through joins of joins. `None`
+/// for anything else.
+fn join_sources(frame: &Frame, l: LocalId, seen: &mut HashSet<LocalId>) -> Option<Vec<LocalId>> {
+    let func = frame.func;
+    if !seen.insert(l) || !func.locals.iter().any(|x| x.id == l && x.name.is_none()) {
+        return None;
+    }
+    let defs: Vec<&MirRValue> = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::Assign { dst, rvalue } if *dst == l => Some(rvalue),
+            _ => None,
+        })
+        .collect();
+    if defs.len() < 2 {
+        return None;
+    }
+    let mut out = Vec::new();
+    for d in defs {
+        let MirRValue::Use(MirOperand::Local(s)) = d else { return None };
+        match join_sources(frame, *s, seen) {
+            Some(more) => out.extend(more),
+            None => out.push(*s),
+        }
+    }
+    Some(out)
 }
 
 /// Parts moved out of a value and then read, or the value used whole,

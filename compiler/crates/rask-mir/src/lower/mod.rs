@@ -6920,14 +6920,7 @@ impl<'a> MirLowerer<'a> {
         fail: BlockId,
     ) -> Result<(), LoweringError> {
         let niche = self.field_niche(ty, checked);
-        let test = self.emit_is_test_typed(checked, value, ty, niche, pattern)?;
-        let pass = self.builder.create_block();
-        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
-            cond: MirOperand::Local(test.matches),
-            then_block: pass,
-            else_block: fail,
-        }));
-        self.builder.switch_to_block(pass);
+        let test = self.emit_is_test_typed(checked, value, ty, niche, pattern, fail)?;
         self.field_type_tests.insert(pattern.id, test);
         Ok(())
     }

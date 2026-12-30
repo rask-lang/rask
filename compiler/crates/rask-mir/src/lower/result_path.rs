@@ -232,7 +232,7 @@ impl<'a> MirLowerer<'a> {
     }
 
     /// Branch to `fail` unless `cond`; carry on in the block where it held.
-    fn pass_or(&mut self, cond: LocalId, fail: BlockId) {
+    pub(super) fn pass_or(&mut self, cond: LocalId, fail: BlockId) {
         let pass = self.builder.create_block();
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
             cond: MirOperand::Local(cond),
@@ -324,6 +324,12 @@ impl<'a> MirLowerer<'a> {
         let (value, value_ty) = self.result_path_value(val, val_ty, path);
         let Some(variant) = &leaf.variant else {
             let Some(name) = binding else { return };
+            // The read out of `val` is where the name takes the value, as a
+            // named read would: a `@handle` resource read into a bare `ptr`
+            // temp otherwise hands nothing on.
+            if let MirOperand::Local(t) = &value {
+                self.builder.note_taking_temp(*t);
+            }
             self.bind_local(name, MirRValue::Use(value), value_ty);
             return;
         };
