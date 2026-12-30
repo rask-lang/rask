@@ -6,7 +6,9 @@
 //     println("{Method("get"):debug}")
 //
 // The stdlib has `enum Method` (http) and `enum Signal` (os). Native printed
-// `"get"`; the playground's interpreter printed `get`, failed json.encode
+// `"get"`; the playground's interpreter failed `{m}` with "no matching arm"
+// (it ran http's `Method.to_string`, filed under the bare name even though
+// the program doesn't import http), printed `get` for `:debug`, failed json.encode
 // with "cannot convert nominal to JSON", and json.decode with "`Method`
 // isn't a type json.decode knows how to build". It had no case for a
 // newtype in any of the three, whatever the name, nor in the step that
