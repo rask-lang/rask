@@ -102,6 +102,7 @@ pub struct CodeGenerator {
     sources: SourceMap,
     /// DI5: inline region metadata from the inlining pass, by caller.
     inline_regions: HashMap<rask_mir::FuncId, Vec<rask_mir::InlineRegion>>,
+    inline_sites: rask_mir::InlineSites,
     /// Each layout's field types as MIR types, from lowering.
     field_types: rask_mir::FieldTypes,
     /// Set when the program runs in the interpreter: each body is kept as IR
@@ -192,6 +193,7 @@ impl CodeGenerator {
             debug_srclocs: Vec::new(),
             sources: SourceMap::default(),
             inline_regions: HashMap::new(),
+            inline_sites: HashMap::new(),
             field_types: rask_mir::FieldTypes::default(),
             capture: None,
         })
@@ -289,6 +291,7 @@ impl CodeGenerator {
             debug_srclocs: Vec::new(),
             sources: SourceMap::default(),
             inline_regions: HashMap::new(),
+            inline_sites: HashMap::new(),
             field_types: rask_mir::FieldTypes::default(),
             capture: None,
         })
@@ -348,6 +351,12 @@ impl CodeGenerator {
     /// Call before gen_function() in debug builds.
     pub fn set_inline_regions(&mut self, regions: HashMap<rask_mir::FuncId, Vec<rask_mir::InlineRegion>>) {
         self.inline_regions = regions;
+    }
+
+    /// The calls each inlined block was copied for, so a panic in inlined
+    /// stdlib code names the user's call.
+    pub fn set_inline_sites(&mut self, sites: rask_mir::InlineSites) {
+        self.inline_sites = sites;
     }
 
     /// Each layout's field types as MIR types (`MirContext::field_types`), for
@@ -883,6 +892,26 @@ impl CodeGenerator {
                 .declare_function("rask_set_panic_location", Linkage::Import, &sig)
                 .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
             self.func_ids.insert("set_panic_location".to_string(), id);
+        }
+
+        // The user's call into a stdlib body, saved to and restored from a
+        // slot in the caller's frame (#2880).
+        {
+            let mut sig = self.module.make_signature();
+            sig.params.push(AbiParam::new(types::I64)); // save slot
+            sig.params.push(AbiParam::new(types::I64)); // file ptr
+            sig.params.push(AbiParam::new(types::I32)); // line
+            sig.params.push(AbiParam::new(types::I32)); // col
+            let id = self.module
+                .declare_function("rask_call_site_enter", Linkage::Import, &sig)
+                .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
+            self.func_ids.insert("rask_call_site_enter".to_string(), id);
+            let mut sig = self.module.make_signature();
+            sig.params.push(AbiParam::new(types::I64)); // save slot
+            let id = self.module
+                .declare_function("rask_call_site_leave", Linkage::Import, &sig)
+                .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
+            self.func_ids.insert("rask_call_site_leave".to_string(), id);
         }
 
         // ─── I/O functions ──────────────────────────────────────
@@ -2143,6 +2172,9 @@ impl CodeGenerator {
             &self.program_fns,
         )?;
         builder.set_sources(&self.sources);
+        if let Some(sites) = self.inline_sites.get(&mir_fn.id) {
+            builder.set_inline_sites(sites);
+        }
         builder.set_c_abi_plans(&self.c_abi_plans);
         builder.set_debug_checks(self.profile.checks);
         // The interpreter runs scalar IR only, so a program kept for it takes

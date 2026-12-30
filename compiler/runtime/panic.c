@@ -388,6 +388,13 @@ static __thread const char *panic_loc_file;
 static __thread int32_t     panic_loc_line;
 static __thread int32_t     panic_loc_col;
 
+// The user's call into the stdlib body now running (#2880). A body written
+// in Rask has no source line of its own to report, so its panics name this
+// call. Codegen brackets each call from located code into such a body with
+// rask_call_site_enter/leave; the caller's stack keeps the outer site, so a
+// callback that calls the stdlib again puts it back on return.
+static __thread RaskCallSite call_site;
+
 // Whether this thread, or the fiber on it, is running a panic's unwind.
 int rask_panic_unwinding(void) {
     return tl_in_unwind;
@@ -427,6 +434,7 @@ typedef struct TaskTls {
     const char         *loc_file;
     int32_t             loc_line;
     int32_t             loc_col;
+    RaskCallSite        site;
     void               *staged;
 } TaskTls;
 
@@ -455,6 +463,7 @@ void rask_task_tls_swap(void *blob) {
     SWAP(panic_loc_file, t->loc_file);
     SWAP(panic_loc_line, t->loc_line);
     SWAP(panic_loc_col, t->loc_col);
+    SWAP(call_site, t->site);
     t->staged = rask_staged_stack_swap(t->staged);
     rask_thread_tls_swap((char *)blob + thread_part_at());
     rask_random_tls_swap((char *)blob + random_part_at());
@@ -467,6 +476,32 @@ void rask_set_panic_location(const char *file, int32_t line, int32_t col) {
     panic_loc_file = file;
     panic_loc_line = line;
     panic_loc_col  = col;
+}
+
+void rask_call_site_enter(RaskCallSite *save, const char *file, int32_t line, int32_t col) {
+    *save = call_site;
+    call_site.file = file;
+    call_site.line = line;
+    call_site.col  = col;
+    rask_set_panic_location(file, line, col);
+}
+
+void rask_call_site_leave(const RaskCallSite *save) {
+    call_site = *save;
+}
+
+// Where a panic with no location of its own is reported: the user's call
+// into the stdlib body it came from, if any. Read once; the panic ends the
+// frames that entered it.
+static int take_call_site(const char **file, int32_t *line, int32_t *col) {
+    if (!call_site.file || call_site.line <= 0) return 0;
+    *file = call_site.file;
+    *line = call_site.line;
+    *col  = call_site.col;
+    call_site.file = NULL;
+    call_site.line = 0;
+    call_site.col  = 0;
+    return 1;
 }
 
 // ─── Panic entry points ────────────────────────────────────
@@ -526,6 +561,11 @@ _Noreturn void rask_panic_owned(char *msg) {
         panic_loc_col  = 0;
         rask_panic_at_owned(f, l, c, msg);
     }
+    {
+        const char *f;
+        int32_t l, c;
+        if (take_call_site(&f, &l, &c)) rask_panic_at_owned(f, l, c, msg);
+    }
 
     // A1: inside an exported symbol there are C frames between here and any
     // handler, so there is nothing to unwind to. Abort before the ensures run —
@@ -578,11 +618,10 @@ _Noreturn void rask_panic_at_owned(const char *file, int32_t line, int32_t col,
     // call. The line is the useful half either way, and ER15's `origin`
     // strings are already file:line (#748).
     (void)col;
-    // No file: a stdlib body, whose source has none to name. Codegen stored
-    // the user's call into it, which is the line to report (#2880).
-    if (!file && panic_loc_file && panic_loc_line > 0) {
-        file = panic_loc_file;
-        line = panic_loc_line;
+    // No file: a stdlib body, whose source has none to name. The user's call
+    // into it is the line to report (#2880).
+    if (!file) {
+        take_call_site(&file, &line, &col);
     }
     panic_loc_file = NULL;
     panic_loc_line = 0;

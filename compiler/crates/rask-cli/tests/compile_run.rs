@@ -6833,6 +6833,66 @@ fn panic_in_a_stdlib_body_names_the_users_call() {
     }
 }
 
+/// Each program panics inside the stdlib at the line named, after an earlier
+/// stdlib call on another line stored a location of its own.
+const STDLIB_PANICS_AFTER_ANOTHER_CALL: &[(&str, &str, &str)] = &[
+    // `to_vec` is inlined into `main` and runs the closure `zip_with` built;
+    // the panic is in that closure. It reported line 8, the `modify_many`
+    // before it, because nothing at line 10 stored a location.
+    ("inlined stdlib code running a stdlib closure", r#"func main() {
+    mut a: Vec<i64> = Vec.new()
+    a.push(1)
+    a.push(2)
+    mut b: Vec<i64> = Vec.new()
+    b.push(1)
+    let w = a.wide().zip_with(b.wide(), |x: i64, y: i64| x + y)
+    let fine = a.modify_many([0, 1], |mutate parts: Vec<i64>| parts.len())
+    print("{fine ?? 0}\n")
+    let out = w.to_vec()
+    print("{out.len()}\n")
+}
+"#, ":10: zip_with: lane counts differ"),
+    // The callback calls the stdlib at line 6 and returns; `modify_many`
+    // then panics. Line 6 was reported, the callback's call.
+    ("a callback calling the stdlib", r#"func main() {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    v.push(2)
+    let r = v.modify_many([0, 1], |mutate parts: Vec<i64>| {
+        let w = parts.wide()
+        parts.push(9)
+        return 0
+    })
+    print("{r ?? 0}\n")
+}
+"#, ":5: modify_many: the callback resized its Vec from 2 to 3"),
+    // The same with a runtime call in the callback, which stores its line
+    // for its own panics.
+    ("a callback calling the runtime", r#"func main() {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    v.push(2)
+    let r = v.modify_many([0, 1], |mutate parts: Vec<i64>| {
+        parts.push(3)
+        let x = parts[0]
+        return x
+    })
+    print("{r ?? 0}\n")
+}
+"#, ":5: modify_many: the callback resized its Vec from 2 to 3"),
+];
+
+#[test]
+fn a_stdlib_panic_names_the_call_it_came_from() {
+    for (what, src, want) in STDLIB_PANICS_AFTER_ANOTHER_CALL {
+        for interp in [false, true] {
+            let backend = if interp { "interp" } else { "native" };
+            let out = run_rask_run_source(src, interp);
+            assert!(out.contains("panic at") && out.contains(want), "{backend}, {what}: expected `{want}`:\n{out}");
+        }
+    }
+}
+
 const PANIC_IN_A_FUNCTION_AN_ENSURE_CALLS_SRC: &str = r#"import io.IoError
 
 func save() -> void or IoError {
