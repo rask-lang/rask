@@ -7323,7 +7323,7 @@ impl<'a> MirLowerer<'a> {
         use crate::LossHolder as H;
         let defs = self.ctx.type_defs;
         let container_args = match ty {
-            rask_types::Type::Generic { base, args } if rask_check::TypeTable::is_obligation_container(&defs.type_name(*base)) => Some(args),
+            rask_types::Type::Generic { args, .. } if defs.is_obligation_container(ty) => Some(args),
             _ => None,
         };
         let holder = if let Some(payload) = ty.heap_payload() {
@@ -7353,8 +7353,8 @@ impl<'a> MirLowerer<'a> {
         let Some(typed) = self.ctx.typed else { return };
         let Some(kind) = typed.declared_effects(expr.id).loses_elements() else { return };
         let Some(callee) = self.ctx.call_targets.get(&expr.id) else { return };
-        let rask_check::Callee::Method { recv: callee_ty @ rask_types::Type::Generic { base, args }, .. } = &*callee else { return };
-        if !rask_check::TypeTable::is_obligation_container(&self.ctx.type_defs.type_name(*base)) {
+        let rask_check::Callee::Method { recv: callee_ty @ rask_types::Type::Generic { args, .. }, .. } = &*callee else { return };
+        if !self.ctx.type_defs.is_obligation_container(callee_ty) {
             return;
         }
         let holds = |a: &rask_types::GenericArg| matches!(a, rask_types::GenericArg::Type(t) if self.ctx.type_defs.holds_linear_value(t));
@@ -7439,7 +7439,7 @@ impl<'a> MirLowerer<'a> {
                 return None;
             }
             let Type::Generic { base, args } = &*recv else { return None };
-            if !rask_check::TypeTable::is_obligation_container(&defs.type_name(*base))
+            if !defs.is_obligation_container(&recv)
                 || !defs.copies_into_storage(*base, method)
             {
                 return None;

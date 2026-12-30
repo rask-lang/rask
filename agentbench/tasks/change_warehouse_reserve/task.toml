@@ -1,0 +1,50 @@
+title = "Reserve stock across a warehouse package"
+horizon = "month"
+concepts = ["edit", "ownership", "mutation", "multi-file"]
+issues = []
+
+
+prompt = """
+The program below runs a warehouse from a script, one command per line. It is a
+package of several files: the data model, the command parser, the stock
+commands, the order commands, the reports, and `solve`. Every command and its
+output is described by the code; read it before you change it.
+
+Today an order is `open` until it ships, and `ship` works out which bins to
+pick from at that moment. Two open orders can count on the same units, and the
+one that ships second finds them gone. Change orders so that they reserve
+their stock when they are placed.
+
+Reserved units stay in their bin until the order ships, but no longer count as
+available. The available units of an item in a bin are the units in the bin
+minus the units reserved there. Planning an order (which bins, in pick order,
+and how many from each) uses available units only.
+
+- `order` checks its arguments as before. Then, if every line can be planned
+  from available units, the order takes those picks, its units become
+  reserved in those bins, its status is `reserved`, and the program prints
+  `reserved <id>`. Otherwise its status is `waiting`, nothing is reserved, and
+  nothing is printed.
+- After every `receive`, `count` and `cancel` that succeeds, each `waiting`
+  order, oldest first, tries again the same way, and prints
+  `reserved <id>` if it now fits.
+- `ship` works only on a `reserved` order (anything else prints `error: order
+  <id> is <status>`). It picks exactly the picks the order reserved, prints
+  them as before, and the units leave both the bin and the reservation.
+- `cancel` works on a `reserved` or `waiting` order; a reserved order's units
+  become available again.
+- `move` can only move available units: `error: bin <from> holds only <a>
+  <sku>` names the available units.
+- `count` refuses to set a bin below what is reserved in it, after its other
+  checks: `error: bin <bin> has <r> <sku> reserved`.
+- `stock <sku>` prints `<sku> total=<t> reserved=<r> bins=...`, where `r` is
+  the units of `sku` reserved across all bins; `total` and `bins` still count
+  every unit in the bins.
+- `low` compares an item's available units, summed over all bins.
+- `orders` prints `reserved`, `waiting`, `shipped` or `cancelled`. A `waiting`
+  order gets ` (ready)` or ` (short <n> <sku>)` as an open order did; nothing
+  else gets either.
+- `open` is no longer a status.
+
+Everything else behaves as before.
+"""
