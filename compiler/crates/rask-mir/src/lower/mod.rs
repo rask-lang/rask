@@ -462,8 +462,11 @@ const CONST_SLOT_VALUE_LOCAL: &str = "__const_slot_value";
 ///
 /// A literal some type builds itself from (type.primitives/L9) isn't one: its
 /// value is the folded result of the type's conversion, not the number written.
-fn const_init_is_literal(init: &Expr, ctx: &MirContext) -> bool {
-    matches!(
+/// Nor is one going into a wrapper, `const W: i64?? = 7`: the init thunk builds
+/// the layers the declared type says.
+fn const_init_is_literal(init: &Expr, declared: Option<&MirType>, ctx: &MirContext) -> bool {
+    !matches!(declared, Some(MirType::Option(_) | MirType::Result { .. }))
+        && matches!(
         &init.kind,
         ExprKind::Int(..) | ExprKind::Float(..) | ExprKind::String(_) | ExprKind::Bytes(_) | ExprKind::Bool(_)
     ) && !ctx.folded.nodes.contains_key(&init.id)
@@ -1347,6 +1350,11 @@ impl<'a> MirContext<'a> {
 
     /// The checker's type for the module const declared by `decl`. `None`
     /// without checker data, or where checking failed.
+    /// The type a const declares, `None` when it declares none.
+    pub fn declared_const_type(&self, decl: NodeId, c: &ConstDecl) -> Option<MirType> {
+        c.ty.as_ref().and_then(|_| self.const_type(decl))
+    }
+
     pub fn const_type(&self, decl: NodeId) -> Option<MirType> {
         let ty = self.typed?.const_types.get(&decl)?;
         (!ty.contains(&|t| matches!(t, Type::Error))).then(|| self.type_to_mir(ty))
@@ -3052,7 +3060,7 @@ pub struct MirLowerer<'a> {
     /// itself, which then called itself forever — the binary died on a stack
     /// overflow before reaching main's first line (#463). Materializing at the
     /// use site keeps them out of functions that never mention them.
-    pending_module_consts: HashMap<String, Expr>,
+    pending_module_consts: HashMap<String, (Expr, Option<MirType>)>,
     /// Module consts whose initializer is a literal, with its value. Injected
     /// at a function's entry, and again by `materialize_module_const` in a
     /// closure body, which has its own locals.
@@ -3374,8 +3382,9 @@ impl<'a> MirLowerer<'a> {
         }
         let (op, ty) = if let Some((op, ty)) = self.literal_consts.get(name).cloned() {
             (op, ty)
-        } else if let Some(init) = self.pending_module_consts.get(name).cloned() {
-            self.lower_expr(&init)?
+        } else if let Some((init, declared)) = self.pending_module_consts.get(name).cloned() {
+            let (op, ty) = self.lower_expr(&init)?;
+            self.const_value_as_declared(op, ty, declared)
         } else {
             return Ok(None);
         };
@@ -4330,6 +4339,18 @@ impl<'a> MirLowerer<'a> {
     /// literal going into an `i64` payload is still a value that needs wrapping,
     /// and requiring the types to match exactly is what made `return 5` from an
     /// `i64? or E` skip the wrap entirely.
+    /// A const's initializer value, wrapped into the type the const declares:
+    /// `const W: i64?? = 7` builds both layers, as `let w: i64?? = 7` does.
+    fn const_value_as_declared(&mut self, op: MirOperand, ty: MirType, declared: Option<MirType>) -> (MirOperand, MirType) {
+        match declared {
+            Some(declared) if declared != ty => {
+                let op = self.coerce_into_wrapper(rask_ast::coercion::CoercionSite::AnnotatedBinding, op, &ty, &declared);
+                (op, declared)
+            }
+            _ => (op, ty),
+        }
+    }
+
     fn coerce_into_wrapper(
         &mut self,
         site: rask_ast::coercion::CoercionSite,
@@ -5679,7 +5700,7 @@ impl<'a> MirLowerer<'a> {
         for d in all_decls {
             let DeclKind::Const(c) = &d.kind else { continue };
             let key = ctx.const_key(d, c);
-            if const_init_is_literal(&c.init, ctx) || measured.contains_key(&key) {
+            if const_init_is_literal(&c.init, ctx.declared_const_type(d.id, c).as_ref(), ctx) || measured.contains_key(&key) {
                 continue;
             }
             // `const N = comptime …` is already evaluated and folded into a
@@ -6188,7 +6209,7 @@ impl<'a> MirLowerer<'a> {
             if lowerer.locals.contains_key(key) {
                 continue;
             }
-            if let Some((op, ty)) = lowerer.try_eval_const_init(&c.init, c.ty.as_ref().and_then(|_| ctx.const_type(*decl))) {
+            if let Some((op, ty)) = lowerer.try_eval_const_init(&c.init, ctx.declared_const_type(*decl, c)) {
                 lowerer.literal_consts.insert(key.clone(), (op.clone(), ty.clone()));
                 let local_id = lowerer.builder.alloc_local(key.clone(), ty.clone());
                 lowerer.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
@@ -6219,7 +6240,7 @@ impl<'a> MirLowerer<'a> {
                     // Type not pinned down: fall back to re-running the
                     // initializer at the first reference in this function.
                     None => {
-                        lowerer.pending_module_consts.insert(key.clone(), c.init.clone());
+                        lowerer.pending_module_consts.insert(key.clone(), (c.init.clone(), ctx.declared_const_type(*decl, c)));
                     }
                 }
             }
@@ -6251,7 +6272,12 @@ impl<'a> MirLowerer<'a> {
 
         // The init thunk's whole body is the const's initializer.
         if let Some((const_name, init)) = const_init {
+            let declared = module_consts
+                .iter()
+                .find(|(key, ..)| key == const_name)
+                .and_then(|(_, c, decl)| ctx.declared_const_type(*decl, c));
             let (op, actual_ty) = lowerer.lower_expr(init)?;
+            let (op, actual_ty) = lowerer.const_value_as_declared(op, actual_ty, declared);
             // Park the value in a named local so the measuring pass can read
             // the const's real MIR type back off this function.
             let value = lowerer
@@ -6395,7 +6421,7 @@ impl<'a> MirLowerer<'a> {
     /// Evaluate a module-level constant initializer to a MIR constant.
     /// Only handles simple literals; complex expressions fall through.
     fn try_eval_const_init(&self, expr: &Expr, checked: Option<MirType>) -> Option<(MirOperand, MirType)> {
-        if !const_init_is_literal(expr, self.ctx) {
+        if !const_init_is_literal(expr, checked.as_ref(), self.ctx) {
             return None;
         }
         match &expr.kind {
