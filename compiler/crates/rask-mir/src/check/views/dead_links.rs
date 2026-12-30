@@ -2701,6 +2701,7 @@ pub(super) fn closure_kills(
     modes: &Modes,
     edges: &Edges,
     capture_writes: &super::deleting::CaptureWrites,
+    made_kills: &HashMap<FuncId, Kill>,
 ) -> Option<Kill> {
     let func = frame.func;
     let captured: HashMap<LocalId, u32> = func
@@ -2791,10 +2792,37 @@ pub(super) fn closure_kills(
             }
             // A closure it captured is counted where this one runs, as a
             // closure that may run with it (`spawn { plain() }`); the caller
-            // reads one it can't name as deleting anything. What one made
-            // in this body deletes isn't known here.
+            // reads one it can't name as deleting anything.
             MirStmtKind::ClosureCall { closure, .. } if capture_of(*closure).is_some() => {}
-            MirStmtKind::ClosureCall { .. } => return Some(Kill::Every),
+            // One made in this body deletes what its own body deletes, read
+            // through the captures it was made with (#3075).
+            MirStmtKind::ClosureCall { closure, .. } => {
+                let Some((body, captures)) = frame.closure_fn.get(closure) else { return Some(Kill::Every) };
+                match made_kills.get(body) {
+                    None => {}
+                    Some(Kill::Every) => return Some(Kill::Every),
+                    Some(Kill::Unnamed) => unnamed = true,
+                    Some(Kill::Captures { named, emptied: inner }) => {
+                        for c in captures.iter().filter(|c| named.contains(&c.offset)) {
+                            match capture_of(c.local_id) {
+                                Some(o) => offsets.push(o),
+                                None if known.origin_in(c.local_id, &known.rewritten_at(at)).is_some() => {}
+                                None => return Some(Kill::Every),
+                            }
+                        }
+                        for &(o, off, len) in inner {
+                            for c in captures.iter().filter(|c| c.offset == o) {
+                                if let Some((co, coff, clen)) = captured_at(c.local_id) {
+                                    emptied.push(match clen == u32::MAX || len == u32::MAX {
+                                        true => (co, 0, u32::MAX),
+                                        false => (co, coff.saturating_add(off), len),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             _ => {}
         }
         match deletes(stmt, deleting, racks, modes, &is_link, &rack, &holds_rack) {
