@@ -2012,6 +2012,11 @@ impl<'a> MirLowerer<'a> {
         };
         self.mark_consumed_by(expr);
         self.note_element_view(expr, &op);
+        if let MirOperand::Local(l) = &op {
+            if self.ctx.lookup_raw_type(expr.id).is_some_and(|t| self.ctx.type_defs.holds_rack(&t)) {
+                self.builder.note_rack_local(*l);
+            }
+        }
         // `panic(…)`, `std.exit(…)`: control never comes back. Code after it
         // (a `catch` arm's value flowing to the merge) goes in a block nothing
         // reaches, so no pass reads it as a path that runs. Without this,

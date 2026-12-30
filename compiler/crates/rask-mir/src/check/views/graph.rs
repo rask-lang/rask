@@ -298,7 +298,7 @@ fn writes(frame: &Frame, stmt: &MirStmt, edges: &Edges, summary: &GraphWrites) -
 /// rack the task can see.
 fn ends_rack(frame: &Frame, stmt: &MirStmt, edges: &Edges, modes: &Modes) -> Option<&'static str> {
     let func = frame.func;
-    let holds = |l: LocalId| func.local_ty(l).is_some_and(|t| edges.holds_rack(t));
+    let holds = |l: LocalId| func.rack_locals.contains(&l) || func.local_ty(l).is_some_and(|t| edges.holds_rack(t));
     // A variable's rack: `let t = Rack.new()` hands a fresh one to `t`.
     if frame.gives_whole(stmt, modes).into_iter().any(|l| func.moving_locals.contains_key(&l) && holds(l)) {
         return Some(match stmt.kind {
@@ -322,7 +322,40 @@ fn ends_rack(frame: &Frame, stmt: &MirStmt, edges: &Edges, modes: &Modes) -> Opt
         MirStmtKind::ReleaseSlot { ty, .. } if edges.holds_rack(ty) => {
             Some("this replaces the rack and frees the old one")
         }
+        // `racks.clear()`, `racks[0] = Rack.new()`, `racks.pop()`: a call
+        // that changes a collection of racks can free one or hand it out.
+        // Only adding one (`push`, `insert`) keeps every rack it held (#3009).
+        MirStmtKind::Call { func: f, args, .. } => args
+            .iter()
+            .enumerate()
+            .any(|(k, a)| uses::operand_local(a).is_some_and(|l| holds_racks(frame, l)) && may_drop_racks(f, k, modes))
+            .then_some("this can free a rack the collection holds"),
         _ => None,
+    }
+}
+
+/// Does `l`, or the variable it points into (`helper(mutate rs)` passes
+/// `&rs`), hold racks its MIR type doesn't show?
+fn holds_racks(frame: &Frame, l: LocalId) -> bool {
+    let p = frame.place(l);
+    frame.func.rack_locals.contains(&l) || (!p.loaded && frame.func.rack_locals.contains(&p.root))
+}
+
+/// Can a call free or take out what argument `k`, a collection, holds?
+/// Reading it can't, nor can adding to it, nor can a rack's own methods: they
+/// change its nodes, never end the rack. A runtime call changing it can, and
+/// so can a function taking it `mutate`.
+fn may_drop_racks(f: &crate::FunctionRef, k: usize, modes: &Modes) -> bool {
+    if f.returns_a_view() && f.viewed_argument() == Some(k) {
+        return false;
+    }
+    match f.native_name() {
+        Some("Vec_push" | "Vec_insert") => false,
+        Some(name) if name.starts_with("Rack_") => false,
+        Some(name) => {
+            k == 0 && rask_stdlib::mir_metadata::lookup(name).is_some_and(|m| m.takes_self && (m.mutate_self || m.take_self))
+        }
+        None => modes.of(f).and_then(|m| m.get(k)).is_some_and(|m| *m == rask_ast::ty::ParamMode::Mutate),
     }
 }
 
@@ -379,7 +412,7 @@ pub(super) fn deferred_holds_link(frame: &Frame) -> Vec<Finding> {
 pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
     let func = frame.func;
     let edges = &program.edges;
-    let reaches = |l: &LocalId| func.local_ty(*l).is_some_and(|t| edges.reaches(t));
+    let reaches = |l: &LocalId| func.rack_locals.contains(l) || func.local_ty(*l).is_some_and(|t| edges.reaches(t));
     let task_side = |closure: LocalId| closure_side(frame, program, closure);
     let mut found = Vec::new();
     for task in &func.borrowing_tasks {
