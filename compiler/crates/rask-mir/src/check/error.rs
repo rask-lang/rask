@@ -982,6 +982,9 @@ pub enum LentPlace {
     Const { root: String },
     /// Inside loop item `root`, which `collection` still holds.
     LoopItem { root: String, collection: String, loop_at: Span },
+    /// Inside `root`, the element a `with` at `with_at` binds, which
+    /// `collection` still holds.
+    With { root: String, collection: String, with_at: Span },
     /// Inside `root`, a part matched out of borrowed `from`.
     Part { root: String, from: String, matched_at: Span, is_mutate: bool },
     /// An element of `container`, or inside one.
@@ -1059,6 +1062,8 @@ pub enum KeptWhole {
     PartOf { from: String },
     /// A loop's item, an element `collection` still holds.
     LoopItem { collection: String },
+    /// The element a `with` binds, which `collection` still holds.
+    WithItem { collection: String },
     /// A closure's capture.
     Capture,
     /// A `@resource`, outside its own `take self` methods.

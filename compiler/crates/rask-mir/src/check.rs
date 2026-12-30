@@ -72,6 +72,10 @@ pub enum Lender {
     /// parameter lends its parts the same way: the caller gets `from` back
     /// when the call returns, payload included (#2241).
     Part { from: String, matched_at: Span, declared_at: Span, is_mutate: bool, of_closure: bool },
+    /// The `with` at `with_at`: the value is the element it binds, which
+    /// `collection` still holds. A sequence loop's body inside the block
+    /// reaches the binding by address (#2946).
+    With { collection: String, with_at: Span },
 }
 
 /// Whether code in block `b` can run more than once in one call of `func`:

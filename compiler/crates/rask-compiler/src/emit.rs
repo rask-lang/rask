@@ -1229,6 +1229,9 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     Lender::Part { from, matched_at, is_mutate, .. } => {
                         (K::ConsumeBorrowedPart { name, from, matched_at, is_mutate, sink: None }, at)
                     }
+                    Lender::With { collection, with_at } => {
+                        (K::ConsumeWithBinding { name, from: collection, with_at, sink: to }, at)
+                    }
                 },
                 Finding::GaveAwayPart { path, at, holder, to, returned } => {
                     use rask_mir::check::Holder;
@@ -1243,6 +1246,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                             Lender::LoopItem { collection, loop_at } => P::LoopItem { root, collection, loop_at },
                             Lender::SequenceItem { source, loop_at } => P::LoopItem { root, collection: source, loop_at },
                             Lender::Part { from, matched_at, is_mutate, .. } => P::Part { root, from, matched_at, is_mutate },
+                            Lender::With { collection, with_at } => P::With { root, collection, with_at },
                         },
                         Holder::Element { container, kind } => P::Element { container, kind },
                         Holder::Node { link } => P::Node { link },
@@ -1285,6 +1289,9 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         },
                         at,
                     ),
+                    Lender::With { collection, with_at } => {
+                        (K::ConsumeWithBinding { name, from: collection, with_at, sink: None }, at)
+                    }
                 },
                 Finding::MutateLeftEmpty { name, consumed_at, declared_at, maybe, early, .. } => {
                     (K::MutateParamLeftEmpty { name, consumed_at, declared_at, maybe, early }, consumed_at)
@@ -1642,6 +1649,9 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         },
                         at,
                     ),
+                    Lender::With { collection, with_at } => {
+                        (K::ConsumeWithBinding { name: view.root, from: collection, with_at, sink: None }, at)
+                    }
                 },
             };
             (kind, span)

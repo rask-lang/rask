@@ -2219,6 +2219,7 @@ fn kept_whole(frame: &Frame, root: LocalId) -> Option<KeptWhole> {
             super::Lender::Param { .. } => KeptWhole::Borrowed,
             super::Lender::Part { from, .. } => KeptWhole::PartOf { from },
             super::Lender::LoopItem { collection, .. } => KeptWhole::LoopItem { collection },
+            super::Lender::With { collection, .. } => KeptWhole::WithItem { collection },
             super::Lender::Capture { .. } => KeptWhole::Capture,
             super::Lender::Const | super::Lender::SequenceItem { .. } => KeptWhole::Other,
         });
@@ -2479,6 +2480,10 @@ pub struct SeqUse {
     /// next pass of a loop that never comes. A take on every path to the
     /// exit is certain there: the body ran.
     outer: Vec<(u64, Vec<SeqPart>)>,
+    /// What it leaves moved by a `return`, which raises the flag to 1. The
+    /// enclosing frame runs its cleanups on the way out, and an `ensure`
+    /// there must not read what the body moved (#2947).
+    returned: Vec<SeqPart>,
     /// What it reads, moves included: the capture's offset and the bytes,
     /// relative to the capture.
     reads: BTreeSet<(u32, Blocks, u32, u32)>,
@@ -2717,8 +2722,9 @@ fn part_flow(frame: &Frame, modes: &Modes, program: &Program) -> (Vec<Finding>, 
                 };
                 for to in cfg::successors(&b.terminator) {
                     let new: Vec<Take> = match cases.iter().find(|(_, t)| *t == to).map(|(k, _)| *k) {
-                        // A `return` leaves the enclosing function too.
-                        Some(1) => continue,
+                        // A `return` leaves the enclosing function too,
+                        // through its cleanups.
+                        Some(1) => body.returned.iter().filter_map(|p| take_of(p, p.take.maybe)).collect(),
                         Some(k) => body.outer.iter().filter(|(o, _)| *o == k).flat_map(|(_, parts)| parts).filter_map(|p| take_of(p, p.take.maybe)).collect(),
                         None => body.done.iter().filter_map(|p| take_of(p, true)).collect(),
                     };
@@ -3038,7 +3044,7 @@ fn part_flow(frame: &Frame, modes: &Modes, program: &Program) -> (Vec<Finding>, 
     // What a sequence loop's body may leave moved of the enclosing frame's
     // variables: the takes out of a capture live where the body hands back
     // to the loop, by the way out. A `return` out of the enclosing function
-    // leaves it, so what that path moved is nobody's concern there.
+    // still runs that function's cleanups, which may read what it moved.
     if let Some(seq) = &func.seq_body {
         let after = |bi: usize, e: &Live| {
             let mut live = e.clone();
@@ -3058,6 +3064,12 @@ fn part_flow(frame: &Frame, modes: &Modes, program: &Program) -> (Vec<Finding>, 
             }
         }
         summary.done = left.into_iter().filter_map(|t| part(t, true)).collect();
+        if let Some(&ri) = index.get(&seq.returns) {
+            if let Some(e) = &entry[ri] {
+                let live = after(ri, e);
+                summary.returned = live.may.iter().filter_map(|t| part(*t, !live.must.contains(t))).collect();
+            }
+        }
         // A labelled exit raises the flag to its own value and then heads
         // for `seq.outer`, where they all meet: follow each from where it
         // raises the flag, so `break a` and `continue a` keep apart.
@@ -3116,7 +3128,10 @@ fn part_flow(frame: &Frame, modes: &Modes, program: &Program) -> (Vec<Finding>, 
             let take = &takes[t];
             let when = if must {
                 super::error::MovedWhen::Always
-            } else if take.at.start >= at.start {
+            } else if take.at.start >= at.start && super::runs_again(func, func.blocks[bi].id) {
+                // A read written before the move reaches it only by coming
+                // round again, unless it runs on the way out: an `ensure`
+                // sits above what it reads.
                 super::error::MovedWhen::EarlierPass
             } else {
                 super::error::MovedWhen::OnePath

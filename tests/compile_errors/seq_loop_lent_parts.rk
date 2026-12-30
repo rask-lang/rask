@@ -54,6 +54,18 @@ func from_with_binding(s: string, mutate xs: Vec<Two>) -> Vec<Vec<i64>> {
     return out
 }
 
+// The binding whole (#2946): the body didn't know `x` was the `with`'s.
+func with_binding_whole(s: string, mutate xs: Vec<Two>) -> Vec<Two> {
+    mut out: Vec<Two> = Vec.new()
+    with xs[0] as x {
+        for c in s.chars() {
+            out.push(x)   // ERROR: `with` only lends `x` out of `xs` [E0919]
+            break
+        }
+    }
+    return out
+}
+
 func from_closure_capture(s: string) -> usize {
     let t = Two(a: Vec.from([1]), b: Vec.from([2]))
     mut out: Vec<Vec<i64>> = Vec.new()

@@ -668,6 +668,7 @@ fn loaner(func: &MirFunction, l: LocalId) -> Option<Loaner> {
         return match crate::check::lender(func, l, true)? {
             crate::check::Lender::Part { from, .. } => Some(Loaner::Part(from)),
             crate::check::Lender::LoopItem { collection, .. } => Some(Loaner::Loop(collection)),
+            crate::check::Lender::With { collection, .. } => Some(Loaner::With(collection)),
             _ => None,
         };
     }
