@@ -22,12 +22,36 @@ BuildError implements Error {
     }
 }
 
-/// The profile being built. `[profiles.*]` settings aren't applied by the
-/// compiler yet (#1933), so this is the name and whether it is the release
-/// build, which is what the compiler goes by.
+/// The profile being built, resolved: its own keys over its parent's
+/// (struct.build/PR1-PR3).
 public struct ProfileInfo {
     public name: string
+    /// The chain ends at `release`.
     public release: bool
+    /// `none`, `speed` or `size`.
+    public opt_level: string
+    public debug_info: bool
+    public checks: bool
+    public strip: bool
+}
+
+extend ProfileInfo {
+    /// The C compiler flags the profile asks for: what `compile_c` passes
+    /// ahead of the package's own.
+    public func cflags(self) -> Vec<string> {
+        mut flags: Vec<string> = []
+        if self.opt_level == "none" {
+            flags.push("-O0")
+        } else if self.opt_level == "size" {
+            flags.push("-Os")
+        } else {
+            flags.push("-O2")
+        }
+        if self.debug_info {
+            flags.push("-g")
+        }
+        return flags
+    }
 }
 
 /// A machine to build for or on, in the spellings of `cfg.arch`, `cfg.os`
@@ -240,6 +264,9 @@ extend BuildContext {
             let stem = Path.from(src).stem() ?? "out"
             let obj = "{self.out_dir.as_string()}/{stem}.o"
             mut args: Vec<string> = ["-c", src, "-o", obj]
+            for flag in self.profile.cflags() {
+                args.push(flag)
+            }
             for inc in opts.include {
                 args.push("-I{inc}")
             }
@@ -272,10 +299,12 @@ extend BuildContext {
         }
         let crate_name = Path.from(opts.path).file_name() ?? "crate"
         let target_dir = "{self.out_dir.as_string()}/rust/{crate_name}"
-        let mode = if self.profile.release { "release" } else { "debug" }
+        // Cargo has two profiles; an optimizing one asks for its release.
+        let optimized = self.profile.opt_level != "none"
+        let mode = if optimized { "release" } else { "debug" }
         mut args: Vec<string> = ["build", "--lib", "--manifest-path", manifest, "--target-dir", target_dir]
         mut lib_dir = "{target_dir}/{mode}"
-        if self.profile.release {
+        if optimized {
             args.push("--release")
         }
         if self.is_cross_compiling() {

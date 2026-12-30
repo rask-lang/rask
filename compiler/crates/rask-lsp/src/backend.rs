@@ -214,7 +214,7 @@ pub(crate) fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOut
     // decls flow through resolve/typecheck so hover still works.
 
     // --- Build configuration into `comptime` code (CC1) ---
-    let cfg = rask_compiler::CfgConfig::from_host("debug", vec![]);
+    let cfg = rask_compiler::CfgConfig::from_host(&rask_ast::Profile::debug(), vec![]);
     rask_compiler::apply_cfg(&mut parse_result.decls, &cfg);
 
     // --- Desugar (operators + default/named args) ---
@@ -269,7 +269,7 @@ pub(crate) fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOut
         );
         parse_result.decls.extend(sibling_decls);
     }
-    let stdlib_bodies = if is_stdlib { Vec::new() } else { rask_stdlib::StubRegistry::compilable_decls() };
+    let stdlib_bodies: &[rask_ast::decl::Decl] = if is_stdlib { &[] } else { rask_stdlib::StubRegistry::compilable_decls() };
     // No dependency names are rewritten here, so every use is still visible.
     let no_copies = std::collections::HashSet::new();
     let input = if is_stdlib {
@@ -277,7 +277,7 @@ pub(crate) fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOut
     } else {
         rask_resolve::ResolveInput {
             decls: &parse_result.decls,
-            stdlib: &stdlib_bodies,
+            stdlib: stdlib_bodies,
             package: pkg_ctx.as_ref().map(|ctx| rask_resolve::PackageBuild { registry: &ctx.registry, id: ctx.root_id }),
             copies: &no_copies,
         }
@@ -372,7 +372,7 @@ pub(crate) fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOut
         // The whole program, not the leading slice: the checker swaps an
         // untyped function for its copies at the end of `decls`. The
         // current file is file 0 (`is_current_file_diagnostic`).
-        rask_annotate::annotate(&parse_result.decls, &typed, &effect_report.effects)
+        rask_annotate::annotate(&parse_result.decls, &typed, &effect_report.effects, &effect_report.pausing_calls)
             .into_iter()
             .filter(|a| a.tier == rask_annotate::Tier::Review && a.span.file_id == 0)
             .collect()

@@ -7,6 +7,15 @@ import memory.Heap
 
 struct Big { v: Vec<i64>, n: i64 }
 
+@resource
+struct Conn { id: i64 }
+
+extend Conn {
+    public func close(take self) -> i64 {
+        return self.id
+    }
+}
+
 struct Step { label: string, next: Heap<Step>? }
 struct Steps { a: Step, b: Step }
 
@@ -33,6 +42,15 @@ func written_under_view() {
     let c = *hb
     (*hb).v = Vec.new()                 // ERROR: payload written under the view [E0958]
     println("{c.v.len()}")
+}
+
+func dropped_under_branch_view(k: i64) {
+    let h1 = make()
+    let h2 = make()
+    ensure drop(h2)
+    let c = if k > 2 { *h1 } else { *h2 }
+    drop(h1)                            // ERROR: `c` may view `*h1` [E0958]
+    println("{c.n}")
 }
 
 func view_handed_on() {
@@ -83,13 +101,207 @@ func moved_beside_its_box() {
     println(s.b.label)
 }
 
+// A box inside a box is lent the same way: `ho`'s drop frees `hi` too,
+// so a second drop of it freed the inner block twice (#2657).
+func inner_box_dropped_twice() {
+    let ho = Heap(make())
+    ensure drop(ho)
+    let hi = *ho
+    drop(hi)                            // ERROR: `ho` still holds `hi` [E0909]
+}
+
+// A resource payload is lent too: `let c = *hc` read the box itself, so
+// `c.close()` consumed the box and leaked its block (#2782).
+func resource_closed_through_view() {
+    let hc = Heap(Conn(id: 1))
+    ensure drop(hc)
+    let c = *hc
+    println("{c.close()}")              // ERROR: `hc` still holds the resource [E0909]
+}
+
+// So is a resource inside the payload, reached by field or by pattern:
+// the box still owns it, and closing it here closed it twice.
+struct Holder { k: i64, c: Conn }
+
+enum Slot { Empty, Full(Conn) }
+
+func resource_field_closed_through_view() {
+    let hh = Heap(Holder(k: 1, c: Conn(id: 4)))
+    ensure drop(hh)
+    let h = *hh
+    println("{h.c.close()}")            // ERROR: `hh` still holds `h.c` [E0909]
+}
+
+func resource_variant_closed_through_view() {
+    let hs = Heap(Slot.Full(Conn(id: 3)))
+    ensure drop(hs)
+    let s = *hs
+    match s {
+        Slot.Empty => {}
+        Slot.Full(x) => println("{x.close()}"), // ERROR: `hs` still holds `x` [E0909]
+    }
+}
+
+// A callee handed the box to `mutate` can write its payload, and a box in
+// a field is viewed and written as one in a variable is.
+struct Two { v: Vec<i64>, w: Vec<i64> }
+struct Wrap { k: i64, h: Heap<Two> }
+
+func fill_w(mutate h: Heap<Two>) {
+    (*h).w = Vec.new()
+}
+
+func fill_v(mutate h: Heap<Two>) {
+    (*h).v = Vec.new()
+}
+
+func refill(mutate h: Heap<Two>) {
+    *h = Two(v: Vec.new(), w: Vec.new())
+}
+
+func two() -> Two {
+    return Two(v: Vec.new(), w: Vec.new())
+}
+
+func written_by_callee() {
+    mut hb = Heap(two())
+    ensure drop(hb)
+    let view = (*hb).v
+    fill_w(mutate hb)
+    fill_v(mutate hb)                   // ERROR: `fill_v` writes `(*hb).v` [E0958]
+    println("{view.len()}")
+}
+
+func refilled_by_callee() {
+    mut hb = Heap(two())
+    ensure drop(hb)
+    let view = (*hb).w
+    refill(mutate hb)                   // ERROR: the whole payload goes [E0958]
+    println("{view.len()}")
+}
+
+func box_in_field_written() {
+    mut w = Wrap(k: 0, h: Heap(two()))
+    ensure drop(w)
+    let view = (*w.h).v
+    fill_w(mutate w.h)
+    (*w.h).v = Vec.new()                // ERROR: payload written under the view [E0958]
+    println("{view.len()}")
+}
+
+func box_in_field_replaced() {
+    mut w = Wrap(k: 0, h: Heap(two()))
+    ensure drop(w)
+    let view = (*w.h).v
+    w.h = Heap(two())                   // ERROR: the old box goes with what `view` reads [E0958]
+    println("{view.len()}")
+}
+
+// A field away from the payload's first byte is just as gone (#2784).
+func field_read_after_move_out() {
+    mut hb = make()
+    ensure drop(hb)
+    mut c = *hb
+    println("{(*hb).n}")                // ERROR: payload moved out [E0959]
+    println("{eat(c)}")
+}
+
+enum Shape { Dot, Poly(Vec<i64>) }
+struct ShapeBox { k: i64, h: Heap<Shape> }
+
+func poly() -> Heap<Shape> {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    return Heap(Shape.Poly(v))
+}
+
+// What `match *h` binds views the payload, as `let c = *h` does: the arm
+// can't write over or drop the box while the binding lives.
+func matched_then_written() {
+    mut hs = poly()
+    ensure drop(hs)
+    match *hs {
+        Shape.Dot => {},
+        Shape.Poly(xs) => {
+            *hs = Shape.Dot             // ERROR: `xs` still reads the payload [E0958]
+            println("{xs[0]}")
+        }
+    }
+}
+
+func matched_then_dropped() {
+    let hs = poly()
+    match *hs {
+        Shape.Dot => drop(hs),
+        Shape.Poly(xs) => {
+            drop(hs)                    // ERROR: `xs` views `*hs` [E0958]
+            println("{xs[0]}")
+        }
+    }
+}
+
+func matched_field_box_replaced() {
+    mut w = ShapeBox(k: 1, h: poly())
+    match *w.h {
+        Shape.Dot => {},
+        Shape.Poly(xs) => {
+            w.h = Heap(Shape.Dot)       // ERROR: the old box goes with what `xs` reads [E0958]
+            println("{xs[0]}")
+        }
+    }
+}
+
+func destructured_then_written() {
+    mut hb = make()
+    ensure drop(hb)
+    let Big(v, n) = *hb
+    *hb = Big(v: Vec.new(), n: 0)       // ERROR: `v` was bound out of `*hb` [E0958]
+    println("{v[0]} {n}")
+}
+
+// A closure holding a view reads it at every call.
+func captured_then_written() {
+    mut hb = make()
+    ensure drop(hb)
+    let c = (*hb).v
+    let f = || c[0]
+    *hb = Big(v: Vec.new(), n: 0)       // ERROR: `f` reads `c` at its call [E0958]
+    println("{f()}")
+}
+
+// Read through a raw pointer to the box, the payload is still the box's.
+func read_through_pointer_then_written() {
+    mut hb = make()
+    ensure drop(hb)
+    let p = &hb
+    let c = unsafe (*(*p)).v
+    *hb = Big(v: Vec.new(), n: 0)
+    println("{c[0]}")                   // ERROR: E0929
+}
+
 func main() {
+    resource_closed_through_view()
+    resource_field_closed_through_view()
+    resource_variant_closed_through_view()
+    written_by_callee()
+    refilled_by_callee()
+    box_in_field_written()
+    box_in_field_replaced()
+    inner_box_dropped_twice()
     moved_beside_its_box()
     dropped_under_view()
     written_under_view()
+    dropped_under_branch_view(3)
     view_handed_on()
     read_after_move_out()
+    field_read_after_move_out()
     println("{returned_under_ensure().n} {field_returned_under_ensure().len()}")
     ensure drop(make())
     view_not_dropped()
+    matched_then_written()
+    matched_then_dropped()
+    matched_field_box_replaced()
+    destructured_then_written()
+    captured_then_written()
+    read_through_pointer_then_written()
 }

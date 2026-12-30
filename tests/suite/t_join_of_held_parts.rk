@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An `if` or `match` whose every arm is a part something else still holds (a
+// `Vec` element, a struct field) names whichever part it picked. The owner
+// still frees it, so the name is a view. A join of `Vec` elements was read as
+// handing the element away (E0994), and a field joined or bound by `let` was
+// "never dropped" (#2735, #2770).
+
+import memory.Heap
+
+struct Item { tag: string, n: i64 }
+struct Pair { a: Heap<Item>, b: Heap<Item> }
+
+func mk(n: i64) -> Heap<Item> { return Heap(Item(tag: "tag-long-enough-to-allocate-{n}", n: n)) }
+func show(h: Heap<Item>) -> i64 { return (*h).n }
+
+test "an if picks one Vec element" {
+    mut k = 0
+    k = k + 1
+    mut v: Vec<Heap<Item>> = Vec.new()
+    ensure v.consume(|take h| drop(h))
+    v.push(mk(1))
+    v.push(mk(2))
+    let x = if k == 1 { v[0] } else { v[1] }
+    assert (*x).n == 1
+    assert v.len() == 2
+}
+
+test "a join of array elements handed to a borrowing call" {
+    mut k = 0
+    k = k + 1
+    let c: [Heap<Item>; 2] = [mk(1), mk(2)]
+    assert show(if k == 1 { c[0] } else { c[1] }) == 1
+}
+
+test "a match of Vec elements handed to a borrowing call" {
+    mut k = 0
+    k = k + 1
+    mut v: Vec<Heap<Item>> = Vec.new()
+    ensure v.consume(|take h| drop(h))
+    v.push(mk(1))
+    v.push(mk(2))
+    assert show(match k { 1 => v[1], _ => v[0] }) == 2
+}
+
+test "a let of a field names the field" {
+    let p = Pair(a: mk(1), b: mk(2))
+    let x = p.a
+    assert x.n == 1
+    assert x.tag == "tag-long-enough-to-allocate-1"
+    assert p.b.n == 2
+}
+
+test "an if picks one field" {
+    mut k = 0
+    k = k + 1
+    let p = Pair(a: mk(1), b: mk(2))
+    let x = if k == 1 { p.a } else { p.b }
+    assert x.n == 1
+    assert x.tag == "tag-long-enough-to-allocate-1"
+}
+
+test "a loop breaks out with a Vec element" {
+    mut v: Vec<Heap<Item>> = Vec.new()
+    ensure v.consume(|take h| drop(h))
+    v.push(mk(1))
+    v.push(mk(2))
+    mut i = 0
+    let x = loop {
+        i = i + 1
+        if i == 2 { break v[1] }
+    }
+    assert x.n == 2
+}
+
+test "a join of Vec elements of Vecs, and one of an element or a fresh Vec" {
+    mut k = 0
+    k = k + 1
+    mut vv: Vec<Vec<i64>> = Vec.new()
+    vv.push(Vec.from([1, 2, 3]))
+    vv.push(Vec.from([4]))
+    let x = if k == 1 { vv[0] } else { vv[1] }
+    assert x.len() == 3
+    let y = if k == 2 { vv[0] } else { Vec.from([9, 8]) }
+    assert y.len() == 2
+    assert vv[0].len() == 3
+}

@@ -12,6 +12,13 @@ A task is a directory:
     starter.go      per language. The model gets it in the prompt and replies
     starter.rs      with the whole changed file.
 
+A multi-file task keeps each language's files in a directory instead:
+`reference/rask/`, `reference/go/`, `reference/rust/`, and the same under
+`starter/`. The model sees every file labelled by its path and replies with
+only the files it changed, each block opening with `// file: <path>`; those
+replace the starter's copies. In Rust `main.rs` is the crate root and holds
+`solve`; Rask and Go put every file in one package.
+
 task.toml may set `run_limit`, the seconds the compiled program gets.
 
 Every language gets the same prompt and the same cases, and writes the same
@@ -44,6 +51,13 @@ HORIZONS = ("day", "week", "month")
 _FENCE = re.compile(r"```([A-Za-z0-9_+-]*)[ \t]*\n(.*?)```", re.DOTALL)
 
 
+# A solution is one file's text, or a package: relative path -> text.
+Source = str | dict[str, str]
+
+_FILE_HEADER = re.compile(r"\A[ \t]*//[ \t]*file:[ \t]*(\S+)[ \t]*\n?")
+_SAFE_PATH = re.compile(r"\A[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\Z")
+
+
 @dataclass
 class Task:
     id: str
@@ -54,8 +68,8 @@ class Task:
     prompt: str
     visible: list[Case]
     hidden: list[Case]
-    references: dict[str, str] = field(default_factory=dict)
-    starters: dict[str, str] = field(default_factory=dict)
+    references: dict[str, Source] = field(default_factory=dict)
+    starters: dict[str, Source] = field(default_factory=dict)
     # Seconds the compiled program may run, when the task needs it tighter
     # than the build timeout: a task that asks for work done in parallel
     # fails a program that does it one job at a time.
@@ -82,6 +96,50 @@ def extract_code(reply: str, aliases: tuple = ()) -> str:
     return "\n\n".join(b.strip() for b in chosen)
 
 
+def extract_files(reply: str) -> dict[str, str]:
+    """The files a reply to a multi-file task sends: every fenced block whose
+    first line is `// file: <path>`. Blocks without that line are dropped."""
+    out = {}
+    for _, body in _FENCE.findall(reply):
+        head = _FILE_HEADER.match(body)
+        if head:
+            out[head.group(1)] = body[head.end():].strip() + "\n"
+    return out
+
+
+def bad_path(path: str, ext: str) -> str | None:
+    """Why a file path from a reply can't be written, or None."""
+    if not _SAFE_PATH.match(path) or ".." in path.split("/"):
+        return f"`{path}` is not a relative path made of letters, digits, `_`, `-`, `.` and `/`"
+    if not path.endswith("." + ext):
+        return f"`{path}` does not end in `.{ext}`"
+    return None
+
+
+def render_files(files: dict[str, str], fence: str) -> str:
+    """Files as a reply would send them, one labelled block each."""
+    return "\n\n".join(f"```{fence}\n// file: {path}\n{text.strip()}\n```"
+                        for path, text in files.items())
+
+
+def as_reply(source: Source, fence: str) -> str:
+    """A solution written out the way a model is asked to reply with it."""
+    if isinstance(source, dict):
+        return render_files(source, fence)
+    return f"```{fence}\n{source.strip()}\n```"
+
+
+def _read_source(directory: Path, kind: str, lang: str, ext: str) -> Source | None:
+    single = directory / f"{kind}.{ext}"
+    if single.is_file():
+        return single.read_text(encoding="utf-8")
+    tree = directory / kind / lang
+    if tree.is_dir():
+        return {p.relative_to(tree).as_posix(): p.read_text(encoding="utf-8")
+                for p in sorted(tree.rglob(f"*.{ext}"))}
+    return None
+
+
 def _cases(rows: list[dict], where: str) -> list[Case]:
     out = []
     for i, row in enumerate(rows):
@@ -103,12 +161,12 @@ def load_task(directory: Path) -> Task:
         raise ValueError(f"{directory.name}: needs at least one visible and one hidden case")
     references, starters = {}, {}
     for lang, ext in (("rask", "rk"), ("go", "go"), ("rust", "rs")):
-        path = directory / f"reference.{ext}"
-        if path.is_file():
-            references[lang] = path.read_text(encoding="utf-8")
-        path = directory / f"starter.{ext}"
-        if path.is_file():
-            starters[lang] = path.read_text(encoding="utf-8")
+        reference = _read_source(directory, "reference", lang, ext)
+        if reference is not None:
+            references[lang] = reference
+        starter = _read_source(directory, "starter", lang, ext)
+        if starter is not None:
+            starters[lang] = starter
     return Task(
         id=directory.name,
         title=meta["title"],

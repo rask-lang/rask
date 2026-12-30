@@ -25,7 +25,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use rask_ast::Target;
 
 use super::graph;
-use super::tasks::{beside, closure_bound, footprint, opaque_fn_values};
+use super::tasks::{beside, closure_bound, footprint, fn_values, fresh_named, FnValues};
 use super::{Frame, Program, Region};
 use crate::analysis::uses;
 use crate::check::Finding;
@@ -227,31 +227,34 @@ struct Side {
     /// A `Local` box or a function value nothing here can read, which only
     /// one thread may use (conc.async/B3); the flag says a function value.
     bound: Option<(String, bool)>,
+    /// The fresh calls' closures it runs (`tasks::fresh_named`).
+    fresh: HashSet<LocalId>,
 }
 
-fn side(frame: &Frame, program: &Program, opaque: &HashSet<LocalId>, a: LocalId) -> Side {
+fn side(frame: &Frame, program: &Program, values: &FnValues, a: LocalId) -> Side {
+    let fresh = fresh_named(frame, values, [a]);
     if frame.closure_fn.contains_key(&a) {
         let (writes, reads) = footprint(frame, program, a);
         let graph = { let (t, w) = graph::closure_side(frame, program, a); (t, w.map(|w| w.0)) };
-        return Side { closure: Some(a), writes, reads, graph, bound: closure_bound(frame, program, opaque, a) };
+        return Side { closure: Some(a), writes, reads, graph, bound: closure_bound(frame, program, &values.opaque, a), fresh };
     }
     let reaches = frame.func.local_ty(a).is_some_and(|t| program.edges.reaches(t));
     let name = || frame.name_of(a).unwrap_or_default();
     let bound = if frame.func.local_boxes.contains(&a) {
         Some((name(), false))
     } else {
-        opaque.contains(&a).then(|| (name(), true))
+        values.opaque.contains(&a).then(|| (name(), true))
     };
-    Side { closure: None, writes: Vec::new(), reads: vec![frame.written(a, 0, u32::MAX)], graph: (reaches, None), bound }
+    Side { closure: None, writes: Vec::new(), reads: vec![frame.written(a, 0, u32::MAX)], graph: (reaches, None), bound, fresh }
 }
 
 /// Each call that hands a callee two arguments it runs at once, where the
-/// closures passed conflict. A parameter passed on is the callers' to check,
+/// closures or function values passed conflict. A parameter passed on is the callers' to check,
 /// except through a call whose function is a parameter: a closure made here
 /// exists only here, so it is checked here, against every other argument.
 pub(super) fn check(frame: &Frame, program: &Program) -> Vec<Finding> {
     let func = frame.func;
-    let opaque = opaque_fn_values(func);
+    let values = fn_values(func, &program.fresh_closures);
     let mut found = Vec::new();
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
         let at = at_stmt(frame, &program.at_once, stmt);
@@ -260,14 +263,21 @@ pub(super) fn check(frame: &Frame, program: &Program) -> Vec<Finding> {
             pairs.extend(any_two(groups));
         }
         let passed_in = |l: LocalId| !params_named(frame, [l]).is_empty();
-        let conflict = pairs.iter().filter(|(a, _)| frame.closure_fn.contains_key(a) && !passed_in(*a)).find_map(|&(a, b)| {
+        let fn_value = |l: LocalId| matches!(func.local_ty(l), Some(MirType::FuncPtr(_)));
+        let made_here = |l: LocalId| !passed_in(l) && (frame.closure_fn.contains_key(&l) || fn_value(l));
+        let conflict = pairs.iter().filter(|(a, _)| made_here(*a)).find_map(|&(a, b)| {
             if passed_in(b) && !frame.closure_fn.contains_key(&b) {
                 return None;
             }
-            let (x, y) = (side(frame, program, &opaque, a), side(frame, program, &opaque, b));
+            let (x, y) = (side(frame, program, &values, a), side(frame, program, &values, b));
             let name = |r: &Region| frame.name_of(r.root).unwrap_or_else(|| "a captured value".to_string());
             let twice = a == b || frame.copied_from.get(&a) == Some(&b) || frame.copied_from.get(&b) == Some(&a);
-            let what = if let Some(w) = x.writes.iter().find(|w| y.writes.iter().chain(&y.reads).any(|o| o.overlaps(**w))) {
+            let what = if let Some(f) = x.fresh.iter().find(|f| y.fresh.contains(f)) {
+                // One call's closure on both sides: nothing here reads its
+                // body, so it may write what it captured.
+                let n = frame.name_of(*f).map(|n| format!("`{n}`")).unwrap_or_else(|| "one closure".to_string());
+                format!("both run {n}, which may write what it captured, on two threads at once")
+            } else if let Some(w) = x.writes.iter().find(|w| y.writes.iter().chain(&y.reads).any(|o| o.overlaps(**w))) {
                 match (x.closure.and_then(|c| frame.name_of(c)), twice) {
                     (Some(c), true) => format!("`{c}` writes `{}` and may run twice at once", name(w)),
                     (None, true) => format!("this closure writes `{}` and may run twice at once", name(w)),

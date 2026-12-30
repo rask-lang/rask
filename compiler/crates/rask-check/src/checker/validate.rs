@@ -641,25 +641,6 @@ impl TypeChecker {
         let mut reported: Vec<Span> = Vec::new();
         for (span, recv, method) in pending {
             let recv = self.ctx.apply(&recv);
-            // `drop(h)` frees the box and whatever it owns, nested boxes
-            // included, and there are no destructors to consume a resource
-            // inside it (mem.heap).
-            if method == "drop" {
-                if let Some(payload) = recv.heap_payload() {
-                    let payload = self.ctx.apply(payload);
-                    if self.types.release_loses(&payload) && !reported.contains(&span) {
-                        reported.push(span);
-                        self.errors.push(TypeError::LinearElementLost {
-                            container: "Heap".to_string(),
-                            method,
-                            elem: payload,
-                            kind: rask_ast::decl::ElementLoss::Drops,
-                            span,
-                        });
-                    }
-                }
-                continue;
-            }
             let Type::Generic { base, args } = &recv else { continue };
             if !super::TypeTable::is_obligation_container(&self.types.type_name(*base)) {
                 continue;
@@ -960,7 +941,7 @@ fn is_unresolved(ty: &Type) -> bool {
 /// Primitives and builtins without user methods fail this check.
 /// For nominal aliases, methods are on the alias's `Named` TypeId (registered
 /// via `extend Alias { ... }` → `register_impl_methods`).
-fn implements_error_message(ty: &Type, checker: &TypeChecker) -> bool {
+pub(super) fn implements_error_message(ty: &Type, checker: &TypeChecker) -> bool {
     let type_id = match ty {
         Type::Named(id) => *id,
         Type::Generic { base, .. } => *base,
@@ -989,6 +970,18 @@ fn implements_error_message(ty: &Type, checker: &TypeChecker) -> bool {
 }
 
 impl TypeChecker {
+    /// Can this value only be an error? A type with `message(self) -> string`,
+    /// an `any Error`, or `none`, the absent side of a `T?`. Where a return
+    /// has both sides open, these go to the error side and anything else is
+    /// the success value (GC7).
+    pub(super) fn is_error_typed(&self, ty: &Type) -> bool {
+        match ty {
+            Type::None => true,
+            Type::InterfaceObject { interface_name, .. } => interface_name == "Error",
+            _ => implements_error_message(ty, self),
+        }
+    }
+
     /// The right error for a failed bound. `Encode`/`Decode` aren't method sets,
     /// so they get their own shape of message — one that names the field that
     /// blocked it rather than telling you to implement an interface you can't.

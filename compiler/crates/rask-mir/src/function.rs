@@ -25,6 +25,20 @@ pub struct FieldMove {
     pub walk: bool,
 }
 
+/// An `if`/`match` whose value is a part something else still holds on
+/// one path (`c[0]`) and a value of its own on another (`mk(7)`): a name
+/// for it would borrow on one path and own on the other.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MixedJoin {
+    /// The part one arm reads, `c[0]`, and what holds it, `c`.
+    pub part: String,
+    pub holder: String,
+    pub ty: String,
+    pub part_at: rask_ast::Span,
+    /// The whole `if`/`match`.
+    pub at: rask_ast::Span,
+}
+
 /// A linear part a pattern matched without naming it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DroppedPart {
@@ -70,8 +84,6 @@ pub struct InstanceOf {
     /// Some type argument holds a value that must be consumed. The body
     /// was checked for ordinary types; this copy can break it.
     pub linear: bool,
-    /// The type parameter (with what it is here) holding that value.
-    pub linear_param: Option<(String, String)>,
     /// Calls that drop or copy an element of a container whose elements
     /// must be consumed here (mem.resources/RC5). The checker allows them in
     /// the generic body, where `T` is no resource.
@@ -139,6 +151,8 @@ pub struct ElementLoss {
     pub kind: rask_ast::decl::ElementLoss,
     /// What holds the lost value.
     pub holder: LossHolder,
+    /// The type parameter, with what it is here, that put the lost value in.
+    pub param: Option<(String, String)>,
     pub at: rask_ast::Span,
 }
 
@@ -220,6 +234,8 @@ pub struct LinearWrite {
     /// it. `take self.link` ends this way, and the field it read out isn't
     /// owed again.
     pub holds_nothing: bool,
+    /// The place is a box's payload (`*h = v`): `mut old = *h` empties it.
+    pub payload: bool,
 }
 
 /// What a place is reached through, as written.
@@ -242,6 +258,12 @@ pub struct HandDrop {
     pub path: Option<String>,
     /// The argument's type, for messages.
     pub ty: String,
+    /// The payload, when freeing it would lose a value that must be
+    /// consumed: the box has to be emptied (`mut c = *h`) before the drop.
+    pub loses: Option<String>,
+    /// In a generic copy, the type parameter, with what it is here, that
+    /// made the payload a value that must be consumed.
+    pub loses_param: Option<(String, String)>,
     pub at: rask_ast::Span,
 }
 
@@ -270,6 +292,15 @@ pub struct View {
     pub by_instance: bool,
 }
 
+impl View {
+    /// What this read names stays where it was read, and what holds it
+    /// there frees it: a name bound to it borrows it and owes nothing.
+    /// An element, a field, a box's payload, a pointee.
+    pub fn held_where_read(&self) -> bool {
+        matches!(self.kind, ViewKind::Element { .. } | ViewKind::Field) || self.path.starts_with('*')
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ViewKind {
     /// A struct's field (mem.borrowing/S1).
@@ -283,6 +314,14 @@ pub enum ViewKind {
     /// sits in an optional that `take` can empty (`s.next`); a payload of
     /// an enum (`Cons(_, rest)`) has no empty state to leave behind.
     Box { takeable: bool },
+    /// The payload of a box a variable holds (`let c = *hb`, mem.heap/HP3).
+    /// Held to the same rules as a field; only the messages differ, since
+    /// `mut c = *hb` moves the payload out.
+    Payload,
+    /// What a raw pointer points at, read through it (`unsafe *p`,
+    /// mem.unsafe). Lent the way an element is: the value stays where the
+    /// pointer found it, and its owner there frees it.
+    Pointee,
 }
 
 /// `let found = with rows[0] as r { r.tags.get(0) }`: the local the block's
@@ -406,8 +445,10 @@ pub enum BoxRefused {
     /// It can't cross tasks, and a plain `any I` may (type.interfaces/TR17).
     TaskBound(TaskBoundVar),
     /// It has to be consumed, and the box's release would drop it
-    /// unconsumed (type.interfaces/TR19). The type as written.
-    Linear(String),
+    /// unconsumed (type.interfaces/TR19). The type as written, and a `take
+    /// self` method of the interface, which `@resource` would make the box's
+    /// consumer (TR20).
+    Linear { ty: String, consumer: Option<String> },
 }
 
 /// A task spawned with copies of its captures: its block outlives the
@@ -578,6 +619,7 @@ pub struct MirFunction {
     /// Where a pattern over a value this frame owns matched a linear part
     /// and named nothing for it: the part is dropped.
     pub dropped_parts: Vec<DroppedPart>,
+    pub mixed_joins: Vec<MixedJoin>,
     /// Resources bound mid-chain; each leaks where a later test fails.
     pub chain_bindings: Vec<ChainBinding>,
     /// Temporaries that take a variable's value where they are assigned,
@@ -589,6 +631,11 @@ pub struct MirFunction {
     /// reaches the end hands its value into it, even when only one does:
     /// `let t = if c { mk(1) } else { return }` moves `mk(1)` into it.
     pub branch_results: std::collections::BTreeSet<LocalId>,
+    /// Joins whose every value is held where it was read
+    /// ([`View::held_where_read`]): `if k == 1 { v[0] } else { v[1] }`. Such
+    /// a join is a view of its arms, owing nothing, and a value moved into
+    /// it is not handed on.
+    pub held_joins: std::collections::BTreeSet<LocalId>,
     /// Temporaries holding a linear field read, with the path as written
     /// (`p.a`, for messages). Handing one on gives that part of the
     /// variable away; handing on a Copy field's value gives nothing.
@@ -600,6 +647,9 @@ pub struct MirFunction {
     /// isn't a plain variable: `h.c = v`, `c = v` on a `mutate` parameter,
     /// `link.c = v`.
     pub linear_writes: Vec<LinearWrite>,
+    /// The place each assignment into a part writes, as written (`h.u.v`,
+    /// `*hv`), by the assignment's span. A store names the last field only.
+    pub stored_places: std::collections::HashMap<rask_ast::Span, String>,
     /// The generic declaration and type arguments this function is a copy
     /// of. A mistake found in a copy whose type arguments must be consumed
     /// is reported at the call that chose them.
