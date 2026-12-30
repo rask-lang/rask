@@ -425,7 +425,11 @@ impl TypeChecker {
                 } else {
                     self.current_return_type.clone()
                 };
-                if let Some(expected) = &expected {
+                if let (Some(held), true) = (self.held_returns.as_mut(), self.accumulate_errors) {
+                    // The function's own return, with its type still open:
+                    // coerced once the body says what shape it has (GC7).
+                    held.push((ret_ty, value.as_ref().map(|e| e.id), stmt.span));
+                } else if let Some(expected) = &expected {
                     // Defer auto-wrap — the solver resolves this after
                     // method/field constraints are solved, so we know if the
                     // return expression is already a Result or needs wrapping.

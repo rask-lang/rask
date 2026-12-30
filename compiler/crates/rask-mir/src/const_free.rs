@@ -237,6 +237,7 @@ fn build(id: crate::FuncId, owned: &[(String, Release, MirType)]) -> MirFunction
             lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
+            rack_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),

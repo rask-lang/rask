@@ -932,12 +932,17 @@ impl<'a> MirLowerer<'a> {
                     // `type Code = i64` error in a `string or Code` function:
                     // to MIR that's an `i64`, and the function handed back a
                     // bare 3 the caller read as a string.
-                    let final_op = if inlined_closure {
-                        op
+                    if inlined_closure {
+                        Some(op)
+                    } else if matches!(ret_ty, MirType::Void) && matches!(op_ty, MirType::Void) {
+                        // `return apply(f)` in a void function: the call ran
+                        // for its effect and there is no value to hand back.
+                        // Returning its void local gave Cranelift a return
+                        // value the signature doesn't have (#2924).
+                        None
                     } else {
-                        self.shape_returned(e.id, op, &op_ty, &ret_ty)?
-                    };
-                    Some(final_op)
+                        Some(self.shape_returned(e.id, op, &op_ty, &ret_ty)?)
+                    }
                 } else if self.inline_return_target.as_ref().is_some_and(|t| t.2.is_none()) {
                     // An inlined closure's empty `return` answers the closure.
                     None
@@ -2990,11 +2995,7 @@ impl<'a> MirLowerer<'a> {
         // An `if`/`match` whose every arm is such a read is one too (#2480):
         // `let x = if k == 1 { c[0] } else { c[1] }` names whichever element
         // the arms picked, and `c` still pays for both.
-        // A `loop`'s join isn't an expression value noted where it's lowered.
-        let joined_views = matches!(init_op, MirOperand::Local(l) if self.builder.is_held_join(l) || self.builder.joins_held_views(l));
-        if let (true, MirOperand::Local(l)) = (joined_views, &init_op) {
-            self.builder.note_held_join(*l);
-        }
+        let joined_views = matches!(init_op, MirOperand::Local(l) if self.builder.is_held_join(l));
         let held_view = joined_views
             || self.viewing_local(init).and_then(|v| self.builder.view(v)).is_some_and(crate::View::held_where_read);
         let linear = !held_view && binding_checked.as_ref().is_some_and(|t| self.ctx.type_defs.is_linear_value(t));

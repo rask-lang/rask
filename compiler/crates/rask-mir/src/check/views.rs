@@ -1221,8 +1221,8 @@ impl<'a> Frame<'a> {
     /// `keep.push(b)`, `let c = b`. Their storage goes with them, so a view
     /// of one of their fields reads what the new owner may free (#2257).
     fn gives_whole(&self, stmt: &MirStmt, modes: &Modes) -> Vec<LocalId> {
-        let ops: Vec<&MirOperand> = match &stmt.kind {
-            MirStmtKind::Drop { local } => return self.whole(*local).into_iter().collect(),
+        match &stmt.kind {
+            MirStmtKind::Drop { local } => self.whole(*local).into_iter().collect(),
             // `eat(v)` with `v` a `mutate` parameter takes the caller's value
             // out whole through the pointer.
             MirStmtKind::Call { dst, func, args } if func.is_native(crate::runtime_ops::FIELD_TAKE) => {
@@ -1230,21 +1230,31 @@ impl<'a> Frame<'a> {
                 let p = self.place(addr);
                 let param = self.func.declared_params.iter().any(|d| d.local == p.root)
                     && self.func.params.iter().position(|x| x.id == p.root).and_then(|i| self.func.param_modes.get(i)) == Some(&ParamMode::Mutate);
-                return if param && p.off == 0 && !p.dynamic && crate::check::takes_all_of(self.func, p.root, *dst) {
+                if param && p.off == 0 && !p.dynamic && crate::check::takes_all_of(self.func, p.root, *dst) {
                     vec![p.root]
                 } else {
                     Vec::new()
-                };
+                }
             }
             // Moved into a closure's environment (`spawn { eat(v) }`, a
             // closure handed to a `take` parameter): the closure owns it now.
             MirStmtKind::ClosureCreate { captures, .. } => {
-                return captures
+                captures
                     .iter()
                     .filter(|c| !c.by_ref && !c.copy && !c.lent)
                     .filter_map(|c| self.whole(self.slot_read.get(&c.local_id).copied().unwrap_or(c.local_id)))
-                    .collect();
+                    .collect()
             }
+            _ => self.hands_on(stmt, modes).into_iter().filter_map(|l| self.whole(l)).collect(),
+        }
+    }
+
+    /// The locals whose values one statement hands on to a new owner: a
+    /// `take` argument, a named variable bound to it, or a struct, tuple,
+    /// optional, field or array element it's stored into. As read, before
+    /// asking what they hold (`takes_out`, `whole`).
+    fn hands_on(&self, stmt: &MirStmt, modes: &Modes) -> Vec<LocalId> {
+        let ops: Vec<&MirOperand> = match &stmt.kind {
             MirStmtKind::Call { func, args, .. } => {
                 args.iter().enumerate().filter(|(i, _)| keeps_arg(modes, func, *i)).map(|(_, a)| a).collect()
             }
@@ -1262,7 +1272,67 @@ impl<'a> Frame<'a> {
             MirStmtKind::Store { value, .. } | MirStmtKind::ArrayStore { value, .. } => vec![value],
             _ => Vec::new(),
         };
-        ops.into_iter().filter_map(uses::operand_local).filter_map(|l| self.whole(l)).collect()
+        ops.into_iter().filter_map(uses::operand_local).collect()
+    }
+
+    /// The variables one statement takes an owning value out of, however
+    /// it got there: handed on (`hands_on`) or freed (`drop`), whole or a
+    /// part, directly or through the unnamed temporaries an `if`, `match`,
+    /// `??` or `!` passes its result along in. `let o = if c { v } else
+    /// { w }` takes `v` out on one path, which is enough.
+    fn takes_out(&self, stmt: &MirStmt, modes: &Modes) -> Vec<LocalId> {
+        let mut todo = self.hands_on(stmt, modes);
+        if let MirStmtKind::Drop { local } = &stmt.kind {
+            todo.push(*local);
+        }
+        let owning = |l: LocalId| {
+            matches!(
+                self.ty_of(l),
+                Some(
+                    MirType::Struct(_)
+                        | MirType::Enum(_)
+                        | MirType::Tuple(_)
+                        | MirType::Array { .. }
+                        | MirType::Option(_)
+                        | MirType::Result { .. }
+                        | MirType::Heap(_)
+                        | MirType::Container(_)
+                )
+            )
+        };
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        while let Some(l) = todo.pop() {
+            if !seen.insert(l) || !owning(l) {
+                continue;
+            }
+            let p = self.place(l);
+            if p.root != l {
+                out.push(p.root);
+                continue;
+            }
+            if self.func.locals.iter().any(|x| x.id == l && x.name.is_some()) {
+                out.push(l);
+                continue;
+            }
+            for s in self.func.blocks.iter().flat_map(|b| &b.statements) {
+                if let MirStmtKind::Assign { dst, rvalue } = &s.kind {
+                    if *dst != l {
+                        continue;
+                    }
+                    match rvalue {
+                        MirRValue::Use(MirOperand::Local(u)) => todo.push(*u),
+                        rv @ MirRValue::Field { .. } => {
+                            if let Some(p) = self.place_of_rvalue(rv, false) {
+                                out.push(p.root);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The variables one statement changes where they live: a new value
@@ -3135,7 +3205,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     });
     found.extend(held);
     found.extend(at_once::check(&frame, program));
-    found.extend(graph::check(&frame, program));
+    found.extend(graph::check(&frame, program, modes));
     found.extend(graph::deferred_holds_link(&frame));
     let known = pointers::Known {
         replaces,

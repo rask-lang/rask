@@ -182,7 +182,7 @@ impl Interpreter {
             // borrows share the caller's storage by design. A `take` copies too:
             // a moved value's source is dead, but a copyable one's caller still
             // has it, and `p.x = 50` reached the caller's `b` (#1757).
-            let arg = if param.is_mutate || (param.name == "self" && !param.is_take) {
+            let arg = if param.is_mutate || (param.name == "self" && !self.param_is_take(func, param)) {
                 arg
             } else {
                 arg.copy_on_bind()
@@ -480,15 +480,21 @@ impl Interpreter {
         first_panic
     }
 
-    /// Report a panic that fired during unwind and was contained (E3). The first
-    /// panic remains the task's panic; this one goes to stderr and continues.
     /// Is this parameter `mutate`? Written, or a bare `self` the checker
     /// inferred as `mutate` (GC9), which binds the same way.
     fn param_is_mutate(&self, func: &FnDecl, param: &rask_ast::decl::Param) -> bool {
         param.is_mutate
-            || (param.name == "self" && !param.is_take && self.mutate_self_fns.contains(&func.id))
+            || (param.name == "self" && !self.param_is_take(func, param) && self.mutate_self_fns.contains(&func.id))
     }
 
+    /// Is this parameter `take`? Written, or a bare `self` the checker
+    /// inferred as `take` (GC9).
+    pub(crate) fn param_is_take(&self, func: &FnDecl, param: &rask_ast::decl::Param) -> bool {
+        param.is_take || (param.name == "self" && self.take_self_fns.contains(&func.id))
+    }
+
+    /// Report a panic that fired during unwind and was contained (E3). The first
+    /// panic remains the task's panic; this one goes to stderr and continues.
     fn report_secondary_panic(&self, diag: &RuntimeDiagnostic) {
         let msg = match &diag.error {
             RuntimeError::Panic(m) => m.clone(),

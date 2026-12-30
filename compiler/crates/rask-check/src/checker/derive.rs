@@ -621,8 +621,14 @@ impl TypeChecker {
                             if let Some(TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. }) =
                                 self.types.get_mut(id)
                             {
+                                // No body is written for it now, so the
+                                // method names none: a call that asks which
+                                // declaration it runs gets `None` and copies
+                                // in place, rather than calling a
+                                // `IoError_clone` that never exists.
                                 for m in methods.iter_mut().filter(|m| m.name == "clone") {
                                     m.origin = rask_types::MethodOrigin::Structural;
+                                    m.decl = None;
                                 }
                             }
                             if imp.methods.is_empty() {

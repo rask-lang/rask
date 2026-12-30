@@ -15,7 +15,7 @@ use crate::FuncId;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::tasks::{beside, footprint_closures};
-use super::{Frame, Program};
+use super::{Frame, Modes, Program};
 use crate::analysis::uses;
 use crate::check::Finding;
 use rask_ast::Span;
@@ -290,6 +290,88 @@ fn writes(frame: &Frame, stmt: &MirStmt, edges: &Edges, summary: &GraphWrites) -
     }
 }
 
+/// A rack's life ending at `stmt` in this frame: freed, given away, or
+/// replaced. Every node a link on the other side reads goes with it. Any
+/// rack counts, as for an insert: a node can link into a rack of another
+/// node type, so the type alone doesn't clear one. Only
+/// the frame's own statements: a callee freeing a rack it made frees no
+/// rack the task can see.
+fn ends_rack(frame: &Frame, stmt: &MirStmt, program: &Program, modes: &Modes) -> Option<&'static str> {
+    let edges = &program.edges;
+    let func = frame.func;
+    let holds = |l: LocalId| func.rack_locals.contains(&l) || func.local_ty(l).is_some_and(|t| edges.holds_rack(t));
+    // A variable's rack: `let t = Rack.new()` hands a fresh one to `t`.
+    if frame.gives_whole(stmt, modes).into_iter().any(|l| func.moving_locals.contains_key(&l) && holds(l)) {
+        return Some(match stmt.kind {
+            MirStmtKind::Drop { .. } => "this frees the rack",
+            _ => "this gives the rack away",
+        });
+    }
+    match &stmt.kind {
+        // `r = Rack.new()` frees the rack `r` held. A variable assigned
+        // once is being made, not replaced.
+        MirStmtKind::Assign { dst, .. } if holds(*dst) && func.moving_locals.contains_key(dst) => {
+            let assigned = func
+                .blocks
+                .iter()
+                .flat_map(|b| &b.statements)
+                .filter(|s| matches!(&s.kind, MirStmtKind::Assign { dst: d, .. } if d == dst))
+                .count();
+            (assigned > 1).then_some("this replaces the rack and frees the old one")
+        }
+        // `h.r = Rack.new()` releases the rack the field held first.
+        // A `Vec<Rack<T>>` field's slot type is a bare `vec`, so the struct's
+        // checked field types say whether it holds racks.
+        MirStmtKind::ReleaseSlot { addr, offset, ty } if edges.holds_rack(ty) || slot_holds_rack(frame, edges, *addr, *offset) => {
+            Some("this replaces the rack and frees the old one")
+        }
+        // `racks.clear()`, `racks[0] = Rack.new()`, `racks.pop()`: a call
+        // that changes a collection of racks can free one or hand it out.
+        // Only adding one (`push`, `insert`) keeps every rack it held (#3009).
+        MirStmtKind::Call { func: f, args, .. } => args
+            .iter()
+            .enumerate()
+            .any(|(k, a)| uses::operand_local(a).is_some_and(|l| holds_racks(frame, l)) && may_drop_racks(f, k, &program.deleting))
+            .then_some("this can free a rack the collection holds"),
+        _ => None,
+    }
+}
+
+/// Does `l`, or the variable it points into (`helper(mutate rs)` passes
+/// `&rs`), hold racks its MIR type doesn't show?
+fn holds_racks(frame: &Frame, l: LocalId) -> bool {
+    let p = frame.place(l);
+    frame.func.rack_locals.contains(&l) || (!p.loaded && frame.func.rack_locals.contains(&p.root))
+}
+
+/// Can a call free or take out what argument `k`, a collection, holds?
+/// A stdlib method can when its declaration says it removes, drops or hands
+/// out elements (`clear`, `pop`, `remove`, `replace`, `Map.insert` over a
+/// key); adding (`push`) or reordering (`swap`) can't. Nor can a rack's own
+/// methods: they change its nodes, never end the rack. A function of the
+/// program can only when it takes the collection `deleting`: freeing a
+/// caller's racks through a plain `mutate` is refused in its body (E0329).
+fn may_drop_racks(f: &crate::FunctionRef, k: usize, deleting: &HashMap<FuncId, Vec<bool>>) -> bool {
+    if f.returns_a_view() && f.viewed_argument() == Some(k) {
+        return false;
+    }
+    if f.native_name().is_some_and(|n| n.starts_with("Rack_")) {
+        return false;
+    }
+    let e = f.effects();
+    if k == 0 && (e.shrinks || e.drops_elements || e.moves_out) {
+        return true;
+    }
+    f.func_id().and_then(|id| deleting.get(&id)).and_then(|d| d.get(k)).copied().unwrap_or(false)
+}
+
+/// Does the field slot at `offset` past `addr` hold a rack, by the checked
+/// types of the struct it sits in?
+fn slot_holds_rack(frame: &Frame, edges: &Edges, addr: LocalId, offset: u32) -> bool {
+    let p = frame.place(addr);
+    !p.loaded && frame.func.local_ty(p.root).and_then(|t| edges.holds_rack_at(t, p.off + offset, 1)) == Some(true)
+}
+
 /// A closure as one side: does it reach a rack, and how does it write one,
 /// at which statement of its block when one says? Every closure that may
 /// run inside it counts.
@@ -340,10 +422,10 @@ pub(super) fn deferred_holds_link(frame: &Frame) -> Vec<Finding> {
         .collect()
 }
 
-pub(super) fn check(frame: &Frame, program: &Program) -> Vec<Finding> {
+pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
     let func = frame.func;
     let edges = &program.edges;
-    let reaches = |l: &LocalId| func.local_ty(*l).is_some_and(|t| edges.reaches(t));
+    let reaches = |l: &LocalId| func.rack_locals.contains(l) || func.local_ty(*l).is_some_and(|t| edges.reaches(t));
     let task_side = |closure: LocalId| closure_side(frame, program, closure);
     let mut found = Vec::new();
     for task in &func.borrowing_tasks {
@@ -363,22 +445,24 @@ pub(super) fn check(frame: &Frame, program: &Program) -> Vec<Finding> {
                     let (touches, what) = task_side(t.closure);
                     other_touches |= touches;
                     if other_writes.is_none() {
-                        other_writes = what.map(|(w, at)| (w, at.unwrap_or(t.at)));
+                        other_writes = what.map(|(w, at)| (w, at.unwrap_or(t.at), false));
                     }
                     continue;
                 }
             }
             if other_writes.is_none() {
-                other_writes = writes(frame, stmt, edges, &program.graph_writes).map(|w| (w, stmt.span));
+                other_writes = ends_rack(frame, stmt, program, modes)
+                    .map(|w| (w, stmt.span, true))
+                    .or_else(|| writes(frame, stmt, edges, &program.graph_writes).map(|w| (w, stmt.span, false)));
             }
         }
         if !other_touches {
             continue;
         }
         if let Some((what, at)) = task_writes {
-            found.push(Finding::SharedGraphWrite { what: what.to_string(), at: at.unwrap_or(task.at) });
-        } else if let Some((what, at)) = other_writes {
-            found.push(Finding::SharedGraphWrite { what: what.to_string(), at });
+            found.push(Finding::SharedGraphWrite { what: what.to_string(), freed: false, at: at.unwrap_or(task.at) });
+        } else if let Some((what, at, freed)) = other_writes {
+            found.push(Finding::SharedGraphWrite { what: what.to_string(), freed, at });
         }
     }
     found
