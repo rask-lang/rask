@@ -117,12 +117,23 @@ fn a_function_value_is_reached() {
 
 // A private stdlib const runs before `main` only when reachable code reads
 // it. `terminal`'s `COLOR_MODE` allocated an `Atomic` at the start of every
-// program, `terminal` imported or not (#1622).
+// program, `terminal` imported or not (#1622). A program that doesn't import
+// `terminal` no longer carries the file at all (#2903), so the case left is
+// one that imports it and never reads the const.
 #[test]
 fn a_stdlib_const_runs_only_when_something_reads_it() {
     let plain = compiled("func main() { println(\"hi\") }");
-    let color_mode = const_id(&plain, "COLOR_MODE");
-    assert!(plain.mono.unreached_consts.contains(&color_mode), "{:?}", plain.mono.unreached_consts);
+    assert!(
+        !plain.decls.iter().any(|d| matches!(&d.kind, rask_ast::decl::DeclKind::Const(c) if c.name == "COLOR_MODE")),
+        "a program without `import terminal` carried terminal.rk"
+    );
+
+    let unread = compiled(
+        "import terminal
+         func main() { println(\"hi\") }",
+    );
+    let color_mode = const_id(&unread, "COLOR_MODE");
+    assert!(unread.mono.unreached_consts.contains(&color_mode), "{:?}", unread.mono.unreached_consts);
 
     let styled = compiled(
         "import terminal
@@ -130,4 +141,17 @@ fn a_stdlib_const_runs_only_when_something_reads_it() {
     );
     let color_mode = const_id(&styled, "COLOR_MODE");
     assert!(!styled.mono.unreached_consts.contains(&color_mode), "{:?}", styled.mono.unreached_consts);
+}
+
+// `import std.exit` names std.rk's own `exit`, not a module called `exit`.
+// The reach read it as the module and left std.rk out, so the call resolved
+// and then had no body (#2903).
+#[test]
+fn a_name_imported_from_std_carries_std() {
+    for src in [
+        "import std.exit\nfunc main() { exit(0) }",
+        "import std.{exit}\nfunc main() { exit(0) }",
+    ] {
+        compiled(src);
+    }
 }

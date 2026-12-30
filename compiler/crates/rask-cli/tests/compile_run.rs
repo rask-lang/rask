@@ -957,6 +957,29 @@ fn a_bad_escape_is_the_only_error() {
     assert!(out.contains("error[E0003]"), "{out}");
 }
 
+/// A refused hand-on of a borrowed part is one error: the value went on,
+/// wrongly, so the leak checks don't also ask for the drop (#2542).
+#[test]
+fn a_refused_hand_on_is_not_also_a_leak() {
+    let (failed, out) = compile_error_output("refused_hand_on_not_leaked.rk");
+    assert!(failed, "{out}");
+    assert_eq!(out.matches("error[").count(), 2, "{out}");
+    assert!(out.contains("error[E0899]") && out.contains("error[E0835]"), "{out}");
+}
+
+/// The capture clash names the holder the code goes on to use, the same one
+/// every run: it was picked in hash order, so `run` and `s2` alternated
+/// (#2606). Hash order changes per process, so check several runs.
+#[test]
+fn a_capture_clash_names_the_holder_used_later() {
+    for _ in 0..6 {
+        let (failed, out) = compile_error_output("sequence_holds_mutate_receiver.rk");
+        assert!(failed, "{out}");
+        assert!(out.contains("captured for writing by `run`"), "{out}");
+        assert!(!out.contains("captured for writing by `s2`"), "{out}");
+    }
+}
+
 /// A generic written out per instance reports a mistake every instance
 /// makes once, naming the instances (#2812).
 #[test]
@@ -8769,13 +8792,14 @@ fn error_closure_consumes_borrowed_capture() {
 }
 
 // The carrying side of the same rule: a returned closure and one a `take`
-// keeps (#1318). Each consumption is one E0891 or E0907, and the legal shapes
+// keeps (#1318), and one that gives away a variant's payload (#2396). Each
+// consumption is one E0891 or E0907, and the legal shapes
 // beside them stay clean.
 #[test]
 fn error_carrying_closure_consumes_capture() {
     let (failed, out) = compile_error_output("closure_consumes_capture.rk");
     assert!(failed, "{}", out);
-    assert_eq!(out.matches("error[E0891]").count(), 3, "{}", out);
+    assert_eq!(out.matches("error[E0891]").count(), 4, "{}", out);
     assert_eq!(out.matches("error[E0907]").count(), 1, "{}", out);
     assert!(out.contains("`b.clone()`"), "a non-linear capture can offer a copy: {}", out);
 }
@@ -12682,4 +12706,26 @@ fn a_read_only_rack_loop_registers_nothing() {
     assert!(!body("walk").contains("rask_link_register_vec"), "{}", body("walk"));
     // `prune`'s loop may be inlined into `main`; it registers wherever it is.
     assert!(mir.contains("rask_link_register_vec"), "the deleting loop registered nothing:\n{mir}");
+}
+
+/// A script's const read from a function is a module const; one read only
+/// by the script's statements runs in source order (#2820).
+#[test]
+fn a_script_const_is_visible_to_functions() {
+    for mode in ["--interp", "--native"] {
+        let (out, err, code) = run_capture(mode, "script_const_read_by_function.rk");
+        assert_eq!((out.as_str(), code), ("3 6 5\n", 0), "{mode}: {err}");
+    }
+}
+
+#[test]
+fn a_name_like_a_script_const_reads_nothing() {
+    for mode in ["--interp", "--native"] {
+        let (out, err, code) = run_capture(mode, "script_const_names_that_read_nothing.rk");
+        assert_eq!(
+            (out.as_str(), code),
+            ("first\ninit\n1 6 5 9 3 2 0 5\nlimit 3\n", 0),
+            "{mode}: {err}"
+        );
+    }
 }

@@ -96,6 +96,20 @@ fn collect_pattern_binding_names(pattern: &Pattern, out: &mut Vec<String>) {
     }
 }
 
+impl Stmt {
+    /// The names this statement binds in the block around it.
+    pub fn bound_names(&self) -> Vec<String> {
+        match &self.kind {
+            StmtKind::Let { name, .. } | StmtKind::Mut { name, .. } => vec![name.clone()],
+            StmtKind::LetTuple { patterns, .. } | StmtKind::MutTuple { patterns, .. } => {
+                tuple_pats_flat_names(patterns).into_iter().map(str::to_string).collect()
+            }
+            StmtKind::LetPattern { pattern, .. } => pattern_binding_names(pattern),
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// The kind of statement.
 #[derive(Debug, Clone)]
 pub enum StmtKind {

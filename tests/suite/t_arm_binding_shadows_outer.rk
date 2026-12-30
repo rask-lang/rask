@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A match arm that binds a name already in use shadows it for that arm
+// only (#2732). Neither the code after the match nor a later arm sees the
+// arm's binding: both read the outer `p`.
+
+struct Box2 {
+    f: i64
+    v: Vec<i64>
+}
+
+enum Pick {
+    A(p: bool)
+    B(p: i64)
+}
+
+func after_match(p: Box2) -> i64 {
+    let e = Pick.B(p: 3)
+    let x = match e {
+        Pick.A(p) => 1,
+        Pick.B(p) => p,
+    }
+    return x + p.f
+}
+
+func later_arm(p: Box2, e: Pick) -> i64 {
+    return match e {
+        Pick.B(p) => p,
+        Pick.A(p as q) => p.f,
+    }
+}
+
+test "arm bindings stay in their arm" {
+    assert after_match(Box2(f: 4, v: Vec.new())) == 7
+    assert later_arm(Box2(f: 9, v: Vec.new()), Pick.A(p: true)) == 9
+    assert later_arm(Box2(f: 9, v: Vec.new()), Pick.B(p: 2)) == 2
+}

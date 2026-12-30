@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a resource nobody named that is only read
+// Rejects: `Conn(id: 1).id`, `Conn(id: 2).peek()`, `mk(2).peek()`,
+// `match Conn(id: 3) { Conn(id) => … }` and `"{Conn(id: 4).id}"`
+//
+// A resource built by a literal or handed back by a call and never named
+// still owes a consume. A field read, a method that only borrows it, an
+// interpolation or a match that takes it apart all drop it afterwards, the
+// same as `mk(1).id` (#2708). A method that takes it, or a match arm that
+// moves its payload on, pays the debt.
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+
+    func peek(self) -> i64 {
+        return self.id
+    }
+}
+
+enum Holder {
+    One(Conn)
+    Empty
+}
+
+func mk(n: i64) -> Conn {
+    return Conn(id: n)
+}
+
+func field_of_literal() -> i64 {
+    // ERROR: the Conn is dropped after the read [E0840]
+    return Conn(id: 1).id
+}
+
+func borrowed_literal() -> i64 {
+    // ERROR: the Conn is dropped after `peek` [E0840]
+    return Conn(id: 2).peek()
+}
+
+func borrowed_call() -> i64 {
+    // ERROR: the Conn mk() returned is dropped after `peek` [E0840]
+    return mk(2).peek()
+}
+
+func taken_apart() -> i64 {
+    // ERROR: the match takes the Conn apart and drops it [E0840]
+    match Conn(id: 3) {
+        Conn(id) => {
+            return id
+        }
+    }
+}
+
+func interpolated() -> string {
+    // ERROR: the Conn is dropped after the read [E0840]
+    return "{Conn(id: 4).id}"
+}
+
+// Fine: each of these consumes what it builds.
+func consumed() -> i64 {
+    let a = mk(5).close()
+    let b = Conn(id: 6).close()
+    let c = match Holder.One(Conn(id: 7)) {
+        Holder.One(h) => h.close()
+        Holder.Empty => 0
+    }
+    return a + b + c
+}
+
+func main() {
+    println("{consumed()}")
+}

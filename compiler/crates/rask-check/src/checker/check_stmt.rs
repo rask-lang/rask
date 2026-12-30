@@ -782,7 +782,11 @@ impl TypeChecker {
                     else {
                         self.pending_discards.push((name.clone(), resolved, stmt.span));
                     }
-                    self.span_types.insert((name_span.start, name_span.end, name_span.file_id), ty);
+                    self.span_types.insert((name_span.start, name_span.end, name_span.file_id), ty.clone());
+                    // The variable's type, for lowering: a name a pattern
+                    // bound (`for x in xs`, `if o? as v`) has none recorded
+                    // there, so `discard x` didn't count as moving `x`.
+                    self.node_types.insert(stmt.id, ty);
                 } else {
                     self.errors.push(TypeError::UndefinedName {
                         name: name.clone(),
@@ -1023,6 +1027,13 @@ impl TypeChecker {
             | ExprKind::Field { .. }
             | ExprKind::Index { .. }
             | ExprKind::Unary { op: UnaryOp::Deref, .. } => return,
+            // `(unsafe *p) = v`: the block's one expression names the place.
+            ExprKind::Unsafe { body } if matches!(body.as_slice(), [s] if matches!(s.kind, rask_ast::stmt::StmtKind::Expr(_))) => {
+                if let rask_ast::stmt::StmtKind::Expr(inner) = &body[0].kind {
+                    self.check_assignment_target(inner);
+                }
+                return;
+            }
             // `s.write() += 1`: the guard with nothing chained, which R5
             // already has words for.
             _ if self.is_sync_access(target).is_some() => {

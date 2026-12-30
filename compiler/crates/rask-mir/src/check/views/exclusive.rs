@@ -68,11 +68,20 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         }
         let holders = holders_of(frame, program, modes, closure);
         let live_out = live_out.get_or_insert_with(|| live_out_of(frame));
-        let holder = holders
-            .iter()
-            .filter_map(|h| frame.name_of(*h))
-            .next()
-            .unwrap_or_else(|| "the closure".to_string());
+        // Which holder the message names: the one the code goes on to use
+        // after the access, since that use is where the clash bites. Among
+        // several, the latest declared, which wraps the earlier ones (`run`
+        // capturing `s2`). By id, not set order, so every run names the
+        // same one (#2606).
+        let pick = |live: &HashSet<LocalId>, used: &[LocalId]| -> String {
+            let named = |h: &&LocalId| frame.name_of(**h).is_some();
+            let latest = |it: &mut dyn Iterator<Item = &LocalId>| it.copied().max_by_key(|h| h.0);
+            latest(&mut holders.iter().filter(named).filter(|h| live.contains(h)))
+                .or_else(|| latest(&mut holders.iter().filter(named).filter(|h| used.contains(h))))
+                .or_else(|| latest(&mut holders.iter().filter(named)))
+                .and_then(|h| frame.name_of(h))
+                .unwrap_or_else(|| "the closure".to_string())
+        };
         // A holder only holds once the closure exists. Liveness alone says
         // too much: a tuple built by stores into its slot is never defined,
         // so it reads as live from the function's start.
@@ -124,7 +133,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                                 Some(crate::MirType::Struct(sid)) => Some((*sid, h.off, h.len)),
                                 _ => None,
                             });
-                        hits.push((var, part, second_closure, stmt.span));
+                        hits.push((var, part, second_closure, stmt.span, pick(&live, &used)));
                     }
                 }
                 if let Some(d) = def {
@@ -134,9 +143,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             }
             // The first in the block; one report per holder, since every
             // later access is the same mistake.
-            if let Some((var, part, second_closure, at)) = hits.pop() {
+            if let Some((var, part, second_closure, at, holder)) = hits.pop() {
                 let name = frame.name_of(var).unwrap_or_else(|| "a captured value".to_string());
-                found.push(Finding::CaptureHeld { name, part, holder: holder.clone(), captured_at, second_closure, lent_by_call, at });
+                found.push(Finding::CaptureHeld { name, part, holder, captured_at, second_closure, lent_by_call, at });
                 break 'blocks;
             }
         }

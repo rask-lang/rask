@@ -1030,6 +1030,9 @@ struct Decode<'a> {
 /// its parameters is bound to here.
 struct Declared<'t> {
     def: &'t TypeDef,
+    /// The type's symbol (`type_name`): what the interpreter's own tables
+    /// file it under.
+    symbol: String,
     subst: HashMap<String, Type>,
 }
 
@@ -1077,7 +1080,7 @@ impl Decode<'_> {
             .zip(args)
             .map(|(p, GenericArg::Type(t))| (p.clone(), (**t).clone()))
             .collect();
-        Some(Declared { def, subst })
+        Some(Declared { def, symbol: self.interp.types.type_name(id), subst })
     }
 
     /// The `Vec`/`Map` arguments of a collection type.
@@ -1273,16 +1276,16 @@ fn json_to_typed(
         return Err(unknown(cx));
     };
     let (name, members): (String, Vec<(String, Type)>) = match declared.def {
-        TypeDef::Enum { name, variants, .. } => {
+        TypeDef::Enum { variants, .. } => {
             let variants: Vec<(String, Vec<Type>)> = variants
                 .iter()
                 .map(|(n, ts)| (n.clone(), ts.iter().map(|t| declared.member(t)).collect()))
                 .collect();
-            let decl = cx.interp.enums.get(name).cloned().ok_or_else(|| unknown(cx))?;
+            let decl = cx.interp.enums.get(&declared.symbol).cloned().ok_or_else(|| unknown(cx))?;
             return json_to_enum(json, raw, &decl, &variants, path, cx);
         }
-        TypeDef::Struct { name, fields, .. } => {
-            (name.clone(), fields.iter().map(|(n, t)| (n.clone(), declared.member(t))).collect())
+        TypeDef::Struct { fields, .. } => {
+            (declared.symbol.clone(), fields.iter().map(|(n, t)| (n.clone(), declared.member(t))).collect())
         }
         _ => return Err(unknown(cx)),
     };

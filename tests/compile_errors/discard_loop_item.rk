@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `discard x` on a name a pattern bound (`for x in xs`) gives it away like
+// any other move. The type checker recorded no type for such a name where
+// lowering looked for one, so the discard didn't count as a move at all:
+// this built and freed the element `xs` still held.
+
+struct Two {
+    a: Vec<i64>,
+    b: Vec<i64>,
+}
+
+func main() {
+    let xs = Vec.from([Two(a: Vec.from([1]), b: Vec.from([2]))])
+    for x in xs {
+        discard x   // ERROR: the loop only lends `x` out of `xs` [E0902]
+        break
+    }
+    println("{xs.len()}")
+}
