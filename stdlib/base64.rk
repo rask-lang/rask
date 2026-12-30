@@ -24,7 +24,7 @@ struct base64 { }
 
 extend base64 {
     /// Standard alphabet and "=" padding unless told otherwise.
-    public func encode(data: Vec<u8>, url_safe: bool = false, padding: bool = true) -> string {
+    public func encode(data: [u8], url_safe: bool = false, padding: bool = true) -> string {
         let table = if url_safe {
             "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
         } else {

@@ -2611,7 +2611,7 @@ impl<'a> FunctionBuilder<'a> {
             }
 
             // Array element access: base_ptr + index * elem_size → load
-            MirRValue::ArrayIndex { base, index, elem_size } => {
+            MirRValue::ArrayIndex { base, index, elem_size, inline } => {
                 let base_val = Self::lower_operand(builder, base, ctx)?;
                 let idx_val = Self::lower_operand_typed(builder, index, Some(types::I64), ctx)?;
                 let elem_sz = builder.ins().iconst(types::I64, *elem_size as i64);
@@ -2621,15 +2621,10 @@ impl<'a> FunctionBuilder<'a> {
                 // everything downstream (field reads, tag reads, method
                 // receivers) wants that. Loading eight bytes and treating them as
                 // the value's pointer is what made every element read of
-                // `[Pt { x: 1, y: 2 }, …]` segfault. The rule is
+                // `[Pt { x: 1, y: 2 }, …]` segfault. MIR sets the flag from
                 // `MirType::stored_inline_in_array`, shared with the store in MIR
                 // lowering, because the two only work as a pair.
-                let elem_is_inline = Self::operand_mir_type(base, ctx.locals)
-                    .and_then(|t| match t {
-                        MirType::Array { elem, .. } => Some(elem.stored_inline_in_array()),
-                        _ => None,
-                    })
-                    .unwrap_or(false);
+                let elem_is_inline = *inline;
                 if elem_is_inline {
                     return Ok(addr);
                 }

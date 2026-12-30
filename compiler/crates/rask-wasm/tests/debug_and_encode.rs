@@ -12,6 +12,8 @@ const FILES: &[&str] = &[
     "t_debug_own_in_payload",
     "t_json_encode_newtype",
     "t_json_encode_self_newtype",
+    "t_json_decode_self_newtype",
+    "t_json_decode_self_custom",
 ];
 
 #[test]

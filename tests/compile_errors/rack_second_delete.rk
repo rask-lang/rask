@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Deleting two links the body can't tell apart, one after the other (E0328).
+//
+// `a` and `b` may name the same node. Deleting `a` revokes `b`, so the
+// second delete would free that node twice. `delete_all` deletes both, and
+// a node named twice once (mem.racks/RK25).
+import memory.Rack
+import memory.Link
+
+struct Ent {
+    hp: i64
+}
+
+func one_by_one(deleting r: Rack<Ent>, a: Link<Ent>, b: Link<Ent>) {
+    r.delete(a)
+    // ERROR: `b` may name the node `a` named [E0328]
+    r.delete(b)
+}
+
+func one_dead_maybe(deleting r: Rack<Ent>, a: Link<Ent>, b: Link<Ent>) {
+    r.delete(a)
+    // ERROR: reading `b` after the delete is refused too [E0328]
+    if b.hp <= 0 {
+        r.delete(b)
+    }
+}
+
+// The error names the variable the delete was given, not what it copies.
+func copied_first(deleting r: Rack<Ent>, a: Link<Ent>, b: Link<Ent>) {
+    let a2 = a
+    r.delete(a2)
+    // ERROR: `b` may name the node `a2` named [E0328]
+    r.delete(b)
+}
+
+// A `take` hands the node back, so `delete_all` isn't offered: it would
+// throw away a node the body goes on to use.
+func take_then_delete(deleting r: Rack<Ent>, a: Link<Ent>, b: Link<Ent>) {
+    let n = r.take(a)
+    // ERROR: `b` may name the node `take` moved out [E0328]
+    r.delete(b)
+    println(n.hp)
+}
+
+// The first delete runs on one path only, so `delete_all` (which would
+// delete `a` on every path) isn't offered either.
+func delete_on_one_path(deleting r: Rack<Ent>, a: Link<Ent>, b: Link<Ent>, c: bool) {
+    if c {
+        r.delete(a)
+    }
+    // ERROR: `b` is dead on the path that deleted `a` [E0328]
+    r.delete(b)
+}
+
+// The fix: one call names both.
+func the_fix(deleting r: Rack<Ent>, a: Link<Ent>, b: Link<Ent>) {
+    if b.hp <= 0 {
+        r.delete_all([a, b])
+    } else {
+        r.delete(a)
+    }
+}
+
+func main() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(Ent(hp: 1))
+    the_fix(deleting r, a, a)
+}

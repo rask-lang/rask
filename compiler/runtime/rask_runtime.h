@@ -421,6 +421,8 @@ RASK_PANICS void *rask_vec_get(const RaskVec *v, int64_t index);
 // A fixed-size array index past its length (native lowering checks before
 // the load or store, since an array has no header to check against).
 RASK_PANICS void rask_panic_index(int64_t index, int64_t len);
+RASK_PANICS void rask_panic_range(int64_t start, int64_t end, int64_t len);
+RASK_PANICS void rask_views_disjoint(const void *a, int64_t a_len, const void *b, int64_t b_len, int64_t size, int64_t in_with);
 // Element pointer lent straight out of the buffer, so a `mutate` callee writes
 // the real element instead of a copy. Between borrow and release, anything that
 // would move the buffer panics rather than leave the pointer dangling.
@@ -1382,6 +1384,7 @@ void           rask_json_custom_reject(const RaskStr *msg);
 // A type with its own `encode`: its size, and the function that gives its
 // value as JSON text. Encoding only.
 RaskJsonShape *rask_json_shape_ref(RaskJsonShape *target);
+void rask_json_shape_ref_bind(RaskJsonShape *ref, RaskJsonShape *target);
 void           rask_json_shape_free(RaskJsonShape *s);
 
 // A decode that fails partway leaves what it read in `dst`, which the caller
