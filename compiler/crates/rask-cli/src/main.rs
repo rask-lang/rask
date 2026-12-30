@@ -361,7 +361,10 @@ fn main() {
             let claims = cmd_args.contains(&"--claims") || claims_opts.strict || claims_opts.extra_seeds > 0;
             // Like `run` and `build`: no path means the package you're in.
             let target = find_positional_arg(&cmd_args, 2, &[]).unwrap_or(".");
-            commands::analysis::cmd_typecheck(target, format, verbose);
+            let checked = commands::analysis::cmd_typecheck(target, format, verbose);
+            if !commands::api_file::compare(&checked, format) {
+                process::exit(1);
+            }
             // `rask check` doesn't generate code, so it only type-checks the
             // claims; `--claims` builds and runs them (type.claims/R1).
             let mode = if claims {
@@ -980,7 +983,15 @@ fn main() {
             }
             let show_all = cmd_args.iter().any(|a| *a == "--all");
             let file = find_positional_arg(&cmd_args, 2, &[]).unwrap_or(".");
-            commands::tools::cmd_api(file, format, show_all);
+            if cmd_args.contains(&"--write") {
+                if show_all {
+                    eprintln!("{}: `--write` writes the public API only, so it can't take `--all`", output::error_label());
+                    process::exit(1);
+                }
+                commands::api_file::cmd_write(file, format);
+            } else {
+                commands::tools::cmd_api(file, format, show_all);
+            }
         }
         "lint" => {
             if cmd_args.contains(&"--help") || cmd_args.contains(&"-h") {

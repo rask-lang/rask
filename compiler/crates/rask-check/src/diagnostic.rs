@@ -901,7 +901,7 @@ impl ToDiagnostic for crate::TypeError {
                      surfacing later as a missing function during codegen"
                 )
             }
-            NotDisplayable { ty, debug_only, is_wrapper, interpolated, fallible_text, span } => {
+            NotDisplayable { ty, debug_only, is_wrapper, interpolated, fallible_text, type_param, span } => {
                 let site = if *interpolated { "this placeholder" } else { "this call" };
                 let mut diag = Diagnostic::error(format!(
                     "`{}` does not implement `Displayable`",
@@ -935,6 +935,13 @@ impl ToDiagnostic for crate::TypeError {
                             "supply the missing case — `{value ?? \"none\"}` — or narrow \
                              first with `if value? as v { … }`",
                         );
+                } else if *type_param {
+                    diag = diag
+                        .with_note(format!(
+                            "a generic body is checked with `{ty}`'s bounds, and none of them \
+                             renders it, so some `{ty}` this is called with may not [std.fmt/D4]"
+                        ))
+                        .with_fix(format!("bound it: `<{ty}: Displayable>`, or show it with `{{value:debug}}`"));
                 } else if let Some(m) = fallible_text {
                     diag = diag
                         .with_note(format!(
@@ -2183,7 +2190,7 @@ impl ToDiagnostic for crate::TypeError {
                     .with_code("E0979")
                     .with_primary(*span, because)
                     .with_help("build each element on its own: push them into a `Vec` in a loop")
-                    .with_why("every slot of `[x; n]` gets a copy of the same `x`, so `x` must be plain data: a type that copies, or a tuple, array or optional of one. A value that owns something would end up with n owners [mem.value/VS11, VS5d]")
+                    .with_why("every slot of `[x; n]` gets a copy of the same `x`, so `x` must be plain data: a type that copies, or a tuple, array or optional of one, and a `@copies` type at any size. A value that owns something would end up with n owners [mem.value/VS11, VS5d]")
             }
 
             CopiesTooBig { type_name, size, field, generic, attr_span, span } => {
@@ -2907,7 +2914,16 @@ impl ToDiagnostic for crate::TypeError {
                 .with_why("two conformances of one interface can each have a `{method}`, and a call picks one by its arguments (type.generics/GT7). These take the same arguments, so `x.{method}(…)` has nothing to pick by. This is about the name, not about who owns the type or the interface: there is no orphan rule [type.generics/MN3]".replace("{method}", method))
             }
 
-            DuplicateMethod { ty, method, first, span } => {
+            DuplicateMethod { method, first, meets_at: Some(at), span, .. } => {
+                Diagnostic::error(format!("`{}` is defined twice for `{}`", method, at))
+                    .with_code("E0898")
+                    .with_primary(*span, format!("this block's `{}` fits `{}`", method, at))
+                    .with_secondary(*first, "and so does this one")
+                    .with_fix(format!("keep one `{method}` for `{at}`: delete one, or give one block a header `{at}` doesn't fit", method = method, at = at))
+                    .with_why("blocks with different headers can each define a method only while no instance fits both; one that fits both has two bodies under one name, and a call took whichever block it found first [type.generics/MN2]")
+            }
+
+            DuplicateMethod { ty, method, first, meets_at: None, span } => {
                 Diagnostic::error(format!("`{}` already defines `{}`", ty, method))
                     .with_code("E0898")
                     .with_primary(*span, "defined again here")
@@ -3041,6 +3057,14 @@ impl ToDiagnostic for crate::TypeError {
                     ty, method
                 ))
                 .with_why("a primitive's own methods are the compiler's, so an `extend` block on one adds nothing anyone can call — the method silently didn't exist. A conformance is different: it registers against an interface, which is how `2.0 * meters` becomes writable [type.operator-resolution/OR6]")
+            }
+
+            BlockOnLanes { ty, span } => {
+                Diagnostic::error(format!("a program can't add to `{}`", ty))
+                    .with_code("E1019")
+                    .with_primary(*span, "this block's methods would never be found")
+                    .with_fix("write a function that takes the vector, or a struct of your own that holds one and carries the methods")
+                    .with_why("`Lanes` is compiler-provided, and its methods are the standard library's. A program's block on it filed its methods nowhere, so they didn't exist and the error turned up at the call instead [type.simd]")
             }
 
             UnknownAssocType { assoc, interface_name, known, span } => {
@@ -3751,6 +3775,25 @@ impl ToDiagnostic for crate::TypeError {
                     .with_primary(*span, label)
                     .with_fix(fix)
                     .with_why("a value that must be consumed exactly once can't have two copies: one of them would be closed twice or never [mem.linear/L8]")
+            }
+            InterfaceCloneOtherBox { interface, found, own, span } => {
+                Diagnostic::error(format!("`clone` in `{}` must return `{}`", interface, own))
+                    .with_code("E1018")
+                    .with_primary(*span, format!("returns `{}`, a box of other type arguments", found))
+                    .with_fix(format!("return `{}`", own))
+                    .with_why("a box's `clone` runs the boxed value's own `clone` and boxes the copy, which has the same type arguments as the original: a `Sub<string>` copy is no `Sub<i64>` [type.interfaces/TR11]")
+            }
+            CloneNewtypePart { ty, part, can_write_clone, span } => {
+                let fix = if *can_write_clone {
+                    format!("add `implements Cloneable` to the declaration of `{}`, or write a `clone` for `{}`", part, ty)
+                } else {
+                    format!("add `implements Cloneable` to the declaration of `{}`", part)
+                };
+                Diagnostic::error(format!("`{}` can't be cloned", ty))
+                    .with_code("E1017")
+                    .with_primary(*span, format!("it holds a `{}`, a newtype with no `clone`", part))
+                    .with_fix(fix)
+                    .with_why("a newtype has only the interfaces it lists, so it can't be cloned unless it says so, and neither can what holds it [type.aliases/T10]")
             }
             CloneHandle { ty, method, handle, boxed, span, .. } if method != "clone" => {
                 let why = if *boxed {

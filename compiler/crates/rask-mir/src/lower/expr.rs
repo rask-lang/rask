@@ -1030,7 +1030,7 @@ impl<'a> MirLowerer<'a> {
             .and_then(|t| self.task_bound_var(t, concrete_mir_ty));
         if let Some(var) = refused {
             let interface = interface_name.split('#').next().unwrap_or(interface_name).to_string();
-            self.builder.note_task_bound_box(interface, var);
+            self.builder.note_refused_box(interface, crate::BoxRefused::TaskBound(var));
         }
         Ok((vtable_name, concrete_type))
     }
@@ -1048,6 +1048,14 @@ impl<'a> MirLowerer<'a> {
     ) -> Result<(MirOperand, MirType), LoweringError> {
         let (vtable_name, concrete_type) = self.interface_vtable(concrete_mir_ty, concrete, boxed)?;
         let interface_name = boxed.interface.as_str();
+        // The box releases what it holds without calling anything on it, so
+        // a value that has to be consumed can't go in (type.interfaces/TR19).
+        // A lent box releases nothing.
+        if let Some(t) = concrete.filter(|t| owns_value && self.ctx.type_defs.is_linear_value(t)) {
+            let interface = interface_name.split('#').next().unwrap_or(interface_name).to_string();
+            let ty = self.ctx.type_defs.display_type_names(t).to_string();
+            self.builder.note_refused_box(interface, crate::BoxRefused::Linear(ty));
+        }
         let concrete_size = (rask_layout::size_of(concrete_mir_ty, self.ctx.target()) as i64) as u32;
         let concrete_align = rask_layout::align_of(concrete_mir_ty, self.ctx.target());
         let interface_obj_ty = MirType::InterfaceObject { interface_name: interface_name.to_string() };
@@ -1825,6 +1833,79 @@ impl<'a> MirLowerer<'a> {
         self.finish_expr(expr, op, ty)
     }
 
+    /// A field, method, index or call on a value whose type the checker
+    /// couldn't know: an untyped parameter of a function no call reached
+    /// (type.gradual/GC17), or what came out of one. Only such a function's
+    /// stand-in meets one.
+    fn reads_unknown_type(&self, expr: &Expr) -> bool {
+        // An element of an unknown value can come out as a type the checker
+        // never solved, unknown the same way.
+        let unknown = |id| {
+            self.ctx.lookup_raw_type(id).is_some_and(|t| matches!(*t, rask_types::Type::Error) || t.has_unsolved_var())
+        };
+        match &expr.kind {
+            ExprKind::Field { object, .. }
+            | ExprKind::OptionalField { object, .. }
+            | ExprKind::DynamicField { object, .. }
+            | ExprKind::MethodCall { object, .. }
+            | ExprKind::Index { object, .. } => unknown(object.id) || unknown(expr.id),
+            ExprKind::Call { .. } => unknown(expr.id),
+            _ => false,
+        }
+    }
+
+    /// What a field, method, index or call on a value of unknown type does
+    /// with its operands is unknown too, so each operand is only read: a
+    /// moved one is still a use after move, and none counts as handed on.
+    /// The result is a placeholder word that owns nothing. Nothing compiles
+    /// a stand-in, so the placeholder never runs.
+    ///
+    /// A resource operand can't be judged either way: read, it would never
+    /// be consumed; handed on, its later use would be a move. Such a body
+    /// stays unchecked (the stand-in's lowering fails and is dropped).
+    #[inline(never)]
+    fn lower_unknown(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
+        let operands: Vec<&Expr> = match &expr.kind {
+            ExprKind::Field { object, .. } | ExprKind::OptionalField { object, .. } => vec![object],
+            ExprKind::DynamicField { object, field_expr } => vec![object, field_expr],
+            ExprKind::MethodCall { object, args, .. } => {
+                std::iter::once(&**object).chain(args.iter().map(|a| &a.expr)).collect()
+            }
+            ExprKind::Index { object, index } => vec![object, index],
+            // The callee is a function's name, not a value read.
+            ExprKind::Call { func, args } => {
+                let value = self.holds_a_value(func).then_some(&**func);
+                value.into_iter().chain(args.iter().map(|a| &a.expr)).collect()
+            }
+            _ => unreachable!("reads_unknown_type admits these only"),
+        };
+        for operand in operands {
+            let (op, ty) = self.lower_expr(operand)?;
+            self.read_for_unknown(op, ty)?;
+        }
+        let placeholder = self.builder.alloc_temp(MirType::Ptr);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: placeholder,
+            rvalue: MirRValue::Use(MirOperand::Constant(MirConst::Int(0))),
+        }));
+        Ok((MirOperand::Local(placeholder), MirType::Ptr))
+    }
+
+    /// `op` handed to something of unknown type: read where it is.
+    pub(super) fn read_for_unknown(&mut self, op: MirOperand, ty: MirType) -> Result<(), LoweringError> {
+        let MirOperand::Local(src) = op else { return Ok(()) };
+        if self.builder.is_linear(src) {
+            return Err(LoweringError::InvalidConstruct("a resource handed to a value of unknown type".into()));
+        }
+        let read = self.builder.alloc_temp(ty);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: read,
+            rvalue: MirRValue::Use(MirOperand::Local(src)),
+        }));
+        self.builder.note_copy_in(read);
+        Ok(())
+    }
+
     /// ER16a: this is the chain step an enclosing `try` attached to. Lower it,
     /// then branch right here — the rest of the chain then works on the
     /// payload, which is what `(try read_file(p)).len()` means.
@@ -1941,6 +2022,9 @@ impl<'a> MirLowerer<'a> {
         // lookup from outside any expression is reported as `<outside>` rather
         // than inheriting the last one walked.
         let _kind_scope = self.enter_expr_kind(expr);
+        if self.ctx.stand_in && self.reads_unknown_type(expr) {
+            return self.lower_unknown(expr);
+        }
         // One call an arm: an arm's locals sit in this frame at every level of
         // nesting in a debug build (see `lower_expr`).
         match &expr.kind {
@@ -2567,6 +2651,10 @@ impl<'a> MirLowerer<'a> {
             rvalue: MirRValue::Use(MirOperand::Local(*src)),
         }));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::RcIncContents { local: t, for_hand_off: false }));
+        // A copy with references of its own: `[t; 3]` reads `t` and leaves
+        // it where it was. Counted as a move, the second slot was "use of
+        // moved value" (#2830).
+        self.builder.note_copy_in(t);
         MirOperand::Local(t)
     }
 
@@ -2918,7 +3006,7 @@ impl<'a> MirLowerer<'a> {
     /// before lowering or the program doesn't compile, so reaching this means
     /// a block was made after the fold ran.
     fn lower_comptime(&mut self, body: &[Stmt]) -> Result<TypedOperand, LoweringError> {
-        if self.ctx.comptime_inline {
+        if self.runs_while_compiling() {
             return self.lower_block(body);
         }
         Err(LoweringError::InvalidConstruct(
@@ -2934,13 +3022,13 @@ impl<'a> MirLowerer<'a> {
         if let Some(taken) = self.try_eval_comptime_if_locally(stmt) {
             return self.lower_block(taken);
         }
-        if let Some(super::FoldedStmt::Branch(first)) = self.ctx.folded.statements.get(&stmt.id) {
+        if let Some(super::FoldedStmt::Branch(arm)) = self.ctx.folded.statements.get(&stmt.id) {
             let taken = rask_ast::comptime_if::parts(stmt)
-                .and_then(|(_, then_branch, else_branch)| rask_ast::comptime_if::branch(*first, then_branch, else_branch))
+                .and_then(|(_, then_branch, else_branch)| rask_ast::comptime_if::arm(then_branch, else_branch, *arm))
                 .ok_or_else(|| LoweringError::InvalidConstruct("a settled `comptime if` has no branch to keep".to_string()))?;
             return self.lower_block(taken);
         }
-        if self.ctx.comptime_inline {
+        if self.runs_while_compiling() {
             return self.lower_expr(if_expr);
         }
         Err(LoweringError::InvalidConstruct(
@@ -8640,8 +8728,11 @@ impl<'a> MirLowerer<'a> {
                 .is_some_and(|ty| !self.ctx.type_defs.clone_runs_program_code(&ty));
         // Dropping a rack element frees its nodes; MIR can't see that the
         // elements are racks, so the call says so (#2160). `pop` and `remove`
-        // hand the rack out instead, and its nodes live on in it.
-        let frees = func.shape.is_some() && func.effects().loses_any() && !func.moves_out()
+        // hand the rack out instead, and its nodes live on in it. A stdlib
+        // method with a Rask body (`remove_where`) counts too: its
+        // declaration says what it drops, so the caller answers for it and
+        // the body doesn't (#2667).
+        let frees = func.effects().loses_any() && !func.moves_out()
             && self.ctx.lookup_raw_type(object.id).is_some_and(|ty| {
                 !self.ctx.type_defs.is_rack(&ty) && self.carries_nodes(&ty)
             });
