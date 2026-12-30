@@ -206,6 +206,27 @@ impl<'a> MirLowerer<'a> {
         false
     }
 
+    /// Record the links in a container the fused loop just filled. Its pushes
+    /// record nothing, and the container may never be bound to a name — a
+    /// `return [a, b].to_vec()`, or one wrapped straight into a struct or
+    /// another container — so this is the one point every such vector passes
+    /// (#3042).
+    fn register_fresh_container(&mut self, op: &MirOperand, expr: &Expr) {
+        let Some(func) = self
+            .ctx
+            .lookup_raw_type(expr.id)
+            .map(std::borrow::Cow::into_owned)
+            .and_then(|t| self.ctx.container_link_registration(&t))
+        else {
+            return;
+        };
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: None,
+            func: FunctionRef::runtime(func.to_string()),
+            args: vec![op.clone()],
+        }));
+    }
+
     /// Try to handle an iterator terminal method (.collect, .fold, .any, etc.)
     /// by recognizing the chain and emitting a fused loop.
     ///
@@ -222,6 +243,7 @@ impl<'a> MirLowerer<'a> {
                 if let Some(chain) = self.try_parse_iter_chain(object) {
                     let elem = self.container_elem_mir_type(_full_expr.id, 0);
                     let result = self.lower_iter_collect(&chain, elem)?;
+                    self.register_fresh_container(&result.0, _full_expr);
                     return Ok(Some(result));
                 }
             }
@@ -232,6 +254,7 @@ impl<'a> MirLowerer<'a> {
                     let key = self.container_elem_mir_type(_full_expr.id, 0);
                     let value = self.container_elem_mir_type(_full_expr.id, 1);
                     let result = self.lower_iter_to_map(&chain, key, value, _full_expr.id)?;
+                    self.register_fresh_container(&result.0, _full_expr);
                     return Ok(Some(result));
                 }
             }

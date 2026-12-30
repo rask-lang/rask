@@ -905,6 +905,8 @@ mod tests {
             lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
+            rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -922,7 +924,7 @@ mod tests {
                 int_local(1, "len"),
                 int_local(2, "result"),
                 int_local(3, "idx"),
-            ],
+            ].into(),
             blocks: vec![
                 MirBlock {
                     id: block(0),
@@ -1011,6 +1013,8 @@ mod tests {
             lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
+            rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -1030,7 +1034,7 @@ mod tests {
                 MirLocal { id: local(3), name: Some("cond".into()), ty: MirType::Bool, is_param: false },
                 int_local(4, "result"),
                 int_local(5, "i_next"),
-            ],
+            ].into(),
             blocks: vec![
                 // Block 0: init
                 MirBlock {
@@ -1174,6 +1178,8 @@ mod tests {
             lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
+            rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -1194,7 +1200,7 @@ mod tests {
                 int_local(4, "result"),
                 int_local(5, "i_next"),
                 int_local(6, "end"),
-            ],
+            ].into(),
             blocks: vec![
                 MirBlock { id: block(0), statements: vec![], terminator: term_goto(4) },
                 MirBlock { id: block(1), statements: vec![cmp_lt(3, 2, 6)], terminator: term_branch(3, 2, 3) },
@@ -1295,6 +1301,8 @@ mod tests {
             lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
+            rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -1305,7 +1313,7 @@ mod tests {
             lends_from: None,
             params: vec![],
             ret_ty: MirType::Void,
-            locals: vec![int_local(0, "x")],
+            locals: vec![int_local(0, "x")].into(),
             blocks: vec![
                 MirBlock {
                     id: block(0),
@@ -1378,6 +1386,8 @@ mod tests {
             lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
+            rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -1388,7 +1398,7 @@ mod tests {
                 lends_from: None,
                 params: vec![],
                 ret_ty: MirType::Void,
-                locals: vec![int_local(0, "x")],
+                locals: vec![int_local(0, "x")].into(),
                 blocks: vec![MirBlock {
                     id: block(0),
                     statements: vec![call_vec_get(1, 2, 0)],

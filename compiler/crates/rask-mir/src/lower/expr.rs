@@ -2026,6 +2026,16 @@ impl<'a> MirLowerer<'a> {
         };
         self.mark_consumed_by(expr);
         self.note_element_view(expr, &op);
+        if let MirOperand::Local(l) = &op {
+            if let Some(t) = self.ctx.lookup_raw_type(expr.id) {
+                if self.ctx.type_defs.holds_rack(&t) {
+                    self.builder.note_rack_local(*l);
+                }
+                if self.ctx.type_defs.side_bound(&t).is_some() {
+                    self.builder.note_graph_local(*l);
+                }
+            }
+        }
         // `panic(…)`, `std.exit(…)`: control never comes back. Code after it
         // (a `catch` arm's value flowing to the merge) goes in a block nothing
         // reaches, so no pass reads it as a path that runs. Without this,
@@ -2286,7 +2296,12 @@ impl<'a> MirLowerer<'a> {
             ExprKind::Unsafe { body } => self.lower_unsafe(body),
 
             // CF25: loop expression — allocate result slot for break-with-value
-            ExprKind::Loop { body, label } => self.lower_loop_expr(expr, body, label.as_deref()),
+            ExprKind::Loop { body, label } => {
+                let is_stmt = self.discards_value(expr);
+                let lowered = self.lower_loop_expr(expr, body, label.as_deref())?;
+                self.note_branch_value(expr, is_stmt, &lowered.0);
+                Ok(lowered)
+            }
 
             // Comptime expression — try compile-time evaluation (CC1)
             ExprKind::Comptime { body } => self.lower_comptime(body),
@@ -3293,7 +3308,9 @@ impl<'a> MirLowerer<'a> {
             return None;
         }
         if self.addressed_locals.contains(&id) {
-            return Some((MirOperand::Local(self.take_through_address(id, ty)), ty.clone()));
+            let taken = self.take_through_address(id, ty);
+            self.builder.note_lent_take(taken, id);
+            return Some((MirOperand::Local(taken), ty.clone()));
         }
         let held = self.builder.is_param(id)
             && self.meta(name).is_some_and(|m| {
@@ -3326,6 +3343,7 @@ impl<'a> MirLowerer<'a> {
                 MirOperand::Constant(MirConst::Int(rask_layout::size_of(ty, self.ctx.target()) as i64)),
             ],
         }));
+        self.builder.note_lent_take(dst, id);
         Some((MirOperand::Local(dst), ty.clone()))
     }
 
@@ -9140,6 +9158,19 @@ impl<'a> MirLowerer<'a> {
 
         let result_local = self.builder.alloc_temp(ret_ty.clone());
         let container_edge = program.is_none().then(|| self.container_edge_call(&final_name, &final_args)).flatten();
+        // A container of links stored whole — `m.insert(1, [b, c].to_vec())`,
+        // `v.push(w.filter(…))` — carries edges nothing recorded, since it was
+        // never bound to a name (#3042). Recorded before the call: the records
+        // name the container itself, which the store hands over unchanged.
+        if program.is_none() {
+            if let Some((func, value)) = self.stored_container_registration(&final_name, &final_args, args) {
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                    dst: None,
+                    func: FunctionRef::runtime(func.to_string()),
+                    args: vec![value],
+                }));
+            }
+        }
         let mut func = self.ctx.call_ref(callee_of(&final_name)).with_abi(abi);
         func.shape = shape.or(func.shape);
         // A method the compiler provides for every type (`clone`, `hash`, `eq`,
@@ -9352,13 +9383,42 @@ impl<'a> MirLowerer<'a> {
         let stored = declared.extended_type_params.checked_sub(1)?;
         let (param_index, _) = declared.slot_params().find(|&(_, t)| t == stored)?;
         let value = args.get(param_index + 1)?;
+        // `Link<T>?` too: a `none` registers nothing, and a delete removes
+        // an entry naming the node either way (mem.racks/RK15).
         let is_link = match value {
-            MirOperand::Local(id) => {
-                matches!(self.builder.local_type(*id), Some(MirType::Link(_)))
-            }
+            MirOperand::Local(id) => match self.builder.local_type(*id) {
+                Some(MirType::Link(_)) => true,
+                Some(MirType::Option(inner)) => matches!(*inner, MirType::Link(_)),
+                _ => false,
+            },
             _ => false,
         };
         is_link.then(|| (func, vec![container.clone(), value.clone()]))
+    }
+
+    /// What records the edges inside a container stored whole into another
+    /// one: the stored argument of a `push`/`insert`-like method, when its type
+    /// is a container that holds links.
+    fn stored_container_registration(
+        &self,
+        name: &str,
+        final_args: &[MirOperand],
+        args: &[CallArg],
+    ) -> Option<(&'static str, MirOperand)> {
+        let MirOperand::Local(container_id) = final_args.first()? else { return None };
+        if !matches!(self.builder.local_type(*container_id)?, MirType::Container(_)) {
+            return None;
+        }
+        let declared = rask_stdlib::mir_metadata::lookup(name)?;
+        if !declared.takes_self {
+            return None;
+        }
+        let stored = declared.extended_type_params.checked_sub(1)?;
+        let (param_index, _) = declared.slot_params().find(|&(_, t)| t == stored)?;
+        let value = final_args.get(param_index + 1)?;
+        let ty = self.ctx.lookup_raw_type(args.get(param_index)?.expr.id)?.into_owned();
+        let func = self.ctx.container_link_registration(&ty)?;
+        Some((func, value.clone()))
     }
 
     /// `Enum.from_value(n)` on a fieldless enum → `Enum?`.
@@ -10386,15 +10446,15 @@ impl<'a> MirLowerer<'a> {
         if matches!(self.ctx.call_targets.get(&call).as_deref(), Some(rask_check::Callee::Free(_))) {
             return Ok(None);
         }
-        if let Some(target) = self.ctx.operator_targets.get(&call) {
-            // OR12: `@builtin` is the conformance saying the arithmetic is the
-            // compiler's — `instant - instant` is a machine subtraction on two
-            // nanosecond counts. Everything else is a call, and the checker
-            // already decided which.
-            if !target.builtin {
-                return Ok(None);
-            }
-        }
+        // OR12: `@builtin` is the conformance saying the arithmetic is the
+        // compiler's — `instant - instant` is a machine subtraction on two
+        // nanosecond counts. Everything else is a call, and the checker
+        // already decided which.
+        let builtin = match self.ctx.operator_targets.get(&call) {
+            Some(target) if !target.builtin => return Ok(None),
+            Some(_) => true,
+            None => false,
+        };
         // `a + b` desugars to `a.add(b)`, so a method call here may be either.
         // Whether it is the machine instruction is a question about the
         // receiver's type: if that type declares a method of this name with a
@@ -10427,7 +10487,12 @@ impl<'a> MirLowerer<'a> {
                 return self.lower_scalar_lane_operator(bin, obj_op, &arg.expr).map(Some);
             }
         }
-        let skip_binop = {
+        // A builtin operator is the instruction whatever the receiver declares.
+        // The checker records its `@builtin` stub as the declaration the call
+        // resolved to, so asking whether the type declares the method answers
+        // yes, and `d1 + d2` on two `Duration`s became a call to
+        // `Duration_add$Duration`, a function nothing emits (#3074).
+        let skip_binop = !builtin && {
             use rask_types::Type;
             match self.ctx.lookup_raw_type(object.id).as_deref() {
                 Some(
@@ -14761,7 +14826,8 @@ impl<'a> MirLowerer<'a> {
     /// dropped as soon as it's made, a block's last value unless the block
     /// hands it on. A bare name is a variable, owed where it was bound, and
     /// a field of one (`p.b`) is owed by its owner, field by field.
-    /// The local an `if`/`match` joins its arms' values in is a join: each
+    /// The local an `if`/`match` joins its arms' values in, or a `loop` its
+    /// `break` values, is a join: each
     /// arm's value pays its debt by moving there (`check::moves`), even when
     /// the other arms diverge. When the value is linear the join owes a
     /// consume of its own and pays by moving on. A statement's value is noted

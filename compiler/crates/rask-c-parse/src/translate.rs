@@ -432,6 +432,13 @@ extern \"C\" func {}({}) -> _\n", d.text.trim(), attr, d.name, ps.join(", "))
         }
         let mut attrs = String::new();
         if f.is_inline && f.is_static {
+            // The wrapper (IN2) is C that writes each type out, and a struct
+            // spelled through a typedef or with no tag at all has no
+            // `struct tag` to write.
+            let unnamed = std::iter::once(&f.ret_ty).chain(params.iter().map(|p| &p.ty)).find_map(|t| self.unnamed_record(t));
+            if let Some(tag) = unnamed {
+                return Err(format!("its wrapper would have to name `{}`, a struct C has no `struct` name for", type_name(tag)));
+            }
             attrs.push_str(&format!("@inline_from({})\n", quote(self.opts.header)));
         }
         let resolve = |t: &CType| self.resolve(t);
@@ -439,6 +446,21 @@ extern \"C\" func {}({}) -> _\n", d.text.trim(), attr, d.name, ps.join(", "))
             attrs.push_str(&format!("@context({}, {}, at: {})\n", names[cb], names[ctx], at));
         }
         Ok((attrs, sig))
+    }
+
+    /// A record `ty` reaches whose tag C doesn't know it by.
+    fn unnamed_record<'t>(&self, ty: &'t CType) -> Option<&'t str> {
+        match ty {
+            CType::Const(inner) | CType::Pointer(inner) | CType::Array(inner, _) => self.unnamed_record(inner),
+            CType::FuncPtr { ret, params, .. } => {
+                std::iter::once(&**ret).chain(params.iter()).find_map(|t| self.unnamed_record(t))
+            }
+            CType::StructTag(t) | CType::UnionTag(t) => match self.records.get(t.as_str()).map(|&i| &self.items[i].decl) {
+                Some(CDecl::Struct(r) | CDecl::Union(r)) if r.naming != CNaming::Tag => Some(t),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// A type with typedefs looked through.

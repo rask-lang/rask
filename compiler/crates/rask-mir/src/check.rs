@@ -1312,7 +1312,7 @@ impl Frame<'_> {
         if self.func.linear_locals.contains_key(&l) || marked {
             return true;
         }
-        self.func.locals.iter().find(|x| x.id == l).is_some_and(|x| {
+        self.func.locals.get(l).is_some_and(|x| {
             !matches!(
                 x.ty,
                 MirType::Bool
@@ -2022,7 +2022,7 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
         }
     }
     let own = |l: LocalId| inside.contains(&l) && !outside.contains(&l) && !func.params.iter().any(|p| p.id == l);
-    let name = |l: LocalId| func.locals.iter().find(|x| x.id == l).and_then(|x| x.name.clone()).unwrap_or_default();
+    let name = |l: LocalId| func.locals.get(l).and_then(|x| x.name.clone()).unwrap_or_default();
     let within = |outer: &[u32], inner: &[u32]| inner.starts_with(outer);
     let overlap = |a: &Place, b: &Place| a.0 == b.0 && (within(&a.1, &b.1) || within(&b.1, &a.1));
     // A part as written, for messages: `p.a`, not `p`, or the name a
@@ -2030,7 +2030,7 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
     let mut shown: HashMap<&Place, String> =
         func.moving_parts.iter().filter_map(|(l, text)| path_of.get(l).map(|p| (p, text.clone()))).collect();
     for l in &moving_parts {
-        if let (Some(p), Some(n)) = (path_of.get(l), func.locals.iter().find(|x| x.id == *l).and_then(|x| x.name.clone())) {
+        if let (Some(p), Some(n)) = (path_of.get(l), func.locals.get(*l).and_then(|x| x.name.clone())) {
             shown.entry(p).or_insert(n);
         }
     }
@@ -2165,7 +2165,7 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
 
 /// What the check finds wrong in one function.
 pub fn check(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> Vec<Finding> {
-    let name = |l: LocalId| func.locals.iter().find(|x| x.id == l).and_then(|x| x.name.clone()).unwrap_or_default();
+    let name = |l: LocalId| func.locals.get(l).and_then(|x| x.name.clone()).unwrap_or_default();
     let carried: Vec<Finding> = func
         .borrowed_captures
         .iter()
@@ -2220,7 +2220,7 @@ fn owned_field_drops(func: &MirFunction) -> Vec<Finding> {
     if func.hand_drops.is_empty() {
         return Vec::new();
     }
-    let named = |l: LocalId| func.locals.iter().find(|x| x.id == l).and_then(|x| x.name.clone());
+    let named = |l: LocalId| func.locals.get(l).and_then(|x| x.name.clone());
     let def = |l: LocalId| {
         func.blocks.iter().flat_map(|b| &b.statements).find_map(|s| match &s.kind {
             MirStmtKind::Assign { dst, rvalue } if *dst == l => Some(rvalue),
@@ -3095,7 +3095,7 @@ pub(crate) fn by_pointer(func: &MirFunction, l: LocalId) -> bool {
 /// of `p`. An aggregate's slot is its first field too, so that take is of
 /// the whole only when it comes back as `p`'s own type.
 pub(crate) fn takes_all_of(func: &MirFunction, p: LocalId, dst: Option<LocalId>) -> bool {
-    let ty = |l: LocalId| func.locals.iter().chain(&func.params).find(|x| x.id == l).map(|x| &x.ty);
+    let ty = |l: LocalId| func.local(l).map(|x| &x.ty);
     by_pointer(func, p) || dst.is_some_and(|d| ty(d) == ty(p))
 }
 

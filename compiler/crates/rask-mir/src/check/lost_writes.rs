@@ -44,7 +44,7 @@ pub fn lost_writes(func: &MirFunction) -> Vec<(String, Span)> {
         for stmt in block.statements.iter().rev() {
             if let MirStmtKind::Assign { dst, .. } = &stmt.kind {
                 if copies.contains(dst) && !live.contains(dst) {
-                    if let Some(name) = func.locals.iter().find(|l| l.id == *dst).and_then(|l| l.name.clone()) {
+                    if let Some(name) = func.locals.get(*dst).and_then(|l| l.name.clone()) {
                         out.push((name, stmt.span));
                     }
                 }
