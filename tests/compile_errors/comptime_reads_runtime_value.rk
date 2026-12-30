@@ -3,6 +3,13 @@
 // local, has nothing to compute with while compiling (E0383). The error names
 // the variable and where it was declared. It used to say only that the code
 // "can't be built to run on its own".
+//
+// A local or parameter named like a module const is still the local (#2693):
+// the compile-time code used to be lifted to module level, where the name
+// found the const, so `comptime if DEBUG` quietly read `const DEBUG = true`.
+
+const DEBUG = true
+const N = 3
 
 comptime func double(n: i32) -> i32 {
     return n * 2
@@ -42,6 +49,35 @@ func fine() -> i32 {
     }
 }
 
+func shadowing_param(DEBUG: bool) -> i32 {
+    // ERROR: `DEBUG` only exists at run time [E0383]
+    comptime if DEBUG { return 1 }
+    return 0
+}
+
+func shadowing_let() -> i32 {
+    let DEBUG = false
+    // ERROR: `DEBUG` only exists at run time [E0383]
+    comptime if DEBUG { return 1 }
+    return 0
+}
+
+func shadowing_value(N: i32) -> i32 {
+    // ERROR: `N` only exists at run time [E0383]
+    return comptime N * 2
+}
+
+func shadowing_block(DEBUG: bool) {
+    comptime {
+        // ERROR: `DEBUG` only exists at run time [E0383]
+        if DEBUG {
+            print("debug\n")
+        }
+    }
+}
+
 func main() {
+    shadowing_block(false)
     println("{free_call(1)} {method_call(2)} {block()} {fine()}")
+    println("{shadowing_param(false)} {shadowing_let()} {shadowing_value(5)}")
 }

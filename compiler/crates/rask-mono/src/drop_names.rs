@@ -43,13 +43,14 @@ pub fn container_free_for<'a>(
         // `Random`'s state: the field owns the block, and nothing else was
         // going to give it back. One without a release is closed explicitly
         // or doesn't own what it points at.
-        RaskType::Named(id) | RaskType::Generic { base: id, .. } => releases.get(id).map(String::as_str),
+        //
         // A box in a field. The release is a decrement, so it is right whether
         // or not somebody else still holds one — which is what makes a box safe
         // to hand to a task and still free here.
-        RaskType::UnresolvedGeneric { name, .. } | RaskType::UnresolvedNamed(name) if name == "Shared" => {
+        RaskType::Named(id) | RaskType::Generic { base: id, .. } if releases.is_shared(*id) => {
             Some(box_release_for(ty, names))
         }
+        RaskType::Named(id) | RaskType::Generic { base: id, .. } => releases.get(id),
         // A handle with no declaration to ask.
         RaskType::UnresolvedGeneric { name, .. } | RaskType::UnresolvedNamed(name) => {
             rask_stdlib::spelled_handle(name)?.release
@@ -59,16 +60,35 @@ pub fn container_free_for<'a>(
 }
 
 /// What frees each declared handle that frees itself, by its declaration's
-/// id: the `release` of its `@handle(release: "…")`.
-pub type HandleReleases = HashMap<TypeId, String>;
+/// id: the `release` of its `@handle(release: "…")`. `Shared` declares none,
+/// because its release is its strategy's (`box_release_for`), so it is kept
+/// by id beside them.
+#[derive(Clone, Debug, Default)]
+pub struct HandleReleases {
+    declared: HashMap<TypeId, String>,
+    shared: Option<TypeId>,
+}
+
+impl HandleReleases {
+    /// The release `id`'s declaration names.
+    pub fn get(&self, id: &TypeId) -> Option<&str> {
+        self.declared.get(id).map(String::as_str)
+    }
+
+    /// True when `id` is the stdlib's `Shared`, not a program type of that name.
+    pub fn is_shared(&self, id: TypeId) -> bool {
+        self.shared == Some(id)
+    }
+}
 
 /// Every `@handle(release: …)` in the checker's table.
 pub fn handle_releases(types: &rask_check::TypeTable) -> HandleReleases {
-    types
+    let declared = types
         .iter()
         .enumerate()
         .filter_map(|(i, def)| Some((TypeId(i as u32), def.runtime_handle()?.release?.to_string())))
-        .collect()
+        .collect();
+    HandleReleases { declared, shared: types.stdlib_type("Shared") }
 }
 
 /// Which of the three box releases a `Shared` field needs.
