@@ -933,6 +933,17 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         }
         uses::visit_terminator_operands(&b.terminator, &mut |op| used.extend(uses::operand_local(op)));
     }
+    // An element read out as an option (`rs.get(0)!`, `m.get(1)!`) is
+    // the same element once unwrapped (#3101).
+    for s in func.blocks.iter().flat_map(|b| &b.statements) {
+        if let MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base: MirOperand::Local(o), .. } } = &s.kind {
+            if matches!(func.local_ty(*o), Some(MirType::Option(_))) {
+                if let Some(&r) = read_at.get(o) {
+                    read_at.insert(*dst, r);
+                }
+            }
+        }
+    }
     // The constant an index is: written in place, or held by a local
     // written once (`m.insert(1, r)` passes `1` through one).
     // A local whose address is taken (`down(mutate i)`, a closure
