@@ -12320,7 +12320,7 @@ fn a_field_capture_names_its_field() {
     let (failed, out) = compile_error_output("mutable_capture_is_exclusive.rk");
     assert!(failed, "{out}");
     assert!(out.contains("`w.physics` is already captured for writing by `a`"), "{out}");
-    assert_eq!(out.matches("error[E0878]").count(), 4, "{out}");
+    assert_eq!(out.matches("error[E0878]").count(), 7, "{out}");
 }
 
 #[test]
