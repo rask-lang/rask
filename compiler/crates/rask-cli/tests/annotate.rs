@@ -236,7 +236,7 @@ fn a_diff_against_code_that_did_not_check_says_so() {
     std::fs::write(dir.join("a.rk"), format!("{SPDX}func main() {{\n    let x: i32 = 1\n}}\n")).unwrap();
     let run = rask(&dir, &["annotate", "a.rk", "--diff", "HEAD"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
-    assert!(run.stdout.contains("drift: not computed: the code at HEAD doesn't check"), "{}", run.stdout);
+    assert!(run.stdout.contains("drift, api, reach: not computed: the code at HEAD doesn't check"), "{}", run.stdout);
 }
 
 #[test]
@@ -456,4 +456,114 @@ fn a_blocking_function_handed_on_under_a_lock_pauses() {
     let run = rask(&dir, &["annotate", "h.rk"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stdout.lines().any(|l| l.contains("apply(audit") && l.contains("⟨pauses⟩")), "{}", run.stdout);
+}
+
+// ── Report sections (DS1–DS6) ─────────────────────────────────────────
+
+const LIB_BEFORE: &str = "public func port(s: string) -> u16 {\n    return s.parse<u16>() catch _ => 8080\n}\n\npublic func double(x: i64) -> i64 {\n    return x * 2\n}\n";
+const CLAIMS_BEFORE: &str = "import app\n\nfunc small(x: i64) -> bool {\n    return x < 1000 && x > -1000\n}\n\nclaim doubles(x: i64) {\n    if !small(x) { return }\n    check app.double(x) == x + x\n}\n";
+
+/// A package `app` committed with `LIB_BEFORE` and `CLAIMS_BEFORE`.
+fn committed_package() -> PathBuf {
+    let dir = scratch();
+    std::fs::write(dir.join("rask.toml"), "schema = \"rask-package@3\"\n\n[package]\nname = \"app\"\nversion = \"0.1.0\"\n").unwrap();
+    std::fs::write(dir.join("main.rk"), format!("{SPDX}func main() {{\n    println(\"{{port(\"1\")}} {{double(2)}}\")\n}}\n")).unwrap();
+    std::fs::write(dir.join("lib.rk"), format!("{SPDX}{LIB_BEFORE}")).unwrap();
+    std::fs::write(dir.join("claims.rk"), format!("{SPDX}{CLAIMS_BEFORE}")).unwrap();
+    git(&dir, &["init", "-q"]);
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-qm", "one"]);
+    dir
+}
+
+/// The text of one report section, up to the blank line after it.
+fn section<'a>(report: &'a str, title: &str) -> &'a str {
+    let Some(at) = report.find(&format!("\n{title}: ")) else { return "" };
+    let rest = &report[at + 1..];
+    &rest[..rest.find("\n\n").unwrap_or(rest.len())]
+}
+
+#[test]
+fn a_diff_lists_api_panics_reach_and_claims() {
+    let dir = committed_package();
+    let lib = "import fs\n\npublic func port(s: string) -> u16 {\n    return s.parse<u16>()!\n}\n\npublic func double(x: i64) -> i64 {\n    if x > 100 { todo() }\n    return x * 2\n}\n\npublic func load() -> string or Error {\n    return try fs.read_text(\"x\")\n}\n";
+    std::fs::write(dir.join("lib.rk"), format!("{SPDX}{lib}")).unwrap();
+    let claims = CLAIMS_BEFORE.replace("x < 1000 && x > -1000", "x < 100 && x > -100");
+    std::fs::write(dir.join("claims.rk"), format!("{SPDX}{claims}")).unwrap();
+    let run = rask(&dir, &["annotate", ".", "--diff", "HEAD"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let out = &run.stdout;
+    assert!(section(out, "api").contains("+ app: func load() -> string or Error"), "{out}");
+    let panics = section(out, "panics");
+    assert!(panics.contains("lib.rk:5  port — s.parse<u16>()!"), "{out}");
+    assert!(panics.contains("lib.rk:9  double — todo()"), "{out}");
+    assert!(section(out, "reach").contains("lib.rk:2  disk — import fs"), "{out}");
+    assert!(section(out, "claims").contains("claims.rk:4  helper small — edited"), "{out}");
+    assert!(!section(out, "claims").contains("doubles"), "the claim itself is unchanged: {out}");
+
+    let run = rask(&dir, &["annotate", ".", "--diff", "HEAD", "--json"]);
+    let doc: serde_json::Value = serde_json::from_str(&run.stdout).expect("one JSON document");
+    assert_eq!(doc["compared"], true);
+    assert_eq!(doc["api"][0]["change"], "added");
+    assert_eq!(doc["panics"].as_array().map(Vec::len), Some(2), "{}", run.stdout);
+    assert_eq!(doc["panics"][0]["kind"], "force");
+    assert_eq!(doc["reach"][0]["kind"], "disk");
+    assert_eq!(doc["reach"][0]["package"], "app");
+    assert_eq!(doc["claims"][0]["kind"], "helper");
+    assert_eq!(doc["claims"][0]["change"], "edited");
+}
+
+/// Sites are matched on their text, so moving, re-indenting or renaming
+/// a function brings none.
+#[test]
+fn a_renamed_or_moved_function_brings_no_new_panic_sites() {
+    let dir = committed_package();
+    std::fs::write(
+        dir.join("lib.rk"),
+        format!("{SPDX}public func double(x: i64) -> i64 {{\n    return x * 2\n}}\n\npublic func port_of(s: string) -> u16 {{\n    if s == \"\" {{ return 1 }}\n    return s.parse<u16>() catch _ => 8080\n}}\n"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("main.rk"), format!("{SPDX}func main() {{\n    println(\"{{port_of(\"1\")}} {{double(2)}}\")\n}}\n")).unwrap();
+    let run = rask(&dir, &["annotate", ".", "--diff", "HEAD"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(!run.stdout.contains("panics:"), "{}", run.stdout);
+    assert!(section(&run.stdout, "api").contains("- app: func port(s: string) -> u16"), "{}", run.stdout);
+}
+
+#[test]
+fn a_removed_claim_is_listed_when_the_code_changes_too() {
+    let dir = committed_package();
+    std::fs::write(dir.join("claims.rk"), format!("{SPDX}import app\n\nfunc small(x: i64) -> bool {{\n    return x < 1000 && x > -1000\n}}\n")).unwrap();
+    let run = rask(&dir, &["annotate", ".", "--diff", "HEAD"]);
+    assert!(!run.stdout.contains("claims:"), "no code changed: {}", run.stdout);
+    std::fs::write(dir.join("lib.rk"), format!("{SPDX}{}", LIB_BEFORE.replace("x * 2", "x + x"))).unwrap();
+    let run = rask(&dir, &["annotate", ".", "--diff", "HEAD"]);
+    assert!(section(&run.stdout, "claims").contains("claims.rk:8  doubles — removed"), "{}", run.stdout);
+}
+
+#[test]
+fn an_added_unsafe_operation_and_subprocess_are_listed() {
+    let dir = scratch();
+    let before = "func first(nums: Vec<i64>) -> i64 {\n    return nums[0]\n}\n\nfunc main() {\n    println(\"{first(Vec.from([1]))}\")\n}\n";
+    std::fs::write(dir.join("u.rk"), format!("{SPDX}{before}")).unwrap();
+    git(&dir, &["init", "-q"]);
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-qm", "one"]);
+    let after = "import os\n\nfunc first(nums: Vec<i64>) -> i64 {\n    return unsafe { *nums.as_ptr() }\n}\n\nfunc main() {\n    let _ = os.Command.new(\"true\").run()\n    println(\"{first(Vec.from([1]))}\")\n}\n";
+    std::fs::write(dir.join("u.rk"), format!("{SPDX}{after}")).unwrap();
+    let run = rask(&dir, &["annotate", "u.rk", "--diff", "HEAD"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(section(&run.stdout, "unsafe").contains("u.rk:5  first — pointer dereference: *nums.as_ptr()"), "{}", run.stdout);
+    assert!(section(&run.stdout, "reach").contains("u.rk:9  process — os.Command"), "{}", run.stdout);
+    assert!(!run.stdout.contains("api:"), "a loose file has no API: {}", run.stdout);
+}
+
+/// Without `--diff` there's nothing compared, so the diff keys are absent.
+#[test]
+fn json_without_a_diff_has_no_sections() {
+    let dir = scratch();
+    let path = write_program(&dir);
+    let run = rask(&dir, &["annotate", path.file_name().unwrap().to_str().unwrap(), "--json"]);
+    let doc: serde_json::Value = serde_json::from_str(&run.stdout).expect("one JSON document");
+    assert!(doc.get("compared").is_none() && doc.get("panics").is_none(), "{}", run.stdout);
 }

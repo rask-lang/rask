@@ -556,6 +556,20 @@ fn plan_claims(sources: &[(PathBuf, String)]) -> Result<Plan, Vec<rask_diagnosti
     Ok(plan)
 }
 
+/// The functions a source declares, by name and span, and whether each is
+/// a claim, for `rask annotate`.
+pub(crate) fn declared_functions(src: &str) -> Vec<(String, rask_ast::Span, bool)> {
+    let tokens = rask_lexer::Lexer::new(src).tokenize().tokens;
+    let decls = rask_parser::Parser::new(tokens).parse().decls;
+    decls
+        .iter()
+        .filter_map(|d| match &d.kind {
+            DeclKind::Fn(f) => Some((f.name.clone(), f.span, claim_fn(d).is_some())),
+            _ => None,
+        })
+        .collect()
+}
+
 fn claim_fn(d: &Decl) -> Option<&FnDecl> {
     match &d.kind {
         DeclKind::Fn(f) if f.attrs.iter().any(|a| a.is("claim")) => Some(f),
