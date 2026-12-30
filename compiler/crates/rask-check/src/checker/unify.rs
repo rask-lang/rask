@@ -2118,9 +2118,17 @@ impl TypeChecker {
                     // value doesn't match ok, treat as an err and accumulate.
                     // Don't unify err here — leave it for the function-level
                     // finalization to compute the union.
+                    //
+                    // With the success side open too (no `->`, a `try` and a
+                    // `return n * 2`), only an error-typed value is an error
+                    // (GC7); anything else is what the function returns, and
+                    // settles the success side.
+                    let settles_success =
+                        matches!(resolved_ok, Type::Var(_)) && !self.is_error_typed(&resolved_ret);
                     if self.accumulate_errors
                         && matches!(resolved_err, Type::Var(_))
                         && resolved_ret != resolved_ok
+                        && !settles_success
                     {
                         self.inferred_errors.push((resolved_ret, span));
                         if let (CoercionSite::Return, Some(node)) = (site, value_node) {

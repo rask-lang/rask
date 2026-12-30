@@ -753,6 +753,12 @@ impl TypeChecker {
             // A `try` on an optional then has nowhere to send its `none`,
             // as `void?` is no type.
             Type::Result { ok: Box::new(Type::Unit), err: Box::new(self.ctx.fresh_var()) }
+        } else if has_inferred_return && Self::body_propagates(&f.body) {
+            // GC7 with a returned value too: `T or E`, both sides open. Left
+            // as one variable, the first `return n * 2` made it `i64`, the
+            // collected errors had nowhere to go, and a failing `try` handed
+            // the caller garbage (#2886).
+            Type::Result { ok: Box::new(self.ctx.fresh_var()), err: Box::new(self.ctx.fresh_var()) }
         } else if has_inferred_return {
             self.ctx.fresh_var()
         } else if let Some(t) = &f.ret_ty {

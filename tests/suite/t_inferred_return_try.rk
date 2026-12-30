@@ -77,6 +77,32 @@ func handled(n: i64) {
     } catch _ => {}
 }
 
+// A `try` and a returned value: `i64 or Bad`. The first `return n * 2`
+// settled the whole return to `i64`, the `Bad` was thrown away, and
+// `doubled(-4)` handed the caller garbage (#2886).
+func doubled(n: i64) {
+    try positive(n)
+    return n * 2
+}
+
+// A returned value ahead of the `try` settles the success side just the same.
+func early(n: i64) {
+    if n > 100 {
+        return 1
+    }
+    try positive(n)
+    return n * 2
+}
+
+// An error returned directly joins the errors the `try`s bring.
+func either(n: i64) {
+    if n == 7 {
+        return Bad(n: 77)
+    }
+    try positive(n)
+    return "fine {n}"
+}
+
 func first(v: Vec<i64>) {
     let x = try v.get(0)
     return x
@@ -109,6 +135,23 @@ test "a recursive call passes on its own error" {
 test "a handled block leaves nothing to propagate" {
     handled(-1)
     handled(1)
+}
+
+test "a try and a returned value make T or E" {
+    assert (doubled(4) catch _ => 0) == 8
+    match doubled(-4) {
+        Bad as b => assert b.n == -4
+        _ => assert false
+    }
+    assert (early(500) catch _ => 0) == 1
+    assert (early(3) catch _ => 0) == 6
+    assert early(-1) is Bad
+    match either(7) {
+        Bad as b => assert b.n == 77
+        _ => assert false
+    }
+    assert (either(2) catch _ => "err") == "fine 2"
+    assert (either(-2) catch _ => "err") == "err"
 }
 
 test "try on an optional with a returned value is T?" {

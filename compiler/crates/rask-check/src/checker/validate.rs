@@ -960,7 +960,7 @@ fn is_unresolved(ty: &Type) -> bool {
 /// Primitives and builtins without user methods fail this check.
 /// For nominal aliases, methods are on the alias's `Named` TypeId (registered
 /// via `extend Alias { ... }` → `register_impl_methods`).
-fn implements_error_message(ty: &Type, checker: &TypeChecker) -> bool {
+pub(super) fn implements_error_message(ty: &Type, checker: &TypeChecker) -> bool {
     let type_id = match ty {
         Type::Named(id) => *id,
         Type::Generic { base, .. } => *base,
@@ -989,6 +989,18 @@ fn implements_error_message(ty: &Type, checker: &TypeChecker) -> bool {
 }
 
 impl TypeChecker {
+    /// Can this value only be an error? A type with `message(self) -> string`,
+    /// an `any Error`, or `none`, the absent side of a `T?`. Where a return
+    /// has both sides open, these go to the error side and anything else is
+    /// the success value (GC7).
+    pub(super) fn is_error_typed(&self, ty: &Type) -> bool {
+        match ty {
+            Type::None => true,
+            Type::InterfaceObject { interface_name, .. } => interface_name == "Error",
+            _ => implements_error_message(ty, self),
+        }
+    }
+
     /// The right error for a failed bound. `Encode`/`Decode` aren't method sets,
     /// so they get their own shape of message — one that names the field that
     /// blocked it rather than telling you to implement an interface you can't.

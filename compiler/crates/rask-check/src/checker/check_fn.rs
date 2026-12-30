@@ -212,7 +212,7 @@ impl TypeChecker {
         let resolved_for_accum = self.ctx.apply(self.current_return_type.as_ref().unwrap());
         // The success side is already fixed (`-> T or _`, or a body that only
         // propagates): the error union can't take a `none` (ER47, below).
-        let success_pinned = matches!(resolved_for_accum, Type::Result { .. });
+        let success_pinned = matches!(&resolved_for_accum, Type::Result { ok, .. } if !matches!(self.ctx.apply(ok), Type::Var(_)));
         self.accumulate_errors = match &resolved_for_accum {
             Type::Var(_) => true,
             Type::Result { err, .. } => matches!(self.ctx.apply(err), Type::Var(_)),
@@ -801,7 +801,7 @@ impl TypeChecker {
     /// or `spawn` block, which leaves their own frame, nor one inside
     /// `try { … } catch`, which goes to the handler (ER18). The handler's own
     /// body can still propagate.
-    fn body_propagates(body: &[Stmt]) -> bool {
+    pub(super) fn body_propagates(body: &[Stmt]) -> bool {
         struct Finder(bool);
         impl<'a> rask_ast::visit::Visit<'a> for Finder {
             fn expr(&mut self, e: &'a Expr) -> bool {
