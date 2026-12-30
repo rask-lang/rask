@@ -2918,7 +2918,7 @@ impl<'a> MirLowerer<'a> {
     /// before lowering or the program doesn't compile, so reaching this means
     /// a block was made after the fold ran.
     fn lower_comptime(&mut self, body: &[Stmt]) -> Result<TypedOperand, LoweringError> {
-        if self.ctx.comptime_inline {
+        if self.runs_while_compiling() {
             return self.lower_block(body);
         }
         Err(LoweringError::InvalidConstruct(
@@ -2934,13 +2934,13 @@ impl<'a> MirLowerer<'a> {
         if let Some(taken) = self.try_eval_comptime_if_locally(stmt) {
             return self.lower_block(taken);
         }
-        if let Some(super::FoldedStmt::Branch(first)) = self.ctx.folded.statements.get(&stmt.id) {
+        if let Some(super::FoldedStmt::Branch(arm)) = self.ctx.folded.statements.get(&stmt.id) {
             let taken = rask_ast::comptime_if::parts(stmt)
-                .and_then(|(_, then_branch, else_branch)| rask_ast::comptime_if::branch(*first, then_branch, else_branch))
+                .and_then(|(_, then_branch, else_branch)| rask_ast::comptime_if::arm(then_branch, else_branch, *arm))
                 .ok_or_else(|| LoweringError::InvalidConstruct("a settled `comptime if` has no branch to keep".to_string()))?;
             return self.lower_block(taken);
         }
-        if self.ctx.comptime_inline {
+        if self.runs_while_compiling() {
             return self.lower_expr(if_expr);
         }
         Err(LoweringError::InvalidConstruct(

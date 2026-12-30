@@ -47,8 +47,9 @@ enum Job<'a> {
     Const { key: String, decl: &'a ConstDecl, id: NodeId, span: Span, comptime: bool },
     /// A `comptime` value inside a body, as the const `name`.
     Value { name: String, expr: &'a Expr },
-    /// A `comptime if`'s condition, as the const `name`.
-    Branch { name: String, stmt: NodeId, cond: &'a Expr },
+    /// A `comptime if`'s conditions, one per link of its `else if` chain,
+    /// each as the const `name` with its index after it (`branch_const`).
+    Branch { name: String, stmt: NodeId, conds: Vec<&'a Expr> },
     /// A `comptime` block of statements, as the function `name`.
     Block { name: String, stmt: &'a Stmt, body: &'a [Stmt] },
     /// A literal its type builds (type.primitives/L9), as the const `name`.
@@ -144,7 +145,7 @@ impl Job<'_> {
             Job::Const { comptime: false, .. } => None,
             Job::Const { decl, .. } => Some(decl.init.span),
             Job::Value { expr, .. } => Some(expr.span),
-            Job::Branch { cond, .. } => Some(cond.span),
+            Job::Branch { conds, .. } => conds.first().map(|c| c.span),
             Job::Block { stmt, .. } => Some(stmt.span),
             Job::Literal { conv, .. } => Some(conv.span),
             Job::Test { span, .. } => Some(*span),
@@ -176,9 +177,11 @@ fn jobs<'a>(decls: &'a [Decl], typed: &'a TypedProgram, run_tests: bool) -> Vec<
                 jobs.push(Job::Value { name: format!("__rask_ct_{}", expr.id.0), expr });
             }
             Target::Stmt(stmt) if nodes.insert(stmt.id) => match (&stmt.kind, rask_ast::comptime_if::parts(stmt)) {
-                (_, Some((cond, _, _))) => {
-                    jobs.push(Job::Branch { name: format!("__rask_ct_if_{}", stmt.id.0), stmt: stmt.id, cond })
-                }
+                (_, Some((cond, _, else_branch))) => jobs.push(Job::Branch {
+                    name: format!("__rask_ct_if_{}", stmt.id.0),
+                    stmt: stmt.id,
+                    conds: rask_ast::comptime_if::chain_conditions(cond, else_branch),
+                }),
                 (rask_ast::stmt::StmtKind::Comptime(body), None) => {
                     jobs.push(Job::Block { name: format!("__rask_ct_stmt_{}", stmt.id.0), stmt, body })
                 }
@@ -236,7 +239,11 @@ fn program(decls: &[Decl], typed: &TypedProgram, jobs: &[Job]) -> Vec<Decl> {
         match job {
             Job::Const { .. } => {}
             Job::Value { name, expr } => out.push(konst(name, (*expr).clone())),
-            Job::Branch { name, cond, .. } => out.push(konst(name, (*cond).clone())),
+            Job::Branch { name, conds, .. } => {
+                for (i, cond) in conds.iter().enumerate() {
+                    out.push(konst(&branch_const(name, i), (*cond).clone()));
+                }
+            }
             Job::Block { name, stmt, body } => {
                 out.push(crate::runners::body_fn(stmt.id, stmt.span, name.clone(), body.to_vec(), entry()));
             }
@@ -253,6 +260,11 @@ fn program(decls: &[Decl], typed: &TypedProgram, jobs: &[Job]) -> Vec<Decl> {
         }
     }
     out
+}
+
+/// The const that holds condition `i` of the `comptime if` chain `name`.
+fn branch_const(name: &str, i: usize) -> String {
+    format!("{name}_{i}")
 }
 
 struct Run<'a, 'c> {
@@ -285,7 +297,7 @@ impl Run<'_, '_> {
             Job::Value { name, expr } => {
                 self.value(name, expr, DEFAULT_BRANCH_QUOTA, None);
             }
-            Job::Branch { name, stmt, cond } => self.branch(name, *stmt, cond),
+            Job::Branch { name, stmt, conds } => self.branch(name, *stmt, conds),
             Job::Block { name, stmt, .. } => match call(self.program, name, DEFAULT_BRANCH_QUOTA) {
                 Ok(()) => {
                     self.folded.statements.insert(stmt.id, FoldedStmt::Ran);
@@ -355,7 +367,28 @@ impl Run<'_, '_> {
         }
     }
 
-    fn branch(&mut self, name: &str, stmt: NodeId, cond: &Expr) {
+    /// Settle a `comptime if`: ask each condition of its chain in turn, as
+    /// at run time, and keep the arm of the first that holds, else the final
+    /// `else` (`FoldedStmt::Branch`). A condition after one that holds is
+    /// never run.
+    fn branch(&mut self, name: &str, stmt: NodeId, conds: &[&Expr]) {
+        let mut arm = conds.len();
+        for (i, cond) in conds.iter().enumerate() {
+            match self.condition(&branch_const(name, i), cond) {
+                Some(true) => {
+                    arm = i;
+                    break;
+                }
+                Some(false) => {}
+                None => return,
+            }
+        }
+        self.folded.statements.insert(stmt, FoldedStmt::Branch(arm));
+    }
+
+    /// Run one `comptime if` condition, built as the const `name`. `None`
+    /// when it isn't a `bool` or doesn't run, with the error said.
+    fn condition(&mut self, name: &str, cond: &Expr) -> Option<bool> {
         let checked = self.typed.node_types.get(&cond.id);
         if !matches!(checked, Some(rask_types::Type::Bool)) {
             let shown = checked.map(|t| self.typed.types.display_type(t)).unwrap_or_else(|| "?".to_string());
@@ -364,20 +397,22 @@ impl Run<'_, '_> {
                     .with_code("E0383")
                     .with_primary(cond.span, "computed here"),
             );
-            return;
+            return None;
         }
         if !self.slots.contains_key(name) {
             self.diags.push(self.unbuildable(cond));
-            return;
+            return None;
         }
         match call(self.program, &const_init_fn_name(name), DEFAULT_BRANCH_QUOTA) {
             Ok(()) => {
-                let Some(slot) = rask_miri::data_addr(self.program, &const_slot_name(name)) else { return };
+                let slot = rask_miri::data_addr(self.program, &const_slot_name(name))?;
                 // SAFETY: the thunk just stored a `bool` there.
-                let taken = unsafe { *(slot as *const u8) } != 0;
-                self.folded.statements.insert(stmt, FoldedStmt::Branch(taken));
+                Some(unsafe { *(slot as *const u8) } != 0)
             }
-            Err(stop) => self.diags.push(eval_error(&stop, cond.span)),
+            Err(stop) => {
+                self.diags.push(eval_error(&stop, cond.span));
+                None
+            }
         }
     }
 
