@@ -97,6 +97,10 @@ impl TypeChecker {
             };
             let mut written = Vec::new();
             let mut params: &[String] = &[];
+            // The derived bodies name the type in code (`Cat.Black`,
+            // `Cat { .. }`), so they use the symbol: the written name can
+            // belong to another type in scope.
+            let symbol = self.types.type_name(id);
             match &def {
                 // A generic type's methods are written once over its
                 // parameters and instantiated like hand-written ones. Its
@@ -108,7 +112,7 @@ impl TypeChecker {
                 // written `clone`, native copied the value in place and freed
                 // the source before reading the vector it was deep-copying
                 // (#1434).
-                TypeDef::Struct { name, type_params, fields, methods, .. }
+                TypeDef::Struct { type_params, fields, methods, .. }
                     if !type_params.is_empty() =>
                 {
                     params = type_params;
@@ -127,35 +131,35 @@ impl TypeChecker {
                             written.extend(self.compare_family(methods, body));
                         }
                         if derived(methods, "clone") {
-                            let body = self.struct_clone(name, fields, params);
+                            let body = self.struct_clone(&symbol, fields, params);
                             written.push(self.method("clone", false, "Self", body));
                         }
                     }
                 }
-                TypeDef::Enum { name, type_params, variants, methods, .. }
+                TypeDef::Enum { type_params, variants, methods, .. }
                     if !type_params.is_empty() =>
                 {
                     params = type_params;
                     if !variants.is_empty() {
                         if derived(methods, "eq") {
-                            let body = self.enum_eq(id, name, variants);
+                            let body = self.enum_eq(id, &symbol, variants);
                             written.push(self.method("eq", true, "bool", body));
                         }
                         if derived(methods, "hash") {
-                            let body = self.enum_hash(id, name, variants);
+                            let body = self.enum_hash(id, &symbol, variants);
                             written.push(self.method("hash", false, "u64", body));
                         }
                         if variants.iter().any(|(_, tys)| !tys.is_empty()) && derived(methods, "compare") {
-                            let body = self.enum_compare(id, name, variants);
+                            let body = self.enum_compare(id, &symbol, variants);
                             written.extend(self.compare_family(methods, body));
                         }
                         if derived(methods, "clone") {
-                            let body = self.enum_clone(id, name, variants, params);
+                            let body = self.enum_clone(id, &symbol, variants, params);
                             written.push(self.method("clone", false, "Self", body));
                         }
                     }
                 }
-                TypeDef::Struct { name, fields, methods, .. } => {
+                TypeDef::Struct { fields, methods, .. } => {
                     let has_body = program_type || !fields.is_empty();
                     if has_body && derived(methods, "eq") {
                         let body = self.struct_eq(fields);
@@ -170,31 +174,31 @@ impl TypeChecker {
                         written.extend(self.compare_family(methods, body));
                     }
                     if has_body && derived(methods, "clone") {
-                        let body = self.struct_clone(name, fields, &[]);
+                        let body = self.struct_clone(&symbol, fields, &[]);
                         written.push(self.method("clone", false, "Self", body));
                     }
                 }
-                TypeDef::Enum { name, variants, methods, .. } => {
+                TypeDef::Enum { variants, methods, .. } => {
                     if variants.is_empty() {
                         continue;
                     }
                     if derived(methods, "eq") {
-                        let body = self.enum_eq(id, name, variants);
+                        let body = self.enum_eq(id, &symbol, variants);
                         written.push(self.method("eq", true, "bool", body));
                     }
                     if derived(methods, "hash") {
-                        let body = self.enum_hash(id, name, variants);
+                        let body = self.enum_hash(id, &symbol, variants);
                         written.push(self.method("hash", false, "u64", body));
                     }
                     // A fieldless enum compares its tags in place; with
                     // payloads there's more to compare, and nothing else
                     // writes it (#1774).
                     if variants.iter().any(|(_, tys)| !tys.is_empty()) && derived(methods, "compare") {
-                        let body = self.enum_compare(id, name, variants);
+                        let body = self.enum_compare(id, &symbol, variants);
                         written.extend(self.compare_family(methods, body));
                     }
                     if derived(methods, "clone") {
-                        let body = self.enum_clone(id, name, variants, &[]);
+                        let body = self.enum_clone(id, &symbol, variants, &[]);
                         written.push(self.method("clone", false, "Self", body));
                     }
                 }

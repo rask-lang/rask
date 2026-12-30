@@ -91,9 +91,9 @@ fn enum_refs(typed: &TypedProgram) -> HashMap<rask_ast::NodeId, EnumRef> {
     for (&node, ty) in &typed.node_types {
         let rask_types::Type::Named(id) = ty else { continue };
         let found = by_type.entry(*id).or_insert_with(|| {
-            let rask_types::TypeDef::Enum { name, variants, .. } = typed.types.get(*id)? else { return None };
+            let rask_types::TypeDef::Enum { variants, .. } = typed.types.get(*id)? else { return None };
             let units = variants.iter().filter(|(_, fields)| fields.is_empty()).map(|(v, _)| v.clone()).collect();
-            Some(EnumRef { name: name.clone(), units })
+            Some(EnumRef { name: typed.types.type_name(*id), units })
         });
         if let Some(e) = found {
             out.insert(node, e.clone());

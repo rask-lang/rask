@@ -181,7 +181,7 @@ impl TypeChecker {
                 ),
                 _ => continue,
             };
-            if self.types.written_name(&self.types.type_name(id)) != enum_name.as_str() {
+            if self.types.written_type_name(id) != enum_name.as_str() {
                 continue;
             }
             let Some(TypeDef::Enum { variants, type_params, .. }) = self.types.get(id) else { continue };
@@ -568,7 +568,7 @@ impl TypeChecker {
         let enum_def = match normalize_type(resolved.peel_heap(), &self.types) {
             Type::Named(id) | Type::Generic { base: id, .. } => match self.types.get(id) {
                 Some(TypeDef::Enum { variants, .. }) => Some((
-                    self.types.written_name(&self.types.type_name(id)).to_string(),
+                    self.types.written_type_name(id),
                     variants.iter().map(|(v, _)| v.clone()).collect::<Vec<_>>(),
                 )),
                 _ => None,
@@ -585,10 +585,7 @@ impl TypeChecker {
             Type::Result { .. } => self
                 .branch_variants(name, resolved)
                 .into_iter()
-                .map(|(q, _, _)| {
-                    let (enum_name, variant) = q.rsplit_once('.').unwrap_or((q.as_str(), name));
-                    format!("{}.{variant}", self.types.written_name(enum_name))
-                })
+                .map(|(_, _, id)| format!("{}.{name}", self.types.written_type_name(id)))
                 .collect(),
             _ => Vec::new(),
         };
@@ -1420,8 +1417,7 @@ impl TypeChecker {
         let namesake = qualifier
             .filter(|&id| {
                 id != type_id
-                    && self.types.written_name(&self.types.type_name(id))
-                        == self.types.written_name(&self.types.type_name(type_id))
+                    && self.types.written_type_name(id) == self.types.written_type_name(type_id)
             })
             .map(|id| self.types.shown_name(id));
         // A struct read by a bare name is a destructure, not a variant.
