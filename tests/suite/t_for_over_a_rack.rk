@@ -56,3 +56,76 @@ test "break leaves a rack loop" {
     }
     assert seen == 1
 }
+
+// Without the annotation the rack's local took its type from `Rack.new`'s
+// generic signature, which says "a rack" but not of what. The loop gave up
+// with no element type (#2871).
+test "a rack made by Rack.new<T>() loops without an annotation" {
+    mut r = Rack.new<Cell>()
+    r.insert(Cell(n: 1, name: "a", next: none))
+    r.insert(Cell(n: 2, name: "b", next: none))
+    mut sum = 0
+    for c in r {
+        sum += c.n
+    }
+    assert sum == 3
+}
+
+func total(r: Rack<Cell>) -> i64 {
+    mut sum = 0
+    for c in r {
+        sum += c.n
+    }
+    return sum
+}
+
+struct Holder {
+    cells: Rack<Cell>
+}
+
+test "a rack loops as a parameter and as a field" {
+    mut r = Rack.new<Cell>()
+    r.insert(Cell(n: 4, name: "d", next: none))
+    r.insert(Cell(n: 5, name: "e", next: none))
+    assert total(r) == 9
+    mut h = Holder(cells: r)
+    mut sum = 0
+    for c in h.cells {
+        sum += c.n
+    }
+    assert sum == 9
+}
+
+// The bare loop had its own walk with a plain index, so a node the body
+// deleted was still visited, and the string written into it leaked. It now
+// takes the same walk as `for c in r.nodes()`, which skips it.
+test "a node deleted in the loop body is not visited" {
+    mut r = Rack.new<Cell>()
+    let a = r.insert(Cell(n: 1, name: "a", next: none))
+    a.next = r.insert(Cell(n: 2, name: "b", next: none))
+    mut visits = 0
+    for c in r {
+        visits += 1
+        c.name = "renamed-and-long-enough-to-live-on-the-heap-{visits}"
+        if c.next? as n {
+            r.delete(n)
+        }
+    }
+    assert visits == 1
+    assert r.len() == 1
+}
+
+struct Other {
+    n: i64
+}
+
+// A rack of unknown nodes made `r.clear()` kill every local link, ones into
+// other racks included (#2871).
+test "clearing an unannotated rack keeps links into another rack" {
+    mut r = Rack.new<Cell>()
+    mut o = Rack.new<Other>()
+    let ol = o.insert(Other(n: 7))
+    r.insert(Cell(n: 1, name: "a", next: none))
+    r.clear()
+    assert ol.n == 7
+}

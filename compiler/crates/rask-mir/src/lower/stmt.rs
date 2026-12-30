@@ -3630,6 +3630,15 @@ impl<'a> MirLowerer<'a> {
                 let quiet = self.ctx.quiet_loops.contains(&iter_expr.id);
                 return self.lower_for_iter_chain(label, single_name, &chain, body, binding, quiet);
             }
+            // A rack walks its links in slot order (mem.racks/RK12): the walk
+            // of `for n in rack.nodes()`, so it takes that loop. Its own copy
+            // of the walk had a plain index and no cursor, and a node the body
+            // deleted was still visited (#2871).
+            if self.is_rack(iter_expr) {
+                let chain = super::IterChain { source: iter_expr, adapters: Vec::new() };
+                let quiet = self.ctx.quiet_loops.contains(&iter_expr.id);
+                return self.lower_for_iter_chain(label, single_name, &chain, body, binding, quiet);
+            }
         }
 
         // type.sequence/SEQ6, asked of the expression as written. A method that
@@ -3689,28 +3698,6 @@ impl<'a> MirLowerer<'a> {
             let pair = self.map_entry_pair_types(iter_expr);
             let entries_vec = self.emit_map_entries(MirOperand::Local(map_tmp), &pair[0], &pair[1]);
             (MirOperand::Local(entries_vec), MirType::Container(crate::types::ContainerKind::Vec))
-        } else {
-            (iter_op, iter_ty)
-        };
-
-        // A rack walks its links in slot order (mem.racks/RK12), the same
-        // walk as `for n in rack.nodes()`, so it goes over that snapshot.
-        // Walked as a Vec, the loop read the rack as a vector and had no
-        // element type, an internal error (#2326).
-        let rack_node = match &iter_ty {
-            MirType::Container(crate::types::ContainerKind::Rack(Some(node))) => Some(*node),
-            _ => None,
-        };
-        let (iter_op, iter_ty) = if rack_node.is_some() {
-            let links = self.builder.alloc_temp(MirType::Container(crate::types::ContainerKind::Vec));
-            let mut func = FunctionRef::native("Rack_nodes".to_string());
-            func.shape = rask_stdlib::mir_metadata::declared_shape("Rack_nodes").or(func.shape);
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
-                dst: Some(links),
-                func,
-                args: vec![iter_op],
-            }));
-            (MirOperand::Local(links), MirType::Container(crate::types::ContainerKind::Vec))
         } else {
             (iter_op, iter_ty)
         };
@@ -3786,8 +3773,6 @@ impl<'a> MirLowerer<'a> {
             // as a bare i64 the element load came back as just the key, and
             // reading field 1 off it dereferenced that value as a pointer.
             MirType::Tuple(self.map_entry_pair_types(iter_expr))
-        } else if let Some(node) = rack_node {
-            MirType::Link(node)
         } else {
             self.extract_iterator_elem_type(iter_expr)
                 // A comptime-built global records what it holds beside its bytes.
