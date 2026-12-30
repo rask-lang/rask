@@ -211,6 +211,10 @@ pub(crate) const OVERFLOW_FALLBACKS: &[&str] = &[
 pub(crate) struct ProgramFn {
     pub params: Vec<MirType>,
     pub ret: MirType,
+    /// Lowered from a stdlib function written in Rask. Its source has no
+    /// file to name, so a panic in it is reported at the user's call into
+    /// it (#2880).
+    pub stdlib_body: bool,
 }
 
 /// Every declared function, imported into the function being built: one
@@ -5632,8 +5636,13 @@ impl<'a> FunctionBuilder<'a> {
             }
         }
 
-        // Store source location before calling panicking functions
-        if native.is_some_and(|n| ctx.panicking_fns.contains(n)) {
+        // Store the source location before a call that can panic with none
+        // of its own: a runtime entry that panics, or a stdlib body. Inside
+        // a stdlib body nothing is located, so the location stays the user's
+        // call into it.
+        let can_panic_unlocated = native.is_some_and(|n| ctx.panicking_fns.contains(n))
+            || program_fn.is_some_and(|f| f.stdlib_body);
+        if can_panic_unlocated {
             if let Some(file_str) = ctx.source_file {
                 if let (Some(set_loc_fn), Some(gv)) = (
                     ctx.func_refs.get("set_panic_location"),

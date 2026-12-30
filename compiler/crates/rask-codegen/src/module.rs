@@ -1604,6 +1604,7 @@ impl CodeGenerator {
             self.program_fns.insert(mir_fn.id, crate::builder::ProgramFn {
                 params: mir_fn.params.iter().map(|p| p.ty.clone()).collect(),
                 ret: mir_fn.ret_ty.clone(),
+                stdlib_body: mir_fn.span.file_id >= rask_stdlib::stubs::STDLIB_FILE_ID_BASE,
             });
         }
         self.gen_c_entries()

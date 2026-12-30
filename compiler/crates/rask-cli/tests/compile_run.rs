@@ -6807,6 +6807,32 @@ fn panic_reports_the_line_it_happened_on() {
     }
 }
 
+const PANIC_IN_A_STDLIB_BODY_SRC: &str = r#"func main() {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    v.push(2)
+    let fine = v.modify_many([0, 1], |mutate parts: Vec<i64>| parts.len())
+    let r = v.modify_many([0, 0], |mutate parts: Vec<i64>| parts.len())
+    print("{fine ?? 0} {r ?? 0}")
+}
+"#;
+
+/// A panic inside a stdlib function written in Rask names the user's call
+/// into it. The stdlib source has no file to name, so it printed a bare
+/// `panic: modify_many: index 0 appears twice` (#2880). The earlier call at
+/// line 5 returns normally and must not be the line reported.
+#[test]
+fn panic_in_a_stdlib_body_names_the_users_call() {
+    for interp in [false, true] {
+        let backend = if interp { "interp" } else { "native" };
+        let out = run_rask_run_source(PANIC_IN_A_STDLIB_BODY_SRC, interp);
+        assert!(
+            out.contains("panic at") && out.contains(":6: modify_many: index 0 appears twice"),
+            "{backend}: expected the panic at line 6, the second modify_many:\n{out}"
+        );
+    }
+}
+
 const PANIC_IN_A_FUNCTION_AN_ENSURE_CALLS_SRC: &str = r#"import io.IoError
 
 func save() -> void or IoError {

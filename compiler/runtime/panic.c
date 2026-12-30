@@ -578,6 +578,15 @@ _Noreturn void rask_panic_at_owned(const char *file, int32_t line, int32_t col,
     // call. The line is the useful half either way, and ER15's `origin`
     // strings are already file:line (#748).
     (void)col;
+    // No file: a stdlib body, whose source has none to name. Codegen stored
+    // the user's call into it, which is the line to report (#2880).
+    if (!file && panic_loc_file && panic_loc_line > 0) {
+        file = panic_loc_file;
+        line = panic_loc_line;
+    }
+    panic_loc_file = NULL;
+    panic_loc_line = 0;
+    panic_loc_col  = 0;
     char *buf = msg;
     // No file when the back end had no source to name (a package build, #1568).
     if (file) {
