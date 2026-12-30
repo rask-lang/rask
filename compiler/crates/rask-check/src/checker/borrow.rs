@@ -449,6 +449,12 @@ impl TypeChecker {
         matches!(self.receiver_self_param(ty, method_name), Some(SelfParam::Mutate | SelfParam::Take))
     }
 
+    /// Does a call consume the receiver? For GC9: a private method that
+    /// calls one of these on `self` gives `self` away.
+    pub(super) fn method_takes_self_ty(&self, ty: &Type, method_name: &str) -> bool {
+        matches!(self.receiver_self_param(ty, method_name), Some(SelfParam::Take))
+    }
+
     /// `method_mutates_self_ty` asked with the type parameter bounds of the
     /// place the call was written, for a check that runs after that
     /// function's bounds went out of scope.

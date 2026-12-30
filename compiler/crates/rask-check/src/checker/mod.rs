@@ -615,6 +615,11 @@ pub struct TypeChecker {
     /// the method's span so lowering can look up the answer instead of working
     /// the rule out a second time.
     pub(super) mutate_self_fns: std::collections::HashSet<NodeId>,
+    /// GC9: private methods with a plain `self` the inference decided give
+    /// it away, so they're `take self` (#2737). Filled with the signatures
+    /// (`infer_self_mode_from_places`), read by check_fn. Not in
+    /// `mutate_self_fns`.
+    pub(super) take_self_fns: std::collections::HashSet<NodeId>,
     /// Each checked function's signature, by `FnDecl::id`, with inference
     /// variables still in it until the program is finished.
     pub(super) fn_sigs: HashMap<NodeId, rask_types::FnSignature>,
@@ -1011,6 +1016,7 @@ impl TypeChecker {
             inferred_errors: Vec::new(),
             span_types: HashMap::new(),
             mutate_self_fns: std::collections::HashSet::new(),
+            take_self_fns: std::collections::HashSet::new(),
             fn_sigs: HashMap::new(),
             method_spans: HashMap::new(),
             const_types: HashMap::new(),
@@ -1747,6 +1753,7 @@ impl TypeChecker {
             unsafe_ops,
             span_types,
             mutate_self_fns: self.mutate_self_fns,
+            take_self_fns: self.take_self_fns,
             fn_sigs,
             const_types,
             extern_sigs,

@@ -1413,6 +1413,7 @@ mod tests {
             moved_captures: std::collections::HashMap::new(),
             symbols: rask_resolve::SymbolTable::new(),
             mutate_self_fns: std::collections::HashSet::new(),
+            take_self_fns: std::collections::HashSet::new(),
             fn_sigs: HashMap::new(),
             const_types: HashMap::new(),
             extern_sigs: HashMap::new(),

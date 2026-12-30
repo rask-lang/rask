@@ -263,7 +263,7 @@ impl FuncSig {
             aggregate_mutate_params: aggregate_mutate_params(f, sig.as_ref(), ctx),
             ret_vec_elem,
             param_tys: sig_param_tys(&f.params, sig.as_ref()),
-            take_self: f.params.first().is_some_and(|p| p.name == "self" && p.is_take),
+            take_self: f.params.first().is_some_and(|p| param_is_take(f, p, ctx)),
             mutates_self: method_mutates_self(f, ctx),
             takes: take_positions(&f.params),
         }
@@ -555,6 +555,7 @@ impl<'a> MirContext<'a> {
             type_defs: &typed.types,
             target: typed.types.target(),
             mutate_self_fns: Some(&typed.mutate_self_fns),
+            take_self_fns: Some(&typed.take_self_fns),
             interface_coercions: &typed.interface_coercions,
             interface_casts: &typed.interface_casts,
             erased_try_errors: &typed.erased_try_errors,
@@ -787,6 +788,10 @@ pub struct MirContext<'a> {
     /// arrives without it is a plumbing bug, and `method_mutates_self` says so
     /// rather than quietly answering "doesn't mutate".
     pub mutate_self_fns: Option<&'a std::collections::HashSet<NodeId>>,
+    /// GC9's inferred `take self`: private methods whose plain `self` the
+    /// checker decided is given away (#2737). `None` exactly when
+    /// `mutate_self_fns` is.
+    pub take_self_fns: Option<&'a std::collections::HashSet<NodeId>>,
     pub enum_layouts: &'a [EnumLayout],
     /// Type information for each expression node from type checking
     pub node_types: NodeMap<'a, Type>,
@@ -1369,6 +1374,7 @@ impl<'a> MirContext<'a> {
         MirContext {
             struct_layouts: &[],
             mutate_self_fns: None,
+            take_self_fns: None,
             enum_layouts: &[],
             node_types: NodeMap::of(map),
             type_names: &EMPTY_TYPE_NAMES,
@@ -5977,6 +5983,7 @@ impl<'a> MirLowerer<'a> {
             // #270: a scalar `mutate` param is passed by pointer so the callee can
             // write back through it. Register the param local as a pointer; reads
             // load and writes store through it, keyed by the recorded scalar type.
+            let is_take = param_is_take(fn_decl, param, ctx);
             let scalar_mutate = param.is_mutate
                 && crate::lower::stmt::mutate_param_needs_own_pointer(
                     param.name == "self" && fn_decl.body_lives_elsewhere(),
@@ -5989,7 +5996,7 @@ impl<'a> MirLowerer<'a> {
             let local_id = lowerer.builder.add_param(
                 param.name.clone(),
                 declared_ty,
-                rask_ast::ty::ParamMode::from_flags(param.is_take, param.is_mutate),
+                rask_ast::ty::ParamMode::from_flags(is_take, param.is_mutate),
             );
             let linear = checked_param.as_ref().is_some_and(|t| ctx.type_defs.is_linear_value(t));
             let declared_ty = ctx
@@ -6017,7 +6024,7 @@ impl<'a> MirLowerer<'a> {
             });
             let consumes_itself = param.name == "self"
                 && checked_param.as_ref().is_some_and(|t| ctx.type_defs.take_self_consumes(t));
-            if param.is_take && !consumes_itself && linear {
+            if is_take && !consumes_itself && linear {
                 let consume = checked_param.as_ref().map(|t| lowerer.owed(t, &param.name)).unwrap_or_default();
                 lowerer.builder.note_linear(local_id, consume);
                 let debts = checked_param.as_ref().map(|t| lowerer.field_debts(t, 0)).unwrap_or_default();
@@ -6026,7 +6033,7 @@ impl<'a> MirLowerer<'a> {
             if checked_param.as_ref().is_some_and(|t| ctx.type_defs.holds_local_box(t)) {
                 lowerer.builder.note_local_box(local_id);
             }
-            let own_copy = param.is_take && ctx.take_gets_own_copy(&param_ty, checked_param.as_ref());
+            let own_copy = is_take && ctx.take_gets_own_copy(&param_ty, checked_param.as_ref());
             if own_copy {
                 own_copies.push((param.name.clone(), local_id, param_ty.clone()));
             }
@@ -7865,13 +7872,6 @@ fn stdlib_return_mir_type_known(func_name: &str, ctx: Option<&MirContext>) -> Op
     None
 }
 
-/// True if this method writes through `self`.
-///
-/// `mutate self` and `take self` are visible right here on the parameter. An
-/// *inferred* mode is not: type.gradual/GC9 lets a private method omit it and
-/// have the compiler decide from the body, and that decision happens in the type
-/// checker. It records the spans it decided for, so this reads the answer rather
-/// than walking the body again — one implementation of GC9, not two that drift.
 /// Parameter positions declared `take`, `self` excluded and not counted.
 fn take_positions(params: &[rask_ast::decl::Param]) -> Vec<usize> {
     params
@@ -7882,13 +7882,26 @@ fn take_positions(params: &[rask_ast::decl::Param]) -> Vec<usize> {
         .collect()
 }
 
+/// Is this parameter `take`? Written, or for `self` inferred by the checker
+/// (GC9: a private method that gives its receiver away, #2737).
+fn param_is_take(f: &rask_ast::decl::FnDecl, p: &rask_ast::decl::Param, ctx: &MirContext) -> bool {
+    p.is_take || (p.name == "self" && ctx.take_self_fns.is_some_and(|set| set.contains(&f.id)))
+}
+
+/// True if this method writes through `self`.
+///
+/// `mutate self` and `take self` are visible right here on the parameter. An
+/// *inferred* mode is not: type.gradual/GC9 lets a private method omit it and
+/// have the compiler decide from the body, and that decision happens in the type
+/// checker. It records the spans it decided for, so this reads the answer rather
+/// than walking the body again — one implementation of GC9, not two that drift.
 fn method_mutates_self(f: &rask_ast::decl::FnDecl, ctx: &MirContext) -> bool {
     let Some(p) = f.params.first() else { return false };
     if p.name != "self" {
         return false;
     }
-    // Written in the signature — no need to ask anyone.
-    if p.is_mutate || p.is_take {
+    // Written in the signature, or an inferred `take self`.
+    if p.is_mutate || param_is_take(f, p, ctx) {
         return true;
     }
     match ctx.mutate_self_fns {
@@ -9175,6 +9188,7 @@ mod tests {
             // No checker in a hand-built lowering unit, so there's no GC9
             // decision to read. Stated, not defaulted.
             mutate_self_fns: None,
+            take_self_fns: None,
             struct_layouts: &[],
             enum_layouts: &enum_layouts,
             node_types: NodeMap::of(&node_types),
@@ -9294,6 +9308,7 @@ mod tests {
             // No checker in a hand-built lowering unit, so there's no GC9
             // decision to read. Stated, not defaulted.
             mutate_self_fns: None,
+            take_self_fns: None,
             struct_layouts: &[],
             enum_layouts: &enum_layouts,
             node_types: NodeMap::of(&node_types),
@@ -9420,6 +9435,7 @@ mod tests {
             // No checker in a hand-built lowering unit, so there's no GC9
             // decision to read. Stated, not defaulted.
             mutate_self_fns: None,
+            take_self_fns: None,
             struct_layouts: &[],
             enum_layouts: &enum_layouts,
             node_types: NodeMap::of(&node_types),

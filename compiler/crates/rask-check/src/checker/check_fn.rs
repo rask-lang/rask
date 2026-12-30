@@ -226,11 +226,17 @@ impl TypeChecker {
         }
 
         // GC9: Infer self mode for private methods with unmodified self
+        // Giving `self` away makes it `take self`, which
+        // `infer_self_mode_from_places` decided and recorded with the
+        // signatures; else writing through it makes it `mutate self`.
         let self_param = f.params.iter().find(|p| p.name == "self");
+        let inferring = self_param.is_some_and(|sp| !sp.is_mutate && !sp.is_take && !f.is_pub);
+        let inferred_self_take = inferring && self.take_self_fns.contains(&f.id);
         let inferred_self_mutate = if let Some(sp) = self_param {
-            if !sp.is_mutate && !sp.is_take && !f.is_pub {
-                Self::body_assigns_self(&f.body)
-                    || self.current_self_type.clone().is_some_and(|t| self.body_mutates_self_place(&f.body, &t))
+            if inferring {
+                !inferred_self_take
+                    && (Self::body_assigns_self(&f.body)
+                        || self.current_self_type.clone().is_some_and(|t| self.body_mutates_self_place(&f.body, &t)))
             } else {
                 sp.is_mutate || sp.is_take
             }
@@ -240,7 +246,8 @@ impl TypeChecker {
 
         // Record it for lowering. A receiver reached through a field has to be
         // passed as that field's address for these, and MIR has no other way to
-        // know the mode was inferred rather than written (#702).
+        // know the mode was inferred rather than written (#702). An inferred
+        // `take self` owns its receiver, so lowering drops it there (#2737).
         if inferred_self_mutate {
             self.mutate_self_fns.insert(f.id);
         }
@@ -262,7 +269,7 @@ impl TypeChecker {
             if param.name == "self" {
                 if let Some(self_ty) = self.current_self_type.clone() {
                     sig_params.push(("self".to_string(), self_ty.clone()));
-                    if inferred_self_mutate || param.is_mutate || param.is_take {
+                    if inferred_self_mutate || inferred_self_take || param.is_mutate || param.is_take {
                         self.define_local("self".to_string(), self_ty.clone());
                     } else {
                         self.define_local_param("self".to_string(), self_ty.clone());
@@ -1049,6 +1056,91 @@ impl TypeChecker {
                     if TypeChecker::expr_targets_self(iter)
                         && self.checker.self_place_type(iter, self.self_ty).is_some()
                     {
+                        self.found = true;
+                    }
+                }
+                !self.found
+            }
+        }
+        let mut scan = Scan { checker: self, self_ty, found: false };
+        rask_ast::visit::visit_body(body, &mut scan);
+        scan.found
+    }
+
+    /// GC9's `take self`: does the body give the receiver away? Read off the
+    /// declarations, for a place that is `self` or a field chain off it and
+    /// isn't Copy:
+    ///
+    /// - `return self.items`. Under a borrowed `self` that's the caller's
+    ///   value handed out under a second name (E0872).
+    /// - `Stats(tags: self.tags)`, `(self.tags, 1)`, `[self.tags]`: the new
+    ///   value would share the field with the caller's (E0909).
+    /// - `self.done()` where `done` is `take self`, written or inferred.
+    ///
+    /// Anything subtler (a `take` argument, a local bound to a field and then
+    /// returned) isn't inferred; the ownership check still refuses it and its
+    /// fix says to write `take self`. A `@resource` receiver isn't inferred
+    /// either: the interpreter's leak tracking reads `take self` off the
+    /// syntax, so an inferred one would be reported as never consumed.
+    /// Workaround; #2915 hands the decision to the interpreter and drops it.
+    pub(super) fn body_gives_away_self(&self, body: &[Stmt], self_ty: &Type) -> bool {
+        if self.types.is_linear_value(self_ty) {
+            return false;
+        }
+        struct Scan<'c> {
+            checker: &'c TypeChecker,
+            self_ty: &'c Type,
+            found: bool,
+        }
+        impl Scan<'_> {
+            /// `self` or a field chain off it, not Copy.
+            fn moves_self_place(&self, e: &Expr) -> bool {
+                let mut at = e;
+                while let ExprKind::Field { object, .. } = &at.kind {
+                    at = object;
+                }
+                matches!(&at.kind, ExprKind::Ident(n) if n == "self")
+                    && self
+                        .checker
+                        .self_place_type(e, self.self_ty)
+                        .is_some_and(|ty| !self.copies(&ty))
+            }
+
+            /// Copy, with the bounds the method and its block put on their
+            /// parameters: `T` moves, `T: Copy` doesn't.
+            fn copies(&self, ty: &Type) -> bool {
+                let bounds = &self.checker.current_type_param_bounds;
+                self.checker.types.is_copy_with(ty, &|n| bounds.contains_key(n), &|n| {
+                    bounds.get(n).is_some_and(|bs| {
+                        bs.iter().any(|b| crate::interfaces::bound_implies_copy(&self.checker.types.interface_name(b)))
+                    })
+                })
+            }
+        }
+        impl<'a> rask_ast::visit::Visit<'a> for Scan<'_> {
+            fn expr(&mut self, e: &'a Expr) -> bool {
+                match &e.kind {
+                    // A closure's `return` is the closure's.
+                    ExprKind::Closure { .. } => return false,
+                    ExprKind::StructLit { fields, .. } if fields.iter().any(|f| self.moves_self_place(&f.value)) => {
+                        self.found = true;
+                    }
+                    ExprKind::Tuple(parts) | ExprKind::Array(parts) if parts.iter().any(|p| self.moves_self_place(p)) => {
+                        self.found = true;
+                    }
+                    ExprKind::MethodCall { object, method, .. }
+                        if matches!(&object.kind, ExprKind::Ident(n) if n == "self")
+                            && self.checker.method_takes_self_ty(self.self_ty, method) =>
+                    {
+                        self.found = true;
+                    }
+                    _ => {}
+                }
+                !self.found
+            }
+            fn stmt(&mut self, st: &'a Stmt) -> bool {
+                if let StmtKind::Return(Some(e)) = &st.kind {
+                    if self.moves_self_place(e) {
                         self.found = true;
                     }
                 }
