@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// type.gradual/GC17: an uncalled function's untyped parameter waits for a
+// call, but the ownership check still runs on the rest of the body. What
+// touches the parameter is unknown, so a value handed to it is only read:
+// a moved one is an error, and handing one over moves nothing (#2818).
+
+struct Box {
+    n: i64
+}
+
+func unused(x) {
+    let b = Box(n: 1)
+    let c = b
+    // ERROR: use of moved value: `b` [E0800]
+    print(b.n + c.n)
+}
+
+func handed_to_unknown(items) {
+    let b = Box(n: 2)
+    let c = b
+    // ERROR: use of moved value: `b` [E0800]
+    items.push(b)
+    items.push(c)
+    // Handing `c` to `items` above may not have moved it.
+    print(c.n)
+}
+
+func in_a_loop(rows) {
+    for row in rows {
+        let b = Box(n: row.n)
+        let c = b
+        // ERROR: use of moved value: `b` [E0800]
+        row.n = b.n
+        print(c.n)
+    }
+}
+
+func main() {
+    println("ok")
+}

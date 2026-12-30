@@ -1327,15 +1327,17 @@ match n {
 
 <!-- test: run | 6 -->
 ```rask
-mut v = Vec.new()
-v.push(1)
-v.push(2)
-v.push(3)
-mut sum = 0
-for i in 0..v.len() {
-    sum += v[i]
+func main() {
+    mut v = Vec.new()
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    mut sum = 0
+    for i in 0..v.len() {
+        sum += v[i]
+    }
+    println("{sum}")
 }
-println("{sum}")
 ```
 
 ---
