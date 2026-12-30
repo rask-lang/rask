@@ -52,8 +52,63 @@ func optional(n: i64) -> i64 {
     return 0   // ERROR: still owed [E0805]
 }
 
+func one_path(n: i64, b: bool) -> i64 {
+    mut c = Conn(id: n)
+    ensure c.close()
+    if b {
+        eat(c)
+        c = Conn(id: n + 1)
+    }
+    return 0   // ERROR: still owed [E0805]
+}
+
+func each_pass(n: i64) -> i64 {
+    mut c = Conn(id: n)
+    ensure c.close()
+    for i in 0..3 {
+        eat(c)
+        c = Conn(id: n + i)
+    }
+    return 0   // ERROR: still owed [E0805]
+}
+
+struct Holder {
+    c: Conn,
+}
+
+func field(n: i64) -> i64 {
+    mut h = Holder(c: Conn(id: n))
+    ensure h.c.close()
+    eat(h.c)
+    h.c = Conn(id: n + 1)
+    return 0   // ERROR: still owed [E0805]
+}
+
+func field_one_path(n: i64, b: bool) -> i64 {
+    mut h = Holder(c: Conn(id: n))
+    ensure h.c.close()
+    if b {
+        eat(h.c)
+        h.c = Conn(id: n + 1)
+    }
+    return 0   // ERROR: still owed [E0805]
+}
+
+func whole(n: i64) -> i64 {
+    mut h = Holder(c: Conn(id: n))
+    ensure h.c.close()
+    eat(h.c)
+    h = Holder(c: Conn(id: n + 1))
+    return 0   // ERROR: still owed [E0805]
+}
+
 func main() {
     println("{early(1)}")
     at_end(2)
     println("{optional(3)}")
+    println("{one_path(4, true)}")
+    println("{each_pass(5)}")
+    println("{field(6)}")
+    println("{field_one_path(7, true)}")
+    println("{whole(8)}")
 }

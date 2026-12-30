@@ -67,6 +67,27 @@ func optional_refilled(n: i64) -> i64 {
     return 0
 }
 
+func emptied(n: i64) -> i64 {
+    mut o = mk(n)
+    ensure if o? as h { h.close() }
+    give(o)
+    o = none
+    return 0
+}
+
+struct Holder {
+    c: Conn,
+}
+
+func field_refill_consumed(n: i64) -> i64 {
+    mut h = Holder(c: Conn(id: n))
+    ensure h.c.close()
+    eat(h.c)
+    h.c = Conn(id: n * 10)
+    eat(h.c)
+    return 0
+}
+
 func each_pass_its_own(n: i64) {
     for i in 0..3 {
         let c = Conn(id: n + i)
@@ -102,4 +123,16 @@ test "an ensure in a loop is armed again each pass" {
     CLOSED.store(0)
     each_pass_its_own(10)
     assert CLOSED.load() == 33
+}
+
+test "an optional emptied after its cancel owes nothing" {
+    CLOSED.store(0)
+    assert emptied(5) == 0
+    assert CLOSED.load() == 5
+}
+
+test "a field refilled after its cancel is closed by its consumer" {
+    CLOSED.store(0)
+    assert field_refill_consumed(7) == 0
+    assert CLOSED.load() == 77
 }

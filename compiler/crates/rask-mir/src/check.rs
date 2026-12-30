@@ -1571,6 +1571,17 @@ impl Frame<'_> {
             if self.consumes_gone(&index, &blocks, &now) {
                 continue;
             }
+            // Its flag is set along some paths here, yet what it consumes is
+            // held along all of them: where the flag is set, the variable was
+            // written again after the consume. The cleanup doesn't run there,
+            // so it pays the new value only along the other paths (C7).
+            let flag_maybe =
+                self.ensure_flag(index[&body]).is_some_and(|f| matches!(now.get(&f), Some(Gone::MaybeSettled)));
+            let refilled: Vec<LocalId> = if flag_maybe {
+                consumed.iter().copied().filter(|v| !now.contains_key(v)).collect()
+            } else {
+                Vec::new()
+            };
             let mut entry: HashMap<BlockId, State> = HashMap::from([(body, now.clone())]);
             let mut work = vec![body];
             let mut end: Option<State> = None;
@@ -1616,6 +1627,11 @@ impl Frame<'_> {
             if let Some(e) = end {
                 now = e;
             }
+            for v in refilled {
+                if owes(now.get(&v).copied()) == Owes::No {
+                    now.insert(v, Gone::MaybeSettled);
+                }
+            }
         }
         now
     }
@@ -1644,17 +1660,26 @@ impl Frame<'_> {
     /// fresh one: `ensure c.close(); eat(c); c = Conn(2)` leaks `Conn(2)`
     /// unless something consumes it (ctrl.ensure/C7, #2802).
     fn ensure_flag_set(&self, bi: usize, state: &State) -> bool {
+        self.ensure_flag(bi).is_some_and(|f| matches!(state.get(&f), Some(Gone::Settled)))
+    }
+
+    /// Whether block `bi` asks `rask_resource_is_consumed(flag)` of a flag
+    /// set along some paths here and not along others.
+    fn ensure_flag_partly_set(&self, bi: usize, state: &State) -> bool {
+        self.ensure_flag(bi).is_some_and(|f| matches!(state.get(&f), Some(Gone::MaybeSettled)))
+    }
+
+    /// The flag block `bi` asks `rask_resource_is_consumed` of.
+    fn ensure_flag(&self, bi: usize) -> Option<LocalId> {
         let block = &self.func.blocks[bi];
         let MirTerminatorKind::Branch { cond: MirOperand::Local(c), .. } = &block.terminator.kind else {
-            return false;
+            return None;
         };
-        block.statements.iter().any(|s| match &s.kind {
+        block.statements.iter().find_map(|s| match &s.kind {
             MirStmtKind::Call { dst: Some(d), func, args } if d == c && func.is_native(crate::RESOURCE_IS_CONSUMED) => {
-                args.first()
-                    .and_then(uses::operand_local)
-                    .is_some_and(|f| matches!(state.get(&f), Some(Gone::Settled)))
+                args.first().and_then(uses::operand_local)
             }
-            _ => false,
+            _ => None,
         })
     }
 
@@ -2915,18 +2940,24 @@ fn check_moves(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> V
     // debts follow the same paths: a block's copy of `ensure p.a.close()`
     // after `p` went whole isn't run, and paying `p.a` there was a false
     // second close (#2189).
+    // A cleanup whose flag is set along only some paths to an exit runs
+    // along the rest; what it pays there stays owed where it doesn't run.
     let mut never: std::collections::HashSet<(usize, BlockId)> = std::collections::HashSet::new();
+    let mut partly: std::collections::HashSet<(usize, BlockId)> = std::collections::HashSet::new();
     for (bi, e) in entry.iter().enumerate() {
         let Some(e) = e else { continue };
         let mut state = e.clone();
         run_block(&frame, bi, &mut state, &mut |_| {});
+        let exit = matches!(func.blocks[bi].terminator.kind, MirTerminatorKind::CleanupReturn { .. });
         for s in cfg::successors(&func.blocks[bi].terminator) {
             if frame.never_taken(&index, bi, s, &state) {
                 never.insert((bi, s));
+            } else if exit && frame.ensure_flag_partly_set(index[&s], &state) {
+                partly.insert((bi, s));
             }
         }
     }
-    found.extend(debts::unpaid(&frame, &index, &never));
+    found.extend(debts::unpaid(&frame, &index, &never, &partly));
     found.extend(overwrites::written_over(&frame, &index, &never, target));
     // `let b = make_body(w)` before `ensure w.destroy()` puts `w`'s cleanup
     // after `b`'s, so it runs first and `b`'s reads a destroyed `w`. That is
@@ -3494,6 +3525,18 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
                 state.remove(dst);
             }
             _ => {}
+        }
+        // `o = none` on an `o` an `ensure` reaches by address: cleared, then
+        // `none` stored over the whole of it. It holds nothing to consume,
+        // the same as `o = none` assigned directly.
+        if let MirStmtKind::Store { addr, offset: 0, value: MirOperand::Local(t), .. } = &stmt.kind {
+            if let Some(v) = frame.variable(*addr) {
+                let ty = |l: LocalId| frame.func.locals.iter().find(|x| x.id == l).map(|x| &x.ty);
+                let whole = ty(*t).is_some() && ty(*t) == ty(v);
+                if whole && frame.func.empty_values.contains(t) && frame.func.linear_locals.contains_key(&v) {
+                    state.insert(v, Gone::Settled);
+                }
+            }
         }
         if let Some(d) = uses::stmt_def(stmt) {
             if frame.func.linear_locals.contains_key(&d) {
