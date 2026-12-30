@@ -6,9 +6,9 @@ extern "C" func rask_libc_fopen(path: *u8, mode: *u8) -> *u8?
 
 extern "C" func fclose(f: *u8) -> i32
 
-extern "C" func fread(ptr: *u8, size: usize, count: usize, stream: *u8) -> usize
+extern "C" func fread(ptr: *u8, size: c_size, count: c_size, stream: *u8) -> c_size
 
-extern "C" func fwrite(ptr: *u8, size: usize, count: usize, stream: *u8) -> usize
+extern "C" func fwrite(ptr: *u8, size: c_size, count: c_size, stream: *u8) -> c_size
 
 extern "C" func fseek(stream: *u8, offset: c_long, whence: c_int) -> c_int
 
@@ -41,9 +41,9 @@ extern "C" func rask_libc_mkdir_or_dir(path: *u8, mode: u32) -> i32
 extern "C" func realpath(path: *u8, resolved: *u8) -> *u8?
 
 @memory_only
-extern "C" func strlen(s: *u8) -> usize
+extern "C" func strlen(s: *u8) -> c_size
 
-extern "C" func getcwd(buf: *u8, size: usize) -> *u8?
+extern "C" func getcwd(buf: *u8, size: c_size) -> *u8?
 
 extern "C" func getenv(name: *u8) -> *u8?
 
@@ -168,7 +168,7 @@ extend fs {
             unsafe rask_free(buf)
             return err
         }
-        let len = unsafe strlen(buf)
+        let len = (unsafe strlen(buf)).wrap<usize>()
         let s = unsafe string.from_raw(buf, len)
         unsafe rask_free(buf)
         return s
@@ -391,7 +391,7 @@ extend fs {
             unsafe rask_free(buf)
             return Path.from(".")
         }
-        let len = unsafe strlen(buf)
+        let len = (unsafe strlen(buf)).wrap<usize>()
         let s = unsafe string.from_raw(buf, len)
         unsafe rask_free(buf)
         return Path.from(s)
@@ -402,7 +402,7 @@ extend fs {
         let ptr = unsafe getenv("HOME\0".as_ptr()) ?? {
             return none
         }
-        let len = unsafe strlen(ptr)
+        let len = (unsafe strlen(ptr)).wrap<usize>()
         let s = unsafe string.from_raw(ptr, len)
         return Path.from(s)
     }
@@ -430,7 +430,7 @@ func read_to_end(f: *u8) -> RawBytes or IoError {
             buf = unsafe rask_realloc(buf, cap, cap * 2)
             cap = cap * 2
         }
-        let n = unsafe fread(buf.add(len.wrap<usize>()), 1, (cap - len).wrap<usize>(), f)
+        let n = unsafe fread(buf.add(len.wrap<usize>()), 1, (cap - len).wrap<c_size>(), f)
         if n == 0 {
             // errno is read before fclose can touch it.
             if (unsafe ferror(f)) != 0 {
@@ -451,10 +451,10 @@ func read_to_end(f: *u8) -> RawBytes or IoError {
 /// the close; a caller that only checked `fwrite` would report success for
 /// data that never arrived.
 func write_all_then_close(f: *u8, ptr: *u8, size: usize) -> void or IoError {
-    let wrote = unsafe fwrite(ptr, 1, size, f)
+    let wrote = unsafe fwrite(ptr, 1, size.wrap<c_size>(), f)
     // `ferror` as well as the count: an unbuffered stream can report the
     // whole count for a write that failed.
-    if wrote < size || (unsafe ferror(f)) != 0 {
+    if wrote < size.wrap<c_size>() || (unsafe ferror(f)) != 0 {
         let err = IoError.last_os_error()
         unsafe fclose(f)
         return err
