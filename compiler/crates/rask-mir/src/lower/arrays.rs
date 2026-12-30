@@ -80,12 +80,12 @@ impl<'a> MirLowerer<'a> {
         Some((ptr, len))
     }
 
-    /// A `[T]` value from its two words.
-    fn build_view(&mut self, ptr: MirOperand, len: MirOperand) -> TypedOperand {
+    /// A `[T]` value from its two words, pointing into `source`.
+    fn build_view(&mut self, ptr: MirOperand, len: MirOperand, source: &MirOperand) -> TypedOperand {
         let (_, word_size) = self.word_ty();
         let ty = MirType::array_view(self.ctx.target());
         let view = self.builder.alloc_temp(ty.clone());
-        self.builder.note_array_view(view);
+        self.builder.note_array_view(view, crate::analysis::uses::operand_local(source));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: view }));
         for (value, offset) in [(ptr, 0), (len, word_size)] {
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
@@ -106,7 +106,7 @@ impl<'a> MirLowerer<'a> {
             return (op, op_ty);
         }
         match self.run_parts(op.clone(), &op_ty, src) {
-            Some((ptr, len)) => self.build_view(MirOperand::Local(ptr), MirOperand::Local(len)),
+            Some((ptr, len)) => self.build_view(MirOperand::Local(ptr), MirOperand::Local(len), &op),
             None => (op, op_ty),
         }
     }
@@ -176,8 +176,18 @@ impl<'a> MirLowerer<'a> {
         let Some(Type::ArrayView(elem)) = self.checked_type_of(expr) else { return Ok(None) };
         let Some(src) = self.checked_type_of(object) else { return Ok(None) };
         let [start, end, through] = args else { return Ok(None) };
-        let (op, op_ty) = self.lower_expr(object)?;
-        let Some((ptr, len)) = self.run_parts(op, &op_ty, &src) else {
+        // A fixed array is cut where it lives. Read as a value, a field or an
+        // element is copied into a temporary first, and a `mutate` cut wrote
+        // into the copy.
+        let placed = match src {
+            Type::Array { .. } => self.place_addr(object)?.filter(|(_, ty)| matches!(ty, MirType::Array { .. })),
+            _ => None,
+        };
+        let (op, op_ty) = match placed {
+            Some(p) => p,
+            None => self.lower_expr(object)?,
+        };
+        let Some((ptr, len)) = self.run_parts(op.clone(), &op_ty, &src) else {
             return Err(LoweringError::InvalidConstruct("a range index on a value with no run of elements".into()));
         };
         let len = self.as_i64(MirOperand::Local(len));
@@ -226,7 +236,7 @@ impl<'a> MirLowerer<'a> {
             }));
             MirOperand::Local(dst)
         };
-        Ok(Some(self.build_view(MirOperand::Local(first), count)))
+        Ok(Some(self.build_view(MirOperand::Local(first), count, &op)))
     }
 
     /// `xs[i]` on a `[T]`: the element at `i`, still the source's, after a

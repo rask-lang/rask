@@ -569,7 +569,10 @@ pub struct MirFunction {
     /// Locals holding a `[T]` (type.arrays/AR3): a raw pointer and a length.
     /// The pointer check follows its pointer like any other and words what
     /// it finds about the array, not a pointer the program never wrote.
-    pub array_views: std::collections::BTreeSet<LocalId>,
+    /// A view cut here maps to the local it was cut from (the `Vec`, the
+    /// fixed array's address, another view), so a write through it is a
+    /// write to that source.
+    pub array_views: std::collections::BTreeMap<LocalId, Option<LocalId>>,
     /// Names a pattern bound out of another variable's storage.
     pub parts: Vec<Part>,
     /// Where `discard x` or `drop(x)` released a value: the span of the

@@ -39,9 +39,26 @@ func both_ways() {
     two(mutate v, mutate v[1..])
 }
 
+struct Buf {
+    data: Vec<Vec<i64>>
+}
+
+extend Buf {
+    func peek(self, mutate xs: [Vec<i64>]) {
+        xs[0] = Vec.from([7])
+    }
+}
+
+func receiver_beside_cut() {
+    mut b = Buf(data: Vec.from([Vec.from([1, 2, 3])]))
+    // ERROR: `b` read as the receiver while `b.data[..]` is written [E0870]
+    b.peek(mutate b.data[..])
+}
+
 func main() {
     from_let()
     from_read_only(Vec.from([1])[..])
     from_const()
     both_ways()
+    receiver_beside_cut()
 }

@@ -379,9 +379,11 @@ struct Frame<'a> {
     /// Locals bound to a place (`with v[0] as e`, `for mutate x in a`),
     /// with the place's address: assigning one writes the place.
     place_bound: HashMap<LocalId, LocalId>,
-    /// The element pointer read out of a `[T]`, mapped to the view: a store
-    /// at it writes the elements the view was cut from.
+    /// An element address read out of a `[T]` or moved along from one, mapped
+    /// to the view: a store at it writes the elements the view was cut from.
     view_ptr: HashMap<LocalId, LocalId>,
+    /// A `[T]` copied from another (`_1 = xs`), mapped to it.
+    view_copy: HashMap<LocalId, LocalId>,
     /// A local assigned once, from another local or a clone of one
     /// (`let g = f.clone()`).
     copied_from: HashMap<LocalId, LocalId>,
@@ -439,7 +441,7 @@ impl<'a> Frame<'a> {
         let once = |l: LocalId| defs.get(&l) == Some(&1);
         let named = |l: LocalId| func.locals.iter().any(|x| x.id == l && x.name.is_some());
         let wraps = |l: LocalId| matches!(func.local_ty(l), Some(MirType::Option(_) | MirType::Result { .. }));
-        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), view_ptr: HashMap::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new(), wraps_field: HashMap::new(), in_place_read: HashMap::new() };
+        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), view_ptr: HashMap::new(), view_copy: HashMap::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new(), wraps_field: HashMap::new(), in_place_read: HashMap::new() };
         // Locals read out of a struct field, as opposed to an element.
         let mut field_reads: HashSet<LocalId> = HashSet::new();
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
@@ -455,11 +457,28 @@ impl<'a> Frame<'a> {
                 }
                 MirStmtKind::BindPlace { dst, addr } => {
                     frame.place_bound.insert(*dst, *addr);
+                    // `for mutate e in xs` binds each element's place.
+                    if let Some(&v) = frame.view_ptr.get(addr) {
+                        frame.view_ptr.insert(*dst, v);
+                    }
                 }
                 MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base: MirOperand::Local(v), field_index: 0, .. } }
                     if func.local_ty(*v) == Some(&MirType::array_view(target)) =>
                 {
                     frame.view_ptr.insert(*dst, *v);
+                }
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(s)) }
+                    if func.local_ty(*s) == Some(&MirType::array_view(target)) =>
+                {
+                    frame.view_copy.insert(*dst, *s);
+                }
+                // An element's address: the view's address moved along.
+                MirStmtKind::Assign {
+                    dst,
+                    rvalue: MirRValue::BinaryOp { op: crate::BinOp::Add, left: MirOperand::Local(b), .. },
+                } if frame.view_ptr.contains_key(b) => {
+                    let v = frame.view_ptr[b];
+                    frame.view_ptr.insert(*dst, v);
                 }
                 MirStmtKind::Store { addr, value: MirOperand::Local(x), .. }
                     if wraps(*addr) && func.views.contains_key(addr) && func.views.contains_key(x) =>
@@ -1022,8 +1041,9 @@ impl<'a> Frame<'a> {
             }
             MirStmtKind::Call { func, args, .. } => {
                 if let Some(m) = modes.of(func) {
+                    // A `mutate` cut changes the elements it was cut from.
                     for (a, _) in args.iter().zip(m).filter(|(_, m)| **m == ParamMode::Mutate) {
-                        out.extend(uses::operand_local(a).map(part));
+                        out.extend(uses::operand_local(a).map(|a| self.view_target(a).unwrap_or_else(|| part(a))));
                     }
                 }
             }
@@ -1138,8 +1158,29 @@ impl<'a> Frame<'a> {
                 },
                 Through::Capture(k) => captures.iter().find(|c| c.by_ref && c.offset == k)?.local_id,
             };
-            Some((self.written(a, off, len), w, name))
+            // Bytes the callee writes through a `[T]` are the source's
+            // elements, wherever in the view they fall.
+            Some((self.view_target(a).unwrap_or_else(|| self.written(a, off, len)), w, name))
         })
+    }
+
+    /// The storage a `[T]`, or an element address read out of one, points
+    /// into: what lowering recorded it was cut from, through copies of
+    /// views, down to a variable, parameter or capture.
+    fn view_target(&self, l: LocalId) -> Option<Region> {
+        let mut at = *self.view_ptr.get(&l).unwrap_or(&l);
+        if self.func.local_ty(at) != Some(&MirType::array_view(self.target)) {
+            return None;
+        }
+        let mut seen = HashSet::new();
+        while seen.insert(at) {
+            match self.func.array_views.get(&at).copied().flatten().or_else(|| self.view_copy.get(&at).copied()) {
+                Some(s) => at = *self.view_ptr.get(&s).unwrap_or(&s),
+                None => break,
+            }
+        }
+        let p = self.place(at);
+        Some(Region { root: p.root, off: p.off, len: if p.dynamic { u32::MAX } else { p.len } })
     }
 
     /// The containers whose elements one statement frees or writes over:
@@ -1175,10 +1216,19 @@ impl<'a> Frame<'a> {
     /// freeing anything: a store through an element's address, an
     /// assignment to a name bound to one, or a store through a `[T]`.
     fn element_stores(&self, stmt: &MirStmt) -> Vec<Region> {
+        // Only through an element address: a store into a view's own words
+        // builds the view.
         if let MirStmtKind::ArrayStore { base, .. } = &stmt.kind {
-            let Some(&v) = self.view_ptr.get(base) else { return Vec::new() };
-            let p = self.place(v);
-            return vec![Region { root: p.root, off: p.off, len: if p.dynamic { u32::MAX } else { p.len } }];
+            return self.view_ptr.contains_key(base).then(|| self.view_target(*base)).flatten().into_iter().collect();
+        }
+        let through = match &stmt.kind {
+            MirStmtKind::Store { addr, .. } => Some(*addr),
+            // `e += 1` on a `for mutate e in xs` item bound in place.
+            MirStmtKind::Assign { dst, .. } => self.place_bound.get(dst).copied(),
+            _ => None,
+        };
+        if let Some(r) = through.filter(|a| self.view_ptr.contains_key(a)).and_then(|a| self.view_target(a)) {
+            return vec![r];
         }
         let at = match &stmt.kind {
             MirStmtKind::Store { addr, .. } => *addr,
@@ -1230,7 +1280,7 @@ impl<'a> Frame<'a> {
     /// (`_4 = _3 + 8`, a field read that stays a view) reads nothing yet,
     /// and neither do the address of a store or a release.
     fn reads(&self, stmt: &MirStmt, reads: &Reads, bodies: &HashSet<FuncId>) -> Vec<Region> {
-        let whole = |a: LocalId| self.region(a).unwrap_or(Region { root: a, off: 0, len: u32::MAX });
+        let whole = |a: LocalId| self.view_target(a).or_else(|| self.region(a)).unwrap_or(Region { root: a, off: 0, len: u32::MAX });
         let locals = |ops: &[MirOperand]| ops.iter().filter_map(uses::operand_local).map(whole).collect::<Vec<_>>();
         match &stmt.kind {
             MirStmtKind::Call { func, .. } if func.is_native(crate::runtime_ops::FIELD_TAKE) => Vec::new(),
@@ -2417,7 +2467,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
         modes,
         fields: program.edges.fields(),
     };
-    found.extend(pointers::check(&frame, &known, &program.capture_uses));
+    found.extend(pointers::check(&frame, &known, program));
     found.extend(deleting::check(&frame, program, modes));
     found.extend(deleting::held_nodes(&frame, program, modes));
     found.extend(deleting::lent_entries_removed(&frame, program, modes));

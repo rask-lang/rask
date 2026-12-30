@@ -2521,6 +2521,36 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                  always holds a value, so whatever that value owns would never be freed [mem.unsafe/PT8]",
             ),
 
+            ArgReadsWritten { written, reader, closure: false } => {
+                let holder = reader.as_ref().map_or("another argument".to_string(), |r| format!("`{}`", r));
+                Diagnostic::error(format!(
+                    "this call writes `{}` through one argument while another reads it",
+                    written
+                ))
+                .with_code("E0870")
+                .with_primary(self.span, format!("{} holds a `[T]` into `{}`, which a `mutate` argument writes", holder, written))
+                .with_fix(
+                    "pass the `[T]` as its own argument, where it's checked against the `mutate` one when the call \
+                     runs, or copy out what you need before the call"
+                        .to_string(),
+                )
+                .with_why(
+                    "the callee would see the array change under a view it was told is read-only [arrays/AR8]",
+                )
+            }
+
+            ArgReadsWritten { written, closure: true, .. } => Diagnostic::error(format!(
+                "this call may run a closure that changes `{}` while another argument views it",
+                written
+            ))
+            .with_code("E0870")
+            .with_primary(self.span, format!("a closure passed here writes `{}`", written))
+            .with_fix(format!("change `{}` before or after the call, not in a closure handed to it", written))
+            .with_why(
+                "a `[T]` argument points into the array. If the closure grows it, the view points at freed \
+                 memory; if it writes it, a read-only view sees the change [arrays/AR5]",
+            ),
+
             ForMutateStructuralMutation { collection, operation, via, loop_span, loop_form } => {
                 let (headline, primary) = match via {
                     Some(callee) => (

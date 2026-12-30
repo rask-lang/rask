@@ -729,6 +729,15 @@ pub enum OwnershipErrorKind {
         pointee: String,
     },
 
+    /// arrays/AR8: a call writes an array through a `mutate` argument while
+    /// another argument views it from inside a struct or tuple, or a closure
+    /// argument may change it.
+    ArgReadsWritten {
+        written: String,
+        reader: Option<String>,
+        closure: bool,
+    },
+
     /// LP14: structural mutation during `for mutate`
     ForMutateStructuralMutation {
         collection: String,

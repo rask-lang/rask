@@ -4750,6 +4750,30 @@ impl TypeChecker {
                 self.pending_mutations.push(target.clone());
             }
             self.check_arg_modes(&call.callee, &call.args, &params);
+            // The receiver is borrowed for the call like a parameter (B3), so
+            // it meets the arguments in the overlap check: `b.peek(mutate
+            // b.data[..])` lent `b` to read while the call wrote its field.
+            let recv_mode = self.method_self_params.get(&call.call).cloned();
+            if let Some(mode @ (rask_types::SelfParam::Value | rask_types::SelfParam::Mutate)) = recv_mode {
+                let mut args = vec![CallArg {
+                    name: None,
+                    name_span: call.receiver.span,
+                    mode: rask_ast::expr::ArgMode::Default,
+                    expr: call.receiver.clone(),
+                }];
+                args.extend(call.args.iter().cloned());
+                let mut with_recv = vec![Some(CallParam {
+                    name: "self".to_string(),
+                    is_take: false,
+                    is_mutate: mode == rask_types::SelfParam::Mutate,
+                    is_deleting: false,
+                    is_link: false,
+                })];
+                with_recv.extend(params);
+                self.check_overlapping_argument_borrows(&call.callee, &args, &with_recv);
+            } else {
+                self.check_overlapping_argument_borrows(&call.callee, &call.args, &params);
+            }
         }
     }
 
@@ -4771,10 +4795,17 @@ impl TypeChecker {
             }
             arg = object;
         }
+        // The argument itself is a step: `mutate r` with `mut r = v[..]`, or
+        // `mutate s.view`, writes through a read-only `[T]` (AR6).
+        let leaf_and_steps = |arg: &Expr| {
+            let mut steps = vec![arg.id];
+            steps.extend(Self::place_steps(arg));
+            steps
+        };
         if Self::place_object(arg).is_some() {
             let Some(root) = Self::root_ident_name(arg) else { return };
             let Some(kind) = self.lookup_binding_kind(&root) else { return };
-            let steps = Self::place_steps(arg);
+            let steps = leaf_and_steps(arg);
             self.pending_mutations.push(super::PendingMutation {
                 root: root.clone(),
                 ty: self.lookup_local(&root).unwrap_or(Type::Error),
@@ -4787,6 +4818,16 @@ impl TypeChecker {
         }
         let ExprKind::Ident(arg_name) = &arg.kind else { return };
         match self.lookup_binding_kind(arg_name) {
+            Some(super::BindingKind::Mut) => {
+                self.pending_mutations.push(super::PendingMutation {
+                    root: arg_name.clone(),
+                    ty: self.lookup_local(arg_name).unwrap_or(Type::Error),
+                    kind: super::BindingKind::Mut,
+                    span: arg.span,
+                    steps: leaf_and_steps(arg),
+                    call: None,
+                });
+            }
             Some(super::BindingKind::Let) if !arg_is_link => {
                 self.errors.push(TypeError::MutateConst { name: arg_name.clone(), span: arg.span });
             }
@@ -4850,10 +4891,10 @@ impl TypeChecker {
             }
         }
         self.check_arg_modes(callee_name, args, params);
+        self.check_overlapping_argument_borrows(callee_name, args, params);
     }
 
-    /// Each argument's marker against its parameter's mode, then the
-    /// arguments against each other. Whether a `mutate` argument names a
+    /// Each argument's marker against its parameter's mode. Whether a `mutate` argument names a
     /// place the caller may write is asked separately: a free function asks
     /// it in the caller's scope, a method after it resolves.
     fn check_arg_modes(&mut self, callee_name: &str, args: &[CallArg], params: &[Option<CallParam>]) {
@@ -4934,8 +4975,6 @@ impl TypeChecker {
                 _ => {}
             }
         }
-
-        self.check_overlapping_argument_borrows(&callee_name, args, params);
     }
 
     /// F1-F3: two arguments of one call that reach the same storage, where at
@@ -5734,6 +5773,7 @@ impl TypeChecker {
         self.pending_method_args.push(PendingMethodArgs {
             call: call_id,
             callee: written.clone(),
+            receiver: object.clone(),
             args: args.to_vec(),
             targets: args.iter().map(|a| self.mutate_target_of(&a.expr)).collect(),
         });
@@ -10099,6 +10139,7 @@ pub(super) struct CallParam {
 pub(super) struct PendingMethodArgs {
     pub(super) call: NodeId,
     pub(super) callee: String,
+    pub(super) receiver: Expr,
     pub(super) args: Vec<CallArg>,
     /// What a write through each argument would land in, `None` for an
     /// argument that names no binding.

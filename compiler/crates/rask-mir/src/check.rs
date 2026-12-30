@@ -460,6 +460,10 @@ pub enum Finding {
     /// A raw pointer used after what it points into changed (E0929).
     /// `view`: the pointer is a `[T]`'s (type.arrays/AR5).
     PointerDangles { name: String, pointee: String, loss: PointerLoss, lost_at: Span, view: bool, at: Span },
+    /// A call writes `written` through a `mutate` `[T]` argument while
+    /// another argument reads it: a `[T]` held in a value, or one a closure
+    /// argument changes under (E0870).
+    ArgReadsWritten { written: String, reader: Option<String>, closure: bool, at: Span },
     /// A raw pointer into this frame leaving for somewhere that outlives
     /// it (E0930).
     /// `view`: the pointer is a `[T]`'s (type.arrays/AR4).
@@ -2832,6 +2836,7 @@ fn check_moves(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> V
         | Finding::SharedGraphWrite { at, .. }
         | Finding::StagedFnHoldsLink { at }
         | Finding::PointerDangles { at, .. }
+        | Finding::ArgReadsWritten { at, .. }
         | Finding::PointerEscapes { at, .. }
         | Finding::PointerWriteUnderView { at, .. }
         | Finding::InitOverLive { at, .. }

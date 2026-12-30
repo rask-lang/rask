@@ -652,6 +652,8 @@ pub struct TypeChecker {
     pub(super) pending_method_args: Vec<check_expr::PendingMethodArgs>,
     /// A resolved method call's parameters, in declaration order.
     pub(super) method_call_params: HashMap<NodeId, Vec<check_expr::CallParam>>,
+    /// How each resolved method call's method takes `self`.
+    pub(super) method_self_params: HashMap<NodeId, rask_types::SelfParam>,
     /// `x.method()` where `method` looked like `mutate self` but the receiver
     /// was still a type variable. Judged in `validate_pending_mutations`, where
     /// the receiver has a real type to answer from instead of the union of
@@ -1061,6 +1063,7 @@ impl TypeChecker {
             arg_places: HashMap::new(),
             pending_method_args: Vec::new(),
             method_call_params: HashMap::new(),
+            method_self_params: HashMap::new(),
             call_modes: HashMap::new(),
             arg_hoists: HashMap::new(),
             pending_result_validations: Vec::new(),

@@ -1996,7 +1996,7 @@ impl<'a> MirLowerer<'a> {
             // A value holding one (`Vec<[T]>`, a struct with a `[T]` field)
             // counts too: what it points into dies the same way.
             if self.ctx.lookup_raw_type(expr.id).is_some_and(|t| self.ctx.type_defs.holds_view(&t)) {
-                self.builder.note_array_view(*id);
+                self.builder.note_array_view(*id, None);
             }
         }
         // Lowering works each expression's type out as it goes, and lands on

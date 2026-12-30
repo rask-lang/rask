@@ -42,6 +42,16 @@ func with_over_view(c: Vec<Cell>) {
     }
 }
 
+func copied_still_read_only(xs: [i64]) {
+    mut r = xs
+    // ERROR: a `mut` copy of a read-only `[T]` is read-only too [E1023]
+    fill(mutate r)
+}
+
+func fill(mutate xs: [i64]) {
+    xs[0] = 99
+}
+
 // THE FIX: write through the Vec.
 func the_fix(mutate v: Vec<i64>) {
     v[0] = 7
@@ -57,5 +67,6 @@ func main() {
     eat(v)
     rebound_still_read_only(Vec.from([Vec.from([1])]))
     with_over_view(Vec.from([Cell(n: 1)]))
+    copied_still_read_only(v)
     the_fix(mutate v)
 }

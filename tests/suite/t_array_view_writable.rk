@@ -83,3 +83,30 @@ test "type.arrays/AR8 — disjoint `mutate` cuts of one Vec in one call" {
     swap_heads(mutate v[lo..1], mutate v[hi..])
     assert v[0] == 4 && v[3] == 3
 }
+
+struct Grid {
+    cells: [i64; 4]
+    v: Vec<i64>
+}
+
+func set_all(mutate xs: [i64], to: i64) {
+    for mutate x in xs {
+        x = to
+    }
+}
+
+test "type.arrays/AR6 — a cut of a field or element writes where it sits" {
+    mut g = Grid(cells: [1, 2, 3, 4], v: Vec.from([1, 2, 3, 4]))
+    set_all(mutate g.cells, 9)
+    assert g.cells[0] == 9 && g.cells[3] == 9
+    set_all(mutate g.cells[1..], 7)
+    assert g.cells[0] == 9 && g.cells[1] == 7 && g.cells[3] == 7
+    set_all(mutate g.v[1..], 7)
+    assert g.v[0] == 1 && g.v[3] == 7
+    mut rows = Vec.from([[1, 2], [3, 4]])
+    set_all(mutate rows[1][..], 9)
+    assert rows[1][0] == 9 && rows[1][1] == 9
+    mut nested = [[1, 2], [3, 4]]
+    set_all(mutate nested[1][..1], 9)
+    assert nested[1][0] == 9 && nested[1][1] == 4
+}

@@ -143,6 +143,11 @@ enum Event {
     /// Handed to a call that sends it to another task (`tx.send(x)`).
     Sent { into: BTreeSet<LocalId>, value: Option<LocalId>, at: Span },
     Returned { into: BTreeSet<LocalId>, value: Option<LocalId>, at: Span },
+    /// A call argument holding a `[T]` of what a `mutate` `[T]` argument of
+    /// the same call writes.
+    ArgReadsWritten { reader: LocalId, pointee: LocalId, at: Span },
+    /// Closures handed to a call beside arguments that view these variables.
+    ClosureArgWrites { closures: Vec<LocalId>, views: Vec<(LocalId, BTreeSet<LocalId>)>, at: Span },
 }
 
 struct Walk<'f, 'a> {
@@ -317,6 +322,53 @@ impl<'f, 'a> Walk<'f, 'a> {
             .collect()
     }
 
+    /// The arguments of one call that read what another writes while the
+    /// call runs. Two bare `[T]` arguments are compared by their bounds when
+    /// the call runs (type.arrays/AR8); a `[T]` inside another value isn't,
+    /// so it meets a `mutate` cut of the same storage here. A closure
+    /// argument may run inside the call, so what it writes is written while
+    /// every `[T]` argument is in use.
+    fn call_args_meet(&self, state: &State, callee: &crate::FunctionRef, args: &[MirOperand], at: Span, report: &mut impl FnMut(Event)) {
+        let modes = self.known.modes.of(callee);
+        let locals: Vec<(usize, LocalId)> = args.iter().enumerate().filter_map(|(j, a)| Some((j, uses::operand_local(a)?))).collect();
+        let writes = |j: usize| modes.and_then(|m| m.get(j)).is_some_and(|m| *m == rask_ast::ty::ParamMode::Mutate);
+        // `arrays` also holds values with a `[T]` inside; the view itself is
+        // the address-and-length pair.
+        let view = |a: &LocalId| {
+            self.arrays.contains(a)
+                && matches!(self.ty(*a), Some(MirType::Tuple(f)) if matches!(f.as_slice(), [MirType::RawPtr, MirType::U32 | MirType::U64]))
+        };
+        // A writable cut writes what it was cut from; any other `mutate`
+        // argument writes itself (`g(mutate v, Holder(r: v[0..1]))`).
+        let written: BTreeSet<LocalId> = locals
+            .iter()
+            .filter(|(j, _)| writes(*j))
+            .flat_map(|(_, a)| if view(a) { self.of(state, *a) } else { BTreeSet::from([self.root(*a).unwrap_or(*a)]) })
+            .collect();
+        let held = |a: LocalId| !view(&a) && !self.frame.closure_fn.contains_key(&a) && !matches!(self.ty(a), Some(MirType::RawPtr | MirType::Ptr));
+        for (j, a) in &locals {
+            if !held(*a) || writes(*j) {
+                continue;
+            }
+            if let Some(&p) = self.of(state, *a).intersection(&written).next() {
+                report(Event::ArgReadsWritten { reader: *a, pointee: p, at });
+            }
+        }
+        let closures: Vec<LocalId> = locals.iter().map(|(_, a)| *a).filter(|a| self.frame.closure_fn.contains_key(a)).collect();
+        if closures.is_empty() {
+            return;
+        }
+        let views: Vec<(LocalId, BTreeSet<LocalId>)> = locals
+            .iter()
+            .filter(|(_, a)| view(a) || held(*a))
+            .map(|(_, a)| (*a, self.of(state, *a)))
+            .filter(|(_, into)| !into.is_empty())
+            .collect();
+        if !views.is_empty() {
+            report(Event::ClosureArgWrites { closures, views, at });
+        }
+    }
+
     fn kill_arrays(&self, state: &mut State, pointee: LocalId, at: Span) {
         let victims: Vec<LocalId> =
             state.into.iter().filter(|(l, s)| self.arrays.contains(l) && !self.writers.contains(l) && s.contains(&pointee)).map(|(l, _)| *l).collect();
@@ -363,6 +415,10 @@ impl<'f, 'a> Walk<'f, 'a> {
                     report(Event::Used { ptr: u, at: stmt.span });
                 }
             }
+        }
+
+        if let MirStmtKind::Call { func: callee, args, .. } = &stmt.kind {
+            self.call_args_meet(state, callee, args, stmt.span, report);
         }
 
         // What changes or ends a variable a pointer points into.
@@ -415,6 +471,25 @@ impl<'f, 'a> Walk<'f, 'a> {
                 into.extend(state.into.get(&frame.place(addr).root).into_iter().flatten().copied());
                 let lent_to_writer = self.writers.iter().filter_map(|w| state.into.get(w)).any(|w| !w.is_disjoint(&into));
                 if lent_to_writer {
+                    for p in into {
+                        self.kill_arrays(state, p, stmt.span);
+                    }
+                }
+            }
+            // A closure run here writes what it captured: `let f = || { xs[0]
+            // = 5 }; f()` is `xs[0] = 5` at the call. One handed to a call may
+            // run there (B4).
+            let run: Vec<LocalId> = match &stmt.kind {
+                MirStmtKind::ClosureCall { closure, .. } => vec![*closure],
+                MirStmtKind::Call { args, .. } => {
+                    args.iter().filter_map(uses::operand_local).filter(|a| frame.closure_fn.contains_key(a)).collect()
+                }
+                _ => Vec::new(),
+            };
+            for c in run {
+                for w in super::tasks::footprint_writes(frame, self.known.replaces, c) {
+                    let mut into = self.of(state, w.root);
+                    into.insert(w.root);
                     for p in into {
                         self.kill_arrays(state, p, stmt.span);
                     }
@@ -736,7 +811,7 @@ pub(super) fn returns_of(frames: &[Frame], known: &Known) -> (PointerReturns, Po
 /// The locals that are or hold a `[T]`: those lowering marked, the
 /// parameters given, and the variables they are copied into (`let s = v[..2]`).
 fn array_locals(func: &crate::MirFunction, params: impl Iterator<Item = LocalId>) -> HashSet<LocalId> {
-    let mut out: HashSet<LocalId> = func.array_views.iter().copied().chain(params).collect();
+    let mut out: HashSet<LocalId> = func.array_views.keys().copied().chain(params).collect();
     loop {
         let before = out.len();
         for s in func.blocks.iter().flat_map(|b| &b.statements) {
@@ -752,7 +827,8 @@ fn array_locals(func: &crate::MirFunction, params: impl Iterator<Item = LocalId>
     }
 }
 
-pub(super) fn check(frame: &Frame, known: &Known, capture_uses: &HashMap<FuncId, HashMap<u32, Span>>) -> Vec<Finding> {
+pub(super) fn check(frame: &Frame, known: &Known, program: &super::Program) -> Vec<Finding> {
+    let capture_uses = &program.capture_uses;
     let func = frame.func;
     let walk = Walk::new(frame, known);
     let captured: HashSet<LocalId> = func
@@ -825,6 +901,22 @@ pub(super) fn check(frame: &Frame, known: &Known, capture_uses: &HashMap<FuncId,
             if let Some(p) = into.into_iter().next() {
                 let view = value.is_some_and(|v| arrays.contains(&v));
                 found.push(Finding::PointerEscapes { pointee: name(p), into: PointerSink::Sent, view, at });
+            }
+        }
+        Event::ArgReadsWritten { reader, pointee, at } => {
+            found.push(Finding::ArgReadsWritten { written: name(pointee), reader: shown(reader), closure: false, at });
+        }
+        Event::ClosureArgWrites { closures, views, at } => {
+            for c in closures {
+                let wrote = super::tasks::footprint(frame, program, c).0;
+                let hit = views.iter().find_map(|(v, into)| {
+                    let p = wrote.iter().map(|r| walk.root(r.root).unwrap_or(r.root)).find(|r| into.contains(r))?;
+                    Some((*v, p))
+                });
+                if let Some((v, p)) = hit {
+                    found.push(Finding::ArgReadsWritten { written: name(p), reader: shown(v), closure: true, at });
+                    break;
+                }
             }
         }
         Event::Returned { into, value, at } => {

@@ -111,20 +111,35 @@ pub(super) fn footprint_closures(frame: &Frame, closure: LocalId) -> Vec<LocalId
 /// What those closures write and read of the variables they captured by
 /// reference.
 pub(super) fn footprint(frame: &Frame, program: &Program, closure: LocalId) -> (Vec<Region>, Vec<Region>) {
-    let mut writes = Vec::new();
     let mut reads = Vec::new();
     for c in footprint_closures(frame, closure) {
         let (body, captures) = frame.closure_fn[&c];
-        let through = |via: Through, off: u32, len: u32| match via {
-            Through::Capture(k) => {
-                captures.iter().find(|c| c.by_ref && c.offset == k).map(|c| frame.written(c.local_id, off, len))
-            }
-            Through::Param(_) => None,
-        };
-        writes.extend(program.replaces.get(&body).into_iter().flatten().filter_map(|&(via, off, len, _)| through(via, off, len)));
-        reads.extend(program.reads.get(&body).into_iter().flatten().filter_map(|&(via, off, len)| through(via, off, len)));
+        reads.extend(
+            program.reads.get(&body).into_iter().flatten().filter_map(|&(via, off, len)| by_ref(frame, captures, via, off, len)),
+        );
     }
-    (writes, reads)
+    (footprint_writes(frame, &program.replaces, closure), reads)
+}
+
+/// The writes half of `footprint`.
+pub(super) fn footprint_writes(frame: &Frame, replaces: &super::Replaces, closure: LocalId) -> Vec<Region> {
+    let mut writes = Vec::new();
+    for c in footprint_closures(frame, closure) {
+        let (body, captures) = frame.closure_fn[&c];
+        writes.extend(
+            replaces.get(&body).into_iter().flatten().filter_map(|&(via, off, len, _)| by_ref(frame, captures, via, off, len)),
+        );
+    }
+    writes
+}
+
+/// The frame's bytes a closure body reaches through a capture it holds by
+/// reference.
+fn by_ref(frame: &Frame, captures: &[crate::ClosureCapture], via: Through, off: u32, len: u32) -> Option<Region> {
+    match via {
+        Through::Capture(k) => captures.iter().find(|c| c.by_ref && c.offset == k).map(|c| frame.written(c.local_id, off, len)),
+        Through::Param(_) => None,
+    }
 }
 
 /// The statements that run beside the task whose spawn answered `handle`:

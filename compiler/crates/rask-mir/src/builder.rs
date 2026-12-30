@@ -379,8 +379,9 @@ impl BlockBuilder {
     }
 
     /// `local` holds a `[T]`.
-    pub fn note_array_view(&mut self, local: LocalId) {
-        self.function.array_views.insert(local);
+    pub fn note_array_view(&mut self, local: LocalId, source: Option<LocalId>) {
+        let at = self.function.array_views.entry(local).or_default();
+        *at = at.or(source);
     }
 
     /// The function's declaration says its result points into parameter `i`.
