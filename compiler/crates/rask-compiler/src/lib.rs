@@ -172,6 +172,10 @@ pub struct CheckResult {
     /// what `rask.api` is written from (tool.describe/AF1). Empty for loose
     /// files.
     pub local_packages: Vec<LocalPackage>,
+    /// Every declaration the template pass wrote out, the program's copies
+    /// and the stdlib's, by id. Nobody wrote these: tools that list what the
+    /// source says leave them out.
+    pub copies: std::collections::HashSet<rask_ast::NodeId>,
 }
 
 /// One of the project's own packages, as checked.
@@ -1442,6 +1446,7 @@ fn check_package_scoped(
             // Filled by `check_package`: loose files share this path and keep
             // no API file.
             local_packages: Vec::new(),
+            copies: rounds.copy_ids(),
         },
         diags,
         source_files,

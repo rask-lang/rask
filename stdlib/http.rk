@@ -953,28 +953,52 @@ extend TcpConnection {
 public struct HttpServer {
     listener: TcpListener
     addr: string
+    // How long one request may take to arrive (std.http/S5).
+    read_timeout: Duration?
+}
+
+// One request from a connection just accepted, within `read_timeout`. A
+// client that sends nothing, or too slowly, gets 408 and the connection
+// closes; without the limit it held whoever was reading forever (#2727).
+func read_request(take conn: TcpConnection, read_timeout: Duration?) -> (Request, Responder) or HttpError {
+    // Closes it on the failure paths, where no responder is handed out;
+    // handing one out cancels it.
+    ensure conn.close()
+    let deadline: Deadline? = if read_timeout? as t { Deadline.start(t) } else { none }
+    let raw = read_message(conn, 65536, false, deadline) catch e => {
+        let err = e.http_error()
+        if err is HttpError.Timeout {
+            let _ = conn.write_text(format_http_response(Response.new(408, "")))
+        }
+        return err
+    }
+    let request = parse_http_request(raw) catch e => {
+        return e
+    }
+    return (request, Responder(conn))
 }
 
 extend HttpServer {
     public func accept(self) -> (Request, Responder) or HttpError {
         // The listener's own error, so a cancel stays `IoError.Cancelled`
         // and `serve` can tell it from one bad connection.
-        let conn = self.listener.accept() catch e => {
+        let conn = self.accept_connection() catch e => {
             return HttpError.Io(e)
         }
-        // Closes it on the failure paths, where no responder is handed out;
-        // handing one out cancels it.
-        ensure conn.close()
-        let raw = read_message(conn, 65536, false, none) catch e => {
-            return e.http_error()
-        }
-        let request = parse_http_request(raw) catch e => {
-            return e
-        }
-        return (request, Responder(conn))
+        return read_request(conn, self.read_timeout)
+    }
+    func accept_connection(self) -> TcpConnection or IoError {
+        return self.listener.accept()
     }
     public func local_addr(self) -> string {
         return self.addr
+    }
+    /// How long a request may take to arrive once its connection is
+    /// accepted. Every server starts at 30 seconds; `none` waits as long as
+    /// the client takes.
+    public func with_read_timeout(take self, timeout: Duration?) -> HttpServer {
+        self.read_timeout = timeout
+        return self
     }
     /// Answer requests until cancelled, a green task per request. Takes a
     /// server already listening, so a caller that bound `:0` can read
@@ -991,16 +1015,22 @@ extend HttpServer {
             // A failed accept drops this connection, not the server. A
             // cancel ends the server: every later accept would fail the same
             // way, so retrying it would spin forever (std.http/S4).
-            let (req, responder) = server.accept() catch e => {
-                if e is HttpError.Io(IoError.Cancelled) {
-                    return e
+            let read_timeout = server.read_timeout
+            let conn = server.accept_connection() catch e => {
+                if e is IoError.Cancelled {
+                    return HttpError.Io(e)
                 }
                 continue
             }
-            // The task carries `req` and `responder` away, so it never reads
-            // this iteration's frame, which the next accept() reuses (#474),
-            // and it sends the one response the responder owes.
+            // The request is read in the task, not here: a client that sends
+            // nothing holds up only its own task, not every connection
+            // after it (#2727). The task carries `conn` away, so it never
+            // reads this iteration's frame, which the next accept reuses
+            // (#474), and it sends the one response the responder owes.
             spawn {
+                let (req, responder) = read_request(conn, read_timeout) catch _ => {
+                    return
+                }
                 responder.respond(h(req))
             }.detach()
         }
@@ -1052,7 +1082,7 @@ extend http {
         // The address the listener got, not the one asked for: `:0` asks the
         // OS for a port, and handing back `:0` sent clients nowhere.
         let bound = listener.local_addr()
-        return HttpServer(listener, addr: bound)
+        return HttpServer(listener, addr: bound, read_timeout: Duration.seconds(DEFAULT_TIMEOUT_SECS))
     }
 
     /// One-line HTTP server: `listen`, then `serve` on what it bound.

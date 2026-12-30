@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A private function with no `->` whose body only propagates is `void or E`,
+// E collected from its `try`s (GC7). Its return was inferred only when the
+// body had a `return <value>`, so `func validate(n) { try positive(n) }` was a
+// plain `void` function and its `try` was E0316 (#2728).
+
+struct Bad {
+    n: i64
+}
+
+extend Bad {
+    func message(self) -> string {
+        return "bad {self.n}"
+    }
+}
+
+func positive(n: i64) -> void or Bad {
+    if n <= 0 {
+        return Bad(n: n)
+    }
+}
+
+func validate(n: i64) {
+    try positive(n)
+}
+
+// Written above the function it calls, and it still sees `both`'s whole error
+// union. `both` was checked after `classify`, which pinned its open error side
+// to `Bad` at the first arm; `try small(n)` was then refused for `Worse`.
+func classify(n: i64) -> string {
+    match both(n) {
+        Bad as b => return "bad {b.n}"
+        Worse as w => return "worse {w.n}"
+        _ => return "ok"
+    }
+}
+
+func both(n: i64) {
+    try positive(n)
+    try small(n)
+}
+
+struct Worse {
+    n: i64
+}
+
+extend Worse {
+    func message(self) -> string {
+        return "worse {self.n}"
+    }
+}
+
+func small(n: i64) -> void or Worse {
+    if n > 100 {
+        return Worse(n: n)
+    }
+}
+
+// A recursive call passes on the function's own error: `walk`'s union is `Bad`.
+// It came out `<error>`, so a caller could drop the result without a word.
+func walk(n: i64) {
+    try positive(n)
+    if n > 1 {
+        try walk(n - 1)
+    }
+}
+
+func validate_untyped(n) {
+    try positive(n)
+}
+
+// The handler takes the block's errors, so nothing leaves: plain `void`.
+func handled(n: i64) {
+    try {
+        try positive(n)
+    } catch _ => {}
+}
+
+func first(v: Vec<i64>) {
+    let x = try v.get(0)
+    return x
+}
+
+test "a body that only propagates is void or E" {
+    assert !(validate(1) is Bad)
+    match validate(-3) {
+        Bad as b => assert b.n == -3
+        _ => assert false
+    }
+    assert !(validate_untyped(2) is Bad)
+    assert validate_untyped(0) is Bad
+}
+
+test "a caller above its callee sees the whole union" {
+    assert classify(5) == "ok"
+    assert classify(-2) == "bad -2"
+    assert classify(500) == "worse 500"
+}
+
+test "a recursive call passes on its own error" {
+    assert !(walk(3) is Bad)
+    match walk(-4) {
+        Bad as b => assert b.n == -4
+        _ => assert false
+    }
+}
+
+test "a handled block leaves nothing to propagate" {
+    handled(-1)
+    handled(1)
+}
+
+test "try on an optional with a returned value is T?" {
+    assert first(Vec.from([7])) == 7
+    assert first(Vec.new()) == none
+}

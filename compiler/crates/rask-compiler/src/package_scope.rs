@@ -157,6 +157,7 @@ pub fn expand_stdlib_globs(decls: &mut Vec<Decl>) {
                     implicit: true,
                     from_glob: true,
                     member_span: None,
+                name_span: None,
                 }),
                 span: d.span,
             });

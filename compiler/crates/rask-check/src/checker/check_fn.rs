@@ -17,7 +17,7 @@ impl TypeChecker {
     /// The process entry point, as the resolver picked it. A method named
     /// `main` is an ordinary method, and so is a dependency's `main`: both
     /// have callers.
-    fn is_entry_point(&self, f: &FnDecl) -> bool {
+    pub(super) fn is_entry_point(&self, f: &FnDecl) -> bool {
         self.resolved.entry == Some(f.id)
     }
 
@@ -220,6 +220,9 @@ impl TypeChecker {
         let old_accumulate = self.accumulate_errors;
         let old_inferred_errors = std::mem::take(&mut self.inferred_errors);
         let resolved_for_accum = self.ctx.apply(self.current_return_type.as_ref().unwrap());
+        // The success side is already fixed (`-> T or _`, or a body that only
+        // propagates): the error union can't take a `none` (ER47, below).
+        let success_pinned = matches!(resolved_for_accum, Type::Result { .. });
         self.accumulate_errors = match &resolved_for_accum {
             Type::Var(_) => true,
             Type::Result { err, .. } => matches!(self.ctx.apply(err), Type::Var(_)),
@@ -374,10 +377,53 @@ impl TypeChecker {
 
         // ER20: Finalize error union from accumulated error types
         if self.accumulate_errors && !self.inferred_errors.is_empty() {
-            let errors = std::mem::take(&mut self.inferred_errors);
-            let error_union = Type::union_named(errors, |id| Some(self.types.type_name(id)));
             let ret = self.current_return_type.as_ref().unwrap().clone();
             let resolved_ret = self.ctx.apply(&ret);
+            // ER47: once the success side is pinned (`-> T or _`, or a body
+            // that only propagates, which is `void or _`), the return is an
+            // error union, and a `try` on an optional has no error to add:
+            // it leaves with a `none`. Collected anyway, a `-> void or _`
+            // whose body tried a `v.get(0)` came out `void?`, a type nobody
+            // can write, and both backends ran it wrong. With the whole
+            // return open, `none` alone makes it a `T?` (`return x` after
+            // `try v.get(0)`).
+            //
+            // A recursive call propagates the function's own error, still
+            // open: it adds nothing. Left in, the union held the variable it
+            // was being unified with, the unify failed without a word, and the
+            // error side came out `<error>`, which E0419 then let callers drop.
+            let own_err = match &resolved_ret {
+                Type::Result { err, .. } => match self.ctx.apply(err) {
+                    v @ Type::Var(_) => Some(v),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let mut errors = Vec::new();
+            let mut absence_refused = false;
+            for (ty, span) in std::mem::take(&mut self.inferred_errors) {
+                if own_err.as_ref().is_some_and(|v| self.ctx.apply(&ty) == *v) {
+                    continue;
+                }
+                if success_pinned && self.ctx.apply(&ty) == Type::None {
+                    absence_refused = true;
+                    self.errors.push(TypeError::TryAbsenceIntoResult {
+                        return_ty: resolved_ret.clone(),
+                        span,
+                    });
+                } else {
+                    errors.push(ty);
+                }
+            }
+            // Only recursive calls propagated: no error of its own to name,
+            // so the error side is left for whatever else pins it.
+            let error_union = if errors.is_empty() && own_err.is_some() && !absence_refused {
+                own_err.clone().expect("checked")
+            } else if errors.is_empty() {
+                Type::Error
+            } else {
+                Type::union_named(errors, |id| Some(self.types.type_name(id)))
+            };
             match &resolved_ret {
                 Type::Result { err, .. } => {
                     let resolved_err = self.ctx.apply(err);
@@ -741,6 +787,54 @@ impl TypeChecker {
             }
             _ => {}
         }
+    }
+
+    /// Is this function's return type left to inference? A private function
+    /// with no `->` whose body says what it returns: a `return <value>`
+    /// (GC2), or a `try`, which gives it an error branch (GC7). Not an entry
+    /// point: with nothing written, `main` returns nothing.
+    pub(super) fn return_is_inferred(&self, f: &FnDecl) -> bool {
+        f.ret_ty.is_none()
+            && !f.is_pub
+            && !self.is_entry_point(f)
+            && (Self::body_returns_a_value(&f.body) || Self::body_propagates(&f.body))
+    }
+
+    /// Can an error leave this body through a `try`? Not one inside a closure
+    /// or `spawn` block, which leaves their own frame, nor one inside
+    /// `try { … } catch`, which goes to the handler (ER18). The handler's own
+    /// body can still propagate.
+    fn body_propagates(body: &[Stmt]) -> bool {
+        struct Finder(bool);
+        impl<'a> rask_ast::visit::Visit<'a> for Finder {
+            fn expr(&mut self, e: &'a Expr) -> bool {
+                match &e.kind {
+                    ExprKind::Closure { .. } | ExprKind::Spawn { .. } => false,
+                    // The handled block in either nesting the parser gives:
+                    // `Catch(Try(Block))` here, `Try(Catch(Block))` below.
+                    ExprKind::Catch { value, clause } if matches!(
+                        &value.kind,
+                        ExprKind::Try { expr } if matches!(expr.kind, ExprKind::Block(_))
+                    ) => {
+                        rask_ast::visit::visit_expr(&clause.body, self);
+                        false
+                    }
+                    ExprKind::Try { expr: inner } => {
+                        match &inner.kind {
+                            ExprKind::Catch { value, clause } if matches!(value.kind, ExprKind::Block(_)) => {
+                                rask_ast::visit::visit_expr(&clause.body, self);
+                            }
+                            _ => self.0 = true,
+                        }
+                        false
+                    }
+                    _ => !self.0,
+                }
+            }
+        }
+        let mut finder = Finder(false);
+        rask_ast::visit::visit_body(body, &mut finder);
+        finder.0
     }
 
     /// Does this body contain a `return <value>` anywhere?

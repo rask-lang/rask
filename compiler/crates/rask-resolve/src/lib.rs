@@ -54,9 +54,10 @@ pub use rask_ast::package::PackageImports;
 pub struct ResolvedProgram {
     /// All symbols declared in the program.
     pub symbols: SymbolTable,
-    /// Mapping from AST nodes (identifier usages) to their resolved symbols.
+    /// Mapping from AST nodes (identifier usages, and an import of another
+    /// package's member) to their resolved symbols.
     pub resolutions: HashMap<NodeId, SymbolId>,
-    /// The symbol each top-level function declaration got, by the
+    /// The symbol each top-level declaration (function, type, alias, const, extern) got, by the
     /// declaration's id. Names aren't unique — the stdlib's stubs and bodies
     /// both declare `Wrapping` — so this is the only reliable way back.
     pub decl_symbols: HashMap<NodeId, SymbolId>,

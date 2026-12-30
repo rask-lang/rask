@@ -61,7 +61,7 @@ fn same_names(params: &[rask_ast::decl::TypeParam]) -> HashMap<String, String> {
 /// The type's parameters as an `extend` header names them, by position: the
 /// body of `extend Holder<U>` says `U` for what calls bind as `Holder`'s `T`.
 fn extend_params(target: &rask_ast::ty::TypeExpr, decls: &[Decl]) -> HashMap<String, String> {
-    let rask_ast::ty::TypeExpr::Named { path, args } = target else { return HashMap::new() };
+    let rask_ast::ty::TypeExpr::Named { path, args, .. } = target else { return HashMap::new() };
     let Some(name) = path.last() else { return HashMap::new() };
     let declared = decls.iter().find_map(|d| match &d.kind {
         DeclKind::Struct(s) if s.name == *name => Some(&s.type_params),
@@ -72,7 +72,7 @@ fn extend_params(target: &rask_ast::ty::TypeExpr, decls: &[Decl]) -> HashMap<Str
     args.iter()
         .zip(declared)
         .filter_map(|(arg, p)| match arg {
-            rask_ast::ty::TypeExpr::Named { path, args } if path.len() == 1 && args.is_empty() => {
+            rask_ast::ty::TypeExpr::Named { path, args, .. } if path.len() == 1 && args.is_empty() => {
                 Some((path[0].clone(), p.name.clone()))
             }
             _ => None,
@@ -1127,7 +1127,7 @@ mod tests {
                 args: args.into_iter().map(|e| CallArg {
                     name: None,
                     mode: ArgMode::Default,
-                    expr: e,
+                    expr: e, name_span: rask_ast::Span::new(0, 0)
                 }).collect(),
             },
             span: sp(),
@@ -1141,7 +1141,7 @@ mod tests {
                 object: Box::new(ident(obj)),
                 method: method.into(),
                 type_args: None,
-                args: vec![],
+                args: vec![], method_span: rask_ast::Span::new(0, 0)
             },
             span: sp(),
         }
@@ -1157,7 +1157,7 @@ mod tests {
                     kind: ExprKind::Field {
                         object: Box::new(ident(obj)),
                         field: field.into(),
-                        reflected: false, type_args: Vec::new(),
+                        reflected: false, type_args: Vec::new(), field_span: rask_ast::Span::new(0, 0)
                     },
                     span: sp(),
                 }),

@@ -93,7 +93,7 @@ pub fn cmd_run_project(path: &str, program_args: Vec<String>, opts: super::build
 /// Build a project directory and run its tests on `target`.
 /// Uses the full build pipeline (package resolution, build script, deps)
 /// but compiles with a test runner entry point instead of main().
-pub fn cmd_test_project(path: &str, filter: Option<String>, format: Format, target: TestTarget) {
+pub fn cmd_test_project(path: &str, filter: Option<String>, format: Format, target: TestTarget, update: bool) {
     // The claims run with every build (type.claims/R1), and a test run is one.
     if super::claims::check_package_claims(path, format, super::claims::ClaimsMode::Run) == super::claims::ClaimsOutcome::Failed {
         process::exit(1);
@@ -103,13 +103,15 @@ pub fn cmd_test_project(path: &str, filter: Option<String>, format: Format, targ
         Err(TestOutcome::Failed) => process::exit(1),
         Err(_) => return,
     };
-    let run_output = bin.output(path);
+    let run_output = bin.output(path, update);
 
     match run_output {
         Ok(out) => {
             forward_test_stderr(&out.stderr);
             let stdout = String::from_utf8_lossy(&out.stdout);
-            let complete = display_test_results(&stdout, path, format, bin.tests.len(), Some(&out.status));
+            let complete = display_test_results(
+                &stdout, path, format, bin.tests.len(), Some(&out.status), &bin.expect_texts, update,
+            );
             if !out.status.success() || !complete {
                 process::exit(test_exit_code(&out.status));
             }
@@ -187,10 +189,12 @@ pub fn build_package_test_binary(
         all_decls: root_decls,
     };
     let mut tests = Vec::new();
+    let mut sites = Vec::new();
     let output = rask_compiler::compile_package_with(
         &mut pkg_ctx,
         &config,
-        |decls, _| {
+        |decls, typed| {
+            sites = rask_compiler::runners::expect_text_sites(decls, typed, filter.as_deref());
             tests = rask_compiler::runners::extract_tests(decls, filter.as_deref());
         },
     );
@@ -219,7 +223,8 @@ pub fn build_package_test_binary(
     let input = rask_compiler::emit::BackEnd::of(&compiled);
     let link_opts = super::link::LinkOptions { sim: target == TestTarget::Sim, ..prepared.link_opts };
     let exec = make_test_exec(&input, &tests, target, &link_opts, None).ok_or(TestOutcome::Failed)?;
-    Ok(TestBinary { exec, tests, comptime_records: String::new(), comptime_count: 0 })
+    let expect_texts = super::expect_text::Sites::new(sites, pipeline_sources);
+    Ok(TestBinary { exec, tests, comptime_records: String::new(), comptime_count: 0, expect_texts })
 }
 
 /// How a test binary ended, when it ended badly — "signal 11 (SIGSEGV)" rather
@@ -334,10 +339,10 @@ fn finish_test_dir(format: Format, total: usize, failed: &[&String]) {
 }
 
 /// Run one file's tests on `target` (native or the interpreter).
-pub fn cmd_test_file(path: &str, filter: Option<String>, format: Format, target: TestTarget) {
+pub fn cmd_test_file(path: &str, filter: Option<String>, format: Format, target: TestTarget, update: bool) {
     // A named file with no tests is a mistake worth an exit code — see
     // `run_test_file`.
-    match run_test_file(path, filter.as_deref(), format, target, true) {
+    match run_test_file(path, filter.as_deref(), format, target, true, update) {
         TestOutcome::Passed => {}
         TestOutcome::Failed => process::exit(1),
         TestOutcome::Leaked => process::exit(RASK_LEAK_EXIT),
@@ -386,11 +391,12 @@ pub fn run_test_file(
     format: Format,
     target: TestTarget,
     require_tests: bool,
+    update: bool,
 ) -> TestOutcome {
     let path_owned = path.to_string();
     let filter_owned = filter.map(|s| s.to_string());
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run_test_file_inner(&path_owned, filter_owned.as_deref(), format, target, require_tests)
+        run_test_file_inner(&path_owned, filter_owned.as_deref(), format, target, require_tests, update)
     }));
     match result {
         Ok(outcome) => outcome,
@@ -410,16 +416,23 @@ pub struct TestBinary {
     /// Records for comptime tests, which already ran during compilation.
     pub comptime_records: String,
     pub comptime_count: usize,
+    /// The tests' `expect_text` calls.
+    pub expect_texts: super::expect_text::Sites,
 }
 
 impl TestBinary {
     /// Run every test, capturing what the run printed. `file` is argv[0].
-    pub fn output(&self, file: &str) -> std::io::Result<process::Output> {
+    /// `update` keeps an `expect_text` difference without failing its test,
+    /// for `rask test --update` to write in (std.testing/T23).
+    pub fn output(&self, file: &str, update: bool) -> std::io::Result<process::Output> {
+        let update_env = if update { "1" } else { "" };
         match &self.exec {
-            TestExec::Binary(path) => test_binary_command(path).output(),
-            TestExec::Interp(program) => {
-                rask_miri::output(program, &[file.to_string()], &[(RECORD_MARK_ENV, &record_mark())])
-            }
+            TestExec::Binary(path) => test_binary_command(path).env(UPDATE_ENV, update_env).output(),
+            TestExec::Interp(program) => rask_miri::output(
+                program,
+                &[file.to_string()],
+                &[(RECORD_MARK_ENV, record_mark()), (UPDATE_ENV, update_env)],
+            ),
         }
     }
 }
@@ -443,12 +456,13 @@ fn run_test_file_inner(
     format: Format,
     target: TestTarget,
     require_tests: bool,
+    update: bool,
 ) -> TestOutcome {
     let bin = match build_test_binary(path, filter, format, require_tests, target) {
         Ok(bin) => bin,
         Err(outcome) => return outcome,
     };
-    let run_output = bin.output(path);
+    let run_output = bin.output(path, update);
 
     match run_output {
         Ok(out) => {
@@ -457,6 +471,7 @@ fn run_test_file_inner(
             let all = format!("{}{stdout}", bin.comptime_records);
             let complete = display_test_results(
                 &all, path, format, bin.tests.len() + bin.comptime_count, Some(&out.status),
+                &bin.expect_texts, update,
             );
             let leaked = out.status.code() == Some(RASK_LEAK_EXIT);
             if complete && (out.status.success() || leaked) {
@@ -487,10 +502,12 @@ pub fn build_test_binary(
     let cfg = rask_compiler::CfgConfig::from_host("debug", vec![]);
     let config = crate::compiler_config(cfg.clone());
     let mut tests = Vec::new();
+    let mut sites = Vec::new();
     let mut comptime_records = String::new();
     let mut comptime_count = 0;
-    let output = rask_compiler::compile_file_with(path, &config, |decls, _| {
+    let output = rask_compiler::compile_file_with(path, &config, |decls, typed| {
         (comptime_records, comptime_count) = comptime_test_records(decls, filter);
+        sites = rask_compiler::runners::expect_text_sites(decls, typed, filter);
         tests = rask_compiler::runners::extract_tests(decls, filter);
     });
 
@@ -516,7 +533,8 @@ pub fn build_test_binary(
     if tests.is_empty() {
         // Comptime tests are already in — nothing to build or run for them.
         if comptime_count > 0 {
-            return Err(if display_test_results(&comptime_records, path, format, comptime_count, None) {
+            let none = super::expect_text::Sites::default();
+            return Err(if display_test_results(&comptime_records, path, format, comptime_count, None, &none, false) {
                 TestOutcome::Passed
             } else {
                 TestOutcome::Failed
@@ -541,7 +559,8 @@ pub fn build_test_binary(
     let input = rask_compiler::emit::BackEnd::of(&result);
     let link_opts = super::link::LinkOptions { sim: target == TestTarget::Sim, ..Default::default() };
     let exec = make_test_exec(&input, &tests, target, &link_opts, Some(path)).ok_or(TestOutcome::Failed)?;
-    Ok(TestBinary { exec, tests, comptime_records, comptime_count })
+    let expect_texts = super::expect_text::Sites::new(sites, source_files);
+    Ok(TestBinary { exec, tests, comptime_records, comptime_count, expect_texts })
 }
 
 /// Which backend a test run builds for.
@@ -636,7 +655,7 @@ pub(super) fn without_companion_modules(files: Vec<String>) -> Vec<String> {
 /// types in different files don't collide. Used when the directory has no
 /// `build.rk` manifest — i.e., it's a folder of standalone test files rather
 /// than a single multi-file package. Exits 1 if any file fails.
-pub fn cmd_test_files(dir: &str, filter: Option<String>, format: Format, target: TestTarget) {
+pub fn cmd_test_files(dir: &str, filter: Option<String>, format: Format, target: TestTarget, update: bool) {
     let dir_path = std::path::Path::new(dir);
     let files = without_companion_modules(crate::collect_rk_files(dir_path));
 
@@ -655,7 +674,7 @@ pub fn cmd_test_files(dir: &str, filter: Option<String>, format: Format, target:
 
     let failed: Vec<&String> = files
         .iter()
-        .filter(|file| !run_test_file(file, filter.as_deref(), format, target, false).tests_passed())
+        .filter(|file| !run_test_file(file, filter.as_deref(), format, target, false, update).tests_passed())
         .collect();
     finish_test_dir(format, files.len(), &failed);
 }
@@ -669,6 +688,7 @@ pub fn cmd_test_files(dir: &str, filter: Option<String>, format: Format, target:
 // its own result.
 
 const RECORD_MARK_ENV: &str = "RASK_TEST_RECORD_MARK";
+const UPDATE_ENV: &str = "RASK_TEST_UPDATE";
 
 pub(super) fn record_mark() -> &'static str {
     use std::hash::{BuildHasher, Hasher};
@@ -734,9 +754,37 @@ fn display_test_results(
     format: Format,
     expected: usize,
     death: Option<&process::ExitStatus>,
+    sites: &super::expect_text::Sites,
+    update: bool,
 ) -> bool {
-    let reported = stdout.lines().filter(|l| split_record(l).1.is_some()).count();
+    use super::expect_text::{parse_text_record, Text};
+    // A kept `expect_text` text is a record of its own, after its test's
+    // result; `texts_after[n]` are the ones after the nth result.
+    let mut results = 0;
+    let mut texts: Vec<Text> = Vec::new();
+    let mut texts_after: Vec<Vec<Text>> = vec![Vec::new()];
+    for record in stdout.lines().filter_map(|l| split_record(l).1) {
+        match parse_text_record(record) {
+            Some(text) => {
+                texts.push(text.clone());
+                if let Some(last) = texts_after.last_mut() {
+                    last.push(text);
+                }
+            }
+            None => {
+                results += 1;
+                texts_after.push(Vec::new());
+            }
+        }
+    }
+    let reported = results;
     let truncated = reported < expected;
+    // An unwritten call fails its test even when the run never reached it
+    // (T22). In a run that died partway, what it never reached is the
+    // crash's doing and already a failure.
+    let mut unreached = if truncated { Vec::new() } else { sites.unreached_unwritten(&texts) };
+    let (update_lines, updated) = if update { sites.update(&texts) } else { (Vec::new(), true) };
+    let ok = !truncated && unreached.is_empty() && updated;
 
     if format != Format::Human {
         // JSON mode: the records as they are, without their mark.
@@ -751,6 +799,16 @@ fn display_test_results(
                 (printed, None) => println!("{printed}"),
             }
         }
+        for site in &unreached {
+            println!(
+                "{{\"expect_text_unwritten\":\"{}\",\"test\":\"{}\"}}",
+                json_escape(&sites.place(site)),
+                json_escape(&site.test),
+            );
+        }
+        for line in &update_lines {
+            eprintln!("{line}");
+        }
         if truncated {
             eprintln!(
                 "{}: test run stopped after {} of {} tests — the binary {}",
@@ -758,7 +816,7 @@ fn display_test_results(
                 death.map_or_else(|| "died mid-run".to_string(), death_description),
             );
         }
-        return !truncated;
+        return ok;
     }
 
     println!("{} Testing {} {}\n", "===".dimmed(), output::file_path(path), "===".dimmed());
@@ -786,25 +844,40 @@ fn display_test_results(
         lines.clear();
     };
 
+    let mut result_index = 0;
     for line in stdout.lines() {
         let (printed, record) = split_record(line);
         if record.is_none() || !printed.is_empty() {
             pending_output.push(printed);
         }
         let Some(line) = record else { continue };
+        if super::expect_text::is_text_record(line) {
+            continue;
+        }
+        result_index += 1;
+        let kept = &texts_after[result_index];
 
         // The name is JSON-escaped on the way out, so it comes back escaped.
         // Unescaped nothing used to escape it either, and a test whose name
         // held a quote lost everything after it (#849).
         let name = unescape_json_str(parse_json_str(line, "name").unwrap_or("?"));
         let name = name.as_str();
-        let passed_val = line.contains("\"passed\":true");
+        // Unwritten calls of this test the run never reached: a pass is a
+        // failure after all.
+        let not_reached: Vec<_> = {
+            let (mine, rest): (Vec<_>, Vec<_>) = unreached.drain(..).partition(|s| s.test == name);
+            unreached = rest;
+            mine
+        };
+        let passed_val = line.contains("\"passed\":true") && not_reached.is_empty();
         let duration_ns = parse_json_i64(line, "duration_ns").unwrap_or(0);
         let duration = std::time::Duration::from_nanos(duration_ns as u64);
         total_duration += duration;
 
-        // Check for skipped tests
-        if let Some(reason) = parse_json_str(line, "skipped") {
+        // A skipped test is skipped, unless it has unwritten calls: those
+        // fail it whether reached or not (T22).
+        let skip_reason = parse_json_str(line, "skipped");
+        if let Some(reason) = skip_reason.filter(|_| not_reached.is_empty()) {
             skipped += 1;
             println!("  {} {} {}",
                 "SKIP".yellow(),
@@ -830,8 +903,21 @@ fn display_test_results(
                 name,
             );
             print_output(&mut pending_output);
-            if let Some(error) = parse_json_str(line, "error") {
+            if let Some(reason) = skip_reason {
+                println!("      {}", format!("skipped ({}), but not every expected text is written", format_test_error(reason)).red());
+            } else if let Some(error) = parse_json_str(line, "error") {
                 println!("      {}", format_test_error(error).red());
+            }
+            for text in kept {
+                sites.print_mismatch(text);
+            }
+            for site in &not_reached {
+                println!(
+                    "      {} {} {}",
+                    "expected text not written at".red(),
+                    output::file_path(&sites.place(site)),
+                    "(the run never reached it; `rask test --update` writes it once it does)".dimmed(),
+                );
             }
         }
     }
@@ -871,7 +957,13 @@ fn display_test_results(
             ).red(),
         );
     }
-    !truncated
+    if !update_lines.is_empty() {
+        println!();
+        for line in &update_lines {
+            println!("{line}");
+        }
+    }
+    ok
 }
 
 /// Escape a string for the one-line-per-test JSON the display layer parses.

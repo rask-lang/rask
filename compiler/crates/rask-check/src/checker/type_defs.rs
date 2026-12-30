@@ -403,7 +403,7 @@ impl TypedProgram {
                     .iter()
                     .map(|p| match p {
                         PlacedArg::Written(i) => written[*i].clone(),
-                        PlacedArg::Default(expr) => CallArg { name: None, mode: ArgMode::Default, expr: expr.clone() },
+                        PlacedArg::Default(expr) => CallArg { name: None, mode: ArgMode::Default, expr: expr.clone(), name_span: rask_ast::Span::new(0, 0) },
                     })
                     .collect();
                 if let Some(hoist) = self.hoists.get(&e.id) {
@@ -452,7 +452,7 @@ impl TypedProgram {
                     object: Box::new(value),
                     method: "as_sequence".to_string(),
                     type_args: None,
-                    args: Vec::new(),
+                    args: Vec::new(), method_span: rask_ast::Span::new(0, 0)
                 };
             }
         }
@@ -491,6 +491,7 @@ impl TypedProgram {
 
         let mut derived = std::mem::take(&mut self.derived_decls);
         rask_ast::rewrite::rewrite_decls(&mut derived, &mut Calls(&self.wrapper_calls, &self.copied_clones));
+        self.derived_ids.extend(derived.iter().map(|d| d.id));
         decls.extend(derived);
     }
 }
@@ -578,8 +579,8 @@ impl rask_ast::rewrite::Rewrite for Calls<'_> {
             e.kind = old;
             return;
         };
-        let mut call_args = vec![CallArg { name: None, mode: ArgMode::Default, expr: *object }];
-        call_args.extend(args.drain(..).map(|a| CallArg { name: None, mode: ArgMode::Default, expr: a.expr }));
+        let mut call_args = vec![CallArg { name: None, mode: ArgMode::Default, expr: *object, name_span: rask_ast::Span::new(0, 0) }];
+        call_args.extend(args.drain(..).map(|a| CallArg { name: None, mode: ArgMode::Default, expr: a.expr, name_span: rask_ast::Span::new(0, 0) }));
         e.kind = ExprKind::Call {
             func: Box::new(Expr { id: *callee, kind: ExprKind::Ident(name.clone()), span: e.span }),
             args: call_args,
@@ -645,6 +646,8 @@ pub struct TypedProgram {
     pub pattern_bindings: HashMap<NodeId, std::ops::Range<u32>>,
     /// `ResolvedProgram::statement_symbols`.
     pub statement_symbols: HashMap<NodeId, SymbolId>,
+    /// `ResolvedProgram::decl_symbols`.
+    pub decl_symbols: HashMap<NodeId, SymbolId>,
     /// Type table with all type definitions.
     pub types: TypeTable,
     /// Computed type for each expression node.
@@ -656,6 +659,11 @@ pub struct TypedProgram {
     /// expression's NodeId. The single source of truth for dispatch — lowering
     /// and the hidden-param pass read this instead of mangling type names.
     pub call_targets: HashMap<NodeId, Callee>,
+    /// A method call on a type parameter or an `any` box: the interface
+    /// whose declaration the call names. No body is known there
+    /// (`Callee::Method::body` is `None`), so this is what a tool asking
+    /// "which method does this call" goes by.
+    pub interface_calls: HashMap<NodeId, TypeId>,
     /// A stdlib module's function named as a value rather than called
     /// (`exists` after `import fs.exists`, or `fs.exists`): the name's node →
     /// the function. Its type arguments, when it has any, are in
@@ -885,6 +893,9 @@ pub struct TypedProgram {
     /// Declarations the checker wrote and checked (`checker/derive.rs`).
     /// `attach_derived` moves them into the program.
     pub derived_decls: Vec<rask_ast::decl::Decl>,
+    /// The ids of those declarations once they're in the program: nobody
+    /// wrote them, so tools listing the source leave them out.
+    pub derived_ids: std::collections::HashSet<NodeId>,
     /// Template copies (`rask-template`): each copy's function, by id, with
     /// the template's function id and the instance's type arguments. Set by
     /// the driver once the last round is checked.
@@ -932,20 +943,22 @@ fn struct_shorthands(
             if !self.0.contains(&p.id) {
                 return;
             }
-            let PatternKind::Constructor { name, fields, as_type } = &p.kind else { return };
+            let PatternKind::Constructor { name, fields, as_type, name_span } = &p.kind else { return };
+            let name_span = *name_span;
             let fields = fields
                 .iter()
                 .filter_map(|f| match (&f.kind, f.as_field_rename()) {
-                    (PatternKind::Ident(n), _) => Some((n.clone(), f.clone())),
-                    (_, Some((field, b))) => Some((
+                    (PatternKind::Ident(n), _) => Some((n.clone(), f.span, f.clone())),
+                    (_, Some((field, field_span, b, b_span))) => Some((
                         field.to_string(),
-                        Pattern::new(f.id, PatternKind::Ident(b.to_string()), f.span),
+                        field_span,
+                        Pattern::new(f.id, PatternKind::Ident(b.to_string()), b_span),
                     )),
                     _ => None,
                 })
                 .collect();
             let name = as_type.clone().unwrap_or_else(|| name.clone());
-            p.kind = PatternKind::Struct { name, fields, rest: false };
+            p.kind = PatternKind::Struct { name, fields, rest: false, name_span };
         }
     }
 

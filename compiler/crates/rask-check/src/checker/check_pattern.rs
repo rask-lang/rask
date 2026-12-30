@@ -11,7 +11,7 @@ use super::inference::TypeConstraint;
 use super::parse_type::resolve_type_expr;
 use rask_ast::ty::TypeExpr;
 use rask_types::TypeDef;
-use super::type_table::TypeTable;
+use super::type_table::{TypeTable, WrittenType};
 use super::TypeChecker;
 
 use rask_types::{GenericArg, Type};
@@ -154,7 +154,7 @@ impl TypeChecker {
         ty: &TypeExpr,
     ) -> Option<(rask_types::TypeId, String, Type)> {
         let Type::Result { ok, err } = resolved else { return None };
-        let TypeExpr::Named { path, args } = ty else { return None };
+        let TypeExpr::Named { path, args, .. } = ty else { return None };
         let ([enum_name, variant_name], true) = (path.as_slice(), args.is_empty()) else {
             return None;
         };
@@ -288,7 +288,7 @@ impl TypeChecker {
             // A bare `x` binds field `x`; `x as px` binds it as `px`.
             let (field_name, bound) = match (&field.kind, field.as_field_rename()) {
                 (PatternKind::Ident(n), _) => (n.as_str(), n.as_str()),
-                (_, Some(rename)) => rename,
+                (_, Some((field, _, bound, _))) => (field, bound),
                 _ => {
                     self.errors.push(TypeError::StructPatternByPosition {
                         name: name.to_string(),
@@ -357,10 +357,10 @@ impl TypeChecker {
                 .iter()
                 .filter_map(|f| match &f.kind {
                     PatternKind::Ident(n) => Some(n.clone()),
-                    _ => f.as_field_rename().map(|(field, _)| field.to_string()),
+                    _ => f.as_field_rename().map(|(field, ..)| field.to_string()),
                 })
                 .collect(),
-            PatternKind::Struct { fields, .. } => fields.iter().map(|(f, _)| f.clone()).collect(),
+            PatternKind::Struct { fields, .. } => fields.iter().map(|(f, _, _)| f.clone()).collect(),
             _ => Vec::new(),
         };
         let bound: Vec<String> = pattern.bound_names().into_iter().map(str::to_string).collect();
@@ -757,7 +757,7 @@ impl TypeChecker {
                         // A branch that hasn't resolved yet can't be compared
                         // against; the deferred check settles it later.
                         let branches = two_branch_leaves(&self.ctx, &self.types, &resolved);
-                        if branches.iter().any(|b| matches!(b, Type::Var(_))) {
+                        if branches.iter().any(|b| super::unify::open_branch_could_be(b, &candidate)) {
                             self.ctx.add_constraint(TypeConstraint::TypePatternMatches {
                                 scrutinee: scrutinee_ty.clone(),
                                 narrow_ty: candidate,
@@ -844,7 +844,7 @@ impl TypeChecker {
                 vec![]
             }
 
-            PatternKind::Constructor { name, fields, as_type } => {
+            PatternKind::Constructor { name, fields, as_type, .. } => {
                 // OPT2/ER2: reject `Ok(v)` / `Err(e)` / `Some(v)` / `None(..)`
                 // when the scrutinee is Result/Option. User enums with these
                 // variant names (e.g. simple_grep.rk's `GrepResult`) are fine.
@@ -868,7 +868,7 @@ impl TypeChecker {
                 self.check_constructor_pattern(pattern.id, name, None, fields, scrutinee_ty, span)
             }
 
-            PatternKind::Struct { name, fields, .. } => {
+            PatternKind::Struct { name, fields, name_span, .. } => {
                 // A struct-shaped *enum variant* — `Outer.Named { code, kind }`.
                 // The name isn't a type, so the struct lookup below missed it and
                 // every field got a fresh variable: `kind` had no type at all,
@@ -901,7 +901,7 @@ impl TypeChecker {
                         (params, args)
                     });
                     let mut bindings = vec![];
-                    for (field_name, field_pattern) in fields {
+                    for (field_name, _, field_pattern) in fields {
                         let field_ty = match variant_fields.iter().find(|(n, _)| n == field_name) {
                             Some((_, ty)) => match &subst_args {
                                 Some((params, args)) if !params.is_empty() => {
@@ -933,6 +933,7 @@ impl TypeChecker {
                 }
                 // Look up the struct type
                 if let Some(type_id) = self.types.get_type_id(name) {
+                    self.types.note_written(rask_ast::WrittenAt(*name_span), WrittenType::Decl(type_id));
                     // A generic struct is `Generic { base, args }`, its
                     // arguments the scrutinee's own when it says them. A bare
                     // `Named` constraint made `Pair(first: "a", second)` against
@@ -984,14 +985,14 @@ impl TypeChecker {
                     // `..`. `let Acct(bal, name) = a` read the private
                     // balance anywhere.
                     let inside = self.inside_type();
-                    for (field_name, _) in fields {
+                    for (field_name, _, _) in fields {
                         if let Some(e) = self.field_not_visible(type_id, field_name, inside, span) {
                             self.errors.push(e);
                         }
                     }
                     let mut bindings = vec![];
                     if let Some(struct_fields) = struct_fields {
-                        for (field_name, field_pattern) in fields {
+                        for (field_name, _, field_pattern) in fields {
                             let field_ty = struct_fields
                                 .iter()
                                 .find(|(n, _)| n == field_name)
@@ -1014,7 +1015,7 @@ impl TypeChecker {
                     bindings
                 } else {
                     let mut bindings = vec![];
-                    for (_, field_pattern) in fields {
+                    for (_, _, field_pattern) in fields {
                         let fresh = self.ctx.fresh_var();
                         bindings.extend(self.check_pattern(field_pattern, &fresh, span));
                     }
@@ -1110,7 +1111,7 @@ impl TypeChecker {
                 // what tells a flat `T? or E`'s branches apart.
                 let variant_hit = match self.branch_variant_payload(&resolved, ty) {
                     None if matches!(resolved, Type::Var(_))
-                        && matches!(ty, TypeExpr::Named { path, args } if path.len() == 2 && args.is_empty()) =>
+                        && matches!(ty, TypeExpr::Named { path, args, .. } if path.len() == 2 && args.is_empty()) =>
                     {
                         self.solve_constraints();
                         let settled = self.settle_number(scrutinee_ty);
@@ -1167,9 +1168,11 @@ impl TypeChecker {
                         }
                         // A branch that hasn't resolved yet can't be compared
                         // against. Defer — by then it's either a match or a
-                        // real error, and the message can name the type.
+                        // real error, and the message can name the type. A
+                        // branch only partly open, `Vec<?T>`, counts when it
+                        // could still become the pattern's type (#2719).
                         if !branches.contains(&narrow_ty)
-                            && branches.iter().any(|b| matches!(b, Type::Var(_)))
+                            && branches.iter().any(|b| super::unify::open_branch_could_be(b, &narrow_ty))
                         {
                             bound = binding.as_ref().filter(|_| bare_generic).map(|_| self.ctx.fresh_var());
                             self.ctx.add_constraint(TypeConstraint::TypePatternMatches {

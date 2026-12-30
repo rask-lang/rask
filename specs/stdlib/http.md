@@ -174,7 +174,8 @@ let resp = try client.get("http://api.example.com/users")
 |------|-------------|
 | **S1: HttpServer** | `http.listen(addr)` returns an `HttpServer` — a TCP listener that parses HTTP/1.1. Linear resource — must close. Free function, parallel to `net.tcp_listen` |
 | **S2: Responder** | Linear handle for sending exactly one response per request. Compiler guarantees every accepted request gets a response |
-| **S3: Accept loop** | Server yields `(Request, Responder)` pairs. Spawn tasks for concurrent handling |
+| **S3: Accept loop** | Server yields `(Request, Responder)` pairs. Spawn tasks for concurrent handling. `accept` reads the whole request before it returns, within the read limit (S5) |
+| **S5: Read limit** | A request must arrive within the server's read limit, counted from the accepted connection. Every server starts at 30 seconds; `with_read_timeout(t)` changes it and `with_read_timeout(none)` waits as long as the client takes. A client past the limit gets `408 Request Timeout` and the connection closes; `accept` then fails with `HttpError.Timeout` |
 
 <!-- surface -->
 ```rask
@@ -188,6 +189,7 @@ struct HttpServer { }
 extend HttpServer {
     func accept(self) -> (Request, Responder) or HttpError
     func local_addr(self) -> string
+    func with_read_timeout(take self, timeout: Duration?) -> HttpServer
     func close(take self) -> void or IoError
 }
 
@@ -224,7 +226,7 @@ func main() -> void or Error {
 
 | Rule | Description |
 |------|-------------|
-| **S4: serve** | `http.serve(addr, handler)` — one-line server for simple cases, the same as `http.listen(addr)` then `server.serve(handler)`. The method form serves a server already bound, so one that listened on port `0` can read `local_addr()` before serving; binding again from the address alone leaves a gap where another process can take the port. Spawns a green task per request, each with its own `.clone()` of `handler` (`mem.closures/CV2`), so a handler that writes what it carried is an error at the call (`conc.async/B4`): state shared across requests is a `Shared<T>`. The clone copies what the handler carried, so large read-only state goes in a `Shared` too, which clones as a reference. Requires `using Multitasking`. A failed `listen` is returned as is; a failed `accept` drops that connection and serving goes on, except a cancel (`conc.async/CN3`), which ends `serve` with `HttpError.Io(IoError.Cancelled)` after closing the listener |
+| **S4: serve** | `http.serve(addr, handler)` — one-line server for simple cases, the same as `http.listen(addr)` then `server.serve(handler)`. The method form serves a server already bound, so one that listened on port `0` can read `local_addr()` before serving; binding again from the address alone leaves a gap where another process can take the port. Spawns a green task per connection, which reads the request (within S5's limit) and then calls the handler, so a client that is slow to send holds up only its own task. Each task gets its own `.clone()` of `handler` (`mem.closures/CV2`), so a handler that writes what it carried is an error at the call (`conc.async/B4`): state shared across requests is a `Shared<T>`. The clone copies what the handler carried, so large read-only state goes in a `Shared` too, which clones as a reference. Requires `using Multitasking`. A failed `listen` is returned as is; a failed `accept` drops that connection and serving goes on, except a cancel (`conc.async/CN3`), which ends `serve` with `HttpError.Io(IoError.Cancelled)` after closing the listener |
 
 <!-- surface -->
 ```rask
@@ -325,6 +327,7 @@ WHY: Could not establish TCP connection to the remote host.
 | Server slower than `with_timeout` | `HttpError.Timeout`, whichever step it was on | C5 |
 | No `with_timeout` call, or a module function | `HttpError.Timeout` after 30 seconds | C5 |
 | Malformed HTTP response | `HttpError.InvalidResponse` | C1 |
+| Client sends no request, or too slowly | `408 Request Timeout` and the connection closes, after the read limit (30 seconds unless `with_read_timeout` says otherwise); `accept` fails with `HttpError.Timeout`, `serve` goes on | S5 |
 | Server accept on closed server | `HttpError.Io(IoError.Other("server closed"))` | S1 |
 | Request with no Content-Type | Header absent, body sent as-is | T1 |
 
@@ -341,6 +344,8 @@ WHY: Could not establish TCP connection to the remote host.
 **C5 (whole-request timeout):** I made the limit cover the whole exchange, not each socket wait. A per-wait limit lets a server that sends one byte every few seconds hold a request forever, and "this call returns within 30 seconds" is what a caller actually wants. Underneath, each read and write is given whatever is left of the deadline (std.net/N11). The 30-second default is the same for `http.get` and `HttpClient.new()`: adding a header by switching to a client shouldn't quietly take the limit away.
 
 **C1 (shared internal client):** Module-level functions (`http.get`, etc.) reuse a shared internal client for connection pooling. Without this, every call does a fresh TCP handshake. Use `HttpClient.new()` when you need isolation or custom settings.
+
+**S5 (read limit):** One client that connects and sends nothing used to stall `serve` for good: the accept loop sat in that client's read and every other connection waited behind it (#2727). Reading in the connection's own task fixes the stall, but without a limit each silent client still holds a task and a descriptor forever, so the limit is there too. 30 seconds matches the client's C5 default. The manual `accept` loop reads before it returns, so the limit is what keeps one silent client from holding it up for longer than that.
 
 **S4 (serve):** Covers the common pattern of "listen, accept in a loop, spawn a task per request." Three lines instead of ten. For anything more complex (graceful shutdown, connection limits), use `http.listen` and the accept loop directly.
 
