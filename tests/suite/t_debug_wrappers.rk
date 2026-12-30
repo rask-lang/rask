@@ -236,3 +236,26 @@ test "G6 — a link to a node that reads as a field renders as that field" {
     assert "{HoldsNamed(n: a):debug}" == "HoldsNamed(n: \"na\")"
     assert "{Vec.from([a]):debug}" == "[\"na\"]"
 }
+
+struct Ss {
+    v: bool
+    kids: Vec<i64>
+}
+
+struct Gg<T> {
+    flag: bool
+    item: T
+    n: i64
+}
+
+enum Ev {
+    Hit(ok: bool, who: string, n: i64)
+}
+
+test "fields print in the order the type declares them (#2922)" {
+    assert "{Ss(v: true, kids: Vec.new()):debug}" == "Ss(v: true, kids: [])"
+    let g = Gg(flag: false, item: "x", n: 3)
+    assert "{g:debug}" == "Gg(flag: false, item: \"x\", n: 3)"
+    let e = Ev.Hit(ok: true, who: "a", n: 2)
+    assert "{e:debug}" == "Ev.Hit(ok: true, who: \"a\", n: 2)"
+}

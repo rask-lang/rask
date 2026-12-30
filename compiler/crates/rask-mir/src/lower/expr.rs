@@ -11675,8 +11675,16 @@ impl<'a> MirLowerer<'a> {
                 let instantiated = decl.and_then(|d| self.struct_fields_of(d));
                 let mut parts: Vec<MirOperand> = Vec::new();
                 parts.push(lit(self, &format!("{}(", name)));
-                for (i, f) in layout.fields.iter().enumerate() {
-                    if i > 0 {
+                // Declaration order, read from each field's layout slot:
+                // `@layout(Rask)` sorts the slots by alignment (#2922).
+                let ordered: Vec<(usize, rask_layout::FieldLayout)> = layout
+                    .fields_in_declaration_order()
+                    .into_iter()
+                    .map(|(i, f)| (i, f.clone()))
+                    .collect();
+                for (n, (i, f)) in ordered.iter().enumerate() {
+                    let i = *i;
+                    if n > 0 {
                         parts.push(lit(self, ", "));
                     }
                     parts.push(lit(self, &format!("{}: ", f.name)));
