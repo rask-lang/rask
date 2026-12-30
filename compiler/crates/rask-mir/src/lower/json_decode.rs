@@ -280,10 +280,22 @@ impl<'a> MirLowerer<'a> {
                 return Some(shape);
             }
         }
+        // A type met again inside its own shape points back at it, through a
+        // back-reference made empty and pointed at the shape once that exists.
+        // Only the two routes below can come back to the type they started
+        // from without a struct or enum in between (which has a guard of its
+        // own); built again instead, the compiler never stopped (#3112).
+        let key = self.ctx.type_defs.resolve_type_names(ty);
+        if let Some(at) = self.json_shapes_open.iter().position(|(k, _)| *k == key) {
+            let back = self.emit_shape_call("rask_json_shape_ref", vec![MirOperand::Constant(MirConst::Int(0))]);
+            self.json_shapes_open[at].1.push(back);
+            return Some(back);
+        }
+
         // A type with its own `decode` is read as its wire type and handed to
-        // that (std.encoding/E12b).
-        if let Some(shape) = self.emit_custom_decode_shape(ty, purpose) {
-            return shape;
+        // that (std.encoding/E12b). The wire type may hold the type.
+        if self.custom_decode_of(ty).is_some() {
+            return self.shape_open(key, |this| this.emit_custom_decode_shape(ty, purpose).flatten());
         }
         if purpose == ShapeFor::Claims {
             if let Some(shape) = self.emit_claim_only_shape(ty) {
@@ -292,30 +304,9 @@ impl<'a> MirLowerer<'a> {
         }
 
         // A newtype is what it wraps' bytes, and is read as that (`type Ids =
-        // u64` from `5`). One that holds itself (`type Tree = Vec<Tree>`)
-        // points back at its own shape where it meets itself again; built
-        // again instead, the compiler never stopped (#3112). Its shape is a
-        // Vec's or Map's, made after its element's, so the back-reference is
-        // made empty and pointed at the shape once that exists.
+        // u64` from `5`). What it wraps may hold it (`type Tree = Vec<Tree>`).
         if let Some(wraps) = self.ctx.type_defs.newtype_wraps(ty) {
-            let key = self.ctx.type_defs.resolve_type_names(ty);
-            if let Some(at) = self.json_newtype_shapes.iter().position(|(k, _)| *k == key) {
-                let back = self.emit_shape_call("rask_json_shape_ref", vec![MirOperand::Constant(MirConst::Int(0))]);
-                self.json_newtype_shapes[at].1.push(back);
-                return Some(back);
-            }
-            self.json_newtype_shapes.push((key, Vec::new()));
-            let shape = self.emit_shape_for(&wraps, purpose);
-            let backs = self.json_newtype_shapes.pop().map(|(_, backs)| backs).unwrap_or_default();
-            let shape = shape?;
-            for back in backs {
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
-                    dst: None,
-                    func: FunctionRef::reading("rask_json_shape_ref_bind"),
-                    args: vec![MirOperand::Local(back), MirOperand::Local(shape)],
-                }));
-            }
-            return Some(shape);
+            return self.shape_open(key, |this| this.emit_shape_for(&wraps, purpose));
         }
 
         // `T?`: its size and where its payload sits.
@@ -612,13 +603,38 @@ impl<'a> MirLowerer<'a> {
         Some(text)
     }
 
+    /// `build` the shape of the type `key` names, with `key` open, then point
+    /// the back-references made to it meanwhile at what was built.
+    fn shape_open(
+        &mut self,
+        key: Type,
+        build: impl FnOnce(&mut Self) -> Option<crate::LocalId>,
+    ) -> Option<crate::LocalId> {
+        self.json_shapes_open.push((key, Vec::new()));
+        let shape = build(self);
+        let backs = self.json_shapes_open.pop().map(|(_, backs)| backs).unwrap_or_default();
+        let shape = shape?;
+        for back in backs {
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: None,
+                func: FunctionRef::reading("rask_json_shape_ref_bind"),
+                args: vec![MirOperand::Local(back), MirOperand::Local(shape)],
+            }));
+        }
+        Some(shape)
+    }
+
+    fn custom_decode_of(&self, ty: &Type) -> Option<&rask_mono::CustomDecodeFn> {
+        let Type::Named(id) = ty else { return None };
+        self.ctx.custom_decodes.get(id)
+    }
+
     /// A type that decodes through its own `decode` (std.encoding/E12b): the
     /// wire type's shape, and a function the decoder calls with the wire value
     /// and the slot to fill. `None` for any other type; `Some(None)` when the
     /// type has one but its wire type has no shape.
     fn emit_custom_decode_shape(&mut self, ty: &Type, purpose: ShapeFor) -> Option<Option<crate::LocalId>> {
-        let Type::Named(id) = ty else { return None };
-        let custom = self.ctx.custom_decodes.get(id)?.clone();
+        let custom = self.custom_decode_of(ty)?.clone();
         let Some(wire_shape) = self.emit_shape_for(&custom.wire, purpose) else { return Some(None) };
         let ty_mir = self.ctx.type_to_mir(ty);
         let wire_mir = self.ctx.type_to_mir(&custom.wire);
