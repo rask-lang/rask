@@ -139,6 +139,21 @@ func written_over_at_an_index() {
     println("{a.fd}")
 }
 
+func popped_after_a_swap() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 9))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut cur = v
+    mut spare: Vec<Rack<Conn>> = Vec.new()
+    let tmp = cur
+    cur = spare
+    spare = tmp
+    spare.pop()
+    // ERROR: the pop on `spare` frees `r` [E0328]
+    println("{a.fd} {cur.len()}")
+}
+
 func main() {
     copy_given_another_vector()
     copied_on_one_path()
@@ -148,4 +163,5 @@ func main() {
     popped_in_a_closure()
     popped_from_an_inner_vector()
     written_over_at_an_index()
+    popped_after_a_swap()
 }

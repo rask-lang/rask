@@ -949,13 +949,18 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                     })
             })
     };
-    let escaped_but = |on: Spot, moved: Option<(usize, usize)>| -> bool {
+    // `after`, when given, is where the variable got the vector asked
+    // about: what ran surely before it worked on the one it held before.
+    let escaped_since = |on: Spot, moved: Option<(usize, usize)>, after: Option<(usize, usize)>| -> bool {
         let rooted = |l: LocalId| spot(l).at.overlaps(on.at);
         let is_vec = vec_calls.iter().any(|&(c, _, _)| c.same(on));
         is_vec
             && func.blocks.iter().enumerate().any(|(bi, b)| {
                 b.statements.iter().enumerate().any(|(si, st)| {
-                    if moved == Some((bi, si)) || !uses::stmt_uses(st).into_iter().any(rooted) {
+                    if moved == Some((bi, si))
+                        || after.is_some_and(|a| surely_before((bi, si), a))
+                        || !uses::stmt_uses(st).into_iter().any(rooted)
+                    {
                         return false;
                     }
                     match &st.kind {
@@ -1003,6 +1008,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 })
             })
     };
+    let escaped_but = |on: Spot, moved: Option<(usize, usize)>| escaped_since(on, moved, None);
     let escaped = |on: Spot| escaped_but(on, None);
     // A rack taken back out stays out only while what took it is left
     // alone until the take: `v.push(unwrap(back))` puts it back in.
@@ -1208,15 +1214,55 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         // The vectors the one taken from may be through copies the spot
         // doesn't follow: a rack put in one of them before it was copied
         // out may be the element taken.
-        let copied: Vec<(LocalId, (usize, usize))> = match &func.blocks[taken.0].statements[taken.1].kind {
+        let recv_var = match &func.blocks[taken.0].statements[taken.1].kind {
             MirStmtKind::Call { args, .. } if recv.exact() => match args.first().and_then(uses::operand_local).map(|r| frame.place(r)) {
-                Some(p) if !p.dynamic => held_from(p.root, taken),
-                _ => Vec::new(),
+                Some(p) if !p.dynamic => Some(p.root),
+                _ => None,
             },
-            _ => Vec::new(),
+            _ => None,
         };
-        let through_copy = |c: Spot, put: (usize, usize)| {
-            c.exact() && copied.iter().any(|&(u, read)| c.same(Spot { at: Region { root: known.root(u), ..recv.at }, ..recv }) && reaches(put, read))
+        let copied: Vec<(LocalId, (usize, usize))> = recv_var.map_or_else(Vec::new, |v| held_from(v, taken));
+        // Where the receiver's own variable got the vector it holds, when
+        // one write surely did: what ran on the variable before that ran
+        // on another vector (`cur = spare`, then `spare = tmp`).
+        let got_at = match recv_var.and_then(|v| defs_of.get(&v)).map(Vec::as_slice) {
+            Some(defs) => {
+                let mut own = copied.iter().filter(|&&(_, d)| defs.contains(&d));
+                match (own.next(), own.next()) {
+                    (Some(&(_, d)), None) if surely_before(d, taken) => Some(d),
+                    _ => None,
+                }
+            }
+            None => None,
+        };
+        // Where the copy a rack put at `put` reached the receiver through
+        // was read, when there is one.
+        let copy_read = |c: Spot, put: (usize, usize)| {
+            if !c.exact() {
+                return None;
+            }
+            copied.iter().find(|&&(u, read)| c.same(Spot { at: Region { root: known.root(u), ..recv.at }, ..recv }) && reaches(put, read)).map(|&(_, read)| read)
+        };
+        let through_copy = |c: Spot, put: (usize, usize)| copy_read(c, put).is_some();
+        // Does the pop at `taken` surely take a rack pushed under the
+        // receiver's own name after the copy read at `read`? Pushes that
+        // each surely run once outnumber every pop in between, and
+        // nothing else reaches the vector: `mut w = v`, `w.push(x)`,
+        // `w.pop()` takes `x`.
+        let newer_on_top = |read: (usize, usize)| -> bool {
+            if !matches!(step_at(recv, taken), VecStep::Pop) || reaches(taken, taken) || escaped_since(recv, None, got_at) {
+                return false;
+            }
+            let (mut pushes, mut pops) = (0, 0);
+            for (p, step) in between(recv, read, taken) {
+                match step {
+                    VecStep::Read => {}
+                    VecStep::Push if surely_before(p, taken) && !reaches(p, p) && surely_before(read, p) => pushes += 1,
+                    VecStep::Pop if !reaches(p, p) => pops += 1,
+                    _ => return false,
+                }
+            }
+            pushes > pops
         };
         // How the rack `r` sits in `recv` while the element is taken: at
         // this index or key for sure, or maybe. Through what holds it too:
@@ -1248,6 +1294,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                     let held = holders.get(&v).or_else(|| holders.get(&came_from(v))).copied()?;
                     // Which vector a copy holds isn't followed: the rack may be taken.
                     if !c.same(recv) {
+                        if copy_read(c, put).is_some_and(newer_on_top) {
+                            return None;
+                        }
                         return Some(both_sure(held, LinkLoss::ElementFreed));
                     }
                     let how = match (c.nested, recv.nested) {
