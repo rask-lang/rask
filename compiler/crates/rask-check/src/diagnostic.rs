@@ -3027,7 +3027,7 @@ impl ToDiagnostic for crate::TypeError {
 
             BinaryMethodClash { ty, method, first, span } => {
                 Diagnostic::error(format!("`{}` is `@binary`, so it already has `{}`", ty, method))
-                    .with_code("E1034")
+                    .with_code("E1039")
                     .with_primary(*span, "defined again here")
                     .with_secondary(*first, format!("`@binary` writes `{}` from the fields", method))
                     .with_fix(format!("rename this method, or drop it and use the generated `{}`", method))

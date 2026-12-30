@@ -12,7 +12,7 @@ struct Pkt {
 }
 
 extend Pkt {
-    // ERROR: `@binary` already wrote this one [E1034]
+    // ERROR: `@binary` already wrote this one [E1039]
     func build_into(self, buffer: Vec<u8>) -> usize {
         return 5
     }
