@@ -2120,7 +2120,7 @@ impl TypeChecker {
                         && matches!(resolved_err, Type::Var(_))
                         && resolved_ret != resolved_ok
                     {
-                        self.inferred_errors.push(resolved_ret);
+                        self.inferred_errors.push((resolved_ret, span));
                         if let (CoercionSite::Return, Some(node)) = (site, value_node) {
                             self.err_returns.insert(node);
                         }

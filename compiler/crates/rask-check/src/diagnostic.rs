@@ -1197,11 +1197,23 @@ impl ToDiagnostic for crate::TypeError {
             }
 
             TryAbsenceIntoResult { return_ty, span } => {
-                Diagnostic::error("`try` here would propagate `none`, and this function has no absent branch")
+                let diag = Diagnostic::error("`try` here would propagate `none`, and this function has no absent branch")
                     .with_code("E0399")
-                    .with_primary(*span, "`none` has nowhere to go")
-                    .with_note(format!("this function returns `{}`", return_ty))
-                    .with_fix("name the error instead: `x ?? return <error>`")
+                    .with_primary(*span, "`none` has nowhere to go");
+                // An inferred error union left with nothing in it shows as
+                // `<error>`: the note would only confuse.
+                let diag = match return_ty {
+                    crate::Type::Result { err, .. } if **err == crate::Type::Error => diag,
+                    _ => diag.with_note(format!("this function returns `{}`", return_ty)),
+                };
+                // A `void or E` function can also just stop.
+                let fix = match return_ty {
+                    crate::Type::Result { ok, .. } if **ok == crate::Type::Unit => {
+                        "stop here instead: `x ?? return`, or name the error: `x ?? return <error>`"
+                    }
+                    _ => "name the error instead: `x ?? return <error>`",
+                };
+                diag.with_fix(fix)
                     .with_why("bare `try` sends the operand's other branch out unchanged, so it has to fit the return — an absence doesn't fit an error branch [type.errors/ER47]")
             }
 

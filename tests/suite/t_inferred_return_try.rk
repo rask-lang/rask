@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A private function with no `->` whose body only propagates is `void or E`,
+// E collected from its `try`s (GC7). Its return was inferred only when the
+// body had a `return <value>`, so `func validate(n) { try positive(n) }` was a
+// plain `void` function and its `try` was E0316 (#2728).
+
+struct Bad {
+    n: i64
+}
+
+extend Bad {
+    func message(self) -> string {
+        return "bad {self.n}"
+    }
+}
+
+func positive(n: i64) -> void or Bad {
+    if n <= 0 {
+        return Bad(n: n)
+    }
+}
+
+func validate(n: i64) {
+    try positive(n)
+}
+
+func validate_untyped(n) {
+    try positive(n)
+}
+
+// The handler takes the block's errors, so nothing leaves: plain `void`.
+func handled(n: i64) {
+    try {
+        try positive(n)
+    } catch _ => {}
+}
+
+func first(v: Vec<i64>) {
+    let x = try v.get(0)
+    return x
+}
+
+test "a body that only propagates is void or E" {
+    assert !(validate(1) is Bad)
+    match validate(-3) {
+        Bad as b => assert b.n == -3
+        _ => assert false
+    }
+    assert !(validate_untyped(2) is Bad)
+    assert validate_untyped(0) is Bad
+}
+
+test "a handled block leaves nothing to propagate" {
+    handled(-1)
+    handled(1)
+}
+
+test "try on an optional with a returned value is T?" {
+    assert first(Vec.from([7])) == 7
+    assert first(Vec.new()) == none
+}

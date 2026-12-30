@@ -695,10 +695,7 @@ impl TypeChecker {
                 // anything to infer. `todo()` leaves the function for certain
                 // and says nothing, so a `func record(…) { todo() }` got a
                 // fresh variable for its return that nothing ever solved.
-                let has_inferred_return = (f.ret_ty.is_none()
-                    && !f.is_pub
-                    && Self::body_returns_a_value(&f.body))
-                    || has_inferred_error;
+                let has_inferred_return = self.return_is_inferred(f) || has_inferred_error;
                 if !has_inferred_params && !has_inferred_return {
                     continue;
                 }
@@ -733,8 +730,7 @@ impl TypeChecker {
             Some(TypeExpr::Result { ok, err }) if err.is_name("_") => Some(ok.as_ref()),
             _ => None,
         };
-        let has_inferred_return =
-            f.ret_ty.is_none() && !f.is_pub && Self::body_returns_a_value(&f.body);
+        let has_inferred_return = self.return_is_inferred(f);
         let mut param_vars = Vec::new();
         for p in &f.params {
             if p.name == "self" {
@@ -750,6 +746,12 @@ impl TypeChecker {
             // `Config or _` → Result { ok: Config, err: fresh_var }
             let ok_ty = resolve_type_expr(ok, &self.types).unwrap_or(Type::Error);
             Type::Result { ok: Box::new(ok_ty), err: Box::new(self.ctx.fresh_var()) }
+        } else if has_inferred_return && !Self::body_returns_a_value(&f.body) {
+            // GC7: only `try` says anything, so this is `void or _`: the
+            // success side is `void`, the error union comes from the body.
+            // A `try` on an optional then has nowhere to send its `none`,
+            // as `void?` is no type.
+            Type::Result { ok: Box::new(Type::Unit), err: Box::new(self.ctx.fresh_var()) }
         } else if has_inferred_return {
             self.ctx.fresh_var()
         } else if let Some(t) = &f.ret_ty {

@@ -602,8 +602,9 @@ pub struct TypeChecker {
     /// about the `??` itself (#645). Recorded during the walk because by the
     /// time the operand's type settles, the syntax is out of reach.
     pub(super) coalesce_index_operands: std::collections::HashSet<NodeId>,
-    /// ER20: Collected error types from `try` calls in error-accumulation mode.
-    pub(super) inferred_errors: Vec<Type>,
+    /// ER20: Collected error types from `try` calls in error-accumulation
+    /// mode, each with where it came from.
+    pub(super) inferred_errors: Vec<(Type, rask_ast::Span)>,
     /// ER20: Whether we're collecting errors instead of unifying them.
     pub(super) accumulate_errors: bool,
     /// Types for binding names and parameters, keyed by (span.start, span.end).
