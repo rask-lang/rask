@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// Deleting a node frees the racks it holds, and every node in them. A local
+// link into one of those racks dies at the delete, however the rack got
+// into the node: a field reached through a link (#2848), a rack moved into
+// the node's value (#2911), a node taken out and inserted elsewhere (#2900).
+
+import memory.{Rack, Link}
+
+struct Kid {
+    y: i64
+}
+
+struct Ent {
+    x: i64
+    kids: Rack<Ent>
+    toys: Rack<Kid>
+}
+
+func ent(x: i64) -> Ent {
+    return Ent(x: x, kids: Rack.new(), toys: Rack.new())
+}
+
+func pull(mutate r: Rack<Ent>, take l: Link<Ent>) -> Ent {
+    return r.take(l)
+}
+
+func through_a_field() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(ent(1))
+    let b = a.kids.insert(ent(2))
+    r.delete(a)
+    println("{b.x}") // ERROR: E0328
+}
+
+func two_racks_down() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(ent(1))
+    let b = a.kids.insert(ent(2))
+    let c = b.toys.insert(Kid(y: 3))
+    r.delete(a)
+    println("{c.y}") // ERROR: E0328
+}
+
+func a_rack_moved_into_the_node() {
+    mut r: Rack<Ent> = Rack.new()
+    mut t: Rack<Kid> = Rack.new()
+    let k = t.insert(Kid(y: 42))
+    let a = r.insert(Ent(x: 1, kids: Rack.new(), toys: t))
+    r.delete(a)
+    println("{k.y}") // ERROR: E0328
+}
+
+func taken_and_inserted_elsewhere() {
+    mut r: Rack<Ent> = Rack.new()
+    mut r2: Rack<Ent> = Rack.new()
+    let a = r.insert(ent(1))
+    let b = a.toys.insert(Kid(y: 42))
+    let n = r.take(a)
+    let c = r2.insert(n)
+    r2.delete(c)
+    println("{b.y}") // ERROR: E0328
+}
+
+// Taking a node keeps its racks: the links into them still name live nodes.
+func taken_keeps_its_racks() {
+    mut r: Rack<Ent> = Rack.new()
+    mut r2: Rack<Ent> = Rack.new()
+    let a = r.insert(ent(1))
+    let b = a.toys.insert(Kid(y: 42))
+    let n = r.take(a)
+    let c = r2.insert(n)
+    println("{b.y} {c.x}")
+}
+
+func taken_by_a_helper_keeps_its_racks() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(ent(1))
+    let b = a.toys.insert(Kid(y: 42))
+    let n = pull(mutate r, a)
+    println("{b.y} {n.x}")
+}
+
+func another_node_s_racks_are_fine() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(ent(1))
+    let b = r.insert(ent(2))
+    let k = b.toys.insert(Kid(y: 42))
+    r.delete(a)
+    println("{k.y}")
+}
+
+func main() {
+    through_a_field()
+    two_racks_down()
+    a_rack_moved_into_the_node()
+    taken_and_inserted_elsewhere()
+    taken_keeps_its_racks()
+    taken_by_a_helper_keeps_its_racks()
+    another_node_s_racks_are_fine()
+}

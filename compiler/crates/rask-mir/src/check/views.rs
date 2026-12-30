@@ -295,6 +295,8 @@ pub struct Program {
     pub declared_drops: HashSet<FuncId>,
     /// What calling each closure body deletes of what its caller holds.
     pub link_kills: HashMap<FuncId, dead_links::Kill>,
+    /// Per function, the `take` link parameters whose node it deletes.
+    pub take_kills: dead_links::TakeKills,
     pub capture_writes: deleting::CaptureWrites,
     /// Where each function sends the closures handed to it: back to its
     /// caller, or through a `mutate` parameter.
@@ -381,7 +383,8 @@ impl Program {
             declared_drops.extend(more);
         }
         let rack_flow = rack_flow::rack_flow_of(fns, &rack_params, &deleting, modes);
-        let racks = dead_links::Racks { params: &rack_params, flow: &rack_flow };
+        let take_kills = dead_links::take_kills_of(&frames, modes, &edges);
+        let racks = dead_links::Racks { params: &rack_params, flow: &rack_flow, took: &take_kills };
         let capture_writes: deleting::CaptureWrites = fns
             .iter()
             .map(|f| (f.id, deleting::capture_writes(f)))
@@ -403,6 +406,7 @@ impl Program {
             rack_params,
             rack_flow,
             link_kills,
+            take_kills,
             capture_writes,
             pointer_returns,
             pointer_keeps,

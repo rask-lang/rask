@@ -20,7 +20,7 @@
 //! ```
 
 use crate::FuncId;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::deleting::Links;
 use super::graph::Edges;
@@ -413,6 +413,69 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             .collect()
     };
     let every = |how: LinkLoss| links.iter().map(|&l| (l, how)).collect::<Vec<_>>();
+    // What each local's storage sits inside, as far as a node's delete
+    // reaches: a field read through a link is part of that node, a value
+    // handed to `insert` becomes the node it returns, a node taken out
+    // becomes the value `take` returns, and a value moved into a holder is
+    // part of the holder. Racks only; a link read out of a node names
+    // another node, which the delete leaves alone.
+    let mut inside: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
+    let mut placing: HashSet<(usize, usize)> = HashSet::new();
+    for (bi, b) in func.blocks.iter().enumerate() {
+        for (si, st) in b.statements.iter().enumerate() {
+            match &st.kind {
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base: MirOperand::Local(m), .. } } if is_link(*m) => {
+                    inside.entry(*dst).or_default().push(*m);
+                }
+                MirStmtKind::Call { dst: Some(d), func: f, args } if f.moves_out() => {
+                    if let Some(l) = args.iter().filter_map(uses::operand_local).find(|&l| is_link(l)) {
+                        inside.entry(l).or_default().push(*d);
+                    }
+                }
+                MirStmtKind::Call { dst: Some(d), func: f, args } if f.places_node() => {
+                    placing.insert((bi, si));
+                    for v in args.iter().skip(1).filter_map(uses::operand_local) {
+                        inside.entry(known.root(v)).or_default().push(*d);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    // Does the rack `l` was inserted into live inside the node `o` (an
+    // origin)? A link whose node isn't known may be `o`.
+    let lives_in = |l: LocalId, o: LocalId| -> bool {
+        let Some(rack) = known.inserted_into(l) else { return false };
+        let mut todo = vec![rack];
+        let mut seen = HashSet::new();
+        while let Some(x) = todo.pop() {
+            if !seen.insert(x) || seen.len() > 256 {
+                continue;
+            }
+            if is_link(x) {
+                match known.origin(x) {
+                    Some(y) if y == o => return true,
+                    None => return true,
+                    Some(y) => todo.extend(known.inserted_into(y).into_iter().chain(inside.get(&y).into_iter().flatten().copied())),
+                }
+            }
+            todo.extend(inside.get(&x).into_iter().flatten().copied());
+            todo.extend(known.kept_from(x).filter(|(at, _)| !placing.contains(at)).map(|(_, h)| h));
+            let root = frame.place(x).root;
+            todo.extend([root, known.root(x), known.root(root)].into_iter().filter(|&r| r != x));
+        }
+        false
+    };
+    // A delete of `victim` frees the racks its node holds, and every node
+    // in them (#2848).
+    let inner_of = |victim: LocalId| -> Vec<(LocalId, LinkLoss)> {
+        let Some(o) = known.origin(victim) else { return Vec::new() };
+        links
+            .iter()
+            .filter(|&&l| is_link(l) && known.origin(l) != Some(o) && lives_in(l, o))
+            .map(|&l| (l, LinkLoss::OwnerDeleted))
+            .collect()
+    };
     // `clear` on a rack of `T` deletes `T` nodes and no others: a link into
     // another rack's nodes survives it. A rack whose node layout isn't
     // known here may hold anything.
@@ -1767,9 +1830,17 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 })
                 .collect();
         }
-        let racks = Racks { params: &program.rack_params, flow: &program.rack_flow };
+        let racks = Racks { params: &program.rack_params, flow: &program.rack_flow, took: &program.take_kills };
         match deletes(stmt, &program.deleting, &racks, modes, &is_link, &rack, &holds_rack) {
-            Some(Deletes::Named(victim)) => named_delete(victim),
+            // `take` moves the node out whole, racks and all.
+            Some(Deletes::Named(victim)) => {
+                let mut killed = named_delete(victim);
+                let MirStmtKind::Call { func: f, .. } = &stmt.kind else { unreachable!() };
+                if !f.moves_out() {
+                    killed.extend(inner_of(victim));
+                }
+                killed
+            }
             Some(Deletes::Every(node)) => of_nodes(node.as_ref().map(std::slice::from_ref), LinkLoss::Revoked),
             // A link survives only when its rack provably never moves in this
             // body: `world.snapshot()` crossing to a task leaves `world`'s
@@ -1781,6 +1852,10 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 .collect(),
             Some(Deletes::Unnamed) => unnamed(),
             Some(Deletes::Gave(given)) => given.iter().flat_map(|&g| gave(g)).collect(),
+            Some(Deletes::Took(victims)) => victims
+                .iter()
+                .flat_map(|&(v, frees)| named_delete(v).into_iter().chain(if frees { inner_of(v) } else { Vec::new() }))
+                .collect(),
             None => Vec::new(),
         }
     };
@@ -2289,6 +2364,9 @@ enum Deletes {
     /// Every node of the racks these values hold, handed to a function
     /// that frees them, or may.
     Gave(Vec<LocalId>),
+    /// The nodes of links handed by `take` to a function that deletes or
+    /// takes them, and whether the racks in each go too.
+    Took(Vec<(LocalId, bool)>),
 }
 
 /// What this program's functions do with a rack handed to them.
@@ -2296,6 +2374,63 @@ pub(super) struct Racks<'a> {
     /// Which parameters' declared types hold a rack.
     pub params: &'a HashMap<FuncId, Vec<bool>>,
     pub flow: &'a RackFlow,
+    pub took: &'a TakeKills,
+}
+
+/// Per function, the `take` link parameters whose node it may delete or
+/// take out, and whether the racks in that node may go with it: false when
+/// the only way out is a `take` whose node the function can hand back.
+pub type TakeKills = HashMap<FuncId, BTreeMap<usize, bool>>;
+
+/// Which `take` link parameters each function deletes the node of, itself
+/// or through a callee it hands the link to. The caller's copies of that
+/// link die at the call (`kill(mutate r, a)` with `a2 = a` before).
+pub(super) fn take_kills_of(frames: &[Frame], modes: &Modes, edges: &Edges) -> TakeKills {
+    let mut out = TakeKills::new();
+    loop {
+        let mut grew = false;
+        for frame in frames {
+            let func = frame.func;
+            let is_link = |l: LocalId| func.local_ty(l).is_some_and(|t| t.as_link().is_some());
+            // The `take` link parameter `l` is a copy of.
+            let param_of = |mut l: LocalId| {
+                for _ in 0..16 {
+                    if let Some(i) = func.params.iter().position(|p| p.id == l) {
+                        return (func.param_modes.get(i) == Some(&ParamMode::Take) && is_link(l)).then_some(i);
+                    }
+                    l = *frame.copied_from.get(&l)?;
+                }
+                None
+            };
+            let hands_back = edges.holds_rack(&func.ret_ty);
+            let mut found: Vec<(usize, bool)> = Vec::new();
+            for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+                let MirStmtKind::Call { func: f, args, .. } = &stmt.kind else { continue };
+                let arg = |i: usize| args.get(i).and_then(uses::operand_local);
+                let victims: Vec<(LocalId, bool)> = match f.func_id().and_then(|id| out.get(&id)) {
+                    Some(took) => took.iter().filter_map(|(&i, &frees)| Some((arg(i)?, frees))).collect(),
+                    None if f.effects().shrinks => (0..args.len())
+                        .filter_map(|i| arg(i).filter(|&l| is_link(l) && keeps_arg(modes, f, i)))
+                        .take(1)
+                        .map(|l| (l, !(f.moves_out() && hands_back)))
+                        .collect(),
+                    None => Vec::new(),
+                };
+                found.extend(victims.into_iter().filter_map(|(l, frees)| Some((param_of(l)?, frees))));
+            }
+            let had = out.entry(func.id).or_default();
+            for (i, frees) in found {
+                let was = had.get(&i).copied();
+                if was != Some(true) && was != Some(frees) {
+                    had.insert(i, frees || was == Some(true));
+                    grew = true;
+                }
+            }
+        }
+        if !grew {
+            return out;
+        }
+    }
 }
 
 fn deletes(
@@ -2339,6 +2474,12 @@ fn deletes(
     }
     if f.func_id().and_then(|id| deleting.get(&id)).is_some_and(|d| d.iter().enumerate().any(|(i, &del)| del && arg(i).is_some())) {
         return Some(Deletes::Unnamed);
+    }
+    if let Some(took) = f.func_id().and_then(|id| racks.took.get(&id)) {
+        let victims: Vec<(LocalId, bool)> = took.iter().filter_map(|(&i, &frees)| Some((arg(i).filter(|&l| is_link(l))?, frees))).collect();
+        if !victims.is_empty() {
+            return Some(Deletes::Took(victims));
+        }
     }
     if !f.effects().shrinks {
         return None;
@@ -2463,6 +2604,15 @@ pub(super) fn closure_kills(
                 None if known.origin(victim).is_some() => {}
                 None => return Some(Kill::Every),
             },
+            Some(Deletes::Took(victims)) => {
+                for (victim, _) in victims {
+                    match capture_of(victim) {
+                        Some(o) => offsets.push(o),
+                        None if known.origin(victim).is_some() => {}
+                        None => return Some(Kill::Every),
+                    }
+                }
+            }
             None => {}
         }
     }
