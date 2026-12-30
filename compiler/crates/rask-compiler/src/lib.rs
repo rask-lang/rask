@@ -433,6 +433,16 @@ fn collect_package_error<T>(e: &rask_resolve::PackageError, out: &mut PipelineOu
 /// Re-exported so callers that render diagnostics don't each need rask-mono.
 pub use rask_stdlib::is_stdlib_span;
 
+/// The stdlib's compilable declarations with the library's template copies
+/// after them, borrowed when there are none.
+fn stdlib_with(copies: &[Decl]) -> std::borrow::Cow<'static, [Decl]> {
+    let stdlib = rask_stdlib::StubRegistry::compilable_decls();
+    if copies.is_empty() {
+        return std::borrow::Cow::Borrowed(stdlib);
+    }
+    std::borrow::Cow::Owned(stdlib.iter().chain(copies).cloned().collect())
+}
+
 /// The declarations the interpreter runs: the program's, plus the stdlib modules
 /// that are written in Rask.
 ///
@@ -452,7 +462,7 @@ pub use rask_stdlib::is_stdlib_span;
 /// declarations did when they were checked. `typed` is `None` only for a build
 /// script, which nothing type-checks.
 pub fn program_decls(decls: &[Decl], typed: Option<&TypedProgram>) -> Vec<Decl> {
-    let mut all = rask_stdlib::StubRegistry::compilable_decls();
+    let mut all = rask_stdlib::StubRegistry::compilable_decls().to_vec();
     if let Some(typed) = typed {
         typed.rewrite_checked_nodes(&mut all);
     }
@@ -815,8 +825,7 @@ fn check_loaded_scoped(
         // into every program, so their names have to bind for anything downstream
         // to know what a call inside them refers to (#425). A copy of a stdlib
         // template is one of those bodies.
-        let mut stdlib_bodies = rask_stdlib::StubRegistry::compilable_decls();
-        stdlib_bodies.extend(rounds.library_copies().iter().cloned());
+        let stdlib_bodies = stdlib_with(rounds.library_copies());
         let resolved = match rask_resolve::resolve(rask_resolve::ResolveInput {
             decls: &parse_result.decls,
             stdlib: &stdlib_bodies,
@@ -1019,7 +1028,7 @@ fn expand_templates(
     decls: &[Decl],
     typed: &rask_check::TypedProgram,
 ) -> Result<bool, Vec<Diagnostic>> {
-    let mut stdlib = rask_stdlib::StubRegistry::compilable_decls();
+    let mut stdlib = rask_stdlib::StubRegistry::compilable_decls().to_vec();
     typed.rewrite_checked_nodes(&mut stdlib);
     if !rounds.templates().iter().chain(&stdlib).any(rask_template::has_comptime_control) {
         return Ok(false);
@@ -1105,7 +1114,7 @@ pub fn settle_call_conditions(
             break;
         }
         let modules = builtin_modules(&first);
-        let mut stdlib = rask_stdlib::StubRegistry::compilable_decls();
+        let mut stdlib = rask_stdlib::StubRegistry::compilable_decls().to_vec();
         typed.rewrite_checked_nodes(&mut stdlib);
         first.extend(stdlib);
         let Ok(mono) = rask_mono::monomorphize(&typed, &first, Default::default(), rask_mono::Roots::Analysis) else {
@@ -1151,7 +1160,7 @@ fn comptime_diagnostics_for(
     // that type had no layout, so a default like `MemoryOrder.SeqCst` failed
     // on `check` and not on `run`.
     let mut layout_decls = decls.to_vec();
-    let mut stdlib = rask_stdlib::StubRegistry::compilable_decls();
+    let mut stdlib = rask_stdlib::StubRegistry::compilable_decls().to_vec();
     typed.rewrite_checked_nodes(&mut stdlib);
     layout_decls.extend(stdlib);
     let mono = match rask_mono::monomorphize(typed, &layout_decls, Default::default(), rask_mono::Roots::Analysis) {
@@ -1193,7 +1202,7 @@ pub fn ownership_diagnostics(
 ) -> Vec<Diagnostic> {
     let mut decls = runners::with_every_entry(decls);
     write_back_inferred_params(&mut decls, typed);
-    let mut stdlib = rask_stdlib::StubRegistry::compilable_decls();
+    let mut stdlib = rask_stdlib::StubRegistry::compilable_decls().to_vec();
     typed.rewrite_checked_nodes(&mut stdlib);
     decls.extend(stdlib);
     // The verdict needs the program built; one that can't be built has no
@@ -1472,8 +1481,7 @@ fn check_package_scoped(
         // empty one — reported 161 "undefined name" errors for the stdlib's
         // internals (`fopen`, `rask_alloc`, …), pinned to spans in the user's file
         // (#203).
-        let mut stdlib_bodies = rask_stdlib::StubRegistry::compilable_decls();
-        stdlib_bodies.extend(rounds.library_copies().iter().cloned());
+        let stdlib_bodies = stdlib_with(rounds.library_copies());
         let resolved = match rask_resolve::resolve(rask_resolve::ResolveInput {
             decls: &pkg_ctx.all_decls,
             stdlib: &stdlib_bodies,
@@ -1791,7 +1799,7 @@ fn finalize_compile_inner(
     write_back_inferred_params(&mut check.decls, &check.typed);
 
     // --- Inject compiled stdlib functions and the types they use ---
-    let mut stdlib_fn_decls = rask_stdlib::StubRegistry::compilable_decls();
+    let mut stdlib_fn_decls = rask_stdlib::StubRegistry::compilable_decls().to_vec();
     check.typed.rewrite_checked_nodes(&mut stdlib_fn_decls);
     check.decls.extend(stdlib_fn_decls);
 
