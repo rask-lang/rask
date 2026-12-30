@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a pointer to `Two<Heap<Big>, _>` is not a `*Two<Big, _>`
+// ERROR: `*Two<Heap<Big>, Vec<i64>>` can't be used where `*Two<Big, Vec<i64>>` is expected [E0857]
+//
+// `Vec.from([1, 2])` has no element type yet when the call is checked, so the
+// pointee check has to match the two pointees allowing for that unknown
+// (#2611). Plain unification also lets `Heap<T>` stand in for `T`, which is
+// right for values and wrong behind a pointer: the callee would read a heap
+// address as the first field of `Big` and print garbage.
+
+import memory.Heap
+
+struct Big {
+    x: i64
+    y: i64
+    z: i64
+}
+
+struct Two<A, B> {
+    a: A
+    b: B
+}
+
+func g(p: *Two<Big, Vec<i64>>) -> usize {
+    return unsafe p.read().b.len()
+}
+
+func main() {
+    let t = Two(a: Heap(Big(x: 1, y: 2, z: 3)), b: Vec.from([1, 2]))
+    println(g(&t))
+}
