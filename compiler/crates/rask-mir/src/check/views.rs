@@ -120,15 +120,17 @@ impl Region {
     /// `self`: a capture's bytes as a sequence loop's body saw them, placed
     /// where the enclosing frame keeps that capture. Bytes in a box the
     /// value holds sit in the block of the box at that byte of `self`.
-    fn inner(self, block: Option<u32>, off: u32, len: u32) -> Region {
-        match block {
-            None => Region {
+    fn inner(self, block: Blocks, off: u32, len: u32) -> Region {
+        if block.is_none() {
+            return Region {
                 off: self.off.saturating_add(off),
                 len: if self.len == u32::MAX || len == u32::MAX { len } else { len.min(self.len.saturating_sub(off)) },
                 ..self
-            },
-            Some(s) if self.block.is_none() && self.len != u32::MAX => Region { block: Some(self.off.saturating_add(s)), off, len, ..self },
-            Some(_) => Region { len: u32::MAX, ..self },
+            };
+        }
+        match block.after(self.block, self.off).filter(|_| self.len != u32::MAX) {
+            Some(block) => Region { block, off, len, ..self },
+            None => Region { len: u32::MAX, ..self },
         }
     }
 
@@ -929,10 +931,13 @@ impl<'a> Frame<'a> {
                 let off = if p.dynamic { p.off } else { p.off.saturating_add(r.off) };
                 // Bytes in a box the temporary holds sit in the block of
                 // the box at that byte of `p`, as `handed` maps them.
-                let joined = match r.block {
-                    None => Region { root: p.root, block: p.block, off, len },
-                    Some(s) if p.block.is_none() && !p.dynamic => Region { root: p.root, block: Some(p.off.saturating_add(s)), off: r.off, len: r.len },
-                    Some(_) => Region { root: p.root, block: p.block, off: p.off, len: u32::MAX },
+                let joined = if r.block.is_none() {
+                    Region { root: p.root, block: p.block, off, len }
+                } else {
+                    match r.block.after(p.block, p.off).filter(|_| !p.dynamic) {
+                        Some(block) => Region { root: p.root, block, off: r.off, len: r.len },
+                        None => Region { root: p.root, block: p.block, off: p.off, len: u32::MAX },
+                    }
                 };
                 out.push(joined);
                 todo.push(joined);
@@ -2063,7 +2068,7 @@ pub struct SeqUse {
     outer: Vec<(u64, Vec<SeqPart>)>,
     /// What it reads, moves included: the capture's offset and the bytes,
     /// relative to the capture.
-    reads: BTreeSet<(u32, Option<u32>, u32, u32)>,
+    reads: BTreeSet<(u32, Blocks, u32, u32)>,
 }
 
 /// What took the part a read moved out (`field_moves`): the name it was
