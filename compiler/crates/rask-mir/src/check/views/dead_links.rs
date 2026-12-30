@@ -915,7 +915,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // at an index known only at run time isn't traced.
     let slot_freed = |at: (usize, usize), addr: LocalId, offset: u32, ty: &MirType| -> Vec<(LocalId, LinkLoss)> {
         let place = frame.place(addr);
-        if place.dynamic || place.through {
+        if place.dynamic || place.through() {
             return Vec::new();
         }
         let holder = known.root(place.root);
@@ -927,7 +927,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             for (si, s) in b.statements.iter().enumerate() {
                 let MirStmtKind::Store { addr: a, offset: o, value: MirOperand::Local(v), store_size, .. } = &s.kind else { continue };
                 let p = frame.place(*a);
-                if known.root(p.root) == holder && !p.dynamic && !p.through && overlaps(p.off.saturating_add(*o), *store_size) && comes_before((bi, si), at) {
+                if known.root(p.root) == holder && !p.dynamic && !p.through() && overlaps(p.off.saturating_add(*o), *store_size) && comes_before((bi, si), at) {
                     held.insert(known.root(*v));
                 }
             }

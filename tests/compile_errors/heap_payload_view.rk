@@ -119,6 +119,15 @@ func resource_closed_through_view() {
     println("{c.close()}")              // ERROR: `hc` still holds the resource [E0909]
 }
 
+// A field away from the payload's first byte is just as gone (#2784).
+func field_read_after_move_out() {
+    mut hb = make()
+    ensure drop(hb)
+    mut c = *hb
+    println("{(*hb).n}")                // ERROR: payload moved out [E0959]
+    println("{eat(c)}")
+}
+
 func main() {
     resource_closed_through_view()
     inner_box_dropped_twice()
@@ -128,6 +137,7 @@ func main() {
     dropped_under_branch_view(3)
     view_handed_on()
     read_after_move_out()
+    field_read_after_move_out()
     println("{returned_under_ensure().n} {field_returned_under_ensure().len()}")
     ensure drop(make())
     view_not_dropped()
