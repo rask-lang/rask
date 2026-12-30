@@ -88,6 +88,7 @@ impl BlockBuilder {
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -590,6 +591,11 @@ impl BlockBuilder {
     /// `local`'s checked type holds a rack (`rack_locals`).
     pub fn note_rack_local(&mut self, local: LocalId) {
         self.function.rack_locals.insert(local);
+    }
+
+    /// `local`'s checked type is or holds a link or a rack (`graph_locals`).
+    pub fn note_graph_local(&mut self, local: LocalId) {
+        self.function.graph_locals.insert(local);
     }
 
     pub fn note_carrying_task(&mut self, closure: LocalId, at: rask_ast::Span, sources: Vec<(u32, LocalId)>) {

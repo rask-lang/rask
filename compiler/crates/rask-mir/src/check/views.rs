@@ -565,6 +565,10 @@ struct Frame<'a> {
     /// A closure value, mapped to the function its calls run and what it
     /// captured.
     closure_fn: HashMap<LocalId, (FuncId, &'a [ClosureCapture])>,
+    /// A name given a function value more than once (an `if` choosing
+    /// between two closures, `mut f` reassigned), mapped to every closure
+    /// it may hold, when each one assigned is known.
+    fn_choices: HashMap<LocalId, Vec<LocalId>>,
     /// A closure body's by-reference capture, mapped to its offset in the
     /// environment.
     borrowed_captures: HashMap<LocalId, u32>,
@@ -642,7 +646,7 @@ impl<'a> Frame<'a> {
         let once = |l: LocalId| defs.get(&l) == Some(&1);
         let named = |l: LocalId| func.locals.iter().any(|x| x.id == l && x.name.is_some());
         let wraps = |l: LocalId| matches!(func.local_ty(l), Some(MirType::Option(_) | MirType::Result { .. }));
-        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new(), wraps_field: HashMap::new(), join_places: HashMap::new(), in_place_read: HashMap::new(), seq_kept: HashMap::new() };
+        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), fn_choices: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new(), wraps_field: HashMap::new(), join_places: HashMap::new(), in_place_read: HashMap::new(), seq_kept: HashMap::new() };
         // Locals read out of a struct field, as opposed to an element.
         let mut field_reads: HashSet<LocalId> = HashSet::new();
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
@@ -930,6 +934,53 @@ impl<'a> Frame<'a> {
                         }
                     }
                 }
+            }
+        }
+        // A name given a function value more than once may hold any of
+        // them, and so may a copy of it (`let f = if c { g } else { h }`
+        // joins in a temporary). It is known only when every one is a
+        // known closure or such a name itself.
+        let mut sources: HashMap<LocalId, Vec<Option<LocalId>>> = HashMap::new();
+        for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+            let Some(d) = uses::stmt_def(stmt) else { continue };
+            if frame.closure_fn.contains_key(&d) || !matches!(func.local_ty(d), Some(MirType::FuncPtr(_))) {
+                continue;
+            }
+            let from = match &stmt.kind {
+                MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(s)), .. } => Some(*s),
+                _ => None,
+            };
+            sources.entry(d).or_default().push(from);
+        }
+        loop {
+            let mut changed = false;
+            for (&d, from) in &sources {
+                if frame.fn_choices.contains_key(&d) {
+                    continue;
+                }
+                let mut choices = Vec::new();
+                let known = from.iter().all(|s| match s {
+                    Some(s) if *s == d => false,
+                    Some(s) if frame.closure_fn.contains_key(s) => {
+                        choices.push(*s);
+                        true
+                    }
+                    Some(s) => match frame.fn_choices.get(s) {
+                        Some(more) => {
+                            choices.extend(more.iter().copied());
+                            true
+                        }
+                        None => false,
+                    },
+                    None => false,
+                });
+                if known {
+                    frame.fn_choices.insert(d, choices);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
             }
         }
         // A payload read out of `o?.tags` is the field it wraps: `let t =

@@ -2028,8 +2028,13 @@ impl<'a> MirLowerer<'a> {
         self.mark_consumed_by(expr);
         self.note_element_view(expr, &op);
         if let MirOperand::Local(l) = &op {
-            if self.ctx.lookup_raw_type(expr.id).is_some_and(|t| self.ctx.type_defs.holds_rack(&t)) {
-                self.builder.note_rack_local(*l);
+            if let Some(t) = self.ctx.lookup_raw_type(expr.id) {
+                if self.ctx.type_defs.holds_rack(&t) {
+                    self.builder.note_rack_local(*l);
+                }
+                if self.ctx.type_defs.side_bound(&t).is_some() {
+                    self.builder.note_graph_local(*l);
+                }
             }
         }
         // `panic(…)`, `std.exit(…)`: control never comes back. Code after it
