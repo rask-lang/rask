@@ -1803,15 +1803,29 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 }
             }
         }
+        let here = Region::new(holder, lo, hi - lo);
         let mut gone: Vec<(LocalId, LinkLoss)> = links
             .iter()
             .filter(|&&l| known.inserted_into(l).is_some_and(|r| held.contains(&r)))
             .map(|&l| (l, LinkLoss::RackFreed))
             .collect();
+        // A link into a rack reached as an element of a container there
+        // (`w.rs[0].insert(..)` then `w.rs = Vec.new()`), as `clear()`
+        // would (#3033). The rack may have left the container since.
+        gone.extend(
+            links
+                .iter()
+                .filter(|&&l| {
+                    known
+                        .inserted_into(l)
+                        .and_then(|r| frame.containers.get(&r))
+                        .is_some_and(|c| Region { root: known.root(c.root), ..*c }.overlaps(here))
+                })
+                .map(|&l| (l, LinkLoss::ElementFreed)),
+        );
         // And what was moved into a container there (`p.racks.push(r)`
         // then `p.racks = Vec.new()`).
         // A move an earlier pass of a loop may have made counts as maybe.
-        let here = Region::new(holder, lo, hi - lo);
         let maybe = held_in(here, &|p| reaches(p, at), &|p| !comes_before(at, p));
         gone.extend(maybe.into_iter().map(|(l, _)| (l, LinkLoss::ElementFreed)));
         gone.extend(held_in(here, &|p| comes_before(p, at), &|p| !comes_before(at, p)));
