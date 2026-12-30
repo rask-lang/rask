@@ -116,9 +116,10 @@ pub(super) fn unpaid(
                 pay(owed, &place, stmt.span, twice);
             }
             // Written whole: `h = Holder(…)` assigns, or clears and fills
-            // an `h` an `ensure` reaches by address.
+            // an `h` an `ensure` reaches by address. An unnamed tuple
+            // literal starts owing where its storage is cleared.
             let whole = match &stmt.kind {
-                MirStmtKind::ZeroAggregate { local } => frame.variable(*local),
+                MirStmtKind::ZeroAggregate { local } => frame.variable(*local).or_else(|| frame.linear(*local)),
                 _ => uses::stmt_def(stmt),
             };
             if let Some(def) = whole {
@@ -253,9 +254,15 @@ pub(super) fn unpaid(
             continue;
         }
         let at: Span = block.terminator.span;
+        // An unnamed temp nothing was taken from is reported whole, as
+        // dropped, by the move check (`held`), not part by part here.
+        let untouched = |owner: LocalId| {
+            func.linear_locals.get(&owner).is_some_and(|o| o.discarded.is_some())
+                && (0..debts.len()).filter(|&d| debts[d].owner == owner).all(|d| owed.all.contains(&d))
+        };
         // One report per part, owed for sure if any of its payloads is.
         let mut parts: BTreeMap<&str, bool> = BTreeMap::new();
-        for &d in &owed.some {
+        for &d in owed.some.iter().filter(|&&d| !untouched(debts[d].owner)) {
             *parts.entry(&debts[d].shown).or_default() |= owed.all.contains(&d);
         }
         for (name, every) in parts {

@@ -15252,7 +15252,14 @@ impl<'a> MirLowerer<'a> {
         // them `match { Holder.One(Conn(id: 3)) } { … Holder.Empty => {} }`
         // read the empty arm as dropping the value (#2425's review).
         let variants = self.variant_debts(&ty);
-        self.builder.note_linear(*l, crate::Owed { discarded: Some(shown), variants, ..Default::default() });
+        self.builder.note_linear(*l, crate::Owed { discarded: Some(shown.clone()), variants, ..Default::default() });
+        // A struct or tuple holding several resources is owed part by part,
+        // as a named one is: `eat(Two(a: mk(1), b: mk(2)).a)` pays `a` and
+        // leaves `b` owed, where taking `a` once paid for the whole temp
+        // (#2874).
+        let debts = self.field_debts(&ty, 0);
+        let name = if matches!(ty, Type::Tuple(_)) { shown } else { format!("{shown}(…)") };
+        self.note_field_debts(*l, &name, debts);
     }
 
     pub(super) fn lower_block(&mut self, stmts: &[Stmt]) -> Result<TypedOperand, LoweringError> {

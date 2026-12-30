@@ -1746,7 +1746,11 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
             }
 
             ResourceNotConsumed { name, consume, maybe } => {
+                // A part of a value nobody named (`Two(…).b`): it can't be
+                // reached once the expression ends.
+                let unnamed = name.starts_with('(') || name.contains("(…)");
                 let fix = match consume.as_slice() {
+                    [] if unnamed => "bind the whole value first, `let v = …`, then pass each resource in it to something that takes it".to_string(),
                     [] => format!(
                         "pass `{}` to something that takes it, or `ensure` a call that does",
                         name

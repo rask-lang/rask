@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Taking one resource out of a struct or tuple nobody named leaves the
+// others owed, as it does for a named one. Taking `a` once paid for the
+// whole temporary, and `b` was never closed (#2874).
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        println("close {self.id}")
+        return self.id
+    }
+}
+
+struct Two {
+    a: Conn
+    b: Conn
+}
+
+struct One {
+    a: Conn
+    n: i64
+}
+
+func mk(id: i64) -> Conn {
+    return Conn(id: id)
+}
+
+func eat(take c: Conn) -> i64 {
+    return c.close()
+}
+
+func mk_two() -> Two {
+    return Two(a: mk(1), b: mk(2))
+}
+
+func mk_pair() -> (Conn, Conn) {
+    return (mk(1), mk(2))
+}
+
+func both(take t: Two) -> i64 {
+    return t.a.close() + t.b.close()
+}
+
+func literal() -> i64 {
+    return eat(Two(a: mk(1), b: mk(2)).a)   // ERROR: `Two(…).b` is never closed [E0805]
+}
+
+func call() -> i64 {
+    return eat(mk_two().a)   // ERROR: `Two(…).b` is never closed [E0805]
+}
+
+func tuple_literal() -> i64 {
+    return eat((mk(1), mk(2)).0)   // ERROR: `.1` is never closed [E0805]
+}
+
+func tuple_call() -> i64 {
+    return eat(mk_pair().1)   // ERROR: `.0` is never closed [E0805]
+}
+
+func bound_part() -> i64 {
+    let k = Two(a: mk(1), b: mk(2)).b
+    return eat(k)   // ERROR: `Two(…).a` is never closed [E0805]
+}
+
+// The only resource taken, or every one: nothing left owed.
+func only_one() -> i64 {
+    return eat(One(a: mk(1), n: 3).a)
+}
+
+func whole() -> i64 {
+    return both(Two(a: mk(1), b: mk(2)))
+}
+
+func main() {
+    println("{literal() + call() + tuple_literal() + tuple_call() + bound_part()}")
+    println("{only_one() + whole()}")
+    println("{literal() + call() + tuple_literal() + tuple_call() + bound_part()}")
+}

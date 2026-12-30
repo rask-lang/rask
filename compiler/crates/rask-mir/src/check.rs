@@ -1295,8 +1295,12 @@ impl Frame<'_> {
             if self.func.chain_bindings.iter().any(|b| b.local == l) {
                 continue;
             }
-            // Owed field by field: `debts::unpaid` reports each one.
-            if self.func.field_debts.iter().any(|d| d.owner == l) {
+            // Owed field by field: `debts::unpaid` reports each one. An
+            // unnamed temp nothing touched is reported here, whole, as
+            // dropped (`debts::unpaid` skips it).
+            let untouched_temp = self.func.linear_locals.get(&l).is_some_and(|o| o.discarded.is_some())
+                && state.get(&l).is_none();
+            if self.func.field_debts.iter().any(|d| d.owner == l) && !untouched_temp {
                 continue;
             }
             let maybe = match owes(state.get(&l).copied()) {
