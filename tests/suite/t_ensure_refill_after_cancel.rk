@@ -75,6 +75,54 @@ func emptied(n: i64) -> i64 {
     return 0
 }
 
+// Emptied on one path only: there the cleanup stands down or finds `none`,
+// on the other it closes the first value.
+func emptied_one_path(n: i64, b: bool) -> i64 {
+    mut o = mk(n)
+    ensure if o? as h { h.close() }
+    if b {
+        give(o)
+        o = none
+    }
+    return 0
+}
+
+func emptied_in_loop(n: i64) -> i64 {
+    mut o = mk(n)
+    ensure if o? as h { h.close() }
+    for i in 0..3 {
+        if i == 1 {
+            give(o)
+            o = none
+        }
+    }
+    return 0
+}
+
+func taken_then_emptied_one_path(n: i64, b: bool) -> i64 {
+    mut o = mk(n)
+    ensure if o? as h { h.close() }
+    if b {
+        if o? as x {
+            x.close()
+        }
+        o = none
+    }
+    return 0
+}
+
+func emptied_or_given(n: i64, b: bool) -> i64 {
+    mut o = mk(n)
+    ensure if o? as h { h.close() }
+    if b {
+        give(o)
+        o = none
+    } else {
+        give(o)
+    }
+    return 0
+}
+
 struct Holder {
     c: Conn,
 }
@@ -135,4 +183,16 @@ test "a field refilled after its cancel is closed by its consumer" {
     CLOSED.store(0)
     assert field_refill_consumed(7) == 0
     assert CLOSED.load() == 77
+}
+
+test "an optional emptied on one path is closed once on each" {
+    CLOSED.store(0)
+    assert emptied_one_path(1, true) == 0
+    assert emptied_one_path(2, false) == 0
+    assert emptied_in_loop(4) == 0
+    assert taken_then_emptied_one_path(8, true) == 0
+    assert taken_then_emptied_one_path(16, false) == 0
+    assert emptied_or_given(32, true) == 0
+    assert emptied_or_given(64, false) == 0
+    assert CLOSED.load() == 127
 }

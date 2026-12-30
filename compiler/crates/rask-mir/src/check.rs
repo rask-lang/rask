@@ -787,6 +787,12 @@ enum Gone {
     Settled,
     /// Settled along some paths here, holding its value along the rest.
     MaybeSettled,
+    /// Holds nothing: `o = none` stored by address, or the flag of an
+    /// `ensure` on such an `o`. It owes nothing, and whatever another path
+    /// says of it holds here too, so where paths meet it takes the other
+    /// path's state: an `ensure` on it runs or stands down to the same
+    /// effect (ctrl.ensure/C7).
+    Empty,
 }
 
 /// Whether a variable still owes its value along the paths reaching a point.
@@ -802,7 +808,7 @@ impl Gone {
     fn moved_at(self) -> Option<Span> {
         match self {
             Gone::Moved(s) | Gone::Maybe(s) | Gone::MaybePaid(s) => Some(s),
-            Gone::Settled | Gone::MaybeSettled => None,
+            Gone::Settled | Gone::MaybeSettled | Gone::Empty => None,
         }
     }
 
@@ -830,7 +836,7 @@ fn parts(g: Option<Gone>) -> (Option<(Span, bool)>, Owes) {
         Some(Gone::Moved(s)) => (Some((s, true)), Owes::No),
         Some(Gone::Maybe(s)) => (Some((s, false)), Owes::Some),
         Some(Gone::MaybePaid(s)) => (Some((s, false)), Owes::No),
-        Some(Gone::Settled) => (None, Owes::No),
+        Some(Gone::Settled | Gone::Empty) => (None, Owes::No),
         Some(Gone::MaybeSettled) => (None, Owes::Some),
     }
 }
@@ -849,6 +855,15 @@ type Place = (LocalId, Vec<u32>);
 /// it went and what it owes meet separately, so a value consumed on one
 /// path and not yet declared on the other owes nothing.
 fn meet(a: Option<Gone>, b: Option<Gone>) -> Option<Gone> {
+    match (a, b) {
+        (Some(Gone::Empty), other) | (other, Some(Gone::Empty)) => {
+            return match other {
+                Some(Gone::Moved(s)) => Some(Gone::MaybePaid(s)),
+                other => other,
+            };
+        }
+        _ => {}
+    }
     let (ma, oa) = parts(a);
     let (mb, ob) = parts(b);
     let moved = match (ma, mb) {
@@ -1263,6 +1278,33 @@ impl Frame<'_> {
                 });
             }
         }
+    }
+
+    /// The resource variable `stmt` empties: `o = none` on an `o` an
+    /// `ensure` reaches by address is cleared, then `none` stored over the
+    /// whole of it.
+    pub(super) fn stores_empty(&self, stmt: &crate::MirStmt) -> Option<LocalId> {
+        let MirStmtKind::Store { addr, offset: 0, value: MirOperand::Local(t), .. } = &stmt.kind else {
+            return None;
+        };
+        let v = self.variable(*addr)?;
+        let ty = |l: LocalId| self.func.locals.iter().find(|x| x.id == l).map(|x| &x.ty);
+        let whole = ty(*t).is_some() && ty(*t) == ty(v);
+        (whole && self.func.empty_values.contains(t) && self.func.linear_locals.contains_key(&v)).then_some(v)
+    }
+
+    /// The consumed-flags registered for the `ensure`s on variable `v`.
+    fn flags_of(&self, v: LocalId) -> Vec<LocalId> {
+        self.func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .filter_map(|s| match &s.kind {
+                MirStmtKind::ResourceRegister { dst, slot: Some(l), .. }
+                    if *l == v || self.variable(*l) == Some(v) => Some(*dst),
+                _ => None,
+            })
+            .collect()
     }
 
     fn variable(&self, l: LocalId) -> Option<LocalId> {
@@ -1756,7 +1798,10 @@ impl Frame<'_> {
         let bound: std::collections::HashSet<LocalId> = stmts().filter_map(uses::stmt_def).collect();
         stmts().any(|s| {
             let (whole, part) = self.hands_on(&s.kind);
-            whole.iter().chain(self.binds_payload(&s.kind).iter()).any(|v| !bound.contains(v) && state.contains_key(v))
+            whole
+                .iter()
+                .chain(self.binds_payload(&s.kind).iter())
+                .any(|v| !bound.contains(v) && state.get(v).is_some_and(|g| *g != Gone::Empty))
                 || part.iter().any(|v| matches!(state.get(v), Some(Gone::Moved(_) | Gone::Maybe(_) | Gone::MaybePaid(_))))
         })
     }
@@ -1810,7 +1855,13 @@ impl Frame<'_> {
                 if to == else_block {
                     self.consumes_gone(index, &body, state)
                 } else if to == then_block {
-                    self.consumes_any(index, &body) && !self.consumes_gone(index, &body, state)
+                    // With the flag set along some paths, what the body
+                    // consumes is held there only because it was written
+                    // again after the consume: the body is skipped and the
+                    // new value is still owed (C7).
+                    self.consumes_any(index, &body)
+                        && !self.consumes_gone(index, &body, state)
+                        && !self.ensure_flag_partly_set(bi, state)
                 } else {
                     false
                 }
@@ -3562,16 +3613,15 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
             }
             _ => {}
         }
-        // `o = none` on an `o` an `ensure` reaches by address: cleared, then
-        // `none` stored over the whole of it. It holds nothing to consume,
-        // the same as `o = none` assigned directly.
-        if let MirStmtKind::Store { addr, offset: 0, value: MirOperand::Local(t), .. } = &stmt.kind {
-            if let Some(v) = frame.variable(*addr) {
-                let ty = |l: LocalId| frame.func.locals.iter().find(|x| x.id == l).map(|x| &x.ty);
-                let whole = ty(*t).is_some() && ty(*t) == ty(v);
-                if whole && frame.func.empty_values.contains(t) && frame.func.linear_locals.contains_key(&v) {
-                    state.insert(v, Gone::Settled);
-                }
+        // `o = none` by address: `o` holds nothing, and every `ensure` on it
+        // finds nothing to do whether it runs or stands down. Where it meets
+        // a path that never gave `o` away, `o` counts as held and cleaned
+        // up; where it meets one that did, as given away and cancelled:
+        // `if b { give(o); o = none }` (ctrl.ensure/C7).
+        if let Some(v) = frame.stores_empty(stmt) {
+            state.insert(v, Gone::Empty);
+            for flag in frame.flags_of(v) {
+                state.insert(flag, Gone::Empty);
             }
         }
         if let Some(d) = uses::stmt_def(stmt) {
