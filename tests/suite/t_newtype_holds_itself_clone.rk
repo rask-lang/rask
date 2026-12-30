@@ -20,3 +20,14 @@ test "cloning a Vec of newtypes copies each one" {
     b[0].value.push(Tree([]))
     assert a[0].value.len() == 0
 }
+
+// Each level holds a bigger `Gx`, so no copy per level can be built; the
+// conformance check gave up past the instantiation limit instead of asking
+// forever (#3119 review).
+type Gx<T> = Vec<Gx<Vec<T>>> implements Cloneable
+
+test "a newtype that grows at every level still clones" {
+    let g: Gx<i64> = Gx(Vec.new())
+    let h = g.clone()
+    assert h.value.len() == 0
+}

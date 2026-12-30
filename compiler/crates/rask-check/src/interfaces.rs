@@ -192,7 +192,8 @@ pub struct InterfaceChecker<'a> {
     /// The newtypes being checked against an interface, with its name.
     /// `type Tree = Vec<Tree> implements Cloneable` is Cloneable when
     /// `Vec<Tree>` is, which asks `Tree` again; asked a second time, it
-    /// counts, the same as a recursive struct's derive (#3119).
+    /// counts, the same as a recursive struct's derive (#3119). Ends at
+    /// `INSTANTIATION_LIMIT` for one that grows instead.
     newtypes_asked: Vec<(Type, String)>,
 }
 
@@ -573,6 +574,17 @@ impl<'a> InterfaceChecker<'a> {
                 let key = (ty.clone(), base_interface.to_string());
                 if self.newtypes_asked.contains(&key) {
                     return Ok(());
+                }
+                // A newtype that grows at every level (`type Gx<T> =
+                // Vec<Gx<Vec<T>>>`) never repeats. Past the instantiation
+                // limit the answer is no, the same as `clone_rule` gives:
+                // no program can build a copy of it per level.
+                if self.newtypes_asked.len() > rask_types::INSTANTIATION_LIMIT || rask_types::past_size_limit(ty) {
+                    return Err(InterfaceError::NotSatisfied {
+                        ty: self.type_name(ty),
+                        interface_name: interface_name.clone(),
+                        span,
+                    });
                 }
                 self.newtypes_asked.push(key);
                 let wrapped = self.check_satisfies(&inner, listed, span);
