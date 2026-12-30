@@ -62,7 +62,7 @@ pub(super) struct Gradual {
     methods: HashMap<NodeId, SymbolId>,
     /// A call to such a method and its instance. A method call can be
     /// checked again while its receiver settles; it waits for a copy once.
-    method_calls: HashMap<NodeId, Type>,
+    pub(super) method_calls: HashMap<NodeId, Type>,
     /// A method's signature as declared, kept once its first copy has
     /// taken its place in the type.
     declared_sigs: HashMap<NodeId, rask_types::MethodSig>,
@@ -79,6 +79,9 @@ pub(super) struct Gradual {
     /// GC24: methods a conformance claims, whose unwritten parameter and
     /// return types are the interface's. One method each, never per call.
     pub(super) typed_by_conformance: HashSet<NodeId>,
+    /// The type arguments a reference to a copy of a generic function
+    /// passes, by its call (or its name, for a function value).
+    passed: HashMap<NodeId, Vec<(String, Type)>>,
 }
 
 /// What tells two reports of an error apart: code, message, and every
@@ -132,16 +135,35 @@ struct Waiting {
     bounds: HashMap<String, Vec<TypeExpr>>,
     /// The referring function's `comptime` lengths.
     lengths: Vec<String>,
+    /// What this reference binds the function's own type parameters to:
+    /// a fresh variable each, as for a call to any generic function.
+    own: Vec<(String, Type)>,
 }
 
 /// GC23: one of the caller's type parameters that a copy's types name. The
 /// copy is generic over it, with the caller's bounds.
 #[derive(Clone, PartialEq)]
 struct CopyParam {
+    /// Its name in the copy: the caller's, unless the function has a type
+    /// parameter of that name already.
     name: String,
+    /// Its name in the caller.
+    caller: String,
     bounds: Vec<TypeExpr>,
     /// A `comptime` length, like the `N` of `[i64; N]`, rather than a type.
     length: bool,
+}
+
+/// What `gradual_copy` reads off the function a copy is made of.
+struct CopyShape {
+    /// Per parameter other than `self`: whether it has no written type.
+    untyped: Vec<bool>,
+    /// Its own type parameters.
+    own: Vec<String>,
+    /// Its signature, with the untyped parts as variables.
+    written: Vec<Type>,
+    written_ret: Type,
+    ret_open: bool,
 }
 
 struct Copy {
@@ -164,6 +186,29 @@ struct Copy {
     /// GC23: the caller's type parameters the copy's types name. The body
     /// may use what their bounds give and nothing else.
     generics: Vec<CopyParam>,
+    /// The argument types this copy is for, as the calls see them; what
+    /// GC18 compares.
+    key: Vec<Type>,
+    /// The calls to a copy of a generic function, to be told what its body
+    /// settled once it is checked (`apply_link`).
+    links: Vec<Link>,
+}
+
+/// A call to a copy of a generic function. The copy is generic over the
+/// function's own type parameters, so its types can't be the call's: the
+/// call's are the copy's with this call's type arguments put in.
+/// `func put<T>(a: T, xs) { xs.push(a) }` makes a copy whose `xs` is
+/// `Vec<T>`; `put(1, Vec.new())` makes its vector a `Vec<i64>`.
+struct Link {
+    /// Each untyped parameter's position, and the call's argument type.
+    args: Vec<(usize, Type)>,
+    /// The call's result, when the function doesn't write a return type.
+    ret: Option<Type>,
+    /// What the call binds each of the copy's type parameters to.
+    passed: Vec<(String, Type)>,
+    /// A method's block parameters, as the call's receiver binds them.
+    receiver: Vec<(String, Type)>,
+    span: Span,
 }
 
 /// What `TypedProgram` carries out: the copies to compile, and the functions
@@ -210,11 +255,11 @@ fn place_copies(decls: &mut Vec<Decl>, replaced: &HashSet<NodeId>, copies: Vec<D
 
 /// Whether a function or method is checked per call: a parameter other
 /// than `self` has no written type, and nothing else fixes its signature.
+/// A generic function is too (GC18): its copies stay generic over its own
+/// type parameters.
 fn checked_per_call(f: &FnDecl) -> bool {
     let untyped = f.params.iter().any(|p| p.name != "self" && p.ty.is_none());
-    let generic =
-        !f.type_params.is_empty() || !rask_ast::type_params::signature_type_param_names(f).is_empty();
-    untyped && !generic && !f.is_pub && !f.is_comptime && f.abi.is_none() && !f.body_lives_elsewhere()
+    untyped && !f.is_pub && !f.is_comptime && f.abi.is_none() && !f.body_lives_elsewhere()
 }
 
 impl TypeChecker {
@@ -267,7 +312,10 @@ impl TypeChecker {
         let Some(self_ty) = self_ty else { return };
         let typed = std::mem::take(&mut self.gradual.typed_by_conformance);
         let per_call: Vec<&FnDecl> =
-            methods.iter().filter(|m| checked_per_call(m) && !typed.contains(&m.id)).collect();
+            methods
+            .iter()
+            .filter(|m| checked_per_call(m) && !typed.contains(&m.id))
+            .collect();
         self.gradual.typed_by_conformance = typed;
         for m in per_call {
             if !self.inferred_fn_types.contains_key(&m.id) {
@@ -401,6 +449,7 @@ impl TypeChecker {
         decl: Option<NodeId>,
         receiver: &Type,
         subst: &HashMap<&str, Type>,
+        own: Vec<(String, Type)>,
         args: &[Type],
         ret: &Type,
         call: Option<NodeId>,
@@ -425,7 +474,7 @@ impl TypeChecker {
                     Receiver { self_ty: receiver.clone(), args }
                 });
                 self.gradual.method_calls.insert(call, instance.clone());
-                self.gradual_wait(sym, instance.clone(), receiver, call, Some(call), span);
+                self.gradual_wait(sym, instance.clone(), receiver, call, Some(call), own, span);
                 instance
             }
         };
@@ -490,10 +539,25 @@ impl TypeChecker {
     pub(super) fn gradual_reference(&mut self, ident: NodeId, sym: SymbolId, callee: bool, span: Span) -> Type {
         let instance = self.gradual_instance(sym);
         if callee {
+            // The call binds the function's own type parameters, as for any
+            // generic function (`finish_gradual_call` reads them).
             self.gradual.callees.insert(ident, instance.clone());
-        } else {
-            self.gradual_wait(sym, instance.clone(), None, ident, None, span);
+            return instance;
         }
+        // A function value binds them here, the way `instantiate_fn_value`
+        // does for a function checked once.
+        let names = self.fn_type_params.get(&sym).cloned().unwrap_or_default();
+        let own: Vec<(String, Type)> = names.into_iter().map(|n| (n, self.ctx.fresh_var())).collect();
+        let instance = if own.is_empty() {
+            instance
+        } else {
+            if let Some(bounds) = self.fn_type_param_bounds.get(&sym).cloned() {
+                self.note_bound_obligations(&own, &bounds, span);
+            }
+            let subst: HashMap<&str, Type> = own.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            Self::substitute_type_params(&instance, &subst)
+        };
+        self.gradual_wait(sym, instance.clone(), None, ident, None, own, span);
         instance
     }
 
@@ -501,7 +565,18 @@ impl TypeChecker {
     pub(super) fn finish_gradual_call(&mut self, call: NodeId, func: NodeId, span: Span) {
         let Some(instance) = self.gradual.callees.remove(&func) else { return };
         let Some(&sym) = self.resolved.resolutions.get(&func) else { return };
-        self.gradual_wait(sym, instance, None, func, Some(call), span);
+        // The type arguments the call recorded for a generic function.
+        let own = match self.fn_type_params.contains_key(&sym) {
+            true => self
+                .pending_call_type_args
+                .iter()
+                .rev()
+                .find(|(node, _)| *node == call)
+                .map(|(_, pairs)| pairs.clone())
+                .unwrap_or_default(),
+            false => Vec::new(),
+        };
+        self.gradual_wait(sym, instance, None, func, Some(call), own, span);
     }
 
     fn gradual_wait(
@@ -511,6 +586,7 @@ impl TypeChecker {
         receiver: Option<Receiver>,
         ident: NodeId,
         call: Option<NodeId>,
+        own: Vec<(String, Type)>,
         span: Span,
     ) {
         if self.gradual.probing {
@@ -526,7 +602,7 @@ impl TypeChecker {
         let within = self.gradual.current;
         let bounds = self.current_type_param_bounds.clone();
         let lengths = self.current_comptime_params.clone();
-        self.gradual.waiting.push(Waiting { of, instance, receiver, ident, call, span, within, bounds, lengths });
+        self.gradual.waiting.push(Waiting { of, instance, receiver, ident, call, span, within, bounds, lengths, own });
     }
 
     fn gradual_instance(&mut self, sym: SymbolId) -> Type {
@@ -544,8 +620,7 @@ impl TypeChecker {
         // method's copy included. A call's type arguments are recorded at the
         // call, a function value's at its name; lowering and mono read them
         // there.
-        let passed: Vec<(String, Type)> =
-            copy.generics.iter().map(|g| (g.name.clone(), Type::UnresolvedNamed(g.name.clone()))).collect();
+        let passed = self.gradual.passed.get(&call.unwrap_or(ident)).cloned().unwrap_or_default();
         if !passed.is_empty() {
             self.pending_call_type_args.push((call.unwrap_or(ident), passed));
         }
@@ -560,63 +635,110 @@ impl TypeChecker {
         }
     }
 
-    /// The copy of `of` for this instance: an existing one with the same
+    /// The copy of `of` for this reference: an existing one with the same
     /// argument types, a recursive call landing on a copy above it, or a new
-    /// one.
-    fn gradual_copy(
-        &mut self,
-        of: SymbolId,
-        instance: &Type,
-        receiver: Option<Receiver>,
-        span: Span,
-        within: Option<usize>,
-        caller_bounds: &HashMap<String, Vec<TypeExpr>>,
-        caller_lengths: &[String],
-    ) -> usize {
-        let Type::Fn { params, ret } = instance else {
+    /// one. Records what the reference passes for the copy's type
+    /// parameters under `node`.
+    fn gradual_copy(&mut self, node: NodeId, w: &Waiting) -> usize {
+        let (of, receiver, span, within) = (w.of, w.receiver.clone(), w.span, w.within);
+        let Type::Fn { params, ret } = &w.instance else {
             unreachable!("collect_gradual_fns takes functions only")
         };
         let params: Vec<Type> = params.iter().map(|p| p.ty.clone()).collect();
+        let shape = self.copy_shape(of);
         // A method's receiver arguments come first: they are part of what
         // the body is checked with.
         let with_receiver = |this: &Self, params: &[Type], receiver: &Option<Receiver>| -> Vec<Type> {
             let args = receiver.iter().flat_map(|r| r.args.iter().map(|(_, t)| t));
             args.chain(params).map(|t| this.ctx.apply(t)).collect()
         };
-        let key = with_receiver(self, &params, &receiver);
         // GC23: a `T` means what its function's bounds say, so two generic
-        // callers' `Vec<T>` are one copy only when their bounds agree.
+        // callers' `Vec<T>` are one copy only when their bounds agree. Only
+        // what the call decides is the caller's: a generic function's written
+        // `T` is its own.
         let mut named = Vec::new();
-        for t in &key {
+        let receiver_args = with_receiver(self, &[], &receiver);
+        let decided: Vec<Type> = if shape.own.is_empty() {
+            with_receiver(self, &params, &receiver)
+        } else {
+            let open = params.iter().zip(&shape.untyped).filter(|(_, &open)| open).map(|(p, _)| self.ctx.apply(p));
+            receiver_args.iter().cloned().chain(open).collect()
+        };
+        for t in &decided {
             type_param_names(t, &mut named);
         }
         named.sort();
         named.dedup();
+        // A caller's `T` beside the function's own `T` takes another name in
+        // the copy.
+        let mut taken: HashSet<String> = shape.own.iter().cloned().chain(named.iter().cloned()).collect();
         let generics: Vec<CopyParam> = named
             .into_iter()
-            .map(|name| CopyParam {
-                bounds: caller_bounds.get(&name).cloned().unwrap_or_default(),
-                length: caller_lengths.contains(&name),
-                name,
+            .map(|caller| {
+                let name = if shape.own.contains(&caller) {
+                    let fresh = (2..).map(|k| format!("{caller}{k}")).find(|n| !taken.contains(n)).expect("a free name");
+                    taken.insert(fresh.clone());
+                    fresh
+                } else {
+                    caller.clone()
+                };
+                CopyParam {
+                    bounds: w.bounds.get(&caller).cloned().unwrap_or_default(),
+                    length: w.lengths.contains(&caller),
+                    name,
+                    caller,
+                }
             })
             .collect();
+        let renamed: HashMap<&str, Type> = generics
+            .iter()
+            .filter(|g| g.name != g.caller)
+            .map(|g| (g.caller.as_str(), Type::UnresolvedNamed(g.name.clone())))
+            .collect();
+        // What the copy is for: the call's types for what it leaves untyped,
+        // the written ones for the rest.
+        let key: Vec<Type> = if shape.own.is_empty() {
+            with_receiver(self, &params, &receiver)
+        } else {
+            let at = params.iter().zip(&shape.untyped).zip(&shape.written).map(|((p, &open), written)| match open {
+                true => Self::substitute_type_params(&self.ctx.apply(p), &renamed),
+                false => written.clone(),
+            });
+            receiver_args.iter().map(|t| Self::substitute_type_params(t, &renamed)).chain(at).collect()
+        };
+        let passing = |generics: &[CopyParam], inside: bool| -> Vec<(String, Type)> {
+            let own = w.own.iter().cloned();
+            own.chain(generics.iter().map(|g| {
+                (g.name.clone(), Type::UnresolvedNamed(if inside { g.name.clone() } else { g.caller.clone() }))
+            }))
+            .collect()
+        };
+        let bound_by_receiver: Vec<(String, Type)> = receiver.iter().flat_map(|r| r.args.iter().cloned()).collect();
+        let link = |passed: Vec<(String, Type)>| Link {
+            args: shape.untyped.iter().enumerate().filter(|(_, &open)| open).map(|(p, _)| (p, params[p].clone())).collect(),
+            ret: shape.ret_open.then(|| (**ret).clone()),
+            passed,
+            receiver: bound_by_receiver.clone(),
+            span,
+        };
 
         // GC18: the same argument types share a copy.
         let same = (0..self.gradual.copies.len()).find(|&i| {
             let c = &self.gradual.copies[i];
-            c.of == of
-                && c.merged_into.is_none()
-                && c.generics == generics
-                && with_receiver(self, &c.params, &c.receiver) == key
+            c.of == of && c.merged_into.is_none() && c.generics == generics && self.applied(&c.key) == key
         });
         if let Some(i) = same {
-            self.join_copy(i, &params, ret, span);
+            let passed = passing(&generics, false);
+            self.join(i, &params, ret, span, &shape, link(passed.clone()));
+            self.gradual.passed.insert(node, passed);
             return i;
         }
 
         // GC16: a recursive call. Growing types never close; a call whose
         // types only differ where one side could still become the other is
-        // the same copy.
+        // the same copy. It is made inside the copy, so it passes the copy's
+        // own names.
+        let key_inside = with_receiver(self, &params, &receiver);
         let mut depth = 0;
         let mut nearest_self = None;
         let mut up = within;
@@ -628,12 +750,15 @@ impl TypeChecker {
                 nearest_self.get_or_insert(i);
                 let c = &self.gradual.copies[i];
                 let above = with_receiver(self, &c.params, &c.receiver);
+                let key = &key_inside;
                 if let Some(pos) = (0..key.len()).find(|&p| key[p] != above[p] && type_contains(&key[p], &above[p])) {
                     self.report_growing(of, pos, &receiver, &above[pos], &key[pos], span);
                     return i;
                 }
                 if (0..key.len()).all(|p| self.could_share(&key[p], &above[p])) {
-                    self.join_copy(i, &params, ret, span);
+                    let passed = passing(&self.gradual.copies[i].generics.clone(), true);
+                    self.join(i, &params, ret, span, &shape, link(passed.clone()));
+                    self.gradual.passed.insert(node, passed);
                     return i;
                 }
             }
@@ -643,12 +768,100 @@ impl TypeChecker {
         if let Some(i) = nearest_self.filter(|_| depth >= COPY_DEPTH_LIMIT) {
             let c = &self.gradual.copies[i];
             let above = with_receiver(self, &c.params, &c.receiver);
+            let key = &key_inside;
             let pos = (0..key.len()).find(|&p| key[p] != above[p]).unwrap_or(0);
             self.report_growing(of, pos, &receiver, &above[pos], &key[pos], span);
             return i;
         }
 
-        self.new_copy(of, params, (**ret).clone(), receiver, span, within, generics)
+        let passed = passing(&generics, false);
+        self.gradual.passed.insert(node, passed.clone());
+        if shape.own.is_empty() {
+            return self.new_copy(of, params, (**ret).clone(), receiver, span, within, generics, key);
+        }
+        // A copy of a generic function has types of its own, which the body
+        // settles; the call's follow from them once it has (`apply_link`).
+        let copy_params: Vec<Type> = key[receiver_args.len()..]
+            .iter()
+            .zip(&shape.untyped)
+            .map(|(t, &open)| if open { self.freshen(t) } else { t.clone() })
+            .collect();
+        // A function with no `return` returns `()` whatever its types.
+        let copy_ret = self.freshen(&shape.written_ret);
+        let k = self.new_copy(of, copy_params, copy_ret, receiver, span, within, generics, key);
+        self.gradual.copies[k].links.push(link(passed));
+        k
+    }
+
+    /// Which of `of`'s parameters are untyped, its own type parameters,
+    /// and its signature as written.
+    fn copy_shape(&self, of: SymbolId) -> CopyShape {
+        let DeclKind::Fn(f) = &self.gradual.fns[&of].kind else { unreachable!("functions only") };
+        let untyped = f.params.iter().filter(|p| p.name != "self").map(|p| p.ty.is_none()).collect();
+        let (written, written_ret) = match self.symbol_types.get(&of) {
+            Some(Type::Fn { params, ret }) => (params.iter().map(|p| p.ty.clone()).collect(), (**ret).clone()),
+            _ => (Vec::new(), Type::Error),
+        };
+        // A method's signature also names its block's parameters, which the
+        // receiver decides.
+        let own = match self.gradual.homes.get(&of) {
+            Some(home) => rask_ast::type_params::signature_type_param_names(f)
+                .into_iter()
+                .filter(|n| !home.type_params.contains(n))
+                .collect(),
+            None => self.fn_type_params.get(&of).cloned().unwrap_or_default(),
+        };
+        CopyShape {
+            untyped,
+            own,
+            written,
+            written_ret,
+            ret_open: f.ret_ty.is_none(),
+        }
+    }
+
+    /// `ty` with a fresh variable for each of its variables, an unsuffixed
+    /// literal's still one.
+    fn freshen(&mut self, ty: &Type) -> Type {
+        let mut subst = HashMap::new();
+        self.collect_type_vars(ty, &mut subst);
+        for (old, new) in &subst {
+            if let (Some(kind), Type::Var(new)) = (self.ctx.literal_vars.get(old).copied(), new) {
+                self.ctx.literal_vars.insert(*new, kind);
+            }
+        }
+        self.apply_type_var_substitution(ty, &subst)
+    }
+
+    /// A call reusing copy `i`.
+    fn join(&mut self, i: usize, params: &[Type], ret: &Type, span: Span, shape: &CopyShape, link: Link) {
+        if shape.own.is_empty() {
+            self.join_copy(i, params, ret, span);
+        } else if self.gradual.copies[i].checked {
+            self.apply_link(i, &link);
+        } else {
+            self.gradual.copies[i].links.push(link);
+        }
+    }
+
+    /// A call to a copy of a generic function takes the copy's settled
+    /// types, with its own type arguments put in.
+    fn apply_link(&mut self, i: usize, link: &Link) {
+        let subst: HashMap<&str, Type> =
+            link.passed.iter().chain(&link.receiver).map(|(k, v)| (k.as_str(), v.clone())).collect();
+        let theirs = |this: &Self, ty: &Type| Self::substitute_type_params(&this.ctx.apply(ty), &subst);
+        for (pos, arg) in &link.args {
+            let param = theirs(self, &self.gradual.copies[i].params[*pos]);
+            if let Err(e) = self.unify(arg, &param, link.span) {
+                self.errors.push(e);
+            }
+        }
+        if let Some(ret) = &link.ret {
+            let their_ret = theirs(self, &self.gradual.copies[i].ret);
+            if let Err(e) = self.unify(ret, &their_ret, link.span) {
+                self.errors.push(e);
+            }
+        }
     }
 
     /// Whether a recursive call's argument type and the type of the same
@@ -730,6 +943,7 @@ impl TypeChecker {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn new_copy(
         &mut self,
         of: SymbolId,
@@ -739,6 +953,7 @@ impl TypeChecker {
         span: Span,
         within: Option<usize>,
         generics: Vec<CopyParam>,
+        key: Vec<Type>,
     ) -> usize {
         let mut decl = self.gradual.fns[&of].clone();
         let original_id = decl.id;
@@ -772,12 +987,13 @@ impl TypeChecker {
         }
 
         // GC23: a copy made at a caller's `T` is generic over that `T`, with
-        // the caller's bounds. Its body is checked like the generic's own,
-        // and each instance of the caller gets its own instance of the copy:
-        // `Vec<i64>` and `Vec<f64>` don't share one body.
+        // the caller's bounds, besides the function's own type parameters.
+        // Its body is checked like the generic's own, and each instance of
+        // the caller gets its own instance of the copy: `Vec<i64>` and
+        // `Vec<f64>` don't share one body.
         if let DeclKind::Fn(f) = &mut decl.kind {
             let at = f.span;
-            f.type_params = generics
+            let callers: Vec<_> = generics
                 .iter()
                 .map(|g| rask_ast::decl::TypeParam {
                     name: g.name.clone(),
@@ -787,6 +1003,7 @@ impl TypeChecker {
                     default: None,
                 })
                 .collect();
+            f.type_params.extend(callers);
         }
         let DeclKind::Fn(f) = &decl.kind else { unreachable!("functions only") };
         let original = self.resolved.symbols.get(of).cloned().expect("a function's own symbol");
@@ -827,6 +1044,8 @@ impl TypeChecker {
             uses: Vec::new(),
             merged_into: None,
             generics,
+            key,
+            links: Vec::new(),
         });
         self.gradual.copies.len() - 1
     }
@@ -845,7 +1064,8 @@ impl TypeChecker {
             self.propagate_constraints();
             if !self.gradual.waiting.is_empty() {
                 for w in std::mem::take(&mut self.gradual.waiting) {
-                    let k = self.gradual_copy(w.of, &w.instance, w.receiver, w.span, w.within, &w.bounds, &w.lengths);
+                    let node = w.call.unwrap_or(w.ident);
+                    let k = self.gradual_copy(node, &w);
                     self.gradual_use(k, w.ident, w.call);
                 }
                 continue;
@@ -861,6 +1081,9 @@ impl TypeChecker {
                 // What the body's own constraints say about it is part of
                 // checking it at these types.
                 self.propagate_constraints();
+                for link in std::mem::take(&mut self.gradual.copies[i].links) {
+                    self.apply_link(i, &link);
+                }
                 self.gradual.current = outer;
                 let found: Vec<TypeError> = self.errors.drain(before..).collect();
                 if !found.is_empty() {
@@ -953,7 +1176,7 @@ impl TypeChecker {
         let DeclKind::Fn(f) = &self.gradual.fns[&of].kind else { unreachable!("functions only") };
         let untyped: Vec<bool> = f.params.iter().filter(|p| p.name != "self").map(|p| p.ty.is_none()).collect();
         let ret_written = f.ret_ty.is_some();
-        let (params, ret) = match self.symbol_types.get(&of) {
+        let (params, ret): (Vec<Type>, Type) = match self.symbol_types.get(&of) {
             Some(Type::Fn { params, ret }) => (
                 params
                     .iter()
@@ -967,7 +1190,7 @@ impl TypeChecker {
         let span = self.gradual.fns[&of].span;
         // Made at no caller's `T`: generic over nothing (GC23). A method's
         // probe has no receiver: `self` is its block's own type.
-        let probe = self.new_copy(of, params, ret, None, span, None, Vec::new());
+        let probe = self.new_copy(of, params.clone(), ret, None, span, None, Vec::new(), params);
         self.gradual.copies[probe].checked = true;
         let decl = self.gradual.copies[probe].decl.clone();
         let outer = self.gradual.current.replace(probe);

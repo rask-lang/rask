@@ -516,10 +516,14 @@ impl TypeChecker {
                 span,
             });
         }
-        // A private method with an untyped parameter is checked per call
-        // (type.gradual/GC1): the call takes a copy, not this signature.
-        if let Some(checked) = self.gradual_method_call(method_sig.decl, ty, &subst, &args, ret, call_node, span) {
-            return checked;
+        // A method checked per call keeps the instance its first pass made,
+        // own type arguments included.
+        if call_node.is_some_and(|n| self.gradual.method_calls.contains_key(&n)) {
+            if let Some(checked) =
+                self.gradual_method_call(method_sig.decl, ty, &subst, Vec::new(), &args, ret, call_node, span)
+            {
+                return checked;
+            }
         }
 
         // The method's own parameters differ from the receiver's in when
@@ -538,6 +542,16 @@ impl TypeChecker {
             subst.insert(name.as_str(), bound);
         }
         self.note_method_type_args(call_node, method_sig, span, &subst);
+
+        // A private method with an untyped parameter is checked per call
+        // (type.gradual/GC1): the call takes a copy, not this signature.
+        let own: Vec<(String, Type)> =
+            method_sig.type_params.iter().filter_map(|(n, _)| Some((n.clone(), subst.get(n.as_str())?.clone()))).collect();
+        if let Some(checked) =
+            self.gradual_method_call(method_sig.decl, ty, &subst, own, &args, ret, call_node, span)
+        {
+            return checked;
+        }
 
         // ER3a: a `T or E` in the method's signature is a disjointness
         // obligation on the receiver's type args.
