@@ -149,3 +149,16 @@ test "removing another index through a reused variable's copy" {
     assert a.fd == 11
     assert t.len() == 1
 }
+
+test "popping a vector taken out of a field before the rack went in" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 12))
+    mut p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    mut old = p.racks
+    old.push(Rack.new())
+    p.racks = Vec.new()
+    p.racks.push(r)
+    old.pop()
+    assert a.fd == 12
+    assert p.racks.len() == 1
+}
