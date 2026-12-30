@@ -425,6 +425,14 @@ impl<'f, 'a> Walk<'f, 'a> {
                     self.kill(state, *dst, PointerLoss::Replaced, stmt.span);
                 }
             }
+            // `*hb = v` replaces the payload a box owns: what was read out
+            // of it through a pointer to `hb` (`(*(*p)).v`) was freed, as
+            // `hb = v` frees what was read out of a plain struct.
+            MirStmtKind::Store { addr, field: None, .. }
+                if self.named(*addr) && matches!(self.ty(*addr), Some(MirType::Heap(_))) =>
+            {
+                self.kill(state, *addr, PointerLoss::Replaced, stmt.span);
+            }
             _ => {}
         }
 

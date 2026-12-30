@@ -2399,7 +2399,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     PointerLoss::Replaced => (
                         "was replaced, which freed what it held".to_string(),
                         format!("`{}` is replaced here", pointee),
-                        format!("take the pointer again after the assignment: `{} = unsafe {}.as_ptr()`", name, pointee),
+                        format!("use `{}` before `{}` is replaced, or take it again after the assignment", name, pointee),
                     ),
                     PointerLoss::OutOfScope => (
                         "went out of scope".to_string(),

@@ -206,6 +206,79 @@ func field_read_after_move_out() {
     println("{eat(c)}")
 }
 
+enum Shape { Dot, Poly(Vec<i64>) }
+struct ShapeBox { k: i64, h: Heap<Shape> }
+
+func poly() -> Heap<Shape> {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    return Heap(Shape.Poly(v))
+}
+
+// What `match *h` binds views the payload, as `let c = *h` does: the arm
+// can't write over or drop the box while the binding lives.
+func matched_then_written() {
+    mut hs = poly()
+    ensure drop(hs)
+    match *hs {
+        Shape.Dot => {},
+        Shape.Poly(xs) => {
+            *hs = Shape.Dot             // ERROR: `xs` still reads the payload [E0958]
+            println("{xs[0]}")
+        }
+    }
+}
+
+func matched_then_dropped() {
+    let hs = poly()
+    match *hs {
+        Shape.Dot => drop(hs),
+        Shape.Poly(xs) => {
+            drop(hs)                    // ERROR: `xs` views `*hs` [E0958]
+            println("{xs[0]}")
+        }
+    }
+}
+
+func matched_field_box_replaced() {
+    mut w = ShapeBox(k: 1, h: poly())
+    match *w.h {
+        Shape.Dot => {},
+        Shape.Poly(xs) => {
+            w.h = Heap(Shape.Dot)       // ERROR: the old box goes with what `xs` reads [E0958]
+            println("{xs[0]}")
+        }
+    }
+}
+
+func destructured_then_written() {
+    mut hb = make()
+    ensure drop(hb)
+    let Big(v, n) = *hb
+    *hb = Big(v: Vec.new(), n: 0)       // ERROR: `v` was bound out of `*hb` [E0958]
+    println("{v[0]} {n}")
+}
+
+// A closure holding a view reads it at every call.
+func captured_then_written() {
+    mut hb = make()
+    ensure drop(hb)
+    let c = (*hb).v
+    let f = || c[0]
+    *hb = Big(v: Vec.new(), n: 0)       // ERROR: `f` reads `c` at its call [E0958]
+    println("{f()}")
+}
+
+// Read through a raw pointer to the box, the payload is still the box's.
+func read_through_pointer_then_written() {
+    mut hb = make()
+    ensure drop(hb)
+    let p = &hb
+    let c = unsafe (*(*p)).v
+    *hb = Big(v: Vec.new(), n: 0)
+    println("{c[0]}")                   // ERROR: E0929
+}
+
 func main() {
     resource_closed_through_view()
     resource_field_closed_through_view()
@@ -225,4 +298,10 @@ func main() {
     println("{returned_under_ensure().n} {field_returned_under_ensure().len()}")
     ensure drop(make())
     view_not_dropped()
+    matched_then_written()
+    matched_then_dropped()
+    matched_field_box_replaced()
+    destructured_then_written()
+    captured_then_written()
+    read_through_pointer_then_written()
 }

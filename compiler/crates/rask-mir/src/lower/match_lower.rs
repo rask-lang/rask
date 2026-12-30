@@ -354,8 +354,7 @@ impl<'a> MirLowerer<'a> {
                 || flatten_pattern_alternatives(&a.pattern).into_iter().any(|p| self.pattern_constant(p))
         });
         if has_range {
-            let (scrutinee_op, scrutinee_ty) = self.lower_expr(scrutinee)?;
-            let (scrutinee_op, scrutinee_ty) = self.peel_heap_value(scrutinee_op, scrutinee_ty);
+            let (scrutinee_op, scrutinee_ty) = self.lower_scrutinee(scrutinee)?;
             return self.lower_scalar_chain_match(scrutinee_op, scrutinee_ty, arms, is_stmt);
         }
 
@@ -365,8 +364,7 @@ impl<'a> MirLowerer<'a> {
         // `Cons(i64, Heap<List>)`. Without this the scrutinee's type was the
         // block rather than the enum, so no layout was found and every payload
         // binding fell back to a word.
-        let (scrutinee_op, scrutinee_ty) = self.lower_expr(scrutinee)?;
-        let (scrutinee_op, scrutinee_ty) = self.peel_heap_value(scrutinee_op, scrutinee_ty);
+        let (scrutinee_op, scrutinee_ty) = self.lower_scrutinee(scrutinee)?;
 
         // String match
         let is_string_match = matches!(scrutinee_ty, MirType::Buffer)

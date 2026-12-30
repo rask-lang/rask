@@ -3215,10 +3215,7 @@ impl<'a> MirLowerer<'a> {
         // view the block's fields, which the views pass refuses to hand on.
         let (src_op, src_ty) = match slot {
             Some((id, ty)) => (MirOperand::Local(id), ty),
-            None => {
-                let (op, ty) = self.lower_expr(init)?;
-                self.peel_heap_value(op, ty)
-            }
+            None => self.lower_scrutinee(init)?,
         };
         // The checker's field types, for a copy out of borrowed storage. The
         // layout's are as written, so a struct-typed field there is a name

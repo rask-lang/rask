@@ -651,6 +651,19 @@ impl<'a> Frame<'a> {
                     }
                     MirStmtKind::ClosureCreate { dst, func, captures, .. } => {
                         frame.closure_fn.insert(*dst, (*func, captures.as_slice()));
+                        // A closure holding a view (`let f = || c[0]` with
+                        // `c = (*hb).v`) reads it at every call: a write
+                        // between the capture and a call is a write under
+                        // the view.
+                        let held: Vec<LocalId> = captures.iter().flat_map(|c| frame.views_in(c.local_id)).collect();
+                        if !held.is_empty() {
+                            let more = frame.other_views.entry(*dst).or_default();
+                            for v in held {
+                                if !more.contains(&v) {
+                                    more.push(v);
+                                }
+                            }
+                        }
                     }
                     // `o?.tags` fills its present arm by storing the field
                     // into the payload: on that path the optional holds
@@ -698,6 +711,9 @@ impl<'a> Frame<'a> {
                     frame.copied_from.insert(*dst, *s);
                     if let Some(c) = frame.closure_fn.get(s).copied() {
                         frame.closure_fn.insert(*dst, c);
+                        if let Some(more) = frame.other_views.get(s).cloned() {
+                            frame.other_views.entry(*dst).or_default().extend(more);
+                        }
                     }
                 }
                 // A clone of a closure runs the same body over the same

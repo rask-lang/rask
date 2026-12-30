@@ -2332,6 +2332,11 @@ impl<'a> MirLowerer<'a> {
             let ExprKind::Field { object, field, .. } = &expr.kind else { unreachable!("a field read") };
             let read = self.lower_field(expr, object, field)?;
             self.note_field_view(expr, &read.0);
+            // `(*(*p)).v` reads the payload of a box reached through a raw
+            // pointer: what it reads is the pointee's, as `(*p).v` is.
+            if self.reaches_pointer(object) {
+                self.note_pointer_place_view(expr, &read.0);
+            }
             read
         };
         self.note_moving_part(expr, &read.0);
@@ -9606,6 +9611,22 @@ impl<'a> MirLowerer<'a> {
     /// Is `expr` a place reached through a raw pointer: `(*p).x`, `p.x`,
     /// `p[i]`, or a field of one of those? Read off the checker's types, so it
     /// emits nothing and can guard the lowering below.
+    /// A place whose chain of derefs, fields and indexes passes through a
+    /// raw pointer somewhere, not only at its head.
+    fn reaches_pointer(&self, expr: &Expr) -> bool {
+        let mut e = expr;
+        loop {
+            if self.through_pointer(e) {
+                return true;
+            }
+            e = match &e.kind {
+                ExprKind::Unary { op: UnaryOp::Deref, operand } => operand,
+                ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => object,
+                _ => return false,
+            };
+        }
+    }
+
     pub(crate) fn through_pointer(&self, expr: &Expr) -> bool {
         let raw = |e: &Expr| matches!(self.ctx.lookup_raw_type(e.id).as_deref(), Some(rask_types::Type::RawPtr(_)));
         match &expr.kind {
@@ -9870,8 +9891,18 @@ impl<'a> MirLowerer<'a> {
     /// The value a pattern is tested against: `lower_expr`, then every `Heap`
     /// layer off, as `match` does. `if h is Tree.Leaf(xs)` on a `Heap<Tree>`
     /// read the box's address as the enum and found no payload type.
+    ///
+    /// A box's payload named in place (`match *h`, `if *w.h is …`) is read
+    /// as a view, as `let s = *h` reads it: what the pattern binds stays in
+    /// the block, so writing or dropping the box while a binding lives is
+    /// refused. Read plainly, the bindings viewed nothing and `*h = …` in an
+    /// arm freed what they still read.
     pub(crate) fn lower_scrutinee(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
-        let (op, ty) = self.lower_expr(expr)?;
+        let (op, ty) = if self.heap_deref_operand(expr).is_some() {
+            self.lower_payload_view(expr)?
+        } else {
+            self.lower_expr(expr)?
+        };
         Ok(self.peel_heap_value(op, ty))
     }
 
