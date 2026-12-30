@@ -60,6 +60,53 @@ impl Interpreter {
         args: Vec<Value>,
     ) -> Result<Value, RuntimeError> {
         match method {
+            // `Vec.hash` in `collections.rk`, element by element. Without it a
+            // `Vec` (or a newtype over one) couldn't key a map here (#3164).
+            "hash" if args.is_empty() => {
+                let items = v.lock().unwrap().items.clone();
+                let mut h: u64 = 14695981039346656037;
+                for item in items {
+                    let item_hash = match self.call_method(item, "hash", vec![], None)? {
+                        Value::Int(n, _) => n as u64,
+                        other => {
+                            return Err(RuntimeError::TypeError(format!(
+                                "an element's `hash` answered {}, not a u64",
+                                other.type_name()
+                            )))
+                        }
+                    };
+                    h = (h ^ item_hash).wrapping_mul(1099511628211);
+                }
+                Ok(Value::Int(h as i64, crate::value::IntKind::U64))
+            }
+            // `Vec.eq` in `collections.rk`: same length, each pair equal by
+            // the element's own `eq`. A map compares keys through it.
+            "eq" | "ne" if args.len() == 1 => {
+                let Some(Value::Vec(other)) = args.first() else {
+                    return Err(RuntimeError::TypeError("`Vec.eq` expects a Vec".to_string()));
+                };
+                let theirs = other.lock().unwrap().items.clone();
+                let mine = v.lock().unwrap().items.clone();
+                let mut same = mine.len() == theirs.len();
+                if same {
+                    for (a, b) in mine.into_iter().zip(theirs) {
+                        match self.call_method(a, "eq", vec![b], None)? {
+                            Value::Bool(true) => {}
+                            Value::Bool(false) => {
+                                same = false;
+                                break;
+                            }
+                            other => {
+                                return Err(RuntimeError::TypeError(format!(
+                                    "an element's `eq` answered {}, not a bool",
+                                    other.type_name()
+                                )))
+                            }
+                        }
+                    }
+                }
+                Ok(Value::Bool(if method == "eq" { same } else { !same }))
+            }
             "push" => {
                 let item = args.into_iter().next().unwrap_or(Value::Unit).copy_on_bind();
                 let mut guard = v.lock().unwrap();

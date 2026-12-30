@@ -1360,6 +1360,18 @@ impl<'a> Monomorphizer<'a> {
     /// runtime has those).
     fn key_fns(&mut self, key: &Type) -> Option<crate::MapKeyFns> {
         let typed = self.typed?;
+        // A newtype key hashes and compares as what it wraps (its `Equal` and
+        // `Hashable` are inherited) and has the same bytes, so the wrapped
+        // type's pair works on it unchanged. Without this a newtype over a
+        // `Vec` hashed the handle and never found an equal key (#3164).
+        let mut key = key.clone();
+        for _ in 0..=INSTANTIATION_LIMIT {
+            match typed.types.newtype_wraps(&key) {
+                Some(wraps) => key = wraps,
+                None => break,
+            }
+        }
+        let key = &key;
         let name_of = |reach: &mut Self, method: &str| -> Option<crate::FuncId> {
             match key {
                 Type::Named(id) if matches!(

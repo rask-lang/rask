@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A newtype map key hashes and compares as what it wraps (#3164).
+
+type Path = Vec<i64> implements Equal, Hashable, Cloneable
+type Tree = Vec<Tree> implements Equal, Hashable, Cloneable
+type Box<T: Equal + Hashable + Cloneable> = Vec<T> implements Equal, Hashable, Cloneable
+
+struct Name {
+    first: string
+    last: string
+}
+type Person = Name implements Equal, Hashable
+
+test "a newtype over a Vec finds an equal key" {
+    mut m: Map<Path, i64> = Map.new()
+    m.insert(Path([1, 2]), 7)
+    assert m.contains(Path([1, 2]))
+    assert !m.contains(Path([2, 1]))
+    assert m[Path([1, 2])] == 7
+}
+
+test "a newtype that holds itself finds an equal key" {
+    let a = Tree([Tree([]), Tree([Tree([])])])
+    mut c = a.clone()
+    c.value.push(Tree([]))
+    mut m: Map<Tree, i64> = Map.new()
+    m.insert(a.clone(), 1)
+    m.insert(c.clone(), 2)
+    assert m.len() == 2
+    assert m[a.clone()] == 1
+    assert m[c] == 2
+}
+
+test "a generic newtype finds an equal key" {
+    mut m: Map<Box<string>, i64> = Map.new()
+    m.insert(Box(["a", "b"]), 3)
+    assert m.contains(Box(["a", "b"]))
+    assert !m.contains(Box(["a"]))
+}
+
+test "a newtype over a struct finds an equal key" {
+    mut m: Map<Person, i64> = Map.new()
+    m.insert(Person(Name(first: "Ada", last: "Lovelace")), 5)
+    assert m[Person(Name(first: "Ada", last: "Lovelace"))] == 5
+}
+
+test "a set of newtypes keeps one of each" {
+    mut s: Set<Path> = Set.new()
+    s.insert(Path([1]))
+    s.insert(Path([1]))
+    s.insert(Path([2]))
+    assert s.len() == 2
+}
