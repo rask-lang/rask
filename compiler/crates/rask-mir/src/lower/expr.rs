@@ -9370,10 +9370,14 @@ impl<'a> MirLowerer<'a> {
         let stored = declared.extended_type_params.checked_sub(1)?;
         let (param_index, _) = declared.slot_params().find(|&(_, t)| t == stored)?;
         let value = args.get(param_index + 1)?;
+        // `Link<T>?` too: a `none` registers nothing, and a delete removes
+        // an entry naming the node either way (mem.racks/RK15).
         let is_link = match value {
-            MirOperand::Local(id) => {
-                matches!(self.builder.local_type(*id), Some(MirType::Link(_)))
-            }
+            MirOperand::Local(id) => match self.builder.local_type(*id) {
+                Some(MirType::Link(_)) => true,
+                Some(MirType::Option(inner)) => matches!(*inner, MirType::Link(_)),
+                _ => false,
+            },
             _ => false,
         };
         is_link.then(|| (func, vec![container.clone(), value.clone()]))
