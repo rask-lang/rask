@@ -27,5 +27,9 @@ func main() {
     l.write().a = m.read().a + 1
     // ERROR: this expression takes 2 locks at once [E0884]
     assert l.read().a + m.read().a == 4
-    println("{x} {sum(l, m)}")
+    // A closure with an expression body is a statement of its own, and it
+    // was never checked at all.
+    // ERROR: this expression takes 2 locks at once [E0884]
+    let f = |n: i64| n + l.read().a + m.read().a
+    println("{x} {sum(l, m)} {f(1)}")
 }

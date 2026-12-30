@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// Only one branch of an `if` or a `match` runs, so a lock in each branch is
-// one lock, not two. The two-locks check counts the branch that takes the
-// most, beside the condition (#2940).
+// An `if` or a `match` lets go of its condition's lock before a branch runs,
+// and only one branch runs, so one lock in each part is one lock at a time.
+// The two-locks check added an `else if`'s condition to the one before it,
+// and a guard to its scrutinee (#2940). A compound assignment is one lock:
+// `x.a += 1` arrives as `x.a = x.a + 1` and was counted twice.
 
 import sync.Shared
 
@@ -9,22 +11,30 @@ struct Big {
     a: i64
 }
 
-test "one lock in each match arm" {
+test "one lock in each else-if condition" {
     let l = Shared.new(Big(a: 1))
-    let m = Shared.new(Big(a: 2))
-    let x = 1
-    let got = match x {
-        1 => l.read().a,
-        _ => m.read().a,
+    let m = Shared.new(Big(a: 7))
+    mut got = 0
+    if l.read().a > 5 {
+        got = 1
+    } else if m.read().a > 5 {
+        got = 2
+    }
+    assert got == 2
+}
+
+test "a guard after a locking scrutinee" {
+    let l = Shared.new(Big(a: 1))
+    let m = Shared.new(Big(a: 7))
+    let got = match l.read().a {
+        n if m.read().a > n => 1,
+        _ => 0,
     }
     assert got == 1
 }
 
-test "a lock per statement" {
-    let l = Shared.new(Big(a: 1))
-    let m = Shared.new(Big(a: 2))
-    let a = l.read().a
-    let b = m.read().a
-    l.write().a = a + b
-    assert l.read().a == 3
+test "a compound assignment through a lock" {
+    let l = Shared.mutex(Big(a: 1))
+    l.write().a += 4
+    assert l.read().a == 5
 }

@@ -802,6 +802,9 @@ impl TypeChecker {
             | StmtKind::LetTuple { init, .. }
             | StmtKind::MutTuple { init, .. }
             | StmtKind::LetPattern { init, .. } => vec![init],
+            // `x.a += 1` arrives as `x.a = x.a + 1`, the target copied into
+            // the value: the value alone is what runs, once.
+            StmtKind::Assign { value, op: Some(_), .. } => vec![value],
             StmtKind::Assign { target, value, .. } => vec![target, value],
             StmtKind::Return(Some(e)) | StmtKind::Break { value: Some(e), .. } => vec![e],
             StmtKind::While { cond: e, .. }
@@ -1165,12 +1168,23 @@ impl TypeChecker {
     /// or a cast is found; the walk used to know nine node kinds and skipped
     /// the rest. It stops where a body of statements starts (a block, a
     /// closure, a loop, `unsafe`, `with`): those statements are checked on
-    /// their own. Of an `if`'s or a `match`'s branches only one runs, so the
-    /// one taking the most locks is what counts, beside the condition's.
+    /// their own. An `if` or a `match` lets go of its condition's lock
+    /// before a branch runs, and only one branch runs, so it counts as the
+    /// most any one of those parts takes: `if l.read().a > 5 {..} else if
+    /// m.read().a > 5 {..}` holds one lock at a time, and so does a guard
+    /// after its scrutinee.
     fn walk_sync_accesses(&mut self, expr: &Expr, out: &mut Vec<SyncAccess>) {
         match &expr.kind {
+            // A closure runs later, on its own: its accesses are a statement
+            // of their own. A `{}` body's statements are checked as such; an
+            // expression body is no statement, so it's checked here (#2940).
+            ExprKind::Closure { body, .. } => {
+                if !matches!(body.kind, ExprKind::Block(_)) {
+                    self.check_lock_count(&[body]);
+                }
+                return;
+            }
             ExprKind::Block(_)
-            | ExprKind::Closure { .. }
             | ExprKind::Spawn { .. }
             | ExprKind::Loop { .. }
             | ExprKind::Unsafe { .. }
@@ -1180,32 +1194,22 @@ impl TypeChecker {
             | ExprKind::Select { .. } => return,
             ExprKind::If { cond: head, then_branch, else_branch }
             | ExprKind::IfLet { expr: head, then_branch, else_branch, .. } => {
-                self.walk_sync_accesses(head, out);
-                let branches = std::iter::once(&**then_branch).chain(else_branch.as_deref());
-                let most = branches
-                    .map(|b| {
-                        let mut found = Vec::new();
-                        self.walk_sync_accesses(b, &mut found);
-                        found
-                    })
-                    .max_by_key(Vec::len);
+                let parts = std::iter::once(&**head).chain(std::iter::once(&**then_branch)).chain(else_branch.as_deref());
+                let most = parts.map(|p| self.sync_accesses_of(p)).max_by_key(Vec::len);
                 out.extend(most.into_iter().flatten());
                 return;
             }
             ExprKind::Match { scrutinee, arms } => {
-                self.walk_sync_accesses(scrutinee, out);
-                let most = arms
-                    .iter()
-                    .map(|arm| {
-                        let mut found = Vec::new();
-                        if let Some(g) = &arm.guard {
-                            self.walk_sync_accesses(g, &mut found);
+                let mut most = self.sync_accesses_of(scrutinee);
+                for arm in arms {
+                    for part in arm.guard.iter().map(|g| &**g).chain(std::iter::once(&*arm.body)) {
+                        let found = self.sync_accesses_of(part);
+                        if found.len() > most.len() {
+                            most = found;
                         }
-                        self.walk_sync_accesses(&arm.body, &mut found);
-                        found
-                    })
-                    .max_by_key(Vec::len);
-                out.extend(most.into_iter().flatten());
+                    }
+                }
+                out.extend(most);
                 return;
             }
             // A `Local` box takes no lock, so it can't be one of two locks
@@ -1240,6 +1244,12 @@ impl TypeChecker {
         for child in children {
             self.walk_sync_accesses(child, out);
         }
+    }
+
+    fn sync_accesses_of(&mut self, expr: &Expr) -> Vec<SyncAccess> {
+        let mut found = Vec::new();
+        self.walk_sync_accesses(expr, &mut found);
+        found
     }
 
     /// `Some("Shared")` when the expression is a `Shared` box.
