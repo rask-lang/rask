@@ -3366,6 +3366,15 @@ fn run_tasks_on_separate_counters() {
     assert_eq!(out.trim(), "3 3");
 }
 
+// `return apply(f)` in a void function, `f` writing a capture: lowering
+// returned the call's void local and Cranelift refused the function (#2924).
+#[test]
+fn run_return_of_void_call_with_writing_closure() {
+    let (out, code) = compile_and_run("return_void_call_writing_closure.rk");
+    assert_eq!(code, 0);
+    assert_eq!(out.trim(), "3\n2");
+}
+
 // conc.sync/SH7. `Shared.local` is the opt-out — no lock at all — and this rule
 // is what makes it safe to reach for: taking one to a second task doesn't
 // compile. The default and both explicit locks pass, so the test also pins down
