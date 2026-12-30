@@ -2367,34 +2367,29 @@ fn collect_used_vtables(mir_fn: &MirFunction) -> HashSet<String> {
 }
 
 impl CodeGenerator {
+    /// Run every module const's init thunk, as `main` does first. The test
+    /// and benchmark runners replace `main`, so without this a
+    /// `const store = Mutex.new(…)` stayed a zero slot and the first
+    /// `with store as s` dereferenced null.
+    fn emit_const_init_all(
+        fn_builder: &mut cranelift::prelude::FunctionBuilder,
+        func_refs: &crate::builder::FuncRefs,
+        const_init_all: rask_mir::FuncId,
+    ) {
+        if let Some(func_ref) = func_refs.funcs.get(&const_init_all) {
+            fn_builder.ins().call(*func_ref, &[]);
+        }
+    }
+
     /// Generate a benchmark runner entry point (`main`) that calls `rask_bench_run`
     /// for each benchmark function.
     ///
     /// `benchmarks` is a list of (display_name, function_name) pairs.
     /// Each function_name must already be declared via `declare_functions`.
-    /// Run each module-level constant's init thunk, in declaration order.
-    ///
-    /// A normal program does this at the top of `main`. The test and benchmark
-    /// runners replace `main`, so without this a `const store = Mutex.new(…)`
-    /// stayed a zero slot and the first `with store as s` dereferenced null.
-    /// Names without a thunk (plain literals, folded at compile time) are
-    /// skipped.
-    fn emit_const_inits(
-        fn_builder: &mut cranelift::prelude::FunctionBuilder,
-        func_refs: &crate::builder::FuncRefs,
-        const_inits: &[rask_mir::FuncId],
-    ) {
-        for id in const_inits {
-            if let Some(func_ref) = func_refs.funcs.get(id) {
-                fn_builder.ins().call(*func_ref, &[]);
-            }
-        }
-    }
-
     pub fn gen_benchmark_runner(
         &mut self,
         benchmarks: &[(String, rask_mir::FuncId)],
-        const_inits: &[rask_mir::FuncId],
+        const_init_all: rask_mir::FuncId,
     ) -> CodegenResult<()> {
         use cranelift::prelude::*;
 
@@ -2432,7 +2427,7 @@ impl CodeGenerator {
         fn_builder.switch_to_block(entry_block);
         fn_builder.seal_block(entry_block);
 
-        Self::emit_const_inits(&mut fn_builder, &func_refs, const_inits);
+        Self::emit_const_init_all(&mut fn_builder, &func_refs, const_init_all);
 
         let bench_run_ref = func_refs.get("rask_bench_run")
             .ok_or_else(|| CodegenError::FunctionNotFound("rask_bench_run".to_string()))?;
@@ -2470,7 +2465,7 @@ impl CodeGenerator {
     pub fn gen_test_runner(
         &mut self,
         tests: &[(String, rask_mir::FuncId)],
-        const_inits: &[rask_mir::FuncId],
+        const_init_all: rask_mir::FuncId,
     ) -> CodegenResult<()> {
         use cranelift::prelude::*;
 
@@ -2513,7 +2508,7 @@ impl CodeGenerator {
             .ok_or_else(|| CodegenError::FunctionNotFound("rask_test_start".to_string()))?;
         fn_builder.ins().call(*start_ref, &[]);
 
-        Self::emit_const_inits(&mut fn_builder, &func_refs, const_inits);
+        Self::emit_const_init_all(&mut fn_builder, &func_refs, const_init_all);
 
         let test_run_ref = func_refs.get("rask_test_run")
             .ok_or_else(|| CodegenError::FunctionNotFound("rask_test_run".to_string()))?;
@@ -2575,7 +2570,7 @@ impl CodeGenerator {
     pub fn gen_claim_runner(
         &mut self,
         claims: &[(&crate::ClaimRun, rask_mir::FuncId)],
-        const_inits: &[rask_mir::FuncId],
+        const_init_all: rask_mir::FuncId,
     ) -> CodegenResult<()> {
         use cranelift::prelude::*;
 
@@ -2611,7 +2606,7 @@ impl CodeGenerator {
         };
         // Sim starts first, so the constants are built in the world the claims run in.
         fn_builder.ins().call(lookup("rask_claim_start")?, &[]);
-        Self::emit_const_inits(&mut fn_builder, &func_refs, const_inits);
+        Self::emit_const_init_all(&mut fn_builder, &func_refs, const_init_all);
 
         let run_ref = lookup("rask_claim_run")?;
         let exit_ref = lookup("rask_exit")?;
@@ -2805,25 +2800,25 @@ impl crate::Backend for CodeGenerator {
     fn gen_benchmark_runner(
         &mut self,
         benchmarks: &[(String, rask_mir::FuncId)],
-        const_inits: &[rask_mir::FuncId],
+        const_init_all: rask_mir::FuncId,
     ) -> CodegenResult<()> {
-        self.gen_benchmark_runner(benchmarks, const_inits)
+        self.gen_benchmark_runner(benchmarks, const_init_all)
     }
 
     fn gen_test_runner(
         &mut self,
         tests: &[(String, rask_mir::FuncId)],
-        const_inits: &[rask_mir::FuncId],
+        const_init_all: rask_mir::FuncId,
     ) -> CodegenResult<()> {
-        self.gen_test_runner(tests, const_inits)
+        self.gen_test_runner(tests, const_init_all)
     }
 
     fn gen_claim_runner(
         &mut self,
         claims: &[(&crate::ClaimRun, rask_mir::FuncId)],
-        const_inits: &[rask_mir::FuncId],
+        const_init_all: rask_mir::FuncId,
     ) -> CodegenResult<()> {
-        self.gen_claim_runner(claims, const_inits)
+        self.gen_claim_runner(claims, const_init_all)
     }
 
     fn emit_object(self: Box<Self>, path: &str) -> CodegenResult<()> {

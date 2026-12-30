@@ -51,6 +51,7 @@ pub mod bitfields;
 pub mod link_holders;
 pub mod lower;
 mod const_free;
+mod const_init;
 mod callee_keeps;
 pub mod frees;
 pub mod own_names;
@@ -66,6 +67,7 @@ pub fn expect_text_site(call: rask_ast::Span) -> i64 {
 }
 pub use closures::optimize_all_closures;
 pub use const_free::{add_const_free, CONST_FREE_FN};
+pub use const_init::build_const_init_all;
 
 /// The runtime call lowering makes to ask whether a resource was consumed on
 /// the path just taken. The drop pass finds the flag by this symbol.
