@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A link stays usable when the rack it points into stays where it is and
+// a different rack is taken out and freed. E0328 used to refuse these:
+// dropping any removed rack killed links into every rack in the vector
+// (#2714), and a pop on a vector inside another vector was taken to maybe
+// pop the linked rack (#2715). A closure that moves the removed rack on,
+// instead of dropping it, doesn't free it (#2713).
+
+import memory.Rack
+
+struct Conn { fd: i64 }
+
+test "removing the other rack keeps the link" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    v.push(Rack.new())
+    if v.len() > 1 {
+        let back = v.remove(1)
+        discard back
+    }
+    assert a.fd == 1
+}
+
+test "popping the rack pushed after it in a nested vector" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 2))
+    mut inner: Vec<Rack<Conn>> = Vec.new()
+    inner.push(r)
+    mut outer: Vec<Vec<Rack<Conn>>> = Vec.new()
+    outer.push(inner)
+    outer[0].push(Rack.new())
+    outer[0].pop()
+    assert a.fd == 2
+}
+
+test "removing past it in a nested vector" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    mut inner: Vec<Rack<Conn>> = Vec.new()
+    inner.push(r)
+    mut outer: Vec<Vec<Rack<Conn>>> = Vec.new()
+    outer.push(Vec.new())
+    outer.push(inner)
+    outer[1].push(Rack.new())
+    let gone = outer[1].remove(1)
+    discard gone
+    assert a.fd == 3
+}
+
+test "a closure that keeps the removed rack" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 4))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    mut keep: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    let f = || {
+        keep.push(v.remove_unordered(0))
+    }
+    f()
+    assert a.fd == 4
+    assert keep.len() == 1
+}

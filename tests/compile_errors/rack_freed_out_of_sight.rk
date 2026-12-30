@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Ways a rack gets freed that E0328 used to miss: removed inside a closure
+// (#2713), the vector holding it replaced on a later loop pass, moved into
+// a struct that is dropped, or replaced through a vector element (#2734),
+// and taken by a pop on a nested vector or a remove at its own index.
+import memory.Rack
+
+struct Conn { fd: i64 }
+struct Pool { n: i64, racks: Vec<Rack<Conn>>, spare: Vec<Rack<Conn>> }
+
+func in_closure() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    let f = || {
+        if v.len() > 0 {
+            v.remove_unordered(0)
+        }
+        return
+    }
+    f()
+    // ERROR: the closure removed and dropped the rack [E0328]
+    println("{a.fd}")
+}
+
+func in_closure_through_field() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    let f = || {
+        if p.racks.len() > 0 {
+            p.racks.remove_unordered(0)
+        }
+        return
+    }
+    f()
+    // ERROR: the closure removed and dropped the rack [E0328]
+    println("{a.fd}")
+}
+
+func replaced_on_a_later_pass() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    for i in 0..2 {
+        if i == 1 {
+            p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+        }
+        if v.len() > 0 {
+            p.racks.push(v.pop()!)
+        }
+    }
+    // ERROR: the second pass replaced the pool holding the rack [E0328]
+    println("{a.fd} {p.n}")
+}
+
+func moved_into_a_dropped_struct() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(v.pop()!)
+    let p = Pool(n: 0, racks: w, spare: Vec.new())
+    discard p
+    // ERROR: dropping the pool freed the rack [E0328]
+    println("{a.fd}")
+}
+
+func replaced_through_an_element() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut ps: Vec<Pool> = Vec.new()
+    ps.push(Pool(n: 0, racks: Vec.new(), spare: Vec.new()))
+    ps[0].racks.push(r)
+    ps[0].racks = Vec.new()
+    // ERROR: the old vector, rack and all, was freed [E0328]
+    println("{a.fd}")
+}
+
+func popped_from_a_nested_vector() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut inner: Vec<Rack<Conn>> = Vec.new()
+    inner.push(r)
+    mut outer: Vec<Vec<Rack<Conn>>> = Vec.new()
+    outer.push(Vec.new())
+    outer.push(inner)
+    outer[0].push(Rack.new())
+    outer[1].pop()
+    // ERROR: the pop on element 1 took this rack [E0328]
+    println("{a.fd}")
+}
+
+func removed_at_its_own_index() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    v.push(Rack.new())
+    if v.len() > 0 {
+        let front = v.remove(0)
+        discard front
+    }
+    // ERROR: remove(0) took this rack and the drop freed it [E0328]
+    println("{a.fd}")
+}
+
+func main() {
+    in_closure()
+    in_closure_through_field()
+    replaced_on_a_later_pass()
+    moved_into_a_dropped_struct()
+    replaced_through_an_element()
+    popped_from_a_nested_vector()
+    removed_at_its_own_index()
+}
