@@ -1197,6 +1197,7 @@ impl TypeChecker {
                 return self.call_wrapper(&clone, vec![v]);
             }
         }
+        self.write_element_wrappers(ty);
         self.method_call(v, "clone", vec![])
     }
 
@@ -1408,6 +1409,7 @@ impl TypeChecker {
         if matches!(ty, Type::Result { err, .. } if **err != Type::None) {
             return self.eq_by_shape(a, b, ty);
         }
+        self.write_element_wrappers(ty);
         self.op(a, BinOp::Eq, b)
     }
 
@@ -1422,7 +1424,22 @@ impl TypeChecker {
                 return self.call_wrapper(&hash, vec![v]);
             }
         }
+        self.write_element_wrappers(ty);
         self.method_call(v, "hash", vec![])
+    }
+
+    /// The pairs for wrappers `ty` holds as elements. A field of type
+    /// `[(string, i64); 2]` hashes through the array's generic body, which
+    /// calls `hash` on each tuple through its bound; that call reads the
+    /// tuple's pair, and nothing else asked for it (#2879).
+    fn write_element_wrappers(&mut self, ty: &Type) {
+        let mut parts = Vec::new();
+        collect_wrapper_args(ty, &mut parts);
+        for part in parts {
+            if is_concrete(&part) {
+                self.wrapper_fns(&part);
+            }
+        }
     }
 
     fn eq_by_shape(&mut self, a: Expr, b: Expr, ty: &Type) -> Expr {
@@ -1809,7 +1826,7 @@ fn result_branches(ty: &Type) -> Vec<Branch> {
 }
 
 
-/// Every wrapper type standing as a type argument inside `ty`.
+/// Every wrapper type standing as a type argument or array element inside `ty`.
 fn collect_wrapper_args(ty: &Type, out: &mut Vec<Type>) {
     let mut visit_arg = |t: &Type, out: &mut Vec<Type>| {
         if TypeChecker::is_wrapper(t) && !out.contains(t) {
@@ -1825,6 +1842,8 @@ fn collect_wrapper_args(ty: &Type, out: &mut Vec<Type>) {
                 }
             }
         }
+        // An array's elements reach its generic body as `T`, like a type argument.
+        Type::Array { elem, .. } => visit_arg(elem, out),
         Type::Tuple(elems) => elems.iter().for_each(|e| collect_wrapper_args(e, out)),
         Type::Result { ok, err } => {
             collect_wrapper_args(ok, out);
