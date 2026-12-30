@@ -40,7 +40,6 @@ struct Program<'a> {
     copy: &'a CopyLayouts,
     /// Each function's declared parameter modes, by name.
     modes: HashMap<FuncId, Vec<ParamMode>>,
-    vtables: &'a crate::vtable_layout::VtableBodies,
     /// Which bodies a call through a function value may reach.
     targets: crate::closure_targets::ClosureTargets,
     reach: crate::closure_reach::ClosureReach,
@@ -78,7 +77,7 @@ pub fn insert_frees(
             writes.remove(&f.id);
         }
     }
-    let program = Program { fields, copy, modes, vtables, targets, reach, kept, writes };
+    let program = Program { fields, copy, modes, targets, reach, kept, writes };
     for func in fns.iter_mut() {
         if func.blocks.is_empty() {
             continue;
@@ -236,17 +235,6 @@ impl Frame<'_> {
             Some(bodies) => bodies.iter().any(|b| mutates(*b)),
             None => self.program.reach.may_hold(func, closure).into_iter().any(mutates),
         }
-    }
-
-    /// Whether an interface call's argument `i` (not counting `self`) goes to
-    /// the method: when every body the slot can land in takes it.
-    fn interface_gives(&self, object: &LocalId, method: &str, i: usize) -> bool {
-        let Some(MirType::InterfaceObject { interface_name }) = self.ty_of.get(object) else { return true };
-        let Some(bodies) = self.program.vtables.bodies(interface_name, method) else { return true };
-        bodies.iter().any(|b| match b.and_then(|b| self.program.modes.get(&b)) {
-            Some(modes) if !modes.is_empty() => modes.get(i + 1) == Some(&ParamMode::Take),
-            _ => true,
-        })
     }
 }
 
@@ -1056,7 +1044,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                         ev.push(Event::Make(d));
                     }
                 }
-                MirStmtKind::InterfaceCall { dst, interface_object, method_name, args, takes_receiver, .. } => {
+                MirStmtKind::InterfaceCall { dst, interface_object, args, takes_receiver, taken, .. } => {
                     // A `take self` method released the value; the block is
                     // left, and nothing names it after the call.
                     if *takes_receiver && frame.tracked(interface_object) {
@@ -1071,10 +1059,8 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                             span,
                         ));
                     }
-                    for (i, arg) in args.iter().enumerate() {
-                        if frame.interface_gives(interface_object, method_name, i) {
-                            give(arg, &mut ev, &mut before);
-                        }
+                    for (arg, _) in args.iter().zip(taken).filter(|(_, t)| **t) {
+                        give(arg, &mut ev, &mut before);
                     }
                     if let Some(d) = dst.filter(|d| frame.named(d)) {
                         ev.push(Event::Make(d));
@@ -1295,8 +1281,12 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 stmt.kind,
                 MirStmtKind::Call { .. } | MirStmtKind::ClosureCall { .. } | MirStmtKind::InterfaceCall { .. }
             ) {
-                let mut written: Vec<LocalId> =
-                    ref_of.iter().filter(|(r, _)| uses::stmt_reads(stmt, **r)).map(|(_, s)| *s).collect();
+                // Looked up per name the call reads, not scanned per reference
+                // the function holds: a long function has thousands (#2934).
+                let mut read = uses::stmt_uses(stmt);
+                read.sort_by_key(|l| l.0);
+                read.dedup();
+                let mut written: Vec<LocalId> = read.iter().filter_map(|r| ref_of.get(r).copied()).collect();
                 written.sort_by_key(|l| l.0);
                 written.dedup();
                 for slot in written.into_iter().filter(|s| frame.tracked(s)) {
@@ -1309,10 +1299,10 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 // is what holds the value afterwards. Without this, a closure
                 // the body moved out was counted still held by the name the
                 // variable was first given, and released under it.
-                let mut lent_cells: Vec<LocalId> = reaches
+                let mut lent_cells: Vec<LocalId> = read
                     .iter()
-                    .filter(|(c, _)| uses::stmt_reads(stmt, **c))
-                    .flat_map(|(_, cs)| cs.iter().copied())
+                    .filter_map(|c| reaches.get(c))
+                    .flat_map(|cs| cs.iter().copied())
                     .filter(|c| cells.contains(c) && frame.kind(c) == Some(Kind::Moves) && !frame.by_address(c))
                     .collect();
                 lent_cells.sort_by_key(|l| l.0);
@@ -1635,8 +1625,12 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 kills.push(vec![cell]);
                 continue;
             }
-            let mut read: Vec<LocalId> = names.iter().copied().filter(|n| uses::stmt_reads(stmt, *n)).collect();
-            for c in reaches.keys().filter(|c| uses::stmt_reads(stmt, **c)) {
+            let mut read = uses::stmt_uses(stmt);
+            read.sort_by_key(|l| l.0);
+            read.dedup();
+            let used = read.clone();
+            read.retain(|n| names.contains(n));
+            for c in reaches.keys().filter(|c| used.binary_search_by_key(&c.0, |l| l.0).is_ok()) {
                 read.extend(reaches[c].iter().filter(|s| !read.contains(s)).copied().collect::<Vec<_>>());
             }
             reads.push(read);

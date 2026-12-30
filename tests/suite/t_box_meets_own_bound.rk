@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An `any I` box satisfies a bound on `I`, or on an interface `I` extends,
+// when every method the bound asks for has a vtable slot: the generic body's
+// calls go through the box (#2792).
+
+interface Rd {
+    func id(self) -> i64
+}
+
+interface Named: Rd {
+    func name(self) -> string
+}
+
+struct Pl {
+    n: i64
+}
+
+Pl implements Rd {
+    public func id(self) -> i64 {
+        return self.n
+    }
+}
+
+Pl implements Named {
+    public func name(self) -> string {
+        return "pl{self.n}"
+    }
+}
+
+func gen<R: Rd>(r: R) -> i64 {
+    return r.id() * 10
+}
+
+func both<N: Named>(n: N) -> string {
+    return "{n.name()}={n.id()}"
+}
+
+test "a box goes where its own interface is the bound" {
+    let b = Pl(n: 1) as any Rd
+    assert gen(b) == 10
+}
+
+test "a box goes where an interface it extends is the bound" {
+    let b = Pl(n: 4) as any Named
+    assert gen(b) == 40
+    assert both(b) == "pl4=4"
+}
