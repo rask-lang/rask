@@ -185,6 +185,18 @@ func main() {
     let other = kept
     discard other
     println("{h21.join()!}")
+    let picked = Vec.from([1, 2])
+    let h22 = ThreadPool.spawn(requires_pool: false) { picked.len() }
+    // ERROR: an `if` that hands `picked` on ends it for the task too [E0960]
+    let chosen = if picked.len() > 0 { picked } else { Vec.new() }
+    discard chosen
+    println("{h22.join()!}")
+    let maybe: Vec<i64>? = Vec.from([1, 2])
+    let h23 = ThreadPool.spawn(requires_pool: false) { maybe?.len() ?? 0 }
+    // ERROR: `??` takes the payload out of `maybe` while the task reads it [E0960]
+    let got = maybe ?? Vec.new()
+    discard got
+    println("{h23.join()!}")
 
     let tick = || { count += 1 }
     // ERROR: one closure that writes `count`, run twice at once [E0964]

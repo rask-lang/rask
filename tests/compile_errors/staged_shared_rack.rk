@@ -145,3 +145,17 @@ func replaced() {
     world = Rack.new()
     println("{h.join()!}")
 }
+
+struct Holder {
+    r: Rack<Entity>
+    n: i64
+}
+
+func replaced_field() {
+    mut ho = Holder(r: Rack.new(), n: 1)
+    let a = ho.r.insert(Entity(id: 1, health: 1, target: none))
+    let h = ThreadPool.spawn(requires_pool: false) { a.health }
+    // ERROR: a new rack in `ho.r` frees the old one the task reads [E0962]
+    ho.r = Rack.new()
+    println("{h.join()!}{ho.n}")
+}

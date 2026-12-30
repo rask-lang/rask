@@ -318,6 +318,10 @@ fn ends_rack(frame: &Frame, stmt: &MirStmt, edges: &Edges, modes: &Modes) -> Opt
                 .count();
             (assigned > 1).then_some("this replaces the rack and frees the old one")
         }
+        // `h.r = Rack.new()` releases the rack the field held first.
+        MirStmtKind::ReleaseSlot { ty, .. } if edges.holds_rack(ty) => {
+            Some("this replaces the rack and frees the old one")
+        }
         _ => None,
     }
 }

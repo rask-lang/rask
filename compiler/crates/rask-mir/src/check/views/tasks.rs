@@ -40,13 +40,13 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                         .collect::<Vec<_>>(),
                 )
                 .collect();
-            // `discard v` frees `v` in place, and `let a = v` hands it to a
-            // name the task doesn't know: either ends it for the task as much
-            // as a write.
+            // `discard v` frees `v` in place, and `let a = v` (or `let a =
+            // if c { v } else { w }`) hands it to a name the task doesn't
+            // know: either ends it for the task as much as a write.
             if let MirStmtKind::Drop { local } = &stmt.kind {
                 writes.push(frame.written(*local, 0, u32::MAX));
             }
-            for v in frame.gives_whole(stmt, modes) {
+            for v in frame.gives_whole(stmt, modes).into_iter().chain(frame.takes_out(stmt, modes)) {
                 if func.moving_locals.contains_key(&v) {
                     writes.push(frame.written(v, 0, u32::MAX));
                 }
