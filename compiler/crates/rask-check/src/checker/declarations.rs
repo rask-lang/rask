@@ -59,7 +59,15 @@ impl TypeChecker {
             // type of that name: `import time.Duration as Span` beside a
             // program `struct Duration` made `Span.millis(1)` a call on the
             // program's struct (#2640).
-            let target = match target.bare_name().and_then(|n| self.types.stdlib_type(n).map(|id| (n.to_string(), id))) {
+            //
+            // A compiler-provided type comes qualified, `sync.Shared`: the
+            // stdlib declaration of its last name, where there is one. `Heap`
+            // has none and stays `memory.Heap` (#3089).
+            let leaf = match &target {
+                TypeExpr::Named { path, args, .. } if args.is_empty() => path.last().map(String::as_str),
+                _ => None,
+            };
+            let target = match leaf.and_then(|n| self.types.stdlib_type(n).map(|id| (n.to_string(), id))) {
                 Some((n, id)) => TypeExpr::Declared { id: id.0, name: n, args: Vec::new() },
                 None => target,
             };

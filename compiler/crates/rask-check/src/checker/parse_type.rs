@@ -279,10 +279,19 @@ fn resolve_named_expr(
             return resolve_type_expr(&expanded, types);
         }
         // `import sync.Shared as Sh`, then `Sh<i64>`: an import alias renames
-        // the declaration, so the arguments are the declaration's.
-        if let Some(TypeExpr::Declared { id, name: decl, args: none }) = types.alias(&name).map(|a| &a.target) {
-            if none.is_empty() && types.alias(&name).is_some_and(|a| a.params.is_empty()) {
-                let renamed = TypeExpr::Declared { id: *id, name: decl.clone(), args: args.to_vec() };
+        // the declaration, so the arguments are the declaration's. The same
+        // for `import memory.Heap as Box`, whose target is `memory.Heap`.
+        if let Some(alias) = types.alias(&name).filter(|a| a.params.is_empty()) {
+            let renamed = match &alias.target {
+                TypeExpr::Declared { id, name: decl, args: none } if none.is_empty() => {
+                    Some(TypeExpr::Declared { id: *id, name: decl.clone(), args: args.to_vec() })
+                }
+                TypeExpr::Named { path, args: none, at } if none.is_empty() && path.len() == 2 => {
+                    Some(TypeExpr::Named { path: path.clone(), args: args.to_vec(), at: *at })
+                }
+                _ => None,
+            };
+            if let Some(renamed) = renamed {
                 return resolve_type_expr(&renamed, types);
             }
         }

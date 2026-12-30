@@ -2299,13 +2299,24 @@ impl Resolver {
                         // found for type `Span`" (#923). The checker turns this
                         // into a transparent alias, which is the same identity
                         // `import time.Duration` gets.
-                        if binding_name != *symbol_name
-                            && matches!(kind, SymbolKind::Struct { .. } | SymbolKind::BuiltinType { .. })
-                        {
-                            kind = SymbolKind::TypeAlias {
-                                target: TypeExpr::named(symbol_name.clone()),
-                                from_import: true,
+                        //
+                        // A compiler-provided type is named through its module:
+                        // `memory.Heap` is the built-in box even beside a
+                        // program's own `enum Heap`, where bare `Heap` is the
+                        // enum (#3089).
+                        if binding_name != *symbol_name {
+                            let target = match kind {
+                                SymbolKind::Struct { .. } => Some(TypeExpr::named(symbol_name.clone())),
+                                SymbolKind::BuiltinType { .. } => Some(TypeExpr::Named {
+                                    path: vec![pkg_name.to_string(), symbol_name.clone()],
+                                    args: Vec::new(),
+                                    at: rask_ast::WrittenAt::NONE,
+                                }),
+                                _ => None,
                             };
+                            if let Some(target) = target {
+                                kind = SymbolKind::TypeAlias { target, from_import: true };
+                            }
                         }
                         let sym_id = self.symbols.insert(
                             binding_name.clone(),

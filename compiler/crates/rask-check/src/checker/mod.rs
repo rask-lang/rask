@@ -1975,9 +1975,16 @@ fn heap_calls_allocate(resolved: &ResolvedProgram, decls: &mut [Decl]) {
         fn expr(&mut self, e: &mut Expr) {
             let symbol = |id| self.0.resolutions.get(&id).and_then(|sym| self.0.symbols.get(*sym)).map(|s| &s.kind);
             let is_builtin = match &e.kind {
-                ExprKind::Call { func, .. } => {
-                    matches!(symbol(func.id), Some(SymbolKind::BuiltinType { builtin: BuiltinTypeKind::Heap }))
-                }
+                ExprKind::Call { func, .. } => match symbol(func.id) {
+                    Some(SymbolKind::BuiltinType { builtin: BuiltinTypeKind::Heap }) => true,
+                    // `import memory.Heap as Box`, then `Box(x)` (#3089).
+                    Some(SymbolKind::TypeAlias { target: TypeExpr::Named { path, args, .. }, from_import: true }) => {
+                        args.is_empty()
+                            && matches!(path.as_slice(), [module, name]
+                                if rask_resolve::module_builtin_type(module, name) == Some(BuiltinTypeKind::Heap))
+                    }
+                    _ => false,
+                },
                 // `memory.Heap(x)`: the module spelling of the same type (#2497).
                 ExprKind::MethodCall { object, method, type_args: None, .. } => matches!(
                     symbol(object.id),
