@@ -142,6 +142,33 @@ func emptied_on_both_paths(n: i64, b: bool) -> i64 {
     return 0   // ERROR: still owed [E0805]
 }
 
+// Where an emptied path meets one that never cancelled, a value written
+// later is still owed along the emptied one.
+func emptied_after_fill(n: i64, b: bool) -> i64 {
+    mut o: Conn? = none
+    ensure if o? as h { h.close() }
+    if b {
+        o = mk(n)
+        give(o)
+        o = none
+    }
+    o = mk(n + 1)
+    return 0   // ERROR: still owed [E0805]
+}
+
+func refilled_where_tested_empty(n: i64, b: bool) -> i64 {
+    mut o = mk(n)
+    ensure if o? as h { h.close() }
+    if b {
+        give(o)
+        o = none
+    }
+    if o is none {
+        o = mk(n + 1)
+    }
+    return 0   // ERROR: still owed [E0805]
+}
+
 func main() {
     println("{early(1)}")
     at_end(2)
@@ -154,4 +181,6 @@ func main() {
     println("{block_one_path(9, true)}")
     println("{emptied_then_refilled(10)}")
     println("{emptied_on_both_paths(11, true)}")
+    println("{emptied_after_fill(12, true)}")
+    println("{refilled_where_tested_empty(13, true)}")
 }

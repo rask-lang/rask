@@ -143,6 +143,19 @@ func emptied_never_given_refilled(n: i64) -> i64 {
     return 0
 }
 
+// Which branch empties `o` doesn't matter.
+func emptied_in_else(n: i64, b: bool) -> i64 {
+    mut o = mk(n)
+    ensure if o? as h { h.close() }
+    if b {
+        CLOSED.fetch_add(0)
+    } else {
+        give(o)
+        o = none
+    }
+    return 0
+}
+
 struct Holder {
     c: Conn,
 }
@@ -222,4 +235,11 @@ test "a value stored after `o = none` is closed once" {
     assert emptied_uncancelled_refilled(1) == 0
     assert emptied_never_given_refilled(100) == 0
     assert CLOSED.load() == 111
+}
+
+test "an optional emptied in the else branch is closed once on each" {
+    CLOSED.store(0)
+    assert emptied_in_else(1, true) == 0
+    assert emptied_in_else(2, false) == 0
+    assert CLOSED.load() == 3
 }

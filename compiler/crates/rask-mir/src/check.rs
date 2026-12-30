@@ -828,6 +828,11 @@ enum Gone {
     /// `ensure`s on it (`Frame::join`): one runs or stands down to the same
     /// effect (ctrl.ensure/C7).
     Empty,
+    /// An `ensure` flag set only along paths where its variable holds
+    /// nothing. The cleanup has nothing to do there, so the flag reads as
+    /// not set; once the variable is written again it is `MaybeSettled`,
+    /// since along those paths the cleanup still stands down.
+    MootSet,
 }
 
 /// Whether a variable still owes its value along the paths reaching a point.
@@ -843,7 +848,7 @@ impl Gone {
     fn moved_at(self) -> Option<Span> {
         match self {
             Gone::Moved(s) | Gone::Maybe(s) | Gone::MaybePaid(s) => Some(s),
-            Gone::Settled | Gone::MaybeSettled | Gone::Empty => None,
+            Gone::Settled | Gone::MaybeSettled | Gone::Empty | Gone::MootSet => None,
         }
     }
 
@@ -873,6 +878,7 @@ fn parts(g: Option<Gone>) -> (Option<(Span, bool)>, Owes) {
         Some(Gone::MaybePaid(s)) => (Some((s, false)), Owes::No),
         Some(Gone::Settled | Gone::Empty) => (None, Owes::No),
         Some(Gone::MaybeSettled) => (None, Owes::Some),
+        Some(Gone::MootSet) => (None, Owes::All),
     }
 }
 
@@ -895,6 +901,12 @@ fn meet(a: Option<Gone>, b: Option<Gone>) -> Option<Gone> {
             return match other {
                 Some(Gone::Moved(s)) => Some(Gone::MaybePaid(s)),
                 other => other,
+            };
+        }
+        (Some(Gone::MootSet), other) | (other, Some(Gone::MootSet)) => {
+            return match other {
+                None | Some(Gone::MootSet) => Some(Gone::MootSet),
+                _ => Some(Gone::MaybeSettled),
             };
         }
         _ => {}
@@ -962,21 +974,28 @@ impl Frame<'_> {
     /// Meet the state of another path into `into`. An `ensure` flag on a
     /// variable that holds nothing (`o = none`) along one path takes the
     /// other path's flag, as the variable takes the other path's state:
-    /// whether the cleanup runs there is moot. Along every path it keeps
-    /// its own meet, so a refill after `give(o); o = none` still finds the
-    /// `ensure` cancelled (ctrl.ensure/C7).
+    /// whether the cleanup runs there is moot. Set along the empty path, it
+    /// is `MootSet`, so a value written into the variable later still finds
+    /// the `ensure` cancelled there (ctrl.ensure/C7).
     fn join(&self, into: &mut State, from: &State) -> bool {
         let keys: std::collections::BTreeSet<LocalId> = into.keys().chain(from.keys()).copied().collect();
         let empty = |st: &State, l: LocalId| {
             self.flag_of.get(&l).is_some_and(|v| st.get(v) == Some(&Gone::Empty))
         };
+        // Along the empty path the flag's own state only matters once the
+        // variable is written again.
+        let moot = |mine: Option<Gone>, theirs: Option<Gone>| match (mine, theirs) {
+            (Some(_), None) => Some(Gone::MootSet),
+            _ => theirs,
+        };
+        let before = into.clone();
         let mut changed = false;
         for l in keys {
             let was = into.get(&l).copied();
             let other = from.get(&l).copied();
-            let now = match (empty(into, l), empty(from, l)) {
-                (true, false) => other,
-                (false, true) => was,
+            let now = match (empty(&before, l), empty(from, l)) {
+                (true, false) => moot(was, other),
+                (false, true) => moot(other, was),
                 _ => meet(was, other),
             };
             if now != was {
@@ -988,6 +1007,17 @@ impl Frame<'_> {
             }
         }
         changed
+    }
+
+    /// `v` takes a new value: it holds it, and an `ensure` flag set where `v`
+    /// was empty counts again (`Gone::MootSet`).
+    fn written(&self, v: LocalId, state: &mut State) {
+        state.remove(&v);
+        for (flag, _) in self.flag_of.iter().filter(|(_, x)| **x == v) {
+            if state.get(flag) == Some(&Gone::MootSet) {
+                state.insert(*flag, Gone::MaybeSettled);
+            }
+        }
     }
 
     /// Who owns `l` when this frame only reads it: a parameter without
@@ -3482,7 +3512,7 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
                 if frame.func.linear_locals.contains_key(&v) && !frame.by_pointer(v) {
                     frame.overwrite(v, stmt.span, state, report);
                 }
-                state.remove(&v);
+                frame.written(v, state);
                 continue;
             }
             // A struct literal is built the same way, in a temp nothing
@@ -3683,7 +3713,7 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
             let recapture =
                 frame.func.seq_body.is_some() && matches!(stmt.kind, MirStmtKind::LoadCapture { .. });
             if !recapture && (frame.func.moving_locals.contains_key(&d) || frame.func.linear_locals.contains_key(&d)) {
-                state.remove(&d);
+                frame.written(d, state);
             }
             // `none`, or a niche optional's sentinel, holds nothing to consume.
             let empty = match &stmt.kind {
