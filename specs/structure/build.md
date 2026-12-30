@@ -196,7 +196,7 @@ FIX: Override in the root rask.toml:
 | Rule | Description |
 |------|-------------|
 | **PR1: Built-in** | `debug` and `release` are built in. A package may declare either to change its settings, without `inherits` |
-| **PR2: Inheritance** | Any other profile names its parent in `inherits`: `debug` (the default), `release` or another profile of the same package. A key the profile leaves out comes from the parent. An unknown parent or a circle is an error when the package builds |
+| **PR2: Inheritance** | Any other profile names its parent in `inherits`: `debug` (the default), `release` or another profile of the same package. A key the profile leaves out comes from the parent. A name is a lowercase letter followed by lowercase letters, digits, `-` and `_`, since it names the build's directory under `build/`. A bad name, an unknown parent or a circle is an error when the package builds |
 | **PR3: Base** | Every chain ends at `debug` or `release`, its base. A release-based build strips `test` blocks and leaves out `[dev-dependencies]` (`std.testing/T1`). `cfg.debug` is true for a debug-based build. Everything else is a key |
 | **PR4: Root only** | The manifest of the directory being built decides: the package, or the workspace root for a workspace. A member's or a dependency's `[profiles]` are unused |
 

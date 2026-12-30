@@ -477,13 +477,10 @@ pub fn link_executable_with(
     for lib in &opts.libs {
         cmd.arg(format!("-l{}", lib));
     }
-    if profile.strip {
-        // ld64 ignores `-s`; `-S -x` drops debug info and local symbols.
-        if config.macho {
-            cmd.arg("-Wl,-S,-x");
-        } else {
-            cmd.arg("-s");
-        }
+    // ld64 has no `-s`, and its `-S -x` keeps every global symbol, the
+    // runtime's C functions among them; Mach-O is stripped after the link.
+    if profile.strip && !config.macho {
+        cmd.arg("-s");
     }
 
     let out = cmd
@@ -528,7 +525,26 @@ pub fn link_executable_with(
         }
         return Err(msg);
     }
+    if profile.strip && config.macho {
+        strip_macho(bin_path)?;
+    }
 
+    Ok(())
+}
+
+/// Drop a linked Mach-O executable's symbol table and debug info, keeping
+/// only what the dynamic loader needs (`struct.build/PR3`, `strip`).
+fn strip_macho(bin_path: &str) -> Result<(), String> {
+    let out = process::Command::new("strip")
+        .arg(bin_path)
+        .output()
+        .map_err(|e| format!("the profile strips the binary, and `strip` could not run: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "the profile strips the binary, and `strip {bin_path}` failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
     Ok(())
 }
 

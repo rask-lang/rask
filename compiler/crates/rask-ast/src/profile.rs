@@ -143,6 +143,12 @@ impl Profile {
     pub fn check_all(decls: &[ProfileDecl]) -> Vec<String> {
         let mut errors: Vec<String> = Vec::new();
         for d in decls {
+            if !is_profile_name(&d.name) {
+                errors.push(format!(
+                    "`{}` can't name a profile: a name is a lowercase letter followed by lowercase letters, digits, `-` and `_`, because it names the build's directory under `build/`",
+                    d.name.escape_debug()
+                ));
+            }
             if let Err(e) = Profile::resolve(&d.name, decls) {
                 if !errors.contains(&e) {
                     errors.push(e);
@@ -151,6 +157,14 @@ impl Profile {
         }
         errors
     }
+}
+
+/// A profile name names a directory under `build/`, so it can't hold a path
+/// separator, a dot or nothing at all (`struct.build/PR2`).
+fn is_profile_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some('a'..='z'))
+        && chars.all(|c| matches!(c, 'a'..='z' | '0'..='9' | '-' | '_'))
 }
 
 #[cfg(test)]
@@ -214,5 +228,14 @@ mod tests {
         assert!(errors[1].contains("in a circle: b -> c -> b"));
         assert!(errors[2].contains("in a circle: c -> b -> c"));
         assert!(errors[3].contains("`debug` is built in"));
+    }
+
+    #[test]
+    fn a_name_has_to_be_a_plain_directory_name() {
+        let decls = vec![decl("../../escaped", Some("release")), decl("", None), decl(".cache", None), decl("release-safe_2", Some("release"))];
+        let errors = Profile::check_all(&decls);
+        assert_eq!(errors.len(), 3, "{errors:?}");
+        assert!(errors[0].starts_with("`../../escaped` can't name a profile"), "{errors:?}");
+        assert!(errors.iter().all(|e| !e.contains("release-safe_2")), "{errors:?}");
     }
 }
