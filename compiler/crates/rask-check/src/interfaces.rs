@@ -1372,26 +1372,6 @@ impl<'a> InterfaceChecker<'a> {
     }
 
     /// Get methods available on a type.
-    /// Whether an instance with these arguments meets `m`'s `where` clause.
-    /// The clause is in the block's names for the parameters (`extend
-    /// Boxy<U> where U: Equal`), or the declaration's for a derived method,
-    /// which has no block. Not yet known while an argument is still abstract.
-    fn meets_owner_bounds(&self, m: &MethodSig, base: rask_types::TypeId, args: &[rask_types::GenericArg]) -> bool {
-        if m.owner_bounds.is_empty() {
-            return true;
-        }
-        let names = self.types.header_names(&m.owner_patterns, &m.header_params, base, args);
-        m.owner_bounds.iter().all(|(param, bounds)| {
-            let Some(t) = names.get(param) else {
-                return true;
-            };
-            is_abstract_arg(t)
-                || bounds.iter().all(|b| {
-                    InterfaceChecker::new(self.types).check_satisfies(t, b, Span::new(0, 0)).is_ok()
-                })
-        })
-    }
-
     fn get_type_methods(&self, ty: &Type) -> Vec<MethodSig> {
         let id = match ty {
             Type::Named(id) => Some(*id),
@@ -1429,7 +1409,7 @@ impl<'a> InterfaceChecker<'a> {
             methods
                 .iter()
                 .filter(|m| !settled || self.types.header_fit(m, *base, args) == crate::checker::Fit::Yes)
-                .filter(|m| self.meets_owner_bounds(m, *base, args))
+                .filter(|m| self.types.meets_block_where(m, *base, args))
                 .map(|m| {
                     // The second of two blocks declaring `to_string` files it
                     // under a name of its own; the interface asks for the
@@ -1716,7 +1696,7 @@ pub(crate) fn is_self_placeholder(ty: &Type) -> bool {
 /// parameter, or a type built from one. `(T, T)` is as unknown as `T` until
 /// `T` is: a condition checked against it would refuse `Grow<(T, T)>` inside
 /// `Grow<T>`'s own derived `eq`.
-fn is_abstract_arg(ty: &Type) -> bool {
+pub(crate) fn is_abstract_arg(ty: &Type) -> bool {
     ty.contains(&is_abstract_leaf)
 }
 

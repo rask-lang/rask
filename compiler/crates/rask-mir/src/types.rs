@@ -67,20 +67,16 @@ impl MirType {
 }
 
 impl ContainerKind {
-    /// The kind a type's head name stands for, if it is a container.
-    pub fn from_head(name: &str) -> Option<ContainerKind> {
-        match name {
-            "Vec" => Some(ContainerKind::Vec),
-            "Map" => Some(ContainerKind::Map),
-            "Rack" => Some(ContainerKind::Rack(None)),
+    /// The container a checker type is, if it is one. An optional or a result
+    /// holding one is a wrapper, not the handle, and answers `None`. Asked by
+    /// declaration, so a program's own `struct Rack` is not one (#2283).
+    pub fn of(ty: &rask_types::Type, types: &rask_check::TypeTable) -> Option<ContainerKind> {
+        match types.lang_of(ty)? {
+            rask_types::LangItem::Vec => Some(ContainerKind::Vec),
+            rask_types::LangItem::Map => Some(ContainerKind::Map),
+            rask_types::LangItem::Rack => Some(ContainerKind::Rack(None)),
             _ => None,
         }
-    }
-
-    /// The container a checker type is, if it is one. An optional or a result
-    /// holding one is a wrapper, not the handle, and answers `None`.
-    pub fn of(ty: &rask_types::Type, names: &std::collections::HashMap<rask_types::TypeId, String>) -> Option<ContainerKind> {
-        ty.head_name(names).and_then(Self::from_head)
     }
 }
 

@@ -4,6 +4,8 @@
 // Each of these passed `rask check` and failed later: a panic in MIR lowering,
 // a wrong answer at runtime, or a C compiler error.
 
+import io
+
 struct Point {
     x: i64,
 }
@@ -22,6 +24,11 @@ func compares() -> bool {
 func type_as_value() {
     // ERROR: `Point` is a type, not a value [E0428]
     let w = Point
+}
+
+func module_type_as_value() {
+    // ERROR: `io.IoError` is a type, not a value [E0428]
+    let e = io.IoError
 }
 
 // ERROR: an alias with no parameters takes no type arguments [E0885]
