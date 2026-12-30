@@ -96,11 +96,22 @@ func over_local_int(n: i64) -> i64 {
     return total
 }
 
+// A type parameter has nothing to walk, whatever it stands for. Left open,
+// `walk(Bag)` crashed lowering and `walk(Heap(v))` ran zero times (#3002).
+func walk<T>(x: T) -> i64 {
+    mut s = 0
+    // ERROR: `T` can't be iterated; take `x: Sequence<T>` [E0827]
+    for y in x {
+        s += 1
+    }
+    return s
+}
+
 func main() {
     let b = Bag(rows: Vec.new(), count: 3, label: "x", one: Row(n: 1))
     println("{b.over_int()} {b.over_string()} {b.over_struct()} {b.bad_index()}")
     println("{over_local_int(3)} {over_generic(Box2(v: 1))}")
     let hp = Heap(Vec.from([1, 2]))
     ensure drop(hp)
-    println("{over_heap(hp)}")
+    println("{over_heap(hp)} {walk(5)}")
 }
