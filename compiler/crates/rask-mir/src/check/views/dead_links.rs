@@ -428,6 +428,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // becomes the value `take` returns, an element is part of its
     // container, and a value moved into a holder is part of the holder. Racks only; a link read out of a node names
     // another node, which the delete leaves alone.
+    let read = read_locals(func);
     let mut inside: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
     let mut placing: HashSet<(usize, usize)> = HashSet::new();
     for (bi, b) in func.blocks.iter().enumerate() {
@@ -1868,11 +1869,12 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         }
         let racks = Racks { params: &program.rack_params, flow: &program.rack_flow, took: &program.take_kills, fresh: &program.fresh_links };
         match deletes(stmt, &program.deleting, &racks, modes, &is_link, &rack, &holds_rack) {
-            // `take` moves the node out whole, racks and all.
+            // `take` moves the node out whole, racks and all, unless the
+            // value it hands back is dropped on the spot.
             Some(Deletes::Named { victim, through }) => {
                 let mut killed = named_delete(victim, through);
                 let MirStmtKind::Call { func: f, .. } = &stmt.kind else { unreachable!() };
-                if !f.moves_out() {
+                if !f.moves_out() || take_dropped(stmt, &read) {
                     killed.extend(inner_of(victim));
                 }
                 killed
@@ -2385,6 +2387,23 @@ fn holder_parts(
         .collect()
 }
 
+/// The locals some statement or terminator of `func` reads.
+fn read_locals(func: &crate::MirFunction) -> HashSet<LocalId> {
+    func.blocks
+        .iter()
+        .flat_map(|b| b.statements.iter().flat_map(uses::stmt_uses).chain(uses::terminator_uses(&b.terminator)))
+        .collect()
+}
+
+/// Does a `take` hand its node to nobody? A result nothing reads is
+/// dropped where it lands, racks and all (#3012).
+fn take_dropped(stmt: &MirStmt, read: &HashSet<LocalId>) -> bool {
+    match &stmt.kind {
+        MirStmtKind::Call { dst, .. } => dst.is_none_or(|d| !read.contains(&d)),
+        _ => false,
+    }
+}
+
 /// What a statement deletes.
 enum Deletes {
     /// The node a link names, deleted through the rack `through` when the
@@ -2441,6 +2460,7 @@ pub(super) fn take_kills_of(frames: &[Frame], modes: &Modes, edges: &Edges) -> T
                 None
             };
             let hands_back = edges.holds_rack(&func.ret_ty);
+            let read = read_locals(func);
             let mut found: Vec<(usize, bool)> = Vec::new();
             for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
                 let MirStmtKind::Call { func: f, args, .. } = &stmt.kind else { continue };
@@ -2450,7 +2470,7 @@ pub(super) fn take_kills_of(frames: &[Frame], modes: &Modes, edges: &Edges) -> T
                     None if f.effects().shrinks => (0..args.len())
                         .filter_map(|i| arg(i).filter(|&l| is_link(l) && keeps_arg(modes, f, i)))
                         .take(1)
-                        .map(|l| (l, !(f.moves_out() && hands_back)))
+                        .map(|l| (l, !(f.moves_out() && hands_back) || take_dropped(stmt, &read)))
                         .collect(),
                     None => Vec::new(),
                 };

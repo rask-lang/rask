@@ -92,6 +92,17 @@ func given_away() {
     println("{k.y}") // ERROR: E0328
 }
 
+// A taken node nobody keeps is dropped on the spot, racks and all.
+func taken_and_dropped() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(ent(1))
+    let k = a.toys.insert(Kid(y: 5))
+    if k.y > 0 {
+        r.take(a)
+    }
+    println("{k.y}") // ERROR: E0328
+}
+
 // Taking a node keeps its racks: the links into them still name live nodes.
 func taken_keeps_its_racks() {
     mut r: Rack<Ent> = Rack.new()
@@ -160,6 +171,7 @@ func main() {
     in_a_vector_in_the_node()
     cleared()
     given_away()
+    taken_and_dropped()
     taken_keeps_its_racks()
     taken_by_a_helper_keeps_its_racks()
     another_node_s_racks_are_fine()
