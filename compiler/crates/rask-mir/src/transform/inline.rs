@@ -170,7 +170,12 @@ fn storage_aliases(f: &MirFunction) -> HashMap<LocalId, Root> {
                     MirRValue::BinaryOp { op: BinOp::Add, left: MirOperand::Local(id), .. } => *id,
                     // The address of a bound element is the element's
                     // address (`f(mutate e)` inside `for mutate e in a`).
-                    MirRValue::Ref(id) if placed.contains(id) => *id,
+                    // A parameter's address is its storage: a `mutate
+                    // string` is forwarded as `&p`, and inlined onto a fresh
+                    // local the inner write landed there (#2860). The address
+                    // of a copy of a parameter is the copy's, so only the
+                    // parameter itself.
+                    MirRValue::Ref(id) if placed.contains(id) || f.params.iter().any(|p| p.id == *id) => *id,
                     _ => continue,
                 };
                 let Some(&r) = alias.get(&src) else { continue };
