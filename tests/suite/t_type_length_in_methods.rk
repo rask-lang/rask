@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A type's `comptime N` is a value inside its own methods, as it is inside a
+// generic function: the length that instance was built with (#2651). An
+// `extend` block reads it under the name its header gives it.
+
+struct Buf<comptime N: usize> {
+    v: [f32; N]
+
+    func last(self) -> f32 {
+        return self.v[N - 1]
+    }
+
+    func size(self) -> usize {
+        return N
+    }
+}
+
+extend Buf<M> {
+    func count_text(self) -> string {
+        return "{self.v[0]} of {M}"
+    }
+}
+
+enum Bag<comptime K: usize> {
+    Full([i64; K])
+    Empty
+
+    func capacity(self) -> usize {
+        return K
+    }
+}
+
+test "a struct method reads its length" {
+    let b: Buf<3> = Buf(v: [1.0, 2.0, 3.0])
+    let c: Buf<5> = Buf(v: [1.0, 2.0, 3.0, 4.0, 5.0])
+    assert b.last() == 3.0
+    assert b.size() == 3
+    assert c.last() == 5.0
+    assert c.size() == 5
+}
+
+test "an extend block reads it under the header's name" {
+    let b: Buf<3> = Buf(v: [1.0, 2.0, 3.0])
+    assert b.count_text() == "1 of 3"
+}
+
+test "an enum method reads its length" {
+    let full: Bag<2> = Bag.Full([7, 8])
+    let empty: Bag<4> = Bag.Empty
+    assert full.capacity() == 2
+    assert empty.capacity() == 4
+}

@@ -3,43 +3,20 @@
 //! `import c "header.h"`: the header's translation, compiled as a package.
 //!
 //! The translator writes Rask source, the same text `rask bindc` would write
-//! (struct.c-interop/BI1). That text is parsed like any file and merged like a
-//! dependency: `Point` from a header imported as `c` becomes `Point_c`, and
-//! the program's `c.Point` is rewritten to it. From there a header's
+//! (struct.c-interop/BI1). That text is parsed like any file and registered as
+//! a package of its own, which the `import c` alias names the way `import pa`
+//! names `pa`: `c.Point` is the header package's `Point`. From there a header's
 //! declarations are ordinary declarations, with nothing downstream that knows
 //! they came from C.
-//!
-//! An extern keeps its name. It's a symbol the linker resolves, so it is
-//! global whatever the package, and `c.f(x)` is rewritten to `f(x)`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use rask_ast::decl::{Decl, DeclKind};
+use rask_ast::decl::{CImportDecl, Decl, DeclKind};
 use rask_ast::expr::{Expr, ExprKind};
-use rask_ast::rewrite::{self, Rewrite};
 use rask_ast::Span;
 use rask_diagnostics::{Diagnostic, ToDiagnostic};
-
-use crate::package_scope;
-
-/// What expanding a program's C imports produced.
-#[derive(Default)]
-pub struct Expanded {
-    /// Per import, as a diagnostic spells it (`c`, or `pa.c` for a
-    /// sub-package's): each C name and the name the compiler uses for it.
-    pub exports: HashMap<String, HashMap<String, String>>,
-    /// The file id of each header's translation.
-    pub headers: Vec<u16>,
-    pub diagnostics: Vec<Diagnostic>,
-}
-
-/// One header's translation: each C name against the compiler's, and what
-/// was skipped and why.
-struct Translated {
-    names: HashMap<String, String>,
-    skipped: HashMap<String, String>,
-}
+use rask_resolve::{CHeaderKey, PackageId, PackageRegistry, SourceFile};
 
 /// Where the headers live and who reads them.
 pub struct Context<'a> {
@@ -49,202 +26,197 @@ pub struct Context<'a> {
     pub os: &'a str,
 }
 
-/// One package's declarations. An alias means the header that package
-/// imported, so each package's imports are expanded against its own.
-pub struct Unit<'a> {
-    pub decls: &'a mut Vec<Decl>,
-    /// `None` for the root package, or a single file.
-    pub package: Option<&'a str>,
-}
-
-/// Translate every `import c` in each unit, append the declarations to it, and
-/// point its references at them.
+/// Translate every package's `import c` lines into header packages in the
+/// registry, and bind each alias to its package.
 ///
-/// The generated text is added to `source_files` so a diagnostic inside it
-/// renders; `next_id` keeps node ids unique across it.
-pub fn expand(
-    units: &mut [Unit],
-    source_files: &mut Vec<(PathBuf, String)>,
-    next_id: &mut u32,
-    cx: &Context,
-) -> Expanded {
-    let mut out = Expanded::default();
-    for unit in units.iter_mut() {
-        out.diagnostics.extend(resolve_macro_headers(unit.decls, cx));
+/// One package per set of headers and what's hidden: two imports of the same
+/// headers share it, since a second copy of its structs would be a second set
+/// of types. Running this again on the same registry adds nothing.
+pub fn translate_imports(registry: &mut PackageRegistry, cx: &Context) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    let importers: Vec<(PackageId, Vec<(CImportDecl, Span)>)> = registry
+        .packages()
+        .iter()
+        .filter(|p| !registry.is_c_header(p.id))
+        .map(|p| {
+            let imports = p
+                .all_decls()
+                .filter_map(|d| match &d.kind {
+                    DeclKind::CImport(c) => Some((c.clone(), d.span)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            (p.id, imports)
+        })
+        .filter(|(_, imports)| !imports.is_empty())
+        .collect();
+    if importers.is_empty() {
+        return diagnostics;
     }
 
-    // One declaration per C symbol: an extern the program declares itself
+    // One declaration per C symbol: an extern a package declares itself
     // replaces the header's (CI4), and so does the stdlib's, which declares a
-    // few C functions for its own use (`strlen`, `fread`). The header's name
-    // then reaches that one. By C symbol, against the declaration's own
-    // name, since a package's externs carry the package (`labs_pa`).
+    // few C functions for its own use (`strlen`, `fread`), and so does the
+    // first header package's. The header's name then reaches that one.
     let stdlib = rask_stdlib::StubRegistry::compilable_decls();
-    let mut externs: HashMap<String, String> = HashMap::new();
-    for d in units.iter().flat_map(|u| u.decls.iter()).chain(stdlib.iter()) {
-        // A macro is no symbol, and only its own package's.
+    let mut externs: HashSet<String> = HashSet::new();
+    for d in registry.packages().iter().flat_map(|p| p.all_decls()).chain(stdlib.iter()) {
         if let DeclKind::Extern(e) = &d.kind {
             if !is_macro(e) {
-                externs.entry(e.c_symbol()).or_insert_with(|| e.name.clone());
+                externs.insert(e.c_symbol());
             }
         }
     }
 
-    // A header is translated once, whichever packages import it: a second
-    // copy of its structs would be a second set of types, and its functions
-    // are declared once, against the first. Keyed with what's hidden, which
-    // changes the translation.
-    let mut translated: HashMap<(PathBuf, Vec<String>), Translated> = HashMap::new();
-    // What each translation's names are qualified with. Unique, so no two
-    // imports' names can meet whatever the aliases and package names are.
-    let mut qualifiers: HashSet<String> = HashSet::new();
-
-    for unit in units.iter_mut() {
-        let imports: Vec<(rask_ast::decl::CImportDecl, Span)> = unit
-            .decls
-            .iter()
-            .filter_map(|d| match &d.kind {
-                DeclKind::CImport(c) => Some((c.clone(), d.span)),
-                _ => None,
-            })
-            .collect();
-        if imports.is_empty() {
-            continue;
+    for (importer, imports) in importers {
+        // Every `import c` line with one alias is one import: its headers
+        // share the alias's namespace (CI1).
+        let mut by_alias: Vec<(String, Span, Vec<(String, Span)>, Vec<String>)> = Vec::new();
+        for (import, span) in imports {
+            let at = match by_alias.iter().position(|(alias, ..)| *alias == import.alias) {
+                Some(i) => i,
+                None => {
+                    by_alias.push((import.alias.clone(), span, Vec::new(), Vec::new()));
+                    by_alias.len() - 1
+                }
+            };
+            let entry = &mut by_alias[at];
+            entry.2.extend(import.headers.iter().map(|h| (h.clone(), span)));
+            entry.3.extend(import.hiding.iter().cloned());
         }
-        let mut exports: HashMap<String, HashMap<String, String>> = HashMap::new();
-        let mut done: HashSet<(PathBuf, String)> = HashSet::new();
-        let mut alias_qualifiers: HashMap<String, String> = HashMap::new();
-        let mut skipped: HashMap<String, HashMap<String, String>> = HashMap::new();
-        let mut generated: Vec<Decl> = Vec::new();
-
-        for (import, span) in &imports {
-            // A sub-package's `c` isn't the root's: its names carry the
-            // package too, so two packages' `c.Point` from two headers are
-            // two types. A macro is named `<qualifier>.F`.
-            let qualifier = alias_qualifiers
-                .entry(import.alias.clone())
-                .or_insert_with(|| {
-                    let base = match unit.package {
-                        None => import.alias.clone(),
-                        Some(pkg) => format!("{}_{}", import.alias, pkg.replace('.', "_")),
-                    };
-                    let mut q = base.clone();
-                    let mut n = 1;
-                    while !qualifiers.insert(q.clone()) {
-                        n += 1;
-                        q = format!("{}{}", base, n);
-                    }
-                    q
-                })
-                .clone();
-            for header in &import.headers {
-                let found = match locate(header, span.file_id, cx) {
-                    Ok(p) => p,
-                    Err(msg) => {
-                        out.diagnostics.push(
-                            header_not_found(header, *span, "imported here", msg),
-                        );
-                        continue;
-                    }
-                };
-                let found = canonical(&found);
-                if !done.insert((found.clone(), import.alias.clone())) {
-                    continue;
-                }
-                let key = (found.clone(), import.hiding.clone());
-                if let Some(t) = translated.get(&key) {
-                    exports.entry(import.alias.clone()).or_default().extend(t.names.clone());
-                    skipped.entry(import.alias.clone()).or_default().extend(t.skipped.clone());
-                    continue;
-                }
-                let text = match translate(&found.display().to_string(), &found, &import.hiding, cx) {
-                    Ok(t) => t,
-                    Err(msg) => {
-                        out.diagnostics.push(
-                            Diagnostic::error(format!("couldn't read C header `{}`", header))
-                                .with_code("E0211")
-                                .with_primary(*span, "imported here")
-                                .with_note(msg),
-                        );
-                        continue;
-                    }
-                };
-                let header_skipped = text.skipped.clone();
-                skipped.entry(import.alias.clone()).or_default().extend(text.skipped);
-
-                let file_id = source_files.len() as u16;
-                out.headers.push(file_id);
-                source_files.push((PathBuf::from(format!("{} (as Rask)", found.display())), text.source.clone()));
-                let mut lexer = rask_lexer::Lexer::new_with_file_id(&text.source, file_id);
-                let lexed = lexer.tokenize();
-                let mut parser = rask_parser::Parser::new_with_file_id(lexed.tokens, *next_id, file_id);
-                let parsed = parser.parse();
-                *next_id = parser.next_node_id();
-                if !lexed.errors.is_empty() || !parsed.errors.is_empty() {
-                    for e in &lexed.errors {
-                        out.diagnostics.push(e.to_diagnostic());
-                    }
-                    for e in &parsed.errors {
-                        out.diagnostics.push(e.to_diagnostic());
-                    }
-                    out.diagnostics.push(
-                        Diagnostic::error(format!("the Rask translation of `{}` doesn't parse", header))
-                            .with_primary(*span, "imported here")
-                            .with_note("this is a bug in the C translator; `rask bindc` shows the text"),
-                    );
-                    continue;
-                }
-                let mut new: Vec<Decl> = parsed
-                    .decls
-                    .into_iter()
-                    .filter(|d| match &d.kind {
-                        DeclKind::Extern(e) if !is_macro(e) => !externs.contains_key(&e.name),
-                        _ => true,
-                    })
-                    .collect();
-                // Each header's names are its own: `Point_c`, `labs_c`, and a
-                // macro `c.F`. A translated header is no package, so the
-                // resolver has no scope to keep them apart in.
-                let mut map = qualify_header(&mut new, &qualifier);
-                for d in &new {
-                    if let DeclKind::Extern(e) = &d.kind {
-                        if !is_macro(e) {
-                            externs.insert(e.c_symbol(), e.name.clone());
+        for (alias, span, headers, mut hiding) in by_alias {
+            if registry.c_import(importer, &alias).is_some() {
+                continue;
+            }
+            let mut found: Vec<(String, PathBuf)> = Vec::new();
+            let mut missing = false;
+            for (header, at) in &headers {
+                match locate(header, at.file_id, cx) {
+                    Ok(p) => {
+                        let p = canonical(&p);
+                        if !found.iter().any(|(_, f)| *f == p) {
+                            found.push((header.clone(), p));
                         }
                     }
+                    Err(msg) => {
+                        missing = true;
+                        diagnostics.push(header_not_found(header, *at, "imported here", msg));
+                    }
                 }
-                // C functions declared elsewhere are reachable through the
-                // alias too, as the declaration that stands.
-                for (c, name) in &externs {
-                    map.entry(c.clone()).or_insert_with(|| name.clone());
-                }
-                translated.insert(key, Translated { names: map.clone(), skipped: header_skipped });
-                exports.entry(import.alias.clone()).or_default().extend(map);
-                generated.extend(new);
             }
-        }
-
-        package_scope::qualify_references(unit.decls, &exports);
-        let mut leftover = Leftover { exports: &exports, found: Vec::new() };
-        rewrite::rewrite_decls(unit.decls, &mut leftover);
-        for (alias, name, span) in leftover.found {
-            let why = skipped.get(&alias).and_then(|s| s.get(&name));
-            let d = Diagnostic::error(format!("`{}.{}` isn't in the imported header", alias, name))
-                .with_primary(span, "not translated");
-            out.diagnostics.push(match why {
-                Some(why) => d.with_note(format!("`{}` was skipped: {}", name, why)),
-                None => d.with_note(format!("no declaration named `{}`; `rask bindc` shows what the header translates to", name)),
-            });
-        }
-        unit.decls.extend(generated);
-        for (alias, map) in exports {
-            let spelled = match unit.package {
-                None => alias,
-                Some(pkg) => format!("{}.{}", pkg, alias),
+            if missing {
+                continue;
+            }
+            hiding.sort();
+            hiding.dedup();
+            let mut paths: Vec<PathBuf> = found.iter().map(|(_, p)| p.clone()).collect();
+            paths.sort();
+            let key: CHeaderKey = (paths, hiding);
+            let header_pkg = match registry.c_header(&key) {
+                Some(id) => id,
+                None => match translate_package(registry, key, &alias, span, &found, &mut externs, cx) {
+                    Ok(id) => id,
+                    Err(mut diags) => {
+                        diagnostics.append(&mut diags);
+                        continue;
+                    }
+                },
             };
-            out.exports.insert(spelled, map);
+            registry.bind_c_import(importer, alias, header_pkg);
         }
     }
-    out
+    diagnostics
+}
+
+/// One alias's headers, translated into a package named after it.
+fn translate_package(
+    registry: &mut PackageRegistry,
+    key: CHeaderKey,
+    alias: &str,
+    span: Span,
+    headers: &[(String, PathBuf)],
+    externs: &mut HashSet<String>,
+    cx: &Context,
+) -> Result<PackageId, Vec<Diagnostic>> {
+    let mut diagnostics = Vec::new();
+    let mut files: Vec<SourceFile> = Vec::new();
+    let mut skipped: HashMap<String, String> = HashMap::new();
+    let mut overrides: Vec<(String, String)> = Vec::new();
+    // What each header declares is the package's once: two headers that
+    // include a third both carry its declarations.
+    let mut declared: HashSet<String> = HashSet::new();
+    for (header, found) in headers {
+        let text = match translate(&found.display().to_string(), found, &key.1, cx) {
+            Ok(t) => t,
+            Err(msg) => {
+                diagnostics.push(
+                    Diagnostic::error(format!("couldn't read C header `{}`", header))
+                        .with_code("E0211")
+                        .with_primary(span, "imported here")
+                        .with_note(msg),
+                );
+                continue;
+            }
+        };
+        skipped.extend(text.skipped);
+        let file_id = registry.take_file_id();
+        let mut lexer = rask_lexer::Lexer::new_with_file_id(&text.source, file_id);
+        let lexed = lexer.tokenize();
+        let next_id = registry.next_node_id_mut();
+        let mut parser = rask_parser::Parser::new_with_file_id(lexed.tokens, *next_id, file_id);
+        let parsed = parser.parse();
+        *next_id = parser.next_node_id();
+        if !lexed.errors.is_empty() || !parsed.errors.is_empty() {
+            diagnostics.extend(lexed.errors.iter().map(|e| e.to_diagnostic()));
+            diagnostics.extend(parsed.errors.iter().map(|e| e.to_diagnostic()));
+            diagnostics.push(
+                Diagnostic::error(format!("the Rask translation of `{}` doesn't parse", header))
+                    .with_primary(span, "imported here")
+                    .with_note("this is a bug in the C translator; `rask bindc` shows the text"),
+            );
+            continue;
+        }
+        let decls: Vec<Decl> = parsed
+            .decls
+            .into_iter()
+            .filter(|d| match &d.kind {
+                DeclKind::Extern(e) if !is_macro(e) => {
+                    if !declared.insert(e.name.clone()) {
+                        return false;
+                    }
+                    let symbol = e.c_symbol();
+                    if externs.contains(&symbol) {
+                        overrides.push((e.name.clone(), symbol));
+                        return false;
+                    }
+                    true
+                }
+                _ => d.name().map_or(true, |n| declared.insert(n.to_string())),
+            })
+            .collect();
+        for d in &decls {
+            if let DeclKind::Extern(e) = &d.kind {
+                if !is_macro(e) {
+                    externs.insert(e.c_symbol());
+                }
+            }
+        }
+        files.push(SourceFile {
+            path: PathBuf::from(format!("{} (as Rask)", found.display())),
+            decls,
+            source: text.source,
+            file_id,
+        });
+    }
+    if !diagnostics.is_empty() {
+        return Err(diagnostics);
+    }
+    let id = registry.add_c_header(key, alias, files);
+    for (name, symbol) in overrides {
+        registry.override_c_function(id, name, symbol);
+    }
+    registry.record_c_skipped(id, skipped);
+    Ok(id)
 }
 
 /// A written `header:` (`@c_macro(…, header: "a.h")`, `@c_name("struct pt",
@@ -252,7 +224,7 @@ pub fn expand(
 /// it's written in. Resolved here, once, to the path the C a macro call
 /// compiles into includes; a header `import c` translated already names its
 /// own path.
-fn resolve_macro_headers(decls: &mut [Decl], cx: &Context) -> Vec<Diagnostic> {
+pub fn resolve_macro_headers(decls: &mut [Decl], cx: &Context) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     for d in decls.iter_mut() {
         // A macro's header is what its C is compiled with. A record's is
@@ -294,27 +266,6 @@ fn resolve_macro_headers(decls: &mut [Decl], cx: &Context) -> Vec<Diagnostic> {
 
 fn is_macro(e: &rask_ast::decl::ExternDecl) -> bool {
     rask_ast::attr::c_macro(&e.attrs).is_some()
-}
-
-/// A reference through a C import's alias to a name it doesn't have.
-struct Leftover<'a> {
-    exports: &'a HashMap<String, HashMap<String, String>>,
-    found: Vec<(String, String, Span)>,
-}
-
-impl Rewrite for Leftover<'_> {
-    fn expr(&mut self, e: &mut Expr) {
-        let (object, name) = match &e.kind {
-            ExprKind::MethodCall { object, method, .. } => (object, method),
-            ExprKind::Field { object, field, .. } => (object, field),
-            _ => return,
-        };
-        if let ExprKind::Ident(alias) = &object.kind {
-            if self.exports.contains_key(alias) {
-                self.found.push((alias.clone(), name.clone(), e.span));
-            }
-        }
-    }
 }
 
 fn header_not_found(header: &str, span: rask_ast::Span, label: &str, looked: String) -> Diagnostic {
@@ -576,21 +527,4 @@ fn preprocess(path: &Path, dir: &Path, cx: &Context) -> Option<Result<String, St
         return Some(Err(format!("the C preprocessor ({}) failed:\n{}", cc.program, first.join("\n"))));
     }
     Some(Ok(String::from_utf8_lossy(&output.stdout).into_owned()))
-}
-
-/// Rename what a translated header declares, and every reference to it: a C
-/// macro becomes `alias.F`, a dotted name no Rask declaration can take, and
-/// everything else `name_alias`. Returns each original name against its new
-/// one.
-fn qualify_header(decls: &mut [Decl], alias: &str) -> HashMap<String, String> {
-    let map: HashMap<String, String> = decls
-        .iter()
-        .filter_map(|d| match &d.kind {
-            DeclKind::Extern(e) if is_macro(e) => Some((e.name.clone(), format!("{}.{}", alias, e.name))),
-            DeclKind::Extern(e) => Some((e.name.clone(), package_scope::qualified(alias, &e.name))),
-            _ => d.name().map(|name| (name.to_string(), package_scope::qualified(alias, name))),
-        })
-        .collect();
-    rask_ast::qualify::qualify_in_place(decls, &map);
-    map
 }
