@@ -1000,6 +1000,9 @@ pub enum KeptWhole {
     Resource { ty: String },
     /// What a `Heap` holds.
     Heap,
+    /// What a `Heap` holds, a value that has to be consumed: `ty` names it.
+    /// Nothing takes it back out of the box (mem.heap), so it can't be used up.
+    HeapResource { ty: String },
     /// Anything else this frame doesn't own outright.
     Other,
 }

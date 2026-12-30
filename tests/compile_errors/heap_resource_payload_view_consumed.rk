@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: consuming a borrowed view of a resource in a `Heap`
+// Rejects: `let c = *h` names the payload where the box keeps it, so
+// `c.close()` would consume something `h` still owns
+//
+// It used to compile, close the resource, and leak the box's block: `c` was
+// lowered as a second name for the box itself (#2858). A plain payload got
+// this error already; a resource payload skipped the view tracking.
+
+import memory.Heap
+
+@resource
+struct Conn {
+    n: i64
+    s: string
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.n
+    }
+}
+
+@resource
+interface Closer {
+    func close(take self) -> i64
+}
+
+Conn implements Closer { }
+
+func through_a_method() -> i64 {
+    let h = Heap(Conn(n: 2, s: "a"))
+    let c = *h
+    return c.close()                    // ERROR: `close` takes what `h` still holds [E0909]
+}
+
+func through_a_box() -> i64 {
+    let h = Heap(Conn(n: 3, s: "b") as any Closer)
+    let c = *h
+    return c.close()                    // ERROR: `close` takes what `h` still holds [E0909]
+}
+
+func main() {
+    println("{through_a_method()} {through_a_box()}")
+}

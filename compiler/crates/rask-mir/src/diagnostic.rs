@@ -383,7 +383,11 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 // do about it when that beats a clone.
                 let field = path.rsplit('.').next().unwrap_or(path);
                 let kept_note = kept.as_ref().and_then(|k| kept_whole_note(k, root, path));
-                let kept_fix = matches!(kept, Some(KeptWhole::Mutate)).then(|| {
+                let kept_fix = if let Some(KeptWhole::HeapResource { ty }) = kept {
+                    let opt = if ty.contains(' ') { format!("({ty})?") } else { format!("{ty}?") };
+                    Some(format!("keep the `{ty}` in a `{opt}`, a `Vec` or a `Rack` instead of a `Heap`"))
+                } else { None };
+                let kept_fix = kept_fix.or_else(|| matches!(kept, Some(KeptWhole::Mutate)).then(|| {
                     // A destructure's names are views a refill would
                     // free, so the swap always binds with its own `let`.
                     // A payload (`State.Running(job)`) has no field to
@@ -394,7 +398,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     } else {
                         format!("swap a replacement in: `let {name} = {path}`, then `{path} = …`, and hand on `{name}`")
                     }
-                });
+                }));
                 // `*hb.clone()` clones the box, not what it holds.
                 let copy = if path.starts_with('*') { format!("({path}).clone()") } else { format!("{path}.clone()") };
                 let fix = kept_fix.unwrap_or_else(|| match bound {
@@ -2550,6 +2554,9 @@ fn kept_whole_note(kept: &crate::check::error::KeptWhole, root: &str, path: &str
              `take self` methods take it apart"
         ),
         KeptWhole::Heap => format!("`{root}` is a `Heap`: its payload moves out only by `mut x = *{root}`"),
+        KeptWhole::HeapResource { ty } => format!(
+            "`{root}` is a `Heap` of `{ty}`, which has to be consumed, and nothing takes a value back out of a `Heap`"
+        ),
         KeptWhole::Other => return None,
     })
 }

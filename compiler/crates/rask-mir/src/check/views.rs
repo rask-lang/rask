@@ -1301,6 +1301,12 @@ impl<'a> Frame<'a> {
                     }
                 }
             }
+            // A `take self` method through a box keeps the box (#2858).
+            MirStmtKind::InterfaceCall { interface_object, method_name, takes_receiver: true, .. } => {
+                if let Some(v) = self.view_op(&MirOperand::Local(*interface_object)) {
+                    out.push((v, Owner::TakeArg(method_name.clone())));
+                }
+            }
             // `drop(c.v)` frees what `c` still holds, as a `take` argument
             // would keep it.
             MirStmtKind::Drop { local } if self.func.frees.iter().any(|(at, _)| *at == stmt.span) => {
@@ -1615,6 +1621,11 @@ fn handed_on(frame: &Frame, stmt: &MirStmt, modes: &Modes) -> Vec<(LocalId, Owne
                 if let Some(l) = plain(a).filter(|_| keeps_arg(modes, func, i)) {
                     out.push((l, Owner::TakeArg(modes.written(func))));
                 }
+            }
+        }
+        MirStmtKind::InterfaceCall { interface_object, method_name, takes_receiver: true, .. } => {
+            if let Some(l) = plain(&MirOperand::Local(*interface_object)) {
+                out.push((l, Owner::TakeArg(method_name.clone())));
             }
         }
         MirStmtKind::ClosureCall { closure, args, modes: ms, .. } => {
@@ -2451,7 +2462,12 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
                 continue;
             }
             if !refilled_by_its_statement(&frame, replaces, v) {
-                let kept = frame.region(v).filter(|_| matches!(func.views[&v].kind, ViewKind::Field)).and_then(|r| kept_whole(&frame, r.root));
+                let mut kept = frame.region(v).filter(|_| matches!(func.views[&v].kind, ViewKind::Field)).and_then(|r| kept_whole(&frame, r.root));
+                if kept == Some(KeptWhole::Heap) {
+                    if let Some(rask_check::MoveCause::Resource { type_name }) = func.moving_locals.get(&v) {
+                        kept = Some(KeptWhole::HeapResource { ty: type_name.clone() });
+                    }
+                }
                 found.push(Finding::ViewStored { view: view(v), into, at: stmt.span, kept });
             }
         }

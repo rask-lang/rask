@@ -4067,7 +4067,7 @@ impl<'a> MirLowerer<'a> {
         if named.is_none() && !matches!(base.kind, ExprKind::Index { .. }) {
             return self.lower_expr(expr);
         }
-        if self.ctx.is_copy(&ty) || self.ctx.type_defs.is_linear_value(&ty) {
+        if self.ctx.is_copy(&ty) {
             return self.lower_expr(expr);
         }
         let (block, block_ty) = self.lower_expr(operand)?;
