@@ -12670,7 +12670,9 @@ test "bystander" {
 // rendering was expanded inline and cut at four levels, so these two trees,
 // which differ at the bottom, printed the same text (#2897). Covers a type
 // that holds itself through a Vec, two that hold each other, one through a
-// Heap, and a generic one; a rack cycle through links still stops.
+// Heap, and a generic one; a rack cycle through links still stops, and a
+// recursive value inside a rack node renders whole. A Vec of boxes renders
+// what they hold.
 #[test]
 fn debug_renders_a_recursive_value_whole() {
     const SRC: &str = r#"import memory.Heap
@@ -12694,6 +12696,11 @@ struct Node {
     next: Link<Node>?
 }
 
+struct Step {
+    e: Expr
+    next: Link<Step>?
+}
+
 func deep(n: i64) -> Expr {
     if n == 0 {
         return Expr.Int(99)
@@ -12714,6 +12721,19 @@ func main() {
     let b = r.insert(Node(v: 2, next: a))
     a.next = b
     println("{a:debug}")
+    mut s: Rack<Step> = Rack.new()
+    let p = s.insert(Step(e: deep(2), next: none))
+    let q = s.insert(Step(e: deep(1), next: p))
+    println("{q:debug}")
+    mut hv: Vec<Heap<i64>> = Vec.new()
+    ensure hv.consume(|take h| drop(h))
+    hv.push(Heap(5))
+    hv.push(Heap(6))
+    println("{hv:debug}")
+    mut ht: Vec<Heap<Team>> = Vec.new()
+    ensure ht.consume(|take h| drop(h))
+    ht.push(Heap(Team(n: 3, depts: Vec.new())))
+    println("{ht:debug}")
 }
 "#;
     let want = r#"Expr.Call("f5", [Expr.Call("f4", [Expr.Call("f3", [Expr.Call("f2", [Expr.Call("f1", [Expr.Int(99)])])])])])
@@ -12721,6 +12741,9 @@ Dept(name: "a", teams: [Team(n: 1, depts: [Dept(name: "b", teams: [Team(n: 2, de
 List.Cons(1, List.Cons(2, List.Cons(3, List.Cons(4, List.Nil))))
 Tree(v: "x", kids: [Tree(v: "y", kids: [Tree(v: "z", kids: [Tree(v: "w", kids: [])])])])
 Node(v: 1, next: Node(v: 2, next: Node(v: 1, next: …)))
+Step(e: Expr.Call("f1", [Expr.Int(99)]), next: Step(e: Expr.Call("f2", [Expr.Call("f1", [Expr.Int(99)])]), next: none))
+[5, 6]
+[Team(n: 3, depts: [])]
 "#;
     for interp in [false, true] {
         let out = run_rask_run_source(SRC, interp);
