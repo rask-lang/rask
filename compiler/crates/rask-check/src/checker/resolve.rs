@@ -1924,6 +1924,13 @@ impl TypeChecker {
             Type::Array { .. } => {
                 self.resolve_array_method(&ty, &method, &args, &ret, span, call_node)
             }
+            // AR11: a `[T]` knows its length. Everything else it answers is
+            // declared on `[T]` in Rask (AR12).
+            Type::ArrayView(_) => match (method.as_str(), args.len()) {
+                ("len", 0) => self.unify(&Type::Usize, &ret, span),
+                ("is_empty", 0) => self.unify(&Type::Bool, &ret, span),
+                _ => Err(TypeError::NoSuchMethod { ty, method, span }),
+            },
             Type::UnresolvedNamed(name) if name == "File" => {
                 self.resolve_file_method(&method, &args, &ret, call_node, span)
             }
@@ -2645,6 +2652,7 @@ impl TypeChecker {
                 lanes: len.map(|t| Self::substitute_self_placeholder(t, receiver)),
             },
             Type::RawPtr(elem) => Type::RawPtr(Box::new(Self::substitute_self_placeholder(elem, receiver))),
+            Type::ArrayView(elem) => Type::ArrayView(Box::new(Self::substitute_self_placeholder(elem, receiver))),
             t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| Self::substitute_self_placeholder(a, receiver)),
             Type::Tuple(elems) => Type::Tuple(
                 elems.iter().map(|e| Self::substitute_self_placeholder(e, receiver)).collect(),
@@ -3525,10 +3533,23 @@ impl TypeChecker {
         )
     }
 
+    /// A payload the and/or/xor/nand fetches keep valid: an integer, whose
+    /// every bit pattern is a value, or a bool, which the runtime combines
+    /// logically.
+    fn is_bitwise_payload(ty: &Type) -> bool {
+        matches!(
+            ty,
+            Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128 | Type::Isize
+                | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::U128 | Type::Usize
+                | Type::Bool
+                | Type::Var(_)
+        )
+    }
+
     /// Methods on `Atomic<T>`: what stdlib/sync.rk declares, after the two
     /// rules that are about the payload rather than the signature. GA2 says
     /// what may be a payload, and is reported once at the type. GA3 says the
-    /// arithmetic fetches need a payload the hardware can add.
+    /// fetches need a payload they can apply to.
     pub(super) fn resolve_atomic_method(
         &mut self,
         val_ty: Type,
@@ -3542,14 +3563,17 @@ impl TypeChecker {
         if let Some(reason) = self.atomic_payload_problem(&val_ty) {
             return Err(TypeError::AtomicPayload { ty: val_ty, reason, span });
         }
-        // GA3: adding two structs, or two bools, means nothing. Reported as
-        // what it is rather than as a mismatched argument: the name is right
-        // there in the source and the count is fine, so either of those
-        // messages sends the reader looking for the wrong thing.
-        if matches!(method, "fetch_add" | "fetch_sub" | "fetch_max" | "fetch_min")
-            && !Self::is_countable_payload(&self.ctx.apply(&val_ty))
-        {
-            return Err(TypeError::AtomicOpNeedsNumber { ty: val_ty, method: method.to_string(), span });
+        // GA3: adding two structs, or two bools, means nothing, and the
+        // bitwise fetches on a struct, float or char leave bit patterns that
+        // aren't a value of it (`~` of a struct of bools holds 0xFE bytes).
+        // Reported as what it is rather than as a mismatched argument: the
+        // name is right there in the source and the count is fine, so either
+        // of those messages sends the reader looking for the wrong thing.
+        let payload = self.ctx.apply(&val_ty);
+        let arithmetic = matches!(method, "fetch_add" | "fetch_sub" | "fetch_max" | "fetch_min");
+        let bitwise = matches!(method, "fetch_and" | "fetch_or" | "fetch_xor" | "fetch_nand");
+        if (arithmetic && !Self::is_countable_payload(&payload)) || (bitwise && !Self::is_bitwise_payload(&payload)) {
+            return Err(TypeError::AtomicFetchOnPayload { ty: val_ty, method: method.to_string(), bitwise, span });
         }
         self.resolve_declared_stdlib_method("Atomic", &self_ty, &[val_ty.clone()], method, args, ret, call_node, span)
             .unwrap_or_else(|| Err(TypeError::NoSuchMethod { ty: self_ty, method: method.to_string(), span }))

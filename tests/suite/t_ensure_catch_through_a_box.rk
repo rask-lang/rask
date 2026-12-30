@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// An `ensure … else |e|` handler fires when a call through an `any I` box fails.
+// An `ensure … catch e =>` handler fires when a call through an `any I` box fails.
 //
 // The handler used to branch on the last plain function call in the cleanup.
 // A call through a box is a different kind of call, so the handler saw none:
@@ -50,12 +50,12 @@ Res implements Checker {
 
 func close_boxed(n: i64) {
     let c = Res(n: n) as any Closer
-    ensure c.close() else |e| { SEEN.store(e.code) }
+    ensure c.close() catch e => { SEEN.store(e.code) }
 }
 
 func check_boxed(n: i64) {
     let c = Res(n: n) as any Checker
-    ensure c.check() else |e| { SEEN.store(e.code) }
+    ensure c.check() catch e => { SEEN.store(e.code) }
 }
 
 test "a failing take-self call through a box reaches the handler" {
@@ -84,7 +84,7 @@ func fails(n: i64) -> i64 or Oops {
 
 func assigns_in_cleanup() {
     mut r = fails(1)
-    ensure { r = fails(103) } else |e| { SEEN.store(e.code) }
+    ensure { r = fails(103) } catch e => { SEEN.store(e.code) }
     SEEN.store(r catch _ => 0)
 }
 
@@ -95,7 +95,7 @@ test "a cleanup that ends in an assignment reaches the handler" {
 }
 
 func calls_in_cleanup() {
-    ensure fails(104) else |e| { SEEN.store(e.code) }
+    ensure fails(104) catch e => { SEEN.store(e.code) }
 }
 
 test "a failing direct call reaches the handler" {

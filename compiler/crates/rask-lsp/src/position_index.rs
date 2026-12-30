@@ -149,11 +149,11 @@ fn visit_stmt(stmt: &Stmt, index: &mut PositionIndex) {
                 visit_stmt(stmt, index);
             }
         }
-        StmtKind::Ensure { body, else_handler } => {
+        StmtKind::Ensure { body, catch_handler } => {
             for stmt in body {
                 visit_stmt(stmt, index);
             }
-            if let Some((_, handler)) = else_handler {
+            if let Some((_, handler)) = catch_handler {
                 for stmt in handler {
                     visit_stmt(stmt, index);
                 }

@@ -139,6 +139,8 @@ mod tests {
             loop_items: Default::default(),
             part_addrs: Default::default(),
             field_addrs: Default::default(),
+            array_views: Default::default(),
+            writable_views: Default::default(),
             parts: Default::default(),
             frees: Default::default(),
             hand_drops: Default::default(),
@@ -165,6 +167,7 @@ mod tests {
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -174,7 +177,7 @@ mod tests {
             windows: Default::default(),
             lends_from: None,
             params: vec![],
-            locals: vec![make_local(0)],
+            locals: vec![make_local(0)].into(),
             blocks: vec![
                 MirBlock {
                     id: block(0),
@@ -229,6 +232,8 @@ mod tests {
             loop_items: Default::default(),
             part_addrs: Default::default(),
             field_addrs: Default::default(),
+            array_views: Default::default(),
+            writable_views: Default::default(),
             parts: Default::default(),
             frees: Default::default(),
             hand_drops: Default::default(),
@@ -255,6 +260,7 @@ mod tests {
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -264,7 +270,7 @@ mod tests {
             windows: Default::default(),
             lends_from: None,
             params: vec![],
-            locals: vec![make_local(0), make_local(1)],
+            locals: vec![make_local(0), make_local(1)].into(),
             blocks: vec![
                 MirBlock {
                     id: block(0),
@@ -322,6 +328,8 @@ mod tests {
             loop_items: Default::default(),
             part_addrs: Default::default(),
             field_addrs: Default::default(),
+            array_views: Default::default(),
+            writable_views: Default::default(),
             parts: Default::default(),
             frees: Default::default(),
             hand_drops: Default::default(),
@@ -348,6 +356,7 @@ mod tests {
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -357,7 +366,7 @@ mod tests {
             windows: Default::default(),
             lends_from: None,
             params: vec![],
-            locals: vec![make_local(0), make_local(1)],
+            locals: vec![make_local(0), make_local(1)].into(),
             blocks: vec![
                 MirBlock {
                     id: block(0),

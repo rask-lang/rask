@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A link into a rack that a deleted node owned (E0328).
+//
+// Deleting a node frees the racks in its fields and every node in them, at
+// any depth, so a link into one dies with it (mem.racks/RK5). A `take`
+// moves the node out with its racks: their links stay good until that
+// value goes.
+import memory.Rack
+
+struct Kid {
+    y: i64
+}
+
+struct Ent {
+    x: i64
+    kids: Rack<Ent>
+    toys: Rack<Kid>
+}
+
+func leaf(x: i64) -> Ent {
+    return Ent(x: x, kids: Rack.new(), toys: Rack.new())
+}
+
+func eat(take r: Rack<Ent>) {
+    println("{r.len()}")
+}
+
+func consume(take e: Ent) {
+    println("{e.x}")
+}
+
+func one_down() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(leaf(1))
+    let b = a.kids.insert(leaf(2))
+    r.delete(a)
+    // ERROR: `b` was in `a`'s rack, freed with `a` [E0328]
+    println("{b.x}")
+}
+
+func two_down() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(leaf(1))
+    let b = a.kids.insert(leaf(2))
+    let c = b.kids.insert(leaf(3))
+    r.delete(a)
+    // ERROR: `c` was two racks down, freed with `a` [E0328]
+    println("{c.x}")
+}
+
+func taken_then_freed() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(leaf(1))
+    let b = a.kids.insert(leaf(2))
+    let n = r.take(a)
+    discard n
+    // ERROR: `b`'s rack went with `n` [E0328]
+    println("{b.x}")
+}
+
+func cleared() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(leaf(1))
+    let b = a.toys.insert(Kid(y: 42))
+    r.clear()
+    // ERROR: `clear` freed `a`, and `b`'s rack with it [E0328]
+    println("{b.y}")
+}
+
+func replaced() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(leaf(1))
+    let b = a.toys.insert(Kid(y: 42))
+    r = Rack.new()
+    // ERROR: writing over `r` freed `a`, and `b`'s rack with it [E0328]
+    println("{b.y}")
+}
+
+func rack_given_away() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(leaf(1))
+    let b = a.toys.insert(Kid(y: 42))
+    eat(r)
+    // ERROR: `eat` freed the rack, `a`'s node and `b`'s rack [E0328]
+    println("{b.y}")
+}
+
+func taken_then_consumed() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(leaf(1))
+    let b = a.toys.insert(Kid(y: 42))
+    let n = r.take(a)
+    consume(n)
+    // ERROR: `consume` freed the taken node and its racks [E0328]
+    println("{b.y}")
+}
+
+// Fine: the taken node still holds its rack.
+func taken() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(leaf(1))
+    let b = a.kids.insert(leaf(2))
+    let n = r.take(a)
+    println("{b.x}")
+    discard n
+}
+
+// Fine: another node's rack.
+func other() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(leaf(1))
+    let z = r.insert(leaf(9))
+    let b = z.kids.insert(leaf(2))
+    r.delete(a)
+    println("{b.x}")
+}
+
+// Fine: a closure that takes the node out and keeps it.
+func closure_takes() {
+    mut r: Rack<Ent> = Rack.new()
+    mut keep: Vec<Ent> = Vec.new()
+    let a = r.insert(leaf(1))
+    let b = a.toys.insert(Kid(y: 42))
+    let f = || keep.push(r.take(a))
+    f()
+    println("{b.y}")
+}
+
+func main() {
+    taken()
+    other()
+    closure_takes()
+}

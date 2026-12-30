@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A link lent as `mutate`, or assigned by a closure, may name any node
+// afterwards, so deleting through it may free another link's node (E0328).
+import memory.Rack
+import memory.Link
+
+struct Ent {
+    x: i64
+}
+
+func retarget(mutate a: Link<Ent>, b: Link<Ent>) {
+    a = b
+}
+
+func lent() {
+    mut r: Rack<Ent> = Rack.new()
+    mut a = r.insert(Ent(x: 1))
+    let b = r.insert(Ent(x: 2))
+    retarget(mutate a, b)
+    r.delete(a)
+    // ERROR: `a` may now name `b`'s node [E0328]
+    println("{b.x}")
+}
+
+func closure() {
+    mut r: Rack<Ent> = Rack.new()
+    mut a = r.insert(Ent(x: 1))
+    let b = r.insert(Ent(x: 2))
+    let set = || { a = b }
+    set()
+    r.delete(a)
+    // ERROR: the closure may have pointed `a` at `b`'s node [E0328]
+    println("{b.x}")
+}
+
+func closure_lends() {
+    mut r: Rack<Ent> = Rack.new()
+    mut a = r.insert(Ent(x: 1))
+    let b = r.insert(Ent(x: 2))
+    let set = || { retarget(mutate a, b) }
+    set()
+    r.delete(a)
+    // ERROR: the closure lends `a` to a call that may write it [E0328]
+    println("{b.x}")
+}
+
+func closure_param() {
+    mut r: Rack<Ent> = Rack.new()
+    mut a = r.insert(Ent(x: 1))
+    let b = r.insert(Ent(x: 2))
+    let set = |mutate x: Link<Ent>| { x = b }
+    set(mutate a)
+    r.delete(a)
+    // ERROR: `a` was lent to the closure's `mutate` parameter [E0328]
+    println("{b.x}")
+}
+
+func nested() {
+    mut r: Rack<Ent> = Rack.new()
+    mut a = r.insert(Ent(x: 1))
+    let b = r.insert(Ent(x: 2))
+    let outer = || {
+        let inner = || { a = b }
+        inner()
+    }
+    outer()
+    r.delete(a)
+    // ERROR: the closure inside may have pointed `a` at `b`'s node [E0328]
+    println("{b.x}")
+}
+
+func read_rewritten() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(Ent(x: 1))
+    mut b = r.insert(Ent(x: 2))
+    retarget(mutate b, a)
+    r.delete(a)
+    // ERROR: `b` may now name `a`'s node [E0328]
+    println("{b.x}")
+}
+
+// Fine: a closure that only reads `a` leaves it naming its own node.
+func reads() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(Ent(x: 1))
+    let b = r.insert(Ent(x: 2))
+    let f = || a.x
+    println("{f()}")
+    r.delete(a)
+    println("{b.x}")
+}
+
+// Fine: a closure writing a field of `a`'s node leaves `a` naming it.
+func writes_node() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(Ent(x: 1))
+    let b = r.insert(Ent(x: 2))
+    let f = || { a.x = 7 }
+    f()
+    r.delete(a)
+    println("{b.x}")
+}
+
+// Fine: a copy taken before the call keeps naming the first node.
+func copied_before() {
+    mut r: Rack<Ent> = Rack.new()
+    mut a = r.insert(Ent(x: 1))
+    let b = r.insert(Ent(x: 2))
+    let c = a
+    retarget(mutate a, b)
+    r.delete(c)
+    println("{b.x}")
+}
+
+// Fine: the call on the other path never reaches the delete.
+func other_path() {
+    mut r: Rack<Ent> = Rack.new()
+    mut a = r.insert(Ent(x: 1))
+    let b = r.insert(Ent(x: 2))
+    let c = r.insert(Ent(x: 3))
+    if b.x > 1 {
+        r.delete(a)
+        println("{b.x}")
+    } else {
+        retarget(mutate a, c)
+        println("{a.x}")
+    }
+}
+
+func main() {
+    reads()
+    writes_node()
+    copied_before()
+    other_path()
+}

@@ -118,11 +118,11 @@ fn visit_stmt(
                 visit_stmt(s, cached, formatter, out, lo, hi);
             }
         }
-        StmtKind::Ensure { body, else_handler } => {
+        StmtKind::Ensure { body, catch_handler } => {
             for s in body {
                 visit_stmt(s, cached, formatter, out, lo, hi);
             }
-            if let Some((_, handler)) = else_handler {
+            if let Some((_, handler)) = catch_handler {
                 for s in handler {
                     visit_stmt(s, cached, formatter, out, lo, hi);
                 }

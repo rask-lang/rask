@@ -203,7 +203,9 @@ static uint64_t apply(const RaskAtomic *a, int op, uint64_t old, uint64_t x) {
         case RMW_AND:  return old & x;
         case RMW_OR:   return old | x;
         case RMW_XOR:  return old ^ x;
-        case RMW_NAND: return ~(old & x);
+        // A bool cell holds 0 or 1. `~(1 & 1)` is 0xFE, a byte that is
+        // neither, so a bool's nand is logical.
+        case RMW_NAND: return a->kind == RASK_ELEM_KIND_BOOL ? !(old & x) : ~(old & x);
         case RMW_MAX:  return compare(a, old, x) >= 0 ? old : x;
         default:       return compare(a, old, x) <= 0 ? old : x;
     }

@@ -1509,6 +1509,32 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// type.arrays/AR4–AR6: a write through a read-only `[T]`, or a
+    /// parameter mode a `[T]` can't have yet.
+    #[error("a `[T]` is read-only here")]
+    ArrayViewWrite {
+        how: ArrayViewWriteKind,
+        span: Span,
+    },
+
+    /// type.arrays/AR7: `part = other` on a writable `[T]`. Its elements
+    /// are written one by one; the array itself is never re-pointed.
+    #[error("`{name}` is a writable `[T]` and can't be pointed at other elements")]
+    RepointArrayView {
+        name: String,
+        span: Span,
+    },
+
+    /// type.arrays/AR7: the source of `with v[a..b] as part` reached inside
+    /// the block other than by `v.len()`.
+    #[error("`{source_name}` is reached only through `{binding}` inside this `with`")]
+    WithCutSourceUsed {
+        source_name: String,
+        binding: String,
+        with_span: Span,
+        span: Span,
+    },
+
     /// PM6c: `take` written on a type that is Copy at every instantiation.
     #[error("`take` on `{ty}` takes nothing — a Copy value is copied, not given")]
     TakeOnCopyType {
@@ -2363,13 +2389,15 @@ pub enum TypeError {
         span: Span,
     },
 
-    /// mem.atomics/GA3: an arithmetic atomic operation on a payload that has no
-    /// arithmetic. The payload fits the word — a two-`i32` struct is eight
-    /// bytes — so `AtomicPayload` isn't the answer; what it lacks is `+`.
-    #[error("`{method}` needs a payload it can add, and {ty} isn't one")]
-    AtomicOpNeedsNumber {
+    /// mem.atomics/GA3: a fetch the payload has no operation for. The
+    /// payload fits the word (a two-`i32` struct is eight bytes), so
+    /// `AtomicPayload` isn't the answer; what it lacks is `+`, or bits that
+    /// every pattern of is a value. `bitwise` is the and/or/xor/nand family.
+    #[error("`{method}` doesn't apply to an atomic {ty}")]
+    AtomicFetchOnPayload {
         ty: Type,
         method: String,
+        bitwise: bool,
         span: Span,
     },
 
@@ -2539,9 +2567,10 @@ pub enum IndexErrorKind {
     /// (`h.field`), not by position or by link: `rack[h]` is the pool-and-handle
     /// style a rack is set against (mem.racks).
     NotIndexed,
-    /// A range indexed a Vec or a fixed array. There is no slice type for the
-    /// result to have — only a string slices to another string.
-    NoSliceType,
+    /// A range indexed something indexable that isn't a run of elements (a
+    /// SIMD vector, a raw pointer): only a Vec, a fixed array, a `[T]` or a
+    /// string can be cut (type.arrays/AR1).
+    NotCuttable,
     /// A type with no `[…]` at all: a struct, an enum, a scalar, or a
     /// nominal type, which inherits nothing from its underlying type
     /// (type.aliases/T10). Carries the nominal type's underlying type, if
@@ -2703,7 +2732,7 @@ impl TypeError {
             }
 
             AtomicPayload { ty, .. } => *ty = f(ty),
-            AtomicOpNeedsNumber { ty, .. } => *ty = f(ty),
+            AtomicFetchOnPayload { ty, .. } => *ty = f(ty),
 
             CatchOnOptional { found, .. }
             | CoalesceOnNonOptional { found, .. }
@@ -2956,6 +2985,9 @@ impl TypeError {
             | CyclicTypeAlias { .. }
             | CallableFieldNotAMethod { .. }
             | TakeOnCopyType { .. }
+            | ArrayViewWrite { .. }
+            | RepointArrayView { .. }
+            | WithCutSourceUsed { .. }
             | FieldMethodCollision { .. }
             | FieldNotVisible { .. }
             | MethodNotVisible { .. }
@@ -3080,6 +3112,19 @@ pub enum Growing {
     Param(String),
     /// A type argument of the method's receiver, by the block's name for it.
     Receiver(String),
+}
+
+/// How a program tried to write through a `[T]` (type.arrays).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrayViewWriteKind {
+    /// `s[i] = v`, or a write into an element's field.
+    Assign,
+    /// `for mutate x in s`.
+    ForMutate,
+    /// `with s[i] as e { … }`, which writes `e` back at the end.
+    With,
+    /// `func f(take s: [T])`.
+    TakeParam,
 }
 
 /// What a `for` loop was handed instead of something it can walk.

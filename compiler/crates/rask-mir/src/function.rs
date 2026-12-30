@@ -628,6 +628,17 @@ pub struct MirFunction {
     /// Addresses of a field, `a = g + 8`, with the field's size in bytes. A
     /// call handed `mutate g.xs` writes those bytes and no others.
     pub field_addrs: std::collections::BTreeMap<LocalId, u32>,
+    /// Locals holding a `[T]` (type.arrays/AR3): a raw pointer and a length.
+    /// The pointer check follows its pointer like any other and words what
+    /// it finds about the array, not a pointer the program never wrote.
+    /// A view cut here maps to the local it was cut from (the `Vec`, the
+    /// fixed array's address, another view), so a write through it is a
+    /// write to that source.
+    pub array_views: std::collections::BTreeMap<LocalId, Option<LocalId>>,
+    /// `[T]` locals bound by `with v[a..b] as part` (type.arrays/AR7): writable
+    /// like a `mutate` parameter, so a write through one doesn't end the
+    /// others the same `with` cut from that source.
+    pub writable_views: std::collections::BTreeSet<LocalId>,
     /// Names a pattern bound out of another variable's storage.
     pub parts: Vec<Part>,
     /// Where `discard x` or `drop(x)` released a value: the span of the
@@ -724,6 +735,11 @@ pub struct MirFunction {
     /// this is how the task check knows that emptying one frees racks
     /// (#3009).
     pub rack_locals: std::collections::BTreeSet<LocalId>,
+    /// Locals whose checked type is or holds a link or a rack, so a task and
+    /// the code beside it may not both reach one (`side_bound`). A
+    /// `Map<string, Link<T>>` is a bare `map` in MIR; this says it reaches
+    /// nodes.
+    pub graph_locals: std::collections::BTreeSet<LocalId>,
     /// Variables declared `let`. A rack held by one is read-only: writing
     /// one of its nodes through a link needs `mut` (mem.racks).
     pub let_locals: std::collections::BTreeSet<LocalId>,
@@ -751,7 +767,7 @@ pub struct MirFunction {
     pub lends_from: Option<usize>,
     pub params: Vec<MirLocal>,
     pub ret_ty: MirType,
-    pub locals: Vec<MirLocal>,
+    pub locals: Locals,
     pub blocks: Vec<MirBlock>,
     pub entry_block: BlockId,
     /// If true, export with C ABI (no name mangling)
@@ -801,13 +817,14 @@ impl MirFunction {
             .collect()
     }
 
+    /// One local, parameter or not.
+    pub fn local(&self, id: LocalId) -> Option<&MirLocal> {
+        self.locals.get(id).or_else(|| self.params.iter().find(|l| l.id == id))
+    }
+
     /// The declared type of one local, parameter or not.
     pub fn local_ty(&self, id: LocalId) -> Option<&MirType> {
-        self.locals
-            .iter()
-            .chain(self.params.iter())
-            .find(|l| l.id == id)
-            .map(|l| &l.ty)
+        self.local(id).map(|l| &l.ty)
     }
 }
 
@@ -833,6 +850,122 @@ pub struct BlockId(pub u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LocalId(pub u32);
+
+/// A function's locals, in the order they were added, findable by id.
+///
+/// Looking one up by walking the list made every pass that asks per
+/// statement quadratic in the function's length (#2982). The index is kept
+/// by the methods that change the list, and the list can't be changed any
+/// other way: reading goes through `Deref` to a slice, and nothing hands out
+/// a `&mut MirLocal` that could change its id.
+#[derive(Debug, Clone, Default)]
+pub struct Locals {
+    list: Vec<MirLocal>,
+    /// Position in `list` plus one, by id; zero for an id not here.
+    at: Vec<u32>,
+}
+
+impl Locals {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn get(&self, id: LocalId) -> Option<&MirLocal> {
+        let pos = *self.at.get(id.0 as usize)?;
+        (pos > 0).then(|| &self.list[pos as usize - 1])
+    }
+
+    pub fn contains(&self, id: LocalId) -> bool {
+        self.get(id).is_some()
+    }
+
+    /// Adds `local`. An id already here keeps its first entry for lookups,
+    /// as the linear search did.
+    pub fn push(&mut self, local: MirLocal) {
+        let i = local.id.0 as usize;
+        if self.at.len() <= i {
+            self.at.resize(i + 1, 0);
+        }
+        if self.at[i] == 0 {
+            self.at[i] = self.list.len() as u32 + 1;
+        }
+        self.list.push(local);
+    }
+
+    /// Sets the type of `id`, if it is here.
+    pub fn set_ty(&mut self, id: LocalId, ty: MirType) {
+        if let Some(pos) = self.at.get(id.0 as usize).copied().filter(|&p| p > 0) {
+            self.list[pos as usize - 1].ty = ty;
+        }
+    }
+
+    /// Sets the name of `id`, if it is here.
+    pub fn set_name(&mut self, id: LocalId, name: Option<String>) {
+        if let Some(pos) = self.at.get(id.0 as usize).copied().filter(|&p| p > 0) {
+            self.list[pos as usize - 1].name = name;
+        }
+    }
+
+    pub fn retain(&mut self, keep: impl FnMut(&MirLocal) -> bool) {
+        self.list.retain(keep);
+        self.reindex();
+    }
+
+    fn reindex(&mut self) {
+        self.at.clear();
+        let list = std::mem::take(&mut self.list);
+        for l in list {
+            self.push(l);
+        }
+    }
+}
+
+impl std::ops::Deref for Locals {
+    type Target = [MirLocal];
+    fn deref(&self) -> &[MirLocal] {
+        &self.list
+    }
+}
+
+impl From<Vec<MirLocal>> for Locals {
+    fn from(list: Vec<MirLocal>) -> Self {
+        let mut l = Locals { list, at: Vec::new() };
+        l.reindex();
+        l
+    }
+}
+
+impl FromIterator<MirLocal> for Locals {
+    fn from_iter<I: IntoIterator<Item = MirLocal>>(iter: I) -> Self {
+        let mut l = Locals::new();
+        l.extend(iter);
+        l
+    }
+}
+
+impl Extend<MirLocal> for Locals {
+    fn extend<I: IntoIterator<Item = MirLocal>>(&mut self, iter: I) {
+        for local in iter {
+            self.push(local);
+        }
+    }
+}
+
+impl IntoIterator for Locals {
+    type Item = MirLocal;
+    type IntoIter = std::vec::IntoIter<MirLocal>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.list.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Locals {
+    type Item = &'a MirLocal;
+    type IntoIter = std::slice::Iter<'a, MirLocal>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.list.iter()
+    }
+}
 
 /// A capture a closure body reads but doesn't own.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -898,6 +1031,9 @@ pub struct DeclaredParam {
     /// `Vec`'s elements or a type argument. MIR's `Vec` doesn't say what it
     /// holds, so the checker's answer rides here.
     pub holds_rack: bool,
+    /// Its declared type is or holds a `[T]`, however deep: what the caller
+    /// handed in points into the caller's variables (type.arrays/AR4).
+    pub holds_view: bool,
     /// What a `mutate` parameter passed by pointer points at: its local is
     /// a `Ptr`, and this is the type the program wrote (`mutate s: Rack<T>`).
     pub pointee: Option<MirType>,

@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `{x:debug}` on a newtype prints what it wraps, unless the newtype has a
+// `debug` of its own.
+//
+// Native printed `…` for any newtype that wasn't over a struct or enum
+// (#2973): `type Ids = Vec<i64>` gave `…`, and a field of that type gave
+// `HasIds(ids: …)`. `type Tree = Vec<Tree>` holds itself; expanding it
+// inline would never stop, so it gets a render function of its own.
+
+type Secret = string implements Debug
+
+extend Secret {
+    public func debug(self) -> string {
+        return "***"
+    }
+}
+
+type Meters = f64
+type Ids = Vec<i64>
+type Tree = Vec<Tree>
+type Wrap<T> = Vec<T>
+
+struct Pt {
+    x: i64
+}
+
+type WPt = Pt
+
+struct Holder {
+    s: Secret
+    m: Meters
+    w: WPt
+    many: Vec<Secret>
+    ms: Vec<Meters>
+    opt: Ids?
+}
+
+test "a newtype over a Vec prints the Vec" {
+    let ids = Ids([1, 2])
+    assert "{ids:debug}" == "[1, 2]"
+}
+
+test "a newtype's own debug wins" {
+    let s = Secret("hunter2")
+    assert "{s:debug}" == "***"
+}
+
+test "a generic newtype prints what it wraps" {
+    let w = Wrap<string>(["a"])
+    assert "{w:debug}" == "[\"a\"]"
+}
+
+test "newtypes inside a struct, a Vec and an optional" {
+    let h = Holder(s: Secret("a"), m: Meters(1.5), w: WPt(Pt(x: 3)), many: [Secret("b"), Secret("c")], ms: [Meters(2.5)], opt: Ids([4]))
+    assert "{h:debug}" == "Holder(s: ***, m: 1.5, w: Pt(x: 3), many: [***, ***], ms: [2.5], opt: [4])"
+}
+
+test "a newtype that holds itself" {
+    let t = Tree([Tree([]), Tree([Tree([])])])
+    assert "{t:debug}" == "[[], [[]]]"
+    let e = Tree([])
+    assert "{e:debug}" == "[]"
+}
