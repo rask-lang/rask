@@ -57,7 +57,7 @@ public interface Mul<Rhs = Self> {
 | **OR9: Comparison stays same-type** | `Equal` and `Comparable` keep `Self` on both sides and are not resolved on the pair. Mixed-signedness integer comparison remains the builtin exception (`type.operators/ORD4`) |
 | **OR10: Resolution is static** | The pair comes from static types only. No runtime component, no dispatch table in the binary, no cost at the call site |
 | **OR11: Compound assignment needs `Out == Self`** | `a *= b` requires the `(A, B)` conformance to answer in `A`. Otherwise the assignment would change the variable's type |
-| **OR12: The builtin pairs stay the compiler's** | `i64 + i64`, `u64 << u32` and the rest resolve to machine instructions, and a conformance written on a primitive does not take them away. A stdlib type whose pair is likewise the compiler's declares it with `@builtin`: the conformance says what the pair answers with, and the backends keep their own lowering |
+| **OR12: The builtin pairs stay the compiler's** | `i64 + i64`, `u64 << u32` and the rest resolve to machine instructions, and a conformance written on a primitive does not take them away. A stdlib type whose pair is likewise the compiler's declares it with `@builtin`: the conformance says what the pair answers with, and the backends keep their own lowering. On a type the runtime holds as one integer (`Duration`, `Instant`) that lowering is the integer's wrapping instruction |
 
 ### What it looks like
 

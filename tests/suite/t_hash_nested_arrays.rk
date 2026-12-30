@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// Hashing an array of arrays. `Vec.hash` calls `self[i].hash()` on each
+// element; with the element an array, that call is another `Vec.hash`, at the
+// inner element type. Mono kept the array as the receiver, found no method
+// body for it, and lowering named a bare `Vec_hash` that was never made:
+// "Function not found: Vec_hash" (#3079).
+
+test "equal nested arrays hash the same" {
+    let a = [[1, 2], [3, 4]]
+    let b = [[1, 2], [3, 4]]
+    assert a.hash() == b.hash()
+}
+
+test "different nested arrays hash differently" {
+    let a = [[1, 2], [3, 4]]
+    let b = [[1, 2], [4, 3]]
+    assert a.hash() != b.hash()
+}
+
+test "three levels deep" {
+    let a = [[[1], [2]], [[3], [4]]]
+    let b = [[[1], [2]], [[3], [4]]]
+    assert a.hash() == b.hash()
+}
+
+test "a nested array keys a map" {
+    mut m: Map<[[i64; 2]; 2], string> = Map.new()
+    m.insert([[1, 2], [3, 4]], "x")
+    assert m.get([[1, 2], [3, 4]]) == "x"
+}

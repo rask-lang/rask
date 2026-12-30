@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure made and called inside another closure deletes only what its own
+// body deletes, read through the captures it was made with (#3075).
+import memory.Rack
+
+struct Ent {
+    x: i64
+}
+
+test "a nested closure that only reassigns a link deletes nothing" {
+    mut r: Rack<Ent> = Rack.new()
+    mut a = r.insert(Ent(x: 1))
+    let b = r.insert(Ent(x: 2))
+    let outer = || {
+        let inner = || { a = b }
+        inner()
+    }
+    outer()
+    assert a.x == 2
+    r.delete(a)
+    assert r.len() == 1
+}
+
+test "a nested closure deleting a node the outer one made leaves the caller's links" {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(Ent(x: 1))
+    let outer = || {
+        let b = r.insert(Ent(x: 2))
+        let inner = || { r.delete(b) }
+        inner()
+    }
+    outer()
+    assert a.x == 1
+}

@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A value written into a variable after its `ensure` was cancelled is owed
+// on its own (ctrl.ensure/C7): a second `ensure`, or consuming it, pays for
+// it, and the cancelled cleanup doesn't run again. The rejected forms are in
+// `tests/compile_errors/ensure_refill_after_cancel.rk` (#2802).
+import sync.Atomic
+
+const CLOSED: Atomic<i64> = Atomic<i64>.new(0)
+
+@resource
+struct Conn {
+    id: i64,
+}
+
+extend Conn {
+    func close(take self) {
+        CLOSED.fetch_add(self.id)
+    }
+}
+
+func eat(take c: Conn) {
+    c.close()
+}
+
+func mk(n: i64) -> Conn? {
+    return Conn(id: n)
+}
+
+func give(take o: Conn?) {
+    if o? as h {
+        h.close()
+    }
+}
+
+func refill_with_own_ensure(n: i64) -> i64 {
+    mut c = Conn(id: n)
+    ensure c.close()
+    eat(c)
+    c = Conn(id: n * 10)
+    ensure c.close()
+    return 0
+}
+
+func refill_consumed(n: i64) -> i64 {
+    mut c = Conn(id: n)
+    ensure c.close()
+    eat(c)
+    c = Conn(id: n * 10)
+    eat(c)
+    return 0
+}
+
+func refill_at_end(n: i64) {
+    mut c = Conn(id: n)
+    ensure c.close()
+    c.close()
+    c = Conn(id: n * 10)
+    c.close()
+}
+
+func optional_refilled(n: i64) -> i64 {
+    mut o = mk(n)
+    ensure if o? as h { h.close() }
+    give(o)
+    o = mk(n * 10)
+    give(o)
+    return 0
+}
+
+func emptied(n: i64) -> i64 {
+    mut o = mk(n)
+    ensure if o? as h { h.close() }
+    give(o)
+    o = none
+    return 0
+}
+
+// Emptied on one path only: there the cleanup stands down or finds `none`,
+// on the other it closes the first value.
+func emptied_one_path(n: i64, b: bool) -> i64 {
+    mut o = mk(n)
+    ensure if o? as h { h.close() }
+    if b {
+        give(o)
+        o = none
+    }
+    return 0
+}
+
+func emptied_in_loop(n: i64) -> i64 {
+    mut o = mk(n)
+    ensure if o? as h { h.close() }
+    for i in 0..3 {
+        if i == 1 {
+            give(o)
+            o = none
+        }
+    }
+    return 0
+}
+
+func taken_then_emptied_one_path(n: i64, b: bool) -> i64 {
+    mut o = mk(n)
+    ensure if o? as h { h.close() }
+    if b {
+        if o? as x {
+            x.close()
+        }
+        o = none
+    }
+    return 0
+}
+
+func emptied_or_given(n: i64, b: bool) -> i64 {
+    mut o = mk(n)
+    ensure if o? as h { h.close() }
+    if b {
+        give(o)
+        o = none
+    } else {
+        give(o)
+    }
+    return 0
+}
+
+// `o = none` leaves the `ensure` as it was: after a cancel, a value stored
+// later is consumed on its own; with no cancel, the cleanup closes it.
+func emptied_uncancelled_refilled(n: i64) -> i64 {
+    mut o = mk(n)
+    ensure if o? as h { h.close() }
+    give(o)
+    o = none
+    o = mk(n * 10)
+    give(o)
+    return 0
+}
+
+func emptied_never_given_refilled(n: i64) -> i64 {
+    mut o: Conn? = none
+    ensure if o? as h { h.close() }
+    o = none
+    o = mk(n)
+    return 0
+}
+
+// Which branch empties `o` doesn't matter.
+func emptied_in_else(n: i64, b: bool) -> i64 {
+    mut o = mk(n)
+    ensure if o? as h { h.close() }
+    if b {
+        CLOSED.fetch_add(0)
+    } else {
+        give(o)
+        o = none
+    }
+    return 0
+}
+
+struct Holder {
+    c: Conn,
+}
+
+func field_refill_consumed(n: i64) -> i64 {
+    mut h = Holder(c: Conn(id: n))
+    ensure h.c.close()
+    eat(h.c)
+    h.c = Conn(id: n * 10)
+    eat(h.c)
+    return 0
+}
+
+func each_pass_its_own(n: i64) {
+    for i in 0..3 {
+        let c = Conn(id: n + i)
+        ensure c.close()
+        if i == 1 {
+            eat(c)
+            continue
+        }
+    }
+}
+
+test "a refill with its own ensure is closed once, the first value once" {
+    CLOSED.store(0)
+    assert refill_with_own_ensure(1) == 0
+    assert CLOSED.load() == 11
+}
+
+test "a consumed refill leaves the cancelled cleanup standing down" {
+    CLOSED.store(0)
+    assert refill_consumed(2) == 0
+    assert CLOSED.load() == 22
+    refill_at_end(3)
+    assert CLOSED.load() == 55
+}
+
+test "an optional emptied and refilled is closed by its consumer" {
+    CLOSED.store(0)
+    assert optional_refilled(4) == 0
+    assert CLOSED.load() == 44
+}
+
+test "an ensure in a loop is armed again each pass" {
+    CLOSED.store(0)
+    each_pass_its_own(10)
+    assert CLOSED.load() == 33
+}
+
+test "an optional emptied after its cancel owes nothing" {
+    CLOSED.store(0)
+    assert emptied(5) == 0
+    assert CLOSED.load() == 5
+}
+
+test "a field refilled after its cancel is closed by its consumer" {
+    CLOSED.store(0)
+    assert field_refill_consumed(7) == 0
+    assert CLOSED.load() == 77
+}
+
+test "an optional emptied on one path is closed once on each" {
+    CLOSED.store(0)
+    assert emptied_one_path(1, true) == 0
+    assert emptied_one_path(2, false) == 0
+    assert emptied_in_loop(4) == 0
+    assert taken_then_emptied_one_path(8, true) == 0
+    assert taken_then_emptied_one_path(16, false) == 0
+    assert emptied_or_given(32, true) == 0
+    assert emptied_or_given(64, false) == 0
+    assert CLOSED.load() == 127
+}
+
+test "a value stored after `o = none` is closed once" {
+    CLOSED.store(0)
+    assert emptied_uncancelled_refilled(1) == 0
+    assert emptied_never_given_refilled(100) == 0
+    assert CLOSED.load() == 111
+}
+
+test "an optional emptied in the else branch is closed once on each" {
+    CLOSED.store(0)
+    assert emptied_in_else(1, true) == 0
+    assert emptied_in_else(2, false) == 0
+    assert CLOSED.load() == 3
+}

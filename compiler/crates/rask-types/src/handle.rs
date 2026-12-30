@@ -9,7 +9,7 @@
 
 use rask_ast::attr::Attr;
 
-use crate::TypeDef;
+use crate::{Type, TypeDef};
 
 /// What `@handle` on a declaration says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,5 +45,24 @@ impl TypeDef {
     /// The runtime handle this declaration is, if it carries `@handle`.
     pub fn runtime_handle(&self) -> Option<RuntimeHandle<'_>> {
         RuntimeHandle::declared(self.attrs())
+    }
+
+    /// The integer a `@runtime_scalar(T)` declaration is underneath: a value
+    /// with no fields that the runtime passes as that integer (`Duration` is a
+    /// `u64` of nanoseconds). Its `@builtin` operators are that integer's
+    /// wrapping instructions. This is the one place the attribute is read.
+    pub fn runtime_scalar(&self) -> Option<Type> {
+        let attr = self.attrs().iter().find(|a| a.is("runtime_scalar"))?;
+        Some(match attr.positional()?.ident()? {
+            "i8" => Type::I8,
+            "i16" => Type::I16,
+            "i32" => Type::I32,
+            "i64" => Type::I64,
+            "u8" => Type::U8,
+            "u16" => Type::U16,
+            "u32" => Type::U32,
+            "u64" => Type::U64,
+            _ => return None,
+        })
     }
 }
