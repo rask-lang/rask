@@ -822,6 +822,7 @@ impl<'a> FunctionBuilder<'a> {
             })
             .flatten()
             .collect();
+        let block_of: HashMap<BlockId, &rask_mir::MirBlock> = self.mir_fn.blocks.iter().map(|b| (b.id, b)).collect();
         // Walk forward from the entry over ordinary edges. Anything found this
         // way is on a normal path and keeps its place in the main block map.
         let mut normal_reachable: HashSet<BlockId> = HashSet::new();
@@ -831,7 +832,7 @@ impl<'a> FunctionBuilder<'a> {
                 if !normal_reachable.insert(bid) {
                     continue;
                 }
-                if let Some(b) = self.mir_fn.blocks.iter().find(|b| b.id == bid) {
+                if let Some(b) = block_of.get(&bid) {
                     // A CleanupReturn's chain is the cleanup path, not a normal
                     // successor — that's the whole distinction being drawn here.
                     if !matches!(b.terminator.kind, MirTerminatorKind::CleanupReturn { .. }) {
@@ -858,7 +859,7 @@ impl<'a> FunctionBuilder<'a> {
                 if normal_reachable.contains(&bid) || !cleanup_only.insert(bid) {
                     continue;
                 }
-                if let Some(b) = self.mir_fn.blocks.iter().find(|b| b.id == bid) {
+                if let Some(b) = block_of.get(&bid) {
                     queue.extend(rask_mir::analysis::cfg::successors(&b.terminator));
                 }
             }
@@ -1102,7 +1103,7 @@ impl<'a> FunctionBuilder<'a> {
                     if !used.insert(bid) {
                         continue;
                     }
-                    if let Some(b) = self.mir_fn.blocks.iter().find(|b| b.id == bid) {
+                    if let Some(b) = block_of.get(&bid) {
                         for succ in rask_mir::analysis::cfg::successors(&b.terminator) {
                             if cleanup_only.contains(&succ) {
                                 queue.push(succ);
@@ -1180,7 +1181,7 @@ impl<'a> FunctionBuilder<'a> {
                         if !visited.insert(qid) {
                             continue;
                         }
-                        if let Some(qb) = self.mir_fn.blocks.iter().find(|b| b.id == qid) {
+                        if let Some(qb) = block_of.get(&qid) {
                             for succ in rask_mir::analysis::cfg::successors(&qb.terminator) {
                                 if cleanup_only.contains(&succ) {
                                     queue.push(succ);
@@ -1201,7 +1202,7 @@ impl<'a> FunctionBuilder<'a> {
             order.extend(rest);
 
             for bid in order {
-                let Some(mir_block) = self.mir_fn.blocks.iter().find(|b| b.id == bid) else {
+                let Some(mir_block) = block_of.get(&bid).copied() else {
                     continue;
                 };
                 let Some(&cl_block) = cleanup_block_map.get(&bid) else {
@@ -8371,7 +8372,7 @@ impl<'a> FunctionBuilder<'a> {
         // second operand is one.
         let payload = if verb == "load" {
             let id = dst?;
-            ctx.locals.iter().find(|l| l.id == *id).map(|l| l.ty.clone())?
+            ctx.locals.get(*id).map(|l| l.ty.clone())?
         } else {
             Self::operand_mir_type(args.get(1)?, ctx.locals)?
         };

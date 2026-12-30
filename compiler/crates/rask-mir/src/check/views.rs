@@ -626,12 +626,18 @@ struct Frame<'a> {
     /// that the enclosing frame can't take apart, and why
     /// (`Program::seq_kept`). The body may move a part out of any other.
     seq_kept: HashMap<u32, KeptWhole>,
+    /// Every value each local is assigned, in statement order.
+    assigns: HashMap<LocalId, Vec<&'a MirRValue>>,
 }
 
 impl<'a> Frame<'a> {
     fn new(func: &'a MirFunction, target: Target) -> Self {
         let mut defs: HashMap<LocalId, usize> = HashMap::new();
+        let mut assigns: HashMap<LocalId, Vec<&'a MirRValue>> = HashMap::new();
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+            if let MirStmtKind::Assign { dst, rvalue } = &stmt.kind {
+                assigns.entry(*dst).or_default().push(rvalue);
+            }
             if let Some(d) = uses::stmt_def(stmt) {
                 *defs.entry(d).or_default() += 1;
             }
@@ -644,9 +650,9 @@ impl<'a> Frame<'a> {
             }
         }
         let once = |l: LocalId| defs.get(&l) == Some(&1);
-        let named = |l: LocalId| func.locals.iter().any(|x| x.id == l && x.name.is_some());
+        let named = |l: LocalId| func.locals.get(l).is_some_and(|x| x.name.is_some());
         let wraps = |l: LocalId| matches!(func.local_ty(l), Some(MirType::Option(_) | MirType::Result { .. }));
-        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), fn_choices: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new(), wraps_field: HashMap::new(), join_places: HashMap::new(), in_place_read: HashMap::new(), seq_kept: HashMap::new() };
+        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), fn_choices: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new(), wraps_field: HashMap::new(), join_places: HashMap::new(), in_place_read: HashMap::new(), seq_kept: HashMap::new(), assigns };
         // Locals read out of a struct field, as opposed to an element.
         let mut field_reads: HashSet<LocalId> = HashSet::new();
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
@@ -1411,7 +1417,7 @@ impl<'a> Frame<'a> {
                 args.iter().zip(m).filter(|(_, m)| **m == ParamMode::Take).map(|(a, _)| a).collect()
             }
             MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) }
-                if self.func.locals.iter().any(|x| x.id == *dst && x.name.is_some()) && !self.places.contains_key(dst) =>
+                if self.func.locals.get(*dst).is_some_and(|x| x.name.is_some()) && !self.places.contains_key(dst) =>
             {
                 vec![op]
             }
@@ -1460,7 +1466,7 @@ impl<'a> Frame<'a> {
                 out.push(p.root);
                 continue;
             }
-            if self.func.locals.iter().any(|x| x.id == l && x.name.is_some()) {
+            if self.func.locals.get(l).is_some_and(|x| x.name.is_some()) {
                 out.push(l);
                 continue;
             }
@@ -1508,7 +1514,7 @@ impl<'a> Frame<'a> {
             MirStmtKind::ClosureCall { .. } => return out,
             MirStmtKind::ArrayStore { base, .. } => out.push(part(*base)),
             MirStmtKind::Assign { dst, .. }
-                if self.place_bound.contains_key(dst) || self.func.locals.iter().any(|x| x.id == *dst && x.name.is_some()) =>
+                if self.place_bound.contains_key(dst) || self.func.locals.get(*dst).is_some_and(|x| x.name.is_some()) =>
             {
                 out.push(Region::new(*dst, 0, u32::MAX));
             }
@@ -2420,18 +2426,10 @@ fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<Lo
     }
     // A name given a new value later (`mut x = o!`, then `x = mk(0)`) holds
     // whichever it was given last, so only a temporary joins its paths.
-    if !func.locals.iter().any(|x| x.id == l && x.name.is_none()) {
+    if !func.locals.get(l).is_some_and(|x| x.name.is_none()) {
         return;
     }
-    let defs: Vec<&MirRValue> = func
-        .blocks
-        .iter()
-        .flat_map(|b| &b.statements)
-        .filter_map(|s| match &s.kind {
-            MirStmtKind::Assign { dst, rvalue } if *dst == l => Some(rvalue),
-            _ => None,
-        })
-        .collect();
+    let defs: &[&MirRValue] = frame.assigns.get(&l).map_or(&[], |v| v);
     // `(o ?? p!).tags`: a field of a temporary that joins parts is that
     // field of each of them. Without this the take was of a temporary, and
     // `o!.tags` read what had been handed on (#2691).
@@ -2454,7 +2452,7 @@ fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<Lo
     if defs.len() < 2 {
         return;
     }
-    for rvalue in defs {
+    for &rvalue in defs {
         match rvalue {
             MirRValue::Field { .. } => {
                 if let (Some(part), Some(p)) = (part, frame.place_of_rvalue(rvalue, false)) {
