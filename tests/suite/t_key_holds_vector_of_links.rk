@@ -217,3 +217,47 @@ test "a delete inside a map loop keeps the current entry readable" {
     assert chars >= 40
     assert m.len() == 0
 }
+
+struct Owner { y: i64, idx: Map<string, Link<Owner>> }
+struct KeepOwner { a: Link<Owner>? }
+
+test "a delete that frees the map being walked ends the loop cleanly" {
+    mut r: Rack<Owner> = Rack.new()
+    let a = r.insert(Owner(y: 1, idx: Map.new()))
+    let b = r.insert(Owner(y: 2, idx: Map.new()))
+    a.idx.insert("first key, long enough not to sit inline", b)
+    a.idx.insert("second key, long enough not to sit inline", b)
+    a.idx.insert("third key, long enough not to sit inline!", a)
+    mut keep = KeepOwner(a: a)
+    mut seen = 0
+    mut chars = 0
+    for (k, v) in a.idx {
+        seen += 1
+        if keep.a? as x { r.delete(x) }
+        chars = k.len()
+    }
+    assert seen == 1
+    assert chars >= 40
+}
+
+test "a delete that drops the outer entry holding the walked map" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 2))
+    mut keep = Keep(b: a)
+    mut inner: Map<string, Link<Kid>> = Map.new()
+    inner.insert("first key, long enough not to sit inline", b)
+    inner.insert("second key, long enough not to sit inline", b)
+    mut outer: Map<Link<Kid>, Map<string, Link<Kid>>> = Map.new()
+    outer.insert(a, inner)
+    mut seen = 0
+    mut chars = 0
+    for (k, v) in outer[a] {
+        seen += 1
+        if keep.b? as x { r.delete(x) }
+        chars = k.len()
+    }
+    assert seen == 1
+    assert chars >= 40
+    assert outer.len() == 0
+}

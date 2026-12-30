@@ -63,6 +63,9 @@ struct RaskMap {
     char   *grave;
     int64_t grave_len;
     int64_t grave_cap;
+    // Freed while a loop still walks it: the entries are in the grave and the
+    // last walk to close frees the rest.
+    int     freed_in_walk;
 };
 
 struct RaskMapWalk {
@@ -602,10 +605,27 @@ RaskMap *rask_map_new_link_keys_cap(int64_t key_size, int64_t val_size, int64_t 
 
 // Releases every string the keys and values hold, then the map itself. The two
 // maps came from the constructor — see `RaskElemStrs`.
+static void map_bury(RaskMap *m, int64_t slot, char *key, char *value);
+
 void rask_map_free(RaskMap *m) {
     if (!m) return;
     map_check_no_borrows(m, "free");
     if (m->link_edges) rask_link_holder_died(&m->link_edges);
+    // A delete inside a loop over this map can free it (the map sits in the
+    // deleted node, or in an entry the delete drops). Every entry goes to the
+    // grave, so the loop skips the rest and its current entry stays readable,
+    // and the walk that closes last frees the map.
+    if (m->walks) {
+        for (int64_t i = 0; m->states && i < m->cap; i++) {
+            if (m->states[i] != MAP_OCCUPIED) continue;
+            m->states[i] = MAP_TOMBSTONE;
+            m->len--;
+            m->tombstones++;
+            map_bury(m, i, m->keys + i * m->key_size, m->vals + i * m->val_size);
+        }
+        m->freed_in_walk = 1;
+        return;
+    }
     int has_key = m->key_strs.offsets && m->key_strs.count > 0;
     int has_val = m->val_strs.offsets && m->val_strs.count > 0;
     if ((has_key || has_val) && m->states) {
@@ -1025,9 +1045,6 @@ RaskMap *rask_map_clone(const RaskMap *m) {
 // (mem.racks/RK3), or one naming another rack when a rack moves to another
 // task (RK24).
 //
-// The index-maintenance move a database makes when a row goes away — the entry
-// leaves, it does not become a `none` under a live key. The key goes with it,
-// so what it owns is released.
 // An entry dropped while a loop walks a snapshot of the map: each walk marks
 // it gone, and its key and value wait in the grave for the last walk to end.
 static void map_bury(RaskMap *m, int64_t slot, char *key, char *value) {
@@ -1096,10 +1113,14 @@ void rask_map_walk_close(RaskMapWalk *w) {
         }
         rask_free(w->slots);
         rask_free(w->gone);
+        if (!m->walks && m->freed_in_walk) rask_map_free(m);
     }
     rask_free(w);
 }
 
+// The index-maintenance move a database makes when a row goes away — the entry
+// leaves, it does not become a `none` under a live key. The key goes with it,
+// so what it owns is released.
 int64_t rask_map_drop_where(RaskMap *m, int (*drop)(char *key, char *value, void *ctx), void *ctx) {
     map_check_no_borrows(m, "drop_where");
     if (!m || !m->states) return 0;
