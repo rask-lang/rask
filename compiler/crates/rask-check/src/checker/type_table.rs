@@ -3095,6 +3095,16 @@ impl TypeTable {
         self.match_header(patterns, &is_param, args)
     }
 
+    /// Does `written`, a header's name for a type, mean `id`? A program type
+    /// that shares its name with a stdlib one gets a symbol (`Wrap#203`), so
+    /// its written name is compared, and has to lead back to it from the code
+    /// that declared it: `extend Wrap<Wrap<U>>` beside the stdlib's
+    /// `net.Wrap` fitted no receiver at all.
+    fn written_means(&self, written: &str, id: TypeId) -> bool {
+        self.type_name(id) == written
+            || (self.written_type_name(id) == written && self.resolve_name_as_declared_by(id, written) == Some(id))
+    }
+
     /// The header patterns against the instance's arguments, `is_param`
     /// saying which words are parameters. What `bind_header_patterns` and
     /// `patterns_fit` share.
@@ -3169,12 +3179,13 @@ impl TypeTable {
                 parts.len() == elems.len() && all(parts.iter().zip(elems).collect(), state)
             }
             TypeExpr::Named { path, args, .. } if !args.is_empty() => {
-                let (head, actual_args) = match actual {
-                    Type::Generic { base, args } => (self.type_name(*base), args),
-                    Type::UnresolvedGeneric { name, args } => (name.clone(), args),
+                let written = path.join(".");
+                let (head_fits, actual_args) = match actual {
+                    Type::Generic { base, args } => (self.written_means(&written, *base), args),
+                    Type::UnresolvedGeneric { name, args } => (name.trim() == written, args),
                     _ => return false,
                 };
-                head.trim() == path.join(".")
+                head_fits
                     && args.len() == actual_args.len()
                     && all(args.iter().zip(actual_args.iter().map(|GenericArg::Type(a)| &**a)).collect(), state)
             }

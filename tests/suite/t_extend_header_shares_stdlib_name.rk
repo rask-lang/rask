@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A program type named like a stdlib one (`Reader`, `net.Wrap`) is filed
+// under a symbol such as `Reader#203`. An `extend Reader<Reader<U>>` header
+// compared its written name to that symbol, so the block fitted no receiver
+// and every call to its methods was E0981.
+
+struct Reader<T> {
+    v: T
+}
+
+extend Reader<Reader<U>> where U: Cloneable {
+    func inner(self) -> U {
+        return self.v.v.clone()
+    }
+}
+
+struct Wrap<T> {
+    v: T
+}
+
+extend Wrap<Vec<U>> {
+    func count(self) -> i64 {
+        return self.v.len().to<i64>()!
+    }
+}
+
+test "a header naming a type that shares a stdlib name fits it" {
+    let r = Reader(v: Reader(v: 3))
+    assert r.inner() == 3
+    let v: Vec<i64> = [1, 2, 3]
+    let w = Wrap(v: v)
+    assert w.count() == 3
+}

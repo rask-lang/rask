@@ -197,7 +197,7 @@ fn run_passes(
             vtable_bodies.insert(&boxed.interface, &slot.method, slot.func);
         }
     }
-    rask_mir::transform::addr_taken::run_all(&mut functions, target, &vtable_bodies);
+    rask_mir::transform::addr_taken::run_all(&mut functions, target);
     for func in &mut functions {
         rask_mir::transform::ssa::construct(func);
     }
