@@ -1063,13 +1063,16 @@ pub fn builtin_modules(decls: &[Decl]) -> HashSet<String> {
 /// The stdlib files a program carries: the `std` libraries `decls` import,
 /// directly or as `std.json`, and what those name (#2903).
 pub fn stdlib_reach<'a>(decls: impl IntoIterator<Item = &'a Decl>) -> rask_stdlib::Reach {
-    let imported = decls.into_iter().filter_map(|decl| match &decl.kind {
+    // `import std.json` is the module json, but `import std.exit` is std.rk's
+    // own `exit`: both the first segment and, under `std`, the second count.
+    // A segment that names no std file adds nothing.
+    let imported = decls.into_iter().flat_map(|decl| match &decl.kind {
         DeclKind::Import(import) => match import.path.as_slice() {
-            [first, second, ..] if first == "std" => Some(second.as_str()),
-            [first, ..] => Some(first.as_str()),
-            [] => None,
+            [first, second, ..] if first == "std" => vec![first.as_str(), second.as_str()],
+            [first, ..] => vec![first.as_str()],
+            [] => vec![],
         },
-        _ => None,
+        _ => vec![],
     });
     rask_stdlib::Reach::of_imports(imported)
 }

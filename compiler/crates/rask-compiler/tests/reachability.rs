@@ -142,3 +142,16 @@ fn a_stdlib_const_runs_only_when_something_reads_it() {
     let color_mode = const_id(&styled, "COLOR_MODE");
     assert!(!styled.mono.unreached_consts.contains(&color_mode), "{:?}", styled.mono.unreached_consts);
 }
+
+// `import std.exit` names std.rk's own `exit`, not a module called `exit`.
+// The reach read it as the module and left std.rk out, so the call resolved
+// and then had no body (#2903).
+#[test]
+fn a_name_imported_from_std_carries_std() {
+    for src in [
+        "import std.exit\nfunc main() { exit(0) }",
+        "import std.{exit}\nfunc main() { exit(0) }",
+    ] {
+        compiled(src);
+    }
+}
