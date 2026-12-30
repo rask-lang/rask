@@ -55,15 +55,20 @@ pub struct Profile {
     /// Unsafe pointer checks and the C runtime's assertions.
     pub checks: bool,
     pub strip: bool,
+    /// Built for the deterministic simulator (sim.md): the C runtime gets
+    /// `-DRASK_SIM`, and codegen keeps every atomic a runtime call, since
+    /// each call is a point where the seed may switch tasks. Never declared
+    /// in a manifest; `rask test --sim` and the claims runner set it.
+    pub sim: bool,
 }
 
 impl Profile {
     pub fn debug() -> Profile {
-        Profile { name: "debug".into(), release: false, opt: OptLevel::None, debug_info: true, checks: true, strip: false }
+        Profile { name: "debug".into(), release: false, opt: OptLevel::None, debug_info: true, checks: true, strip: false, sim: false }
     }
 
     pub fn release() -> Profile {
-        Profile { name: "release".into(), release: true, opt: OptLevel::Speed, debug_info: false, checks: false, strip: false }
+        Profile { name: "release".into(), release: true, opt: OptLevel::Speed, debug_info: false, checks: false, strip: false, sim: false }
     }
 
     fn builtin(name: &str) -> Option<Profile> {
@@ -190,7 +195,8 @@ mod tests {
                 opt: OptLevel::Size,
                 debug_info: true,
                 checks: false,
-                strip: false
+                strip: false,
+                sim: false,
             }
         );
     }
