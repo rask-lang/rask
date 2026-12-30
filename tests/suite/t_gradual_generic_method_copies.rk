@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// type.gradual GC18: a method with its own type parameter and an untyped
+// parameter is copied per call, like a generic function. Each copy is
+// checked with the method's `T` meaning the call's type. Before #3014 such
+// a method was checked once: called, its `xs.push(a)` reached lowering with
+// `xs` unresolved and the compiler crashed; uncalled, `let n = x` was
+// refused for want of a type.
+
+struct Bag { n: i64 }
+
+extend Bag {
+    func put<T>(self, take a: T, mutate xs) {
+        xs.push(a)
+    }
+
+    // A bound still holds in the copy.
+    func show<T: Integer>(self, a: T, pre) -> string {
+        return "{pre}{a}"
+    }
+
+    // Never called: checked as written.
+    func idle<T>(self, a: T, x) {
+        let _n = x
+    }
+}
+
+// The block's `T` comes with the receiver, the method's `U` with the call.
+struct Box<T> { v: T }
+
+extend Box<T> {
+    func pair<U>(self, u: U, f) -> (T, U) {
+        return (f(self.v), u)
+    }
+}
+
+// Called from a generic caller, the copy is generic over the caller's `V`.
+func relay<V>(b: Bag, take v: V, mutate ys: Vec<V>) {
+    b.put(v, mutate ys)
+}
+
+test "the untyped parameter meets the call's T" {
+    let b = Bag(n: 1)
+    mut v: Vec<i64> = Vec.new()
+    b.put(7, mutate v)
+    mut w: Vec<string> = Vec.new()
+    b.put("x", mutate w)
+    assert v[0] == 7
+    assert w[0] == "x"
+}
+
+test "a written type argument pins T" {
+    let b = Bag(n: 1)
+    mut v: Vec<i64> = Vec.new()
+    b.put<i64>(8, mutate v)
+    assert v[0] == 8
+}
+
+test "a bounded T and an untyped parameter" {
+    let b = Bag(n: 1)
+    assert b.show(3, "n=") == "n=3"
+    assert b.show(4, 5) == "54"
+}
+
+test "a generic type's method with its own T" {
+    let bx = Box(v: 2)
+    let p = bx.pair("u", |x: i64| x * 10)
+    assert p.0 == 20
+    assert p.1 == "u"
+}
+
+test "a generic caller" {
+    let b = Bag(n: 1)
+    mut ys: Vec<f64> = Vec.new()
+    relay(b, 1.5, mutate ys)
+    assert ys[0] == 1.5
+}
