@@ -237,7 +237,9 @@ fn collect_rk_files(dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), PackageE
             }
         } else if path.is_dir() {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if !name.starts_with('.') && !name.starts_with('_') && name != "build" {
+            // A directory with its own manifest is a package of its own,
+            // reached as a dependency, not a subpackage (struct.modules/PO3).
+            if !name.starts_with('.') && !name.starts_with('_') && name != "build" && !path.join(MANIFEST_FILE).is_file() {
                 subdirs.push(path);
             }
         }

@@ -871,7 +871,7 @@ impl TypeTable {
     }
 
     /// `pkg.Name`: the type package `pkg` declares under that name.
-    pub(super) fn package_type(&self, pkg: PackageId, name: &str) -> Option<TypeId> {
+    pub fn package_type(&self, pkg: PackageId, name: &str) -> Option<TypeId> {
         self.package_types.get(&pkg).and_then(|t| t.get(name)).copied()
     }
 

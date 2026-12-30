@@ -78,8 +78,9 @@ public interface Numeric {
 
 /// Adds the remainder and the order every integer has, and the one-off
 /// wrapping and saturating operators (type.overflow/M1), so a body bounded by
-/// `T: Integer` can call them.
-public interface Integer: Numeric, Comparable {
+/// `T: Integer` can call them. Every integer renders (std.fmt/D2), so a body
+/// bounded by `T: Integer` can interpolate one.
+public interface Integer: Numeric, Comparable, Displayable {
     func rem(self, other: Self) -> Self
     func wrapping_add(self, other: Self) -> Self
     func wrapping_sub(self, other: Self) -> Self
@@ -89,7 +90,8 @@ public interface Integer: Numeric, Comparable {
     func saturating_mul(self, other: Self) -> Self
 }
 
-public interface Float: Numeric, Comparable {
+/// Every float renders (std.fmt/D2), as an integer does.
+public interface Float: Numeric, Comparable, Displayable {
     func rem(self, other: Self) -> Self
     func is_nan(self) -> bool
 }

@@ -4,7 +4,7 @@
 // name, and `Gen<i64>` has no function called `Gen<i64>_message`, so the run
 // said only "main returned an error".
 
-struct Gen<T> {
+struct Gen<T: Displayable> {
     v: T
 }
 

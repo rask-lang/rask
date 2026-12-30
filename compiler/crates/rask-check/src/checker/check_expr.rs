@@ -2074,9 +2074,15 @@ impl TypeChecker {
                 } else {
                     enum_path.rsplit('.').next().unwrap_or(enum_path)
                 };
+                // `json.JsonError.Refused { … }` is the module's enum even
+                // where the program declares a `JsonError` (#2758).
+                let module_enum = name.split_once('.').and_then(|(module, rest)| {
+                    let (enum_member, _) = rest.rsplit_once('.')?;
+                    self.types.module_type_id(module, enum_member)
+                });
                 // The value's type is the enum, not the variant, so methods
                 // declared via `extend Enum` resolve.
-                if let Some(type_id) = self.types.get_type_id(enum_name) {
+                if let Some(type_id) = module_enum.or_else(|| self.types.get_type_id(enum_name)) {
                     let variant_types = match self.types.get(type_id) {
                         Some(TypeDef::Enum { variants, .. }) => variants.iter()
                             .find(|(v, _)| v == variant_name)
@@ -7560,8 +7566,14 @@ impl TypeChecker {
             }
             _ if self.note_value_arm(reach, &arm.pattern, span) => {}
             PatternKind::Ident(n) => {
-                let tag = n.rsplit('.').next().unwrap_or(n).to_string();
-                if !reach.tags.insert(tag) {
+                // On an `A or B` scrutinee the checker has said which enum the
+                // arm names, and `A.X` and `B.X` are different values (#2757).
+                let variant = n.rsplit('.').next().unwrap_or(n).to_string();
+                let enum_id = match self.pattern_targets.get(&arm.pattern.id) {
+                    Some(rask_types::PatternTarget::Variant { enum_id, .. }) => Some(*enum_id),
+                    _ => None,
+                };
+                if !reach.tags.insert((enum_id, variant)) {
                     self.errors.push(TypeError::UnreachableArm { earlier: n.clone(), span });
                 }
             }
@@ -10339,8 +10351,9 @@ impl TypeChecker {
 struct ArmReach {
     /// The catch-all that closed the match, as written.
     closed_by: Option<String>,
-    /// Variants tested by a bare, unguarded arm.
-    tags: std::collections::HashSet<String>,
+    /// Variants tested by a bare, unguarded arm, with their enum when the
+    /// scrutinee is a `T or E` and the arm could name either side's.
+    tags: std::collections::HashSet<(Option<rask_types::TypeId>, String)>,
     /// Literals and constants tested by an unguarded arm: the value when it's
     /// known, and the pattern as written.
     values: Vec<(Option<rask_ast::expr::Literal>, String)>,
