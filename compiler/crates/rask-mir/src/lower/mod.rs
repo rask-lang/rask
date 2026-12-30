@@ -2869,6 +2869,10 @@ pub struct MirLowerer<'a> {
     json_shapes_building: Vec<(MirType, crate::LocalId)>,
     json_encoding: Vec<MirType>,
     json_encoders: Vec<(MirType, crate::FuncId)>,
+    /// Newtypes whose JSON encoding is being expanded inline, and the
+    /// encoder functions made for those that hold themselves.
+    json_newtypes_open: Vec<rask_types::Type>,
+    json_newtype_encoders: Vec<(rask_types::Type, crate::FuncId)>,
     /// The function rendering each struct and enum's derived `{:debug}`
     /// (#2897), keyed by the checker's type as well: a generic declaration's
     /// instances share one layout and render their fields differently.
@@ -5699,6 +5703,8 @@ impl<'a> MirLowerer<'a> {
             json_encoding: Vec::new(),
             json_shapes_building: Vec::new(),
             json_encoders: Vec::new(),
+            json_newtypes_open: Vec::new(),
+            json_newtype_encoders: Vec::new(),
             debug_renderers: Vec::new(),
             debug_newtype_renderers: Vec::new(),
             debug_newtypes_open: Vec::new(),
