@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: in a file without main(), a const a function reads can't
+// read a variable the script sets.
+//
+// A const only the script reads runs in source order with the statements
+// around it. One a function reads stays at module level so the function can
+// see it (#2820), which means it has its value before any statement runs.
+// That holds for a const such a const reads, for a name inside "{…}" and for
+// a name a pattern binds.
+
+let width = 4
+// ERROR: const `AREA` reads `width`, which the script sets [E0234]
+const AREA = width * 2
+func area() -> i64 { return AREA }
+
+let who = "bob"
+// ERROR: const `MSG` reads `who`, which the script sets [E0234]
+const MSG: string = "hi {who}"
+func msg() -> string { return MSG }
+
+let w = 4
+// ERROR: const `A` reads `w`, which the script sets [E0234]
+const A = w + 1
+const B = A * 2
+func b() -> i64 { return B }
+
+let opt: i64? = 4
+let Some(v) = opt else { panic("none") }
+// ERROR: const `K` reads `v`, which the script sets [E0234]
+const K = v * 2
+func k() -> i64 { return K }
+
+println("{area()} {msg()} {b()} {k()}")

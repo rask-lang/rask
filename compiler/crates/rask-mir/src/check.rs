@@ -107,6 +107,17 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
         }
         return Some(Lender::Capture { closure_at: c.closure_at, ty: c.ty.clone(), linear: c.linear });
     }
+    // A sequence loop's body reaches the enclosing frame's variables by
+    // address. One the frame only borrows (a loop item, a closure's capture)
+    // is as lent here; a `mutate` parameter may be taken whole and refilled,
+    // as in the frame itself.
+    if let Some((_, lent)) = func.seq_body.as_ref().and_then(|s| s.lenders.iter().find(|(c, _)| *c == l)) {
+        let lent = match lent {
+            Lender::Param { is_mutate: true, .. } if handing_on => None,
+            other => Some(other.clone()),
+        };
+        return lent.filter(|_| func.moving_locals.contains_key(&l));
+    }
     if let Some(h) = func.loop_items.iter().find(|h| h.local == l) {
         return func
             .moving_locals
@@ -138,6 +149,20 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
                 func.moving_locals.get(&l),
                 Some(rask_check::MoveCause::Resource { .. } | rask_check::MoveCause::HeapBox)
             );
+        // A part a sequence loop's body binds out of a capture is as lent as
+        // it is in the enclosing frame (`SeqBody::lenders`).
+        if let Some((_, lent)) = func.seq_body.as_ref().and_then(|s| s.lenders.iter().find(|(c, _)| *c == p.root)) {
+            return match lent {
+                Lender::Param { declared_at, is_mutate, of_closure, .. } => (!*is_mutate || !refillable).then(|| Lender::Part {
+                    from: p.from.clone(),
+                    matched_at: p.at,
+                    declared_at: *declared_at,
+                    is_mutate: *is_mutate,
+                    of_closure: *of_closure,
+                }),
+                other => Some(other.clone()),
+            };
+        }
         if let Some(q) = func.inlined_params.iter().find(|q| q.local == p.root) {
             let lent = q.mode == ParamMode::Borrow || (q.mode == ParamMode::Mutate && !refillable);
             return lent.then(|| Lender::Part {
@@ -312,6 +337,13 @@ pub enum Finding {
     NotConsumed { name: String, at: Span, maybe: bool, heap: bool, on_try: Option<Span>, borrows: bool, consume: Vec<String>, opaque: Option<String> },
     /// A bare statement made a linear value and nothing named it.
     Discarded { ty: String, at: Span },
+    /// A fresh linear value nothing names yet — an argument waiting for its
+    /// call, a literal half built — still open where a failed `try` leaves
+    /// the function: made at `made`, the `try` at `at`.
+    /// An unnamed resource left behind by an early exit: a `try`, or a
+    /// `return`/`break`/`continue` inside a later field or argument.
+    /// `at` is the `try` when `on_try`, otherwise where it was made.
+    UnnamedLeaksEarly { ty: String, made: Span, at: Span, on_try: bool },
     /// A statement that runs while `name` owes a consumption with no
     /// cleanup committed for it, and commits nothing itself: a panic in it
     /// would leak the value (mem.linear/L7). `ensure` when the statement is
@@ -562,6 +594,9 @@ pub struct Modes {
     /// may give away, by their offset in its environment, and where. The
     /// enclosing frame has them back only maybe.
     seq_gives: HashMap<crate::FuncId, Exits<u32>>,
+    /// Each sequence loop body's flag (`SeqBody::flag`), by its offset in
+    /// the body's environment.
+    seq_flags: HashMap<crate::FuncId, u32>,
 }
 
 /// What a sequence loop's body has given away of the enclosing frame's by
@@ -590,6 +625,16 @@ impl Modes {
 
     /// How a message names the program function `id`: as the program
     /// declared it (`close`), or by its symbol when lowering made it.
+    /// The enclosing frame's variable that sequence loop body `body`,
+    /// built with `captures`, raises to say how it left; the frame tests
+    /// it right after the call (`switch flag [1: …, k: …, default: …]`).
+    /// A user's `match n` on another captured variable can sit in that
+    /// same place, so the flag is known by which capture it is.
+    pub fn seq_flag(&self, body: crate::FuncId, captures: &[crate::ClosureCapture]) -> Option<LocalId> {
+        let offset = self.seq_flags.get(&body)?;
+        captures.iter().find(|c| c.offset == *offset).map(|c| c.local_id)
+    }
+
     pub fn name(&self, id: crate::FuncId) -> String {
         self.names.get(&id).cloned().unwrap_or_else(|| id.to_string())
     }
@@ -615,6 +660,17 @@ pub fn modes_of(fns: &[MirFunction]) -> Modes {
         modes: fns.iter().map(|f| (f.id, f.param_modes.clone())).collect(),
         names: fns.iter().map(|f| (f.id, f.source_name.clone().unwrap_or_else(|| f.name.clone()))).collect(),
         seq_gives: HashMap::new(),
+        seq_flags: fns
+            .iter()
+            .filter_map(|f| {
+                let flag = f.seq_body.as_ref()?.flag?;
+                let offset = f.blocks.iter().flat_map(|b| &b.statements).find_map(|s| match &s.kind {
+                    MirStmtKind::LoadCapture { dst, offset, .. } if *dst == flag => Some(*offset),
+                    _ => None,
+                })?;
+                Some((f.id, offset))
+            })
+            .collect(),
     };
     // A body that gives away a capture inside a nested sequence loop gives
     // it away too, once the nested one's answer is in: settle innermost out.
@@ -638,7 +694,7 @@ pub fn modes_of(fns: &[MirFunction]) -> Modes {
 /// The captures sequence loop body `func` may have given away by the time
 /// it returns, by offset in its environment, by the way it returns.
 fn body_gives(func: &MirFunction, modes: &Modes) -> Exits<u32> {
-    let (Some(seq), false) = (func.seq_body, func.blocks.is_empty()) else { return Exits::default() };
+    let (Some(seq), false) = (&func.seq_body, func.blocks.is_empty()) else { return Exits::default() };
     let captures: BTreeMap<LocalId, u32> = func
         .blocks
         .iter()
@@ -855,9 +911,9 @@ struct Frame<'a> {
     rebound: HashMap<LocalId, LocalId>,
     /// A sequence loop's body built as a closure, mapped to the variables of
     /// this frame it may give away and where (`Modes::seq_gives`): calling
-    /// it leaves them maybe gone. With them, the variables it reaches, one
-    /// of which is the flag it raises to say how it left.
-    body_gives: HashMap<LocalId, (Exits<LocalId>, Vec<LocalId>)>,
+    /// it leaves them maybe gone. With them, the flag it raises to say how
+    /// it left (`Modes::seq_flag`).
+    body_gives: HashMap<LocalId, (Exits<LocalId>, Option<LocalId>)>,
     /// The variables a closure names out of its environment.
     captures: std::collections::HashSet<LocalId>,
 }
@@ -944,7 +1000,7 @@ impl Frame<'_> {
             args.iter()
                 .filter_map(uses::operand_local)
                 .filter_map(|a| self.body_gives.get(&a))
-                .find(|(_, reached)| reached.contains(flag))
+                .find(|(_, raised)| *raised == Some(*flag))
                 .map(|(exits, _)| (exits, cases.as_slice()))
         })
     }
@@ -1069,7 +1125,8 @@ impl Frame<'_> {
 
     /// Hand `v` on at `at`. A parameter the caller only lent can't be; that
     /// is reported, and the value is taken as still there so its later reads
-    /// aren't reported too.
+    /// aren't reported too, and as owing nothing, so the leak checks don't
+    /// ask for the hand-on that was just refused.
     /// `bi` is the block it happens in.
     fn give(&self, v: LocalId, at: Span, to: Option<&str>, bi: usize, state: &mut State, report: &mut impl FnMut(Finding)) {
         if let Some(owner) = self.lender(v, true) {
@@ -1082,6 +1139,7 @@ impl Frame<'_> {
                 again,
                 by_instance: self.by_instance(v),
             });
+            self.settle(v, state);
             return;
         }
         state.insert(v, Gone::Moved(at));
@@ -1140,7 +1198,15 @@ impl Frame<'_> {
             };
             if let Some(ty) = self.func.linear_locals.get(&l).and_then(|o| o.discarded.clone()) {
                 if let Some(made) = self.acquired_at(l) {
-                    report(Finding::Discarded { ty, at: made });
+                    report(if on_try {
+                        Finding::UnnamedLeaksEarly { ty, made, at, on_try: true }
+                    } else if self.consumed_somewhere(l) {
+                        // Taken on the normal path, so this exit left early:
+                        // `Holds(c: Conn(id: 1), n: match k { 0 => return -5 … })`.
+                        Finding::UnnamedLeaksEarly { ty, made, at: made, on_try: false }
+                    } else {
+                        Finding::Discarded { ty, at: made }
+                    });
                 }
                 continue;
             }
@@ -1150,6 +1216,16 @@ impl Frame<'_> {
             let borrows = borrowing.contains(&l);
             report(Finding::NotConsumed { name: self.name_of(l), at, maybe, heap, on_try, borrows, consume: self.consume_of(l), opaque });
         }
+    }
+
+    /// Whether some statement hands `l` on (the moves `run_block` counts)
+    /// or a return gives it back: the path through there pays for the temp.
+    /// Lending it to a call that borrows, or reading a field, pays nothing.
+    fn consumed_somewhere(&self, l: LocalId) -> bool {
+        self.func.blocks.iter().any(|b| {
+            b.statements.iter().any(|s| self.moves(&s.kind).contains(&l))
+                || matches!(&b.terminator.kind, MirTerminatorKind::Return { value: Some(MirOperand::Local(v)) } if *v == l)
+        })
     }
 
     /// Where linear variable `l` first gets its value: a statement that
@@ -1529,10 +1605,17 @@ impl Frame<'_> {
                     }
                 }
                 for n in next {
+                    // The body's own tests count as they do anywhere else:
+                    // `if o? as h { drop(h) }` settles `o` on its `none`
+                    // side (#2560).
+                    let mut out = st.clone();
+                    if let Some(v) = self.proves_empty(bi, n) {
+                        self.settle(v, &mut out);
+                    }
                     let changed = match entry.get_mut(&n) {
-                        Some(e) => join(e, &st),
+                        Some(e) => join(e, &out),
                         None => {
-                            entry.insert(n, st.clone());
+                            entry.insert(n, out);
                             true
                         }
                     };
@@ -1603,14 +1686,31 @@ impl Frame<'_> {
     /// the cleanup they make up. A part counts as gone only once its whole
     /// variable went: `ensure p.a.close()` stands down after `eat_pair(p)`
     /// (#2189) and still runs after `eat(p.b)`, which leaves `p` settled.
+    ///
+    /// A name the body binds itself (`h` in `if o? as h { drop(h) }`) was
+    /// never there to give away before it ran; the variable whose payload it
+    /// binds is what the body consumes (#2560).
     fn consumes_gone(&self, index: &HashMap<BlockId, usize>, blocks: &std::collections::HashSet<BlockId>, state: &State) -> bool {
-        blocks.iter().filter_map(|b| index.get(b)).any(|&bi| {
-            self.func.blocks[bi].statements.iter().any(|s| {
-                let (whole, part) = self.hands_on(&s.kind);
-                whole.iter().any(|v| state.contains_key(v))
-                    || part.iter().any(|v| matches!(state.get(v), Some(Gone::Moved(_) | Gone::Maybe(_) | Gone::MaybePaid(_))))
-            })
+        let stmts = || blocks.iter().filter_map(|b| index.get(b)).flat_map(|&bi| self.func.blocks[bi].statements.iter());
+        let bound: std::collections::HashSet<LocalId> = stmts().filter_map(uses::stmt_def).collect();
+        stmts().any(|s| {
+            let (whole, part) = self.hands_on(&s.kind);
+            whole.iter().chain(self.binds_payload(&s.kind).iter()).any(|v| !bound.contains(v) && state.contains_key(v))
+                || part.iter().any(|v| matches!(state.get(v), Some(Gone::Moved(_) | Gone::Maybe(_) | Gone::MaybePaid(_))))
         })
+    }
+
+    /// The linear variable whose variant payload `kind` binds to a name,
+    /// as a match arm or `if o? as h` does: what it owed is the name's now.
+    fn binds_payload(&self, kind: &MirStmtKind) -> Option<LocalId> {
+        match kind {
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base, .. } }
+                if self.keeps(*dst) && self.can_hold_linear(*dst) && self.is_variant_value(base) =>
+            {
+                uses::operand_local(base).and_then(|b| self.linear(b))
+            }
+            _ => None,
+        }
     }
 
     /// Whether the edge from block `bi` to `to` is never taken because of
@@ -1659,16 +1759,32 @@ impl Frame<'_> {
     /// leaves `o` owed (#2244).
     fn proves_empty(&self, bi: usize, to: BlockId) -> Option<LocalId> {
         let block = &self.func.blocks[bi];
-        let tag_of = |t: LocalId| {
-            block.statements.iter().rev().find_map(|s| match &s.kind {
+        // The tag read and the variants it chooses between: the variable's
+        // own, or those of the variable's only payload (`part_variants`).
+        // Usually read in this block; a guarded arm whose guard failed
+        // switches again on the tag read before the guard (#2711), so a tag
+        // read anywhere counts when the function reads it only once.
+        let tag_of = |t: LocalId| -> Option<(LocalId, &Vec<(u64, bool)>)> {
+            let read = |s: &crate::MirStmt| match &s.kind {
                 MirStmtKind::Assign { dst, rvalue: MirRValue::EnumTag { value: MirOperand::Local(l) } } if *dst == t => {
-                    self.linear(*l).or_else(|| self.part_of.get(l).copied())
+                    Some(*l)
                 }
                 _ => None,
-            })
+            };
+            let l = block.statements.iter().rev().find_map(read).or_else(|| {
+                let mut reads = self.func.blocks.iter().flat_map(|b| b.statements.iter()).filter(|s| {
+                    matches!(&s.kind, MirStmtKind::Assign { dst, .. } if *dst == t)
+                });
+                let only = reads.next()?;
+                reads.next().is_none().then_some(only).and_then(read)
+            })?;
+            match self.linear(l) {
+                Some(v) => Some((v, &self.func.linear_locals.get(&v)?.variants)),
+                None => Some((*self.part_of.get(&l)?, self.func.part_variants.get(&l)?)),
+            }
         };
         // The tags the edge allows, as (tested variable, allowed?).
-        let (v, allowed): (LocalId, Box<dyn Fn(u64) -> bool>) = match &block.terminator.kind {
+        let (v, allowed): ((LocalId, &Vec<(u64, bool)>), Box<dyn Fn(u64) -> bool>) = match &block.terminator.kind {
             MirTerminatorKind::Switch { value: MirOperand::Local(t), cases, default } => {
                 let v = tag_of(*t)?;
                 let listed: Vec<u64> = cases.iter().map(|(k, _)| *k).collect();
@@ -1712,7 +1828,7 @@ impl Frame<'_> {
             }
             _ => return None,
         };
-        let variants = &self.func.linear_locals.get(&v)?.variants;
+        let (v, variants) = v;
         if variants.is_empty() {
             return self.proves_part_empty(bi, to);
         }
@@ -2259,7 +2375,7 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
             outer: gives.outer.iter().map(|(k, g)| (*k, vars(g))).collect(),
         };
         if exits != Exits::default() {
-            frame.body_gives.insert(*dst, (exits, captures.iter().map(|c| c.local_id).collect()));
+            frame.body_gives.insert(*dst, (exits, modes.seq_flag(*body, captures)));
         }
     }
     let mut_joins: std::collections::HashSet<LocalId> = func.mut_joins.iter().map(|(l, ..)| *l).collect();
@@ -2269,7 +2385,11 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
             let MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) } = &stmt.kind else { continue };
             // `mut x = match p { Full(items) => items … }`: a writable name
             // for the part would let the caller's value change under it.
-            if !frame.keeps(*dst) || frame.rebound.contains_key(dst) || mut_joins.contains(dst) {
+            // A sequence loop's body writing a part into a capture (`r = v`)
+            // hands it to the enclosing frame's variable, which outlives
+            // the match: that is giving it away, not a new name for it.
+            let enclosing = func.seq_body.is_some() && frame.captures.contains(dst);
+            if !frame.keeps(*dst) || frame.rebound.contains_key(dst) || mut_joins.contains(dst) || enclosing {
                 continue;
             }
             if let Some(part) = frame.lent_part(op) {
@@ -2842,6 +2962,7 @@ fn check_moves(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> V
         | Finding::CommitDeferred { at, .. }
         | Finding::NotConsumed { at, .. }
         | Finding::Discarded { at, .. }
+        | Finding::UnnamedLeaksEarly { at, .. }
         | Finding::Overwritten { at, .. }
         | Finding::CarriesLinear { at, .. }
         | Finding::CarriesUncloneable { at, .. }
@@ -2901,7 +3022,7 @@ fn settle_entries(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Option<
     let mut work = vec![func.entry_block];
     loop {
         flow(frame, index, &mut entry, work);
-        let Some(next) = func.seq_body.and_then(|b| index.get(&b.next)).and_then(|&ci| entry[ci].as_ref()) else {
+        let Some(next) = func.seq_body.as_ref().and_then(|b| index.get(&b.next)).and_then(|&ci| entry[ci].as_ref()) else {
             break;
         };
         let mut again = start.clone();
@@ -3005,7 +3126,9 @@ fn commit_windows(frame: &Frame, index: &HashMap<BlockId, usize>, entry: &[Optio
         return Vec::new();
     }
     let borrowing = borrowing_handles(func);
-    // What each `ensure` commits: the variables its body consumes.
+    // What each `ensure` commits: the variables its body consumes. Binding
+    // a variable's variant payload, `if o? as h { drop(h) }`, takes what it
+    // owes the way a match arm does; the binding then owes it (#2560).
     let mut commits: HashMap<(usize, usize), Vec<LocalId>> = HashMap::new();
     for (bi, b) in func.blocks.iter().enumerate() {
         for (si, stmt) in b.statements.iter().enumerate() {
@@ -3018,6 +3141,14 @@ fn commit_windows(frame: &Frame, index: &HashMap<BlockId, usize>, entry: &[Optio
                     func.blocks[ci].statements.iter().flat_map(|s| {
                         let mut gone = frame.moves(&s.kind);
                         gone.extend(frame.parts_given(&s.kind));
+                        gone.extend(frame.binds_payload(&s.kind));
+                        // `ensure drop(o)`: the hand-written release, as the
+                        // walk counts it (`frees`).
+                        if let MirStmtKind::Drop { local } = &s.kind {
+                            if func.frees.iter().any(|(at, _)| *at == s.span) {
+                                gone.extend(frame.variable(*local));
+                            }
+                        }
                         gone
                     })
                 })
@@ -3166,6 +3297,12 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
         // into it (`a = b` on an aggregate): a fresh definition, not a read.
         if let MirStmtKind::ZeroAggregate { local } = &stmt.kind {
             if let Some(v) = frame.variable(*local) {
+                // Written in place over an old value still held: `c = Conn(2)`
+                // on a `c` an `ensure` or a closure reaches by address. A
+                // `mutate` parameter's write is checked by `overwrites`.
+                if frame.func.linear_locals.contains_key(&v) && !frame.by_pointer(v) {
+                    frame.overwrite(v, stmt.span, state, report);
+                }
                 state.remove(&v);
                 continue;
             }

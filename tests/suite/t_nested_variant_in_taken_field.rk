@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A nested variant pattern on a taken struct's field binds each row's names
+// only once every tag on the way down has matched.
+//
+// `Ev.P(a, In.X(c))` used to take `a` out of `st.e` before testing `In.X`.
+// When that test failed, the next row took `a` again, and the checker said
+// `st.e` was never consumed (#2397).
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+}
+
+enum In {
+    X(Conn)
+    Y
+}
+
+enum Ev {
+    P(Conn, In)
+    Q
+}
+
+struct Station {
+    n: i64
+    e: Ev
+}
+
+func f(take st: Station) -> i64 {
+    match st.e {
+        Ev.P(a, In.X(c)) => { return a.close() + c.close() }
+        Ev.P(a, In.Y) => { return a.close() }
+        Ev.Q => { return st.n }
+    }
+}
+
+func g(take st: Station) -> i64 {
+    match st.e {
+        Ev.P(a, i) => {
+            let x = a.close()
+            match i {
+                In.X(c) => return x + c.close(),
+                In.Y => return x,
+            }
+        }
+        Ev.Q => { return st.n }
+    }
+}
+
+test "mem.linear — the nested row that matches binds and pays" {
+    assert f(Station(n: 0, e: Ev.P(Conn(id: 1), In.X(Conn(id: 2))))) == 3
+    assert f(Station(n: 0, e: Ev.P(Conn(id: 5), In.Y))) == 5
+    assert f(Station(n: 9, e: Ev.Q)) == 9
+}
+
+test "mem.linear — a bound payload matched later pays once" {
+    assert g(Station(n: 0, e: Ev.P(Conn(id: 1), In.X(Conn(id: 2))))) == 3
+    assert g(Station(n: 0, e: Ev.P(Conn(id: 5), In.Y))) == 5
+}

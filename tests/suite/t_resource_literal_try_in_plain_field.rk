@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `try` in a plain field of a resource literal: when it fails, no
+// resource exists yet, so nothing leaks and the literal is allowed. The
+// literal starts owing a close at its first resource field, or once it is
+// whole (#2710's review). The fields still run left to right.
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+}
+
+enum Slot {
+    Open(n: i64, c: Conn)
+    Shut
+}
+
+struct Pair {
+    a: Vec<i64>
+    c: Conn
+}
+
+struct Fail {
+    why: string
+}
+
+extend Fail {
+    public func message(self) -> string {
+        return self.why
+    }
+}
+
+func get(n: i64) -> i64 or Fail {
+    if n < 0 {
+        return Fail(why: "neg")
+    }
+    return n
+}
+
+func open(n: i64) -> Conn or Fail {
+    return Conn(id: try get(n))
+}
+
+func open_slot(n: i64) -> Slot or Fail {
+    return Slot.Open(n: try get(n), c: Conn(id: n))
+}
+
+func open_pair(n: i64) -> Pair or Fail {
+    return Pair(a: [1, 2, try get(n)], c: Conn(id: n))
+}
+
+test "a try in a plain field runs before the resource exists" {
+    assert open(3)!.close() == 3
+    match open(-1) {
+        Conn as c => {
+            c.close()
+            assert false
+        }
+        Fail as e => assert e.message() == "neg"
+    }
+}
+
+test "the same in a variant and beside a vector" {
+    match open_slot(4)! {
+        Slot.Open(n, c) => assert n + c.close() == 8
+        Slot.Shut => assert false
+    }
+    assert open_slot(-1) is Fail
+    let p = open_pair(5)!
+    assert p.a[2] + p.c.close() == 10
+    assert open_pair(-1) is Fail
+}
